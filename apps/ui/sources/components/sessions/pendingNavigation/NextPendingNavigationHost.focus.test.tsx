@@ -147,7 +147,7 @@ describe('Next focus across workspace navigation updates', () => {
         expect(responses).toHaveLength(0);
     });
     it.each(['question', 'permission', 'action'] as const)(
-        'keeps the landing through hydration, offers Next after answering, and focuses the next %s', async (kind) => {
+        'keeps the landing through hydration and focuses the next %s after answering', async (kind) => {
             const serverUrl = 'https://next-focus.test';
             const serverId = await homes.addHome({ name: 'Next focus', serverUrl, accountId: 'focus-owner' });
             await homes.selectHomes([serverId]);
@@ -229,17 +229,24 @@ describe('Next focus across workspace navigation updates', () => {
             }
             // The workspace replaces its navigation value as the active destination changes.
             // Keep the real host/router and registration lifecycle; only platform navigation is supplied.
-            const tree = () => <DestinationInstanceHost tabId="next-focus" ref={{ kind: 'session', params: { id: currentId, serverId } }}
-                pathname={`/session/${currentId}`} focused visible navigation={{
+            // The app-shell navigation owner outlives each Session's keyed Board scope.
+            const tree = () => {
+                const navigation: NonNullable<React.ComponentProps<typeof DestinationInstanceHost>['navigation']> = {
                     push: href => { routes.push(String(href)); }, replace: () => {}, back: () => {},
-                }}>
+                };
+                return <DestinationInstanceHost tabId="next-focus" ref={{ kind: 'inbox', params: {} }}
+                pathname="/inbox" focused visible navigation={navigation}>
                 <AppPaneProvider><KeyboardShortcutProvider handlers={{}}>
                     <NextPendingNavigationHost />
+                    <DestinationInstanceHost tabId="next-session" ref={{ kind: 'session', params: { id: currentId, serverId } }}
+                        pathname={`/session/${currentId}`} focused visible navigation={navigation}>
                     <AppSessionTranscriptSourceProvider sessionId={currentId} serverId={serverId}>
                         <Destination />
                     </AppSessionTranscriptSourceProvider>
+                    </DestinationInstanceHost>
                 </KeyboardShortcutProvider></AppPaneProvider>
             </DestinationInstanceHost>;
+            };
             const screen = await renderScreen(tree(), { wrapper: AccountBoundary, createNodeMock: element => {
                 const id = element.props.testID;
                 if (!['ask-user-question.freeform:0', 'permission-footer.allow', 'action-confirmation-approve'].includes(String(id))) return null;
@@ -265,19 +272,15 @@ describe('Next focus across workspace navigation updates', () => {
             await React.act(async () => { screen.changeTextByTestId('ask-user-question.freeform:0', 'River'); });
             expect(screen.findHostByTestId('ask-user-question.submit')?.props.disabled).toBe(false);
             await screen.pressByTestIdAsync('ask-user-question.submit');
-            await waitForHomeGovernance(() => expect(screen.findHostByTestId('pending-navigation-composer')).not.toBeNull());
             expect(responses).toHaveLength(1);
-            // A subsequent workspace render must retain the post-answer offer too.
+            // Successful answers use the same Inbox queue without requiring a second Next press.
             await screen.update(tree());
-            expect(screen.findHostByTestId('pending-navigation-composer')).not.toBeNull();
-            // The press mounts the row reader; let React commit that demand before awaiting navigation.
-            React.act(() => { screen.pressByTestId('pending-navigation-composer'); });
             await waitForHomeGovernance(() => expect(routes.at(-1)).toBe(`/session/second?serverId=${encodeURIComponent(serverId)}`));
             currentId = 'second';
             focusedControl = 'app-rail:search';
             await screen.update(tree());
-            expect(focusedControl).toBe(kind === 'question' ? 'ask-user-question.freeform:0'
-                : kind === 'permission' ? 'permission-footer.allow' : 'action-confirmation-approve');
+            await waitForHomeGovernance(() => expect(focusedControl).toBe(kind === 'question' ? 'ask-user-question.freeform:0'
+                : kind === 'permission' ? 'permission-footer.allow' : 'action-confirmation-approve'));
             expect(focusCount).toBe(2);
             expect(responses).toHaveLength(1);
         },

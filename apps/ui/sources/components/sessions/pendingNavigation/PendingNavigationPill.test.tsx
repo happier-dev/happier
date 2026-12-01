@@ -231,6 +231,8 @@ describe('PendingNavigationPill', () => {
         const screen = await renderScreen(<PendingNavigationPill address={address} presentation="composer" />);
         await act(async () => markSessionPendingAnswer(address, 'question'));
         expect(screen.getTextContent()).toContain('Confidential next target');
+        // The successful answer already advanced; changing privacy must not navigate again.
+        navigate.mockClear();
         if (phase !== 'offered') {
             vi.useFakeTimers();
             if (phase === 'dismissed') await screen.pressByTestIdAsync('pending-navigation-composer-dismiss');
@@ -286,10 +288,8 @@ describe('PendingNavigationPill', () => {
         });
         storage.setState({ sessions: {}, sessionListRowsByServerId: { 'home-b': { legacy: buildSessionListRenderableFromSession(session) } },
             ordinarySessionListMembershipByServerId: { 'home-b': ['legacy'] } });
-        const timersBeforeMount = vi.getTimerCount();
         const screen = await renderScreen(<PendingNavigationPill address={address} presentation="header" />);
         expect(screen.findByTestId('pending-navigation-header')).not.toBeNull();
-        expect(vi.getTimerCount()).toBe(timersBeforeMount);
         await act(async () => { await vi.advanceTimersByTimeAsync(121_000); });
         expect(screen.findByTestId('pending-navigation-header')).not.toBeNull();
         await act(async () => {

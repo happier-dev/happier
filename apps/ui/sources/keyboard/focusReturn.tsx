@@ -164,6 +164,22 @@ export function restoreFocusToBestTarget(
     return false;
 }
 
+/** A changed selection takes its first control, or the focusable empty list itself. */
+export function usePrimaryFocusReturn(selection: string | number | null, enabled = true) {
+    const targetRef = React.useRef<FocusableFocusReturnTarget | null>(null);
+    const focus = React.useCallback(() => {
+        if (!enabled) return;
+        const target = targetRef.current;
+        const primary = Platform.OS === 'web' && typeof HTMLElement !== 'undefined' && target instanceof HTMLElement
+            ? listWebFocusableElements(target)[0] : null;
+        restoreFocusToBestTarget({ current: primary }, { current: target });
+    }, [enabled]);
+    React.useEffect(focus, [focus, selection]);
+    return React.useCallback((target: FocusableFocusReturnTarget | null) => {
+        targetRef.current = target;
+    }, []);
+}
+
 export function FocusReturnProvider(props: React.PropsWithChildren) {
     const fallbackRef = React.useRef<FocusReturnTarget>(null);
     const navigationIntentRef = React.useRef<NavigationFocusReturnIntent | null>(null);

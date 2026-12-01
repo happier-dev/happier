@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { usePrimaryFocusReturn } from '@/keyboard/focusReturn';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -116,6 +118,7 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
   useStackHeaderActionsPublisher(scopeKey, renderControls);
   const controlsInHeader = useStackHeaderActionsClaimed(scopeKey);
   const focusKey = `${focus.kind}:${focus.serverId}:${focus.id}:${focus.kind === 'workflow_run' ? focus.invocationId ?? '' : focus.kind === 'discussion' ? focus.messageId : ''}`;
+  const primaryFocusRef = usePrimaryFocusReturn(focusKey, useLayoutPresentationActive());
 
   return (
     <View testID="inbox.detail" style={styles.root}>
@@ -126,12 +129,14 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
         title={t('inbox.resolvedReceipt')} action={next ? { testID: 'inbox.detail.next', label: t('inbox.nextItem'),
           onPress: () => router.replace(createInboxItemRoute(next.focus, view) as never) } : undefined} /> : null}
       <HeaderActionsScope scopeKey={scopeKey}>
+        <View ref={primaryFocusRef} tabIndex={-1} style={styles.root}>
         <InboxItemDetailBody
           key={focusKey}
           focus={focus}
           pageRoute={pageRoute}
           onClose={onClose}
         />
+        </View>
       </HeaderActionsScope>
     </View>
   );

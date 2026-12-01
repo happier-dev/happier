@@ -33,6 +33,9 @@ const { invokeNextPendingRequest, markSessionPendingAnswer, useSessionPendingAns
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
 const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
 const { NextPendingNavigationHost } = await import('./NextPendingNavigationHost');
+const { usePrimaryFocusReturn } = await import('@/keyboard/focusReturn');
+const { useInboxEmptyFocusRequest } = await import('@/activity/source/pendingNavigationRuntime');
+const { View } = await import('react-native');
 const initialState = getStorage().getState();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 beforeEach(() => {
@@ -172,11 +175,23 @@ describe('mounted app-shell Next navigation', () => {
             profileScope: { serverId, accountId: 'next-owner' },
             sessions: {}, sessionListRowsByServerId: {}, ordinarySessionListMembershipByServerId: {},
         });
-        await renderScreen(<KeyboardShortcutProvider handlers={{}}><NextPendingNavigationHost /></KeyboardShortcutProvider>);
+        let focused = 0;
+        function EmptyInbox() {
+            const ref = usePrimaryFocusReturn(useInboxEmptyFocusRequest());
+            return <View ref={ref} testID="empty-inbox" tabIndex={-1} />;
+        }
+        await renderScreen(<KeyboardShortcutProvider handlers={{}}><NextPendingNavigationHost /><EmptyInbox /></KeyboardShortcutProvider>, {
+            createNodeMock: element => element.props.testID === 'empty-inbox' ? { focus: () => { focused++; } } : null,
+        });
+        focused = 0;
         let next!: ReturnType<typeof invokeNextPendingRequest>;
         await act(async () => { next = invokeNextPendingRequest(); });
         await act(async () => { await expect(next).resolves.toEqual({ status: 'none' }); });
-        expect(navigation.routes).toHaveLength(0);
+        expect(navigation.routes).toEqual(['/inbox']);
+        expect(focused).toBe(1);
+        await act(async () => { next = invokeNextPendingRequest(); });
+        await act(async () => { await expect(next).resolves.toEqual({ status: 'none' }); });
+        expect(focused).toBe(2);
     });
 
     it('does not redraw when a Session update leaves the pending Homes unchanged', async () => {
@@ -229,7 +244,7 @@ describe('mounted app-shell Next navigation', () => {
                 severity: 'info',
                 message: t('pendingNavigation.nothingWaiting'),
         })));
-        expect(navigation.routes).toHaveLength(0);
+        expect(navigation.routes).toEqual(['/inbox', '/inbox']);
         retirePresentationNotice();
     });
 });

@@ -60,6 +60,7 @@ it('lists generic catalog Actions once and executes complete input through the U
   });
   const next = commands.find(command => command.id === 'action:session.pending.next');
   expect(next).toBeDefined();
+  expect(next!.shortcutCommandId).toBe('session.pending.next');
   await next!.action();
   expect(execute).toHaveBeenCalledWith('session.pending.next', {}, { defaultSessionId: null, surface: 'ui' });
   expect(commands.filter(command => command.actionSpecId === 'review.start')).toHaveLength(1);

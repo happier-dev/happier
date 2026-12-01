@@ -3,7 +3,7 @@ title: Keyboard shortcuts
 description: Every rebindable shortcut and Search, with the defaults for web and native.
 ---
 
-Happier has 319 keyboard commands. Every one can be rebound, and the defaults
+Happier has 318 keyboard commands. Every one can be rebound, and the defaults
 differ between the web client and the native apps where the platform already
 claims a key.
 
@@ -39,6 +39,12 @@ Assign an Action shortcut in **Settings → Keyboard shortcuts**, in the Action'
 **Shortcut** field under **Settings → Actions**, or with **Assign shortcut…** on
 its Search row. These commands have no default binding and use the same execution
 path as their Search row.
+
+**Go to the next item that needs you** shares one binding between Search and
+Keyboard shortcuts. Earlier bindings saved for its duplicate Action command
+carry over. After a successful answer, or Settle in the open Session, Happier
+opens the next item from Inbox and focuses its primary control. When nothing
+remains, focus moves to the Inbox empty-state heading.
 
 Saved Workflows also appear by name in Search and **Settings → Keyboard shortcuts**
 in unreleased 0.3 development source. They have no default binding. A shortcut runs
@@ -125,6 +131,7 @@ Pages without a create action keep New session. Existing bindings for
 
 | Action | Default |
 | --- | --- |
+| Go to the next item that needs you | `Alt+Shift+J` (browser) · `Mod+Shift+J` (desktop and native) |
 | Highlight the next item | `ArrowDown` · `j` |
 | Highlight the previous item | `ArrowUp` · `k` |
 | Open the highlighted item | `Enter` |
@@ -225,7 +232,6 @@ Pages without a create action keep New session. Existing bindings for
 | `action:session.compact` | _Unbound by default_ |
 | `action:ui.voice_global.reset` | _Unbound by default_ |
 | `action:memory.search` | _Unbound by default_ |
-| `action:session.pending.next` | _Unbound by default_ |
 | `session.action:header.reportIssue` | _Unbound by default_ |
 | `session.action:header.share` | _Unbound by default_ |
 | `session.action:session.copyDebugInformation` | _Unbound by default_ |
@@ -384,7 +390,6 @@ Pages without a create action keep New session. Existing bindings for
 | `find.open` | `Mod+F` |
 | `find.next` | `Mod+G` · `F3` · `Enter` |
 | `find.previous` | `Mod+Shift+G` · `Shift+F3` · `Shift+Enter` |
-| `session.pending.next` | `Alt+Shift+J` (browser) · `Mod+Shift+J` (desktop and native) |
 | `workspace.closePane` | `Alt+Backspace` |
 | `workspace.tab.new` | `Mod+T` (everywhere else) · `Mod+T` (desktop) · `Mod+Alt+Y` (browser) |
 | `workspace.tab.close` | `Mod+W` (everywhere else) · `Mod+W` (desktop) · `Mod+Alt+W` (browser) |

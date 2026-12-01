@@ -6,6 +6,7 @@ import {
     type AccountSettingsDefaults,
 } from '@happier-dev/protocol/account/settings/accountSettings';
 import { z } from 'zod/mini';
+import { KEYBOARD_COMMAND_ALIASES, canonicalKeyboardCommandId } from '@/keyboard/commandAliases';
 
 import {
     stripDeprecatedSessionOnlyKeys,
@@ -122,7 +123,23 @@ function asSettingsRecord(value: unknown): Record<string, unknown> {
  * fields are projected separately and are never part of the Protocol persistence contract.
  */
 export function settingsParse(settings: unknown): Settings {
-    const raw = asSettingsRecord(settings);
+    const raw = { ...asSettingsRecord(settings) };
+    // Read the development-era duplicate id once at Settings ingress. Subsequent
+    // edits/reset write only the original command, preserving its existing bindings.
+    if (raw.keyboardShortcutOverridesV1 && typeof raw.keyboardShortcutOverridesV1 === 'object') {
+        const overrides = { ...raw.keyboardShortcutOverridesV1 } as Record<string, unknown>;
+        for (const [alias, canonical] of Object.entries(KEYBOARD_COMMAND_ALIASES)) {
+            if (Object.hasOwn(overrides, alias)) {
+                if (!Object.hasOwn(overrides, canonical)) overrides[canonical] = overrides[alias];
+                delete overrides[alias];
+            }
+        }
+        raw.keyboardShortcutOverridesV1 = overrides;
+    }
+    if (Array.isArray(raw.keyboardShortcutDisabledCommandIdsV1)) {
+        raw.keyboardShortcutDisabledCommandIdsV1 = [...new Set(raw.keyboardShortcutDisabledCommandIdsV1
+            .map(id => typeof id === 'string' ? canonicalKeyboardCommandId(id) : id))];
+    }
     const inputSchemaVersion = typeof raw.schemaVersion === 'number'
         ? raw.schemaVersion
         : SUPPORTED_SCHEMA_VERSION;

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { SessionPendingNextOutput } from '@happier-dev/protocol/actions/actionSpecs';
+import { getFocusedSessionAddress } from '@/sync/domains/session/sessionSurfaceVisibility';
 
 export type PendingNavigationResult = SessionPendingNextOutput;
 export type PendingNavigationUnavailableReason = NonNullable<Extract<PendingNavigationResult, { status: 'unavailable' }>['reason']>;
@@ -23,12 +24,23 @@ let handler: ((options: PendingNavigationInvocation) => Promise<PendingNavigatio
 let landing: PendingNavigationLanding | null = null;
 let answered: Readonly<{ address: SessionAddress; requestId?: string; token: number }> | null = null;
 let nextToken = 1;
+let inboxEmptyFocusRequest = 0;
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
 };
 const emit = () => { for (const listener of listeners) listener(); };
+
+/** A new empty landing still takes focus when Inbox is already open and retained. */
+export function requestInboxEmptyFocus(): void {
+    inboxEmptyFocusRequest = nextToken++;
+    emit();
+}
+
+export function useInboxEmptyFocusRequest(): number {
+    return React.useSyncExternalStore(subscribe, () => inboxEmptyFocusRequest, () => 0);
+}
 
 /** One mounted app-shell navigation owner, shared by Actions, keys and pills. */
 export function registerPendingNavigationRuntime(next: NonNullable<typeof handler>): () => void {
@@ -72,13 +84,16 @@ export function markSessionPendingAnswer(address: SessionAddress, requestId: str
     }
     answered = { address, requestId, token: nextToken++ };
     emit();
+    void invokeNextPendingRequest({ excluding: address });
 }
 
-/** A successful explicit Settle offers the same next-work affordance as answering a request. */
+/** A successful explicit Settle advances the focused Session through the same Inbox queue. */
 export function markSessionAttentionSettled(address: SessionAddress): void {
     if (landing && areSessionAddressesEqual(address, landing.address)) landing = null;
     answered = { address, token: nextToken++ };
     emit();
+    const focused = getFocusedSessionAddress();
+    if (focused && areSessionAddressesEqual(focused, address)) void invokeNextPendingRequest({ excluding: address });
 }
 
 export function clearPendingNavigationState(serverId?: string): void {

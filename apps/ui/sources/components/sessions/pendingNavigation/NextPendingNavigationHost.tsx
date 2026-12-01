@@ -6,6 +6,7 @@ import {
     clearPendingNavigationState,
     invokeNextPendingRequest,
     registerPendingNavigationRuntime,
+    requestInboxEmptyFocus,
     type PendingNavigationInvocation,
     type PendingNavigationResult,
     type PendingNavigationUnavailableReason,
@@ -110,6 +111,8 @@ export function NextPendingNavigationHost() {
             if (!isCurrent()) return unavailable(options.signal?.aborted ? 'cancelled' : 'scope_changed');
             if (selected.kind === 'none') {
                 if (!inbox.isComplete) return unavailable('details_unavailable');
+                frameRef.current.router.push('/inbox');
+                requestInboxEmptyFocus();
                 return { status: 'none' };
             }
             if (selected.kind === 'unavailable') return unavailable(selected.reason);

@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { usePrimaryFocusReturn } from '@/keyboard/focusReturn';
+import { useInboxEmptyFocusRequest } from '@/activity/source/pendingNavigationRuntime';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { MachineVitalsNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { happierPageTextMetrics, type HappierSceneId } from '@happier-dev/plugin-ui/presentation';
 import { Platform, Pressable, View } from 'react-native';
@@ -467,11 +470,11 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
     const renderEmpty = (title: string, subtitle: string, scene: HappierSceneId) => (page ? (
         // A sheetless page section, so the state sits in the page's content column.
         <ItemGroup surface="none">
-            <EmptyState testID="inbox.empty" layout="page" scene={scene} title={title} subtitle={subtitle} />
+            <InboxEmptyFocus title={title}><EmptyState testID="inbox.empty" layout="page" scene={scene} title={title} subtitle={subtitle} /></InboxEmptyFocus>
         </ItemGroup>
     ) : (
         <View style={styles.emptyContainer}>
-            <EmptyState testID="inbox.empty" scene={scene} title={title} subtitle={subtitle} />
+            <InboxEmptyFocus title={title}><EmptyState testID="inbox.empty" scene={scene} title={title} subtitle={subtitle} /></InboxEmptyFocus>
         </View>
     ));
 
@@ -857,6 +860,11 @@ export const InboxContentList = React.memo(function InboxContentList(props: Inbo
         {parts.selectionBar('pinned')}
     </View></CollectionRowSelectionScope>;
 });
+
+function InboxEmptyFocus({ title, children }: React.PropsWithChildren<{ title: string }>) {
+    const ref = usePrimaryFocusReturn(useInboxEmptyFocusRequest(), useLayoutPresentationActive());
+    return <View ref={ref} tabIndex={-1} accessible accessibilityRole="header" accessibilityLabel={title}>{children}</View>;
+}
 
 const segmentKey = (segment: InboxRowSegment) => segment.key;
 

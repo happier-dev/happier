@@ -5,6 +5,7 @@ import { openCatalogAction } from '@/components/sessions/actions/openCatalogActi
 import type { InputTypePickerHostContext } from '@/components/sessions/actions/InputTypePickerHostProvider';
 import { t } from '@/text';
 import type { Command } from './types';
+import { getKeyboardCommand } from '@/keyboard/commands';
 
 /** The catalog decorates its admitted rows; both key modes still use the ordinary Action owner. */
 export function addCatalogActionTargetChoice(params: Readonly<{
@@ -16,7 +17,7 @@ export function addCatalogActionTargetChoice(params: Readonly<{
     execute: (input: unknown) => Promise<ActionExecuteResult>;
 }>): void {
     const { command, spec } = params;
-    command.shortcutCommandId = `action:${spec.id}`;
+    command.shortcutCommandId = getKeyboardCommand(`action:${spec.id}`)?.id;
     if (params.targetLabel && (spec.contextualDefaults?.sessionId === 'current_session'
         || spec.inputHints?.fields.some(field => field.path === 'sessionId'))) {
         command.subtitle = t('commandPalette.onTarget', { target: params.targetLabel });

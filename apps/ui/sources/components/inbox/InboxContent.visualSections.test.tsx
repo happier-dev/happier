@@ -728,6 +728,7 @@ describe('InboxContent rows, attention sources and popover (ORC R-10, lab inbox-
         expect(empty.props.title).toBe('inbox.work.empty.title');
         expect(empty.props.layout).toBe('page');
         expect(empty.props.primaryAction).toBeUndefined();
+        expect(tree.root.findAllByProps({ accessibilityRole: 'header', accessibilityLabel: 'inbox.work.empty.title' }).length).toBeGreaterThan(0);
     });
 
     it('keeps the popover flat: Needs you types inline, Updates as one line', async () => {

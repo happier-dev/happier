@@ -74,6 +74,7 @@ const GROUPS = [
   {
     title: 'Inbox',
     commands: {
+      'session.pending.next': 'Go to the next item that needs you',
       'inbox.item.next': 'Highlight the next item',
       'inbox.item.previous': 'Highlight the previous item',
       'inbox.item.open': 'Open the highlighted item',
@@ -224,6 +225,12 @@ Assign an Action shortcut in **Settings → Keyboard shortcuts**, in the Action'
 **Shortcut** field under **Settings → Actions**, or with **Assign shortcut…** on
 its Search row. These commands have no default binding and use the same execution
 path as their Search row.
+
+**Go to the next item that needs you** shares one binding between Search and
+Keyboard shortcuts. Earlier bindings saved for its duplicate Action command
+carry over. After a successful answer, or Settle in the open Session, Happier
+opens the next item from Inbox and focuses its primary control. When nothing
+remains, focus moves to the Inbox empty-state heading.
 
 Saved Workflows also appear by name in Search and **Settings → Keyboard shortcuts**
 in unreleased 0.3 development source. They have no default binding. A shortcut runs

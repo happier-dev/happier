@@ -1,4 +1,5 @@
 import type { KeyboardCommand, KeyboardCommandId, KeyboardCommandSettingsTitleKey, KeybindingRule } from './types';
+import { canonicalKeyboardCommandId } from './commandAliases';
 import { DERIVED_KEYBOARD_COMMAND_METADATA, readCatalogActionKeyboardCommandMetadata, readSavedWorkflowKeyboardCommandId } from '@happier-dev/protocol/actions/settings/keyboardCommandMetadata';
 import { PANE_FOCUS_KEYBOARD_COMMAND_METADATA } from '@happier-dev/protocol/actions/settings/paneFocusKeyboardCommandMetadata';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -47,7 +48,7 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
     { id: 'project.script.pick', settingsTitleKey: 'settingsKeyboard.runScript', allowInEditable: true, nativeConsumable: true },
     { id: 'project.script.runLast', settingsTitleKey: 'settingsKeyboard.runLastScript', allowInEditable: true, nativeConsumable: true },
     ...triageKeyboardCommands,
-    ...DERIVED_KEYBOARD_COMMAND_METADATA.map((command): KeyboardCommand => ({
+    ...DERIVED_KEYBOARD_COMMAND_METADATA.filter(command => canonicalKeyboardCommandId(command.id) === command.id).map((command): KeyboardCommand => ({
         id: command.id, settingsTitleKey: command.titleKey, nativeConsumable: true, allowInEditable: true,
         ...('title' in command ? { settingsTitle: command.title } : {}),
     })),
@@ -1003,6 +1004,7 @@ export function hasBoundPluginActionKeyboardShortcut(overrides: Readonly<Record<
 
 /** Configured plugin commands use the same durable identity grammar as other Action preferences. */
 export function getKeyboardCommand(commandId: string): KeyboardCommand | undefined {
+    commandId = canonicalKeyboardCommandId(commandId);
     const command = keyboardCommandsById.get(commandId);
     if (command) return command;
     const destinationCommand = readAppDestinationKeyboardCommand(commandId);
