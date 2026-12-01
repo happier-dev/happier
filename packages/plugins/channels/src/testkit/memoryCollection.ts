@@ -43,14 +43,24 @@ function compareConnectionBindingRows(left: StoredRow, right: StoredRow): number
  * contract does not declare. Mirroring that here is what makes a reader still
  * pointed at a retired index fail instead of quietly reading a fake's rows.
  */
-function assertDeclaredCollectionIndex(index: string | undefined): void {
-  if (index === undefined) return;
+function assertDeclaredCollectionIndex(input: Partial<PluginCollectionQuery>): void {
+  const index = input.index;
+  if (index === undefined) {
+    if ('index' in input || input.prefix !== undefined || input.prefixes !== undefined || input.range !== undefined) {
+      throw Object.assign(new Error('Collection query requires a declared index name.'), {
+        code: 'plugin_collection_invalid_value',
+      });
+    }
+    return;
+  }
   const declared = [
     ...CHANNEL_STATE_COLLECTION.indexes,
     ...CHANNEL_DELIVERIES_COLLECTION.indexes,
   ].some((candidate) => candidate.id === index);
   if (!declared) {
-    throw new Error(`Collection query names an undeclared index '${index}'.`);
+    throw Object.assign(new Error(`Collection query names an undeclared index '${index}'.`), {
+      code: 'plugin_collection_invalid_value',
+    });
   }
 }
 
@@ -250,7 +260,7 @@ export class MemoryCollection<TValue extends Record<string, unknown> = Record<st
   async query(input: Partial<PluginCollectionQuery>) {
     assertChannelsTestCollectionQueryLimit(input.limit);
     const limit = parseTestCollectionQueryLimit(input.limit);
-    assertDeclaredCollectionIndex(input.index);
+    assertDeclaredCollectionIndex(input);
     const prefix = input.prefix?.[0];
     const bindingPrefix = input.prefix?.[1];
     const relationPrefixes = input.prefixes ?? [input.prefix ?? []];

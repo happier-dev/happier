@@ -3694,7 +3694,7 @@ export async function finalizeConversationConnectionDeletesForInvocation(
         let allConnPage: Awaited<ReturnType<ChannelStateCollection['query']>> | undefined;
         try {
           allConnPage = await collection.query({
-            index: CHANNEL_STATE_INDEX_ID.byRecordKind,
+            index: CHANNEL_STATE_INDEX_ID.byKind,
             prefix: [CHANNEL_STATE_RECORD_KIND.connection],
             order: 'asc',
             limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,

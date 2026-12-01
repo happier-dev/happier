@@ -3760,6 +3760,7 @@ describe('Channels outward-delivery supervisor', () => {
     }
 
     const get = vi.spyOn(state, 'get');
+    const query = vi.spyOn(state, 'query');
     const batch = vi.spyOn(state, 'batch');
     const unplaced = backgroundContext({
       state,
@@ -3775,6 +3776,7 @@ describe('Channels outward-delivery supervisor', () => {
 
     await finalizeConversationConnectionDeletesForInvocation(unplaced);
 
+    expect(query.mock.calls.map(([req]) => req?.index)).toContain(CHANNEL_STATE_INDEX_ID.byKind);
     expect(get).toHaveBeenCalledTimes(0);
     expect(batch).not.toHaveBeenCalled();
   });
