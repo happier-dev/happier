@@ -1,4 +1,5 @@
 import type { UsageAccountingCoverageReason, UsageAnalyticsCoverage } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import type { CapturedUsageAccountingRow } from './loadUsageAccountingRowsForQuery';
 import type { ScopedUsageEventRow } from './resolveScopedUsageContributions';
 import { readScopedUsageAccountingEvidence, type ScopedUsageEvidenceRow } from './scopedUsageEventRow';
 
@@ -40,12 +41,35 @@ export function mergeUsageCoverageEvidence(parts: readonly UsageCoverageEvidence
     return { sources: [...sources.values()], reasons: [...reasons] };
 }
 
+type CoverageWitness = Pick<ScopedUsageEventRow, 'source' | 'machineId' | 'metadata' | 'accountingEvidence'>
+    & Pick<ScopedUsageEvidenceRow, 'historicalEventCount'>
+    & ({ captureKind?: undefined } | Pick<Exclude<CapturedUsageAccountingRow, { captureKind: 'report' }>,
+        'captureKind' | 'observedAt' | 'createdAt' | 'id'>);
+
 /** After reconciliation, coverage needs producer groups rather than historical row bodies. */
-export function projectUsageCoverageEvidence(rows: readonly (Pick<ScopedUsageEventRow, 'source' | 'machineId' | 'metadata' | 'accountingEvidence'>
-    & Pick<ScopedUsageEvidenceRow, 'historicalEventCount'>)[]): UsageCoverageEvidence {
-    const sources = new Map<string, UsageAnalyticsCoverage['sources'][number]>();
-    const reasons = new Set<UsageAccountingCoverageReason>();
-    for (const row of rows) {
+export function projectUsageCoverageEvidence(rows: readonly CoverageWitness[]): UsageCoverageEvidence {
+    const compareWitnesses = (leftIndex: number, rightIndex: number): number => {
+        const left = rows[leftIndex]!;
+        const right = rows[rightIndex]!;
+        // Portable reads and appended legacy reports already supply evidence in their own order.
+        if (left.captureKind === undefined) return right.captureKind === undefined ? leftIndex - rightIndex : 1;
+        if (right.captureKind === undefined) return -1;
+        if (left.captureKind !== right.captureKind) return left.captureKind === 'body' ? -1 : 1;
+        const observed = left.observedAt.getTime() - right.observedAt.getTime();
+        if (observed !== 0) return observed;
+        // The grouped history dates are independent minima. Keep its existing date/ID order.
+        if (left.captureKind === 'body') {
+            const created = left.createdAt.getTime() - right.createdAt.getTime();
+            if (created !== 0) return created;
+        }
+        return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+    };
+    const sources = new Map<string, { source: UsageCoverageSource; first: number }>();
+    let firstUnknownSource: number | undefined;
+    let firstIncompleteHistory: number | undefined;
+
+    for (let index = 0; index < rows.length; index++) {
+        const row = rows[index]!;
         const { accounting } = readScopedUsageAccountingEvidence(row);
         const source = row.source ?? 'unknown';
         const path = accounting?.path ?? 'unknown';
@@ -57,16 +81,39 @@ export function projectUsageCoverageEvidence(rows: readonly (Pick<ScopedUsageEve
         // Legacy is a transport bridge, not evidence of log capture.
         const captureKind = path === 'runtime' ? 'measured' : path === 'native' ? 'from_logs'
             : status === 'unsupported' ? 'not_added' : undefined;
-        sources.set(key, mergeCoverageSource({
+        const merged = mergeCoverageSource({
             source, path, status,
             ...(row.machineId ? { machineId: row.machineId } : {}),
             ...(captureKind ? { captureKind } : {}),
             eventCount: row.historicalEventCount ?? 1,
             ...(asOfMs !== undefined ? { asOfMs } : {}),
             ...(accounting?.historyComplete !== undefined ? { historyComplete: accounting.historyComplete } : {}),
-        }, previous));
-        if (path === 'unknown' || status === 'unknown' || source === 'unknown') reasons.add('unknown_source');
-        if (accounting?.historyComplete !== true || status !== 'available') reasons.add('incomplete_history');
+        }, previous?.source);
+        if (previous) {
+            previous.source = merged;
+            if (compareWitnesses(index, previous.first) < 0) previous.first = index;
+        } else sources.set(key, { source: merged, first: index });
+        if ((path === 'unknown' || status === 'unknown' || source === 'unknown')
+            && (firstUnknownSource === undefined || compareWitnesses(index, firstUnknownSource) < 0)) {
+            firstUnknownSource = index;
+        }
+        if ((accounting?.historyComplete !== true || status !== 'available')
+            && (firstIncompleteHistory === undefined || compareWitnesses(index, firstIncompleteHistory) < 0)) {
+            firstIncompleteHistory = index;
+        }
     }
-    return { sources: [...sources.values()], reasons: [...reasons] };
+
+    const reasons: UsageAccountingCoverageReason[] = [];
+    // A witness that supplies both reasons has always supplied unknown_source first.
+    if (firstUnknownSource !== undefined && firstIncompleteHistory !== undefined
+        && compareWitnesses(firstIncompleteHistory, firstUnknownSource) < 0) {
+        reasons.push('incomplete_history', 'unknown_source');
+    } else {
+        if (firstUnknownSource !== undefined) reasons.push('unknown_source');
+        if (firstIncompleteHistory !== undefined) reasons.push('incomplete_history');
+    }
+    return {
+        sources: [...sources.values()].sort((left, right) => compareWitnesses(left.first, right.first)).map(group => group.source),
+        reasons,
+    };
 }

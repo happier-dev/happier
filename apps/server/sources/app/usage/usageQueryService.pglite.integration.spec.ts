@@ -12,7 +12,7 @@ import { applyPostgresMigrations } from '../../../scripts/prismaMigrations';
 import { openPgliteMigrationSession, type PgliteMigrationSession } from '../../../scripts/pgliteMigrationSession';
 import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { prismaRuntime } from '@/storage/prisma';
-import { inTx, type Tx } from '@/storage/inTx';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { applyEnvValues, restoreEnv, snapshotEnv } from '@/testkit/env';
 import { TEAM_CREDENTIAL_ONLY_USAGE_SOURCES } from './usageSourceClassifier';
 import { captureUsageAnalyticsInTx, projectUsageAnalytics, projectUsageAnalyticsAsync } from './usageQueryService';
@@ -782,30 +782,62 @@ describe('Usage analytics PostgreSQL event transport', () => {
         }
     });
 
-    it('preserves bounded coverage source and reason order when earlier history groups', async () => {
+    it('keeps bounded coverage witnesses ordered with hash aggregation on and off', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         const session = await db.session.create({ data: {
             accountId: account.id, tag: 'coverage-order', encryptionMode: 'plain', metadata: '{}',
         } });
-        const history = { accountId: account.id, sessionId: session.id, agentId: 'claude',
-            machineId: 'claude-machine', source: 'native:claude', scope: 'turn_delta',
-            metadata: { usageAccounting: { path: 'native', status: 'partial' } }, totalTokens: 1 };
+        const event = { accountId: account.id, agentId: 'claude', scope: 'turn_delta', totalTokens: 1 };
+        const historical = { ...event, source: 'grouped-history',
+            metadata: { usageAccounting: { path: 'native', status: 'partial' } } };
+        const candidate = (suffix: string, observedMs: number, createdMs: number, status: 'available' | 'partial' | 'unknown',
+            sessionId?: string) => ({
+            ...event, id: `${account.id}-${suffix}`, source: suffix, sessionId,
+            observedAt: new Date(observedMs), createdAt: new Date(createdMs),
+            metadata: { usageAccounting: { path: 'native', status, historyComplete: status === 'available' } },
+        });
         await db.usageEvent.createMany({ data: [
-            { ...history, observedAt: new Date(10) },
-            { ...history, observedAt: new Date(20) },
-            { ...history, sessionId: null, agentId: 'codex', machineId: 'codex-machine',
-                source: 'codex-native-accounting', observedAt: new Date(2_000),
-                metadata: { usageAccounting: { path: 'native', status: 'unknown' } } },
+            candidate('z-window', 1_100, 1_105, 'unknown', session.id),
+            candidate('l-window', 1_200, 1_220, 'available'),
+            candidate('m-window', 1_200, 1_210, 'partial'),
+            candidate('a-window', 1_200, 1_210, 'available'),
+            candidate('h-candidate', 500, 500, 'available', session.id),
+            { ...historical, observedAt: new Date(10) },
+            { ...historical, observedAt: new Date(20) },
         ] });
         const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 1_000, endMs: 3_000 } });
-        const rows = await inTx(tx => loadUsageAccountingRowsForQuery(tx, account.id, [query]), { readOnly: true });
-        const coverage = projectUsageCoverageEvidence(rows.filter(row => row.captureKind !== 'report'));
+        for (const hashAgg of ['on', 'off'] as const) {
+            const rows = await inReadSnapshot(async tx => {
+                await tx.$executeRaw(prismaRuntime.sql`SET LOCAL enable_hashagg = ${prismaRuntime.raw(hashAgg)}`);
+                return loadUsageAccountingRowsForQuery(tx, account.id, [query]);
+            });
+            const witnesses = rows.filter(row => row.captureKind !== 'report');
+            const coverage = projectUsageCoverageEvidence(witnesses);
 
-        // This is the ordered result of the original bounded statement for these same events.
-        expect(coverage.sources.map(({ source, eventCount }) => [source, eventCount])).toEqual([
-            ['codex-native-accounting', 1], ['native:claude', 2],
-        ]);
-        expect(coverage.reasons).toEqual(['unknown_source', 'incomplete_history']);
+            expect.soft({
+                sources: coverage.sources.map(({ source, eventCount }) => [source, eventCount]),
+                reasons: coverage.reasons,
+            }, `enable_hashagg = ${hashAgg}`).toEqual({
+                sources: [
+                    ['h-candidate', 1], ['z-window', 1], ['a-window', 1], ['m-window', 1], ['l-window', 1],
+                    ['grouped-history', 2],
+                ],
+                reasons: ['unknown_source', 'incomplete_history'],
+            });
+
+            // A later witness for the same source must not displace its earlier
+            // witness, even if a historical representative arrives first.
+            const later = { ...witnesses.find(row => row.source === 'z-window')!,
+                id: `${account.id}-later-z`, observedAt: new Date(2_000), createdAt: new Date(2_000) };
+            const reordered = projectUsageCoverageEvidence([later, ...witnesses.reverse()]);
+            expect.soft(reordered.reasons, `reordered enable_hashagg = ${hashAgg}`)
+                .toEqual(['unknown_source', 'incomplete_history']);
+            expect.soft(reordered.sources.map(({ source, eventCount }) => [source, eventCount]),
+                `reordered enable_hashagg = ${hashAgg}`).toEqual([
+                ['h-candidate', 1], ['z-window', 2], ['a-window', 1], ['m-window', 1], ['l-window', 1],
+                ['grouped-history', 2],
+            ]);
+        }
     });
 
     it('retains grouped native subjects and coverage under Session, project and agent filters at a tied instant', async () => {
