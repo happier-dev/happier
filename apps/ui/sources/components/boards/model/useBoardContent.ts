@@ -16,6 +16,7 @@ import { useSessionListSelectionState } from '@/hooks/session/useSessionListSele
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { buildSessionListFilterQueryHomes } from '@/components/sessions/shell/search/sessionListViewFilters';
 import { useWorkflowDefinitionLibrary, useWorkflowRunWindow, type WorkflowLibraryDefinition } from '@/components/workflows/library/workflowLibraryReads';
+import { exactWorkflowRunWindowId } from '@/sync/domains/workflows/workflowRunListActions';
 import { useWorkflowLibrarySummaries, type WorkflowLibraryRunSummary } from '@/components/workflows/library/useWorkflowLibrarySummaries';
 import { formatWorkflowDefinitionContentUnavailableReason, formatWorkflowDefinitionLibraryTitle } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -610,7 +611,8 @@ function useBoardFacts(membership: BoardMembership, homes: BoardHomes, enabled =
     }));
     const machineSourceStates = getStorage()(useShallow(state => machineMembers.map(member => readBoardMachineSourceState(state, member.ref))));
     const missingRun = runIds.some(id => !runRows.some(row => row.id === id && row.summary !== null));
-    const runWindow = useWorkflowRunWindow('all', { enabled: missingRun });
+    const exactRunWindowId = React.useMemo(() => exactWorkflowRunWindowId(runIds), [runIds]);
+    const runWindow = useWorkflowRunWindow(exactRunWindowId, { enabled: missingRun });
     const library = useWorkflowDefinitionLibrary({ enabled: workflowIds.length > 0, definitionIds: workflowIds });
     const { summaries, failedIds: failedSummaryIds } = useWorkflowLibrarySummaries(workflowIds);
     // The Run window owns paging and in-flight sharing. Continue only while the

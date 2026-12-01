@@ -121,6 +121,8 @@ function useBoardStore(bodyDemand = 'headers') {
                         for (const id of changed) {
                             const next = state.artifacts[id], old = previous.artifacts[id];
                             if (next !== old && (next?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1 || old?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1)) {
+                                if (old === undefined && next?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1
+                                    && next.bodyVersion === undefined && domain.holdsHeaderVersion(id, next.headerVersion)) continue;
                                 const membershipChanged = (next?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1) !== (old?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1);
                                 structural ||= membershipChanged;
                                 if (!membershipChanged && next?.headerVersion === old?.headerVersion

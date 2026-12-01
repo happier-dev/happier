@@ -679,6 +679,36 @@ describe('planSyncActionsFromChanges', () => {
         }
     });
 
+    it('ignores private Account rows and already-known non-workflow Artifacts when classifying workflow triggers (W8-FIN-02 W8B)', () => {
+        const privateAccountRow = planSyncActionsFromChanges([
+            buildChange({ cursor: 1, kind: 'account', entityId: '@happier/account/custom-private-row' }),
+        ]);
+        expect(changePlanner.plannedChangesAffectWorkflowTriggers(privateAccountRow)).toBe(false);
+        expect(changePlanner.plannedChangesAffectWorkflowDefinitions(privateAccountRow)).toBe(false);
+
+        const unhintedKnownNonWorkflow = planSyncActionsFromChanges([
+            buildChange({ cursor: 2, kind: 'artifact', entityId: 'known-approval-1' }),
+        ]);
+        const resolveKnownKind = (id: string) => (
+            id === 'known-approval-1' ? 'v1:other:approval_request.v1'
+                : id === 'known-workflow-1' ? 'v1:other:workflow-definition.v1'
+                : undefined
+        );
+        expect(changePlanner.plannedChangesAffectWorkflowTriggers(unhintedKnownNonWorkflow, resolveKnownKind)).toBe(false);
+        expect(changePlanner.plannedChangesAffectWorkflowDefinitions(unhintedKnownNonWorkflow, resolveKnownKind)).toBe(false);
+
+        const unhintedKnownWorkflow = planSyncActionsFromChanges([
+            buildChange({ cursor: 3, kind: 'artifact', entityId: 'known-workflow-1' }),
+        ]);
+        expect(changePlanner.plannedChangesAffectWorkflowTriggers(unhintedKnownWorkflow, resolveKnownKind)).toBe(true);
+        expect(changePlanner.plannedChangesAffectWorkflowDefinitions(unhintedKnownWorkflow, resolveKnownKind)).toBe(true);
+
+        const unhintedUnknownArtifact = planSyncActionsFromChanges([
+            buildChange({ cursor: 4, kind: 'artifact', entityId: 'brand-new-unknown' }),
+        ]);
+        expect(changePlanner.plannedChangesAffectWorkflowTriggers(unhintedUnknownArtifact, resolveKnownKind)).toBe(true);
+    });
+
     it('routes addressed Session record changes without refreshing Account settings or Session inventories', () => {
         const wake: HomeAccountChangeEvent = { serverId: 'home', changeKinds: ['account'],
             sessionSystemRecords: [{ sessionId: 'session-one', address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: 'visual' } }] };

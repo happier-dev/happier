@@ -30,6 +30,7 @@ export function createHomeHubAccountStore(input: Readonly<{
     execute(intent: HomeHubLayoutIntent): Promise<HomeHubLayoutValue>;
 }>) {
     let state: HomeHubReadState = { layout: getHomeHubDefaultLayoutV1(), status: 'loading', hasSnapshot: false, isWriting: false, pendingIntents: [] };
+    let heldRevision: Readonly<{ headerVersion: number; bodyVersion: number }> | null = null;
     let writes = 0;
     let refreshing: Promise<void> | null = null;
     let tail: Promise<void> = Promise.resolve();
@@ -41,7 +42,16 @@ export function createHomeHubAccountStore(input: Readonly<{
         state = next;
         for (const listener of listeners) listener();
     };
-    const reader = createHomeHubArtifactPortV1(input.transport, { accountId: input.accountId, shouldContinue: input.isCurrent });
+    const reader = createHomeHubArtifactPortV1(input.transport, {
+        accountId: input.accountId,
+        shouldContinue: input.isCurrent,
+        onLayout: (_layout, revision) => {
+            if (!revision) return;
+            if (!heldRevision || revision.headerVersion > heldRevision.headerVersion || revision.bodyVersion > heldRevision.bodyVersion) {
+                heldRevision = revision;
+            }
+        },
+    });
     const errorCode = (error: unknown) => error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'home_hub_unavailable';
     const refresh = () => {
         if (!input.isCurrent()) return Promise.resolve();
@@ -91,6 +101,10 @@ export function createHomeHubAccountStore(input: Readonly<{
     };
     return {
         getSnapshot: () => state,
+        holdsRevision: (observed: Readonly<{ headerVersion: number; bodyVersion?: number }>): boolean => Boolean(
+            heldRevision && heldRevision.headerVersion >= observed.headerVersion
+            && (observed.bodyVersion === undefined || heldRevision.bodyVersion >= observed.bodyVersion),
+        ),
         subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
         refresh, dispatch,
         retire() {

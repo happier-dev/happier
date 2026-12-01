@@ -242,6 +242,7 @@ describe('Board body reads', () => {
             await act(async () => { await new Promise(resolve => setTimeout(resolve, 400)); });
 
             expect(bodyReads(), requests.join(' | ')).toEqual([]);
+            expect(requests.filter(request => request === 'GET /v1/artifacts'), requests.join(' | ')).toEqual([]);
         } finally { await hook.unmount(); }
     });
 });

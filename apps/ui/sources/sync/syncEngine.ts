@@ -10,6 +10,7 @@ import { registerSyncRuntime } from './sync';
 import { ViewDemandSync, type PeripheralFeed } from './engine/viewDemandSync';
 import { readAutomationCatalogDemand, readAutomationRunHistoryDemand, readAutomationDefinitionDetailsDemand } from './domains/automations/automationReadDemand';
 import type { ArtifactSavedByV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { SESSION_MESSAGES_PAGE_SIZE, type SessionMessageV1, type SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1, isMachineProjectionChangeKindV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { repairTeamLabelEnvelopes } from './ops/teams/teamLabelEnvelopes';
@@ -14152,6 +14153,12 @@ class Sync {
                                 // to reinterpret AccountChange hints or reacting a
                                 // second time to the earlier content-free wake.
                                 const usageQuotaScope = readProviderAccountUsageChangeScopeV1(changes);
+                                const knownArtifacts = storage.getState().artifacts;
+                                const resolveKnownArtifactStoredKind = (artifactId: string): string | null => {
+                                    const artifact = knownArtifacts[artifactId];
+                                    const header = artifact?.rawHeader ?? artifact?.header;
+                                    return header && typeof header === 'object' ? tryDeriveArtifactStoredKindV1(header as Record<string, unknown>) : null;
+                                };
                                 publishHomeAccountChange(plannedServerId, changedEntityIds, {
                                     feedPageConsumed: true,
                                     sessionFollowSourceIds: plannedSessionFollowSourceIds(publishedPlan),
@@ -14162,7 +14169,7 @@ class Sync {
                                         return [[change.entityId, hint.revision]];
                                     })),
                                     changeKinds: changes.map(change => change.kind),
-                                    artifactKinds: plannedArtifactKinds(publishedPlan),
+                                    artifactKinds: plannedArtifactKinds(publishedPlan, resolveKnownArtifactStoredKind),
                                     resourceSpaceMembershipSpaceIds: publishedPlan.resourceSpaceMembershipSpaceIds,
                                     workflowSectionChanges: publishedPlan.workflowSectionChanges,
                                     reviewCommentChanges: plannedReviewCommentChanges(publishedPlan),
@@ -14172,13 +14179,13 @@ class Sync {
                                     ...(materialization?.savedSecretResourcesRefreshStarted ? { savedSecretResourcesRefreshStarted: true as const } : {}),
                                     sessionListQueryAffects: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectSessionListQuery(publishedPlan),
                                     sessionListRowFacets: plannedSessionListRowMembershipFacets(publishedPlan),
-                                    profileCatalogAffects: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectProfileCatalog(publishedPlan),
+                                    profileCatalogAffects: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectProfileCatalog(publishedPlan, resolveKnownArtifactStoredKind),
                                     publicProfileAffects: publishedPlan.invalidate.publicProfile,
-                                    workflowTriggersAffect: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectWorkflowTriggers(publishedPlan),
-                                    workflowDefinitionsAffect: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectWorkflowDefinitions(publishedPlan),
-                                    workflowPluginSourcesAffect: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectWorkflowPluginSources(publishedPlan),
+                                    workflowTriggersAffect: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectWorkflowTriggers(publishedPlan, resolveKnownArtifactStoredKind),
+                                    workflowDefinitionsAffect: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectWorkflowDefinitions(publishedPlan, resolveKnownArtifactStoredKind),
+                                    workflowPluginSourcesAffect: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectWorkflowPluginSources(publishedPlan, resolveKnownArtifactStoredKind),
                                     automationRunsAffect: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectAutomationRuns(publishedPlan),
-                                    ...(materialization?.workflowRunsMaterialized ? {} : { workflowDefinitionAutomationIds: plannedWorkflowDefinitionAutomationIds(publishedPlan) }),
+                                    ...(materialization?.workflowRunsMaterialized ? {} : { workflowDefinitionAutomationIds: plannedWorkflowDefinitionAutomationIds(publishedPlan, resolveKnownArtifactStoredKind) }),
                                     machineResourcesAffect: plannedChangesAffectMachineResources(publishedPlan),
                                     teamSharedResourcesAffect: plannedChangesAffectTeamSharedResources(publishedPlan),
                                     managedMachineInventoryAffect: plannedChangesAffectManagedMachineInventory(publishedPlan),

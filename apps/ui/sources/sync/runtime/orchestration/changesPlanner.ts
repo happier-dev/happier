@@ -1072,13 +1072,24 @@ export function plannedReviewCommentChanges(planned: PlannedChangeActions): read
 
 /** The existing focused Home fanout consumes this decision, not copied key/hint classifiers. */
 /** A partial page cannot exclude a kind whose retained change has no classification. */
-export function plannedArtifactKinds(planned: PlannedChangeActions): readonly string[] | undefined {
+export function plannedArtifactKinds(
+    planned: PlannedChangeActions,
+    resolveKnownArtifactStoredKind?: (artifactId: string) => string | null | undefined,
+): readonly string[] | undefined {
     const kinds = new Set<string>();
     for (const change of planned.changes) {
         if (change.kind !== 'artifact') continue;
         const changedKinds = readArtifactKindsChangeHintV1(change.hint);
-        if (changedKinds === null) return undefined;
-        for (const kind of changedKinds) kinds.add(kind);
+        if (changedKinds !== null) {
+            for (const kind of changedKinds) kinds.add(kind);
+            continue;
+        }
+        const knownStoredKind = resolveKnownArtifactStoredKind?.(change.entityId);
+        if (knownStoredKind) {
+            kinds.add(knownStoredKind);
+            continue;
+        }
+        return undefined;
     }
     return kinds.size > 0 ? [...kinds].sort() : undefined;
 }
@@ -1097,27 +1108,38 @@ export function homeAccountChangeAffectsResourceSpaceMembership(event: HomeAccou
     return event.changeKinds?.includes('account') === true && event.entityIds?.includes('session-organization') === true;
 }
 
+/** Settings document or coarse Account invalidation, excluding protocol-owned private Account rows. */
+function plannedAccountSettingsDocumentChanged(planned: PlannedChangeActions): boolean {
+    return planned.invalidate.settings && planned.changes.some(change =>
+        change.kind === 'account' && !isPrivateAccountRowEntityId(change.entityId));
+}
+
 /**
  * Profiles are Profile rows, the legacy Settings source, their saved secrets and launch-profile
  * Artifacts. An Artifact row of another known kind (Runs, Discussions, documents) cannot change
  * them; rows without kind hints stay conservative.
  */
-export function plannedChangesAffectProfileCatalog(planned: PlannedChangeActions): boolean {
+export function plannedChangesAffectProfileCatalog(
+    planned: PlannedChangeActions,
+    resolveKnownArtifactStoredKind?: (artifactId: string) => string | null | undefined,
+): boolean {
     // The catalog reads the Settings document (its legacy source), not other private Account rows.
-    const settingsDocument = planned.invalidate.settings && planned.changes.some(change =>
-        change.kind === 'account' && !isPrivateAccountRowEntityId(change.entityId));
-    if (settingsDocument || planned.invalidate.savedSecretResources
+    if (plannedAccountSettingsDocumentChanged(planned) || planned.invalidate.savedSecretResources
         || planned.changes.some(change => change.kind === 'account' && isProfileCatalogAccountChangeEntityIdV1(change.entityId))) return true;
-    return plannedArtifactChangesMayBeKind(planned, launchProfileArtifactSharingAdapterV1.kind);
+    return plannedArtifactChangesMayBeKind(planned, launchProfileArtifactSharingAdapterV1.kind, resolveKnownArtifactStoredKind);
 }
 
 /** A saved workflow's Artifact kind, from the protocol's sharing owner. */
 const WORKFLOW_DEFINITION_ARTIFACT_KIND = workflowDefinitionArtifactSharingAdapterV1.kind;
 
 /** Whether a planned Artifact row can be of this kind; a row without kind hints can be any kind. */
-function plannedArtifactChangesMayBeKind(planned: PlannedChangeActions, kind: string): boolean {
+function plannedArtifactChangesMayBeKind(
+    planned: PlannedChangeActions,
+    kind: string,
+    resolveKnownArtifactStoredKind?: (artifactId: string) => string | null | undefined,
+): boolean {
     if (!planned.invalidate.artifacts) return false;
-    const changedKinds = plannedArtifactKinds(planned);
+    const changedKinds = plannedArtifactKinds(planned, resolveKnownArtifactStoredKind);
     return artifactKindsMayIncludeKindV1(changedKinds, [kind]);
 }
 
@@ -1183,9 +1205,12 @@ export function plannedChangesAffectAutomationRuns(planned: PlannedChangeActions
  * The only Artifact a trigger names is a saved workflow (`TriggerTargetV1`), so Run, Discussion and document rows
  * cannot change one; rows without kind hints stay conservative.
  */
-export function plannedChangesAffectWorkflowTriggers(planned: PlannedChangeActions): boolean {
-    if (planned.changes.some(isAutomationDefinitionChangeV1) || planned.invalidate.settings || planned.invalidate.profile
-        || plannedArtifactChangesMayBeKind(planned, WORKFLOW_DEFINITION_ARTIFACT_KIND)
+export function plannedChangesAffectWorkflowTriggers(
+    planned: PlannedChangeActions,
+    resolveKnownArtifactStoredKind?: (artifactId: string) => string | null | undefined,
+): boolean {
+    if (planned.changes.some(isAutomationDefinitionChangeV1) || plannedAccountSettingsDocumentChanged(planned) || planned.invalidate.profile
+        || plannedArtifactChangesMayBeKind(planned, WORKFLOW_DEFINITION_ARTIFACT_KIND, resolveKnownArtifactStoredKind)
         || planned.invalidate.savedSecretResources || planned.unsupportedChanges.length > 0) return true;
     return planned.changes.some(change => {
         if (change.kind === 'share' || change.kind === 'machineRecipientAccess') return true;
@@ -1209,13 +1234,16 @@ export function accountChangeKindsAffectWorkflowTriggers(changeKinds: readonly s
  * and the scheduler's source-status row change none of them. Settings and profile can change the
  * Machine-contributed sources, which is the separate plugin-source fact below.
  */
-export function plannedChangesAffectWorkflowDefinitions(planned: PlannedChangeActions): boolean {
+export function plannedChangesAffectWorkflowDefinitions(
+    planned: PlannedChangeActions,
+    resolveKnownArtifactStoredKind?: (artifactId: string) => string | null | undefined,
+): boolean {
     // A saved definition is a `workflow-definition.v1` Artifact: Runs, Discussions and documents are not.
-    if (plannedArtifactChangesMayBeKind(planned, WORKFLOW_DEFINITION_ARTIFACT_KIND) || planned.invalidate.savedSecretResources
+    if (plannedArtifactChangesMayBeKind(planned, WORKFLOW_DEFINITION_ARTIFACT_KIND, resolveKnownArtifactStoredKind) || planned.invalidate.savedSecretResources
         || planned.unsupportedChanges.length > 0) return true;
     if (planned.changes.some(isAutomationDefinitionChangeV1)) return true;
     return plannedChangesAffectWorkflowTriggers({ ...planned, invalidate: { ...planned.invalidate,
-        settings: false, profile: false, artifacts: false } });
+        settings: false, profile: false, artifacts: false } }, resolveKnownArtifactStoredKind);
 }
 
 /** Precise unrelated kinds cannot change saved definitions, triggers or access. */
@@ -1228,16 +1256,22 @@ export function accountChangeKindsAffectWorkflowDefinitions(changeKinds: readonl
  * The Automation ids when Automation rows are the only saved-definition change. Each library row
  * carries its triggers' Automation ids, so the library re-reads only the rows that show them.
  */
-export function plannedWorkflowDefinitionAutomationIds(planned: PlannedChangeActions): readonly string[] | undefined {
+export function plannedWorkflowDefinitionAutomationIds(
+    planned: PlannedChangeActions,
+    resolveKnownArtifactStoredKind?: (artifactId: string) => string | null | undefined,
+): readonly string[] | undefined {
     const ids = planned.changes.filter(isAutomationDefinitionChangeV1).map(change => change.entityId);
     if (ids.length === 0 || plannedChangesAffectWorkflowDefinitions({ ...planned,
         changes: planned.changes.filter(change => change.kind !== 'automation'),
-        invalidate: { ...planned.invalidate, automations: false } })) return undefined;
+        invalidate: { ...planned.invalidate, automations: false } }, resolveKnownArtifactStoredKind)) return undefined;
     return [...new Set(ids)];
 }
 
-export function plannedChangesAffectWorkflowPluginSources(planned: PlannedChangeActions): boolean {
-    return plannedChangesAffectWorkflowDefinitions(planned) || planned.invalidate.machines
+export function plannedChangesAffectWorkflowPluginSources(
+    planned: PlannedChangeActions,
+    resolveKnownArtifactStoredKind?: (artifactId: string) => string | null | undefined,
+): boolean {
+    return plannedChangesAffectWorkflowDefinitions(planned, resolveKnownArtifactStoredKind) || planned.invalidate.machines
         || planned.invalidate.settings || planned.invalidate.profile;
 }
 

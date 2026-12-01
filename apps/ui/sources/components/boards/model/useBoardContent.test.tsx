@@ -1148,4 +1148,38 @@ describe('Board shared Run filter membership', () => {
             .toEqual(['waiting-you', 'waiting-agent', 'finished-you']));
         expect(fullHook.getCurrent().complete).toBe(true);
     });
+
+    it('fetches hand-picked workflow runs via exact runIds instead of draining all workflow-storage pages (W8-FIN-01 W8B)', async () => {
+        const pickedWaiting = createWorkflowRunSummaryFixture({ id: 'picked-run-1', startedBy: 'user',
+            invocationAttentionRequired: true, attentionRequired: true });
+        const exactPage = await boardRunStoragePage([pickedWaiting]);
+        const pagedAll1 = { ...(await boardRunStoragePage([])), nextCursor: 'page-2' };
+        const pagedAll2 = { ...(await boardRunStoragePage([])), nextCursor: 'page-3' };
+        const pagedAll3 = await boardRunStoragePage([pickedWaiting]);
+        const requestedFilters: Array<Record<string, unknown>> = [];
+        runAnswer.mockImplementation(input => {
+            const req = (input && typeof input === 'object' && 'request' in input
+                ? (input as { request?: Record<string, unknown> }).request : undefined) ?? {};
+            requestedFilters.push(req);
+            if (Array.isArray(req.runIds)) return { body: exactPage };
+            if (req.cursor === 'page-2') return { body: pagedAll2 };
+            if (req.cursor === 'page-3') return { body: pagedAll3 };
+            return { body: pagedAll1 };
+        });
+        const board: WorkBoardV1 = {
+            ...createWorkBoardV1({ id: 'pinned-picked-runs', name: 'Pinned picked runs' }),
+            pinnedInSessions: true,
+            source: {
+                picked: [
+                    { kind: 'workflow_run', qualifiedId: { serverId: homes.activeServerId!, id: 'picked-run-1' } },
+                    { kind: 'workflow_run', qualifiedId: { serverId: homes.activeServerId!, id: 'missing-run-2' } },
+                ],
+                sections: [],
+            },
+        };
+        const pinnedHook = await renderHook(() => useBoardLiveSummary(board, { needsYouOnly: true }));
+        await waitForHomeGovernance(() => expect(pinnedHook.getCurrent().needYou).toBe(1));
+        expect(requestedFilters).toHaveLength(1);
+        expect(requestedFilters[0]?.runIds).toEqual(['missing-run-2', 'picked-run-1']);
+    });
 });

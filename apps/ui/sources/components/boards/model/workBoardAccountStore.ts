@@ -142,6 +142,12 @@ export function createWorkBoardAccountStore(transport: WorkBoardArtifactTranspor
         isBoardWritableByOthers: (id: string): boolean | undefined => writableBoards.get(id),
         getBoards: () => boards,
         getSummaries: () => summaries,
+        holdsHeaderVersion: (id: string, headerVersion: number): boolean => {
+            const current = headers.get(id);
+            if (current && current.headerVersion >= headerVersion) return true;
+            const held = revisions.get(id);
+            return Boolean(held && held.headerVersion >= headerVersion);
+        },
         getReadState: () => readState,
         getBoardReadState: (id: string): WorkBoardReadState => readState.status !== 'ready' ? readState
             : bodyReadStates.get(id) ?? (!summaries.some(board => board.id === id) ? readState : UNREAD_BOARD),
