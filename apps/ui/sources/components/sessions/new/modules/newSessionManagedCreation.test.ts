@@ -400,7 +400,7 @@ describe('New managed durable workflow continuation', () => {
 function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promise<void>; enrolled?: boolean; failed?: boolean; setupFails?: boolean; setupSucceeds?: boolean; custodianAccountId?: string; denyCrossMachine?: boolean; preset?: ManagedMachinePresetV1; accountExecution?: boolean;
     requesterConsent?: boolean; trustBeforeConsent?: boolean; administratorAsk?: boolean; serverId?: string; homeId?: string;
     unreadableMachine?: boolean;
-    actionFailure?: Readonly<{ actionId: string; error: Error }>;
+    actionFailure?: Readonly<{ actionId: string; error: Error; once?: boolean }>;
     agentStartFailure?: { code: string; machineId: string; agentId: string };
     agentUpdate?: import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1').SessionAgentUpdateNoticeV1;
     createConfirmation?: boolean; pairingReview?: 'admitted' | 'absent' | 'forged' | 'unrelated';
@@ -436,6 +436,7 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
         ...(input.machineSetup ? { preset: { id: 'preset', revision: 4, contentEncryptionMode: 'plain' as const }, machineSetup: input.machineSetup } : {}) };
     let pendingAcquireCommit: Promise<void> | undefined;
     let acquireCommitted = false;
+    let actionFailure = input.actionFailure;
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({
         resolveAgentStartContext: async () => ({ caller: { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 },
             baseline: { machineId: 'parent-machine', directory: '/work' }, roles: {}, ledSubtreeSessionIds: [],
@@ -478,7 +479,11 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
         machineManagedInstallationRespond: createManagedMachineInstallationRespond(),
         managedMachineAction: async request => {
             actions.push(request);
-            if (request.actionId === input.actionFailure?.actionId) throw input.actionFailure.error;
+            if (request.actionId === actionFailure?.actionId) {
+                const { error, once } = actionFailure;
+                if (once) actionFailure = undefined;
+                throw error;
+            }
             if (request.actionId === 'machines.managed.acquire' && input.losesAcquireResponse) {
                 acceptedAcquireRequestId = request.context.actionRequestId;
                 if (typeof input.losesAcquireResponse === 'object') {
@@ -1471,16 +1476,70 @@ describe('composer Sandbox pre-warm', () => {
             expect(boundary.actions.some(value => value.actionId === 'machines.managed.delete')).toBe(false);
             if (cancelRace === 'enroll') {
                 expect(confirm.mock.calls[0]?.[2]).toMatchObject({ cancelText: t('common.keep'), confirmText: t('common.delete') });
+            } else if (cancelRace === 'conflict') {
+                expect(confirm).toHaveBeenCalledWith(t('common.error'), expect.stringContaining(launch.name), {
+                    cancelText: t('common.cancel'), confirmText: t('common.delete'),
+                });
             } else {
                 expect(confirm).not.toHaveBeenCalled();
             }
-            if (cancelRace === 'conflict') {
-                expect(alert).toHaveBeenCalledWith(t('common.error'), t('managedMachines.prewarm.cleanupFailed'));
-            } else {
-                expect(alert).not.toHaveBeenCalled();
-            }
+            expect(alert).not.toHaveBeenCalled();
         } finally { confirm.mockRestore(); alert.mockRestore(); }
     });
+    it('offers reviewed Delete when reading a known Sandbox fails during cleanup', async () => {
+        const { Modal } = await import('@/modal');
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        try {
+            const boundary = transport({ enrolled: true, settlePrewarm: true,
+                actionFailure: { actionId: 'machines.managed.get', error: new Error('network unavailable'), once: true } });
+            const prewarm = startManagedMachinePrewarm({ ...boundary.runInput(), enabled: true })!;
+            expect(await prewarm.acquisition).toMatchObject({ managedId: 'paid' });
+            await prewarm.abandon();
+            expect(confirm).toHaveBeenNthCalledWith(1, t('common.error'), expect.stringContaining(launch.name), {
+                cancelText: t('common.cancel'), confirmText: t('common.delete'),
+            });
+            expect(confirm.mock.calls[0]?.[1]).toContain(t('managedMachines.prewarm.cleanupFailed'));
+            expect(boundary.actions.filter(value => value.actionId === 'machines.managed.delete'))
+                .toMatchObject([{ input: { homeId: 'home', managedId: 'paid', expectedRevision: 1, reviewedDependencies: true } }]);
+            expect(boundary.readMachine().allocation).toBe('confirmed-absent');
+            expect(alert).not.toHaveBeenCalled();
+        } finally { confirm.mockRestore(); alert.mockRestore(); }
+    });
+
+    it('shows a named alert when both Acquire and cleanup lose their responses', async () => {
+        const { Modal } = await import('@/modal');
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        try {
+            const boundary = transport({ losesAcquireResponse: 'accepted', settlePrewarm: true,
+                actionFailure: { actionId: 'machines.managed.get', error: new Error('network unavailable') } });
+            const prewarm = startManagedMachinePrewarm({ ...boundary.runInput(), enabled: true })!;
+            expect(await prewarm.acquisition).toBeNull();
+            await prewarm.abandon();
+            expect(alert).toHaveBeenCalledWith(t('common.error'), expect.stringContaining(launch.name));
+            expect(alert.mock.calls[0]?.[1]).toContain(t('managedMachines.prewarm.cleanupFailed'));
+            expect(confirm).not.toHaveBeenCalled();
+            expect(boundary.actions.map(value => value.actionId)).toEqual(['machines.managed.acquire', 'machines.managed.get']);
+        } finally { confirm.mockRestore(); alert.mockRestore(); }
+    });
+
+    it('shows the named cleanup alert without offering Delete again when reviewed Delete fails', async () => {
+        const { Modal } = await import('@/modal');
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        try {
+            const boundary = transport({ enrolled: true, settlePrewarm: true,
+                actionFailure: { actionId: 'machines.managed.delete', error: new Error('network unavailable') } });
+            const prewarm = startManagedMachinePrewarm({ ...boundary.runInput(), enabled: true })!;
+            await prewarm.acquisition;
+            await prewarm.abandon();
+            expect(boundary.actions.filter(value => value.actionId === 'machines.managed.delete')).toHaveLength(1);
+            expect(confirm).toHaveBeenCalledTimes(2);
+            expect(alert).toHaveBeenCalledWith(t('common.error'), expect.stringContaining(launch.name));
+        } finally { confirm.mockRestore(); alert.mockRestore(); }
+    });
+
     it.each([false, true])('offers Keep or reviewed Delete after enrollment (Delete: %s)', async shouldDelete => {
         const { Modal } = await import('@/modal');
         const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(shouldDelete).mockResolvedValueOnce(true);
@@ -1492,7 +1551,9 @@ describe('composer Sandbox pre-warm', () => {
             expect(await prewarm?.acquisition).toMatchObject({ managedId: 'paid' });
             now.mockReturnValue(15_000);
             await prewarm?.abandon();
-            expect(confirm.mock.calls[0]?.[2]).toMatchObject({ cancelText: t('common.keep'), confirmText: t('common.delete') });
+            expect(confirm).toHaveBeenNthCalledWith(1, t('managedMachines.prewarm.finished'), launch.name, {
+                cancelText: t('common.keep'), confirmText: t('common.delete'),
+            });
             expect(boundary.actions.filter(value => value.actionId === 'machines.managed.cancel')).toEqual([]);
             expect(boundary.actions.some(value => value.actionId === 'machines.managed.delete')).toBe(shouldDelete);
             expect(boundary.readMachine().enrolledMachineId).toBe(shouldDelete ? undefined : 'guest');

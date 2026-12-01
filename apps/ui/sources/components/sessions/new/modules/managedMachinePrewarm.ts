@@ -9,7 +9,7 @@ import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import type { ManagedAcquireResponseRecovery } from '@/sync/api/machines/managedMachineAccountHome';
-import type { ManagedMachineAcquisitionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { readManagedMachineSelectionName, type ManagedMachineAcquisitionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createFrontDoorActionExecute, type FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
@@ -109,17 +109,18 @@ export function startManagedMachinePrewarm(
     const recover = () => read({ homeId: seed.selection.homeId, creationRequestId: seed.requestId });
     const recoverForDismissal = async () => {
         const retained = await recover();
-        if (retained || !acquireRecovery.resume) return retained;
+        if (retained) return { managedId: retained.id, machine: retained };
+        if (!acquireRecovery.resume) return null;
         // A missing snapshot can precede the original commit. Join the exact
         // issued request before deciding whether there is a row to cancel.
         const replay = await settleApproval(await acquireRecovery.resume(), 'machines.managed.acquire', seed.requestId);
         const outcome = classifyHomeActionOutcome(replay);
         if (outcome.kind === 'completed') {
             const { managedId } = ManagedMachineActionOutputSchemasV1['machines.managed.acquire'].parse(outcome.result);
-            return read({ homeId: seed.selection.homeId, managedId });
+            return { managedId };
         }
         const machine = await recover();
-        if (machine) return machine;
+        if (machine) return { managedId: machine.id, machine };
         throw new Error(outcome.kind === 'failed' ? homeDomainFailureCode(outcome.failure) : 'approval_required');
     };
     const resumeForSend = async () => {
@@ -133,7 +134,11 @@ export function startManagedMachinePrewarm(
 
     const abandon = () => {
         if (abandoned) return abandoned;
+        const sandboxName = readManagedMachineSelectionName(draft);
+        const cleanupFailedMessage = () => [sandboxName, t('managedMachines.prewarm.cleanupFailed')].filter(Boolean).join('\n\n');
+        let lastKnownResult: ManagedMachineAcquisitionDraft | null = null;
         abandoned = acquisition.then(async known => {
+            lastKnownResult = known;
             const dispatchedAt = startedAt;
             if (dispatchedAt === undefined) return;
             let guestMayExist = false;
@@ -143,12 +148,11 @@ export function startManagedMachinePrewarm(
                 // observed window from acquire dispatch, conditional on allocation.
                 wastedGuestSeconds: guestMayExist ? Math.max(0, Date.now() - dispatchedAt) / 1000 : 0,
             });
-            let result: ManagedMachineAcquisitionDraft | null;
             try {
                 const recovered = !known && acquireUnacknowledged ? await recoverForDismissal() : null;
-                result = known ?? (recovered && { ...seed, managedId: recovered.id });
-                if (!result?.managedId) return;
-                const target = { homeId: result.selection.homeId, managedId: result.managedId };
+                if (recovered) lastKnownResult = { ...seed, managedId: recovered.managedId };
+                if (!lastKnownResult?.managedId) return;
+                const target = { homeId: lastKnownResult.selection.homeId, managedId: lastKnownResult.managedId };
                 const cancel = async (expectedIntentRevision: number) => {
                     const outcome = classifyHomeActionOutcome(await execute.confirmed('machines.managed.cancel', {
                         ...target, expectedIntentRevision,
@@ -156,7 +160,7 @@ export function startManagedMachinePrewarm(
                     if (outcome.kind === 'completed') return null;
                     return outcome.kind === 'failed' ? homeDomainFailureCode(outcome.failure) : 'approval_required';
                 };
-                let machine = recovered ?? await read(target);
+                let machine = recovered?.machine ?? await read(target);
                 if (!machine) return;
                 guestMayExist = machine.allocation === 'may-exist' || machine.allocation === 'bound';
                 if (machine.creationState !== 'active') return;
@@ -175,10 +179,19 @@ export function startManagedMachinePrewarm(
                     }
                 }
             } finally { report(); }
-            if (!await Modal.confirm(t('managedMachines.prewarm.finished'), undefined, {
+            if (await Modal.confirm(t('managedMachines.prewarm.finished'), sandboxName, {
                 cancelText: t('common.keep'), confirmText: t('common.delete'),
-            })) return;
-
+            })) return lastKnownResult;
+        }).catch(async () => {
+            if (!lastKnownResult?.managedId) {
+                Modal.alert(t('common.error'), cleanupFailedMessage());
+                return;
+            }
+            if (await Modal.confirm(t('common.error'), cleanupFailedMessage(), {
+                cancelText: t('common.cancel'), confirmText: t('common.delete'),
+            })) return lastKnownResult;
+        }).then(async result => {
+            if (!result) return;
             let reviewed: boolean | undefined;
             const deletion = await runManagedMachineCreation({
                 draft, scope, executeAction: executeWithApproval, acquisition: { ...result, operation: undefined },
@@ -189,7 +202,7 @@ export function startManagedMachinePrewarm(
             });
             if (deletion.kind === 'failed' && reviewed !== false) throw new Error(deletion.code);
         }).catch(() => {
-            Modal.alert(t('common.error'), t('managedMachines.prewarm.cleanupFailed'));
+            Modal.alert(t('common.error'), cleanupFailedMessage());
         });
         return abandoned;
     };
