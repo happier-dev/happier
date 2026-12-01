@@ -4,12 +4,11 @@ import type { DiscussionAttentionFactsV1 } from '@happier-dev/protocol/discussio
 import { getActivePrismaRuntime } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { filterDiscussionsWithCurrentReadAccessInTx } from "./access";
-import { countUnreadMentionsInTx, countUnreadMessagesInTx, type DiscussionCursorRow } from "./projection";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { DISCUSSION_DEFAULT_PAGE_SIZE_V1, DISCUSSION_MAX_PAGE_SIZE_V1, type DiscussionAttentionQueryV1,
     type DiscussionAttentionResponseV1 } from '@happier-dev/protocol/discussions/api';
 import { discussionCandidateIdsSql, readDiscussionAttentionAccessInTx } from './access';
-import { DISCUSSION_MESSAGE_SELECT, discussionUnreadMessageAuthorSql, type AdmittedDiscussionMessageRow, type DiscussionMessageActors, type DiscussionMessageRow } from './projection';
+import { countUnreadSummariesForAccountsInTx, countUnreadSummaryInTx, DISCUSSION_MESSAGE_SELECT, discussionUnreadMessageAuthorSql, type AdmittedDiscussionMessageRow, type DiscussionCursorRow, type DiscussionMessageActors, type DiscussionMessageRow } from './projection';
 import { projectDiscussionsForViewerInTx, projectReadableMessageGroupsInTx } from './queries';
 import { decodeDiscussionListCursorV1, encodeDiscussionListCursorV1 } from './pagination';
 import { admitArtifactEditProposalDecisionDocInTx } from '@/app/artifacts/artifactEditProposalService';
@@ -192,7 +191,7 @@ export async function loadDiscussionAttentionForAccounts(params: Readonly<{
  * composes one read.
  *
  * The whole candidate page is resolved set-wise: one access read, one latest
- * activity grouping, one cursor read, and two unread groupings per Account. The
+ * activity grouping, one cursor read, and batched unread counts. The
  * badge count and the initial attention page both call this without a Session
  * page in hand — a per-Session loop there would issue several round trips for
  * every Session an Account tracks, on the hottest personal paths there are.
@@ -248,9 +247,11 @@ async function loadDiscussionAttentionRowsForAccountsInTx(tx: Tx, params: Readon
         select: { accountId: true, discussionId: true, lastReadSeq: true },
     });
 
+    const counts = await countUnreadSummariesForAccountsInTx(tx, cursorRows.filter(row =>
+        readableByAccount.get(row.accountId)?.has(row.discussionId)));
     for (const accountId of accountIds) {
-        result.set(accountId, await projectDiscussionAttentionForAccountInTx(tx, {
-            accountId, discussions, cursorRows, readable: readableByAccount.get(accountId) ?? new Set<string>(),
+        result.set(accountId, projectDiscussionAttentionForAccount({
+            discussions, counts: counts.get(accountId), readable: readableByAccount.get(accountId) ?? new Set<string>(),
             groupBy: params.groupBy,
         }));
     }
@@ -258,13 +259,12 @@ async function loadDiscussionAttentionRowsForAccountsInTx(tx: Tx, params: Readon
 }
 
 /** One cursor/access derivation, grouped by resource or by Session for its list adapter. */
-async function projectDiscussionAttentionForAccountInTx(tx: Tx, input: Readonly<{
-    accountId: string;
+function projectDiscussionAttentionForAccount(input: Readonly<{
     discussions: readonly Readonly<{ id: string; anchorSessionId: string | null; lastMessageAt: Date }>[];
-    cursorRows: readonly Readonly<{ accountId: string; discussionId: string; lastReadSeq: number }>[];
+    counts?: ReadonlyMap<string, { unreadCount: number; unreadMentionCount: number }>;
     readable: ReadonlySet<string>;
-    groupBy?: "session" | "discussion";
-}>): Promise<Map<string, DiscussionAttentionFactsV1>> {
+    groupBy: "session" | "discussion";
+}>): Map<string, DiscussionAttentionFactsV1> {
     const targetByDiscussion = new Map<string, string>();
     const latestActivityByTarget = new Map<string, number>();
     for (const row of input.discussions) {
@@ -276,24 +276,15 @@ async function projectDiscussionAttentionForAccountInTx(tx: Tx, input: Readonly<
             row.lastMessageAt.getTime(),
         ));
     }
-    const cursors: DiscussionCursorRow[] = [];
-    for (const row of input.cursorRows) {
-        if (row.accountId !== input.accountId || !targetByDiscussion.has(row.discussionId)) continue;
-        cursors.push({ discussionId: row.discussionId, lastReadSeq: row.lastReadSeq });
-    }
-    const unread = await countUnreadMessagesInTx(tx, { viewerAccountId: input.accountId, cursors });
-    const mentions = await countUnreadMentionsInTx(tx, { viewerAccountId: input.accountId, cursors });
-
     // Each group counts unread conversations and accumulates their mentions.
     const unreadConversations = new Map<string, number>();
     const unreadMentions = new Map<string, number>();
-    const add = (into: Map<string, number>, discussionId: string, amount: number) => {
+    for (const [discussionId, count] of input.counts ?? []) {
         const targetId = targetByDiscussion.get(discussionId);
-        if (targetId === undefined) return;
-        into.set(targetId, (into.get(targetId) ?? 0) + amount);
-    };
-    for (const [discussionId, count] of unread) if (count > 0) add(unreadConversations, discussionId, 1);
-    for (const [discussionId, count] of mentions) if (count > 0) add(unreadMentions, discussionId, count);
+        if (targetId === undefined) continue;
+        unreadConversations.set(targetId, (unreadConversations.get(targetId) ?? 0) + 1);
+        unreadMentions.set(targetId, (unreadMentions.get(targetId) ?? 0) + count.unreadMentionCount);
+    }
 
     const perTarget = new Map<string, DiscussionAttentionFactsV1>();
     for (const targetId of new Set(targetByDiscussion.values())) {
@@ -432,9 +423,10 @@ export async function loadDiscussionSessionFactsForAccountInTx(tx: Tx, params: R
     const activeDiscussions = discussions.filter(row => row.archivedAt === null && readable?.has(row.id));
     const cursorRows = activeDiscussions.length === 0 ? [] : await tx.discussionReadState.findMany({
         where: { accountId: params.accountId, discussionId: { in: activeDiscussions.map(row => row.id) } },
-        select: { accountId: true, discussionId: true, lastReadSeq: true },
+        select: { discussionId: true, lastReadSeq: true },
     });
-    return { participation: facts, attention: await projectDiscussionAttentionForAccountInTx(tx, {
-        accountId: params.accountId, discussions: activeDiscussions, cursorRows, readable: readable ?? new Set<string>(),
+    const counts = await countUnreadSummaryInTx(tx, params.accountId, cursorRows);
+    return { participation: facts, attention: projectDiscussionAttentionForAccount({
+        discussions: activeDiscussions, counts, readable: readable ?? new Set<string>(), groupBy: "session",
     }) };
 }

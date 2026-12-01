@@ -11,7 +11,7 @@ import { createPresentUserSessionAccessAuthentication } from '@/app/session/acce
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { archiveDiscussion, createDiscussion, postDiscussionMessage, restoreDiscussion } from './mutations';
 import { getDiscussion, listDiscussions, readDiscussionMessages } from './queries';
-import { readDiscussionAttention } from './attentionFacts';
+import { loadFirstClassDiscussionAttentionForAccountsInTx, readDiscussionAttention } from './attentionFacts';
 import { resolveDiscussionDocSourcesInTx, type DiscussionDocSource } from './docPassages';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -216,6 +216,50 @@ export function discussionReadCostContracts() {
         expect(untracked.result).toMatchObject({ ok: true, value: { discussion: { lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0 } } });
         expect(untracked.statements.filter(({ sql }) => isUnreadAggregate(sql))).toHaveLength(0);
         expect({ cursorReads, aggregates: aggregates.length }).toEqual({ cursorReads: 1, aggregates: 1 });
+    });
+
+    it('aggregates unread and mention counts once across Accounts with different private cursors', async () => {
+        const owner = await account(), member = await account(), current = await account(), revoked = await account();
+        const [discussionId] = await seedDiscussions(owner.id, 1);
+        await db.discussionGrant.createMany({ data: [member, current].map(recipient => ({
+            discussionId, principalKind: 'account', accountId: recipient.id, createdByAccountId: owner.id, accessLevel: 'view',
+        })) });
+        const posts = [
+            { authorAccountId: owner.id, mention: current.id },
+            { authorAccountId: member.id, mention: owner.id },
+            { authorAccountId: owner.id, mention: member.id },
+        ];
+        await db.discussionMessage.createMany({ data: posts.map(({ authorAccountId }, i) => ({
+            discussionId, seq: i + 1, localId: randomUUID(), authorAccountId, requestEqualityEvidenceV1: evidence, content: body,
+        })) });
+        const messages = await db.discussionMessage.findMany({ where: { discussionId }, orderBy: { seq: 'asc' } });
+        await db.discussionMessageMention.createMany({ data: messages.map((message, i) => ({
+            messageId: message.id, accountId: posts[i]!.mention,
+        })) });
+        await db.discussion.update({ where: { id: discussionId }, data: { messageSeq: messages.length } });
+        await db.discussionReadState.createMany({ data: [
+            { discussionId, accountId: owner.id, lastReadSeq: 0 },
+            { discussionId, accountId: member.id, lastReadSeq: 1 },
+            { discussionId, accountId: current.id, lastReadSeq: 3 },
+            { discussionId, accountId: revoked.id, lastReadSeq: 0 },
+        ] });
+        const discussions = await db.discussion.findMany({ where: { id: discussionId },
+            select: { id: true, anchorSessionId: true, lastMessageAt: true } });
+        const read = (accountIds: readonly string[]) => sqlProfile.measure(() => inReadSnapshot(tx =>
+            loadFirstClassDiscussionAttentionForAccountsInTx(tx, { accountIds, discussions, authentication })));
+        const one = await read([owner.id]);
+        const several = await read([owner.id, member.id, current.id, revoked.id]);
+        expect(several.result.get(owner.id)).toEqual(one.result.get(owner.id));
+        for (const actor of [owner, member]) {
+            expect(several.result.get(actor.id)?.get(discussionId)).toMatchObject({ unreadConversationCount: 1, unreadMentionCount: 1 });
+        }
+        expect(several.result.get(current.id)?.get(discussionId)).toMatchObject({ unreadConversationCount: 0, unreadMentionCount: 0 });
+        expect(several.result.get(revoked.id)?.has(discussionId)).toBe(false);
+        const aggregateCount = (profile: typeof several) => profile.statements.filter(({ sql }) =>
+            /COUNT\(/i.test(sql) && /["`]DiscussionMessage["`]/i.test(sql)).length;
+        const aggregates = { one: aggregateCount(one), several: aggregateCount(several) };
+        console.info('DISCUSSION_MULTI_ACCOUNT_UNREAD', JSON.stringify(aggregates));
+        expect(aggregates).toEqual({ one: 1, several: 1 });
     });
 
     it.each(['R3-08', 'R3-15'] as const)('%s posts with an exact audience and no message refetch', async finding => {

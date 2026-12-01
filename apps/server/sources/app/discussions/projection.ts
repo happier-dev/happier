@@ -7,8 +7,8 @@ import { type SessionMessageAccountActorV1 } from '@happier-dev/protocol/session
 import { resolveDiscussionAudiencesInTx, type DiscussionContext } from './access';
 import { DiscussionAnchorV1Schema, DiscussionReplyTargetV1Schema } from '@happier-dev/protocol/discussions/replyTargets';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { getActivePrismaRuntime } from "@/storage/prisma";
-import { prismaRuntime as sql } from '@/storage/prisma';
+import { getDbProviderFromEnv, prismaRuntime as sql } from '@/storage/prisma';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { discussionJsonText, discussionSqlName as name } from './readSql';
 import type { Tx } from "@/storage/inTx";
 import type { Prisma } from '@prisma/client';
@@ -404,91 +404,71 @@ export async function loadDiscussionViewerFactsInTx(tx: Tx, params: Readonly<{
 
 export type DiscussionCursorRow = Readonly<{ discussionId: string; lastReadSeq: number }>;
 
-/**
- * Unread excludes the viewer's own direct human posts, which are never news to
- * their author. An Agent-produced row on the viewer's execution Account is not a
- * self-send and therefore still counts.
- *
- * The predicate is written positively so an erased (`NULL`) author still counts:
- * `NOT (author = viewer AND producer IS NULL)` would evaluate to `NULL` for those
- * rows and silently drop them.
- */
-export function discussionUnreadMessagesWhere(params: Readonly<{
-    viewerAccountId: string;
-    cursors: readonly DiscussionCursorRow[];
-}>): Prisma.DiscussionMessageWhereInput {
-    return { AND: [{ OR: buildBeyondCursorPredicates(params.cursors) }, {
-        OR: [{ authorAccountId: { not: params.viewerAccountId } }, { authorAccountId: null },
-            { producerV1: { not: getActivePrismaRuntime().DbNull } }],
-    }] };
-}
-
-/** Author arm of unread attention. The query joins the viewer's cursor and sequence range separately. */
-export function discussionUnreadMessageAuthorSql(viewerAccountId: string): Prisma.Sql {
+/** Exclude the viewer's direct posts while retaining Agent posts and erased authors. */
+export function discussionUnreadMessageAuthorSql(viewerAccountId: string | Prisma.Sql): Prisma.Sql {
     return sql.sql`(m.${name('authorAccountId')} <> ${viewerAccountId} OR m.${name('authorAccountId')} IS NULL
         OR m.${name('producerV1')} IS NOT NULL)`;
 }
 
+type DiscussionUnreadCounts = Readonly<{ unreadCount: number; unreadMentionCount: number }>;
+type DiscussionUnreadCountRow = { discussionId: string; unreadCount: bigint | number; unreadMentionCount: bigint | number };
+
+function discussionUnreadCountsSql(viewerAccountId: string | Prisma.Sql): Prisma.Sql {
+    return sql.sql`COUNT(*) AS ${name('unreadCount')},
+        COUNT(CASE WHEN EXISTS (
+            SELECT 1 FROM ${name('DiscussionMessageMention')} mention
+            WHERE mention.${name('messageId')} = m.${name('id')} AND mention.${name('accountId')} = ${viewerAccountId}
+        ) THEN 1 END) AS ${name('unreadMentionCount')}`;
+}
+
+function projectDiscussionUnreadCounts(row: DiscussionUnreadCountRow): DiscussionUnreadCounts {
+    return { unreadCount: Number(row.unreadCount), unreadMentionCount: Number(row.unreadMentionCount) };
+}
+
 /** The summary's two counters share the same admitted cursor ranges and message scan. */
-async function countUnreadSummaryInTx(tx: Tx, viewerAccountId: string, cursors: readonly DiscussionCursorRow[]) {
-    if (cursors.length === 0) return new Map<string, { unreadCount: number; unreadMentionCount: number }>();
-    const ranges = cursors.map(({ discussionId, lastReadSeq }) =>
-        sql.sql`(m.${name('discussionId')} = ${discussionId} AND m.${name('seq')} > ${lastReadSeq})`);
-    const groups = await tx.$queryRaw<{ discussionId: string; unreadCount: bigint | number; unreadMentionCount: bigint | number }[]>(sql.sql`
-        SELECT m.${name('discussionId')}, COUNT(*) AS ${name('unreadCount')},
-            COUNT(CASE WHEN EXISTS (
-                SELECT 1 FROM ${name('DiscussionMessageMention')} mention
-                WHERE mention.${name('messageId')} = m.${name('id')} AND mention.${name('accountId')} = ${viewerAccountId}
-            ) THEN 1 END) AS ${name('unreadMentionCount')}
-        FROM ${name('DiscussionMessage')} m
-        WHERE (${sql.join(ranges, ' OR ')}) AND ${discussionUnreadMessageAuthorSql(viewerAccountId)}
-        GROUP BY m.${name('discussionId')}`);
-    return new Map(groups.map(group => [group.discussionId, {
-        unreadCount: Number(group.unreadCount), unreadMentionCount: Number(group.unreadMentionCount),
-    }]));
+export async function countUnreadSummaryInTx(tx: Tx, viewerAccountId: string, cursors: readonly DiscussionCursorRow[]) {
+    const result = new Map<string, DiscussionUnreadCounts>();
+    for (const chunk of portableQueryChunks({ values: cursors, bindingsPerValue: 2, fixedBindings: 2 })) {
+        const ranges = chunk.map(({ discussionId, lastReadSeq }) =>
+            sql.sql`(m.${name('discussionId')} = ${discussionId} AND m.${name('seq')} > ${lastReadSeq})`);
+        const groups = await tx.$queryRaw<DiscussionUnreadCountRow[]>(sql.sql`
+            SELECT m.${name('discussionId')}, ${discussionUnreadCountsSql(viewerAccountId)}
+            FROM ${name('DiscussionMessage')} m
+            WHERE (${sql.join(ranges, ' OR ')}) AND ${discussionUnreadMessageAuthorSql(viewerAccountId)}
+            GROUP BY m.${name('discussionId')}`);
+        for (const group of groups) result.set(group.discussionId, projectDiscussionUnreadCounts(group));
+    }
+    return result;
 }
 
-export async function countUnreadMessagesInTx(tx: Tx, params: Readonly<{
-    viewerAccountId: string;
-    cursors: readonly DiscussionCursorRow[];
-}>): Promise<ReadonlyMap<string, number>> {
-    const counts = new Map<string, number>();
-    if (params.cursors.length === 0) return counts;
-    const groups = await tx.discussionMessage.groupBy({
-        by: ["discussionId"],
-        where: discussionUnreadMessagesWhere(params),
-        _count: { _all: true },
-    });
-    for (const group of groups) counts.set(group.discussionId, group._count._all);
-    return counts;
-}
-
-/** Sparse mention rows beyond the established cursor; absence never replays history. */
-export async function countUnreadMentionsInTx(tx: Tx, params: Readonly<{
-    viewerAccountId: string;
-    cursors: readonly DiscussionCursorRow[];
-}>): Promise<ReadonlyMap<string, number>> {
-    const counts = new Map<string, number>();
-    if (params.cursors.length === 0) return counts;
-    const groups = await tx.discussionMessage.groupBy({
-        by: ["discussionId"],
-        where: {
-            AND: [
-                discussionUnreadMessagesWhere(params),
-                { mentions: { some: { accountId: params.viewerAccountId } } },
-            ],
-        },
-        _count: { _all: true },
-    });
-    for (const group of groups) counts.set(group.discussionId, group._count._all);
-    return counts;
-}
-
-function buildBeyondCursorPredicates(cursors: readonly DiscussionCursorRow[]) {
-    return cursors.map((cursor) => ({
-        discussionId: cursor.discussionId,
-        seq: { gt: cursor.lastReadSeq },
-    }));
+/** These cursors have already passed current read access for their exact Account and Discussion. */
+export async function countUnreadSummariesForAccountsInTx(tx: Tx, cursors: readonly (DiscussionCursorRow & { accountId: string })[]) {
+    const result = new Map<string, Map<string, DiscussionUnreadCounts>>();
+    const account = sql.sql`tracked.${name('accountId')}`;
+    const cursorType = sql.raw(getDbProviderFromEnv(process.env, 'postgres') === 'mysql' ? 'SIGNED' : 'BIGINT');
+    for (const chunk of portableQueryChunks({ values: cursors, bindingsPerValue: 3, compoundSelectsPerValue: 1 })) {
+        const ranges = chunk.map(({ accountId, discussionId, lastReadSeq }) =>
+            sql.sql`SELECT ${accountId}, ${discussionId}, CAST(${lastReadSeq} AS ${cursorType})`);
+        const groups = await tx.$queryRaw<(DiscussionUnreadCountRow & { accountId: string })[]>(sql.sql`
+            WITH tracked (${name('accountId')}, ${name('discussionId')}, ${name('lastReadSeq')}) AS (
+                ${sql.join(ranges, ' UNION ALL ')}
+            )
+            SELECT ${account}, m.${name('discussionId')}, ${discussionUnreadCountsSql(account)}
+            FROM ${name('DiscussionMessage')} m
+            JOIN tracked ON m.${name('discussionId')} = tracked.${name('discussionId')}
+                AND m.${name('seq')} > tracked.${name('lastReadSeq')}
+            WHERE ${discussionUnreadMessageAuthorSql(account)}
+            GROUP BY ${account}, m.${name('discussionId')}`);
+        for (const group of groups) {
+            let counts = result.get(group.accountId);
+            if (!counts) {
+                counts = new Map();
+                result.set(group.accountId, counts);
+            }
+            counts.set(group.discussionId, projectDiscussionUnreadCounts(group));
+        }
+    }
+    return result;
 }
 
 export function projectDiscussionSummaryV1(params: Readonly<{
