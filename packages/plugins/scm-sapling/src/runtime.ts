@@ -25,6 +25,7 @@ function resolveMaxOutputBytes(inputMaxOutputBytes: number | undefined): number 
 export function runSaplingCommand(input: Readonly<{
     cwd: string;
     args: readonly string[];
+    env?: Readonly<Record<string, string | undefined>>;
     timeoutMs?: number;
     stdin?: string;
     maxOutputBytes?: number;
@@ -36,6 +37,7 @@ export function runSaplingCommand(input: Readonly<{
     }, {
         cwd: input.cwd,
         args: input.args,
+        env: input.env,
         timeoutMs: input.timeoutMs,
         stdin: input.stdin,
         maxOutputBytes: resolveMaxOutputBytes(input.maxOutputBytes),
