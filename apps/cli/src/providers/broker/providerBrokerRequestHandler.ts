@@ -123,7 +123,7 @@ export type ProviderBrokerApplicationStreamLifetime = Readonly<{
         sourceRevision: string;
         sourceCatalog?: ProviderSourceModelCatalog;
         /** The member the Home admitted this request against. */
-        admittedSourceMember?: TeamCredentialSourceMemberV1;
+        admittedSource?: Readonly<{ sourceMember: TeamCredentialSourceMemberV1; sourceMemberKey: string }>;
     }>): Promise<Readonly<{ access: ManagedProviderEndpointHttpAccess; sourceMemberKey: string }>
         | Extract<ProviderBrokerRequestHandlerResult, { ok: false }> | null>;
     /** Releases this stream's joined view. The operation keeps serving its

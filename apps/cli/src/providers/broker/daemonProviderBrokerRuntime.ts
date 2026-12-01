@@ -200,7 +200,10 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
   const lifetimeController = new AbortController();
   let bindingKey: string | null = null;
   let projectionPromise: Promise<Awaited<ReturnType<TeamCredentialBrokerSourceOwner['acquire']>> | null> | null = null;
-  let currentPoolSource: Extract<Awaited<ReturnType<TeamCredentialBrokerSourceOwner['acquire']>>, { ok: true }> | null = null;
+  let currentPoolSource: Readonly<{
+    acquired: Extract<TeamCredentialBrokerSourceAcquireResult, { ok: true }>;
+    resourceRevision: number;
+  }> | null = null;
   let poolRefreshChain: Promise<void> = Promise.resolve();
   let selectedResult: Readonly<{ access: ManagedProviderEndpointHttpAccess; sourceMemberKey: string }> | null = null;
   let retired = false;
@@ -220,7 +223,7 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
     closeInFlight ??= (async () => {
       await poolRefreshChain.catch(() => undefined);
       if (currentPoolSource) {
-        const acquired = currentPoolSource;
+        const { acquired } = currentPoolSource;
         currentPoolSource = null;
         await releaseProjection(acquired);
         return;
@@ -241,8 +244,9 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
   };
 
   return Object.freeze({
-    async acquireSource({ source, resourceId, brokerMachineId, operation, expectedResourceRevision, application, modelId, sourceRevision, sourceCatalog, admittedSourceMember }) {
+    async acquireSource({ source, resourceId, brokerMachineId, operation, expectedResourceRevision, application, modelId, sourceRevision, sourceCatalog, admittedSource }) {
       if (retired) return null;
+      const admittedSourceMember = admittedSource?.sourceMember;
       // Home checks this admitted job's activity at each request. The model
       // remains a request fact evaluated against its admitted policy; the
       // source projection belongs to this exact operation and application.
@@ -263,6 +267,18 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
         let result: Awaited<ReturnType<ProviderBrokerApplicationStreamLifetime['acquireSource']>> = null;
         const refresh = async (): Promise<void> => {
           if (retired) return;
+          const current = currentPoolSource;
+          // Home admitted this request. A live join to that exact member and
+          // resource revision can serve it without reopening custody.
+          if (admittedSource && current?.resourceRevision === expectedResourceRevision
+            && current.acquired.sourceMemberKey === admittedSource.sourceMemberKey
+            && current.acquired.projection.isCurrent()) {
+            result = Object.freeze({
+              access: current.acquired.projection.access,
+              sourceMemberKey: current.acquired.sourceMemberKey,
+            });
+            return;
+          }
           let acquired = await input.sourceOwner.acquire({
             source,
             resourceId,
@@ -285,10 +301,10 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
           // admitted with A after this refresh has failed.
           if (acquired && !acquired.ok
             && acquired.sourceOpenFailureReason === 'managed_custody_unavailable'
-            && currentPoolSource && !currentPoolSource.projection.isCurrent()) {
+            && currentPoolSource && !currentPoolSource.acquired.projection.isCurrent()) {
             const previous = currentPoolSource;
             currentPoolSource = null;
-            await releaseProjection(previous).catch(() => undefined);
+            await releaseProjection(previous.acquired).catch(() => undefined);
             if (retired) return;
             acquired = await input.sourceOwner.acquire({
               source,
@@ -317,8 +333,8 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
             return;
           }
           const previous = currentPoolSource;
-          currentPoolSource = acquired;
-          if (previous) await releaseProjection(previous);
+          currentPoolSource = { acquired, resourceRevision: expectedResourceRevision };
+          if (previous) await releaseProjection(previous.acquired);
           result = Object.freeze({
             access: acquired.projection.access,
             sourceMemberKey: acquired.sourceMemberKey,
@@ -555,7 +571,7 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
           application: request.authority.payload.application,
           modelId: request.requestFacts.modelId,
           sourceRevision: request.expectedSourceRevision,
-          admittedSourceMember: selectedMember.sourceMember,
+          admittedSource: selectedMember,
         }));
       if (!selected) return unavailable;
       if ('reasonCode' in selected) return selected;

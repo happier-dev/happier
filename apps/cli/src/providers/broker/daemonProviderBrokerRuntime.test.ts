@@ -2974,6 +2974,25 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     expect(target.custody.retire).not.toHaveBeenCalled();
   });
 
+  it('reuses the current Pool custody on one stream after each request is admitted', async () => {
+    const admitRequest = vi.fn<Parameters<typeof startTarget>[0]>()
+      .mockImplementationOnce(async request => ({ ...admittedFor(request), source: connectedPoolSource }))
+      .mockImplementationOnce(async request => ({ ...admittedFor(request), source: connectedPoolSource }))
+      .mockImplementationOnce(async () => ({ ok: false as const, reasonCode: 'resource_forbidden' as const }));
+    const target = await startTarget(admitRequest, {
+      pool: { source: connectedPoolSource, currentMember: () => 'source-account' },
+    });
+
+    const [first, second, refused] = await target.inferOnOneStream([{}, {}, {}]);
+
+    expect(first).toContain('HTTP/1.1 200 OK');
+    expect(second).toContain('HTTP/1.1 200 OK');
+    expect(refused).toContain('HTTP/1.1 403');
+    expect(admitRequest).toHaveBeenCalledTimes(3);
+    expect(target.upstreamHits()).toBe(2);
+    expect(target.custody.acquire).toHaveBeenCalledOnce();
+  });
+
   it('forwards a Pool request with the member the Home admitted when the Pool rotates before acquisition', async () => {
     let poolMember = 'account-a';
     const admitted: string[] = [];
