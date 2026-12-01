@@ -336,6 +336,49 @@ describe('web shell Docked composer', () => {
     await act(async () => screen.unmount());
   });
 
+  // R9 UN P1-1: the folded dock stays mounted (its document stays readable) but must not redraw the New Session
+  // screen for every navigation or window resize while it is hidden.
+  it('keeps the folded composer still across navigation and resize while hidden', async () => {
+    const { createCommittedFiberRenderCounter, readTestRendererRoot } = await import('@/dev/testkit/performance/committedFiberCounts');
+    const { NewSessionScreen } = await import('../NewSessionScreen');
+    await account.restore({ settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' } });
+    const counter = createCommittedFiberRenderCounter();
+    let root: ReturnType<typeof readTestRendererRoot> | undefined;
+    const measured = () => <React.Profiler id="docked" onRender={() => { if (root) counter.onCommitRoot(root()); }}>
+      <Journey />
+    </React.Profiler>;
+    const screen = await renderScreen(measured());
+    root = readTestRendererRoot(screen.tree.root);
+    await screen.pressByTestIdAsync('open-dock');
+    const input = () => screen.tree.root.findAllByProps({ testID: 'new-session-composer-input' })
+      .find((node) => typeof node.props.onChangeText === 'function' && typeof node.props.value === 'string');
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(input()).toBeDefined();
+    }, { timeout: 10_000 });
+    await act(async () => input()!.props.onChangeText('Keep this folded draft'));
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(iconButton(screen, 'new-session-docked-collapse')).toHaveLength(1);
+    }, { timeout: 10_000 });
+    await act(async () => iconButton(screen, 'new-session-docked-collapse')[0]!.props.onPress());
+    expect(screen.findAllHostsByTestId('new-session-docked-pill')).toHaveLength(1);
+    await act(async () => {});
+
+    counter.start();
+    for (const pathname of ['/inbox', '/settings/appearance', '/']) {
+      boundary.pathname = pathname;
+      await screen.update(measured());
+    }
+    boundary.width = 1280;
+    await screen.update(measured());
+    await act(async () => {});
+    const hidden = counter.read();
+    counter.stop();
+    expect(hidden.rendersFor(NewSessionScreen)).toBe(0);
+    await act(async () => screen.unmount());
+  });
+
   it('folds to its pill when Open takes the person to the Session it started, uncovering that Session composer', async () => {
     const { screen, state } = await openDockedDraft('Start this in the dock');
     boundary.push.mockClear();

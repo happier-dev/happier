@@ -337,8 +337,10 @@ function DockedComposer({ shown }: Readonly<{ shown: boolean }>) {
     const dockWidth = storedWidth === null ? composerWidth : Math.min(columnWidth, Math.max(minWidth, storedWidth));
     // The frost clears within the page column: it never spills over the navigation column or a side panel.
     const sideRoom = Math.max(0, (pane.width - dockWidth) / 2);
-    const card = <Animated.View onLayout={entrance.onComposerLayout} style={entrance.style}>
-        <AtmosphereBandBoundary.Provider value={bandBoundary}>
+    // The seat follows the route, the window and the bar under it; the card's content does not. One element per
+    // content input lets a seat-only render (a navigation or resize, also while folded) stop at the card's frame
+    // instead of redrawing the New Session screen.
+    const cardContent = React.useMemo(() => <AtmosphereBandBoundary.Provider value={bandBoundary}>
         <NewSessionEmbeddedHostProvider host={host}>
             <AgentInputPopoverWidthContext.Provider value="window">
                 <ComposerBannerCollapseProvider key={draftId}>
@@ -346,8 +348,8 @@ function DockedComposer({ shown }: Readonly<{ shown: boolean }>) {
                 </ComposerBannerCollapseProvider>
             </AgentInputPopoverWidthContext.Provider>
         </NewSessionEmbeddedHostProvider>
-        </AtmosphereBandBoundary.Provider>
-    </Animated.View>;
+        </AtmosphereBandBoundary.Provider>, [bandBoundary, draftId, host]);
+    const card = <Animated.View onLayout={entrance.onComposerLayout} style={entrance.style}>{cardContent}</Animated.View>;
     const dock = <View
         ref={composerRef}
         testID="new-session-docked-host"
