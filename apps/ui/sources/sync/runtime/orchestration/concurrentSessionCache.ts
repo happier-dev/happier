@@ -123,6 +123,7 @@ import { registerExternalSessionStatusDemandTransport } from './externalSessions
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import {
     schedulePushTokenReconciliation,
+    schedulePushTokenReconciliationForHome,
     startPushTokenReconciliation,
     stopPushTokenReconciliation,
 } from '@/sync/engine/account/syncAccount';
@@ -1527,7 +1528,7 @@ async function connectManagedServer(
         // Reachability returning does not make this Home's rows current: the observation stays at
         // its last published phase until a real list observation lands and flips it to `ready`.
         if (previousPhase !== 'online') {
-            schedulePushTokenReconciliation();
+            schedulePushTokenReconciliationForHome(entry.id);
         }
 
         if (!entry.socketSupervisor) {
@@ -1585,7 +1586,6 @@ async function connectManagedServer(
                     const parsedAccountUpdate = accountUpdate ? UpdateContainerSchema.safeParse(raw) : null;
                     let accountEvent: HomeAccountChangeEvent | undefined;
                     if (accountUpdate) {
-                        schedulePushTokenReconciliation();
                         if (parsedAccountUpdate?.success && (parsedAccountUpdate.data.body.t === 'account-change'
                             || parsedAccountUpdate.data.body.t === 'account-settings-changed')) {
                             const wake = parsedAccountUpdate.data.body;
@@ -1594,6 +1594,9 @@ async function connectManagedServer(
                                 parsedAccountUpdate.data);
                         } else {
                             accountEvent = publishHomeAccountChangeForRouting(entry.id);
+                        }
+                        if (accountEvent.accountSettingsAffects) {
+                            schedulePushTokenReconciliationForHome(entry.id);
                         }
                     }
                     const impact = classifyConcurrentSessionCacheUpdate(raw, accountEvent);
@@ -2216,7 +2219,7 @@ export function startConcurrentSessionCacheSync(): void {
             }
         }
         scheduleReconcile();
-        schedulePushTokenReconciliation();
+        schedulePushTokenReconciliationForHome(event.serverId, event.kind === 'credentials_removed');
     });
 
     networkAllowedUnsubscribe = subscribeServerReachabilityNetworkAllowed((allowed) => {

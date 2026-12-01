@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
 
+import { createPlainAccountEncryptionCurrentnessHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createServerAccountConnectionProbeHttpResponse } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+
 const mocks = vi.hoisted(() => ({
     registerPushToken: vi.fn(),
     deletePushToken: vi.fn(),
     getCredentialsForServerUrl: vi.fn(),
     readPushPermission: vi.fn(),
+    appLog: vi.fn(),
     credentialMutationListeners: new Set<(event: Readonly<{
         kind: 'credentials_set' | 'credentials_removed';
         serverId: string;
@@ -24,7 +28,7 @@ vi.mock('@/config', () => ({
 }));
 
 vi.mock('@/log', () => ({
-    log: { log: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    log: { log: mocks.appLog, warn: vi.fn(), error: vi.fn() },
 }));
 
 vi.mock('@/activity/notifications/permission/pushNotificationAccess', () => ({
@@ -43,10 +47,12 @@ vi.mock('@/sync/api/session/apiPush', () => ({
 
 vi.mock('@/sync/runtime/connectivity/serverReachabilityRuntimeFetch', () => ({
     runtimeFetchWithServerReachability: async (params: { url: string }) => {
-        if (params.url.endsWith('/v1/account/encryption')) {
-            return Response.json({ mode: 'plain', updatedAt: 1 });
-        }
-        if (params.url.endsWith('/v2/account/settings')) {
+        const pathname = new URL(params.url).pathname;
+        const probe = createServerAccountConnectionProbeHttpResponse(pathname)
+            ?? createPlainAccountEncryptionCurrentnessHttpResponse(pathname);
+        if (probe) return probe;
+        if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+        if (pathname === '/v2/account/settings') {
             return Response.json({
                 content: { t: 'plain', v: {} },
                 version: 1,
@@ -71,6 +77,10 @@ vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
         },
     });
 });
+
+const tokenPrefix = [btoa(JSON.stringify({ alg: 'none' })), btoa(JSON.stringify({ sub: 'account-a' }))].join('.');
+const homeToken = tokenPrefix + '.signature';
+const rotatedHomeToken = tokenPrefix + '.rotated-signature';
 
 const profiles = [
     {
@@ -164,6 +174,7 @@ async function flushSchedulerTurn(): Promise<void> {
 
 describe('device-level push token reconciliation lifecycle', () => {
     beforeEach(() => {
+        mocks.appLog.mockClear();
         mocks.registerPushToken.mockReset();
         mocks.deletePushToken.mockReset();
         mocks.getCredentialsForServerUrl.mockReset();
@@ -172,7 +183,7 @@ describe('device-level push token reconciliation lifecycle', () => {
             ok: true as const,
             permission: { granted: true, status: 'granted', canAskAgain: true },
         });
-        mocks.getCredentialsForServerUrl.mockResolvedValue({ token: 'home-a-token', secret: 's' });
+        mocks.getCredentialsForServerUrl.mockResolvedValue({ token: homeToken });
         mocks.registerPushToken.mockResolvedValue(undefined);
         mocks.deletePushToken.mockResolvedValue(undefined);
         mocks.credentialMutationListeners.clear();
@@ -191,9 +202,9 @@ describe('device-level push token reconciliation lifecycle', () => {
         schedulePushTokenReconciliation();
 
         await flushSchedulerTurn();
-        expect(mocks.registerPushToken).toHaveBeenCalledTimes(1);
+        expect(mocks.registerPushToken, JSON.stringify(mocks.appLog.mock.calls)).toHaveBeenCalledTimes(1);
         expect(mocks.registerPushToken).toHaveBeenCalledWith(
-            { token: 'home-a-token', secret: 's' },
+            { token: homeToken },
             'ExponentPushToken[device]',
             expect.objectContaining({
                 apiEndpoint: 'https://home-a.example.test',
@@ -214,7 +225,7 @@ describe('device-level push token reconciliation lifecycle', () => {
 
         await vi.waitFor(() => expect(mocks.registerPushToken).toHaveBeenCalledTimes(1));
         await flushSchedulerTurn();
-        expect(mocks.registerPushToken).toHaveBeenCalledTimes(1);
+        expect(mocks.registerPushToken, JSON.stringify(mocks.appLog.mock.calls)).toHaveBeenCalledTimes(1);
     });
 
     it('schedules a run when a Home credential mutation arrives after mount', async () => {
@@ -222,15 +233,18 @@ describe('device-level push token reconciliation lifecycle', () => {
 
         startConcurrentSessionCacheSync();
         await flushSchedulerTurn();
-        expect(mocks.registerPushToken).toHaveBeenCalledTimes(1);
+        expect(mocks.registerPushToken, JSON.stringify(mocks.appLog.mock.calls)).toHaveBeenCalledTimes(1);
         mocks.registerPushToken.mockClear();
 
         expect(mocks.credentialMutationListeners.size).toBeGreaterThan(0);
+        mocks.getCredentialsForServerUrl.mockResolvedValue({ token: rotatedHomeToken });
         for (const listener of mocks.credentialMutationListeners) {
-            listener({ kind: 'credentials_set', serverId: 'server-a', serverUrl: 'https://home-a.example' });
+            listener({ kind: 'credentials_set', serverId: profiles[0]!.serverIdentityId, serverUrl: profiles[0]!.serverUrl });
         }
 
-        await vi.waitFor(() => expect(mocks.registerPushToken).toHaveBeenCalledTimes(1));
+        await vi.waitFor(() => expect(mocks.registerPushToken).toHaveBeenCalledWith(
+            { token: rotatedHomeToken }, 'ExponentPushToken[device]', expect.anything(),
+        ));
     });
 
     it('coalesces device attention policy writes into one enrollment reconciliation', async () => {
@@ -238,16 +252,17 @@ describe('device-level push token reconciliation lifecycle', () => {
 
         startConcurrentSessionCacheSync();
         await flushSchedulerTurn();
-        expect(mocks.registerPushToken).toHaveBeenCalledTimes(1);
+        expect(mocks.registerPushToken, JSON.stringify(mocks.appLog.mock.calls)).toHaveBeenCalledTimes(1);
         mocks.registerPushToken.mockClear();
+        mocks.readPushPermission.mockClear();
 
         saveDeviceAttentionPolicy('include_preview');
         saveDeviceAttentionPolicy('status_only');
 
+        await vi.waitFor(() => expect(mocks.readPushPermission).toHaveBeenCalledTimes(1));
         await flushSchedulerTurn();
-        expect(mocks.registerPushToken).toHaveBeenCalledTimes(1);
-        await flushSchedulerTurn();
-        expect(mocks.registerPushToken).toHaveBeenCalledTimes(1);
+        expect(mocks.readPushPermission).toHaveBeenCalledTimes(1);
+        expect(mocks.registerPushToken).not.toHaveBeenCalled();
     });
 
     it('does not reconcile a device attention policy write after the lifecycle stops', async () => {

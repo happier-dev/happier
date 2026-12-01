@@ -337,7 +337,8 @@ export async function handleUpdateAccountSocketUpdate(params: {
         // The socket carries the full document: catalog wakes for this write read it here, not over HTTP.
         if (settingsScope) retainAccountSettingsRawSnapshot(settingsScope, paramsForSettings.version, opened.raw);
         if (pushWasEnabled !== isExpoPushNotificationChannelEnabled(normalizedSettings)) {
-            schedulePushTokenReconciliation();
+            if (settingsScope) schedulePushTokenReconciliationForHome(settingsScope.serverId);
+            else schedulePushTokenReconciliation();
         }
         log.log(
             paramsForSettings.source === 'v2'
@@ -513,9 +514,17 @@ export async function unregisterPushTokenForHomeBestEffort(params: Readonly<{
     }
 }
 
+type RegisteredDevicePushHome = Readonly<{
+    credential: string;
+    token: string;
+    url: string;
+}>;
+let registeredDevicePushHomes = new Map<string, RegisteredDevicePushHome>();
+
 export async function registerPushTokenIfAvailable(params: {
     credentials?: AuthCredentials | null;
     log: { log: (message: string) => void };
+    serverIds?: ReadonlySet<string>;
     getAccountSettings?: () => unknown;
     getLocalSettings?: () => unknown;
     getHomeAccountSettings?: (
@@ -525,6 +534,7 @@ export async function registerPushTokenIfAvailable(params: {
 }): Promise<void> {
     const { log } = params;
     if (Platform.OS === 'web') return;
+    const confirmedRegistrations = registeredDevicePushHomes;
 
     const readAccountSettingsProjection = params.getAccountSettings
         ? () => ({ settings: params.getAccountSettings?.(), scope: null })
@@ -537,6 +547,7 @@ export async function registerPushTokenIfAvailable(params: {
         return;
     }
     if (!permission.permission.granted) {
+        confirmedRegistrations.clear();
         clearActivityNotificationContext();
         const tokens = loadExpoPushTokensToUnregister();
         let cleanupFailed = false;
@@ -572,16 +583,27 @@ export async function registerPushTokenIfAvailable(params: {
     }
 
     try {
-        const profiles = listServerProfiles();
         const token = tokenOutcome.token;
         const previousState = loadRegisteredExpoPushTokenState();
-        if (previousState.current && previousState.current !== token) {
-            clearActivityNotificationContext();
+        if (previousState.current !== token) {
+            confirmedRegistrations.clear();
+            if (previousState.current) clearActivityNotificationContext();
         }
         const cleanupPendingToken = previousState.current && previousState.current !== token
             ? previousState.current
             : previousState.cleanupPending;
         saveExpoPushTokenGeneration({ current: token, cleanupPending: cleanupPendingToken });
+        const allProfiles = listServerProfiles();
+        const knownIds = new Set(allProfiles.map(resolveServerProfileScopeId));
+        for (const id of confirmedRegistrations.keys()) {
+            if (!knownIds.has(id)) confirmedRegistrations.delete(id);
+        }
+        // A rotated device token and unfinished cleanup affect every Home.
+        const requested = params.serverIds;
+        const profiles = requested && previousState.current === token && !cleanupPendingToken
+            ? allProfiles.filter(profile => [...requested].some(id =>
+                areServerProfileIdentifiersEquivalent(resolveServerProfileScopeId(profile), id)))
+            : allProfiles;
 
         let activeServerId: string | null = null;
         try {
@@ -603,7 +625,10 @@ export async function registerPushTokenIfAvailable(params: {
             const serverCredentials = await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, {
                 serverId: profileScopeId,
             }).catch(() => null);
-            if (!serverCredentials) return;
+            if (!serverCredentials) {
+                confirmedRegistrations.delete(profileScopeId);
+                return;
+            }
             didProcessAnyHome = true;
 
             let settingsScope: AccountSettingsScope | null = null;
@@ -662,6 +687,7 @@ export async function registerPushTokenIfAvailable(params: {
                 }
 
                 if (!isExpoPushNotificationChannelEnabled(homeSettings)) {
+                    confirmedRegistrations.delete(profileScopeId);
                     log.log(`Push notifications disabled for Home ${profile.serverUrl}; skipping push token registration`);
                     const cleanedCurrentToken = await deletePushTokenThroughHomeTransport({
                         credentials: serverCredentials,
@@ -714,24 +740,35 @@ export async function registerPushTokenIfAvailable(params: {
                         ...registrationBasis,
                         knownAccountSettings: homeSettings,
                     })) return;
-                    await registerPushTokenApi(serverCredentials, token, {
-                        serverId: profileScopeId,
-                        apiEndpoint: transport.canonicalServerUrl,
-                        runtimeOrigin: transport.runtimeOrigin,
-                        clientServerUrl: transport.canonicalServerUrl,
-                        retry: 'none',
-                    });
+                    const previousRegistration = confirmedRegistrations.get(profileScopeId);
+                    const registration = {
+                        credential: serverCredentials.token, token,
+                        url: transport.canonicalServerUrl,
+                    };
+                    const alreadyRegistered = previousRegistration?.credential === registration.credential
+                        && previousRegistration.token === registration.token
+                        && previousRegistration.url === registration.url;
+                    if (!alreadyRegistered) {
+                        await registerPushTokenApi(serverCredentials, token, {
+                            serverId: profileScopeId,
+                            apiEndpoint: transport.canonicalServerUrl,
+                            runtimeOrigin: transport.runtimeOrigin,
+                            clientServerUrl: transport.canonicalServerUrl,
+                            retry: 'none',
+                        });
+                    }
                     const currentHomeSettings = await readCurrentHomeSettings();
                     if (!await isPushRegistrationStillCurrent({
                         ...registrationBasis,
                         knownAccountSettings: currentHomeSettings,
                     })) {
-                        // The just-created row is compensatable, but a prior
-                        // token may still be registered on this Home. Keep the
+                        // Withdraw the token on this Home if its registration
+                        // is no longer current. A prior token may still be there. Keep the
                         // device-level cleanup hint until a later cycle can
                         // re-establish exact-Home consent/currentness and
                         // complete every outstanding withdrawal.
                         didEnabledRegistrationFail = true;
+                        confirmedRegistrations.delete(profileScopeId);
                         const compensated = await deletePushTokenThroughHomeTransport({
                             credentials: serverCredentials,
                             token,
@@ -740,6 +777,7 @@ export async function registerPushTokenIfAvailable(params: {
                         didTokenCleanupFail = didTokenCleanupFail || !compensated;
                         return;
                     }
+                    confirmedRegistrations.set(profileScopeId, registration);
                     didRegisterAnyServer = true;
                     if (cleanupPendingToken && cleanupPendingToken !== token) {
                         const cleanedPendingToken = await deletePushTokenThroughHomeTransport({
@@ -749,9 +787,8 @@ export async function registerPushTokenIfAvailable(params: {
                         });
                         didTokenCleanupFail = didTokenCleanupFail || !cleanedPendingToken;
                     }
-                    // The exact row this cycle just registered is the only row this
-                    // device may enroll, and only while its Home consent, credential
-                    // and permission are still the ones this cycle decided on.
+                    // Native enrollment requires this device's exact row and
+                    // current Home consent, credential and permission.
                     const featureSnapshot = await refreshAuthenticatedServerFeaturesSnapshot({
                         credentials: serverCredentials,
                         serverId: profileScopeId,
@@ -789,7 +826,12 @@ export async function registerPushTokenIfAvailable(params: {
                             if (accountSettings == null) return null;
                             return { accountSettings, localSettings: readLocalSettings() };
                         },
-                        scheduleReconciliation: schedulePushTokenReconciliation,
+                        scheduleReconciliation: () => schedulePushTokenReconciliationForHome(profileScopeId),
+                        ...(alreadyRegistered ? { onMissingRegistration: () => {
+                            if (confirmedRegistrations.get(profileScopeId) !== registration) return;
+                            confirmedRegistrations.delete(profileScopeId);
+                            schedulePushTokenReconciliationForHome(profileScopeId);
+                        } } : {}),
                         isStillCurrent: () => isPushRegistrationStillCurrent({
                             ...registrationBasis,
                             knownAccountSettings: currentHomeSettings,
@@ -830,7 +872,8 @@ export async function registerPushTokenIfAvailable(params: {
 let devicePushReconcilerStarted = false;
 let devicePushReconcileTimer: ReturnType<typeof setTimeout> | null = null;
 let devicePushReconcileInFlight = false;
-let devicePushReconcileAgain = false;
+// null means the next pass covers all Homes.
+let pendingDevicePushHomes: Set<string> | null = new Set();
 let expoPushTokenChangeUnsubscribe: (() => void) | null = null;
 let expoPushTokenChangeSubscriptionStart: Promise<void> | null = null;
 
@@ -855,19 +898,18 @@ function ensureExpoPushTokenChangeSubscription(): void {
 async function runDevicePushTokenReconciliation(): Promise<void> {
     if (!devicePushReconcilerStarted || devicePushReconcileInFlight) return;
     devicePushReconcileInFlight = true;
+    const homes = pendingDevicePushHomes;
+    pendingDevicePushHomes = new Set();
     try {
         if (!__DEV__ || config.enableDevPushTokenRegistration === true) {
-            await registerPushTokenIfAvailable({ credentials: null, log: appLog });
+            await registerPushTokenIfAvailable({ credentials: null, log: appLog, serverIds: homes ?? undefined });
         }
     } catch (error) {
         const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
         appLog.log(`Failed to reconcile device push registration: ${message}`);
     } finally {
         devicePushReconcileInFlight = false;
-        if (devicePushReconcilerStarted && devicePushReconcileAgain) {
-            devicePushReconcileAgain = false;
-            schedulePushTokenReconciliation();
-        }
+        if (pendingDevicePushHomes === null || pendingDevicePushHomes.size > 0) queueDevicePushTokenReconciliation();
     }
 }
 
@@ -878,7 +920,8 @@ export function startPushTokenReconciliation(): void {
 
 export function stopPushTokenReconciliation(): void {
     devicePushReconcilerStarted = false;
-    devicePushReconcileAgain = false;
+    pendingDevicePushHomes = new Set();
+    registeredDevicePushHomes = new Map();
     if (devicePushReconcileTimer) {
         clearTimeout(devicePushReconcileTimer);
         devicePushReconcileTimer = null;
@@ -889,11 +932,23 @@ export function stopPushTokenReconciliation(): void {
 
 export function schedulePushTokenReconciliation(): void {
     if (!devicePushReconcilerStarted) return;
-    if (devicePushReconcileInFlight) {
-        devicePushReconcileAgain = true;
-        return;
+    pendingDevicePushHomes = null;
+    queueDevicePushTokenReconciliation();
+}
+
+export function schedulePushTokenReconciliationForHome(serverId: string, credentialRemoved = false): void {
+    if (credentialRemoved) {
+        for (const id of registeredDevicePushHomes.keys()) {
+            if (areServerProfileIdentifiersEquivalent(id, serverId)) registeredDevicePushHomes.delete(id);
+        }
     }
-    if (devicePushReconcileTimer) return;
+    if (!devicePushReconcilerStarted) return;
+    pendingDevicePushHomes?.add(serverId);
+    queueDevicePushTokenReconciliation();
+}
+
+function queueDevicePushTokenReconciliation(): void {
+    if (!devicePushReconcilerStarted || devicePushReconcileInFlight || devicePushReconcileTimer) return;
     devicePushReconcileTimer = setTimeout(() => {
         devicePushReconcileTimer = null;
         void runDevicePushTokenReconciliation();
@@ -905,4 +960,6 @@ export function schedulePushTokenReconciliation(): void {
 // existing push enrollment reconciler. Its in-flight/rerun state coalesces
 // bursts; these signals own no timer or enrollment state.
 subscribeLocalAttentionSettingsMutations(schedulePushTokenReconciliation);
-subscribeAccountSettingsPersistenceMutations(schedulePushTokenReconciliation);
+// Native preview admission checks the full Account Settings version. Even a
+// preference-only save needs to refresh that Home's prepared context.
+subscribeAccountSettingsPersistenceMutations(scope => schedulePushTokenReconciliationForHome(scope.serverId));

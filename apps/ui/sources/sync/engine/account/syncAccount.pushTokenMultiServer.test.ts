@@ -131,12 +131,13 @@ describe('registerPushTokenIfAvailable (multi-server)', () => {
         }
         await serverProfiles.setActiveServerId(homes[0]!.id, { scope: 'device' });
         const requests: Array<{ url: string; method: string }> = [];
+        let homeAOrigin = 'http://127.0.0.1:45991';
         setRuntimeFetch(async (input, init) => {
             const url = String(input);
             requests.push({ url, method: init?.method ?? 'GET' });
             if (url.endsWith('/v1/features')) return Response.json({
                 features: {}, capabilities: { serverIdentity: {
-                    serverIdentityId: url.startsWith('http://127.0.0.1:45991') ? 'srv_native_push_a' : 'srv_native_push_b',
+                    serverIdentityId: new URL(url).origin === homeAOrigin ? 'srv_native_push_a' : 'srv_native_push_b',
                 } },
             });
             return Response.json({ ok: true, success: true });
@@ -146,7 +147,7 @@ describe('registerPushTokenIfAvailable (multi-server)', () => {
             ensureHomeTunnel: async (input) => ({
                 leaseId: `native-${input.homeServerIdentityId}`,
                 homeServerIdentityId: input.homeServerIdentityId, homeEndpointId: input.endpointId,
-                runtimeOrigin: input.homeServerIdentityId === 'srv_native_push_a' ? 'http://127.0.0.1:45991' : 'http://127.0.0.1:46111',
+                runtimeOrigin: input.homeServerIdentityId === 'srv_native_push_a' ? homeAOrigin : 'http://127.0.0.1:46111',
                 carrier: 'iroh', observedPath: 'direct', startedAtMs: 1,
             }),
             releaseHomeTunnel: async () => undefined,
@@ -164,6 +165,16 @@ describe('registerPushTokenIfAvailable (multi-server)', () => {
             ]);
             expect(requests.every(({ url }) => url.startsWith('http://127.0.0.1:'))).toBe(true);
             expect(runtime.listTunnels().leases).toEqual([]);
+
+            homeAOrigin = 'http://127.0.0.1:45992';
+            requests.length = 0;
+            await registerPushTokenIfAvailable({
+                log: { log: () => undefined },
+                serverIds: new Set([homes[0]!.id]),
+                getHomeAccountSettings: async () => ({}),
+            });
+            expect(requests.some(({ url }) => new URL(url).origin === homeAOrigin)).toBe(true);
+            expect(requests.filter(({ url, method }) => url.endsWith('/v1/push-tokens') && method === 'POST')).toEqual([]);
         } finally {
             await disposeIrohHomeTunnelRuntime();
             await resetServerReachabilitySupervisors();
@@ -370,6 +381,9 @@ describe('registerPushTokenIfAvailable (multi-server)', () => {
             token: 'ExponentPushToken[optout]',
             remoteAlerts: { registrationId: 'exact-row', policy: null },
         }]);
+        const registrations = runtimeFetchMock.mock.calls.filter(([request]) =>
+            request.init?.method === 'POST' && String(request.url).endsWith('/v1/push-tokens'));
+        expect(registrations).toHaveLength(1);
     });
 
     it('does not register or rewrite an existing enrollment when this cycle could not read Home consent', async () => {
@@ -535,6 +549,20 @@ describe('registerPushTokenIfAvailable (multi-server)', () => {
             token: 'ExponentPushToken[secret-token]',
             clientServerUrl: 'https://company.example.test',
         });
+
+        // An Account settings wake belongs to one Home. It can update native
+        // enrollment there without re-registering an unchanged device token.
+        runtimeFetchMock.mockClear();
+        const getHomeAccountSettings = vi.fn(async () => ({}));
+        await registerPushTokenIfAvailable({
+            log, serverIds: new Set([company.id]), getHomeAccountSettings,
+        });
+        expect(getHomeAccountSettings).toHaveBeenCalledWith(
+            expect.objectContaining({ id: company.id }), { token: 't_company', secret: 's' },
+        );
+        expect(runtimeFetchMock.mock.calls.every(([request]) => new URL(request.url).hostname === 'company.example.test')).toBe(true);
+        expect(runtimeFetchMock.mock.calls.filter(([request]) =>
+            request.init?.method === 'POST' && String(request.url).endsWith('/v1/push-tokens'))).toEqual([]);
     });
 
     it('uses current local consent for the focused Home and explicit settings for other Homes', async () => {

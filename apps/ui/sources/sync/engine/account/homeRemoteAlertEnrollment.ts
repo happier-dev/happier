@@ -66,6 +66,7 @@ export async function reconcileHomeRemoteAlertEnrollment(params: Readonly<{
         localSettings: unknown;
     }> | null>;
     scheduleReconciliation: () => void;
+    onMissingRegistration?: () => void;
     isStillCurrent: () => Promise<boolean>;
     log: { log: (message: string) => void };
 }>): Promise<void> {
@@ -97,7 +98,10 @@ export async function reconcileHomeRemoteAlertEnrollment(params: Readonly<{
     if (!projection) return;
 
     const row = projection.tokens.find((candidate) => candidate.token === params.token);
-    if (!row) return;
+    if (!row) {
+        params.onMissingRegistration?.();
+        return;
+    }
     const writePolicy = async (policy: ReturnType<typeof deriveDeviceRemoteAlertPolicyV1>): Promise<void> => {
         await registerPushToken(params.credentials, params.token, {
             serverId,
