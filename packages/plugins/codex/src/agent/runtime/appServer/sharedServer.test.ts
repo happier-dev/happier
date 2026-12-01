@@ -908,4 +908,48 @@ describe('createCodexSharedAppServer', () => {
     })).rejects.toMatchObject({ code: 'codex_tool_restriction_unsupported_runtime' });
     expect([...started].sort()).toEqual(['--version', 'features list']);
   });
+
+  it('overlaps version and realtime feature probes in one wave for shared app-server cold start', async () => {
+    const started: string[] = [];
+    const bothStarted = Promise.withResolvers<void>();
+    const exec = {
+      withSpawnAdmission: admitTestExecSpawn,
+      prepareNativeSocketDirectory: prepareTestNativeSocketDirectory,
+      systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'codex-cli' }, executablePath: '/usr/local/bin/codex' }) },
+      run: async (request: Parameters<ExecService['run']>[0]) => {
+        const key = request.args.join(' ');
+        started.push(key);
+        if (started.includes('--version') && started.includes('features list')) bothStarted.resolve();
+        await Promise.race([
+          bothStarted.promise,
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`Probes ran sequentially: ${started.join(', ')}`)), 250)),
+        ]);
+        return versionResult(key === '--version' ? 'codex-cli 0.162.1' : 'realtime_conversation under development true');
+      },
+      spawn: vi.fn(async () => ({
+        dispose: async () => undefined,
+        waitForExit: async () => ({ observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } }),
+        wait: async () => await new Promise<PluginProcessResult>(() => undefined),
+      })),
+    } as unknown as ExecService;
+    const createClient = vi.fn(async () => ({ dispose: async () => undefined }));
+    const server = await createCodexSharedAppServer({
+      exec,
+      processEnv: {},
+      platform: 'linux',
+      dependencies: {
+        createRuntimeDirectory: async () => '/tmp/happier-codex-parallel-shared',
+        removeRuntimeDirectory: async () => undefined,
+        waitForSocket: async () => undefined,
+        createClient: createClient as never,
+      },
+    });
+    expect(server).not.toBeNull();
+    await server?.createClient({ cwd: '/repo', processEnv: {}, configOverrides: [], disableUserMcpServers: false });
+    expect(started.sort()).toEqual(['--version', 'features list']);
+    expect(createClient).toHaveBeenCalledWith(expect.objectContaining({
+      transport: expect.objectContaining({ realtimeConversationAdvertised: true }),
+    }));
+    await server?.dispose();
+  });
 });

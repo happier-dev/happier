@@ -88,6 +88,27 @@ export async function readProviderBrokerInitiatorEndpointInTx(
     return endpoint ? { ...endpoint, machineKind: machine.kind, custodianAccountId: machine.accountId } : null;
 }
 
+/** Read whether an already-admitted Session is still active for the owning Account. */
+export async function readActiveProviderBrokerSessionInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    sessionId: string;
+}>): Promise<Readonly<{ ok: true; session: AdmittedConsumerSession }> | Readonly<{ ok: false; reasonCode: ProviderBrokerAdmissionFailureCodeV1 }>> {
+    const observed = await tx.session.findUnique({ where: { id: input.sessionId }, select: {
+        accountId: true, active: true, archivedAt: true, primaryTeamId: true, latestTurnId: true, latestTurnStatus: true,
+        lastActiveAt: true, publisherGenerationLastActiveAt: true,
+    } });
+    if (!observed || observed.accountId !== input.accountId || observed.archivedAt !== null) {
+        return { ok: false, reasonCode: 'session_not_active' };
+    }
+    const { lastActiveAt, publisherGenerationLastActiveAt, ...sessionFacts } = observed;
+    const refusal = classifyProviderBrokerSessionPresence({
+        active: sessionFacts.active,
+        publisherFenceCurrent: publisherGenerationLastActiveAt?.getTime() === lastActiveAt.getTime(),
+    });
+    if (refusal) return { ok: false, reasonCode: refusal };
+    return { ok: true, session: sessionFacts };
+}
+
 /** Session/Run identity and Machine access are independent of the source arm.
  * Team entitlement and the hub's private catalog remain their own authorities. */
 export async function admitProviderBrokerConsumerInTx(tx: Tx, input: Readonly<{
@@ -102,20 +123,9 @@ export async function admitProviderBrokerConsumerInTx(tx: Tx, input: Readonly<{
     const sessionId = input.consumer.kind === 'session' ? input.consumer.sessionId : input.executionRun?.parentSessionId;
     let session: AdmittedConsumerSession | null = null;
     if (sessionId) {
-        const observed = await tx.session.findUnique({ where: { id: sessionId }, select: {
-            accountId: true, active: true, archivedAt: true, primaryTeamId: true, latestTurnId: true, latestTurnStatus: true,
-            lastActiveAt: true, publisherGenerationLastActiveAt: true,
-        } });
-        if (!observed || observed.accountId !== input.accountId || observed.archivedAt !== null) {
-            return { ok: false, reasonCode: 'session_not_active' };
-        }
-        const { lastActiveAt, publisherGenerationLastActiveAt, ...sessionFacts } = observed;
-        const refusal = classifyProviderBrokerSessionPresence({
-            active: sessionFacts.active,
-            publisherFenceCurrent: publisherGenerationLastActiveAt?.getTime() === lastActiveAt.getTime(),
-        });
-        if (refusal) return { ok: false, reasonCode: refusal };
-        session = sessionFacts;
+        const activeSession = await readActiveProviderBrokerSessionInTx(tx, { accountId: input.accountId, sessionId });
+        if (!activeSession.ok) return activeSession;
+        session = activeSession.session;
         if (!await hasCurrentSessionScopedMachineAccessInTx({ tx, accountId: input.accountId,
             machineId: input.initiatorMachineId, sessionId })) return { ok: false, reasonCode: 'resource_forbidden' };
     }

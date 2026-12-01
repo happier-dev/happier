@@ -309,19 +309,29 @@ export function buildCodexSharedAppServerSpawnRequest(input: Readonly<{
 
 /** Qualify the same executable that the shared server will start. */
 async function probeCodexSharedControl(input: Readonly<{
+  exec: ExecService;
   launchPreparation: CodexAppServerLaunchPreparation;
+  probeRealtime: typeof probeCodexRealtimeConversationFeature;
   processEnv: CodexAppServerEnv;
   platform?: NodeJS.Platform;
   signal?: AbortSignal;
   logger?: Pick<LoggerService, 'debug'>;
-}>): Promise<Readonly<{ executable: ManagedExecutableRef; versionOutput: string }> | null> {
+}>): Promise<Readonly<{ executable: ManagedExecutableRef; versionOutput: string; realtimeConversationAdvertised: boolean }> | null> {
   const versionStartedAt = Date.now();
   try {
     const tool = await input.launchPreparation.resolve('shared');
     input.logger?.debug('Codex startup phase', { phase: 'tool_resolve', elapsedMs: Date.now() - versionStartedAt });
-    const versionOutput = await input.launchPreparation.readVersion('shared', input.processEnv);
+    const [versionOutput, realtimeConversationAdvertised] = await Promise.all([
+      input.launchPreparation.readVersion('shared', input.processEnv),
+      input.probeRealtime({
+        exec: input.exec,
+        executable: tool.executable,
+        env: input.processEnv,
+        ...(input.signal ? { signal: input.signal } : {}),
+      }),
+    ]);
     return supportsSharedControl(versionOutput, input.platform ?? process.platform)
-      ? { executable: tool.executable, versionOutput }
+      ? { executable: tool.executable, versionOutput, realtimeConversationAdvertised }
       : null;
   } catch (error) {
     if (input.signal?.aborted || readCodexAppServerProbeFailureCode(error)) throw error;
@@ -375,8 +385,8 @@ export async function createCodexSharedAppServer(params: Readonly<{
   }
   let admission: Awaited<ReturnType<typeof probeCodexSharedControl>>;
   try {
-    admission = await probeCodexSharedControl({ launchPreparation, processEnv: params.processEnv,
-      ...(params.platform ? { platform: params.platform } : {}), ...(params.signal ? { signal: params.signal } : {}),
+    admission = await probeCodexSharedControl({ exec: params.exec, launchPreparation, probeRealtime: dependencies.probeRealtime,
+      processEnv: params.processEnv, ...(params.platform ? { platform: params.platform } : {}), ...(params.signal ? { signal: params.signal } : {}),
       ...(params.logger ? { logger: params.logger } : {}) });
   } catch (error) {
     if (runtimeDirectory !== null) await dependencies.removeRuntimeDirectory(runtimeDirectory).catch(() => undefined);
@@ -386,7 +396,7 @@ export async function createCodexSharedAppServer(params: Readonly<{
     if (runtimeDirectory !== null) await dependencies.removeRuntimeDirectory(runtimeDirectory).catch(() => undefined);
     return null;
   }
-  const { executable, versionOutput } = admission;
+  const { executable, versionOutput, realtimeConversationAdvertised } = admission;
   if (runtimeDirectory === null) {
     runtimeDirectory = await dependencies.createRuntimeDirectory().catch(error => {
       if (isPluginError(error) && error.code === 'plugin_exec_native_socket_unavailable') return null;
@@ -401,7 +411,6 @@ export async function createCodexSharedAppServer(params: Readonly<{
   const socketPath = join(runtimeDirectory, 'private', 'app-server.sock');
   const endpoint = `unix://${socketPath}`;
   let serverProcess: PluginProcessHandle | null = null;
-  let realtimeConversationAdvertised = false;
   let startPromise: Promise<ManagedExecutableRef> | null = null;
   let initialClient: DisposableCodexAppServerClient | null = null;
   let runtimeStore: CodexRuntimeStore | null = null;
@@ -420,14 +429,6 @@ export async function createCodexSharedAppServer(params: Readonly<{
       assertCodexToolRestrictionRuntimeSupported(parseCodexCliStableVersion(versionOutput)?.value);
     }
     startPromise ??= (async () => {
-      const probeStartedAt = Date.now();
-      realtimeConversationAdvertised = await dependencies.probeRealtime({
-        exec: params.exec,
-        executable,
-        env: request.processEnv,
-        ...(params.signal ? { signal: params.signal } : {}),
-      });
-      params.logger?.debug('Codex startup phase', { phase: 'feature_probe', elapsedMs: Date.now() - probeStartedAt });
       const lockStartedAt = Date.now();
       await withCodexNativeStartupLock(async (configOverrides, admit, store) => {
         runtimeStore = store;

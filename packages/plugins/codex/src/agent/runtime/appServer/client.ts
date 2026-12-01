@@ -429,7 +429,7 @@ export function createCodexAppServerLaunchPreparation(exec: ExecService, signal?
         async readVersion(kind: 'shared' | 'native', env: CodexAppServerEnv): Promise<string> {
             signal?.throwIfAborted();
             if (versionOutput !== undefined) return versionOutput;
-            const { executable } = await resolve(kind);
+            const { executable } = tool ?? await resolve(kind);
             const sharedControl = kind === 'shared';
             const result = await exec.run({
                 executable,

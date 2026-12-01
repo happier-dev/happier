@@ -15,7 +15,7 @@ import { classifyMachineDaemonPresence, type MachineDaemonPresenceInventory } fr
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { db } from '@/storage/db';
 import { signRouteGrantPayload } from '@/app/machines/peer/mediation/mintDirectRouteGrantV1';
-import { acquireProviderBrokerConsumerAdmissionInTx, admitProviderBrokerConsumerInTx, admitProviderBrokerTopology, readProviderBrokerInitiatorEndpointInTx, type ProviderBrokerConsumerCurrentness } from './brokerConsumerAdmission';
+import { acquireProviderBrokerConsumerAdmissionInTx, admitProviderBrokerConsumerInTx, admitProviderBrokerTopology, readActiveProviderBrokerSessionInTx, readProviderBrokerInitiatorEndpointInTx, type ProviderBrokerConsumerCurrentness } from './brokerConsumerAdmission';
 
 type ConsumerResolver = (input: Readonly<{
     executionRunId: string; requestingAccountId: string; workerMachineId: string; expectedOccurrenceId: string | null;
@@ -207,20 +207,23 @@ export async function admitAccountConnectionProviderBroker(input: Common & Reado
     if (!parsed.success || !input.verifyAuthority(parsed.data.authority)) return { ok: false, reasonCode: 'invalid_request' };
     const payload = parsed.data.authority.payload;
     if (payload.homeId !== input.homeId || payload.accountId !== input.actorAccountId) return { ok: false, reasonCode: 'resource_forbidden' };
-    if (payload.consumer.kind === 'execution_run') {
-        // The signed open already admits this exact Run occurrence, source and
-        // Machines. Its executor owns cancellation; a later application request
-        // checks only the Account credential, without asking the Run to re-admit.
-        // Grant expiry bounds new carrier streams, not work already admitted.
-        return await inReadSnapshot(async tx => await auth.isSignedCredentialCurrent(tx, { accountId: input.actorAccountId, tokenEpoch: payload.initiatorTokenEpoch })
-            ? { ok: true } as const : { ok: false, reasonCode: 'operation_not_current' } as const);
-    }
-    const result = await withCurrentMachines<Extract<ProviderBrokerAccountAdmissionResponseV2, { ok: true }>>({ ...input, tokenEpoch: payload.initiatorTokenEpoch,
-        initiatorMachineId: payload.initiator.machineId, targetMachineId: payload.target.machineId,
-        consumer: payload.consumer, expectedOccurrenceId: payload.executionRunOccurrenceId ?? null }, admitted => {
-        if (admitted.initiator.endpointId !== payload.initiator.endpointId) return brokerUnavailable('initiator_endpoint_changed');
-        if (admitted.target.endpoint.endpointId !== payload.target.endpointId) return brokerUnavailable('target_endpoint_changed');
-        return { ok: true };
+    // The signed open already admits this exact Session or Run occurrence,
+    // source and Machines. A later application request checks only whether the
+    // Account credential and (for Sessions) the Session itself are still active
+    // in one read snapshot, without cursor locks or Machine presence reads.
+    // Grant expiry bounds new carrier streams, not work already admitted.
+    const result = await inReadSnapshot(async tx => {
+        if (!await auth.isSignedCredentialCurrent(tx, { accountId: input.actorAccountId, tokenEpoch: payload.initiatorTokenEpoch })) {
+            return { ok: false, reasonCode: 'operation_not_current' } as const;
+        }
+        if (payload.consumer.kind === 'session') {
+            const activeSession = await readActiveProviderBrokerSessionInTx(tx, {
+                accountId: input.actorAccountId,
+                sessionId: payload.consumer.sessionId,
+            });
+            if (!activeSession.ok) return activeSession;
+        }
+        return { ok: true } as const;
     });
     return result.ok ? result : reportBrokerAdmissionFailure('account_admit', result);
 }

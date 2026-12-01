@@ -1215,16 +1215,26 @@ describe('Team credential Provider broker admission', () => {
         if (!opened.ok) throw new Error('personal open refused');
         expect(verifyAuthority(opened.authority)).toBe(true);
         await expect(observeAdmission(() => admitAccountConnectionProviderBroker({ ...common, verifyAuthority,
-            request: { v: 2, authority: opened.authority } }))).resolves.toEqual({ ok: true });
-        await expect(admitAccountConnectionProviderBroker({ ...common, verifyAuthority,
+            request: { v: 2, authority: opened.authority } }), { account: 1, session: 1, transactions: 1 }, 'read')).resolves.toEqual({ ok: true });
+        await expect(openAccountConnectionProviderBroker({ ...common, nowMs: 100, grantId: 'personal-grant-offline', tokenEpoch: 0,
+            signingKey: { keyId: 'personal-home', secretKey: key.secretKey }, verifyRefreshAuthority: verifyAuthority,
             readCurrentPresence: async () => ({ initiatorPresence: connectedPresence,
                 targetPresence: { state: 'partial', machineIds: new Set([worker.id]) } }),
-            request: { v: 2, authority: opened.authority } })).resolves.toMatchObject({ ok: false });
+            request: { v: 2, source: { kind: 'account_connection', connectionId: ProviderConnectionIdSchema.parse('personal-connection'),
+                expectedConnectionSecurityFingerprint: 'connection-security:v1:test',
+                expectedManagedRuntimeBindingFingerprint: 'managed-runtime-binding:v1:test' },
+                initiatorMachineId: worker.id, targetMachineId: hub.id, consumer: { kind: 'session', sessionId: session.id },
+                application: FIXTURE_APPLICATION } })).resolves.toMatchObject({ ok: false });
         await db.machine.update({ where: { id: hub.id }, data: { operationProtocolCapabilities: {
             irohMachineEndpoint: { protocolVersions: [1], endpointId: 'b'.repeat(64) }, providerBrokerIngress: { protocolVersions: [1] },
         }, operationProtocolCapabilitiesRevision: 2 } });
-        await expect(admitAccountConnectionProviderBroker({ ...common, verifyAuthority,
-            request: { v: 2, authority: opened.authority } })).resolves.toEqual({ ok: false, reasonCode: 'update_required' });
+        await expect(openAccountConnectionProviderBroker({ ...common, nowMs: 100, grantId: 'personal-grant-v1', tokenEpoch: 0,
+            signingKey: { keyId: 'personal-home', secretKey: key.secretKey }, verifyRefreshAuthority: verifyAuthority,
+            request: { v: 2, source: { kind: 'account_connection', connectionId: ProviderConnectionIdSchema.parse('personal-connection'),
+                expectedConnectionSecurityFingerprint: 'connection-security:v1:test',
+                expectedManagedRuntimeBindingFingerprint: 'managed-runtime-binding:v1:test' },
+                initiatorMachineId: worker.id, targetMachineId: hub.id, consumer: { kind: 'session', sessionId: session.id },
+                application: FIXTURE_APPLICATION } })).resolves.toEqual({ ok: false, reasonCode: 'update_required' });
     });
 
     it('admits a personal hub from a granted foreign worker and withdraws authority with Machine Use', async () => {
@@ -1337,10 +1347,11 @@ describe('Team credential Provider broker admission', () => {
             const reads = presenceRooms.length;
             expect((await open()).json()).toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
             expect((await open({ refreshAuthority: opened.authority })).json()).toMatchObject({ ok: false });
-            expect(await admit()).toMatchObject({ ok: false });
-            // Discovery prepares transport identities; the sole authorization
-            // traversal refuses each invocation after that boundary.
-            expect(presenceRooms).toHaveLength(reads + 6);
+            // Already-admitted Session continues via read-snapshot liveness check
+            // without re-reading Machine presence; grant removal takes effect at open/refresh.
+            expect(await admit()).toEqual({ ok: true });
+            // Discovery prepares transport identities for open/refresh only.
+            expect(presenceRooms).toHaveLength(reads + 4);
             await grant();
             // A grant is sufficient for the initiator only; it cannot turn a
             // foreign Machine into this Account's private catalog hub.
@@ -1358,7 +1369,7 @@ describe('Team credential Provider broker admission', () => {
                 vi.unstubAllEnvs();
                 warn.mockRestore();
             }
-            expect(presenceRooms).toHaveLength(reads + 6);
+            expect(presenceRooms).toHaveLength(reads + 4);
             revokeDuringPresence = true;
             expect((await open()).json()).toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
         } finally {
@@ -1430,9 +1441,9 @@ describe('Team credential Provider broker admission', () => {
     });
 
     it.each([
-        ['session', 'open'], ['session', 'refresh'], ['session', 'admit'],
-        // A signed Run continues without re-admission; expiry refresh is the
-        // next admission boundary (VOICE-LATENCY-1109 owner decision).
+        // Signed Session and Run continuations use read-snapshot liveness only;
+        // expiry refresh is the next fenced admission boundary.
+        ['session', 'open'], ['session', 'refresh'],
         ['execution_run', 'open'], ['execution_run', 'refresh'],
     ] as const)('settles personal %s %s authority inside the transaction before grant withdrawal', async (consumerKind, operation) => {
         const fixture = await createBrokerFixture(`personal-transaction-${consumerKind}-${operation}`);
@@ -1520,6 +1531,63 @@ describe('Team credential Provider broker admission', () => {
         } finally {
             db.$transaction = originalTransaction;
         }
+    });
+
+    it('continues a signed personal Session with read-snapshot credential and active-session liveness only', async () => {
+        const fixture = await createBrokerFixture('personal-session-continuation');
+        await db.machine.update({ where: { id: fixture.worker.id }, data: { accountId: fixture.custodian.id,
+            installationId: crypto.randomUUID(), metadata: encodePlainMachineStoredContent({ host: 'worker', platform: 'linux',
+                happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
+        await expect(inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: fixture.custodian.id,
+            machineId: fixture.worker.id, principal: { kind: 'account', accountId: fixture.requester.id }, level: 'view' })))
+            .resolves.toMatchObject({ kind: 'saved', readiness: 'ready' });
+        const session = await fixture.createSession();
+        const hub = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: fixture.requester.id,
+            metadata: '{}', active: true, operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1, 2] },
+                irohMachineEndpoint: { protocolVersions: [1], endpointId: '3'.repeat(64) } }, operationProtocolCapabilitiesRevision: 1 } });
+        let presenceReads = 0;
+        const common = { homeId: 'personal-session-home', actorAccountId: fixture.requester.id,
+            resolveExecutionRunCurrentness: async () => ({ ok: false as const, reasonCode: 'execution_run_not_found' as const }),
+            readCurrentPresence: async () => {
+                presenceReads += 1;
+                return { initiatorPresence: { state: 'partial' as const, machineIds: new Set([fixture.worker.id]) },
+                    targetPresence: { state: 'partial' as const, machineIds: new Set([hub.id]) } };
+            } };
+        const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(51));
+        const verifyAuthority = (authority: unknown) => verifyProviderBrokerRouteGrantSignatureV2({ authority, nowMs: 100,
+            signingCapability: { keyId: common.homeId, publicKey: Buffer.from(signing.publicKey).toString('base64url'), expiresAt: null } });
+        const opened = await openAccountConnectionProviderBroker({ ...common, tokenEpoch: 0, nowMs: 100,
+            grantId: crypto.randomUUID(), signingKey: { keyId: common.homeId, secretKey: signing.secretKey }, verifyRefreshAuthority: verifyAuthority,
+            request: { v: 2, initiatorMachineId: fixture.worker.id, targetMachineId: hub.id,
+                consumer: { kind: 'session', sessionId: session.id }, application: FIXTURE_APPLICATION,
+                source: { kind: 'account_connection', connectionId: ProviderConnectionIdSchema.parse('personal-session'),
+                    expectedConnectionSecurityFingerprint: 'connection-security:v1:test',
+                    expectedManagedRuntimeBindingFingerprint: 'managed-runtime-binding:v1:test' } } });
+        if (!opened.ok) throw new Error(opened.reasonCode);
+        const admit = (overrides: Partial<Parameters<typeof admitAccountConnectionProviderBroker>[0]> = {}) =>
+            admitAccountConnectionProviderBroker({ ...common, verifyAuthority, request: { v: 2, authority: opened.authority }, ...overrides });
+        presenceReads = 0;
+        let machineReads = 0;
+        const stopMachineProbe = observeSqliteRequests({ before: request => {
+            if (request.model === 'Machine') machineReads += 1;
+        } });
+        try {
+            for (const operation of [admit, admit]) {
+                await expect(observeAdmission(() => operation(), { account: 1, session: 1, transactions: 1 }, 'read')).resolves.toEqual({ ok: true });
+            }
+            expect({ presenceReads, machineReads }).toEqual({ presenceReads: 0, machineReads: 0 });
+        } finally {
+            stopMachineProbe();
+        }
+        await expect(admit({ actorAccountId: fixture.custodian.id })).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        await expect(admit({ homeId: 'other-home' })).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        await db.session.update({ where: { id: session.id }, data: { active: false, publisherGenerationLastActiveAt: null } });
+        await expect(admit()).resolves.toEqual({ ok: false, reasonCode: 'session_not_active' });
+        await db.session.update({ where: { id: session.id }, data: { active: true } });
+        await auth.signOutEverywhere(fixture.requester.id);
+        await expect(admit()).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        expect(presenceReads).toBe(0);
     });
 
     it('uses the native direct TCP tunnel admission window for new broker streams', () => {
