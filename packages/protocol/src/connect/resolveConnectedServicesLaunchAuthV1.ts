@@ -2,6 +2,17 @@ import { ConnectedServiceBindingsV2Schema, readBuiltInLegacyConnectedAccountServ
 import type { ConnectedServiceBindingSelectionV2, ConnectedServiceBindingsV2 } from './connectedServiceBindings.js';
 import type { ConnectedServicesLaunchAuthIntentV1 } from './connectedServicesLaunchAuthIntentV1.js';
 
+type ConnectedServicesLaunchAuthErrorCode =
+  | 'connected_service_auth_unsupported'
+  | 'connected_service_auth_not_found'
+  | 'connected_service_auth_ambiguous';
+
+class ConnectedServicesLaunchAuthError extends Error {
+  constructor(readonly code: ConnectedServicesLaunchAuthErrorCode, selector?: string) {
+    super(selector === undefined ? code : `${code}:${selector}`);
+  }
+}
+
 type InventoryCandidate = Readonly<{
   serviceId: string;
   selection: 'group' | 'profile';
@@ -85,7 +96,7 @@ export function resolveConnectedServicesLaunchAuth(params: Readonly<{
 }>): ConnectedServiceBindingsV2 | null {
   if (params.intent.kind === 'default') return null;
   if (params.supportedServiceIds.length === 0) {
-    throw new Error('connected_service_auth_unsupported');
+    throw new ConnectedServicesLaunchAuthError('connected_service_auth_unsupported');
   }
   if (params.intent.kind === 'native') {
     return ConnectedServiceBindingsV2Schema.parse({
@@ -113,13 +124,13 @@ export function resolveConnectedServicesLaunchAuth(params: Readonly<{
     && (connectedIntent.selection === null || candidate.selection === connectedIntent.selection)
   ));
   if (matches.length === 0) {
-    throw new Error(`connected_service_auth_not_found:${formatConnectedIntent(connectedIntent)}`);
+    throw new ConnectedServicesLaunchAuthError('connected_service_auth_not_found', formatConnectedIntent(connectedIntent));
   }
   if (matches.length > 1) {
     const qualified = matches.map((candidate) => (
       `cs:${candidate.serviceId}:${candidate.selection}:${candidate.id}`
     )).join(',');
-    throw new Error(`connected_service_auth_ambiguous:${qualified}`);
+    throw new ConnectedServicesLaunchAuthError('connected_service_auth_ambiguous', qualified);
   }
 
   const match = matches[0];
@@ -143,9 +154,17 @@ export async function resolveConnectedServicesLaunchAuthWithInventory(params: Re
   const inventory = params.intent.kind === 'connected' && (!params.intent.serviceId || !params.intent.selection)
     ? await params.listInventory()
     : null;
-  return resolveConnectedServicesLaunchAuth({
-    intent: params.intent,
-    supportedServiceIds: params.supportedServiceIds,
-    inventory,
-  });
+  try {
+    return resolveConnectedServicesLaunchAuth({ intent: params.intent, supportedServiceIds: params.supportedServiceIds, inventory });
+  } catch (error) {
+    if (!(error instanceof ConnectedServicesLaunchAuthError)) throw error;
+    const { createActionExecuteFailureError } = await import('../actions/actionExecutionResult.js');
+    throw createActionExecuteFailureError({
+      ok: false,
+      errorCode: error.code,
+      error: error.message,
+      effectAttempted: false,
+      failureCause: { phase: 'session.spawn_new.auth_authoring', errorClass: 'Error', errorCode: error.code, httpStatus: null },
+    });
+  }
 }

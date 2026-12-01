@@ -104,6 +104,34 @@ it('keeps the captured Account snapshot outside requester wire defaults and sign
   expect(JSON.stringify({ input: prepared.input, defaults: prepared.defaults })).not.toContain('987654321');
 });
 
+it('preserves the auth authoring refusal for a native Codex target with a Muse shorthand and flat model', async () => {
+  const credentials = { token: 'requester-token', encryption: null, credentialProvenance: 'stored_session' as const };
+  const home = { serverId: 'home', serverHttpBaseUrl: 'https://home.test' };
+  const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: home.serverHttpBaseUrl,
+    isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 0,
+      loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
+      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) } });
+  vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: null } });
+  const listInventory = vi.fn(async () => ({ items: [{ serviceId: 'happier.agent.muse/muse-account',
+    profiles: [{ profileId: 'muse-contributor' }] }] }));
+  const prepare = createPrepareSessionSpawnInput({ credentials, token: credentials.token, mode: 'plain',
+    sessionId: '', ctx: null, ...home, savedSecretOperationContext: operation,
+  }, home, { spawnConnectedServicesList: listInventory });
+  await expect(prepare({ executionTarget: { serverId: 'home', machineId: 'machine' },
+    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    directory: { kind: 'path', path: '/repo' },
+    connectedServicesAuthIntent: { kind: 'connected', serviceId: null, selection: null, id: 'muse-contributor' },
+    modelSelection: { v: 1, updatedAt: 123, ref: { agentTargetKey: 'agent:happier.agent.codex/codex',
+      providerConnectionId: null, modelId: 'meta/muse-spark-1.3-contributor' } },
+  }, { surface: 'cli', authority: 'present_user' })).rejects.toMatchObject({
+    message: 'connected_service_auth_not_found:cs:muse-contributor',
+    ok: false, errorCode: 'connected_service_auth_not_found', effectAttempted: false,
+    failureCause: { phase: 'session.spawn_new.auth_authoring', errorClass: 'Error',
+      errorCode: 'connected_service_auth_not_found', httpStatus: null },
+  });
+  expect(listInventory).toHaveBeenCalledTimes(1);
+});
+
 it.each(['machine', 'preset', 'unavailable-team', 'automatic', 'authored-model'] as const)('prepares public no-box defaults while preserving private preset custody (%s)', async placement => {
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`;
   const keys = nacl.sign.keyPair();
