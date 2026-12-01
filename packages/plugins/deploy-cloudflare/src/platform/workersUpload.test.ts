@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -27,7 +28,8 @@ function result(exitCode = 0): PluginProcessResult {
     stdout: new Uint8Array(), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false };
 }
 async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lost' | 'denied' | 'malformed' | 'uncompiled' | 'otherVersion'
-  | 'assets' | 'assetsCached' | 'unknownAsset' | 'preview' | 'compactVersion' = 'success', latestPreviewError?: number, assetBuckets?: string[][]) {
+  | 'assets' | 'assetsCached' | 'unknownAsset' | 'preview' | 'compactVersion' = 'success', latestPreviewError?: number, assetBuckets?: string[][],
+  runBuildProgram?: (program: string, scratch: string) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), 'workers-upload-'));
   await writeFile(join(root, 'worker.ts'), 'export default { fetch: () => new Response("compiled") };');
   await writeFile(join(root, '.env'), 'PRIVATE=not-for-build');
@@ -52,6 +54,7 @@ async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lost' | 'd
     return { async waitForExit() { return (await this.wait()).termination; }, async wait() {
       if (mode === 'cancel') { controller.abort(); throw controller.signal.reason; }
       if (mode === 'buildFailure') return result(1);
+      if (runBuildProgram && request.stdin) await runBuildProgram(new TextDecoder().decode(request.stdin), scratch);
       await writeFile(join(scratch, 'worker.bundle'), mode === 'uncompiled' ? 'export default { fetch() {} };' : body);
       const hasAssets = ['assets', 'assetsCached', 'unknownAsset', 'preview'].includes(mode);
       await mkdir(join(scratch, 'project', 'public'), { recursive: true });
@@ -97,6 +100,50 @@ async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lost' | 'd
     invoke: (extra = {}) => kit.invokeAction('workers-upload', { ...input, ...extra }, { signal: controller.signal }),
     async dispose() { await kit.dispose(); await rm(root, { recursive: true, force: true }); } };
 }
+
+it.skipIf(process.platform === 'win32')('installs the container toolchain once for a Worker without assets or Preview', async () => {
+  let installs = 0;
+  const h = await fixture('success', undefined, undefined, async (program, scratch) => {
+    // Execute the emitted build program with stubbed Wrangler and subprocesses.
+    // The pinned Linux container paths are mapped into the staged test directory.
+    const tools = join(scratch, 'tools');
+    const modules: Record<string, string> = {
+      'wrangler/package.json': JSON.stringify({ main: 'index.cjs', devDependencies: {
+        '@cloudflare/deploy-helpers': '1.0.0', '@cloudflare/workers-utils': '1.0.0',
+      } }),
+      'wrangler/index.cjs': 'exports.unstable_readConfig = () => ({});',
+      '@cloudflare/deploy-helpers/dist/index.mjs': 'export {};',
+      '@cloudflare/deploy-helpers/dist/context.mjs': 'export function initDeployHelpersContext() {}',
+      '@cloudflare/workers-utils/dist/index.mjs': 'export {};',
+      'mime/index.js': 'module.exports = {};',
+    };
+    for (const [file, contents] of Object.entries(modules)) {
+      await mkdir(join(tools, 'node_modules', file, '..'), { recursive: true });
+      await writeFile(join(tools, 'node_modules', file), contents);
+    }
+    const preload = `
+      import childProcess from 'node:child_process';
+      import { syncBuiltinESMExports } from 'node:module';
+      childProcess.spawnSync = (command, args) => {
+        if (command === 'npm' && args[0] === 'install') console.log('install');
+        return { status: 0 };
+      };
+      syncBuiltinESMExports();
+    `;
+    const execution = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`, '--input-type=module'], {
+      cwd: join(scratch, 'project'),
+      input: program.replaceAll('/tmp/happier-cloudflare', tools).replaceAll('/workspace', scratch),
+      encoding: 'utf8',
+    });
+    expect(execution.stderr).toBe('');
+    expect(execution.status).toBe(0);
+    installs = execution.stdout.trim().split('\n').filter(line => line === 'install').length;
+  });
+  try {
+    expect(await h.invoke()).toMatchObject({ state: 'succeeded' });
+    expect(installs).toBe(1);
+  } finally { await h.dispose(); }
+});
 
 it('inspects and links explicit Workers upload without native Git access or a build trigger', async () => {
   const h = await fixture();

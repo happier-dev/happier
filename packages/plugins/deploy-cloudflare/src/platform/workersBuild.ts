@@ -17,31 +17,34 @@ type PreparedWorkerBuild = Readonly<{ body: Uint8Array; contentType: string; for
  */
 export async function prepareWorkerBuild(input: WorkerBuildInput, context: CloudflareBuildContext): Promise<PreparedWorkerBuild> {
   return runCloudflareBuild(input, context, 'workers', `
-${cloudflareContainerToolchain(['mime@3.0.0'])}
+${cloudflareContainerToolchain()}
 import { writeFileSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
-// Consume the exact helper versions shipped with the one pinned Wrangler.
-const dependencies = require('wrangler/package.json').devDependencies;
-run('npm', ['install', '--prefix', tools, '--no-audit', '--no-fund',
-  ...['@cloudflare/deploy-helpers', '@cloudflare/workers-utils'].map(name => name + '@' + dependencies[name])]);
-const helpers = await import(join(tools, 'node_modules/@cloudflare/deploy-helpers/dist/index.mjs'));
-// deploy-helpers reads its logger from the consumer-initialized context (buildAssetManifest logs
-// through it); this credential-free build needs no helper logging or API fetchers.
-const { initDeployHelpersContext } = await import(join(tools, 'node_modules/@cloudflare/deploy-helpers/dist/context.mjs'));
-const quiet = () => {};
-initDeployHelpersContext({ logger: { loggerLevel: 'none', debug: quiet, info: quiet, log: quiet, warn: quiet, error: quiet,
-  once: { debug: quiet, info: quiet, log: quiet, warn: quiet, error: quiet } } });
-const workerUtils = await import(join(tools, 'node_modules/@cloudflare/workers-utils/dist/index.mjs'));
-const mime = require('mime');
 installProjectDependencies();
 const config = wrangler.unstable_readConfig({}, { useRedirectIfAvailable: true });
 if (config.site) throw new Error('Legacy Workers Sites are not Static Assets');
 const preview = ${input.preview === true};
+if (preview && !config.previews) throw new Error('Native Preview requires explicit Preview configuration');
+let helpers;
+if (preview || config.assets?.directory) {
+  // Consume the exact helper versions shipped with the one pinned Wrangler.
+  const dependencies = require('wrangler/package.json').devDependencies;
+  run('npm', ['install', '--prefix', tools, '--no-audit', '--no-fund',
+    ...['@cloudflare/deploy-helpers', '@cloudflare/workers-utils'].map(name => name + '@' + dependencies[name]),
+    ...(config.assets?.directory ? ['mime@3.0.0'] : [])]);
+  helpers = await import(join(tools, 'node_modules/@cloudflare/deploy-helpers/dist/index.mjs'));
+  // buildAssetManifest logs through the consumer context. This credential-free
+  // build needs neither helper logging nor API fetchers.
+  const { initDeployHelpersContext } = await import(join(tools, 'node_modules/@cloudflare/deploy-helpers/dist/context.mjs'));
+  const quiet = () => {};
+  initDeployHelpersContext({ logger: { loggerLevel: 'none', debug: quiet, info: quiet, log: quiet, warn: quiet, error: quiet,
+    once: { debug: quiet, info: quiet, log: quiet, warn: quiet, error: quiet } } });
+}
 let buildConfigPath;
 if (preview) {
-  if (!config.previews) throw new Error('Native Preview requires explicit Preview configuration');
   // Match Wrangler Preview's compilation scope. Production defines and owned
   // bindings must never leak into a native Preview build.
+  const workerUtils = await import(join(tools, 'node_modules/@cloudflare/workers-utils/dist/index.mjs'));
   const { rawConfig } = workerUtils.experimental_readRawConfig({ config: config.configPath });
   buildConfigPath = join(dirname(config.configPath), '.happier-preview-build.json');
   writeFileSync(buildConfigPath, JSON.stringify({ ...rawConfig, define: config.previews.define ?? {},
@@ -51,6 +54,7 @@ run(process.execPath, [cli, 'deploy', '--dry-run', '--name', ${JSON.stringify(in
   '--outfile', '/workspace/worker.bundle', ...(buildConfigPath ? ['--config', buildConfigPath] : [])]);
 const prepared = {};
 if (config.assets?.directory) {
+  const mime = require('mime');
   const options = helpers.resolveAssetOptions({ assetsDir: { directory: resolve(dirname(config.configPath ?? 'wrangler.toml'), config.assets.directory),
     binding: config.assets.binding, directoryExists: true }, main: config.main }, config);
   const manifest = await helpers.buildAssetManifest(options.directory);
