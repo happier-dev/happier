@@ -8,7 +8,10 @@ import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance
 import { pageFollowListV1, readFollowListCursorV1, parseFollowListRequestV1, type FollowListRequestV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowListV1';
 import { VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG } from '@happier-dev/protocol/sessions/control/contract';
 
-import { resolveEffectiveSessionAccess, resolveStructuralSessionAccessForAccountsInTx } from "@/app/session/access/sessionAccess";
+import {
+    buildSessionAccessProjectionSelect, readSessionAccessProjectionContextInTx, resolveEffectiveSessionAccess,
+    resolveSessionAccessForRowsInTx, resolveStructuralSessionAccessForAccountsInTx, SESSION_ACCESS_SESSION_BATCH_SIZE,
+} from "@/app/session/access/sessionAccess";
 import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import {
     beginViewerReadTrackingOnFollowEntryInTx,
@@ -858,28 +861,43 @@ export async function observePendingAccountVoiceFollowInTx(tx: Tx, input: Readon
         select: { sessionId: true, voiceDeliveredFrontier: true, includeInVoice: true, followPolicy: true },
         orderBy: { sessionId: 'asc' },
     });
-    const pending: PendingAccountVoiceFollowObservationV1[] = [];
-    for (const follow of follows) {
-        if (follow.sessionId === null) continue;
+    const candidates = follows.flatMap(follow => {
+        if (follow.sessionId === null || follow.sessionId === input.voiceSessionId) return [];
         const selection = resolveAccountVoiceSelection(follow);
-        if (selection === null) continue;
-        if (follow.sessionId === input.voiceSessionId) continue;
-        const source = await tx.session.findUnique({ where: { id: follow.sessionId }, select: withSessionContentSelect(VOICE_SOURCE_SELECT) }).then(decodeSessionStoredContent);
-        if (!source || source.archivedAt !== null) continue;
-        if ((await resolveEffectiveSessionAccess(tx, {
-            accountId: input.accountId,
-            sessionId: source.id,
-            authentication: input.authentication,
-        }))?.capabilities.readTranscript !== true) continue;
-        if (isFollowDeliveryMutedV1(muteScopes, { senderSessionId: source.id, source: { kind: 'session', sessionId: source.id } })) continue;
+        if (!selection || isFollowDeliveryMutedV1(muteScopes, {
+            senderSessionId: follow.sessionId, source: { kind: 'session', sessionId: follow.sessionId },
+        })) return [];
         const expected = follow.voiceDeliveredFrontier === null
             ? null
             : parsePersistedSessionFollowFrontierV1(follow.voiceDeliveredFrontier);
         // Malformed persisted bytes fail closed; null alone is the pending-current sentinel.
-        if (follow.voiceDeliveredFrontier !== null && expected === null) continue;
-        const observed = projectSessionFollowFrontierFromSourceV1(source);
-        if (expected !== null && compareSessionFollowFrontierProgressV1(expected, observed) !== 'ahead') continue;
-        pending.push({ sourceSessionId: source.id, voiceSessionId: input.voiceSessionId, expected, observed, ...selection });
+        if (follow.voiceDeliveredFrontier !== null && expected === null) return [];
+        return [{ sessionId: follow.sessionId, selection, expected }];
+    });
+    if (candidates.length === 0) return [];
+    const projectionContext = await readSessionAccessProjectionContextInTx(tx, [input.accountId]);
+    const select = withSessionContentSelect({
+        ...buildSessionAccessProjectionSelect(input.accountId, projectionContext), ...VOICE_SOURCE_SELECT,
+    });
+    const pending: PendingAccountVoiceFollowObservationV1[] = [];
+    for (let offset = 0; offset < candidates.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
+        const batch = candidates.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE);
+        const sources = await tx.session.findMany({
+            where: { id: { in: batch.map(candidate => candidate.sessionId) }, archivedAt: null },
+            select,
+        }).then(decodeSessionStoredContent);
+        const access = await resolveSessionAccessForRowsInTx(tx, {
+            accountId: input.accountId, authentication: input.authentication,
+        }, sources);
+        const byId = new Map(sources.map(source => [source.id, source]));
+        for (const { sessionId, selection, expected } of batch) {
+            const source = byId.get(sessionId);
+            const decision = access.get(sessionId);
+            if (!source || decision?.status !== 'allowed' || !decision.access.capabilities.readTranscript) continue;
+            const observed = projectSessionFollowFrontierFromSourceV1(source);
+            if (expected !== null && compareSessionFollowFrontierProgressV1(expected, observed) !== 'ahead') continue;
+            pending.push({ sourceSessionId: source.id, voiceSessionId: input.voiceSessionId, expected, observed, ...selection });
+        }
     }
     return pending;
 }

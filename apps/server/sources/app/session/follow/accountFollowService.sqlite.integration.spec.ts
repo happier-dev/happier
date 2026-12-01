@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { resolveSessionFollowFactsInTx } from '@/app/session/personal/followFacts';
 import { createSessionListScopeWhere } from '@/app/session/personal/queries';
 import {
@@ -792,6 +793,34 @@ describe('Account Follow service', () => {
         await inTx(tx => transitionSessionArchiveStateInTx({ tx, sessionId: session.id, wasArchived: false, archivedAt: new Date() }));
         await inTx(tx => transitionSessionArchiveStateInTx({ tx, sessionId: session.id, wasArchived: true, archivedAt: null }));
         expect(await observe()).toEqual([expect.objectContaining({ sourceSessionId: session.id, expected: null, policy: pending[0]!.policy })]);
+    });
+
+    it('observes multiple eligible Voice follows with one batch of Session facts', async () => {
+        const { viewer, owner, session } = await fixture();
+        const voiceSession = await db.session.create({ data: {
+            accountId: viewer.id, tag: VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG, metadata: '{}', encryptionMode: 'plain',
+        } });
+        const sources = Array.from({ length: 24 }, (_, index) => {
+            const id = randomUUID();
+            return { id, tag: id, accountId: index < 20 ? viewer.id : owner.id,
+                metadata: '{}', encryptionMode: 'plain', archivedAt: index === 0 ? new Date() : null, seq: index + 10 };
+        });
+        await db.session.createMany({ data: sources });
+        await db.accountSessionFollow.createMany({ data: [...sources.map(source => source.id), session.id, voiceSession.id]
+            .map(sessionId => ({ accountId: viewer.id, sessionId, includeInVoice: true })) });
+        const { pending, reads } = await inTx(async tx => {
+            const observed = observePrismaReads(tx, ['session']);
+            const pending = await observePendingAccountVoiceFollowInTx(observed.tx, {
+                accountId: viewer.id, voiceSessionId: voiceSession.id, authentication: defaultAuthentication,
+                runtimeAuthority: { executionRunId: 'voice-run-batch', occurrenceId: 'voice-occurrence-batch',
+                    parentSessionId: voiceSession.id, intent: 'voice_agent', runtimeState: 'active_turn' },
+            });
+            return { pending, reads: observed.reads };
+        });
+        const expected = [...sources.slice(1, 20), session].sort((a, b) => a.id < b.id ? -1 : 1);
+        expect(pending?.map(row => [row.sourceSessionId, row.observed.transcriptSeq]))
+            .toEqual(expected.map(source => [source.id, source.seq]));
+        expect(reads).toHaveLength(2); // One Voice authority read and one Session fact batch.
     });
 
     it('delivers one pending-current Voice snapshot and advances only its exact accepted frontier', async () => {
