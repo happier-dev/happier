@@ -115,4 +115,21 @@ describe('storage/files (S3 env parsing)', () => {
 
     await expect(loadFiles()).rejects.toThrow(/bucket/i);
   });
+
+  it.each([
+    [undefined, []],
+    ['true', [1, { 'x-amz-acl': 'public-read' }]],
+  ] as const)('marks public objects public-read only when S3_PUBLIC_READ_ACL=%s', async (flag, extra) => {
+    vi.resetModules();
+    const putObject = vi.fn().mockResolvedValue(undefined);
+    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+      bucketExists: vi.fn().mockResolvedValue(true), putObject,
+    })) }));
+    const files = await import('./files');
+    await files.initFilesS3FromEnv({ S3_HOST: 'example.com', S3_BUCKET: 'public',
+      S3_PUBLIC_URL: 'https://cdn.example.com', S3_ACCESS_KEY: 'access', S3_SECRET_KEY: 'secret', S3_PUBLIC_READ_ACL: flag } as unknown as NodeJS.ProcessEnv);
+    await files.loadFiles();
+    await files.writePublicFile('logo', Uint8Array.of(7));
+    expect(putObject).toHaveBeenCalledWith('public', 'logo', Buffer.from([7]), ...extra);
+  });
 });
