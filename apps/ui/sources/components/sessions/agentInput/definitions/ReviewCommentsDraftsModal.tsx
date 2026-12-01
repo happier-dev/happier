@@ -119,6 +119,7 @@ export function ReviewCommentsDraftsModal(props: CustomModalInjectedProps & Read
                             <View style={styles.cardHeader}>
                                 <Pressable
                                     accessibilityRole="checkbox"
+                                    accessibilityLabel={`${t('files.reviewComments.title', { count: 1 })}: ${draft.filePath}, ${formatReviewCommentAnchorLabel(draft)}`}
                                     accessibilityState={{ checked: included }}
                                     onPress={() => {
                                         updateDraft(draft.id, (current) => ({

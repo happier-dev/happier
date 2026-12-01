@@ -7,14 +7,14 @@ import { collectUiKeyboardReachability, collectKeyboardPaletteParity, readMainDe
 
 test('keyboard parity reports absent catalog Actions and default commands, including untitled commands', () => {
   assert.deepEqual(collectKeyboardPaletteParity([
-    { id: 'demo.edit', surfaces: { ui: true } },
+    { id: 'demo.edit', surfaces: { ui: true }, placements: ['command_palette'] },
     { id: 'demo.private', surfaces: { ui: false } },
   ], [{ id: 'open', defaultBinding: { binding: 'F2' } }, { id: 'optional' }], []), [
     { code: 'action_palette_missing', operation: 'demo.edit' },
     { code: 'command_title_missing', operation: 'open' },
     { code: 'command_palette_missing', operation: 'open' },
   ]);
-  assert.deepEqual(collectKeyboardPaletteParity([{ id: 'demo.edit', surfaces: { ui: true } }],
+  assert.deepEqual(collectKeyboardPaletteParity([{ id: 'demo.edit', surfaces: { ui: true }, placements: ['command_palette'] }],
     [{ id: 'open', settingsTitleKey: 'common.open', defaultBindings: [{ binding: 'F2' }] }],
     [{ id: 'open' }, { id: 'action:demo.edit', actionSpecId: 'demo.edit' }]), []);
 });
@@ -69,4 +69,59 @@ test('source walker follows aliased controls, handler wiring and destination com
     'control_label_missing', 'control_shortcut_missing', 'control_label_missing',
     'control_shortcut_missing', 'control_shortcut_missing', 'control_shortcut_missing', 'destination_region_missing',
   ]);
+});
+
+
+test('palette eligibility follows catalog placement, retaining parameterized palette Actions', () => {
+  assert.deepEqual(collectKeyboardPaletteParity([
+    { id: 'targeted', surfaces: { ui: true }, placements: [] },
+    { id: 'agent', surfaces: { ui: false }, placements: ['command_palette'] },
+    { id: 'picker', surfaces: { ui: true }, placements: ['command_palette'] },
+  ], [], []), [{ code: 'action_palette_missing', operation: 'picker' }]);
+});
+
+test('decorative controls and empty callback aliases do not require labels or shortcut hints', () => {
+  const findings = collectUiKeyboardReachability([{ filePath: 'apps/ui/sources/Fixture.tsx', content: `
+    const inert = () => {}; const alias = inert;
+    useKeyboardShortcutHandlers({ open: alias });
+    const real = () => openDialog();
+    useKeyboardShortcutHandlers({ open: real });
+    export default function Fixture() { return <>
+      <IconButton onPress={alias} />
+      <Pressable aria-hidden onPress={real}><Icon /></Pressable>
+      <Pressable accessibilityElementsHidden onPress={real}><Icon /></Pressable>
+      <Pressable importantForAccessibility="no-hide-descendants" onPress={real}><Icon /></Pressable>
+      <Pressable accessible={false} focusable={false} onPress={real}><Icon /></Pressable>
+      <IconButton onPress={real} />
+    </>; }
+  ` }], { boundCommandIds: ['open'], destinationFiles: [] });
+  assert.deepEqual(findings.map(({ code }) => code), ['control_label_missing', 'control_shortcut_missing']);
+});
+
+test('destination regions include the shared host registration, but not an unused sibling', () => {
+  const path = 'apps/ui/sources/Empty.tsx';
+  const host = 'apps/ui/sources/components/appShell/workspace/DestinationInstanceHost.tsx';
+  const region = 'apps/ui/sources/components/appShell/panes/DestinationContentRegion.tsx';
+  const files = [
+    { filePath: path, content: 'export default function Empty() { return <View />; }' },
+    { filePath: host, content: `import { DestinationContentRegion } from '../panes/DestinationContentRegion';
+      export function DestinationInstanceHost(props) { return <DestinationContentRegion>{props.children}</DestinationContentRegion>; }` },
+    { filePath: region, content: `export function DestinationContentRegion(props) { usePaneRegionFocusBoundary('main'); return <View>{props.children}</View>; }` },
+  ];
+  assert.deepEqual(collectUiKeyboardReachability(files, { boundCommandIds: [], destinationFiles: [path] }), []);
+  files[1].content = `export function DestinationInstanceHost(props) { return <View>{props.children}</View>; }
+    function Unused() { return <DestinationContentRegion />; }`;
+  assert.equal(collectUiKeyboardReachability(files, { boundCommandIds: [], destinationFiles: [path] })[0]?.code, 'destination_region_missing');
+});
+
+
+test('icon controls expose a name at their owning component', () => {
+  const root = fileURLToPath(new URL('../../..', import.meta.url));
+  const paths = [
+    'apps/ui/sources/components/dev/MotionPreviewDevSection.tsx',
+    'apps/ui/sources/components/onboarding/steps/AgentsLogoMultiSelect.tsx',
+    'apps/ui/sources/components/sessions/agentInput/definitions/ReviewCommentsDraftsModal.tsx',
+  ];
+  const files = paths.map(filePath => ({ filePath, content: readFileSync(new URL(filePath, `file://${root}/`), 'utf8') }));
+  assert.deepEqual(collectUiKeyboardReachability(files, { boundCommandIds: [], destinationFiles: [] }), []);
 });

@@ -2,9 +2,10 @@ import * as React from 'react';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { hasAgentIconMark } from '@/agents/catalog/catalog';
+import { getAgentCore, hasAgentIconMark } from '@/agents/catalog/catalog';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import type { AgentId } from '@/agents/registry/registryCore';
+import { t } from '@/text';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { Icon } from '@/components/ui/icons/Icon';
 
@@ -94,6 +95,8 @@ export const AgentsLogoMultiSelect = React.memo(function AgentsLogoMultiSelect(p
     return (
         <View testID={props.testID} style={styles.root}>
             {visibleProviderEntries.map((entry) => {
+                const core = getAgentCore(entry.agentId as AgentId);
+                const label = core ? t(core.displayNameKey) : entry.agentId;
                 const isReady = ready.has(entry.agentId);
                 const isSelected = isReady || selected.has(entry.agentId);
                 return (
@@ -101,6 +104,7 @@ export const AgentsLogoMultiSelect = React.memo(function AgentsLogoMultiSelect(p
                         key={entry.agentId}
                         testID={`${props.testID}-provider-${entry.agentId}`}
                         accessibilityRole="button"
+                        accessibilityLabel={label}
                         accessibilityState={isReady ? { selected: true, disabled: true } : { selected: isSelected }}
                         onPress={() => {
                             // Locked-selected: detected providers can never be toggled off.

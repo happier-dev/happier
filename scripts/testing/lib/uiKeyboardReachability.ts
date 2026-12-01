@@ -7,13 +7,13 @@ type Command = Readonly<{ id: string; settingsTitleKey?: string; settingsTitle?:
 
 /** Compare actual palette output with the catalogs, without assigning more default keys. */
 export function collectKeyboardPaletteParity(
-  actions: readonly Readonly<{ id: string; surfaces: Readonly<{ ui?: boolean }> }>[],
+  actions: readonly Readonly<{ id: string; surfaces: Readonly<{ ui?: boolean }>; placements: readonly string[] }>[],
   commands: readonly Command[], palette: readonly Readonly<{ id: string; actionSpecId?: string }>[],
 ): KeyboardReachabilityViolation[] {
   const findings: KeyboardReachabilityViolation[] = [];
   const actionIds = new Set(palette.map(command => command.actionSpecId));
   const commandIds = new Set(palette.map(command => command.id));
-  for (const action of actions) if (action.surfaces.ui && !actionIds.has(action.id)) {
+  for (const action of actions) if (action.surfaces.ui && action.placements.includes('command_palette') && !actionIds.has(action.id)) {
     findings.push({ code: 'action_palette_missing', operation: action.id });
   }
   for (const command of commands) {
@@ -46,6 +46,11 @@ export function collectUiKeyboardReachability(files: readonly UiParitySource[], 
       return resolve(node.arguments[0], filePath, seen);
     }
     return node;
+  }
+  function isEmptyCallback(node: ts.Node, filePath: string): boolean {
+    const callback = resolve(node, filePath);
+    return (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback) || ts.isFunctionDeclaration(callback))
+      && !!callback.body && ts.isBlock(callback.body) && callback.body.statements.length === 0;
   }
   for (const file of files) {
     const module = index.module(file.filePath)!;
@@ -82,6 +87,21 @@ export function collectUiKeyboardReachability(files: readonly UiParitySource[], 
           const value = attrs.get(key)?.initializer;
           return value && ts.isJsxExpression(value) ? value.expression : value;
         };
+        const literal = (key: string) => {
+          const value = expression(key);
+          if (!attrs.has(key)) return undefined;
+          if (!value) return true;
+          if (value.kind === ts.SyntaxKind.TrueKeyword) return true;
+          if (value.kind === ts.SyntaxKind.FalseKeyword) return false;
+          return ts.isStringLiteral(value) ? value.text : undefined;
+        };
+        const press = expression('onPress');
+        const inert = press && isEmptyCallback(press, file.filePath);
+        const decorative = literal('aria-hidden') === true || literal('aria-hidden') === 'true'
+          || literal('accessibilityElementsHidden') === true
+          || literal('importantForAccessibility') === 'no-hide-descendants'
+          || literal('accessible') === false && literal('focusable') === false;
+        if (inert || decorative) { ts.forEachChild(node, visit); return; }
         const children = ts.isJsxElement(node.parent) ? node.parent.children : [];
         const childText = children.map(child => child.getText(source)).join('');
         const iconOnly = name === 'IconButton' || name === 'RoundButton' && !attrs.has('title')
@@ -90,12 +110,12 @@ export function collectUiKeyboardReachability(files: readonly UiParitySource[], 
         const spread = node.attributes.properties.some(ts.isJsxSpreadAttribute);
         const label = expression('accessibilityLabel') ?? expression('aria-label');
         if (iconOnly && !spread && (!label || ts.isStringLiteral(label) && !label.text.trim())) finding(node, 'control_label_missing', name);
-        const press = expression('onPress');
         if (press && !attrs.has('shortcutCommandId')) {
           const commands = new Set<string>();
           function handler(node: ts.Node, seen = new Set<ts.Node>()): void {
             if (seen.has(node)) return;
             seen.add(node);
+            if (isEmptyCallback(node, file.filePath)) return;
             for (const id of registered.get(node.getText()) ?? []) commands.add(id);
             const resolved = resolve(node, file.filePath);
             if (resolved !== node) { handler(resolved, seen); return; }
@@ -149,8 +169,7 @@ export function collectUiKeyboardReachability(files: readonly UiParitySource[], 
       }
       if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
         const name = node.tagName.getText();
-        if ((module!.imports.get(name)?.name ?? name) === 'DestinationContentRegion') found = true;
-        else follow(name);
+        follow(name);
         for (const attr of node.attributes.properties) if (ts.isJsxAttribute(attr) && attr.name.getText() === 'paneRegion') {
           const value = attr.initializer && ts.isJsxExpression(attr.initializer) ? attr.initializer.expression : attr.initializer;
           if (value && ts.isStringLiteral(value) && value.text === 'main') found = true;
@@ -161,7 +180,9 @@ export function collectUiKeyboardReachability(files: readonly UiParitySource[], 
     visit(target);
     return found;
   }
-  for (const filePath of options.destinationFiles) if (!hasMain(filePath)) {
+  // Workspace owns the mounting boundary, so route bodies inherit its registration.
+  const sharedMain = hasMain('apps/ui/sources/components/appShell/workspace/DestinationInstanceHost.tsx', 'DestinationInstanceHost');
+  for (const filePath of options.destinationFiles) if (!sharedMain && !hasMain(filePath)) {
     findings.push({ filePath, line: 1, code: 'destination_region_missing', operation: 'main' });
   }
   return findings;

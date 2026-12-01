@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveKeyboardCommands } from '@/keyboard/commands';
 import { resolveCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import * as desktopHost from '@/utils/platform/desktopHost';
+import { TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS } from '@/components/sessions/transcript/messageCursor/transcriptMessageCursorStore';
 import { collectKeyboardPaletteParity } from '../../../../../../scripts/testing/lib/uiActionParity';
 import { renderScreen } from '@/dev/testkit';
 import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
@@ -37,9 +39,18 @@ import { readActiveFileViewActionOwner, registerFileViewActionOwner, type FileVi
 const createSessionActionDraftSpy = vi.fn();
 
 it('keeps catalog Actions and default keyboard commands discoverable in the real palette', () => {
+    const host = vi.spyOn(desktopHost, 'desktopHostKind').mockReturnValue('tauri');
     const commands = buildCommandPaletteCommands({
-        sessionsById: {}, isDev: true, activeSessionId: null,
-        features: { executionRunsEnabled: true, voiceEnabled: true, workflowsEnabled: true },
+        sessionsById: {}, isDev: true, activeSessionId: 'session-a', activeSessionServerId: 'server-a',
+        projectScripts: { open: () => {}, runLast: () => {} },
+        sessionModelPicker: { open: () => {} },
+        themeCommands: async () => [],
+        paneControls: { readColumn: () => ({ present: true, available: true, visible: true }),
+            toggleArrangement: () => {}, focusRegion: () => {} },
+        fileViewControls: { readActive: () => ({ blame: false, blameAvailable: true }), toggleBlame: () => {} },
+        petControls: { surface: 'appShell', wake: () => {}, tuck: () => {}, resetPosition: () => {}, refreshCodexPets: () => {} },
+        focusedMessageActions: Object.values(TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS).map(commandId => ({ commandId, run: () => {} })),
+        features: { executionRunsEnabled: true, voiceEnabled: true, workflowsEnabled: true, petsCompanionEnabled: true },
         keyboardCommands: { isAvailable: () => true, execute: () => true },
         compactAppDestinations: resolveCompactAppDestinations({ pages: [], builtins: {
             externalSessions: true, inbox: true, discussions: true, search: true, workflows: true, friends: true, bots: true, botsRoster: true,
@@ -48,9 +59,12 @@ it('keeps catalog Actions and default keyboard commands discoverable in the real
         // Distinct labels let the check observe aliases (e.g. new-session -> session.new)
         // through the builder's actual shortcut association, rather than a copied alias map.
         shortcutLabels: Object.fromEntries(resolveKeyboardCommands().map(command => [command.id, command.id])),
-        nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+        nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {}, openNewWindow: () => {},
+            openNewWorkflow: () => {}, openWorkflowAgentAuthoring: () => {}, openTextInFiles: () => {},
+            openReplaceInFiles: () => {}, openFiles: () => {}, openSymbols: () => {}, openHomePairingModal: () => {}, openAskHappier: () => {} },
         actions: { execute: async () => ({ ok: true }) }, alert: () => {},
     });
+    host.mockRestore();
     const violations = collectKeyboardPaletteParity(listActionSpecs(), resolveKeyboardCommands(), [
         ...commands, ...commands.flatMap(command => command.shortcut ? [{ id: command.shortcut }] : []),
     ]);

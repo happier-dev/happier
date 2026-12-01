@@ -37,15 +37,6 @@ const modalMock = vi.hoisted(() => {
 
 vi.mock('@/modal', () => modalMock.module);
 
-vi.mock('@/components/ui/motion', async () => {
-    return {
-        SlideTransitionSwitch: ({ children }: { children?: React.ReactNode }) => children ?? null,
-        SoftSlideTransitionFrame: (props: { children?: React.ReactNode; preset?: string; testID?: string }) => (
-            React.createElement('SoftSlideTransitionFrame', { preset: props.preset, testID: props.testID }, props.children)
-        ),
-    };
-});
-
 type MotionPreviewModule = Readonly<{
     MotionPreviewDevSection: React.ComponentType;
 }>;
@@ -60,7 +51,7 @@ function isMotionPreviewModule(value: unknown): value is MotionPreviewModule {
 
 async function loadMotionPreviewModule(): Promise<MotionPreviewModule | null> {
     const modulePath = './MotionPreviewDevSection';
-    const loaded: unknown = await import(modulePath).catch(() => null);
+    const loaded: unknown = await import(modulePath);
     return isMotionPreviewModule(loaded) ? loaded : null;
 }
 
@@ -165,12 +156,12 @@ describe('MotionPreviewDevSection', () => {
         if (!ModalBody) return;
 
         const modalScreen = await renderScreen(<ModalBody onClose={() => {}} />);
-        expect(modalScreen.findByTestId('dev-motion-preview-step-frame')?.props.preset).toBe('signature');
+        expect(modalScreen.findByTestId('dev-motion-preview-step-preset')!.findAll(node => node.props.children === 'signature').length).toBeGreaterThan(0);
 
         act(() => {
             pressTestInstance(modalScreen.findByTestId('dev-motion-preview-step-preset'), 'step preset');
         });
-        expect(modalScreen.findByTestId('dev-motion-preview-step-frame')?.props.preset).toBe('routine');
+        expect(modalScreen.findByTestId('dev-motion-preview-step-preset')!.findAll(node => node.props.children === 'routine').length).toBeGreaterThan(0);
 
         act(() => {
             pressTestInstance(modalScreen.findByTestId('dev-motion-preview-step-continue'), 'step continue');
