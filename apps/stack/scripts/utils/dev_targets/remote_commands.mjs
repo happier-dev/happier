@@ -30,7 +30,7 @@ import { resolveRemoteValidationPlacementClass } from './validation_preparation_
 import { readShellCommandPrefix, workspaceBuildCommands, workspaceBuildSequence } from './shell_command_sequence.mjs';
 import { HOST_ADMISSION_OBSERVATION, HOST_OBSERVATION_PROGRAMS } from './host_observation.mjs';
 import { COMPILER_NATIVE_TEST_FILES, COMPILER_TEST_SUITES, refineCompilerSuiteSelection } from './compiler_test_suites.mjs';
-import { FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY as EXPORT_MEMORY, SOURCE_WEB_EXPORT_MEMORY_SEGMENTS as EXPORT_MEMORY_SEGMENTS, resolveSourceWebExportMemoryFloorKiB, resolveColdAdmissionCpuCost, usesElasticAdmissionWorkers } from './command_resources.mjs';
+import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY as EXPORT_MEMORY, SOURCE_WEB_EXPORT_MEMORY_SEGMENTS as EXPORT_MEMORY_SEGMENTS, resolveSourceWebExportMemoryFloorKiB, resolveColdAdmissionCpuCost, usesElasticAdmissionWorkers } from './command_resources.mjs';
 export { HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS } from './command_resources.mjs';
 
 // Both dispatchers evaluate this policy. The native artifact is generated once,
@@ -397,7 +397,7 @@ const FINAL_COMMAND_RULES = [
   // compiler workload locally without the general controller compile refusal.
   { when: { command: ['node', 'nodejs'], nativeTest: ['0'], entryRepositoryPath: ['scripts/workspaces/checkCommitTypeCoherence.mjs'] },
     set: { ...validation, kind: 'typecheck', placement: 'primary-only',
-      commandClass: 'full-validation', heavyClass: 'compilation', localCompile: '0' } },
+      commandClass: 'full-validation', heavyClass: COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, localCompile: '0', selfPublisher: '1' } },
   { when: { placement: ['primary-only'], generator: ['1'] }, set: { commandClass: 'tracked-source-writer' } },
   // Input writers must repair inconsistent lockfiles before frozen preparation
   // can succeed. Keep their writes on the source authority and serialize them

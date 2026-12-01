@@ -4,7 +4,7 @@ import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, 
 import { createConnection, createServer } from 'node:net';
 import { dirname, isAbsolute, join, posix, relative } from 'node:path';
 import { availableParallelism, hostname } from 'node:os';
-import { COLD_ADMISSION_CPU_CORES, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY, resolveSourceWebExportMemoryFloorKiB, resolveColdAdmissionCpuCost, usesElasticAdmissionWorkers, isTypeScriptCompilationClass } from '../dev_targets/command_resources.mjs';
+import { COLD_ADMISSION_CPU_CORES, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY, resolveSourceWebExportMemoryFloorKiB, resolveColdAdmissionCpuCost, usesElasticAdmissionWorkers, isTypeScriptCompilationClass } from '../dev_targets/command_resources.mjs';
 import { createInterface } from 'node:readline';
 import { appendExecutionProvenance, DURATION_WINDOW, nearestRankP99 } from '../dev_targets/execution_provenance.mjs';
 import { pathToFileURL } from 'node:url';
@@ -379,15 +379,18 @@ export function createAdmissionBroker({ root,
     }
     return item.floorKiB;
   }
-  function recordedIdentityFloorKiB(item) {
-    const peak = recordedIdentityPeakKiB(item);
-    return peak === undefined ? requestedColdFloorKiB(item) : roundPeak(peak);
+  function recordedIdentityFloorKiB(item, peak = recordedIdentityPeakKiB(item)) {
+    const floor = peak === undefined ? requestedColdFloorKiB(item) : roundPeak(peak);
+    if ((item.resourceClass ?? item.className) === COMMIT_TYPE_COHERENCE_ADMISSION_CLASS) {
+      return Math.max(floor, HEAVYWEIGHT_COMMAND_RESOURCES[COMMIT_TYPE_COHERENCE_ADMISSION_CLASS].memoryKiB);
+    }
+    return floor;
   }
   /** Worker-count options follow the same identity rule: with a recorded peak,
    * offer the worker counts whose modelled floor fits inside it (else the
    * smallest), each reserving that peak, never the modelled maximum. */
   function sizeWaitingItem(item, peak = recordedIdentityPeakKiB(item)) {
-    item.floorKiB = peak === undefined ? requestedColdFloorKiB(item) : roundPeak(peak);
+    item.floorKiB = recordedIdentityFloorKiB(item, peak);
     const resourceClass = item.resourceClass ?? item.className;
     const workerGrant = usesElasticAdmissionWorkers(resourceClass);
     const cold = resolveColdAdmissionCpuCost(resourceClass);

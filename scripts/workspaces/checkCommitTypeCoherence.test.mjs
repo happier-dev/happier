@@ -16,6 +16,7 @@ import * as diagnosticMessages from './commitTypeCoherenceDiagnostics.mjs';
 import { resolveTypeScriptCliInvocation } from './resolveTypeScriptCliInvocation.mjs';
 import { installUiTypecheckFixtureDependencies } from '../testing/lib/typecheckProjectFixture.mjs';
 import { resolveHeavyweightMemoryFloorKiB } from '../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
+import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { holdNativeAdmissionFixtureMemory, installNativeAdmissionControllerFixture, installWorkspaceAdmissionProcessFixture } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
 import { FIXTURE_MACHINE_SCHEMA, generateServerClients, installServerGeneratorFixture, writeServerSchemas } from '../../apps/stack/scripts/testkit/core/server_generator_fixture.mjs';
 
@@ -664,7 +665,7 @@ test('direct CLI and imported coherence checks queue together before starting co
     git('add', '--', 'producer.ts');
     const tree = git('write-tree').trim();
     const native = await installNativeAdmissionControllerFixture(t, repo);
-    const floor = resolveHeavyweightMemoryFloorKiB('compilation');
+    const floor = resolveHeavyweightMemoryFloorKiB(COMMIT_TYPE_COHERENCE_ADMISSION_CLASS);
     const holder = await holdNativeAdmissionFixtureMemory(t, native,
       { totalKiB: floor * 3, availableKiB: floor - 1 });
     const entry = new URL('./checkCommitTypeCoherence.mjs', import.meta.url);
@@ -755,7 +756,7 @@ test('zero-source packets finalize with zero compiler loads and zero admission r
   packetGit('add', '--', 'tool.mjs', 'notes.md');
   const tree = packetGit('write-tree');
   const native = await installWorkspaceAdmissionProcessFixture(t, repo);
-  const floor = resolveHeavyweightMemoryFloorKiB('compilation', { machine: 'local' });
+  const floor = resolveHeavyweightMemoryFloorKiB(COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, { machine: 'local' });
   await native.setMemoryObservation({ availableMemoryKiB: floor - 1, totalMemoryKiB: floor - 1 });
   const sourceEntry = new URL('./checkCommitTypeCoherence.mjs', import.meta.url);
   const trace = join(repo, 'compiler-work.jsonl');
@@ -835,7 +836,7 @@ test('the source-local CLI refuses compiler capacity before checking a private G
   git('add', '--', 'consumer.ts');
   const tree = git('write-tree');
   const native = await installWorkspaceAdmissionProcessFixture(t, repo);
-  const floor = resolveHeavyweightMemoryFloorKiB('compilation', { machine: 'local' });
+  const floor = resolveHeavyweightMemoryFloorKiB(COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, { machine: 'local' });
   const sourceEntry = new URL('./checkCommitTypeCoherence.mjs', import.meta.url);
   const entry = join(repo, 'native-owner/scripts/workspaces/checkCommitTypeCoherence.mjs');
   await mkdir(join(repo, 'native-owner/scripts/workspaces'), { recursive: true });

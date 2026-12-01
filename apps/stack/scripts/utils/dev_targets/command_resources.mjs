@@ -1,6 +1,7 @@
 // Admission resource metadata shared by command policy and pre-bootstrap disk checks.
 export const LEGACY_VALIDATION_ADMISSION_CLASSES = Object.freeze(['targeted-validation', 'full-validation']);
 export const SOURCE_WEB_EXPORT_ADMISSION_CLASS = 'source-web-export';
+export const COMMIT_TYPE_COHERENCE_ADMISSION_CLASS = 'gate-type-coherence';
 export const SOURCE_WEB_EXPORT_MEMORY = Object.freeze({ serialKiB: 8236000, parallelKiB: 32907788,
   intermediateKiB: 12711296, intermediateThreads: 8, parallelThreads: 47,
   gibKiB: 1024 * 1024 });
@@ -133,6 +134,10 @@ export const HEAVYWEIGHT_COMMAND_RESOURCES = Object.freeze({
   // Max × 1.5, rounded up to a whole GiB, gives a 17 GiB cold reservation.
   // Evidence: .project/tmp/P03-ADMISSION-4/cold-floor-before-controller.log.
   compilation: { memoryKiB: COMPILATION_COLD_MEMORY_KIB, cpuCores: TYPESCRIPT_CPU_CORES, diskClass: 'compilation' },
+  // Controller incident, 2026-12-01 14:41Z: the native coherence child reached 35.4 GiB RSS.
+  [COMMIT_TYPE_COHERENCE_ADMISSION_CLASS]: {
+    memoryKiB: 36 * 1024 * 1024, cpuCores: TYPESCRIPT_CPU_CORES, diskClass: 'compilation', headPriority: 1,
+  },
   // Both gate compiler steps have the ordinary cold envelope and independent history.
   'gate-package-typecheck': { memoryKiB: COMPILATION_COLD_MEMORY_KIB, cpuCores: TYPESCRIPT_CPU_CORES, diskClass: 'compilation' },
   'gate-declaration-comparison': { memoryKiB: COMPILATION_COLD_MEMORY_KIB, cpuCores: TYPESCRIPT_CPU_CORES, diskClass: 'compilation' },

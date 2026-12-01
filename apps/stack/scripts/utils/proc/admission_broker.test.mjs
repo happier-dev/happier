@@ -1902,6 +1902,36 @@ test('an unrecorded identity starts from its command family or package set, with
     'with no closer related record the class median applies');
 });
 
+test('commit coherence compiles share one memory-budgeted slot across checkouts on a host', linux, async t => {
+  const gib = 1024 * 1024;
+  const { root, broker } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: 120 * gib, totalMemoryKiB: 128 * gib }),
+    admitDisk: () => ({ admitted: true }), checkDisk: () => ({ admitted: true }),
+  });
+  const base = { root, className: 'gate-type-coherence', floorKiB: 36 * gib,
+    machine: 'fixture', repoDir: root, cacheBaseDir: root, env: {} };
+  const entered = Promise.withResolvers();
+  const hold = Promise.withResolvers();
+  const first = runAdmittedTask({ ...base, projects: ['apps/ui'] }, async env => {
+    entered.resolve(env);
+    return await hold.promise;
+  });
+  t.after(() => hold.resolve(0));
+  const inherited = await Promise.race([entered.promise, first.then(() => assert.fail('first gate did not start'))]);
+  assert.equal(await runAdmittedTask({ ...base, env: inherited }, () => 0), 0,
+    'the native compiler leaf reuses the admitted gate resource');
+  const secondRepo = await mkdtemp(join(root, 'second-checkout-'));
+  await assert.rejects(runAdmittedTask({ ...base, repoDir: secondRepo, projects: ['apps/server'], noWait: true },
+    () => assert.fail('a second coherence compile started before the first finished')), { code: 'HSTACK_WORKSPACE_RESOURCE_BUSY' });
+  assert.equal(broker.status().reservedMemoryKiB, 36 * gib, 'the gate reserves the measured native high-water envelope');
+  const second = runAdmittedTask({ ...base, repoDir: secondRepo, projects: ['apps/server'] }, () => 0);
+  const ordinary = await (await acquire(root, gib, t)).admit();
+  hold.resolve(0);
+  assert.equal(await first, 0);
+  assert.equal(await second, 0);
+  await ordinary.release();
+});
+
 test('a routed command is identified by its own argv, not the remote wrapper script', linux, async t => {
   // P03-QUEUE-AUDIT 1.3: routed validation reserved 3.5-6.5 GiB p50 against
   // recorded peaks of 1.1-1.7 GiB. Its admitted payload is the dispatcher's

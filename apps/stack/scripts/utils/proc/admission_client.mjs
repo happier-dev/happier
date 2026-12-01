@@ -11,7 +11,7 @@ import { basename, isAbsolute, relative, resolve } from 'node:path';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { readLinuxHostAvailableMemoryKiB, readOwnJobScopeMemoryMax, readProcessJobScopeCpuUsageUsec, readProcessJobScopeOomCount, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
 import { brokerAddress } from './admission_socket.mjs';
-import { ADMISSION_CPU_WORKER_FLAGS, HEAVYWEIGHT_COMMAND_RESOURCES, SOURCE_WEB_EXPORT_ADMISSION_CLASS, isTypeScriptCompilationClass, resolveAdmissionCpuCost, resolveAdmissionDiskClass, resolveNodeOldSpaceMiB } from '../dev_targets/command_resources.mjs';
+import { ADMISSION_CPU_WORKER_FLAGS, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, HEAVYWEIGHT_COMMAND_RESOURCES, SOURCE_WEB_EXPORT_ADMISSION_CLASS, isTypeScriptCompilationClass, resolveAdmissionCpuCost, resolveAdmissionDiskClass, resolveNodeOldSpaceMiB } from '../dev_targets/command_resources.mjs';
 
 const execFileAsync = promisify(execFile);
 const brokerPath = fileURLToPath(new URL('./admission_broker.mjs', import.meta.url));
@@ -183,6 +183,11 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   treeIds = [], selectedFiles = [], commandArgs = process.argv,
   cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, env = process.env, signal } = {}, action) {
   if (typeof action !== 'function') throw new TypeError('Admission requires a task callback');
+  // Acquire the host-global coherence lease jointly with memory. A queued
+  // checkout holds neither resource. A nested API must inherit the same lease.
+  const coherence = className === COMMIT_TYPE_COHERENCE_ADMISSION_CLASS;
+  const coherenceLocks = coherence ? [{ path: resolve(root, 'commit-type-coherence.lock') }] : [];
+  locks = [...coherenceLocks, ...locks];
   const cancellation = new AbortController();
   const onExternalAbort = () => cancellation.abort(signal.reason);
   if (signal?.aborted) onExternalAbort();
@@ -208,7 +213,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   const run = acquiredEnv => Promise.resolve().then(() => action(acquiredEnv, cancellation.signal));
   const runInherited = async inheritedEnv => {
     const { withWorkspaceBuildResources, assertInheritedWorkspaceBuildResources } = await import('./workspace_build_admission.mjs');
-    if (requireInherited) assertInheritedWorkspaceBuildResources({ locks, env: inheritedEnv });
+    if (coherence || requireInherited) {
+      assertInheritedWorkspaceBuildResources({ locks: requireInherited ? locks : coherenceLocks, env: inheritedEnv });
+    }
     return await withWorkspaceBuildResources({ locks, env: inheritedEnv, signal: cancellation.signal,
       admittedResourceWait: !requireInherited }, run);
   };

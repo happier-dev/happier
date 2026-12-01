@@ -26,6 +26,7 @@ heavyweight_cpu_cores() {
     package-dist) heavyweight_cpu_cost=3 ;;
     runtime-build) heavyweight_cpu_cost=4 ;;
     compilation) heavyweight_cpu_cost=6 ;;
+    gate-type-coherence) heavyweight_cpu_cost=6 ;;
     gate-package-typecheck) heavyweight_cpu_cost=6 ;;
     gate-declaration-comparison) heavyweight_cpu_cost=6 ;;
     gate-final-recheck) heavyweight_cpu_cost=6 ;;
@@ -39,7 +40,7 @@ heavyweight_cpu_cores() {
   printf '%s' "$heavyweight_cpu_cost"
 }
 heavyweight_focused_test_class() { case "$1" in focused-validation|focused-validation-ui|focused-validation-cli) return 0 ;; *) return 1 ;; esac; }
-heavyweight_host_memory_floor_class() { case "$1" in source-bundle|source-web-export|package-dist|runtime-build|compilation|gate-package-typecheck|gate-declaration-comparison|gate-final-recheck|compilation-ui|compilation-ui-tsrs|compilation-cli|compilation-server) return 0 ;; *) return 1 ;; esac; }
+heavyweight_host_memory_floor_class() { case "$1" in source-bundle|source-web-export|package-dist|runtime-build|compilation|gate-type-coherence|gate-package-typecheck|gate-declaration-comparison|gate-final-recheck|compilation-ui|compilation-ui-tsrs|compilation-cli|compilation-server) return 0 ;; *) return 1 ;; esac; }
 heavyweight_memory_floor_kib() {
   case "$1" in
     source-reload) heavyweight_policy_floor='7864320' ;;
@@ -58,6 +59,7 @@ heavyweight_memory_floor_kib() {
     package-dist) heavyweight_policy_floor='5767168' ;;
     runtime-build) heavyweight_policy_floor='18874368' ;;
     compilation) heavyweight_policy_floor='17825792' ;;
+    gate-type-coherence) heavyweight_policy_floor='37748736' ;;
     gate-package-typecheck) heavyweight_policy_floor='17825792' ;;
     gate-declaration-comparison) heavyweight_policy_floor='17825792' ;;
     gate-final-recheck) heavyweight_policy_floor='17825792' ;;
@@ -175,7 +177,7 @@ native_command_policy_base() {
   if { [ "$policy_command" = 'node' ] || [ "$policy_command" = 'nodejs' ]; } && { [ "$policy_entryRepositoryPath" = 'scripts/workspaces/buildTypeScriptPackageDist.mjs' ] || [ "$policy_entryRepositoryPath" = 'packages/cli-common/scripts/build.mjs' ] || [ "$policy_entryRepositoryPath" = 'apps/cli/scripts/build.mjs' ]; }; then
     policy_selfPublisher='1'
   fi
-  if { [ "$policy_command" = 'node' ] || [ "$policy_command" = 'nodejs' ]; } && { [ "$policy_entryRepositoryPath" = 'scripts/workspaces/typecheckTouched.mjs' ]; }; then
+  if { [ "$policy_command" = 'node' ] || [ "$policy_command" = 'nodejs' ]; } && { [ "$policy_entryRepositoryPath" = 'scripts/workspaces/typecheckTouched.mjs' ] || [ "$policy_entryRepositoryPath" = 'scripts/testing/dispatchAffectedTests.mjs' ]; }; then
     policy_controllerDispatcher='1'
   fi
   if { [ "$policy_command" = 'node' ] || [ "$policy_command" = 'nodejs' ]; } && { [ "$policy_entryRepositoryPath" = 'scripts/workspaces/runTypeScriptCli.mjs' ] || [ "$policy_entryRepositoryPath" = 'apps/server/scripts/runTypeScriptCli.mjs' ]; }; then
@@ -590,6 +592,9 @@ native_command_policy_finish() {
   if { [ "$policy_admissionWrapper" = '1' ]; } && { [ "$policy_admissionClass" = 'compilation' ]; }; then
     policy_heavyClass='compilation'
   fi
+  if { [ "$policy_admissionWrapper" = '1' ]; } && { [ "$policy_admissionClass" = 'gate-type-coherence' ]; }; then
+    policy_heavyClass='gate-type-coherence'
+  fi
   if { [ "$policy_admissionWrapper" = '1' ]; } && { [ "$policy_admissionClass" = 'gate-package-typecheck' ]; }; then
     policy_heavyClass='gate-package-typecheck'
   fi
@@ -672,11 +677,12 @@ native_command_policy_finish() {
   if { [ "$policy_command" = 'node' ] || [ "$policy_command" = 'nodejs' ]; } && { [ "$policy_nativeTest" = '0' ]; } && { [ "$policy_entryRepositoryPath" = 'scripts/workspaces/checkCommitTypeCoherence.mjs' ]; }; then
     policy_validation='1'
     policy_bootstrap='1'
-    policy_heavyClass='compilation'
+    policy_heavyClass='gate-type-coherence'
     policy_kind='typecheck'
     policy_placement='primary-only'
     policy_commandClass='full-validation'
     policy_localCompile='0'
+    policy_selfPublisher='1'
   fi
   if { [ "$policy_placement" = 'primary-only' ]; } && { [ "$policy_generator" = '1' ]; }; then
     policy_commandClass='tracked-source-writer'

@@ -40,6 +40,7 @@ import { commitProducerClosure } from './commitProducerClosure.mjs';
 import { kickRollingHeadTypecheck } from './commitPackageTypecheck.mjs';
 import { commitExtensionBoundaries } from './commitExtensionBoundaries.mjs';
 import { readStaleServerGeneratedClients, resolveServerGeneratedClients } from '../../apps/stack/scripts/build/server_generated_clients.mjs';
+import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 
 // The textual producer-closure scan (missing modules/exports, untracked lockfile importers) runs
 // before any compiler or admission on every commit path, including the fast private-index path.
@@ -729,7 +730,7 @@ async function main(argv) {
   // Replacing the process releases its heap while the canonical launcher queues.
   const beforeCompiler = process.platform === 'win32' || argv.includes('--compiler-admitted') ? undefined : projects => {
     const launcher = fileURLToPath(new URL('../../apps/stack/bin/hstack-exec', import.meta.url));
-    process.execve(launcher, [launcher, '--heavyweight-admission', '--class=compilation', `--projects=${projects.join('\n')}`,
+    process.execve(launcher, [launcher, '--heavyweight-admission', `--class=${COMMIT_TYPE_COHERENCE_ADMISSION_CLASS}`, `--projects=${projects.join('\n')}`,
       `--machine=${process.env.HAPPIER_DEV_TARGET_EXECUTION === '1' ? 'worker' : 'local'}`,
       '--exec-admitted', '--', process.execPath, ...process.execArgv, fileURLToPath(import.meta.url),
       '--compiler-admitted', ...argv], process.env);
