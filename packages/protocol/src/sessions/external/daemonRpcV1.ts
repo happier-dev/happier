@@ -22,7 +22,7 @@ import {
 } from './linkedSessionMetadata.js';
 import {
   ExternalSessionRefreshCursorV1Schema,
-  ExternalSessionRefreshReadDiagnosticV1Schema,
+  ExternalSessionRefreshReadDiagnosticsV1Schema,
 } from './secureRefreshV1.js';
 import { createExternalSessionTranscriptSourceItemV1Schema, ExternalSessionTranscriptItemIdV1Schema, ExternalSessionTranscriptDisplayUserTextV1Schema } from './sourceTranscriptItemV1.js';
 
@@ -151,13 +151,15 @@ type ExternalSessionRequestInput<TCanonical extends { agentId: ExternalSessionsA
   | (TCanonical & { providerId?: never })
   | (Omit<TCanonical, 'agentId'> & { providerId: TCanonical['agentId']; agentId?: never });
 
+export const ExternalSessionsCandidatesSearchTermSchema = lazyZodSchema(() => z.optional(z.string().check(z.minLength(1), z.maxLength(2_000))));
+
 const ExternalSessionsCandidatesListCanonicalRequestSchema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.minLength(1)),
   agentId: ExternalSessionsAgentIdSchema,
   source: ExternalSessionsSourceSchema,
   cursor: z.optional(z.string().check(z.minLength(1))),
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(500))),
-  searchTerm: z.optional(z.string().check(z.minLength(1), z.maxLength(2000))),
+  searchTerm: ExternalSessionsCandidatesSearchTermSchema,
   searchMode: z.optional(ExternalSessionsSearchModeSchema),
   searchTarget: z.optional(ExternalSessionsSearchTargetSchema),
   /** Remaining caller scan budget at dispatch; expiry returns a partial content page. */
@@ -650,9 +652,7 @@ export const ExternalSessionTranscriptReadAfterResponseSchema = lazyZodSchema(()
       // the shared Protocol read-after decision when present and degrades to
       // the released lossy semantics when absent.
       hasMore: z.optional(z.boolean()),
-      diagnostics: z.optional(z.array(
-        ExternalSessionRefreshReadDiagnosticV1Schema,
-      ).check(z.maxLength(32))),
+      diagnostics: z.optional(ExternalSessionRefreshReadDiagnosticsV1Schema),
     }),
   z.looseObject({
       ok: z.literal(false),

@@ -3,6 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 
 import { SessionIdSchema } from '../idsV1.js';
 import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.js';
+import { maxCodeUnits } from '../../strings/maxCodeUnits.js';
 import { AgentExternalSessionTranscriptRawRecordSchema } from '../messages/agentExternalSessionTranscriptRawRecord.js';
 import { LinkedExternalSessionQualifiedIdentityV1Schema } from './linkedSessionMetadata.js';
 import {
@@ -31,13 +32,33 @@ export const ExternalSessionRefreshCursorIdentityV1Schema = lazyZodSchema(() => 
 export type ExternalSessionRefreshCursorIdentityV1 = z.infer<
   typeof ExternalSessionRefreshCursorIdentityV1Schema
 >;
-const ExternalSessionRefreshBoundaryV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(2_000)));
-export const ExternalSessionRefreshReadDiagnosticV1Schema = lazyZodSchema(() => z.strictObject({
-  code: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
-  severity: z.enum(['benign', 'required']),
-  count: z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER)),
-  positions: z.array(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))).check(z.maxLength(200)),
-}).check(z.refine((diagnostic) => diagnostic.count >= diagnostic.positions.length, 'Diagnostic count must cover every reported position.')));
+const READ_AFTER_BOUNDARY_MAX_LENGTH = 2_000;
+const READ_AFTER_DIAGNOSTIC_CODE_MAX_LENGTH = 128;
+const READ_AFTER_DIAGNOSTIC_MAX_ITEMS = 32;
+
+// Keep opaque producer bytes before projecting a reply into the refresh wire format.
+export const ExternalSessionProducerReadAfterBoundarySchema = lazyZodSchema(() =>
+  z.string().check(z.minLength(1), maxCodeUnits(READ_AFTER_BOUNDARY_MAX_LENGTH)));
+const ExternalSessionRefreshBoundaryV1Schema = lazyZodSchema(() =>
+  z.string().check(z.trim(), z.minLength(1), z.maxLength(READ_AFTER_BOUNDARY_MAX_LENGTH)));
+
+function createReadDiagnosticSchema(code: ReturnType<typeof z.string>) {
+  return z.strictObject({
+    code,
+    severity: z.enum(['benign', 'required']),
+    count: z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER)),
+    positions: z.array(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))).check(z.maxLength(200)),
+  }).check(z.refine((diagnostic) => diagnostic.count >= diagnostic.positions.length, 'Diagnostic count must cover every reported position.'));
+}
+
+export const ExternalSessionProducerReadDiagnosticsSchema = lazyZodSchema(() => z.optional(z.array(
+  createReadDiagnosticSchema(z.string().check(z.minLength(1), maxCodeUnits(READ_AFTER_DIAGNOSTIC_CODE_MAX_LENGTH))),
+).check(z.maxLength(READ_AFTER_DIAGNOSTIC_MAX_ITEMS))));
+export const ExternalSessionRefreshReadDiagnosticV1Schema = lazyZodSchema(() =>
+  createReadDiagnosticSchema(z.string().check(z.trim(), z.minLength(1), z.maxLength(READ_AFTER_DIAGNOSTIC_CODE_MAX_LENGTH))));
+export const ExternalSessionRefreshReadDiagnosticsV1Schema = lazyZodSchema(() => z.array(
+  ExternalSessionRefreshReadDiagnosticV1Schema,
+).check(z.maxLength(READ_AFTER_DIAGNOSTIC_MAX_ITEMS)));
 export type ExternalSessionRefreshReadDiagnosticV1 = z.infer<
   typeof ExternalSessionRefreshReadDiagnosticV1Schema
 >;
@@ -129,7 +150,7 @@ const ExternalSessionTranscriptAdvancedV1Schema = lazyZodSchema(() => z.strictOb
   nextCursor: ExternalSessionRefreshCursorV1Schema,
   boundary: ExternalSessionRefreshBoundaryV1Schema,
   hasMore: z.boolean(),
-  diagnostics: z.optional(z.array(ExternalSessionRefreshReadDiagnosticV1Schema).check(z.minLength(1), z.maxLength(32))),
+  diagnostics: z.optional(ExternalSessionRefreshReadDiagnosticsV1Schema.check(z.minLength(1))),
 }).check(z.refine((result) => result.items.length > 0 || (result.diagnostics?.length ?? 0) > 0, 'An empty advanced result requires bounded structured diagnostics.')));
 
 const ExternalSessionTranscriptGapOrCursorExpiredV1Schema = lazyZodSchema(() => z.strictObject({

@@ -5,10 +5,11 @@ import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { EXTERNAL_SESSIONS_CANDIDATE_PAGE_MAX_ITEMS } from '@happier-dev/protocol/sessions/external/candidatePageLimit';
 
 import { AgentExternalSessionTranscriptRawRecordSchema, ExternalSessionUserProjectionSchema } from '@happier-dev/protocol/sessions/messages/agentExternalSessionTranscriptRawRecord';
-import { ExternalSessionCandidateThreadV1Schema, ExternalSessionCandidateMatchV1Schema, ExternalSessionsContentCoverageSchema, MAX_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
-import { ExternalSessionToolResultMediaReferenceV1Schema, ExternalSessionTranscriptItemIdV1Schema, ExternalSessionTerminalSourceObservationV1Schema, ExternalSessionTranscriptSourceTimestampV1Schema } from '@happier-dev/protocol/sessions/external/sourceTranscriptItemV1';
+import { ExternalSessionCandidateThreadV1Schema, ExternalSessionCandidateMatchV1Schema, ExternalSessionsCandidatesSearchTermSchema, ExternalSessionsContentCoverageSchema, MAX_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+import { ExternalSessionProducerReadAfterBoundarySchema, ExternalSessionProducerReadDiagnosticsSchema } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
+import { ExternalSessionToolResultMediaReferenceV1Schema, ExternalSessionTranscriptItemIdV1Schema, ExternalSessionTranscriptMediaReadRootsSchema, ExternalSessionTerminalSourceObservationV1Schema, ExternalSessionTranscriptSourceTimestampV1Schema } from '@happier-dev/protocol/sessions/external/sourceTranscriptItemV1';
 import { SidechainIdSchema } from '@happier-dev/protocol/sessions/idsV1';
-import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
+import { ExternalSessionRefSchema, ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { isCanonicalAbsoluteObservationFilePath } from '@happier-dev/protocol/sessions/external/externalAgentObservationV1';
 import { AgentExternalSessionAccountingSourceSchema, AgentExternalSessionAccountingChangedNativeSessionIdsSchema, AgentExternalSessionsReadAccountingResultSchema } from '@happier-dev/protocol/sessions/external/accounting';
 import { MAX_EXTERNAL_SESSIONS_SOURCE_KIND_CODE_UNITS } from '@happier-dev/protocol/sessions/external/sourceCatalog';
@@ -22,7 +23,6 @@ import type {
     AgentExternalSessionsInvocation,
     AgentExternalSessionsFailureCode,
     AgentExternalSessionsManagedEndpointRead,
-    AgentExternalSessionsReadAfterDiagnostic,
     AgentExternalSessionsResult,
     AgentExternalSessionsRipgrep,
     AgentLocalHistoryContribution,
@@ -60,24 +60,12 @@ import {
     normalizeFilesystemPathForPolicy,
 } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 
-const MAX_ID_CODE_UNITS = 2_000;
-const MAX_SEARCH_CODE_UNITS = 2_000;
-const MAX_FAILURE_MESSAGE_CODE_UNITS = 2_000;
-const MAX_READ_AFTER_BOUNDARY_CODE_UNITS = 2_000;
-const MAX_READ_AFTER_DIAGNOSTIC_CODE_UNITS = 128;
-const MAX_READ_AFTER_DIAGNOSTICS = 32;
-const MAX_READ_AFTER_DIAGNOSTIC_POSITIONS = 200;
-const MAX_TRANSCRIPT_MEDIA_READ_ROOTS = 16;
-const MAX_TRANSCRIPT_MEDIA_READ_ROOT_CODE_UNITS = 4_096;
 export const EXTERNAL_SESSIONS_INVOCATION_POLICY = Object.freeze({
     listCandidates: Object.freeze({ maxItems: EXTERNAL_SESSIONS_CANDIDATE_PAGE_MAX_ITEMS, maxSerializedBytes: 1_048_576 }),
     pageTranscript: Object.freeze({ maxItems: 200, maxSerializedBytes: 524_288 }),
     readAfterTranscript: Object.freeze({ maxItems: 200, maxSerializedBytes: 524_288 }),
     sourceKindMaxCodeUnits: MAX_EXTERNAL_SESSIONS_SOURCE_KIND_CODE_UNITS,
-    idMaxCodeUnits: MAX_ID_CODE_UNITS,
     titleMaxCodeUnits: MAX_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS,
-    searchMaxCodeUnits: MAX_SEARCH_CODE_UNITS,
-    failureMessageMaxCodeUnits: MAX_FAILURE_MESSAGE_CODE_UNITS,
     sourceMaxSerializedBytes: MAX_PLUGIN_AGENT_EXTERNAL_SESSION_LINK_DATA_BYTES,
 });
 
@@ -349,20 +337,7 @@ function readStrictRecord(
     if (keys.some((key) => typeof key !== 'string' || !allowed.has(key))) {
         return null;
     }
-    const snapshot = Object.create(null) as Record<string, unknown>;
-    try {
-        for (const key of allowed) {
-            Object.defineProperty(snapshot, key, {
-                configurable: false,
-                enumerable: true,
-                writable: false,
-                value: Reflect.get(value, key),
-            });
-        }
-    } catch {
-        return null;
-    }
-    return Object.freeze(snapshot);
+    return value as StrictRecord;
 }
 
 /**
@@ -396,29 +371,33 @@ function parseTranscriptRawRecord(value: unknown): AgentExternalSessionTranscrip
     }
 }
 
-function parseBoundedString(value: unknown, maximum: number, allowEmpty = false): string | null {
+function parseBoundedString(value: unknown, maximum: number): string | null {
     return typeof value === 'string'
-        && (allowEmpty || value.length > 0)
+        && value.length > 0
         && value.length <= maximum
         ? value
         : null;
 }
 
+function parseRemoteSessionId(value: unknown): string | null {
+    const parsed = ExternalSessionRefSchema.shape.remoteSessionId.safeParse(value);
+    return parsed.success ? parsed.data : null;
+}
+
 /**
  * Plugin leaves may declare source-owned directories, but only the host owns
- * the later real-path authorization of a concrete media file. Snapshot this
- * bounded, platform-normalized evidence here so it cannot become link data or
+ * the later real-path authorization of a concrete media file. Project this
+ * platform-normalized evidence here so it cannot become link data or
  * a per-page metadata channel.
  */
 function parseTranscriptMediaReadRoots(value: unknown): readonly string[] | undefined | null {
     if (value === undefined) return undefined;
-    if (!Array.isArray(value) || value.length > MAX_TRANSCRIPT_MEDIA_READ_ROOTS) return null;
+    if (!Array.isArray(value)) return null;
     const roots: string[] = [];
     const seen = new Set<string>();
-    for (const entry of value) {
-        const root = parseBoundedString(entry, MAX_TRANSCRIPT_MEDIA_READ_ROOT_CODE_UNITS);
+    for (const root of value) {
         if (
-            root === null
+            typeof root !== 'string'
             || root.trim() !== root
             || root.includes('\0')
             || !isFilesystemPathAbsolute(root)
@@ -431,7 +410,7 @@ function parseTranscriptMediaReadRoots(value: unknown): readonly string[] | unde
         seen.add(key);
         roots.push(normalized);
     }
-    return Object.freeze(roots);
+    return ExternalSessionTranscriptMediaReadRootsSchema.safeParse(roots).success ? Object.freeze(roots) : null;
 }
 
 function parseOptionalSidechainId(value: unknown): string | null | undefined | false {
@@ -448,6 +427,23 @@ function parseOptionalBoolean(value: unknown): boolean | undefined | null {
     return value === undefined || typeof value === 'boolean' ? value : null;
 }
 
+function parseCandidateDisplay(record: StrictRecord): Pick<AgentExternalSessionCandidate, 'title' | 'cwd' | 'messageCount'> | null {
+    const title = record.title === undefined
+        ? undefined
+        : parseBoundedString(record.title, MAX_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS);
+    const cwd = record.cwd === undefined ? undefined
+        : typeof record.cwd === 'string' && record.cwd.trim() ? record.cwd : null;
+    const messageCount = record.messageCount === undefined ? undefined : parseTimestamp(record.messageCount);
+    if (title === null || (title !== undefined && title.trim().length === 0) || cwd === null || messageCount === null) {
+        return null;
+    }
+    return {
+        ...(title === undefined ? {} : { title }),
+        ...(cwd === undefined ? {} : { cwd }),
+        ...(messageCount === undefined ? {} : { messageCount }),
+    };
+}
+
 function parseCandidate(value: unknown): AgentExternalSessionCandidate | null {
     const record = readStrictRecord(
         value,
@@ -455,15 +451,10 @@ function parseCandidate(value: unknown): AgentExternalSessionCandidate | null {
         ['title', 'cwd', 'messageCount', 'createdAtMs', 'archived', 'thread', 'linkData', 'candidateIndexState', 'match', 'logFacts'],
     );
     if (!record) return null;
-    const remoteSessionId = parseBoundedString(record.remoteSessionId, MAX_ID_CODE_UNITS);
+    const remoteSessionId = parseRemoteSessionId(record.remoteSessionId);
     const updatedAtMs = parseTimestamp(record.updatedAtMs);
-    const title = record.title === undefined
-        ? undefined
-        : parseBoundedString(record.title, MAX_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS);
+    const display = parseCandidateDisplay(record);
     const createdAtMs = record.createdAtMs === undefined ? undefined : parseTimestamp(record.createdAtMs);
-    const cwd = record.cwd === undefined ? undefined
-        : typeof record.cwd === 'string' && record.cwd.trim() ? record.cwd : null;
-    const messageCount = record.messageCount === undefined ? undefined : parseTimestamp(record.messageCount);
     const archived = parseOptionalBoolean(record.archived);
     const parsedThread = record.thread === undefined
         ? undefined
@@ -479,11 +470,8 @@ function parseCandidate(value: unknown): AgentExternalSessionCandidate | null {
     if (
         remoteSessionId === null
         || updatedAtMs === null
-        || title === null
-        || (title !== undefined && title.trim().length === 0)
+        || display === null
         || createdAtMs === null
-        || cwd === null
-        || messageCount === null
         || archived === null
         || thread === null
         || linkData === null
@@ -496,9 +484,7 @@ function parseCandidate(value: unknown): AgentExternalSessionCandidate | null {
     return Object.freeze({
         remoteSessionId,
         updatedAtMs,
-        ...(title === undefined ? {} : { title }),
-        ...(cwd === undefined ? {} : { cwd }),
-        ...(messageCount === undefined ? {} : { messageCount }),
+        ...display,
         ...(createdAtMs === undefined ? {} : { createdAtMs }),
         ...(archived === undefined ? {} : { archived }),
         ...(thread === undefined ? {} : { thread }),
@@ -691,11 +677,9 @@ function parseFailure(value: unknown): AgentExternalSessionsResult<never> | null
     if (!record || record.ok !== false || !isAgentExternalSessionsFailureCode(record.code)) {
         return null;
     }
-    const message = record.message === undefined
-        ? undefined
-        : parseBoundedString(record.message, MAX_FAILURE_MESSAGE_CODE_UNITS, true);
+    const message = record.message;
     const retryable = parseOptionalBoolean(record.retryable);
-    if (message === null || retryable === null) return null;
+    if ((message !== undefined && typeof message !== 'string') || retryable === null) return null;
     return Object.freeze({
         ok: false,
         code: record.code as AgentExternalSessionsFailureCode,
@@ -760,25 +744,21 @@ function parseListCandidatesValue(
     });
 }
 
-/** Snapshot before invoking the producer so mutation of a nested bag cannot
- * rewrite the original identity, checkpoint or search evidence under validation.
- */
-function candidateImmutableFacts(candidate: AgentExternalSessionCandidate): string {
-    const { title: _title, cwd: _cwd, messageCount: _messageCount, ...facts } = candidate;
-    return createCanonicalJsonSigningInput(facts);
-}
-
 function parseHydratedCandidatesValue(
     value: unknown,
-    originalFacts: readonly string[],
+    selected: readonly AgentExternalSessionCandidate[],
 ): AgentExternalSessionsHydrateCandidatesResult | null {
     const record = readStrictRecord(value, ['candidates']);
-    if (!record || !Array.isArray(record.candidates) || record.candidates.length !== originalFacts.length) return null;
+    if (!record || !Array.isArray(record.candidates) || record.candidates.length !== selected.length) return null;
     const candidates: AgentExternalSessionCandidate[] = [];
-    for (let index = 0; index < record.candidates.length; index += 1) {
-        const candidate = parseCandidate(record.candidates[index]);
-        if (!candidate || candidateImmutableFacts(candidate) !== originalFacts[index]) return null;
-        candidates.push(candidate);
+    for (const [index, original] of selected.entries()) {
+        const value: unknown = record.candidates[index];
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+        const candidate = value as StrictRecord;
+        if (parseRemoteSessionId(candidate.remoteSessionId) !== original.remoteSessionId) return null;
+        const display = parseCandidateDisplay(candidate);
+        if (!display) return null;
+        candidates.push(Object.freeze({ ...original, ...display }));
     }
     return Object.freeze({ candidates: Object.freeze(candidates) });
 }
@@ -791,7 +771,7 @@ function parseResolvedIdentityValue(value: unknown): AgentExternalSessionsResolv
     );
     if (!record) return null;
     const parsedSource = parseSource(record.source);
-    const remoteSessionId = parseBoundedString(record.remoteSessionId, MAX_ID_CODE_UNITS);
+    const remoteSessionId = parseRemoteSessionId(record.remoteSessionId);
     const linkData = parseLinkData(record.linkData);
     const transcriptMediaReadRoots = parseTranscriptMediaReadRoots(record.transcriptMediaReadRoots);
     return parsedSource && remoteSessionId && linkData && transcriptMediaReadRoots !== null
@@ -844,12 +824,8 @@ function parseTranscriptPageValue(
             : null;
     const hasMore = parseOptionalBoolean(record.hasMore);
     const truncated = parseOptionalBoolean(record.truncated);
-    const diagnostics = record.diagnostics === undefined ? undefined
-        : Array.isArray(record.diagnostics) && record.diagnostics.length <= MAX_READ_AFTER_DIAGNOSTICS
-            ? record.diagnostics.map(parseReadAfterDiagnostic) : null;
-    if (diagnostics === null || diagnostics?.some(diagnostic => diagnostic === null)) {
-        throw new ExternalSessionsResultAdmissionError('transcript_page_diagnostics');
-    }
+    const diagnostics = ExternalSessionProducerReadDiagnosticsSchema.safeParse(record.diagnostics);
+    if (!diagnostics.success) throw new ExternalSessionsResultAdmissionError('transcript_page_diagnostics');
     if (
         (record.nextCursor !== null && nextCursor === null)
         || (record.tailCursor !== undefined && record.tailCursor !== null && tailCursor === null)
@@ -866,30 +842,7 @@ function parseTranscriptPageValue(
         ...(tailCursor === undefined ? {} : { tailCursor }),
         ...(hasMore === undefined ? {} : { hasMore }),
         ...(truncated === undefined ? {} : { truncated }),
-        ...(diagnostics === undefined ? {} : { diagnostics: Object.freeze(diagnostics as AgentExternalSessionsReadAfterDiagnostic[]) }),
-    });
-}
-
-function parseReadAfterDiagnostic(value: unknown): AgentExternalSessionsReadAfterDiagnostic | null {
-    const record = readStrictRecord(value, ['code', 'severity', 'count', 'positions']);
-    if (
-        !record
-        || parseBoundedString(record.code, MAX_READ_AFTER_DIAGNOSTIC_CODE_UNITS) === null
-        || (record.severity !== 'benign' && record.severity !== 'required')
-        || !Number.isSafeInteger(record.count)
-        || (record.count as number) <= 0
-        || !Array.isArray(record.positions)
-        || record.positions.length > MAX_READ_AFTER_DIAGNOSTIC_POSITIONS
-        || record.positions.some((position) => !Number.isSafeInteger(position) || (position as number) < 0)
-        || (record.count as number) < record.positions.length
-    ) {
-        return null;
-    }
-    return Object.freeze({
-        code: record.code as string,
-        severity: record.severity,
-        count: record.count as number,
-        positions: Object.freeze([...(record.positions as number[])]),
+        ...(diagnostics.data === undefined ? {} : { diagnostics: Object.freeze(diagnostics.data) }),
     });
 }
 
@@ -933,19 +886,14 @@ function parseReadAfterTranscriptValue(
                 return parseTranscriptItem(item, readUserText, projection === 'terminal');
             });
             const nextCursor = encodeQualifiedCursor(record.nextCursor, identity, scope);
-            const boundary = parseBoundedString(record.boundary, MAX_READ_AFTER_BOUNDARY_CODE_UNITS);
-            const diagnostics = record.diagnostics === undefined
-                ? undefined
-                : Array.isArray(record.diagnostics) && record.diagnostics.length <= MAX_READ_AFTER_DIAGNOSTICS
-                    ? record.diagnostics.map(parseReadAfterDiagnostic)
-                    : null;
+            const boundary = ExternalSessionProducerReadAfterBoundarySchema.safeParse(record.boundary);
+            const diagnostics = ExternalSessionProducerReadDiagnosticsSchema.safeParse(record.diagnostics);
             if (
                 items.some((item) => item === null)
                 || nextCursor === null
-                || boundary === null
-                || diagnostics === null
-                || diagnostics?.some((diagnostic) => diagnostic === null)
-                || (items.length === 0 && (!diagnostics || diagnostics.length === 0))
+                || !boundary.success
+                || !diagnostics.success
+                || (items.length === 0 && !diagnostics.data?.length)
             ) {
                 return null;
             }
@@ -953,11 +901,9 @@ function parseReadAfterTranscriptValue(
                 outcome: 'advanced',
                 items: Object.freeze(items as (AgentExternalSessionTranscriptItem | AgentExternalSessionTerminalObservation)[]),
                 nextCursor,
-                boundary,
+                boundary: boundary.data,
                 hasMore: record.hasMore,
-                ...(diagnostics === undefined
-                    ? {}
-                    : { diagnostics: Object.freeze(diagnostics as AgentExternalSessionsReadAfterDiagnostic[]) }),
+                ...(diagnostics.data === undefined ? {} : { diagnostics: Object.freeze(diagnostics.data) }),
             });
         }
         default:
@@ -1141,7 +1087,11 @@ async function invokeBounded<T>(params: Readonly<{
     });
     switch (outcome.status) {
         case 'fulfilled':
-            return params.parse(outcome.value);
+            try {
+                return params.parse(outcome.value);
+            } catch {
+                return agentError('result_value');
+            }
         case 'rejected':
             return agentError(outcome.reason);
         case 'retired':
@@ -1289,7 +1239,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
         ...(params.readAccountSettings && { readAccountSettings: () => params.readAccountSettings!(context.signal) }),
     });
     const readIdentity = (value: HistoryRequest['candidates'][number]) => {
-        const remoteSessionId = parseBoundedString(value.remoteSessionId, MAX_ID_CODE_UNITS);
+        const remoteSessionId = parseRemoteSessionId(value.remoteSessionId);
         const linkData = value.linkData === undefined ? undefined : parseLinkData(value.linkData);
         if (!remoteSessionId || linkData === null) return null;
         return { remoteSessionId, ...(linkData === undefined ? {} : { linkData }) };
@@ -1396,7 +1346,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
             const operation = params.contribution.materializeTranscriptMedia;
             if (!supportsTranscriptMedia || !operation) return unavailable();
             const source = parseSource(request.source);
-            const remoteSessionId = parseBoundedString(request.remoteSessionId, MAX_ID_CODE_UNITS);
+            const remoteSessionId = parseRemoteSessionId(request.remoteSessionId);
             const itemId = parseTranscriptItemId(request.itemId);
             const sourceMessageId = parseTranscriptItemId(request.sourceMessageId);
             const toolCallId = parseTranscriptItemId(request.toolCallId);
@@ -1491,9 +1441,9 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
             const parsedSource = parseSource(request.source);
             const maxItems = readMaxItems(request.maxItems);
             const maxSerializedBytes = readMaxSerializedBytes(request.maxSerializedBytes);
-            const searchTerm = request.searchTerm === undefined
-                ? undefined
-                : parseBoundedString(request.searchTerm, MAX_SEARCH_CODE_UNITS, true);
+            const searchTerm = ExternalSessionsCandidatesSearchTermSchema.safeParse(
+                request.searchTerm === '' ? undefined : request.searchTerm,
+            );
             const scope = parsedSource && maxSerializedBytes !== null
                 ? Object.freeze({ method: 'listCandidates' as const, source: parsedSource, maxSerializedBytes })
                 : null;
@@ -1504,7 +1454,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                 !parsedSource
                 || maxItems === null
                 || maxSerializedBytes === null
-                || searchTerm === null
+                || !searchTerm.success
                 || (request.searchMode !== undefined && request.searchMode !== 'fast' && request.searchMode !== 'full')
                 || (request.searchTarget !== undefined && request.searchTarget !== 'metadata' && request.searchTarget !== 'content')
                 || (request.updatedAfterMs !== undefined && (!Number.isSafeInteger(request.updatedAfterMs) || request.updatedAfterMs < 0))
@@ -1539,7 +1489,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                         maxItems,
                         ...(request.scanDeadlineAtMs === undefined ? {} : { scanDeadlineAtMs: request.scanDeadlineAtMs }),
                         ...(typeof cursor === 'string' ? { cursor } : {}),
-                        ...(searchTerm === undefined ? {} : { searchTerm }),
+                        ...(request.searchTerm === undefined ? {} : { searchTerm: searchTerm.data ?? '' }),
                         ...(request.searchMode === undefined ? {} : { searchMode: request.searchMode }),
                         ...(request.searchTarget === undefined ? {} : { searchTarget: request.searchTarget }),
                         ...(request.updatedAfterMs === undefined ? {} : { updatedAfterMs: request.updatedAfterMs }),
@@ -1571,19 +1521,16 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                 return Object.freeze({ ok: false as const, code: 'unsupported' as const });
             }
             const source = parseSource(request.source);
-            const requestedBytes = readMaxSerializedBytes(request.maxSerializedBytes);
-            const policy = EXTERNAL_SESSIONS_INVOCATION_POLICY.listCandidates;
-            if (!source || requestedBytes === null || !Array.isArray(request.candidates)
-                || request.candidates.length > policy.maxItems) return invalidRequest();
+            const maxSerializedBytes = readMaxSerializedBytes(request.maxSerializedBytes);
+            if (!source || maxSerializedBytes === null || !Array.isArray(request.candidates)
+                || request.candidates.length > EXTERNAL_SESSIONS_CANDIDATE_PAGE_MAX_ITEMS) return invalidRequest();
             const candidates: AgentExternalSessionCandidate[] = [];
             for (const value of request.candidates) {
                 const candidate = parseCandidate(value);
                 if (!candidate) return invalidRequest();
                 candidates.push(candidate);
             }
-            if (serializedResultBytes({ candidates }, policy.maxSerializedBytes) > policy.maxSerializedBytes) return invalidRequest();
-            const originalFacts = candidates.map(candidateImmutableFacts);
-            const maxSerializedBytes = Math.min(requestedBytes, policy.maxSerializedBytes);
+            if (serializedResultBytes({ candidates }, maxSerializedBytes) > maxSerializedBytes) return invalidRequest();
             return await invokeBounded({
                 signal: request.signal,
                 retirementSignal: params.retirementSignal,
@@ -1597,12 +1544,12 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                     });
                 },
                 parse: value => parseAndBoundResult(value,
-                    candidate => parseHydratedCandidatesValue(candidate, originalFacts), maxSerializedBytes),
+                    candidate => parseHydratedCandidatesValue(candidate, candidates), maxSerializedBytes),
             });
         },
         async resolveLinkIdentity(request) {
             const parsedSource = parseSource(request.source);
-            const remoteSessionId = parseBoundedString(request.remoteSessionId, MAX_ID_CODE_UNITS);
+            const remoteSessionId = parseRemoteSessionId(request.remoteSessionId);
             const linkData = request.linkData === undefined ? undefined : parseLinkData(request.linkData);
             const maxSerializedBytes = request.maxSerializedBytes === undefined ? undefined : readMaxSerializedBytes(request.maxSerializedBytes);
             if (!parsedSource || !remoteSessionId || linkData === null || maxSerializedBytes === null) return invalidRequest();
@@ -1633,7 +1580,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
         },
         async resolveLinkedIdentity(request) {
             const parsedSource = parseSource(request.source);
-            const remoteSessionId = parseBoundedString(request.remoteSessionId, MAX_ID_CODE_UNITS);
+            const remoteSessionId = parseRemoteSessionId(request.remoteSessionId);
             const linkData = parseLinkData(request.linkData);
             const maxSerializedBytes = request.maxSerializedBytes === undefined ? undefined : readMaxSerializedBytes(request.maxSerializedBytes);
             if (!parsedSource || !remoteSessionId || !linkData || maxSerializedBytes === null) return invalidRequest();
@@ -1665,7 +1612,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
         async pageTranscript(request) {
             if (request.projection !== undefined && request.projection !== 'terminal') return invalidRequest();
             const parsedSource = parseSource(request.source);
-            const remoteSessionId = parseBoundedString(request.remoteSessionId, MAX_ID_CODE_UNITS);
+            const remoteSessionId = parseRemoteSessionId(request.remoteSessionId);
             const sourceItemId = request.sourceItemId === undefined ? undefined : parseTranscriptItemId(request.sourceItemId);
             const maxItems = readMaxItems(request.maxItems);
             const maxSerializedBytes = readMaxSerializedBytes(request.maxSerializedBytes);
@@ -1723,7 +1670,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
         async readAfterTranscript(request) {
             if (request.projection !== undefined && request.projection !== 'terminal') return invalidRequest();
             const parsedSource = parseSource(request.source);
-            const remoteSessionId = parseBoundedString(request.remoteSessionId, MAX_ID_CODE_UNITS);
+            const remoteSessionId = parseRemoteSessionId(request.remoteSessionId);
             const maxItems = readMaxItems(request.maxItems);
             const maxSerializedBytes = readMaxSerializedBytes(request.maxSerializedBytes);
             const scope = parsedSource && remoteSessionId && maxSerializedBytes !== null

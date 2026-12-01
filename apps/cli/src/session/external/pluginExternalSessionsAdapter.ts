@@ -5,10 +5,11 @@ import {
   resolveExternalSessionCandidateIdentityKey,
   isAgentExternalSessionsFailureCode,
 } from '@happier-dev/plugin-sdk/sessions/external';
+import { ExternalSessionProducerReadDiagnosticsSchema } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import { ExternalSessionUserProjectionSchema } from '@happier-dev/protocol/sessions/messages/agentExternalSessionTranscriptRawRecord';
 import { ExternalSessionAgentIdSchema, ExternalSessionRefSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { ExternalSessionTranscriptItemIdV1Schema, ExternalSessionTerminalSourceObservationV1Schema, ExternalSessionTranscriptSourceTimestampV1Schema } from '@happier-dev/protocol/sessions/external/sourceTranscriptItemV1';
-import { SidechainIdSchema } from '@happier-dev/protocol/sessions/idsV1';
+import { SessionIdSchema, SidechainIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { MAX_PLUGIN_TRANSCRIPT_SOURCES_PER_CONTRIBUTION } from '@happier-dev/protocol/plugins/contributionLimits';
 import { resolveTranscriptBodySemanticEvent } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { ExternalSessionToolResultMediaReferenceV1Schema } from '@happier-dev/protocol/sessions/external/sourceTranscriptItemV1';
@@ -108,10 +109,6 @@ type ListDemand = {
 const CURSOR_PREFIX = 'plugin_external_sessions_v1_';
 const MAX_CONCURRENT_LIST_HEAD_ACQUISITIONS = 8;
 const DEFAULT_LIST_MAX_BYTES = 512 * 1024;
-const MAX_LINKED_SESSION_ID_CODE_UNITS = 191;
-const MAX_READ_AFTER_DIAGNOSTICS = 32;
-const MAX_READ_AFTER_DIAGNOSTIC_CODE_UNITS = 128;
-const MAX_READ_AFTER_DIAGNOSTIC_POSITIONS = 200;
 const PUBLIC_REF_COLLISION_DIAGNOSTIC = 'plugin_external_public_ref_collision';
 
 function comparePublicCandidates(
@@ -189,57 +186,30 @@ function projectExternalSessionAttachResult(value: unknown): Readonly<{ sessionI
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     fail('plugin_external_attach_failed');
   }
-  const sessionId = Reflect.get(value, 'sessionId');
-  if (
-    typeof sessionId !== 'string'
-    || sessionId.length === 0
-    || sessionId.length > MAX_LINKED_SESSION_ID_CODE_UNITS
-    || sessionId !== sessionId.trim()
-  ) {
-    fail('plugin_external_attach_failed');
-  }
-  return Object.freeze({ sessionId });
+  const sessionId = SessionIdSchema.safeParse(Reflect.get(value, 'sessionId'));
+  if (!sessionId.success) fail('plugin_external_attach_failed');
+  return Object.freeze({ sessionId: sessionId.data });
 }
 
-function projectReadAfterDiagnostics(value: unknown): readonly Readonly<{
-  code: string;
-  severity: 'benign' | 'required';
-  count: number;
-  positions: readonly number[];
-}>[] {
-  if (!Array.isArray(value) || value.length > MAX_READ_AFTER_DIAGNOSTICS) {
-    fail('plugin_external_transcript_invalid');
-  }
-  return Object.freeze(value.map((candidate) => {
+function projectReadAfterDiagnostics(value: unknown) {
+  if (!Array.isArray(value)) fail('plugin_external_transcript_invalid');
+  // The author-facing reply carries only public diagnostic fields.
+  const projected = value.map((candidate: unknown) => {
     if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
       fail('plugin_external_transcript_invalid');
     }
-    const code = Reflect.get(candidate, 'code');
-    const severity = Reflect.get(candidate, 'severity');
-    const count = Reflect.get(candidate, 'count');
-    const positions = Reflect.get(candidate, 'positions');
-    if (
-      typeof code !== 'string'
-      || code.length === 0
-      || code.length > MAX_READ_AFTER_DIAGNOSTIC_CODE_UNITS
-      || code !== code.trim()
-      || (severity !== 'benign' && severity !== 'required')
-      || !Number.isSafeInteger(count)
-      || (count as number) <= 0
-      || !Array.isArray(positions)
-      || positions.length > MAX_READ_AFTER_DIAGNOSTIC_POSITIONS
-      || positions.some((position) => !Number.isSafeInteger(position) || position < 0)
-      || (count as number) < positions.length
-    ) {
-      fail('plugin_external_transcript_invalid');
-    }
-    return Object.freeze({
-      code,
-      severity,
-      count: count as number,
-      positions: Object.freeze([...(positions as number[])]),
-    });
-  }));
+    return {
+      code: Reflect.get(candidate, 'code'),
+      severity: Reflect.get(candidate, 'severity'),
+      count: Reflect.get(candidate, 'count'),
+      positions: Reflect.get(candidate, 'positions'),
+    };
+  });
+  const result = ExternalSessionProducerReadDiagnosticsSchema.safeParse(projected);
+  if (!result.success || result.data?.some(({ code }) => code !== code.trim())) {
+    fail('plugin_external_transcript_invalid');
+  }
+  return Object.freeze(result.data ?? []);
 }
 
 class MalformedExternalSessionCandidatePageError extends Error {}

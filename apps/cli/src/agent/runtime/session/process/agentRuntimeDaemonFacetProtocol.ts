@@ -5,7 +5,7 @@ import { z as zMini } from 'zod/mini';
 
 import { AgentExternalSessionTranscriptRawRecordSchema, ExternalSessionUserProjectionSchema } from '@happier-dev/protocol/sessions/messages/agentExternalSessionTranscriptRawRecord';
 import { AgentIdV1Schema } from '@happier-dev/protocol/agents/agentIdV1';
-import { ExternalSessionToolResultMediaReferenceV1Schema, ExternalSessionTranscriptItemIdV1Schema, ExternalSessionTerminalSourceObservationV1Schema, ExternalSessionTranscriptSourceTimestampV1Schema } from '@happier-dev/protocol/sessions/external/sourceTranscriptItemV1';
+import { ExternalSessionToolResultMediaReferenceV1Schema, ExternalSessionTranscriptItemIdV1Schema, ExternalSessionTranscriptMediaReadRootsSchema, ExternalSessionTerminalSourceObservationV1Schema, ExternalSessionTranscriptSourceTimestampV1Schema } from '@happier-dev/protocol/sessions/external/sourceTranscriptItemV1';
 import { SidechainIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { ExternalSessionOperationStateV1Schema } from '@happier-dev/protocol/sessions/external/operationV1';
 import { ExternalSessionTranscriptRawMessageV1Schema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
@@ -183,10 +183,6 @@ const FollowTargetSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
     ),
   }),
 ]));
-
-const ExternalSessionTranscriptMediaReadRootsSchema = lazyZodSchema(() => z.optional(z.array(
-  z.string().check(z.minLength(1), z.maxLength(4_096)),
-).check(z.maxLength(16))));
 
 const ExternalSessionSourceValidationResultSchema = lazyZodSchema(() => z.discriminatedUnion(
   'ok',

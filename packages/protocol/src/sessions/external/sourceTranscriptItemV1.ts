@@ -9,6 +9,11 @@ import { SessionMessageRoleSchema } from '../messages/sessionMessageRole.js';
 
 export { SidechainIdSchema };
 
+/** Source and identity results use this same root carrier in the host and runner. */
+export const ExternalSessionTranscriptMediaReadRootsSchema = lazyZodSchema(() => z.optional(z.array(
+  z.string().check(z.minLength(1), maxCodeUnits(4_096)),
+).check(z.maxLength(16))));
+
 /**
  * The one External Session transcript-item identity contract. The id is an
  * opaque producer value: nonempty, already trimmed (noncanonical whitespace is

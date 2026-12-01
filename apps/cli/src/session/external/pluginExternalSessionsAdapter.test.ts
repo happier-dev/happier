@@ -3201,6 +3201,32 @@ describe('createPluginExternalSessionsAdapter', () => {
     });
   });
 
+  it('rejects whitespace surrounding an author diagnostic code', async () => {
+    const source = { kind: 'codexHome', home: 'user' } as const;
+    const adapter = createPluginExternalSessionsAdapter({
+      isCurrent: () => true,
+      sources: [{ agentId: 'codex', sourceId: 'source-1', source }],
+      resolveProviderOps: async () => ({
+        validateSource: async () => ({ ok: true as const, source }),
+        listCandidates: async () => ({ candidates: [], nextCursor: null }),
+        pageTranscript: async () => ({ items: [], nextCursor: null }),
+        readAfterTranscript: async () => ({
+          outcome: 'advanced' as const,
+          items: [],
+          nextCursor: 'cursor-2',
+          boundary: 'item-1',
+          hasMore: false,
+          diagnostics: [{ code: ' skipped_record ', severity: 'benign' as const, count: 1, positions: [7] }],
+        }),
+      }),
+    });
+
+    await expect(adapter.authorService.readTranscript(ref, {
+      mode: 'readAfter',
+      cursor: 'cursor-1',
+    })).rejects.toMatchObject({ code: 'plugin_external_transcript_invalid' });
+  });
+
   it('keeps trusted semantic tool bodies while dropping host-private item carriers', async () => {
     const adapter = createPluginExternalSessionsAdapter({
       isCurrent: () => true,

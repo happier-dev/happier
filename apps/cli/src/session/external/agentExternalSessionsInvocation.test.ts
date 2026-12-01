@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import type {
@@ -21,6 +22,7 @@ import {
     MAX_EXTERNAL_SESSIONS_SOURCE_KIND_CODE_UNITS,
     MAX_PLUGIN_AGENT_EXTERNAL_SESSION_LINK_DATA_BYTES,
 } from '@happier-dev/protocol';
+import { MAX_EXTERNAL_SESSION_TRANSCRIPT_ITEM_ID_CODE_UNITS } from '@happier-dev/protocol/sessions/external/sourceTranscriptItemV1';
 
 import {
     EXTERNAL_SESSIONS_INVOCATION_POLICY,
@@ -1197,7 +1199,7 @@ describe('bounded Agent External Sessions invocation', () => {
     });
 
     it.each([
-        ['candidate remote Session id', 'remoteSessionId', EXTERNAL_SESSIONS_INVOCATION_POLICY.idMaxCodeUnits],
+        ['candidate remote Session id', 'remoteSessionId', 2_000],
         ['candidate title', 'title', EXTERNAL_SESSIONS_INVOCATION_POLICY.titleMaxCodeUnits],
     ] as const)(
         'accepts the exact %s code-unit bound without normalizing punctuation and rejects first-over',
@@ -1238,7 +1240,7 @@ describe('bounded Agent External Sessions invocation', () => {
     ] as const)(
         'accepts an exact remote Session id for %s and rejects first-over before leaf admission',
         async (method) => {
-            const exact = exactOpaqueCodeUnits(EXTERNAL_SESSIONS_INVOCATION_POLICY.idMaxCodeUnits);
+            const exact = exactOpaqueCodeUnits(2_000);
             const called = vi.fn();
             const wrapped = createWrapper({
                 contribution: contributionWith((calledMethod) => {
@@ -1284,7 +1286,7 @@ describe('bounded Agent External Sessions invocation', () => {
     it.each(['resolveLinkIdentity', 'resolveLinkedIdentity'] as const)(
         'accepts the exact resolved remote Session id returned by %s and rejects first-over',
         async (method) => {
-            const exact = exactOpaqueCodeUnits(EXTERNAL_SESSIONS_INVOCATION_POLICY.idMaxCodeUnits);
+            const exact = exactOpaqueCodeUnits(2_000);
             const call = async (remoteSessionId: string) => {
                 const wrapped = createWrapper({
                     contribution: contributionWith(() => ({
@@ -1317,7 +1319,7 @@ describe('bounded Agent External Sessions invocation', () => {
     ] as const)(
         'accepts the exact %s item %s code-unit bound and rejects first-over',
         async (method, field) => {
-            const exact = exactOpaqueCodeUnits(EXTERNAL_SESSIONS_INVOCATION_POLICY.idMaxCodeUnits);
+            const exact = exactOpaqueCodeUnits(MAX_EXTERNAL_SESSION_TRANSCRIPT_ITEM_ID_CODE_UNITS);
             const call = async (value: string | null) => {
                 const item = {
                     id: 'item-1',
@@ -1704,9 +1706,9 @@ describe('bounded Agent External Sessions invocation', () => {
             diagnostics: [{ code: value, severity: 'benign', count: 1, positions: [0] }],
         })],
     ] as const)(
-        'accepts the exact %s code-unit bound and rejects first-over',
+        'accepts the exact Protocol %s bound and rejects first-over',
         async (_label, maximum, fields) => {
-            const exact = exactOpaqueCodeUnits(maximum);
+            const exact = ' ' + 'x'.repeat(maximum - 2) + ' ';
             const call = async (value: string) => {
                 const wrapped = createWrapper({
                     contribution: contributionWith(() => ({
@@ -1723,7 +1725,7 @@ describe('bounded Agent External Sessions invocation', () => {
                 return await wrapped.readAfterTranscript(requestFor('readAfterTranscript'));
             };
 
-            await expect(call(exact)).resolves.toMatchObject({ ok: true });
+            await expect(call(exact)).resolves.toMatchObject({ ok: true, value: fields(exact) });
             await expect(call(`${exact}x`)).resolves.toEqual({
                 ok: false,
                 code: 'agent_error',
@@ -1734,11 +1736,11 @@ describe('bounded Agent External Sessions invocation', () => {
 
     it.each([
         ['source kind', EXTERNAL_SESSIONS_INVOCATION_POLICY.sourceKindMaxCodeUnits],
-        ['list search term', EXTERNAL_SESSIONS_INVOCATION_POLICY.searchMaxCodeUnits],
+        ['list search term', 2_000],
     ] as const)(
-        'accepts the exact %s input code-unit bound and rejects first-over before leaf admission',
+        'accepts the exact Protocol %s bound and rejects first-over before leaf admission',
         async (field, maximum) => {
-            const exact = exactOpaqueCodeUnits(maximum);
+            const exact = 'x'.repeat(maximum);
             const called = vi.fn();
             const wrapped = createWrapper({
                 contribution: contributionWith((method) => {
@@ -1766,8 +1768,8 @@ describe('bounded Agent External Sessions invocation', () => {
         },
     );
 
-    it('accepts an exact failure message and preserves the current first-over failure mapping', async () => {
-        const exact = exactOpaqueCodeUnits(EXTERNAL_SESSIONS_INVOCATION_POLICY.failureMessageMaxCodeUnits);
+    it('preserves a typed failure whose message fits the caller reply budget', async () => {
+        const message = exactOpaqueCodeUnits(2_001);
         const call = async (message: string) => {
             const wrapped = createWrapper({
                 contribution: contributionWith(() => ({
@@ -1780,16 +1782,11 @@ describe('bounded Agent External Sessions invocation', () => {
             return await wrapped.resolveSource(requestFor('resolveSource'));
         };
 
-        await expect(call(exact)).resolves.toEqual({
+        await expect(call(message)).resolves.toEqual({
             ok: false,
             code: 'source_unreachable',
-            message: exact,
+            message,
             retryable: true,
-        });
-        await expect(call(`${exact}x`)).resolves.toEqual({
-            ok: false,
-            code: 'agent_error',
-            retryable: false, message: expect.stringMatching(/^external_sessions_[a-z_]+$/u),
         });
     });
 
@@ -2117,8 +2114,14 @@ describe('bounded Agent External Sessions invocation', () => {
         },
     );
 
-    it('admits bounded transcript-media roots from resolved source evidence without placing them in link data', async () => {
-        const transcriptMediaReadRoots = ['/tmp/external-media-one', '/tmp/external-media-two'];
+    it.each([
+        [16, 4_096, true],
+        [17, 4_096, false],
+        [16, 4_097, false],
+    ] as const)('checks %i media roots with a %i-unit root (accepted: %s)', async (count, length, accepted) => {
+        const rootPrefix = resolve('/tmp', 'x');
+        const longRoot = rootPrefix + 'x'.repeat(length - rootPrefix.length - '🙂'.length) + '🙂';
+        const transcriptMediaReadRoots = [longRoot, ...Array.from({ length: count - 1 }, (_, index) => resolve('/tmp', `external-media-${index}`))];
         const wrapped = createWrapper({
             contribution: contributionWith((method) => {
                 if (method === 'resolveSource') {
@@ -2142,6 +2145,12 @@ describe('bounded Agent External Sessions invocation', () => {
             }),
         });
 
+        if (!accepted) {
+            for (const method of ['resolveSource', 'resolveLinkedIdentity'] as const) {
+                await expect(invoke(wrapped, method)).resolves.toMatchObject({ ok: false, code: 'agent_error' });
+            }
+            return;
+        }
         await expect(wrapped.resolveSource(requestFor('resolveSource'))).resolves.toEqual({
             ok: true,
             value: { source, transcriptMediaReadRoots },
@@ -2156,6 +2165,45 @@ describe('bounded Agent External Sessions invocation', () => {
             },
         });
     });
+
+    it.each(['resolveSource', 'resolveLinkedIdentity'] as const)(
+        'rejects a Windows media root that outgrows the carrier in %s',
+        async (method) => {
+            const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+            const cwd = vi.spyOn(process, 'cwd').mockReturnValue('C:\\work');
+            Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+            try {
+                const nearLimit = '\\' + 'x'.repeat(4_093);
+                const invokeWithRoot = (root: string) => invoke(createWrapper({
+                    contribution: contributionWith(() => ({
+                        ok: true,
+                        value: {
+                            source,
+                            ...(method === 'resolveLinkedIdentity' ? {
+                                remoteSessionId: 'remote-1',
+                                linkData: { key: 'value' },
+                            } : {}),
+                            transcriptMediaReadRoots: [root],
+                        },
+                    })),
+                }), method);
+
+                await expect(invokeWithRoot(nearLimit)).resolves.toMatchObject({
+                    ok: true,
+                    value: { transcriptMediaReadRoots: ['C:' + nearLimit] },
+                });
+                await expect(invokeWithRoot(nearLimit + 'xx')).resolves.toEqual({
+                    ok: false,
+                    code: 'agent_error',
+                    retryable: false,
+                    message: 'external_sessions_result_value',
+                });
+            } finally {
+                Object.defineProperty(process, 'platform', platform);
+                cwd.mockRestore();
+            }
+        },
+    );
 
     it('accepts structural and accessor-backed output DTOs while rejecting unknown and invalid data', async () => {
         const accessor = {};
@@ -2446,7 +2494,11 @@ describe('bounded selected-page candidate hydration', () => {
 
     it('admits display enrichment while preserving all original identity and index facts', async () => {
         const wrapped = createWrapper({ contribution: withHydration(input => ({ ok: true, value: {
-            candidates: input.candidates.map(candidate => ({ ...candidate, title: 'Hydrated', cwd: '/project', messageCount: 4 })),
+            candidates: input.candidates.map(candidate => ({
+                remoteSessionId: candidate.remoteSessionId, title: 'Hydrated', cwd: '/project', messageCount: 4,
+                candidateIndexState: { ignored: Number.NaN }, updatedAtMs: -1,
+                get linkData() { throw new Error('ignored link data'); },
+            })),
         } })) });
         expect(wrapped.supportsCandidateHydration).toBe(true);
         await expect(wrapped.hydrateCandidates(request())).resolves.toEqual({ ok: true, value: {
@@ -2458,13 +2510,6 @@ describe('bounded selected-page candidate hydration', () => {
         ['count', (rows: readonly AgentExternalSessionCandidate[]) => rows.slice(1)],
         ['order', (rows: readonly AgentExternalSessionCandidate[]) => [...rows].reverse()],
         ['identity', (rows: readonly AgentExternalSessionCandidate[]) => rows.map(row => ({ ...row, remoteSessionId: 'other' }))],
-        ['updated timestamp', (rows: readonly AgentExternalSessionCandidate[]) => rows.map(row => ({ ...row, updatedAtMs: 99 }))],
-        ['creation timestamp', (rows: readonly AgentExternalSessionCandidate[]) => rows.map(row => ({ ...row, createdAtMs: 99 }))],
-        ['archive state', (rows: readonly AgentExternalSessionCandidate[]) => rows.map(row => ({ ...row, archived: true }))],
-        ['thread', (rows: readonly AgentExternalSessionCandidate[]) => rows.map(row => ({ ...row, thread: undefined }))],
-        ['link data', (rows: readonly AgentExternalSessionCandidate[]) => rows.map(row => ({ ...row, linkData: {} }))],
-        ['checkpoint', (rows: readonly AgentExternalSessionCandidate[]) => rows.map(row => ({ ...row, candidateIndexState: {} }))],
-        ['match', (rows: readonly AgentExternalSessionCandidate[]) => rows.map(row => ({ ...row, match: undefined }))],
     ])('rejects producer changes to %s', async (_label, change) => {
         const wrapped = createWrapper({ contribution: withHydration(input => ({ ok: true,
             value: { candidates: change(input.candidates) } })) });
