@@ -93,7 +93,10 @@ describe('connected metadata catalog destination authority', () => {
     it('keeps source when missing acknowledgement initialization loses Settings CAS', async () => {
         let sourceRemoved = false;
         let request: unknown;
-        const catalog = await loadConnectedMetadataCatalogV1({ ...input(), readAcknowledgementsRow: async () => ({ status: 'absent' }),
+        const reads = { presentation: 0, acknowledgements: 0 };
+        const catalog = await loadConnectedMetadataCatalogV1({ ...input(),
+            readPresentationRow: async () => { reads.presentation++; return existing; },
+            readAcknowledgementsRow: async () => { reads.acknowledgements++; return { status: 'absent' }; },
             transfer: {
                 readSourceSnapshot: async () => ({ version: 12, raw: { unknown: { preserve: true }, dismissedCLIWarnings: { global: { installation: false }, perMachine: {} } } }),
                 readInventory: async () => ({ entities: [subject], agents: [] }),
@@ -106,6 +109,7 @@ describe('connected metadata catalog destination authority', () => {
         expect(catalog.presentation.status).toBe('ready');
         expect(catalog.acknowledgements).toMatchObject({ status: 'partial', revision: 'absent', diagnostics: [{ reason: 'source-version-conflict' }] });
         expect(sourceRemoved).toBe(false);
+        expect(reads).toEqual({ presentation: 1, acknowledgements: 2 });
     });
 
     it('activates complete labels independently and retires only admitted roots while preserving malformed acknowledgement and unrelated source data', async () => {
@@ -114,8 +118,10 @@ describe('connected metadata catalog destination authority', () => {
             connectedServicesDefaultAuthPoolAdoptionDismissedByKey: { unknown: true },
             unknown: { preserve: true } };
         let retiredRoots: readonly string[] = [];
-        const catalog = await loadConnectedMetadataCatalogV1({ ...input(), readPresentationRow: async () => row,
-            readAcknowledgementsRow: async () => ({ status: 'absent' }), transfer: {
+        const reads = { presentation: 0, acknowledgements: 0 };
+        const catalog = await loadConnectedMetadataCatalogV1({ ...input(),
+            readPresentationRow: async () => { reads.presentation++; return row; },
+            readAcknowledgementsRow: async () => { reads.acknowledgements++; return { status: 'absent' }; }, transfer: {
                 readSourceSnapshot: async () => ({ raw: source, version: 12 }), readInventory: async () => ({ entities: [subject], agents: [] }),
                 initializePresentation: async value => { row = { status: 'present', revision: 0, content: { t: 'plain', v: value.record } }; return { status: 'updated', revision: 0, cursor: 1 }; },
                 initializeAcknowledgements: async () => { throw new Error('incomplete adoption may not activate'); },
@@ -127,6 +133,7 @@ describe('connected metadata catalog destination authority', () => {
         expect(source).toEqual({ connectedServicesDefaultAuthPoolAdoptionDismissedByKey: { unknown: true },
             unknown: { preserve: true } });
         expect(retiredRoots).toEqual(['connectedServicesProfileLabelByKey']);
+        expect(reads).toEqual({ presentation: 2, acknowledgements: 1 });
         expect(catalog.cleanup).toMatchObject({ status: 'cleanup-pending' });
     });
 });

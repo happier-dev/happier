@@ -40,12 +40,19 @@ export type ConnectedMetadataLoadInputV1 = Readonly<{
 type PresentationRead = z.infer<typeof ConnectedPresentationRowReadResponseV1Schema>;
 type AcknowledgementsRead = z.infer<typeof ConnectedAcknowledgementsRowReadResponseV1Schema>;
 type RowTransportFailure = Readonly<{ status: 'transport-unavailable'; reason: string }>;
+type MetadataRows = Readonly<{
+    presentation: PresentationRead | RowTransportFailure;
+    acknowledgements: AcknowledgementsRead | RowTransportFailure;
+}>;
 function transportFailureReason(error: unknown): string {
     return error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && error.code.length > 0
         ? error.code : 'unreachable';
 }
-async function readRows(input: ConnectedMetadataLoadInputV1) {
-    const [presentation, acknowledgements] = await Promise.allSettled([input.readPresentationRow(), input.readAcknowledgementsRow()]);
+async function readRows(input: ConnectedMetadataLoadInputV1, observed: Partial<MetadataRows> = {}): Promise<MetadataRows> {
+    const [presentation, acknowledgements] = await Promise.allSettled([
+        observed.presentation ?? input.readPresentationRow(),
+        observed.acknowledgements ?? input.readAcknowledgementsRow(),
+    ]);
     return { presentation: presentation.status === 'fulfilled' ? presentation.value : { status: 'transport-unavailable' as const, reason: transportFailureReason(presentation.reason) },
         acknowledgements: acknowledgements.status === 'fulfilled' ? acknowledgements.value : { status: 'transport-unavailable' as const, reason: transportFailureReason(acknowledgements.reason) } };
 }
@@ -118,27 +125,33 @@ export async function loadConnectedMetadataCatalogV1(input: ConnectedMetadataLoa
     }
     let presentationFailure: string | undefined;
     let acknowledgementFailure: string | undefined;
-    let attempted = false;
-    if (missingPresentation && presentationDiagnostics.length === 0) {
-        attempted = true;
+    const initializePresentation = missingPresentation && presentationDiagnostics.length === 0;
+    const initializeAcknowledgements = missingAcknowledgements && acknowledgementDiagnostics.length === 0;
+    if (initializePresentation) {
         try {
             const receipt = await transfer.initializePresentation({ record: retained.presentation, expectedRevision: 'absent', sourceSettingsVersion: source.version });
             if (receipt.status !== 'updated' && receipt.status !== 'conflict') presentationFailure = receipt.status === 'settings-conflict' ? 'source-version-conflict' : receipt.status;
         } catch { presentationFailure = 'unreachable'; }
     }
     if (input.signal?.aborted) return unavailable('cancelled');
-    if (missingAcknowledgements && acknowledgementDiagnostics.length === 0) {
-        attempted = true;
+    if (initializeAcknowledgements) {
         try {
             const receipt = await transfer.initializeAcknowledgements({ record: retained.acknowledgements, expectedRevision: 'absent', sourceSettingsVersion: source.version });
             if (receipt.status !== 'updated' && receipt.status !== 'conflict') acknowledgementFailure = receipt.status === 'settings-conflict' ? 'source-version-conflict' : receipt.status;
         } catch { acknowledgementFailure = 'unreachable'; }
     }
     if (input.signal?.aborted) return unavailable('cancelled');
-    if (attempted) {
-        rows = await readRows(input);
+    if (initializePresentation || initializeAcknowledgements) {
+        // Confirm only attempted writes. Each untouched row already has this load's observation.
+        rows = await readRows(input, {
+            ...(initializePresentation ? {} : { presentation: rows.presentation }),
+            ...(initializeAcknowledgements ? {} : { acknowledgements: rows.acknowledgements }),
+        });
         if (input.signal?.aborted) return unavailable('cancelled');
-        catalog = { presentation: presentationSnapshot(input, rows.presentation), acknowledgements: acknowledgementSnapshot(input, rows.acknowledgements) };
+        catalog = {
+            presentation: initializePresentation ? presentationSnapshot(input, rows.presentation) : catalog.presentation,
+            acknowledgements: initializeAcknowledgements ? acknowledgementSnapshot(input, rows.acknowledgements) : catalog.acknowledgements,
+        };
     }
     if (missingPresentation && rows.presentation?.status === 'absent') catalog = { ...catalog, presentation: { status: 'partial', entries: retained.presentation.entries, revision: 'absent',
         diagnostics: presentationDiagnostics.length ? presentationDiagnostics : [{ root: CONNECTED_PRESENTATION_SOURCE_ROOTS_V1[0], reason: presentationFailure ?? 'authority-not-confirmed' }] } };
