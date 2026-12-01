@@ -4,6 +4,7 @@ import { once } from 'node:events';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { runInHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { createDeferred } from '@/testkit/async/deferred';
 
 import { buildDaemonControlHttpHeaders, daemonPost } from './controlHttp';
 import { deriveConnectedServiceRunMaterializeToken } from './connectedServices/runs/capabilityToken';
@@ -66,8 +67,8 @@ describe('daemon control HTTP authentication', () => {
   });
 
   it('settles cancellation before a held daemon response is released', async () => {
-    const opened = Promise.withResolvers<void>();
-    const closed = Promise.withResolvers<void>();
+    const opened = createDeferred<void>();
+    const closed = createDeferred<void>();
     const server = createServer((request, response) => {
       request.resume();
       response.once('close', () => closed.resolve());
