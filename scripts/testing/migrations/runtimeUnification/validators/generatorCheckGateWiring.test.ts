@@ -6,7 +6,7 @@ import test from 'node:test';
 const ROOT_DIR = join(import.meta.dirname, '../../../../..');
 const ROOT_SCRIPT_NAME = 'test:migration:bundled-plugin-projections';
 const GENERATOR_CHECK_COMMAND =
-  'node apps/cli/scripts/withNodeHeapLimit.mjs node --experimental-strip-types apps/cli/scripts/build-owned/generateBundledPluginEntries.ts --mode check --scope projections';
+  'node apps/cli/scripts/withNodeHeapLimit.mjs node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs apps/cli/scripts/build-owned/generateBundledPluginEntries.ts --mode check --scope projections';
 const RUNTIME_UNIFICATION_VALIDATOR_COMMAND =
   'node --experimental-strip-types scripts/testing/migrations/runtimeUnification/validateReleaseContract.ts';
 const FINAL_UNIFICATION_CHECK_COMMAND =
