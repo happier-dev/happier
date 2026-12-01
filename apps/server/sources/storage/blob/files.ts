@@ -88,21 +88,38 @@ function hasAnonymousGrant(policy: string): boolean {
 
 const PRIVACY_PROBE_PREFIX = '.happier-privacy-probe/';
 
-type PrivacyProbeClient = {
-    putObject(bucket: string, key: string, body: Buffer): Promise<unknown>;
-    removeObject(bucket: string, key: string): Promise<void>;
+type PrivacyProbeObjects = {
+    write(key: string, body: Buffer): Promise<void>;
+    remove(key: string): Promise<void>;
 };
+
+const PRIVATE_OBJECT_ACL = { 'x-amz-acl': 'private' };
+
+/** A probe object an earlier start could not delete is removed at the next admission. */
+async function removeLeftoverPrivacyProbes(client: InstanceType<typeof import('minio').Client>, bucket: string): Promise<void> {
+    try {
+        const names: string[] = [];
+        for await (const item of client.listObjectsV2(bucket, PRIVACY_PROBE_PREFIX, true)) {
+            if (item && typeof item === 'object' && 'name' in item && typeof item.name === 'string') names.push(item.name);
+        }
+        for (const name of names) await client.removeObject(bucket, name);
+        if (names.length > 0) log({ module: 'files', level: 'warn', leftoverPrivacyProbes: names.length }, 'Removed private S3 storage probe objects left by an earlier start');
+    } catch (error) {
+        log({ module: 'files', level: 'warn', errorClass: error instanceof Error ? error.name : 'unknown' },
+            'Could not list or remove leftover private S3 storage probe objects');
+    }
+}
 
 /**
  * Proves a private bucket's objects are not anonymously readable, whatever grants
  * them (policy, ACL, public-access settings, a proxy). Only a 401/403 counts as
  * private; a readable object, a redirect or a failed request refuses the bucket.
  */
-async function refusesAnonymousRead(client: PrivacyProbeClient, bucket: string, objectUrl: (key: string) => string): Promise<boolean> {
+async function refusesAnonymousRead(objects: PrivacyProbeObjects, objectUrl: (key: string) => string): Promise<boolean> {
     const key = `${PRIVACY_PROBE_PREFIX}${randomUUID()}`;
     let outcome: number | 'write_failed' | 'request_failed' = 'write_failed';
     try {
-        await client.putObject(bucket, key, Buffer.from('happier private storage probe'));
+        await objects.write(key, Buffer.from('happier private storage probe'));
         outcome = 'request_failed';
         const response = await fetch(objectUrl(key), { redirect: 'manual' });
         outcome = response.status;
@@ -112,7 +129,7 @@ async function refusesAnonymousRead(client: PrivacyProbeClient, bucket: string, 
     } finally {
         if (outcome !== 'write_failed') {
             try {
-                await client.removeObject(bucket, key);
+                await objects.remove(key);
             } catch (error) {
                 log({ module: 'files', level: 'warn', errorClass: error instanceof Error ? error.name : 'unknown' },
                     'Private S3 storage probe object cleanup failed');
@@ -198,12 +215,21 @@ export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): 
         async deletePublicFile(path: string) { await s3client.removeObject(s3bucket, path); },
     };
     if (privateBucket) {
+        // Every private object is written with a private ACL so none can inherit a public
+        // one. Admission drops it only for a bucket that has ACLs disabled, where an
+        // object cannot carry an ACL at all.
+        let privateObjectMetadata: Record<string, string> | undefined = PRIVATE_OBJECT_ACL;
+        const putPrivateObject = async (key: string, body: Buffer | Readable, size: number) => {
+            if (privateObjectMetadata) await s3client.putObject(privateBucket, key, body, size, privateObjectMetadata);
+            else await s3client.putObject(privateBucket, key, body, size);
+        };
         configurePrivateBackend({
             accountPetKeyPrefix: ACCOUNT_PET_S3_PRIVATE_FILE_PREFIX,
             async writePrivateFile(key, data) {
                 const objectKey = normalizePrivateFileKey(key);
                 if (data instanceof Uint8Array) {
-                    await s3client.putObject(privateBucket, objectKey, Buffer.from(data));
+                    const body = Buffer.from(data);
+                    await putPrivateObject(objectKey, body, body.byteLength);
                     return;
                 }
                 const { chunks, byteLength } = data;
@@ -218,7 +244,7 @@ export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): 
                     }
                 })(), { objectMode: false });
                 try {
-                    await s3client.putObject(privateBucket, objectKey, input, byteLength);
+                    await putPrivateObject(objectKey, input, byteLength);
                 } catch (error) {
                     if (byteLength > s3client.calculatePartSize(byteLength)) {
                         try {
@@ -256,7 +282,21 @@ export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): 
                 const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
                 if (code !== 'NoSuchBucketPolicy') return false;
             }
-            return await refusesAnonymousRead(s3client, privateBucket, key => anonymousObjectUrl(privateBucket, key));
+            await removeLeftoverPrivacyProbes(s3client, privateBucket);
+            privateObjectMetadata = PRIVATE_OBJECT_ACL;
+            return await refusesAnonymousRead({
+                async write(key, body) {
+                    try {
+                        await putPrivateObject(key, body, body.byteLength);
+                    } catch (error) {
+                        const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+                        if (code !== 'AccessControlListNotSupported') throw error;
+                        privateObjectMetadata = undefined;
+                        await putPrivateObject(key, body, body.byteLength);
+                    }
+                },
+                remove: key => s3client.removeObject(privateBucket, key),
+            }, key => anonymousObjectUrl(privateBucket, key));
         });
     }
 }

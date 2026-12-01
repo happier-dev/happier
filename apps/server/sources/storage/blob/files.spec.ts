@@ -273,7 +273,7 @@ describe('storage/files (S3 env parsing)', () => {
     await expect(files.deletePublicFile('logo')).rejects.toMatchObject({ code: 'public_storage_unavailable' });
     expect(putObject.mock.calls.filter(([bucket]) => bucket === 'bucket')).toEqual([]);
     await expect(files.writePrivateFile('artifacts/a/b', Uint8Array.of(1))).resolves.toBeUndefined();
-    expect(putObject).toHaveBeenCalledWith('private', 'artifacts/a/b', Buffer.from([1]));
+    expect(putObject).toHaveBeenCalledWith('private', 'artifacts/a/b', Buffer.from([1]), 1, { 'x-amz-acl': 'private' });
   });
 
   it.each([
@@ -292,7 +292,7 @@ describe('storage/files (S3 env parsing)', () => {
     await files.writePublicFile('logo', Uint8Array.of(7));
     await files.writePrivateFile('artifacts/a/b', Uint8Array.of(1));
     expect(putObject).toHaveBeenCalledWith('public', 'logo', Buffer.from([7]), ...extra);
-    expect(putObject).toHaveBeenCalledWith('private', 'artifacts/a/b', Buffer.from([1]));
+    expect(putObject).toHaveBeenCalledWith('private', 'artifacts/a/b', Buffer.from([1]), 1, { 'x-amz-acl': 'private' });
   });
 
   it('refuses the private bucket when the S3 service cannot report its bucket policy (NotImplemented)', async () => {
@@ -337,5 +337,52 @@ describe('storage/files (S3 env parsing)', () => {
     const write = files.writePrivateFile('artifacts/a/b', Uint8Array.of(1));
     if (admitted) await expect(write).resolves.toBeUndefined();
     else await expect(write).rejects.toMatchObject({ code: 'private_storage_unavailable', reason: 'backend_unavailable' });
+  });
+
+  const privateEnv = { S3_HOST: 'example.com', S3_BUCKET: 'public', S3_PRIVATE_BUCKET: 'private',
+    S3_PUBLIC_URL: 'https://cdn.example.com', S3_ACCESS_KEY: 'access', S3_SECRET_KEY: 'secret' };
+
+  it.each([
+    ['a bucket that accepts object ACLs writes every private object with a private ACL', undefined, { 'x-amz-acl': 'private' }],
+    ['a bucket with ACLs disabled writes private objects without an ACL', 'AccessControlListNotSupported', undefined],
+  ] as const)('%s', async (_name, aclRefusal, expectedMetadata) => {
+    vi.resetModules();
+    const puts: Array<{ key: string; metadata: unknown }> = [];
+    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+      bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'),
+      calculatePartSize: () => 5 * 1024 * 1024,
+      putObject: async (_bucket: string, key: string, value: Buffer | Readable, _size?: number, metadata?: Record<string, string>) => {
+        if (aclRefusal && metadata?.['x-amz-acl']) throw Object.assign(new Error('ACLs are disabled'), { code: aclRefusal });
+        if (value instanceof Readable) for await (const _part of value) { /* consume */ }
+        puts.push({ key, metadata });
+      },
+      removeObject: vi.fn().mockResolvedValue(undefined),
+    })) }));
+    const files = await import('./files');
+    await files.initFilesS3FromEnv(privateEnv);
+    await files.loadFiles();
+    await files.writePrivateFile('artifacts/a/b', Uint8Array.of(1));
+    await files.writePrivateFile('artifacts/a/c', { byteLength: 1, chunks: (async function* () { yield Uint8Array.of(2); })() });
+    expect(puts.filter(put => put.key.startsWith('artifacts/'))).toEqual([
+      { key: 'artifacts/a/b', metadata: expectedMetadata },
+      { key: 'artifacts/a/c', metadata: expectedMetadata },
+    ]);
+  });
+
+  it('removes probe objects an earlier start left behind', async () => {
+    vi.resetModules();
+    const removed: string[] = [];
+    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+      bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'),
+      putObject: vi.fn().mockResolvedValue(undefined),
+      listObjectsV2: (bucket: string, prefix: string) => Readable.from(bucket === 'private' && prefix === '.happier-privacy-probe/'
+        ? [{ name: '.happier-privacy-probe/left-over' }] : []),
+      removeObject: async (_bucket: string, key: string) => { removed.push(key); },
+    })) }));
+    const files = await import('./files');
+    await files.initFilesS3FromEnv(privateEnv);
+    await files.loadFiles();
+    expect(removed).toContain('.happier-privacy-probe/left-over');
+    await expect(files.writePrivateFile('artifacts/a/b', Uint8Array.of(1))).resolves.toBeUndefined();
   });
 });
