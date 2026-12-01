@@ -8261,6 +8261,29 @@ describe('the Collection toolbar', () => {
     act(() => node.__reactLayoutHandler?.({ nativeEvent: { layout: { x: 0, y, width, height } } }));
   }
 
+  it('folds a section toolbar at its own width and opens the retained search below its controls', async () => {
+    const view = mount({
+      search: { label: 'Search tasks', testID: 'search' },
+      header: slots => <CollectionToolbar slots={slots} sectionSwitch={<Text>Tasks</Text>} testID="section-tools"
+        primary={{ label: 'New task', onPress: () => undefined }} />,
+    });
+    try {
+      view.measure(1440);
+      const input = view.container.querySelector('input')!;
+      const visible = () => input.closest('[style*="display: none"]') === null;
+      expect(visible()).toBe(true);
+      reportToolbarLayout(view, 'section-tools', 0, 360, 28);
+      expect(visible()).toBe(false);
+      await act(async () => { view.query('search:toggle')!.click(); });
+      expect(visible()).toBe(true);
+      expect(document.activeElement).toBe(input);
+      reportToolbarLayout(view, 'section-tools', 0, 1080, 28);
+      expect(view.container.querySelector('input')).toBe(input);
+      expect(document.activeElement).toBe(input);
+      expect(view.query('search:toggle')).toBeNull();
+    } finally { view.unmount(); }
+  });
+
   it('keeps the search field mounted and focused while the toolbar folds and unfolds across the width breakpoint', () => {
     const view = mount({ search, header: toolbarHeader([]), renderPopover: openPopover });
     view.measure(1440);

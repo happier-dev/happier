@@ -27,7 +27,7 @@ export type HappierStatusProps = Readonly<{
   contrast?: HappierUiAccessibility['contrast'];
   /** Whether the status is currently active/in flight. */
   isPulsing?: boolean;
-  presentation?: 'notice' | 'inline';
+  presentation?: 'notice' | 'inline' | 'singleLineNotice';
   indicator?: boolean;
   leading?: ReactNode;
   /** Host-owned retained-surface activity; false pauses native pulse work. */
@@ -78,6 +78,8 @@ const COMPACT_SPEAKING_TONES: ReadonlySet<HappierStatusProps['tone']> = new Set(
 export function HappierStatus(props: HappierStatusProps) {
   const environmentAccessibility = useOptionalHappierUiAccessibility();
   const inline = props.presentation === 'inline';
+  const singleLineNotice = props.presentation === 'singleLineNotice';
+  const oneLine = inline || singleLineNotice;
   const compact = useContext(HappierStatusCompactContext) && inline && !COMPACT_SPEAKING_TONES.has(props.tone);
   const accessibilityLiveRegion = props.accessibilityLiveRegion ?? 'polite';
   const ariaLive = accessibilityLiveRegion === 'none' ? 'off' : accessibilityLiveRegion;
@@ -94,16 +96,16 @@ export function HappierStatus(props: HappierStatusProps) {
   const captionStyle = useHappierTypeRoleStyle('micro', props.theme);
   const label = renderStatusText(
     props.label,
-    textStyle(bodyStyle, inline ? props.theme.colors.secondaryText : props.theme.colors.text),
+    textStyle(bodyStyle, oneLine ? props.theme.colors.secondaryText : props.theme.colors.text),
     false,
     undefined,
-    inline ? 1 : undefined,
+    oneLine ? 1 : undefined,
   );
   // With an action, the dot and the action both ride the label's first line, never the middle of a two-line
   // notice. Beside the words, that line is centred on the action's small control (the action is a small Button),
   // so the sentence and its press share one baseline and the control never hangs below the text.
   const labelLineHeightPx = typeof bodyStyle.lineHeight === 'number' ? bodyStyle.lineHeight : undefined;
-  const firstLineSlot = labelLineHeightPx === undefined || props.action === undefined || props.action === null
+  const firstLineSlot = singleLineNotice || labelLineHeightPx === undefined || props.action === undefined || props.action === null
     ? { alignSelf: 'center' as const }
     : { height: labelLineHeightPx, justifyContent: 'center' as const };
   const besideActionInsetPx = labelLineHeightPx === undefined
@@ -143,7 +145,7 @@ export function HappierStatus(props: HappierStatusProps) {
         : { accessibilityLabel: props.accessibilityLabel, 'aria-label': props.accessibilityLabel })}
       accessibilityLiveRegion={inline ? undefined : accessibilityLiveRegion}
       aria-live={inline ? undefined : ariaLive}
-      style={inline
+      style={oneLine
         // Inline, it is a row's quiet end: it gives way in the row (its word truncates) before what follows it.
         ? { flexShrink: 1, minWidth: 0, maxWidth: '100%', flexDirection: 'row', alignItems: 'center', gap: props.theme.spacing.xsmall }
         : props.action === undefined || props.action === null
@@ -163,7 +165,7 @@ export function HappierStatus(props: HappierStatusProps) {
           style: { borderWidth: 1, borderColor: props.theme.colors.text },
         } : {})}
       /></View>}
-      <View style={inline
+      <View style={oneLine
         ? { flexShrink: 1, minWidth: 0 }
         : { flex: 1, minWidth: 0, gap: props.theme.spacing.xsmall }}>
         {label}
@@ -172,6 +174,15 @@ export function HappierStatus(props: HappierStatusProps) {
     </View>
   );
   if (props.action === undefined || props.action === null) return region;
+  if (singleLineNotice) return (
+    <View style={{ minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: props.theme.spacing.xsmall }}>
+      {region}
+      <View aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        <HappierText variant="meta" tone="secondary">·</HappierText>
+      </View>
+      <View style={{ flexShrink: 0 }}>{props.action}</View>
+    </View>
+  );
   return (
     <View
       onLayout={(event) => {

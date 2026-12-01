@@ -90,6 +90,7 @@ export {
 export { CollectionConditionTokens, type CollectionConditionTokensProps } from './CollectionConditionTokens.js';
 export {
   buildCollectionConditionMenu,
+  buildCollectionWhoseField,
   buildCollectionConditionTokens,
   collectionConditionOperatorChoices,
   isCollectionConditionMenuId,

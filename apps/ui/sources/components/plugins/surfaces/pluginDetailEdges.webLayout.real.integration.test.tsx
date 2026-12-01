@@ -38,6 +38,7 @@ async function mount(
   element: React.ReactElement,
   width: number,
   texts: readonly string[],
+  settle = false,
 ) {
   const { PluginUiProvider } = await import('@happier-dev/plugin-ui/advanced');
   const { createHostApiStub, createSurfaceContext } =
@@ -59,6 +60,7 @@ async function mount(
   return measureWebLayout(host, {
     viewport: { width: Math.max(width, 400), height: 700 },
     texts,
+    ...(settle ? { settle: async replay => { await act(replay); } } : {}),
   });
 }
 
@@ -226,6 +228,45 @@ describe(
       expect(node.querySelector('[role="button"], button')).toBeNull();
       expect(node.getAttribute('aria-label')).toBe('Status, Open');
     });
+
+  it('measures a narrow collection toolbar and gives the opened search its own 28px line', async () => {
+    const { Collection, CollectionToolbar, Text, useHappierCollection } = await import('@happier-dev/plugin-ui/components');
+    const keyOf = (item: string) => item;
+    function ToolbarFixture() {
+      const model = useHappierCollection({ items: ['Review draft'], keyOf, openKey: null, onOpenChange: () => undefined });
+      return <Collection model={model} accessibilityLabel="Tasks" anatomy={{
+        title: keyOf, accessibilityLabel: keyOf, glyph: () => null, columnTitles: { title: 'Task' },
+      }} search={{ label: 'Search tasks', testID: 'search' }}
+        header={slots => <CollectionToolbar slots={slots} sectionSwitch={<Text value="Tasks" />} testID="toolbar"
+          primary={{ label: 'New task', testID: 'new-task', onPress: () => undefined }} />} />;
+    }
+    const width = 390;
+    const folded = await mount(<ToolbarFixture />, width, [], true);
+    expect(folded.rect('search.field').width).toBe(0);
+    expect(folded.rect('search:toggle').height).toBe(28);
+    expect(folded.rect('new-task').height).toBe(28);
+    expect(folded.rect('search:toggle').right).toBeLessThanOrEqual(folded.rect('new-task').left);
+    await act(async () => { host!.querySelector<HTMLElement>('[data-testid="search:toggle"]')!.click(); });
+    const opened = await measureWebLayout(host!, { viewport: { width: 400, height: 700 }, settle: async replay => { await act(replay); } });
+    const search = opened.rect('search.field');
+    expect(search.height).toBe(28);
+    expect(search.width).toBeCloseTo(opened.rect('toolbar').width, 0);
+    expect(search.top).toBeGreaterThan(opened.rect('search:toggle').bottom);
+  });
+
+  it('keeps the source attention label and Review on one line at phone width', async () => {
+    const { TriageOutsideSourcesNotice } = await import('../../../../../../packages/plugins/triage/src/ui/shell/sourceFailure');
+    const label = '2 sources need attention';
+    const layout = await mount(
+      <TriageOutsideSourcesNotice attention={{ count: 2, target: 'manageSources' }} onReview={() => undefined} />,
+      320, [label, 'Review'], true,
+    );
+    const message = layout.textRects(label)[0]!;
+    const review = layout.textRects('Review')[0]!;
+    expect(message.textFragments).toHaveLength(1);
+    expect(review.left).toBeGreaterThan(message.right);
+    expect(Math.abs((message.top + message.bottom) / 2 - (review.top + review.bottom) / 2)).toBeLessThan(3);
+  });
 
   it('names a pushed New task by its page title alone: no crumb leading on the phone band', async () => {
     const { PushedDetailHeader } = await import('../../../../../../packages/plugin-ui/src/components/DetailsPane');

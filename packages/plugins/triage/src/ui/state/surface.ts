@@ -396,12 +396,9 @@ export function reduceTriageSurfaceV1(
     }
 
     case 'filtersCleared':
-      // The same predicate the rail uses to decide whether to offer **Clear
-      // filters** at all, so the control and the reducer cannot disagree about
-      // whether there is anything to clear.
-      return hasSelectedTriageFacetV1(state.filters)
+      return hasSelectedTriageFacetV1(state.filters) || (state.filters.tasks !== undefined && state.filters.tasks !== 'mine')
         ? { ...state, filters: state.filters.tasks === undefined ? TRIAGE_LIST_NO_FILTERS_V1
-          : { ...TRIAGE_LIST_NO_FILTERS_V1, tasks: state.filters.tasks } }
+          : { ...TRIAGE_LIST_NO_FILTERS_V1, tasks: 'mine' } }
         : state;
 
     case 'filterFacetCleared': {

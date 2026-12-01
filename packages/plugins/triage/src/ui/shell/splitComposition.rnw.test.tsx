@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react';
+import { pressToolbarMenuItem } from './toolbarMenus.test-support.js';
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
@@ -176,7 +177,7 @@ async function mountShell(options: number | ShellMountOptions = {}): Promise<Plu
                 ...(page === undefined ? {} : { page }),
                 ...(targetedContributions === undefined ? {} : { targetedContributions }),
             }),
-            adapter: createPluginUiRnwSemanticSurfaceAdapter({
+            adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true,
                 ephemeralSharedScope,
                 ...(detailsPane === undefined ? {} : { detailsPane }),
             }),
@@ -509,9 +510,7 @@ describe('the Triage entry detail in the host details pane', () => {
         const shell = await mountShell({ detailsPane: { available: true } });
         await measureFillRegion(DESKTOP_WIDTH);
 
-        await act(async () => {
-            await shell.press(await shell.getByRole('radio', { name: 'Board' }));
-        });
+        await pressToolbarMenuItem(shell, 'View', 'menuitemradio', 'Board');
         const lanes = [...document.querySelectorAll('[data-testid*=":column:"]')]
             .map((column) => column.getAttribute('data-testid')?.split(':column:')[1]);
         // Pinned is the reader's own lane: it appears once something is pinned, never as an empty column.
@@ -522,9 +521,7 @@ describe('the Triage entry detail in the host details pane', () => {
         const shell = await mountShell({ detailsPane: { available: true } });
         await measureFillRegion(DESKTOP_WIDTH);
 
-        await act(async () => {
-            await shell.press(await shell.getByRole('radio', { name: 'Board' }));
-        });
+        await pressToolbarMenuItem(shell, 'View', 'menuitemradio', 'Board');
         const boardCollection = collectionNode();
         expect(boardCollection).not.toBeNull();
         await openTheRow(shell);
@@ -534,9 +531,7 @@ describe('the Triage entry detail in the host details pane', () => {
         await expect(shell.getByRole('button', { name: ENTRY_TITLE })).resolves.toBeDefined();
 
         // Back to List: the same open entry, still in the pane, beside the table.
-        await act(async () => {
-            await shell.press(await shell.getByRole('radio', { name: 'List' }));
-        });
+        await pressToolbarMenuItem(shell, 'View', 'menuitemradio', 'List');
         expect(collectionNode()).not.toBeNull();
         expect(detailsPaneNode()?.textContent).toContain(ENTRY_TITLE);
     });

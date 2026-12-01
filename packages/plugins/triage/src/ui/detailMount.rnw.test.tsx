@@ -16,7 +16,7 @@ import { Button, Text, defineUiSurface, usePluginTranslation } from '@happier-de
 import type { PluginUiDataClient, PluginUiAccountCollectionForDefinition } from '@happier-dev/plugin-ui/data';
 import type { PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
 import { useTriageEntryDetail, type TriageEntryDetailInputSourceV1 } from './detail/useTriageEntryDetail.js';
-import { filterMenuItem, pressToolbarMenuItem } from './shell/toolbarMenus.test-support.js';
+import { filterMenuItem } from './shell/toolbarMenus.test-support.js';
 import { useTriageFixPullRequests } from './detail/useTriageFixPullRequests.js';
 import { useTriageActions } from './actions/useTriageActions.js';
 import { useTriageSavedViews } from './views/useTriageSavedViews.js';
@@ -2699,8 +2699,8 @@ describe('opening a row into the source detail', () => {
         // UI4 D16: a failing connection must not look healthy beside a detached failure line, and no bare Details
         // control leads the panel; the healthy connection stays quiet.
         const shell = await mountShell({ secondInstance: true, secondInstanceFails: true, accountData: true, activeSurface: true });
-        await vi.waitFor(() => expect(document.body.textContent).toContain('could not be reached'));
-        await pressToolbarMenuItem(shell, 'More', 'menuitem', 'Manage sources');
+        await vi.waitFor(() => expect(document.body.textContent).toContain('sources need attention'));
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Review' })); });
         await vi.waitFor(async () => expect(await shell.getByRole('button', { name: 'Retry Second account' })).toBeDefined());
         await expect(shell.queryByRole('button', { name: 'Retry Example account' })).resolves.toBeUndefined();
         await expect(shell.queryByRole('button', { name: 'Details' })).resolves.toBeUndefined();

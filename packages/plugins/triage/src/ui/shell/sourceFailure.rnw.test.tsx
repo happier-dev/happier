@@ -62,19 +62,19 @@ describe('source failure presentation', () => {
     expect(notice.details).toContain(source.code);
   });
   it('takes one line with one recovery press and no diagnostics row beside the rows', async () => {
-    const fixture = await mount(<TriageListFailureStatus line={readTriageListFailureLine(FAILURE)}
-      retry={<Button title="Try again" onPress={() => {}} />} manageSources={<Button title="Manage sources" onPress={() => {}} />} />);
+    const fixture = await mount(<TriageListFailureStatus count={FAILURE.sources.length} line={readTriageListFailureLine(FAILURE)}
+      retry={<Button title="Try again" onPress={() => {}} />} review={<Button title="Manage sources" onPress={() => {}} />} />);
     await expect(fixture.findByRole('button', { name: 'Manage sources' })).resolves.toBeDefined();
     await expect(fixture.queryByRole('button', { name: 'Try again' })).resolves.toBeUndefined();
     await expect(fixture.queryByRole('button', { name: 'Details' })).resolves.toBeUndefined();
   });
 
   it.each([false, true])('offers retry when a failed connection can be read again (also needs repair: %s)', async (mixed) => {
-    const fixture = await mount(<TriageListFailureStatus line={readTriageListFailureLine({ kind: 'sources', sources: [
+    const fixture = await mount(<TriageListFailureStatus count={mixed ? 3 : 1} line={readTriageListFailureLine({ kind: 'sources', sources: [
       ...(mixed ? FAILURE.sources : []),
       { sourceInstanceId: 'retryable', displayName: 'Retryable source', reason: 'Could not be reached just now.', retryable: true },
     ] })} retry={<Button title="Try again" onPress={() => {}} />}
-      manageSources={<Button title="Manage sources" onPress={() => {}} />} />);
+      review={<Button title="Manage sources" onPress={() => {}} />} />);
     await expect(fixture.getByRole('button', { name: 'Try again' })).resolves.toBeDefined();
     await expect(fixture.queryByRole('button', { name: 'Manage sources' })).resolves.toBeUndefined();
   });
@@ -143,16 +143,13 @@ describe('source failure presentation', () => {
     if (failedWithRows) {
       await expect(fixture.getByRole('button', { name: rowTitle })).resolves.toBeDefined();
       const stage = document.querySelector(`[data-testid="${TRIAGE_SHELL_FILL_TEST_ID_V1}:stage"]`)!;
-      const label = failedWithRows === 1 ? /Example account could not be read/ : /2 sources need attention/;
+      const label = failedWithRows === 1 ? /1 source needs attention/ : /2 sources need attention/;
       const notices = [...document.querySelectorAll('[role="status"]')].filter(node => label.test(node.textContent ?? ''));
       expect(notices).toHaveLength(1);
-      const refresh = document.querySelector('[aria-label="Refresh"]');
-      expect(refresh).not.toBeNull();
-      expect(notices[0]!.parentElement?.querySelector('[aria-label="Manage sources"]')).toBeTruthy();
+      expect(notices[0]!.parentElement?.querySelector('[aria-label="Review"]')).toBeTruthy();
       expect(notices[0]!.compareDocumentPosition(stage) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(stage.compareDocumentPosition(refresh!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
-    const manage = await fixture.getByRole('button', { name: 'Manage sources' });
+    const manage = await fixture.getByRole('button', { name: 'Review' });
     await expect(fixture.queryByRole('button', { name: 'Try again' })).resolves.toBeUndefined();
     await act(async () => { await fixture.press(manage); });
     await expect(fixture.getByRole('button', { name: 'Close' })).resolves.toBeDefined();
@@ -162,16 +159,16 @@ describe('source failure presentation', () => {
     const opened: string[] = [];
     const fixture = await mount(<TriageOutsideSourcesNotice attention={{ count: 6, target: 'manageSources' }}
       onReview={(target) => { opened.push(target); }} />);
-    await expect(fixture.getByText('6 other sources need attention')).resolves.toBeDefined();
+    await expect(fixture.getByText('6 sources need attention')).resolves.toBeDefined();
     await fixture.press(await fixture.getByRole('button', { name: 'Review' }));
     expect(opened).toEqual(['manageSources']);
     const one = await mount(<TriageOutsideSourcesNotice attention={{ count: 1, target: 'manageSources' }} onReview={() => {}} />);
-    await expect(one.getByText('1 other source needs attention')).resolves.toBeDefined();
+    await expect(one.getByText('1 source needs attention')).resolves.toBeDefined();
   });
 
   it('steps aside while Manage sources is open, where each source already says its own state', async () => {
     const fixture = await mount(<TriageOutsideSourcesNotice attention={{ count: 4, target: 'manageSources' }} managing onReview={() => {}} />);
-    await expect(fixture.queryByText('4 other sources need attention')).resolves.toBeUndefined();
+    await expect(fixture.queryByText('4 sources need attention')).resolves.toBeUndefined();
     await expect(fixture.queryByRole('button', { name: 'Review' })).resolves.toBeUndefined();
   });
 

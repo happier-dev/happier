@@ -140,6 +140,6 @@ describe('a list the reader’s own search emptied', () => {
 
         await expect(shell.getByRole('button', { name: 'Clear search' })).resolves.toBeDefined();
         const statusLines = [...document.querySelectorAll('[role="status"]')].map(node => node.textContent ?? '');
-        expect(statusLines.some(line => line.includes('could not be read')), JSON.stringify(statusLines)).toBe(true);
+        expect(statusLines.some(line => line.includes('1 source needs attention')), JSON.stringify(statusLines)).toBe(true);
     });
 });

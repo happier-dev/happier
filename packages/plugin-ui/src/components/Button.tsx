@@ -4,6 +4,7 @@ import { useOptionalPluginUiPresentationHost } from '../presentationHost/context
 import { createContext, useContext, type ReactElement, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { HappierSurfaceGradientLayer } from '../presentation/layout/SurfaceGradientLayer.js';
+import { HappierTitleRowControlContext } from '../presentation/layout/shellTitleRow.js';
 import { HappierTextActionEdgeContext } from '../presentation/interaction/textActionEdge.js';
 
 import { useOptionalHappierUiAccessibility, useOptionalHappierUiPalette } from '../environment/context.js';
@@ -353,7 +354,8 @@ function IconButtonLocal({
     undefined,
   );
   const well = appearance === 'well';
-  const size = well ? HAPPIER_ICON_BUTTON_WELL_SIZE : HAPPIER_ICON_BUTTON_SIZE;
+  const titleControl = useContext(HappierTitleRowControlContext);
+  const size = titleControl?.sizePx ?? (well ? HAPPIER_ICON_BUTTON_WELL_SIZE : HAPPIER_ICON_BUTTON_SIZE);
   const colors = usePluginIconButtonColors();
   const chrome = (state: HappierPressableStyleState) => resolveHappierIconButtonChrome({
     size, variant: well ? 'well' : 'plain', selected: state.selected, hovered: state.hovered,

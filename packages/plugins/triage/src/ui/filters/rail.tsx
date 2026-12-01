@@ -1,7 +1,7 @@
 import { TRIAGE_LIST_SORT_DIRECTIONS_V1, type TriageListSortFieldV1, type TriageListSortV1 } from '@happier-dev/triage-protocol/v1';
 import * as React from 'react';
 import {
-  Select, useCollectionConditionEditorLabels, useHappierCollectionLayout,
+  buildCollectionWhoseField, useCollectionConditionEditorLabels, useHappierCollectionLayout, usePluginTranslation,
   type CollectionConditionEdit, type CollectionConditionModel, type CollectionFilter, type CollectionFilterViews,
   type CollectionToolbarProps, type IconName, type MenuGroup,
 } from '@happier-dev/plugin-ui';
@@ -13,40 +13,7 @@ import {
 import type { TriageFilterFacetValueV1, TriageSurfaceStateV1 } from '../state/surface.js';
 import type { TriageListShellStateV1, TriageTextResolverV1 } from '../shell/windowState.js';
 import type { TriageFilterFacetPlanV1 } from './plan.js';
-import { TRIAGE_LIST_ORDERS_V1 } from '../../projection/listWindow.js';
-
-/**
- * The one lens control group (`core/SURFACE.md` §6).
- *
- * Every control here is the shared public option control, so the roving focus,
- * the checked/selected semantics, the platform touch-target floor and the
- * disabled treatment are all owned by `plugin-ui` and reached through props.
- * Triage decides only which already-projected words go in which control and
- * which reducer action one press means — there is no Triage Pressable, chip
- * component, popover or focus handling in this file.
- *
- * **One filter menu (owner 2026-11-30, polish lab `filters:menu`).** No chips at rest: the funnel at the end of the
- * list's search field (plugin-ui `CollectionToolbar`), or F, opens the shared filter menu over Triage's facets
- * (`useTriageFilterV1`): "Add filter…", each facet with its glyph opening its values, and the saved views as its last
- * section. It is anchored under the field on a wide page and the shared sheet on a phone, so the portal, the initial
- * focus, dismissal, focus return, Escape and Android Back are the host's. Every selected value is said, and editable
- * in place, as a token on the quiet line under the toolbar (the shell's `search.conditions`).
- *
- * **Order stays its own question.** The table puts Order in its title column; list and board keep the toolbar
- * control. When the toolbar folds, Order and Smart order join ⋯ as radio groups (`readTriageOrderChoicesV1`).
- */
-
-/** The wide row's ordering controls beside the search; the filters open from the search field's funnel. */
-export type TriageFilterRailPropsV1 = Readonly<{
-  order: TriageSurfaceStateV1['order'];
-  sort?: TriageListSortV1;
-  sortFields?: readonly TriageListSortFieldV1[];
-  onChangeSort?: (sort: TriageListSortV1) => void;
-  smartPolicy: CorpusSmartPolicyV1;
-  text: TriageTextResolverV1;
-  onChangeOrder: (order: TriageSurfaceStateV1['order']) => void;
-  onChangeSmartPolicy: (smartPolicy: CorpusSmartPolicyV1) => void;
-}>;
+import { TRIAGE_LIST_ORDERS_V1, type SurfaceFilterSelectionV1 } from '../../projection/listWindow.js';
 
 const ORDER_LABELS = {
   newest: ['plugins.triage.surface.order.newest', 'Newest'],
@@ -240,6 +207,15 @@ function applyTriageFilterEdit(
   }
 }
 
+type TriageTaskAudience = NonNullable<SurfaceFilterSelectionV1['tasks']>;
+const TASK_AUDIENCE_COPY = { mine: 'Mine', agents: 'Agents', everyone: 'Everyone' } as const;
+
+export function readTriageTaskAudienceChoices(text: TriageTextResolverV1) {
+  return (Object.keys(TASK_AUDIENCE_COPY) as TriageTaskAudience[]).map(value => ({
+    value, label: text(`plugins.triage.tasks.${value}`, TASK_AUDIENCE_COPY[value]),
+  }));
+}
+
 type TriageFilterEditorPropsV1 = Readonly<{
   facets: readonly TriageFilterFacetPlanV1[];
   onToggleFilterValue: (selection: TriageFilterFacetValueV1) => void;
@@ -253,17 +229,46 @@ type TriageFilterEditorPropsV1 = Readonly<{
  */
 export function useTriageFilterV1(props: TriageFilterEditorPropsV1 & Readonly<{
   views?: CollectionFilterViews;
+  taskAudience?: TriageTaskAudience;
+  onTaskAudienceChange?: (audience: TriageTaskAudience) => void;
   doneLabel: string;
 }>): CollectionFilter {
-  const { facets, onClearFacet, onClearFilters, onToggleFilterValue, views, doneLabel } = props;
+  const { facets, onClearFacet, onClearFilters, onToggleFilterValue, views, doneLabel, taskAudience, onTaskAudienceChange } = props;
   const labels = useCollectionConditionEditorLabels();
-  const model = React.useMemo(() => readTriageFilterConditionModelV1(facets), [facets]);
+  const text = usePluginTranslation();
+  const whoseLabel = text('happier.plugin-ui.collection.filter.whose', 'Whose');
+  const choices = React.useMemo(() => readTriageTaskAudienceChoices(text), [text]);
+  const whose = React.useMemo(() => buildCollectionWhoseField(whoseLabel, choices), [whoseLabel, choices]);
+  const whoseRowId = JSON.stringify([whose.id, 'is']);
+  const model = React.useMemo(() => {
+    const facetsModel = readTriageFilterConditionModelV1(facets);
+    if (taskAudience === undefined) return facetsModel;
+    return {
+      availableFields: [whose, ...(facetsModel.availableFields ?? [])],
+      rows: [{ id: whoseRowId, fieldId: whose.id, field: whose, operator: 'is' as const,
+        values: [taskAudience], available: true }, ...facetsModel.rows],
+    };
+  }, [facets, taskAudience, whose, whoseRowId]);
+  const hiddenFieldIds = React.useMemo(() => taskAudience === 'mine' ? new Set([whose.id]) : undefined, [taskAudience, whose.id]);
   const onChange = React.useCallback((edit: CollectionConditionEdit) => {
+    if (taskAudience !== undefined) {
+      if (edit.type === 'remove' && edit.rowId === whoseRowId) {
+        onTaskAudienceChange?.('mine');
+        return;
+      }
+      if ((edit.type === 'add' || edit.type === 'change') && edit.condition.fieldId === whose.id) {
+        const value = choices.find(option => option.value === edit.condition.values[0])?.value;
+        if (value !== undefined) onTaskAudienceChange?.(value);
+        return;
+      }
+    }
     applyTriageFilterEdit(facets, edit, { onToggleFilterValue, onClearFacet, onClearFilters });
-  }, [facets, onClearFacet, onClearFilters, onToggleFilterValue]);
+  }, [choices, facets, onClearFacet, onClearFilters, onTaskAudienceChange, onToggleFilterValue, taskAudience, whose.id, whoseRowId]);
   return React.useMemo(() => ({
-    model, labels, onChange, doneLabel, testID: 'triage-filter', ...(views === undefined ? {} : { views }),
-  }), [doneLabel, labels, model, onChange, views]);
+    model, labels, onChange, doneLabel, testID: 'triage-filter',
+    ...(views === undefined ? {} : { views }),
+    ...(hiddenFieldIds === undefined ? {} : { hiddenFieldIds }),
+  }), [doneLabel, hiddenFieldIds, labels, model, onChange, views]);
 }
 
 /**
@@ -272,60 +277,4 @@ export function useTriageFilterV1(props: TriageFilterEditorPropsV1 & Readonly<{
  */
 export function TriageOrderPlacement(props: Readonly<{ children: (orderedByTable: boolean) => React.ReactElement }>): React.ReactElement {
   return props.children(useHappierCollectionLayout()?.composition === 'table');
-}
-
-export function TriageFilterRail(props: TriageFilterRailPropsV1): React.ReactElement {
-  const layout = useHappierCollectionLayout();
-  const {
-    onChangeOrder,
-    onChangeSmartPolicy,
-    order,
-    sort,
-    sortFields,
-    onChangeSort,
-    smartPolicy,
-    text,
-  } = props;
-
-  const onOrderChange = React.useCallback((value: unknown) => {
-    const match = readTriageOrderOptionsV1(text, sortFields).find(option => option.key === value);
-    if (match !== undefined) {
-      if (match.sort === undefined) onChangeOrder(match.key);
-      else onChangeSort?.(match.sort);
-    }
-  }, [onChangeOrder, onChangeSort, sortFields, text]);
-
-  const onPrecedenceChange = React.useCallback((value: unknown) => {
-    const tuple = CORPUS_SMART_PRECEDENCE_TUPLES_V1.find((candidate) => candidate[0] === value);
-    if (tuple !== undefined) onChangeSmartPolicy({ v: 1, precedence: tuple });
-  }, [onChangeSmartPolicy]);
-
-  return (
-    <>
-      {layout?.composition !== 'table' ? <Select
-        label={text('plugins.triage.surface.order', 'Order')}
-        presentation="menu"
-        value={readTriageOrderSelectionV1(order, sort)}
-        options={readTriageOrderOptionsV1(text, sortFields).map(({ key, label }) => ({ value: key, label }))}
-        onChange={onOrderChange}
-      /> : null}
-      {/*
-        Only beside Smart. The precedence is retained across an order change so
-        the preference survives, but a control that visibly reorders nothing is
-        a control that lies about what it does.
-      */}
-      {order === 'smart' && sort === undefined ? (
-        <Select
-          label={text('plugins.triage.surface.smartPolicy', 'Smart order')}
-          presentation="menu"
-          value={smartPolicy.precedence[0]}
-          options={SMART_PRECEDENCE_COPY.map(([value, key, fallback]) => ({
-            value,
-            label: text(key, fallback),
-          }))}
-          onChange={onPrecedenceChange}
-        />
-      ) : null}
-    </>
-  );
 }

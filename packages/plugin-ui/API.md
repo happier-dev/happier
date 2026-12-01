@@ -1723,6 +1723,7 @@ Declaration: `dist/index.d.ts`
 - value `buildCollectionConditionEditorLabels` from `dist/index.d.ts`
 - value `buildCollectionConditionMenu` from `dist/index.d.ts`
 - value `buildCollectionConditionTokens` from `dist/index.d.ts`
+- value `buildCollectionWhoseField` from `dist/index.d.ts`
 - value `buildHappierWorkMap` from `dist/index.d.ts`
 - value `capabilityCollectionAnatomy` from `dist/index.d.ts`
 - value `clampCompanionPoint` from `dist/index.d.ts`
@@ -3758,6 +3759,7 @@ Declaration: `dist/components/index.d.ts`
 - value `buildCollectionConditionEditorLabels` from `dist/components/index.d.ts`
 - value `buildCollectionConditionMenu` from `dist/components/index.d.ts`
 - value `buildCollectionConditionTokens` from `dist/components/index.d.ts`
+- value `buildCollectionWhoseField` from `dist/components/index.d.ts`
 - value `buildHappierWorkMap` from `dist/components/index.d.ts`
 - value `capabilityCollectionAnatomy` from `dist/components/index.d.ts`
 - value `clampCompanionPoint` from `dist/components/index.d.ts`

@@ -20,37 +20,39 @@ export function TriageFailureLineAction(props: Readonly<{
   </Button>;
 }
 
+function TriageSourceAttentionLine(props: Readonly<{
+  count: number;
+  action: React.ReactNode;
+}>): React.ReactElement {
+  const text = usePluginTranslation();
+  const label = (props.count === 1
+    ? text('plugins.triage.surface.sources.attention.one', '1 source needs attention')
+    : text('plugins.triage.surface.sources.attention.other', '{count} sources need attention', { count: props.count }))
+    .replace(/[.。]$/u, '');
+  return <Status tone="warning" label={label} presentation="singleLineNotice" action={props.action} />;
+}
+
 /** The failure beside retained rows: one line, with the one press that can help. */
 export function TriageListFailureStatus(props: Readonly<{
   line: TriageListFailureLineV1;
-  /** Read the sources again. */
+  count: number;
   retry: React.ReactNode;
-  /** Open the connections to fix one. Absent where this page has no source management. */
-  manageSources?: React.ReactNode;
+  review?: React.ReactNode;
 }>): React.ReactElement {
-  const { line } = props;
-  return <Status tone="warning" label={line.label}
-    action={line.recovery === null ? undefined
-      : line.recovery === 'manageSources' ? props.manageSources ?? props.retry : props.retry} />;
+  return <TriageSourceAttentionLine count={props.count}
+    action={props.line.recovery === 'retry' ? props.retry ?? props.review : props.review ?? props.retry} />;
 }
 
-/**
- * Sources outside the selected view that need attention, said once in the status line (UI refinements 2026-11-08):
- * the view keeps its own state, and Review opens the one source-health surface (Manage sources).
- */
+/** Review opens the existing source-health surface, where each source has its own recovery. */
 export function TriageOutsideSourcesNotice(props: Readonly<{
   attention: TriageOutsideSourcesAttentionV1;
-  /** Manage sources is open: each source says its own state there, so this line steps aside. */
   managing?: boolean;
   onReview: (target: TriageOutsideSourcesAttentionV1['target']) => void;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   if (props.managing === true) return null;
   const { count, target } = props.attention;
-  const label = count === 1
-    ? text('plugins.triage.surface.sources.outsideAttention.one', '1 other source needs attention')
-    : text('plugins.triage.surface.sources.outsideAttention.other', '{count} other sources need attention', { count });
-  return <Status tone="warning" label={label}
+  return <TriageSourceAttentionLine count={count}
     action={<TriageFailureLineAction label={text('plugins.triage.surface.sources.outsideAttention.review', 'Review')}
       onPress={() => { props.onReview(target); }} />} />;
 }

@@ -260,12 +260,13 @@ describe('the PRs & Issues lens under the shell’s own measurement', () => {
         await expect(toolbarMenuItem(shell, 'Entry', 'menuitemradio', { name: 'Oldest', state: { checked: true } })).resolves.toBeDefined();
         await measureFillRegion(COMPACT_WIDTH);
         // Folded, the order joins ⋯ (the shared Collection toolbar), carrying the current choice.
-        const oldestFolded = await toolbarMenuItem(shell, 'More', 'menuitemradio', { name: 'Oldest', state: { checked: true } });
+        const oldestFolded = await toolbarMenuItem(shell, 'View', 'menuitemradio', { name: 'Oldest', state: { checked: true } });
         await act(async () => { await shell.press(oldestFolded); });
-        await act(async () => { await shell.press(await shell.getByRole('radio', { name: 'Board' })); });
-        await expect(shell.getByRole('radio', { name: 'Board', state: { checked: true } })).resolves.toBeDefined();
+        const board = await toolbarMenuItem(shell, 'View', 'menuitemradio', { name: 'Board' });
+        await act(async () => { await shell.press(board); });
+        await expect(toolbarMenuItem(shell, 'View', 'menuitemradio', { name: 'Board', state: { checked: true } })).resolves.toBeDefined();
         await measureFillRegion(WIDE_WIDTH);
-        await expect(toolbarMenuItem(shell, 'Order', 'menuitemradio', { name: 'Oldest', state: { checked: true } })).resolves.toBeDefined();
+        await expect(toolbarMenuItem(shell, 'View', 'menuitemradio', { name: 'Oldest', state: { checked: true } })).resolves.toBeDefined();
     });
 
     it('keeps the facets behind one Filter trigger at every width, beside one search', async () => {
@@ -299,7 +300,7 @@ describe('the PRs & Issues lens under the shell’s own measurement', () => {
         // No separate Order picker is left in the row (lab `merged-list-phone`): it joins ⋯ with the current choice.
         const triggers = await shell.getAllByRole('button');
         expect(triggers.some((trigger) => trigger.name?.startsWith('Order') === true)).toBe(false);
-        await expect(toolbarMenuItem(shell, 'More', 'menuitemradio', { name: 'Newest', state: { checked: true } }))
+        await expect(toolbarMenuItem(shell, 'View', 'menuitemradio', { name: 'Newest', state: { checked: true } }))
             .resolves.toBeDefined();
         // One filter UI at every width: the sheet holds the menu the wide funnel opens — its facets, the saved views
         // as its last section — and one way back to the list that says what it shows.
@@ -372,5 +373,5 @@ it('keeps a capability-backed field sort in the source requests and the phone Or
  await act(async () => { await shell.press(oldest); });
  expect(inputs).toContainEqual(expect.objectContaining({ sort: { field: 'created', direction: 'asc' } }));
  await measureFillRegion(COMPACT_WIDTH);
- await expect(toolbarMenuItem(shell, 'More', 'menuitemradio', { name: 'Created: oldest first', state: { checked: true } })).resolves.toBeDefined();
+ await expect(toolbarMenuItem(shell, 'View', 'menuitemradio', { name: 'Created: oldest first', state: { checked: true } })).resolves.toBeDefined();
 });

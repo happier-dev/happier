@@ -97,7 +97,7 @@ import {
   projectTriageSourceWorkflowSubjectV1,
 } from '../detail/sourceSurface.js';
 import {
-  readTriageFilterDoneLabelV1, readTriageOrderChoicesV1, readTriageOrderOptionsV1, TriageFilterRail, useTriageFilterV1,
+  readTriageFilterDoneLabelV1, readTriageOrderChoicesV1, readTriageOrderOptionsV1, readTriageTaskAudienceChoices, useTriageFilterV1,
   TriageOrderPlacement, readTriageOrderSelectionV1, readTriageOrderColumnsV1,
 } from '../filters/rail.js';
 import { planTriageFilterFacetsV1, readTriageRefineCountV1 } from '../filters/plan.js';
@@ -2050,8 +2050,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         `${doneOpen ? text('plugins.triage.tasks.hideDone', 'Hide') : text('plugins.triage.tasks.showDone', 'Show')} ${text('plugins.triage.tasks.completed', 'Done')}`,
         { kind: 'setGroupExpanded', group: 'completed', expanded: !doneOpen },
       )]),
-      ...(taskAudience === undefined ? [] : (['mine', 'agents', 'everyone'] as const).map((audience) => command(
-        text(`plugins.triage.tasks.${audience}`, audience === 'mine' ? 'Mine' : audience === 'agents' ? 'Agents' : 'Everyone'),
+      ...(taskAudience === undefined ? [] : readTriageTaskAudienceChoices(text).map(({ value: audience, label }) => command(
+        label,
         { kind: 'setLens', query: surface.search.query, filters: { ...surface.filters, tasks: audience }, order: surface.order,
           ...(surface.sort === undefined ? {} : { sort: surface.sort }), smartPolicy: surface.smartPolicy },
       ))),
@@ -2293,7 +2293,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   ) : undefined;
   // Beside a status line the same fix is a plain action, as Retry is beside its sentence.
   const sourceManagementStatusAction = (
-    <TriageFailureLineAction label={text('plugins.triage.surface.sources.manage', 'Manage sources')}
+    <TriageFailureLineAction label={text('plugins.triage.surface.sources.outsideAttention.review', 'Review')}
       onPress={() => executeMountedOperation({ kind: 'setSourceManagementOpen', open: true })} />
   );
 
@@ -2335,8 +2335,12 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
    * The one filter (polish lab `filters:menu`): the facets as conditions, the saved views as the menu's last section,
    * what is on said once as tokens under the toolbar, each token removing or editing exactly its own facet values.
    */
+  const changeTaskAudience = React.useCallback((audience: NonNullable<typeof taskAudience>) => {
+    applyLensEdit({ kind: 'taskAudienceChanged', audience }, 'lens');
+  }, [applyLensEdit]);
   const filter = useTriageFilterV1({
     facets,
+    ...(taskAudience === undefined ? {} : { taskAudience, onTaskAudienceChange: changeTaskAudience }),
     onToggleFilterValue: toggleFilterValue,
     onClearFacet: clearFilterFacet,
     onClearFilters: clearFilters,
@@ -2412,8 +2416,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       ? rowCount === 0 ? null : state.failure != null ? readAge
         : { tone: 'warning' as const, pulsing: false, indicator: true, label: text('plugins.triage.surface.lastKnown', 'Showing the last known list') }
       : readAge;
-  const moreLabel = text('plugins.triage.surface.more', 'More');
-  const activeFilterCount = readTriageRefineCountV1(facets);
+  const viewLabel = text('plugins.triage.surface.view.label', 'View');
+  const activeFilterCount = readTriageRefineCountV1(facets) + Number(taskAudience !== undefined && taskAudience !== 'mine');
   /**
    * The page's one header (lab `cbar`), composed by the shared Collection toolbar for the width it is drawn at: the
    * page's name, the search (its filter funnel at its end), the view and Order lead; freshness, Refresh, More and List |
@@ -2465,17 +2469,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     // A first run with nothing listed (lab `merged-connect`): filters, an order and List | Board could change nothing,
     // so the toolbar keeps only the page switch, the saved views and More.
     const tasksFirstRun = empty?.kind === 'taskFirstRun';
-    // On Tasks whose tasks (Mine · Agents · Everyone) is the toolbar's scope: three short options as one segmented
-    // control.
-    const scope = taskAudience === undefined || tasksFirstRun ? undefined : <Select
-        label={text('plugins.triage.tasks.audience', 'Show tasks')}
-        presentation="segmented"
-        value={taskAudience}
-        options={(['mine', 'agents', 'everyone'] as const).map((value) => ({ value,
-          label: text(`plugins.triage.tasks.${value}`, value === 'mine' ? 'Mine' : value === 'agents' ? 'Agents' : 'Everyone') }))}
-        onChange={(value) => { if (value === 'mine' || value === 'agents' || value === 'everyone')
-          applyLensEdit({ kind: 'taskAudienceChanged', audience: value }, 'lens'); }}
-      />;
     return (
     <TriageReadAgeToolbar
       readAgeAtMs={readAgeAtMs}
@@ -2484,28 +2477,13 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       text={text}
       {...(slots === undefined ? {} : { slots })}
       sectionSwitch={pageViewSwitch}
+      testID="triage-toolbar"
       statusPlacement="footer"
-      {...(scope === undefined ? {} : { scope })}
-      // New task is the Tasks page's one primary action; on the first run it is the personal list's own button.
-      {...(taskAudience === undefined || tasksFirstRun ? {} : { primary: { label: text('plugins.triage.tasks.new', 'New task'),
+      {...(tasksFirstRun ? {} : { primary: { label: text('plugins.triage.tasks.new', 'New task'),
         onPress: startNewTask } })}
       {...(nothingToArrange ? {} : { refine: {
         label: text('plugins.triage.surface.filters', 'Filters'),
         activeCount: activeFilterCount,
-        render: () => (
-          <TriageFilterRail
-            order={surface.order}
-            sort={surface.sort}
-            sortFields={sortFields}
-            onChangeSort={changeSort}
-            smartPolicy={surface.smartPolicy}
-            text={text}
-            onChangeOrder={changeOrder}
-            onChangeSmartPolicy={changeSmartPolicy}
-          />
-        ),
-        // The funnel at the search field's end (or F) opens the one filter menu at every width: anchored under the
-        // field on a wide page, the shared sheet on a phone, the saved views as its last section. Folded, Order joins ⋯.
         conditions: filter,
         ...(orderedByTable ? {} : { foldedChoices: readTriageOrderChoicesV1({
           order: surface.order,
@@ -2544,7 +2522,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         onPress: requestRefresh,
       }}
       more={{
-        label: moreLabel,
+        label: viewLabel,
         items: [
           ...(!organizing ? [{ id: 'organize-list', label: text('plugins.triage.surface.organizeList', 'Organize list') }] : []),
           { id: 'configure-actions', label: text('plugins.triage.surface.actions.configure', 'Configure actions') },
@@ -2557,7 +2535,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         },
       }}
       {...(nothingToArrange ? {} : { views: {
-        label: text('plugins.triage.surface.view.label', 'View'),
+        label: viewLabel,
         value: collectionView,
         options: [
           { value: 'list', label: text('plugins.triage.surface.view.list', 'List'), icon: 'list' },
@@ -2816,12 +2794,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
 
   // Retained rows can yield to the host's outage notice. Without rows, the list's own
   // settled failure and recovery must remain visible: execution readiness is not a body state.
-  // Sources outside the selected view keep their own health out of this view's body: one line, Review opens Manage
-  // sources, the one source-health surface (UI refinements 2026-11-08; typed by the view-health projection).
   const outsideSourcesAttention = listWindow?.outsideSourcesAttention ?? null;
-  const outsideSourcesNotice = outsideSourcesAttention === null ? null : (
-    <TriageOutsideSourcesNotice attention={outsideSourcesAttention} managing={editingSources} onReview={() => executeMountedOperation({ kind: 'setSourceManagementOpen', open: true })} />
-  );
   // Reachability state 5 under the host's band (QB-25(b)): this mount has read nothing and its Run on Machine cannot
   // answer, so the list's place says that no machine can be reached, the same words as a failed list read, rather than
   // naming each connection as unread. The band holds the outage's Retry; the toolbar's Refresh stays.
@@ -2848,12 +2821,22 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       </Stack>
     );
   }
-  const listFailureStatus = hostSpeaksForOutage && rowCount > 0 ? null
+  const selectedSourceFailure = sourceFailure === null || listWindow?.failure == null || coldMachineOutage
+    ? null : { line: sourceFailure, count: listWindow.failure.sources.length };
+  // The view-health projection partitions the sources. When both partitions need attention they share one line
+  // and Review opens the same health rows for all affected sources.
+  const listFailureStatus = editingSources || (hostSpeaksForOutage && rowCount > 0) ? null
     : listWindow?.sourceMachineUnavailable === true
     ? <TriageMachineUnreachableReadAgeStatus label={readTriageMachineUnreachableNoticeV1(text).title} readAgeAtMs={readAgeAtMs} active={surfaceActivity.active} locale={surfaceContext.locale} text={text} />
-    : sourceFailure === null || coldMachineOutage ? null : (
-    <TriageListFailureStatus line={sourceFailure} manageSources={sourceManagementStatusAction}
-      retry={refreshState.kind === 'available' ? <TriageFailureLineAction label={retryLabel} onPress={requestRefresh} /> : null} />
+    : selectedSourceFailure === null ? null : (
+    <TriageListFailureStatus line={selectedSourceFailure.line}
+      count={selectedSourceFailure.count + (outsideSourcesAttention?.count ?? 0)} review={sourceManagementStatusAction}
+      retry={outsideSourcesAttention === null && refreshState.kind === 'available'
+        ? <TriageFailureLineAction label={retryLabel} onPress={requestRefresh} /> : null} />
+  );
+  const outsideSourcesNotice = selectedSourceFailure !== null || outsideSourcesAttention === null ? null : (
+    <TriageOutsideSourcesNotice attention={outsideSourcesAttention} managing={editingSources}
+      onReview={() => executeMountedOperation({ kind: 'setSourceManagementOpen', open: true })} />
   );
   const failureLine = machineUnreachable === null ? listFailureStatus
     : <Status tone="warning" label={machineUnreachable.title} value={machineUnreachable.description} />;
@@ -2940,7 +2923,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           detailTestID={TRIAGE_SHELL_DETAIL_REGION_TEST_ID_V1}
           windowStatement={windowStatement}
           // New task is also the page's `C` key, named in the key line (lab `tasks-list`: "C new task").
-          {...(taskAudience === undefined || empty?.kind === 'taskFirstRun' ? {} : {
+          {...(empty?.kind === 'taskFirstRun' ? {} : {
             create: { hint: text('plugins.triage.tasks.newTaskHint', 'new task'), onPress: startNewTask },
           })}
           // The first read has not answered: the list's own region holds its geometry in skeleton rows, and the
@@ -3218,6 +3201,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
                   onValueChange: changeSearch,
                   onComposingValueChange: changeComposingSearch,
                   conditions: filter,
+                  testID: 'triage-search',
                 },
               })}
           footer={(

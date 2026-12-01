@@ -1,5 +1,6 @@
 import {
   applyCollectionConditionEdit,
+  buildCollectionWhoseField,
   conditionModelFromFilter,
   type CollectionConditionBindings,
   type CollectionConditionEdit,
@@ -124,6 +125,11 @@ export function buildSessionListConditionBindings(
     value: choice,
     label: readSessionListFilterStatusLabel(choice, labels),
   }));
+  const whose = buildCollectionWhoseField(label('scope'), SCOPES.map((scope) => ({
+    value: scope,
+    label: scopeLabel(scope, labels),
+    disabled: input.scopesAvailable[scope] !== true,
+  })));
   const audienceLabels = new Map(
     input.audiences.map(
       (audience) =>
@@ -138,15 +144,7 @@ export function buildSessionListConditionBindings(
       valueOptions?: { value: JsonValue; label: string; disabled?: boolean }[];
     }
   > = {
-    scope: {
-      label: label('scope'),
-      icon: 'assigned',
-      valueOptions: SCOPES.map((scope) => ({
-        value: scope,
-        label: scopeLabel(scope, labels),
-        disabled: input.scopesAvailable[scope] !== true,
-      })),
-    },
+    [whose.id]: whose,
     projects: {
       label: label('projects'),
       icon: 'board',

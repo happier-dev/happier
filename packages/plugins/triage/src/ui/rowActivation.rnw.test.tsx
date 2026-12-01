@@ -274,7 +274,7 @@ describe('opening a PRs & Issues row', () => {
     it('enters and exits transient Organize list mode without changing the lens or normal row activation', async () => {
         const { shell, locations } = await mountShell(createHarness());
         const before = locations.length;
-        await pressToolbarMenuItem(shell, 'More', 'menuitem', 'Organize list');
+        await pressToolbarMenuItem(shell, 'View', 'menuitem', 'Organize list');
         expect(locations).toHaveLength(before);
         await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Done' })); });
         expect((await shell.getAllByRole('button')).some((button) => button.name === 'Done')).toBe(false);
@@ -336,12 +336,11 @@ describe('opening a PRs & Issues row', () => {
     it('does not claim every source answered when a source failed', async () => {
         const { shell } = await mountShell(createHarness({ scanFails: true }));
 
-        // The status names the failed connection and keeps the loaded list's incompleteness explicit.
-        // The source's diagnostic detail belongs to Manage sources, rather than a second failure banner.
-        const failure = [...document.querySelectorAll('[role="status"]')].find(node =>
-            node.textContent?.includes('example/repository could not be reached'));
-        expect(failure?.textContent).toContain('example/repository could not be reached');
-        expect(failure?.textContent).toContain('Their entries may be missing or out of date.');
+        expect([...document.querySelectorAll('[role="status"]')]
+            .map(node => node.textContent ?? '')
+            .filter(label => label.includes('needs attention') || label.includes('need attention')))
+            .toEqual(['2 sources need attention']);
+        await expect(shell.getByRole('button', { name: 'Review' })).resolves.toBeDefined();
         // The old shell said this under a failure banner, which told a reader
         // that nothing needed them while a source was down.
         await expect(shell.queryByText(

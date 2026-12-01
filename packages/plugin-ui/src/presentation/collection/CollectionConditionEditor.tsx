@@ -131,6 +131,11 @@ export type CollectionConditionSource = Readonly<{
   onValuePickerChange?: (request: CollectionConditionValueCountRequest | null) => void;
 }>;
 
+/** The shared single-choice Whose field. Each collection supplies the audience it can actually read. */
+export function buildCollectionWhoseField(label: string, valueOptions: readonly CollectionConditionValueOption[]): CollectionConditionField {
+  return { id: 'scope', label, icon: 'assigned', kind: 'domain', operators: ['is'], valueOptions };
+}
+
 const ID_PREFIX = 'collection-filter:';
 type MenuId =
   | readonly ['field', string]

@@ -13,7 +13,10 @@ import {
 import { View } from 'react-native';
 
 import { useHappierUiAccessibility } from '../environment/context.js';
-import { CollectionFoldedSearchContext } from '../presentation/collection/searchDisclosure.js';
+import { CollectionFoldedSearchContext, CollectionToolbarSearchContext } from '../presentation/collection/searchDisclosure.js';
+import { HAPPIER_COLLECTION_LIST_METRICS } from '../presentation/collection/CollectionList.js';
+import { HappierCompactSearchFieldContext } from '../presentation/form/FieldBox.js';
+import { HAPPIER_SHELL_TITLE_ROW_CONTROL_PX, HAPPIER_SHELL_TITLE_ROW_GLYPH_PX, HappierTitleRowControlContext } from '../presentation/layout/shellTitleRow.js';
 import { HAPPIER_SEGMENTED_METRICS } from '../presentation/form/SegmentedChoice.js';
 import { useHappierPageChromeInternal } from '../presentation/layout/pageChrome.js';
 import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
@@ -24,7 +27,8 @@ import { useHappierTypeRoleStyle } from '../presentation/text/typeRole.js';
 import { Button, IconButton } from './Button.js';
 import type { CollectionHeaderSlots } from './Collection.js';
 import { Select, type SelectOption } from './Form.js';
-import { Icon } from './Icon.js';
+import { Icon, PluginUiIconGlyph } from './Icon.js';
+import { usePluginUiFocusTarget } from './Focus.js';
 import { Row } from './Layout.js';
 import { ListCollectionSearchActionContext } from './listCollectionHeader.js';
 import { CollectionFilterMenu, type CollectionFilter } from './CollectionConditionEditor.js';
@@ -230,11 +234,6 @@ export function CollectionToolbar(props: CollectionToolbarProps): ReactElement {
   const lending = compact && lend !== null;
   const statusOutlet = useContext(CollectionToolbarStatusOutletContext);
   const statusInFooter = props.statusPlacement === 'footer' && statusOutlet !== null;
-  const title = props.sectionSwitch ?? props.slots?.title;
-  const toolbarProps = props.sectionSwitch == null ? props : { ...props, slots: {
-    search: null, selection: null, pageActions: null, ...props.slots, title,
-  } };
-  const { refresh: _refresh, ...withoutRefresh } = toolbarProps;
   const footerStatus = statusInFooter && !compact
     && (props.freshness != null || props.refresh !== undefined) ? (
     <Row gap="xsmall" align="center" wrap>
@@ -249,7 +248,7 @@ export function CollectionToolbar(props: CollectionToolbarProps): ReactElement {
   useLayoutEffect(() => { statusOutlet?.set(footerStatus); });
   useLayoutEffect(() => () => statusOutlet?.set(null), [statusOutlet]);
   // Folded under a large title, ⋯ and + stand on the title line, drawn there as core's title-line controls are: plain.
-  const lent = !lending ? null : (
+  const lent = !lending || props.sectionSwitch != null ? null : (
     <>
       {props.refine === undefined || lend.collapsesSearch || props.slots?.search != null ? null
         : <FilterFunnel refine={props.refine} inField={false} />}
@@ -259,27 +258,107 @@ export function CollectionToolbar(props: CollectionToolbarProps): ReactElement {
   );
   useLayoutEffect(() => { lend?.set(lent); });
   useLayoutEffect(() => () => lend?.set(null), [lend]);
-  // One component and one tree for both widths: the search stays one element at one place (the first row's `search`
-  // child), so a person typing keeps focus and caret while the window crosses the breakpoint. Two component types
-  // here remounted the field on every fold (QA-COLLECTION r159).
-  const wide = useWideToolbar(statusInFooter ? { ...withoutRefresh, freshness: null } : toolbarProps, !compact);
-  const folded = useCompactToolbar(toolbarProps, compact, lending, statusInFooter);
-  const search = props.slots?.search == null ? null
-    : <SearchWithFunnel key="search" search={props.slots.search} refine={props.refine} folded={compact} />;
+  if (props.sectionSwitch != null) return <SectionToolbar {...props} />;
+  return <StandardToolbar toolbar={props} compact={compact} lending={lending} statusInFooter={statusInFooter} />;
+}
+
+function StandardToolbar({ toolbar, compact, lending, statusInFooter }: Readonly<{
+  toolbar: CollectionToolbarProps;
+  compact: boolean;
+  lending: boolean;
+  statusInFooter: boolean;
+}>): ReactElement {
+  // Both widths keep the field in one tree so typing keeps focus and caret through a resize.
+  const { refresh: _refresh, ...withoutRefresh } = toolbar;
+  const wide = useWideToolbar(statusInFooter ? { ...withoutRefresh, freshness: null } : toolbar, !compact);
+  const folded = useCompactToolbar(toolbar, compact, lending, statusInFooter);
+  const search = toolbar.slots?.search == null ? null
+    : <SearchWithFunnel key="search" search={toolbar.slots.search} refine={toolbar.refine} folded={compact} />;
   return compact ? folded(search) : wide(search);
+}
+
+const sectionControls = Object.freeze({
+  sizePx: HAPPIER_SHELL_TITLE_ROW_CONTROL_PX,
+  glyphPx: HAPPIER_SHELL_TITLE_ROW_GLYPH_PX,
+});
+const VIEW_MENU_GROUP_ID = 'collection-toolbar:view';
+const VIEW_MENU_ITEM_PREFIX = `${VIEW_MENU_GROUP_ID}:`;
+
+function SectionToolbar(props: CollectionToolbarProps): ReactElement {
+  const { spacing } = usePluginTheme();
+  const chrome = useHappierPageChromeInternal();
+  const search = useContext(CollectionToolbarSearchContext);
+  const focusToggle = usePluginUiFocusTarget();
+  const narrow = search?.columnFolded === true;
+  const toggle = search !== null && narrow && !search.hostToggle ? search : null;
+  const toggleRef = toggle?.disclosure.toggleRef;
+  useLayoutEffect(() => {
+    if (toggleRef === undefined) return;
+    toggleRef(focusToggle);
+    return () => toggleRef(null);
+  }, [toggleRef, focusToggle]);
+
+  const menu = <MoreMenu {...props} folded plain viewMenu />;
+  const nav = props.slots?.pageActions == null ? undefined : chrome?.renderNavigationActions;
+  const primary = props.primary === undefined ? null : <PrimaryControl primary={props.primary} folded plain titleRow />;
+  const actions = nav === undefined ? <>{menu}{props.slots?.pageActions}</>
+    : nav(null, undefined, {
+      menu,
+      items: props.more?.items ?? [],
+      onSelect: (id) => props.more?.onSelect(id),
+      ...(narrow ? { foldedMenu: (leading) => <MoreMenu {...props} folded plain viewMenu
+        {...(leading === undefined ? {} : { leading })} /> } : {}),
+    });
+  const gap = HAPPIER_COLLECTION_LIST_METRICS.headerActionGap;
+  const searchBelow = narrow || search?.hostToggle === true;
+  return (
+    <HappierTitleRowControlContext.Provider value={sectionControls}>
+      <View testID={props.testID}
+        onLayout={(event) => {
+          const width = event.nativeEvent.layout.width;
+          if (width > 0) search?.setColumnFolded(width < HAPPIER_PAGE_METRICS.toolbarFoldBelowWidthPx);
+        }}
+        style={[compactHeadRowStyle, { position: 'relative', gap, minHeight: sectionControls.sizePx },
+          searchBelow && search?.shown && { paddingBottom: sectionControls.sizePx + spacing.small }]}>
+        {props.sectionSwitch}
+        <View style={searchBelow
+          ? { position: 'absolute', left: 0, right: 0, bottom: 0, height: sectionControls.sizePx }
+          : { flexShrink: 1, minWidth: 0, marginHorizontal: spacing.xsmall }}>
+          <HappierCompactSearchFieldContext.Provider value>
+            {props.slots?.search}
+          </HappierCompactSearchFieldContext.Provider>
+        </View>
+        {toggle !== null ? (
+          <View style={{ marginLeft: 'auto' }}>
+            <IconButton icon={<PluginUiIconGlyph name="search" size={sectionControls.glyphPx} tone="secondary" />}
+              accessibilityLabel={toggle.label} testID={toggle.testID}
+              onPress={toggle.disclosure.toggle} selected={toggle.disclosure.open} focusTarget={focusToggle} />
+          </View>
+        ) : null}
+        {props.refine === undefined ? null : <FilterFunnel refine={props.refine} inField={false}
+          titleRow />}
+        <View style={[compactHeadRowStyle, { gap, flexShrink: 0 }]}>
+          {actions}
+          {props.slots?.selection}
+          {props.accessory}
+          {primary}
+        </View>
+      </View>
+    </HappierTitleRowControlContext.Provider>
+  );
 }
 
 /**
  * The one control that opens the page's filters: the funnel at the search field's end (`inField`), or, folded on a
  * page without a search, a round counted button beside ⋯. Anchored on a wide page, the shared bottom sheet on a phone.
  */
-function FilterFunnel(props: Readonly<{ refine: NonNullable<CollectionToolbarProps['refine']>; inField: boolean }>): ReactElement | null {
+function FilterFunnel(props: Readonly<{ refine: NonNullable<CollectionToolbarProps['refine']>; inField: boolean; titleRow?: boolean }>): ReactElement | null {
   const { refine } = props;
   const [open, setOpen] = useState(false);
   const conditions = refine.conditions;
   if (conditions !== undefined) {
     return (
-      <CollectionFilterMenu filter={conditions} trigger={props.inField ? 'funnel' : 'well'}
+      <CollectionFilterMenu filter={conditions} trigger={props.inField || props.titleRow ? 'funnel' : 'well'}
         {...(refine.activeCount === undefined ? {} : { activeCount: refine.activeCount })} />
     );
   }
@@ -689,7 +768,7 @@ function useCompactToolbar(props: CollectionToolbarProps, active: boolean, lendi
   };
 }
 
-function PrimaryControl(props: Readonly<{ primary: NonNullable<CollectionToolbarProps['primary']>; folded: boolean; plain?: boolean }>): ReactElement {
+function PrimaryControl(props: Readonly<{ primary: NonNullable<CollectionToolbarProps['primary']>; folded: boolean; plain?: boolean; titleRow?: boolean }>): ReactElement {
   const { primary, folded } = props;
   const plain = props.plain === true;
   const [open, setOpen] = useState(false);
@@ -702,7 +781,9 @@ function PrimaryControl(props: Readonly<{ primary: NonNullable<CollectionToolbar
     );
   }
   return plain
-    ? <IconButton icon={<Icon name="add" />} accessibilityLabel={primary.label} onPress={primary.onPress} {...testID} />
+    ? <IconButton icon={props.titleRow
+      ? <PluginUiIconGlyph name="add" size={sectionControls.glyphPx} />
+      : <Icon name="add" />} accessibilityLabel={primary.label} onPress={primary.onPress} {...testID} />
     : folded
     ? <IconButton icon={<Icon name="add" />} appearance="well" accessibilityLabel={primary.label} onPress={primary.onPress} {...testID} />
     : <Button title={primary.label} variant="primary" icon={<Icon name="add" size="small" />} onPress={primary.onPress} {...testID} />;
@@ -712,6 +793,7 @@ function MoreMenu(
   props: CollectionToolbarProps & Readonly<{
     folded: boolean;
     plain?: boolean;
+    viewMenu?: boolean;
     leading?: import('../presentation/layout/pageChrome.js').HappierPageFoldedAction;
   }>,
 ): ReactElement | null {
@@ -738,22 +820,35 @@ function MoreMenu(
   ];
   // Folded, the wide row's pickers (Order) end the menu as named radio groups.
   const choices = folded ? props.refine?.foldedChoices : undefined;
-  if (items.length === 0 && choices === undefined) return null;
-  const label = more?.label ?? refresh?.label ?? props.leading?.item.label ?? '';
+  const views = props.viewMenu ? props.views : undefined;
+  const groups = [
+    ...(views === undefined ? [] : [{ id: VIEW_MENU_GROUP_ID, accessibilityLabel: views.label, items: views.options.map(option => ({
+      id: `${VIEW_MENU_ITEM_PREFIX}${option.value}`, label: option.label, kind: 'radio' as const, radioGroupId: VIEW_MENU_GROUP_ID,
+      ...(option.icon === undefined ? {} : { icon: option.icon }),
+    })) }]),
+    ...(choices?.groups ?? []),
+  ];
+  const radioGroups = [
+    ...(views === undefined ? [] : [{ id: VIEW_MENU_GROUP_ID, accessibilityLabel: views.label, selectedId: `${VIEW_MENU_ITEM_PREFIX}${views.value}` }]),
+    ...(choices?.radioGroups ?? []),
+  ];
+  if (items.length === 0 && groups.length === 0) return null;
+  const label = views?.label ?? more?.label ?? refresh?.label ?? props.leading?.item.label ?? '';
   return (
     <Menu
       open={open}
       onOpenChange={setOpen}
       trigger={label}
-      triggerIcon="more"
+      triggerIcon={views?.options.find(option => option.value === views.value)?.icon ?? (props.viewMenu === true ? 'list' : 'more')}
       // Secondary ink: on the same glass as "+", the primary is told apart by its full ink, not by a fill.
       triggerTextTone="secondary"
       {...(folded && props.plain !== true ? { triggerAppearance: 'well' as const } : {})}
       triggerAccessibilityLabel={label}
       items={items}
-      {...(choices === undefined ? {} : { groups: choices.groups, radioGroups: choices.radioGroups, showGroupLabels: true })}
+      {...(groups.length === 0 ? {} : { groups, radioGroups, showGroupLabels: true })}
       onSelect={(id, selection) => {
         if (id === props.leading?.item.id) props.leading.onSelect(selection?.anchorRef);
+        else if (views !== undefined && id.startsWith(VIEW_MENU_ITEM_PREFIX)) views.onChange(id.slice(VIEW_MENU_ITEM_PREFIX.length));
         else if (id === REFRESH_ITEM_ID) refresh?.onPress();
         else if (choices?.groups.some((group) => group.items.some((item) => item.id === id))) choices.onSelect(id);
         else more?.onSelect(id);

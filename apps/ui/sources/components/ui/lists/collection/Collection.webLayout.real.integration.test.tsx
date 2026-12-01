@@ -188,13 +188,12 @@ function ToolbarCollection({ presentation, withAge = true }: { presentation: 'li
                 onSecondaryAction: () => {}, secondaryActionAccessibilityLabel: 'Entry actions' })}
             header={(slots) => <CollectionToolbar slots={slots} testID="toolbar"
                 sectionSwitch={<Button title="Tasks" testID="rail-leading" onPress={() => {}} />}
-                scope={<View testID="rail-scope" style={{ width: 220, height: 30 }} />}
                 views={{ label: 'Arrange', value: 'list', onChange: () => {},
                     options: [{ value: 'list', label: 'List', icon: 'list' }, { value: 'board', label: 'Board', icon: 'board', testID: 'rail-board' }] }}
                 refresh={{ label: 'Refresh', onPress: () => {} }}
                 freshness={{ label: 'Updated just now', tone: 'muted' }}
                 statusPlacement="footer"
-                primary={{ label: 'New', onPress: () => {} }} />}
+                primary={{ label: 'New', testID: 'rail-create', onPress: () => {} }} />}
             testID="collection" listTestID="collection-list" />
     </CoreCollectionScope>;
 }
@@ -473,21 +472,23 @@ function WideLensList({ lensWidth }: { lensWidth: number }) {
     </CoreCollectionScope>;
 }
 
-it('keeps the section switch above the scope, which shares the rail row with Board', async () => {
+it('keeps the section switch, View and create on one rail row', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);
     try {
         await act(async () => root.render(<View style={{ width: 680, height: 800 }}><ToolbarCollection presentation="list" /></View>));
+        expect(host.querySelector('[data-testid="rail-board"]')).toBeNull();
+        host.querySelector('[aria-label="Arrange"]')!.setAttribute('data-testid', 'rail-view');
         const layout = await measureWebLayout(host, { viewport: { width: 680, height: 900 }, settle: replay => act(replay) });
         const section = layout.rect('rail-leading');
-        const scope = layout.rect('rail-scope');
-        const board = layout.rect('rail-board');
-        expect(section.bottom).toBeLessThanOrEqual(scope.top);
-        expect(scope.top).toBeLessThan(board.bottom);
-        expect(scope.bottom).toBeGreaterThan(board.top);
-        expect(scope.left).toBeCloseTo(layout.rect('toolbar').left, 0);
-        expect(board.right).toBeCloseTo(layout.rect('toolbar').right, -1);
+        const view = layout.rect('rail-view');
+        const create = layout.rect('rail-create');
+        expect(section.left).toBeCloseTo(layout.rect('toolbar').left, 0);
+        expect(section.right).toBeLessThanOrEqual(view.left);
+        expect(view.right).toBeLessThanOrEqual(create.left);
+        expect(view.top + view.height / 2).toBeCloseTo(section.top + section.height / 2, 0);
+        expect(create.top).toBeCloseTo(view.top, 0);
         expect(host.textContent).not.toContain('Updated just now');
     } finally {
         await act(async () => root.unmount());

@@ -6,6 +6,17 @@ export const CollectionFoldedSearchContext = createContext<Readonly<{
   reveal?: () => void;
 }> | null>(null);
 
+/** The Collection owns search state; its toolbar reports the width-dependent presentation. */
+export const CollectionToolbarSearchContext = createContext<Readonly<{
+  columnFolded: boolean;
+  setColumnFolded: (folded: boolean) => void;
+  hostToggle: boolean;
+  shown: boolean;
+  label: string;
+  testID?: string;
+  disclosure: HappierSearchDisclosure;
+}> | null>(null);
+
 /** What closing the field hands focus back to: the magnifier that opened it. */
 export type HappierSearchDisclosureToggle = Readonly<{ focus?: () => void }>;
 

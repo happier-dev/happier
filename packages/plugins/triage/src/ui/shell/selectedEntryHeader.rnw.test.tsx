@@ -37,6 +37,7 @@ import { INTERNAL_TASK_DESCRIPTOR_V1 } from '../../internalTasks/contribution.js
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../internalTasks/configuration.js';
 import { TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1 } from '../../actions/tasksProtocol.js';
 import { TRIAGE_SHELL_FILL_TEST_ID_V1 } from './root.js';
+import { closeFilters, pressFilterFacetOption } from './toolbarMenus.test-support.js';
 import * as listSections from '../list/sections.js';
 import * as currentContext from '../currentContext.js';
 import * as triageProtocol from '@happier-dev/triage-protocol/v1';
@@ -461,7 +462,12 @@ describe('the selected entry once the window stops holding it', () => {
         await expect(shell.getByText('These details could not be read')).resolves.toBeDefined();
         await expect(shell.queryByRole('button', { name: 'Retry' })).resolves.toBeUndefined();
     });
-    it.each([3, 200, 1_000])('keeps %i retained Tasks through exact publications and local title edits', async (count) => {
+    it.each([
+        { name: 'keeps 3 retained Tasks through exact publications and local title edits', count: 3 },
+        { name: 'keeps 200 retained Tasks through exact publications and local title edits', count: 200 },
+        { name: 'keeps 1000 retained Tasks through exact publications and local title edits', count: 1_000 },
+        { name: 'applies one list lens per Whose edit without rereading retained Tasks', count: 3, checkWhose: true },
+    ])('$name', async ({ count, checkWhose }) => {
         const sourceInstanceId = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId;
         const refs = ['edited', 'dependent', 'blocker', ...Array.from({ length: count - 3 }, (_, index) => `task-${index}`)].map(entryId => ({ source: INTERNAL_TASK_SOURCE_V1,
             kindId: 'task', collisionScope: 'personal', entryId }));
@@ -479,7 +485,7 @@ describe('the selected entry once the window stops holding it', () => {
                             snapshot: testkitSnapshot({ title: titles[index],
                                 state: { presentation: 'active', stage: 'unstarted', nativeLabel: 'To do' },
                                 relations: { blockedBy: index === 1 ? [refs[2]!] : [] } }),
-                            viewer: testkitViewer({ involvement: ['assignee'] }) } },
+                            viewer: testkitViewer({ involvement: checkWhose === true && index === 0 ? [] : ['assignee'] }) } },
                 }; }),
                 lanes: [{ sourceInstanceId, source: INTERNAL_TASK_SOURCE_V1,
                     health: offset + MAX_TRIAGE_LIST_WINDOW_ROWS_V1 >= refs.length ? { kind: 'walkFinished' } : { kind: 'partial', reason: 'more-pages' },
@@ -494,6 +500,7 @@ describe('the selected entry once the window stops holding it', () => {
         });
         const result = resultPage(0);
         let listReads = 0;
+        const lensRoutes: string[] = [];
         let contextPublications = 0;
         const protocol = { id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 };
         const ephemeralSharedScope = createTriageEphemeralSharedScopeFixture();
@@ -515,9 +522,9 @@ describe('the selected entry once the window stops holding it', () => {
                 identity: { instanceId: 'task-title-locality', mountNonce: 'task-title-locality' },
                 authorPlugin: { id: 'happier.triage', version: '0.0.0' },
                 // The query-clear replay exercises an active page; locality-only cases observe a retained inactive surface.
-                surface: context => showTasks ? renderTriagePage({ ...context, activity: { active: count === 200 } }) : null,
+                surface: context => showTasks ? renderTriagePage({ ...context, activity: { active: count === 200 || checkWhose === true } }) : null,
                 surfaceContext: admittedSurface,
-                adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope, detailsPane: { available: true } }),
+                adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, ephemeralSharedScope, detailsPane: { available: true } }),
                 handlers: { executeAction: async ({ action, input }) => {
                     if (action === TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1 || action === TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1) {
                         listReads++;
@@ -530,7 +537,7 @@ describe('the selected entry once the window stops holding it', () => {
                         return { kind: 'observed', entryRef: row.entryRef, observation: row.observation } as unknown as JsonValue;
                     }
                     return executeAction(action);
-                }, replacePageLocation: ({ subPath }) => subPath,
+                }, replacePageLocation: ({ subPath }) => { lensRoutes.push(subPath); return subPath; },
                 publishCurrentUiContext: () => { contextPublications++; } },
             });
         });
@@ -560,6 +567,23 @@ describe('the selected entry once the window stops holding it', () => {
             await refreshTriageListWindow('view', shell.context.hostApi, ephemeralSharedScope);
             while ((store.getSnapshot().window?.rows.length ?? 0) < count) await store.loadMore();
         });
+        if (checkWhose === true) {
+            const readsBeforeWhose = listReads;
+            const routesBeforeWhose = lensRoutes.length;
+            await expect(shell.queryByRole('button', { name: 'Independent task' })).resolves.toBeUndefined();
+            await expect(shell.queryByRole('button', { name: 'Remove Whose' })).resolves.toBeUndefined();
+            await pressFilterFacetOption(shell, 'Whose', 'Everyone');
+            await closeFilters(shell);
+            await vi.waitFor(() => expect(lensRoutes.slice(routesBeforeWhose)).toHaveLength(1));
+            expect(document.querySelector('[data-testid="triage-search:tokens-token:scope"]')?.textContent).toContain('Everyone');
+            await expect(shell.getByRole('button', { name: 'Independent task' })).resolves.toBeDefined();
+            expect(listReads).toBe(readsBeforeWhose);
+            await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Remove Whose' })); });
+            await vi.waitFor(() => expect(lensRoutes.slice(routesBeforeWhose)).toHaveLength(2));
+            await expect(shell.queryByRole('button', { name: 'Independent task' })).resolves.toBeUndefined();
+            expect(listReads).toBe(readsBeforeWhose);
+            return;
+        }
         expect(document.body.textContent).toContain('Blocked by Required task');
         if (count === 200) {
             let input = document.querySelector<HTMLInputElement>('input[aria-label="Search tasks"]');

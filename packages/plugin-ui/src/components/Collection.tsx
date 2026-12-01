@@ -82,7 +82,7 @@ import {
   type HappierCollectionTransitionPlan,
 } from '../presentation/collection/collectionTable.js';
 import { HappierDisclosure } from '../presentation/collection/Disclosure.js';
-import { CollectionFoldedSearchContext, useHappierSearchDisclosure } from '../presentation/collection/searchDisclosure.js';
+import { CollectionFoldedSearchContext, CollectionToolbarSearchContext, useHappierSearchDisclosure } from '../presentation/collection/searchDisclosure.js';
 import { useResizableListDetailGeometry, type HappierCollectionRailSizingProps } from '../presentation/collection/useResizableListDetailGeometry.js';
 import { HappierResizeHandle } from '../presentation/layout/resize/HappierResizeHandle.js';
 import { useCollectionRailLabels, useCollectionRailSizing } from './collectionRailSizing.js';
@@ -3316,21 +3316,23 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // That title's line is a phone main screen's head (core's `MainScreenHeader`, owner 11-15): the route's controls (the
   // Machine), the host's magnifier with the search folded behind it, and the toolbar's ⋯ and + stand on it.
   const renderSearchToggle = largeTitle !== null && props.search !== undefined ? pageChrome?.renderSearchToggle : undefined;
+  const [columnSearchFolded, setColumnSearchFolded] = useState(false);
+  const collapsesSearch = columnSearchFolded || renderSearchToggle !== undefined;
   const dismissSearchRef = useRef<() => void>(() => undefined);
   const dismissSearch = useCallback(() => dismissSearchRef.current(), []);
   const openSearchRef = useRef<() => void>(() => undefined);
   const openSearch = useCallback(() => openSearchRef.current(), []);
   const escapeEmptySearchRef = useRef<() => boolean>(() => false);
   const escapeEmptySearch = useCallback(() => escapeEmptySearchRef.current(), []);
-  const search = useListCollectionSearch(props.search, rootRef, renderSearchToggle === undefined ? undefined : dismissSearch,
-    renderSearchToggle === undefined ? undefined : openSearch, escapeEmptySearch);
-  const searchDisclosure = useHappierSearchDisclosure(search.query, renderSearchToggle === undefined ? undefined : search.clear);
+  const search = useListCollectionSearch(props.search, rootRef, collapsesSearch ? dismissSearch : undefined,
+    collapsesSearch ? openSearch : undefined, escapeEmptySearch);
+  const searchDisclosure = useHappierSearchDisclosure(search.query, collapsesSearch ? search.clear : undefined);
   dismissSearchRef.current = searchDisclosure.close;
   // The draft belongs to the mounted input until the IME settles it. Compact chrome must not hide that input.
   const searchOpen = searchDisclosure.open || search.composing;
   openSearchRef.current = () => { if (!searchOpen) searchDisclosure.toggle(); else search.focus(); };
-  const searchShown = renderSearchToggle === undefined || searchOpen;
-  const retainSearchAction = Platform.OS === 'web' && props.search?.conditions !== undefined;
+  const searchShown = !collapsesSearch || searchOpen;
+  const retainSearchAction = columnSearchFolded || Platform.OS === 'web' && props.search?.conditions !== undefined;
   const revealSearch = searchDisclosure.reveal;
   const foldedSearch = useMemo(() => ({ listRef: rootRef, reveal: revealSearch }), [revealSearch]);
   const focusSearch = search.focus;
@@ -3341,7 +3343,6 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusSearchOnOpen]);
   const lendsTitleLine = largeTitle !== null && typeof props.header === 'function';
-  const collapsesSearch = renderSearchToggle !== undefined;
   const titleLineLend = useMemo(() => lendsTitleLine ? ({ ...createCollectionToolbarOutlet(), collapsesSearch }) : null,
     [collapsesSearch, lendsTitleLine]);
   const header = typeof props.header === 'function' ? props.header({
@@ -3360,7 +3361,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
           : props.search?.width === 'fixed' ? { width: HAPPIER_PAGE_METRICS.toolbarSearchMinWidthPx * accessibility.textScale }
           : { flexGrow: 1, flexBasis: HAPPIER_PAGE_METRICS.toolbarSearchMinWidthPx * accessibility.textScale,
             width: HAPPIER_PAGE_METRICS.toolbarSearchMinWidthPx * accessibility.textScale, maxWidth: HEADER_SEARCH_WIDTH * accessibility.textScale },
-          !searchShown && { display: 'none' }]}>
+          columnSearchFolded && fillSearchStyle, !searchShown && { display: 'none' }]}>
         {search.control}
       </View>
     ),
@@ -3787,7 +3788,15 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
           )}
           <View style={largeTitle !== null || (props.title === undefined && props.pageRoot !== true) ? headerStackStyle : pageHeaderStackStyle}>
             <CollectionFoldedSearchContext.Provider value={retainSearchAction && !searchShown ? foldedSearch : null}>
-              {header}
+              <CollectionToolbarSearchContext.Provider value={props.search === undefined ? null : {
+                columnFolded: columnSearchFolded, setColumnFolded: setColumnSearchFolded,
+                hostToggle: renderSearchToggle !== undefined, shown: searchShown,
+                label: props.search.placeholder ?? props.search.label,
+                ...(props.search.testID === undefined ? {} : { testID: `${props.search.testID}:toggle` }),
+                disclosure: searchDisclosure,
+              }}>
+                {header}
+              </CollectionToolbarSearchContext.Provider>
             </CollectionFoldedSearchContext.Provider>
             {headerTokenLine}
           </View>

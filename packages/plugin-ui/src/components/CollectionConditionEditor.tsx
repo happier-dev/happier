@@ -15,7 +15,7 @@ import {
   type HappierCollectionConditionTimeHost,
 } from '../presentation/collection/CollectionConditionEditor.js';
 import type { CollectionConditionField, CollectionConditionRow } from '../presentation/collection/conditionModel.js';
-import { CollectionFoldedSearchContext } from '../presentation/collection/searchDisclosure.js';
+import { CollectionFoldedSearchContext, CollectionToolbarSearchContext } from '../presentation/collection/searchDisclosure.js';
 import { HappierPressable } from '../presentation/interaction/Pressable.js';
 import { happierFocusRingStyle } from '../presentation/interaction/focusVisible.js';
 import { resolveHappierUiPalette, useOptionalHappierUiPalette } from '../environment/context.js';
@@ -174,7 +174,9 @@ export function CollectionFilterMenu(props: CollectionFilterMenuProps): ReactEle
   // The funnel (or the round button standing in for it) answers F; the token line's + is the same menu, not a second F.
   const anchor = useRef<View | null>(null);
   const foldedSearch = useContext(CollectionFoldedSearchContext);
-  useFilterKey(props.trigger !== 'add', () => foldedSearch?.listRef.current ?? anchor.current, () => {
+  const toolbarSearch = useContext(CollectionToolbarSearchContext);
+  const shortcutEnabled = props.trigger !== 'add' && (!toolbarSearch?.columnFolded || toolbarSearch.shown);
+  useFilterKey(shortcutEnabled, () => foldedSearch?.listRef.current ?? anchor.current, () => {
     foldedSearch?.reveal?.();
     setOpen(true);
   });
@@ -183,7 +185,7 @@ export function CollectionFilterMenu(props: CollectionFilterMenuProps): ReactEle
     : <Button title={filter.doneLabel} variant="primary" onPress={() => setOpen(false)} testID={`${filter.testID ?? 'collection-filter'}-done`} />;
   return (
     <View ref={anchor} collapsable={false}>
-    <PopoverTriggerShortcutContext.Provider value={props.trigger === 'add' ? null : FILTER_MENU_KEY}>
+    <PopoverTriggerShortcutContext.Provider value={shortcutEnabled ? FILTER_MENU_KEY : null}>
     <SheetMenu
       open={open}
       onOpenChange={setOpen}

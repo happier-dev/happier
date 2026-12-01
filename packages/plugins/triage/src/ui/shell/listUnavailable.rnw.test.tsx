@@ -96,7 +96,7 @@ describe('a PRs & Issues page that could not read anything', () => {
         // its own Refresh stay.
         await expect(shell.getByText('PRs & Issues')).resolves.toBeDefined();
         await expect(shell.getByRole('button', { name: 'Refresh' })).resolves.toBeDefined();
-        await expect(shell.getByRole('button', { name: 'More' })).resolves.toBeDefined();
+        await expect(shell.getByRole('button', { name: 'View' })).resolves.toBeDefined();
         // The host's code is a diagnostic, never the sentence.
         await expect(shell.queryByText('unavailable')).resolves.toBeUndefined();
         await expect(shell.getByRole('button', { name: 'Details' })).resolves.toBeDefined();

@@ -341,7 +341,7 @@ describe('the unconfigured PRs & Issues screen', () => {
             .resolves.toBeDefined();
         await expect(shell.getByRole('button', { name: 'Connect Example Forge' }))
             .resolves.toBeDefined();
-        await expect(toolbarMenuItem(shell, 'More', 'menuitem', { name: 'Manage sources' }))
+        await expect(toolbarMenuItem(shell, 'View', 'menuitem', { name: 'Manage sources' }))
             .resolves.toBeDefined();
     });
 
@@ -403,7 +403,7 @@ describe('the unconfigured PRs & Issues screen', () => {
     it('says unavailable, not empty, in Manage sources while the Account cannot be read, with one Retry', async () => {
         // Live READY156: "No configured sources" and Add a source sat under "Account data is unavailable".
         const shell = await mountShell({ settingsPageId: 'triage-sources', configured: true, durableUnreachable: true });
-        const manage = await toolbarMenuItem(shell, 'More', 'menuitem', { name: 'Manage sources' });
+        const manage = await toolbarMenuItem(shell, 'View', 'menuitem', { name: 'Manage sources' });
         await act(async () => { await shell.press(manage); });
         await expect(shell.getByText('Account data is unavailable')).resolves.toBeDefined();
         await expect(shell.queryByText('No configured sources')).resolves.toBeUndefined();
@@ -413,7 +413,7 @@ describe('the unconfigured PRs & Issues screen', () => {
 
     it('lists what the Account holds and keeps adding a source once the configured sources were read', async () => {
         const shell = await mountShell({ settingsPageId: 'triage-sources', configured: true, accountData: true });
-        const manage = await toolbarMenuItem(shell, 'More', 'menuitem', { name: 'Manage sources' });
+        const manage = await toolbarMenuItem(shell, 'View', 'menuitem', { name: 'Manage sources' });
         await act(async () => { await shell.press(manage); });
         await act(async () => { await vi.waitFor(() => { expect(document.body.textContent).toContain('Happier tasks'); }); });
         await expect(shell.queryByText('Account data is unavailable')).resolves.toBeUndefined();
@@ -439,7 +439,7 @@ describe('the unconfigured PRs & Issues screen', () => {
 
         const configured = await mountShell({ settingsPageId: 'triage-sources', configured: true });
         await expect(configured.getByRole('button', { name: 'Filter' })).resolves.toBeDefined();
-        await expect(configured.getByRole('radio', { name: 'Board' })).resolves.toBeDefined();
+        await expect(toolbarMenuItem(configured, 'View', 'menuitemradio', { name: 'Board' })).resolves.toBeDefined();
     });
 
     it('scrolls the first run with the page, so every source stays reachable on a short screen', async () => {
@@ -543,7 +543,7 @@ describe('Manage sources on the ordinary list screen', () => {
             .resolves.toBeUndefined();
 
         await act(async () => {
-            await pressToolbarMenuItem(shell, 'More', 'menuitem', 'Manage sources');
+            await pressToolbarMenuItem(shell, 'View', 'menuitem', 'Manage sources');
         });
 
         const configure = await shell.getByRole('button', { name: 'Configure Example Forge' });
@@ -567,7 +567,7 @@ describe('Manage sources on the ordinary list screen', () => {
         });
 
         await act(async () => {
-            await pressToolbarMenuItem(shell, 'More', 'menuitem', 'Manage sources');
+            await pressToolbarMenuItem(shell, 'View', 'menuitem', 'Manage sources');
         });
         await act(async () => {
             await shell.press(await shell.getByRole('button', { name: 'Configure Example Forge' }));
@@ -582,7 +582,7 @@ describe('Manage sources on the ordinary list screen', () => {
         const shell = await mountShell({ configured: true });
 
         await act(async () => {
-            await pressToolbarMenuItem(shell, 'More', 'menuitem', 'Manage sources');
+            await pressToolbarMenuItem(shell, 'View', 'menuitem', 'Manage sources');
         });
 
         await expect(shell.queryByRole('button', { name: 'Configure Example Forge' }))

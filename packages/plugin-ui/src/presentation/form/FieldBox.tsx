@@ -25,6 +25,8 @@ const SEARCH_FIELD_SURFACE_FRAME: HappierPortableStyle = Object.freeze({ maxWidt
  */
 export const HAPPIER_SEARCH_FIELD_METRICS = Object.freeze({ heightPx: HAPPIER_PAGE_METRICS.controlHeightPx, iconInsetPx: 10, iconSizePx: 14, iconGapPx: 8, trailingInsetPx: 8 });
 
+export const HappierCompactSearchFieldContext = createContext(false);
+
 export function HappierSearchFieldBox(props: Readonly<{
   testID?: string;
   colors: Pick<HappierFieldBoxColors, 'borderColor' | 'backgroundColor' | 'edge'>;
@@ -47,8 +49,9 @@ export function HappierSearchFieldBox(props: Readonly<{
 }>) {
   const surfaceBinding = useThemeSurfaceBinding(props.themeSurface ?? { surface: 'input', part: 'root' });
   const metrics = HAPPIER_SEARCH_FIELD_METRICS;
+  const compact = useContext(HappierCompactSearchFieldContext);
   const paintColor = useHappierMaterialColorResolver();
-  const style = [{ flexDirection: 'row' as const, alignItems: 'center' as const, borderRadius: props.radius, paddingLeft: metrics.iconInsetPx, paddingRight: metrics.trailingInsetPx, paddingVertical: 0, minHeight: metrics.heightPx, backgroundColor: paintColor(props.colors.backgroundColor), borderColor: props.colors.borderColor, borderWidth: StyleSheet.hairlineWidth }, happierRaisedEdgeStyle(props.colors.edge), props.style, surfaceBinding.style];
+  const style = [{ flexDirection: 'row' as const, alignItems: 'center' as const, borderRadius: props.radius, paddingLeft: metrics.iconInsetPx, paddingRight: metrics.trailingInsetPx, paddingVertical: 0, minHeight: compact ? HAPPIER_PAGE_METRICS.smallControlHeightPx : metrics.heightPx, backgroundColor: paintColor(props.colors.backgroundColor), borderColor: props.colors.borderColor, borderWidth: StyleSheet.hairlineWidth }, happierRaisedEdgeStyle(props.colors.edge), props.style, surfaceBinding.style];
   const children = <>
     {props.leading ? <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ marginRight: metrics.iconGapPx }}>{props.leading}</View> : null}
     {props.children}
