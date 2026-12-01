@@ -87,15 +87,37 @@ export function item(categoryId: HappierStorageCategoryIdV1, path: string, verdi
     return { itemId: createHash('sha256').update(`${categoryId}\0${path}`).digest('hex'),
         kind: 'category-item', categoryId, path, title: basename(path), evidence: [], ...verdict, ...options };
 }
+export const STORAGE_FS_WALK_CONCURRENCY = 16;
+
+export async function mapBounded<T, R>(
+    items: readonly T[],
+    concurrency: number,
+    fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+    if (items.length === 0) return [];
+    const results = new Array<R>(items.length);
+    let nextIndex = 0;
+    const workerCount = Math.min(concurrency, items.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        while (true) {
+            const index = nextIndex;
+            nextIndex += 1;
+            if (index >= items.length) return;
+            results[index] = await fn(items[index]!);
+        }
+    }));
+    return results;
+}
+
 export async function directoriesAtDepth(root: string, depth: number, onPermissionDenied?: PermissionProjection, scope?: readonly string[]): Promise<readonly string[]> {
     if (depth === 0) return await listedEntryStat(root, onPermissionDenied) ? [root] : [];
-    const result: string[] = [];
-    for (const path of await entries(root, onPermissionDenied, scope)) {
+    const listed = await entries(root, onPermissionDenied, scope);
+    const nested = await mapBounded(listed, STORAGE_FS_WALK_CONCURRENCY, async (path) => {
         const stat = await listedEntryStat(path, onPermissionDenied);
-        if (!stat || !stat.isDirectory() || stat.isSymbolicLink()) continue;
-        result.push(...await directoriesAtDepth(path, depth - 1, onPermissionDenied, scope));
-    }
-    return result;
+        if (!stat || !stat.isDirectory() || stat.isSymbolicLink()) return [] as readonly string[];
+        return depth === 1 ? [path] : await directoriesAtDepth(path, depth - 1, onPermissionDenied, scope);
+    });
+    return nested.flat();
 }
 
 /** Temporary ownership's reboot proof requires the newest descendant change, not the parent mtime. */
@@ -104,8 +126,8 @@ export async function newestChange(path: string): Promise<number | null> {
         const stat = await lstat(path);
         let newest = stat.mtimeMs;
         if (stat.isDirectory() && !stat.isSymbolicLink()) {
-            for (const child of await entries(path)) {
-                const changed = await newestChange(child);
+            const childChanges = await mapBounded(await entries(path), STORAGE_FS_WALK_CONCURRENCY, newestChange);
+            for (const changed of childChanges) {
                 if (changed === null) return null;
                 newest = Math.max(newest, changed);
             }

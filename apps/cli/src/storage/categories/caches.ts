@@ -7,7 +7,7 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { listManagedAcpInstalls, removeManagedAcpInstall, type ManagedAcpInstall } from '@/agent/acp/catalog/registry/managedAgentInstalls';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
-import { check, entries, inUse, isInUse, item, safe, contains, unavailableDirectory, opaqueItemTitle } from './filesystem';
+import { check, entries, inUse, isInUse, item, mapBounded, safe, STORAGE_FS_WALK_CONCURRENCY, contains, unavailableDirectory, opaqueItemTitle } from './filesystem';
 import type { StorageCategoryDefinition, StorageCategoryContext, StorageCategoryVerdict, StorageCategoryCatalogDeps, StorageCategoryAdapter } from './types';
 import { StorageCategoryAdapterError } from './types';
 import { bindFilesystemItem, filesystemAdapterForEntry } from './filesystemAdapters';
@@ -86,33 +86,55 @@ export const caches: StorageCategoryDefinition = {
         const liveSnapshots = context.deps.readLiveRunnerSnapshotPaths?.();
         const skillRoot = join(context.deps.happyHomeDir, 'skills');
         const liveSkills = await timeWebLatencyPhase('storage.catalog.skill-store', () => context.deps.readLiveSkillCachePaths?.());
-        for (const { path: root, title } of cacheRoots(context)) for (const entry of await entries(root, unavailableDirectory(context, 'caches'), context.discoveryPaths)) {
-          const leaves = root === skillRoot && entry === join(skillRoot, 'cache')
-            ? await entries(entry, unavailableDirectory(context, 'caches'), context.discoveryPaths) : await cacheLeaves(entry, installs, context);
-          for (const path of leaves) {
-            let verdict: StorageCategoryVerdict;
-            const install = byPath.get(path);
-            if (install) {
-                verdict = !context.deps.isAcpDefinitionInUse ? check
-                    : await context.deps.isAcpDefinitionInUse(install.definitionId) ? inUse : safe;
-                const removed = context.deps.acpAccountId !== undefined && install.accountNamespace === managedAcpAccountNamespace(context.deps.acpAccountId) && catalog?.status === 'ready'
-                    && !catalog.record.definitions.some(definition => definition.id === install.definitionId);
-                result.push(item('caches', path, verdict, { title: `${install.title}${removed ? ' · removed agent' : ''}`,
-                    evidence: ['managed_acp_install'] }));
-                continue;
+        const onDenied = unavailableDirectory(context, 'caches');
+        const basicCacheRoots = new Set([
+            join(context.deps.happyHomeDir, 'cache'),
+            resolvePluginStorePaths({ happyHomeDir: context.deps.happyHomeDir }).cacheDir,
+        ]);
+        const liveSnapshotPaths = liveSnapshots?.reliable ? [...liveSnapshots.paths] : null;
+        const liveSkillPaths = liveSkills?.reliable ? [...liveSkills.paths] : null;
+        const catalogDefinitionIds = catalog?.status === 'ready'
+            ? new Set(catalog.record.definitions.map(definition => definition.id))
+            : null;
+        const acpAccountNamespace = context.deps.acpAccountId !== undefined
+            ? managedAcpAccountNamespace(context.deps.acpAccountId)
+            : null;
+
+        const leavesByRoot = await mapBounded(cacheRoots(context), STORAGE_FS_WALK_CONCURRENCY, async ({ path: root, title }) => {
+            const rootEntries = await entries(root, onDenied, context.discoveryPaths);
+            const leavesPerEntry = await mapBounded(rootEntries, STORAGE_FS_WALK_CONCURRENCY, async (entry) => (
+                root === skillRoot && entry === join(skillRoot, 'cache')
+                    ? await entries(entry, onDenied, context.discoveryPaths)
+                    : await cacheLeaves(entry, installs, context)
+            ));
+            return { root, title, leaves: leavesPerEntry.flat() };
+        });
+
+        for (const { root, title, leaves } of leavesByRoot) {
+            const basicCache = basicCacheRoots.has(root);
+            for (const path of leaves) {
+                let verdict: StorageCategoryVerdict;
+                const install = byPath.get(path);
+                if (install) {
+                    verdict = !context.deps.isAcpDefinitionInUse ? check
+                        : await context.deps.isAcpDefinitionInUse(install.definitionId) ? inUse : safe;
+                    const removed = acpAccountNamespace !== null && install.accountNamespace === acpAccountNamespace
+                        && catalogDefinitionIds !== null && !catalogDefinitionIds.has(install.definitionId);
+                    result.push(item('caches', path, verdict, { title: `${install.title}${removed ? ' · removed agent' : ''}`,
+                        evidence: ['managed_acp_install'] }));
+                    continue;
+                }
+                if (root === snapshots) {
+                    verdict = liveSnapshotPaths === null ? check : liveSnapshotPaths.some(live => contains(path, live)) ? inUse : safe;
+                } else if (root === skillRoot) {
+                    verdict = liveSkillPaths === null ? check
+                        : liveSkillPaths.some(live => contains(path, live)) ? inUse : safe;
+                } else {
+                    verdict = cacheCanGo(path, context, !basicCache);
+                }
+                result.push(item('caches', path, verdict, { title: opaqueItemTitle(path, title),
+                    evidence: [root === snapshots ? 'runner_snapshot_root' : 'managed_cache_root'] }));
             }
-            if (root === snapshots) {
-                verdict = !liveSnapshots?.reliable ? check : [...liveSnapshots.paths].some(live => contains(path, live)) ? inUse : safe;
-            } else if (root === skillRoot) {
-                verdict = !liveSkills?.reliable ? check
-                    : [...liveSkills.paths].some(live => contains(path, live)) ? inUse : safe;
-            } else {
-                const basicCache = root === join(context.deps.happyHomeDir, 'cache') || root === resolvePluginStorePaths({ happyHomeDir: context.deps.happyHomeDir }).cacheDir;
-                verdict = cacheCanGo(path, context, !basicCache);
-            }
-            result.push(item('caches', path, verdict, { title: opaqueItemTitle(path, title),
-                evidence: [root === snapshots ? 'runner_snapshot_root' : 'managed_cache_root'] }));
-          }
         }
         return result;
     },

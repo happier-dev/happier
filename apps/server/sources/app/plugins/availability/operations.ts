@@ -163,6 +163,82 @@ type CurrentPlainBrowserArtifactFrame = Readonly<{
     hostedWebPolicy: GeneratedHostedWebAssetPolicyV1;
 }>;
 
+const BROWSER_ARTIFACT_FRAME_CACHE_MAX_ENTRIES = 32;
+const BROWSER_ARTIFACT_FRAME_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+
+type CachedPlainBrowserArtifactFrame = Readonly<{
+    pluginId: string;
+    archive: PluginUiArtifactArchiveOpenedV1;
+    hostedWebPolicy: GeneratedHostedWebAssetPolicyV1;
+    byteLength: number;
+}>;
+
+type BrowserArtifactFrameMetadataRawRow = Readonly<{
+    account_encryption_mode: string;
+    release_id: string | null;
+    release_account_id: string | null;
+    release_plugin_id: string | null;
+    release_version: string | null;
+    release_archive_digest_sha256: string | null;
+    release_normalized_manifest: unknown;
+    release_collection_contracts: unknown;
+    release_ui_slots: unknown;
+    release_package_asset_archive: unknown;
+    intent_desired_version: string | null;
+    intent_enabled: boolean | number | bigint | null;
+    intent_offline_ui_hosting: string | null;
+    link_contribution_id: string | null;
+    link_tier: string | null;
+    link_platform: string | null;
+    link_artifact_id: string | null;
+    link_artifact_digest: string | null;
+    link_compatibility: unknown;
+    artifact_account_id: string | null;
+}>;
+
+function parseRawJsonIfString(value: unknown): unknown {
+    if (typeof value !== "string") return value;
+    try {
+        return JSON.parse(value);
+    } catch {
+        return value;
+    }
+}
+
+function createBrowserArtifactFrameLru(maxEntries: number, maxBytes: number) {
+    const entries = new Map<string, CachedPlainBrowserArtifactFrame>();
+    let totalBytes = 0;
+    return {
+        get(key: string): CachedPlainBrowserArtifactFrame | null {
+            const entry = entries.get(key);
+            if (!entry) return null;
+            entries.delete(key);
+            entries.set(key, entry);
+            return entry;
+        },
+        set(key: string, entry: CachedPlainBrowserArtifactFrame): void {
+            if (entry.byteLength > maxBytes) return;
+            const existing = entries.get(key);
+            if (existing) {
+                totalBytes -= existing.byteLength;
+                entries.delete(key);
+            }
+            while (
+                entries.size >= maxEntries
+                || (totalBytes + entry.byteLength > maxBytes && entries.size > 0)
+            ) {
+                const oldestKey = entries.keys().next().value;
+                if (oldestKey === undefined) break;
+                const oldest = entries.get(oldestKey)!;
+                entries.delete(oldestKey);
+                totalBytes -= oldest.byteLength;
+            }
+            entries.set(key, entry);
+            totalBytes += entry.byteLength;
+        },
+    };
+}
+
 type StoredReleaseFactsRow = Readonly<{
     pluginId: string;
     version: string;
@@ -1799,6 +1875,13 @@ export function createPluginAvailabilityOperations(options: Readonly<{
     );
     const resolveServerIdentityId =
         options.resolveServerIdentityId ?? getOrCreateServerIdentityId;
+    // Content-addressed LRU keyed strictly by immutable (accountArtifactId, artifactDigest).
+    // No time TTL: every readBrowserArtifactFrame still executes the live metadata-only
+    // inReadSnapshot check first so revocation/removal/mode-change takes effect immediately.
+    const browserArtifactFrameCache = createBrowserArtifactFrameLru(
+        BROWSER_ARTIFACT_FRAME_CACHE_MAX_ENTRIES,
+        BROWSER_ARTIFACT_FRAME_CACHE_MAX_BYTES,
+    );
 
     async function readRelease(params: Readonly<{
         accountId: string;
@@ -2561,6 +2644,10 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                     const writers = new Map(
                         (currentIntent?.writableCollections ?? []).map((ref) => [ref.collectionId, ref]),
                     );
+                    const wideningChecks: Array<{
+                        ref: (typeof claimed)[number];
+                        incumbent: (typeof claimed)[number];
+                    }> = [];
                     for (const ref of claimed) {
                         const incumbent = writers.get(ref.collectionId);
                         if (!incumbent || incumbent.schemaVersion < ref.schemaVersion) {
@@ -2569,12 +2656,28 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                             incumbent.schemaVersion === ref.schemaVersion
                             && incumbent.contractDigest !== ref.contractDigest
                         ) {
-                            const contracts = await tx.pluginCollectionContract.findMany({
-                                where: { pluginId, collectionId: ref.collectionId,
-                                    contractDigest: { in: [incumbent.contractDigest, ref.contractDigest] } },
-                            });
-                            const source = contracts.find(contract => contract.contractDigest === incumbent.contractDigest);
-                            const target = contracts.find(contract => contract.contractDigest === ref.contractDigest);
+                            wideningChecks.push({ ref, incumbent });
+                        }
+                    }
+                    if (wideningChecks.length > 0) {
+                        const collectionIds = [...new Set(wideningChecks.map((check) => check.ref.collectionId))];
+                        const contractDigests = [...new Set(wideningChecks.flatMap((check) => [
+                            check.incumbent.contractDigest,
+                            check.ref.contractDigest,
+                        ]))];
+                        const contracts = await tx.pluginCollectionContract.findMany({
+                            where: {
+                                pluginId,
+                                collectionId: { in: collectionIds },
+                                contractDigest: { in: contractDigests },
+                            },
+                        });
+                        const contractsByKey = new Map(
+                            contracts.map((contract) => [`${contract.collectionId}\0${contract.contractDigest}`, contract]),
+                        );
+                        for (const { ref, incumbent } of wideningChecks) {
+                            const source = contractsByKey.get(`${ref.collectionId}\0${incumbent.contractDigest}`);
+                            const target = contractsByKey.get(`${ref.collectionId}\0${ref.contractDigest}`);
                             if (!source || !target || !isPluginCollectionSchemaWideningV1({
                                 source: readMaterializedPluginCollectionContract(source),
                                 target: readMaterializedPluginCollectionContract(target),
@@ -2640,28 +2743,51 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                     // Preparation reads the incumbent and materializes the target,
                     // but never publishes a declaration or writer before promotion.
                     const preparation: NonNullable<PluginAvailabilityCollectionWritersClaimActionOutputV1['preparation']> = [];
+                    const currentWritableById = new Map(
+                        currentIntent.writableCollections.map((ref) => [ref.collectionId, ref]),
+                    );
+                    const pendingPreparations: Array<{
+                        source: (typeof currentIntent.writableCollections)[number];
+                        target: (typeof claimed)[number];
+                    }> = [];
                     for (const target of claimed) {
-                        const source = currentIntent.writableCollections.find((ref) => ref.collectionId === target.collectionId);
+                        const source = currentWritableById.get(target.collectionId);
                         if (!source || source.schemaVersion >= target.schemaVersion) continue;
                         if (releaseLessDeclaration.manifestDigestSha256 !== claimedDeclaration.manifestDigestSha256) {
                             throw new PluginAvailabilityOperationError("plugin_collection_contract_conflict", { collectionId: target.collectionId });
                         }
-                        const stored = await tx.pluginCollectionContract.findFirst({
-                            where: { pluginId, collectionId: source.collectionId, schemaVersion: source.schemaVersion, contractDigest: source.contractDigest },
-                        });
-                        if (!stored) throw new PluginAvailabilityOperationError("plugin_intent_writable_collections_not_ready");
-                        preparation.push({
-                            source: readMaterializedPluginCollectionDeclaration(stored),
-                            binding: {
-                                source,
-                                target,
-                                candidate: {
-                                    releaseVersion: manifest.version,
-                                    artifactDigest: releaseLessDeclaration.manifestDigestSha256,
-                                    releaseLessManifest: manifest,
-                                },
+                        pendingPreparations.push({ source, target });
+                    }
+                    if (pendingPreparations.length > 0) {
+                        const storedContracts = await tx.pluginCollectionContract.findMany({
+                            where: {
+                                pluginId,
+                                collectionId: { in: [...new Set(pendingPreparations.map((item) => item.source.collectionId))] },
+                                contractDigest: { in: [...new Set(pendingPreparations.map((item) => item.source.contractDigest))] },
                             },
                         });
+                        const storedByKey = new Map(
+                            storedContracts.map((contract) => [
+                                `${contract.collectionId}\0${contract.schemaVersion}\0${contract.contractDigest}`,
+                                contract,
+                            ]),
+                        );
+                        for (const { source, target } of pendingPreparations) {
+                            const stored = storedByKey.get(`${source.collectionId}\0${source.schemaVersion}\0${source.contractDigest}`);
+                            if (!stored) throw new PluginAvailabilityOperationError("plugin_intent_writable_collections_not_ready");
+                            preparation.push({
+                                source: readMaterializedPluginCollectionDeclaration(stored),
+                                binding: {
+                                    source,
+                                    target,
+                                    candidate: {
+                                        releaseVersion: manifest.version,
+                                        artifactDigest: releaseLessDeclaration.manifestDigestSha256,
+                                        releaseLessManifest: manifest,
+                                    },
+                                },
+                            });
+                        }
                     }
                     return { intent: currentIntent, preparation };
                 }
@@ -3214,13 +3340,175 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         input: PluginAvailabilityUiArtifactBrowserFrameIssueActionInputV1;
     }>): Promise<CurrentPlainBrowserArtifactFrame> {
         const input = params.input;
-        const read = await openQualifiedUiArtifact({
-            accountId: params.accountId,
-            input,
-            browserExpectedDigest: input.expectedArtifactDigest,
+        const { sql, identifier } = storageSql();
+        const coords = slotCoordinates(input);
+        // Single-statement metadata-only snapshot check preserves instant revocation
+        // (Account mode, release, hosting intent, slot link & digest) without reading BLOBs.
+        const [row] = await inReadSnapshot(async (tx) => (
+            await tx.$queryRaw<Array<BrowserArtifactFrameMetadataRawRow>>(sql.sql`
+                SELECT
+                    account_row.${identifier("encryptionMode")} AS account_encryption_mode,
+                    release_row.id AS release_id,
+                    release_row.${identifier("accountId")} AS release_account_id,
+                    release_row.${identifier("pluginId")} AS release_plugin_id,
+                    release_row.version AS release_version,
+                    release_row.${identifier("archiveDigestSha256")} AS release_archive_digest_sha256,
+                    release_row.${identifier("normalizedManifest")} AS release_normalized_manifest,
+                    release_row.${identifier("collectionContracts")} AS release_collection_contracts,
+                    release_row.${identifier("uiSlots")} AS release_ui_slots,
+                    release_row.${identifier("packageAssetArchive")} AS release_package_asset_archive,
+                    intent_row.${identifier("desiredVersion")} AS intent_desired_version,
+                    intent_row.enabled AS intent_enabled,
+                    intent_row.${identifier("offlineUiHosting")} AS intent_offline_ui_hosting,
+                    link_row.${identifier("contributionId")} AS link_contribution_id,
+                    link_row.tier AS link_tier,
+                    link_row.platform AS link_platform,
+                    link_row.${identifier("artifactId")} AS link_artifact_id,
+                    link_row.${identifier("artifactDigest")} AS link_artifact_digest,
+                    link_row.compatibility AS link_compatibility,
+                    artifact_row.${identifier("accountId")} AS artifact_account_id
+                FROM ${identifier("Account")} AS account_row
+                LEFT JOIN ${identifier("AccountPluginRelease")} AS release_row
+                    ON release_row.${identifier("accountId")} = account_row.id
+                   AND release_row.${identifier("pluginId")} = ${input.release.pluginId}
+                   AND release_row.version = ${input.release.version}
+                LEFT JOIN ${identifier("AccountPluginIntent")} AS intent_row
+                    ON intent_row.${identifier("accountId")} = account_row.id
+                   AND intent_row.${identifier("pluginId")} = ${input.release.pluginId}
+                LEFT JOIN ${identifier("AccountPluginUiArtifact")} AS link_row
+                    ON link_row.${identifier("releaseId")} = release_row.id
+                   AND link_row.${identifier("contributionId")} = ${coords.contributionId}
+                   AND link_row.tier = ${coords.tier}
+                   AND link_row.platform = ${coords.platform}
+                LEFT JOIN ${identifier("Artifact")} AS artifact_row
+                    ON artifact_row.id = link_row.${identifier("artifactId")}
+                WHERE account_row.id = ${params.accountId}
+            `)
+        ), { singleStatementRead: true });
+        if (!row) {
+            throw new PluginAvailabilityOperationError("plugin_account_not_found");
+        }
+        if (row.account_encryption_mode !== "plain") {
+            throw new PluginAvailabilityOperationError("plugin_ui_artifact_browser_e2ee_unavailable");
+        }
+        const capability = await resolveHostingCapability();
+        if (!capability.enabled) {
+            throw new PluginAvailabilityOperationError("plugin_ui_artifact_hosting_unsupported");
+        }
+        if (
+            row.release_id === null
+            || row.release_account_id === null
+            || row.release_plugin_id === null
+            || row.release_version === null
+            || row.release_archive_digest_sha256 === null
+        ) {
+            throw new PluginAvailabilityOperationError("plugin_ui_artifact_not_found");
+        }
+        const accountMode = resolveEffectiveAccountEncryptionModeFromAccountRow({
+            encryptionMode: row.account_encryption_mode,
         });
-        const archiveHeader = decodePlainArtifactStoredContent(read.opened.header);
-        const archiveBodyEnvelope = decodePlainArtifactStoredContent(read.opened.body);
+        if (accountMode.status !== "ready") {
+            throw new PluginAvailabilityOperationError("plugin_ui_artifact_invalid_content");
+        }
+        if (
+            row.intent_desired_version !== row.release_version
+            || !row.intent_enabled
+            || row.intent_offline_ui_hosting !== "enabled"
+        ) {
+            throw new PluginAvailabilityOperationError(hostedArtifactPolicyError("ui", "notOptedIn"));
+        }
+        if (
+            row.link_contribution_id === null
+            || row.link_tier === null
+            || row.link_platform === null
+            || row.link_artifact_id === null
+            || row.link_artifact_digest === null
+            || row.artifact_account_id !== params.accountId
+        ) {
+            throw new PluginAvailabilityOperationError("plugin_ui_artifact_not_found");
+        }
+        const releaseRow: StoredReleaseRow = {
+            id: row.release_id,
+            accountId: row.release_account_id,
+            pluginId: row.release_plugin_id,
+            version: row.release_version,
+            archiveDigestSha256: row.release_archive_digest_sha256,
+            normalizedManifest: parseRawJsonIfString(row.release_normalized_manifest),
+            collectionContracts: parseRawJsonIfString(row.release_collection_contracts),
+            uiSlots: parseRawJsonIfString(row.release_ui_slots),
+            packageAssetArchive: row.release_package_asset_archive === null
+                ? null
+                : parseRawJsonIfString(row.release_package_asset_archive),
+        };
+        const linkRow: StoredUiArtifactLinkRow = {
+            contributionId: row.link_contribution_id,
+            tier: row.link_tier,
+            platform: row.link_platform,
+            artifactId: row.link_artifact_id,
+            artifactDigest: row.link_artifact_digest,
+            compatibility: parseRawJsonIfString(row.link_compatibility),
+            release: {
+                accountId: row.release_account_id,
+                pluginId: row.release_plugin_id,
+                version: row.release_version,
+            },
+        };
+        const declaredSlot = releaseFactsFromRow(releaseRow).uiSlots.find((slot) => (
+            slot.contributionId === input.contributionId
+            && slot.artifactId === input.artifactId
+            && slot.tier === input.tier
+            && slot.platform === input.platform
+        ));
+        if (!declaredSlot || !isStoredLinkForDeclaredSlot(linkRow, declaredSlot)) {
+            throw new PluginAvailabilityOperationError("plugin_release_content_conflict");
+        }
+        if (input.expectedArtifactDigest !== linkRow.artifactDigest) {
+            throw new PluginAvailabilityOperationError("plugin_release_content_conflict");
+        }
+        const link = linkFromRow(linkRow, declaredSlot);
+        const cacheKey = `${link.accountArtifactId}:${link.artifactDigest}`;
+        const cached = browserArtifactFrameCache.get(cacheKey);
+        if (
+            cached
+            && cached.pluginId === input.release.pluginId
+            && cached.archive.artifactGraph.artifactId === input.artifactId
+            && cached.archive.artifactGraph.tier === input.tier
+            && cached.archive.artifactGraph.hostUiApiRange === link.hostUiApiRange
+            && cached.hostedWebPolicy.digest === input.expectedArtifactDigest
+        ) {
+            return {
+                link,
+                archive: cached.archive,
+                hostedWebPolicy: cached.hostedWebPolicy,
+            };
+        }
+
+        const artifactRow = await db.artifact.findUnique({
+            where: { id: link.accountArtifactId },
+            select: {
+                id: true,
+                accountId: true,
+                header: true,
+                body: true,
+                dataEncryptionKey: true,
+            },
+        });
+        if (!artifactRow || artifactRow.accountId !== params.accountId) {
+            throw new PluginAvailabilityOperationError("plugin_ui_artifact_not_found");
+        }
+        const opened = openArtifactStoredContentPair({
+            accountId: params.accountId,
+            artifactId: artifactRow.id,
+            mode: accountMode.mode,
+            dataEncryptionKey: artifactRow.dataEncryptionKey,
+            header: artifactRow.header,
+            body: artifactRow.body,
+        });
+        if (!opened) {
+            throw new PluginAvailabilityOperationError("plugin_ui_artifact_invalid_content");
+        }
+        const archiveHeader = decodePlainArtifactStoredContent(opened.header);
+        const archiveBodyEnvelope = decodePlainArtifactStoredContent(opened.body);
         const archiveBodyEncoded = readArtifactArchiveBodyString(archiveBodyEnvelope);
         const archiveBody = archiveBodyEncoded
             ? decodePluginUiArtifactArchiveBodyV1(archiveBodyEncoded)
@@ -3240,7 +3528,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             !archive
             || archive.artifactGraph.artifactId !== input.artifactId
             || archive.artifactGraph.tier !== input.tier
-            || archive.artifactGraph.hostUiApiRange !== read.link.hostUiApiRange
+            || archive.artifactGraph.hostUiApiRange !== link.hostUiApiRange
         ) {
             throw new PluginAvailabilityOperationError(
                 "plugin_ui_artifact_invalid_content",
@@ -3258,8 +3546,19 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             );
         }
 
+        let byteLength = 0;
+        for (const bytes of archive.files.values()) {
+            byteLength += bytes.byteLength;
+        }
+        browserArtifactFrameCache.set(cacheKey, {
+            pluginId: input.release.pluginId,
+            archive,
+            hostedWebPolicy,
+            byteLength,
+        });
+
         return {
-            link: read.link,
+            link,
             archive,
             hostedWebPolicy,
         };

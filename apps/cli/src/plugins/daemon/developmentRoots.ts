@@ -118,6 +118,28 @@ type DevelopmentSourceState = {
   admitted: boolean;
 };
 
+const DEV_ROOT_RECONCILE_CONCURRENCY = 8;
+
+async function mapBounded<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= items.length) return;
+      results[index] = await fn(items[index]!);
+    }
+  }));
+  return results;
+}
+
 const EMPTY_PERSISTED_STATE: PersistedDevelopmentRoots = Object.freeze({
   version: 1,
   projects: Object.freeze({}),
@@ -623,19 +645,36 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
         root.reconcileAgain = false;
         const discoveredCandidates = new Set(await listCollectionCandidates(rootPath));
         const nextCandidates = new Set(root.candidates);
+        const toRemove = [...root.candidates].filter((candidate) => !discoveredCandidates.has(candidate));
         let removalFailed = false;
-        for (const candidate of root.candidates) {
-          if (discoveredCandidates.has(candidate)) continue;
-          if (await removeSourceOwner({ ownerRoot: rootPath, sourcePath: candidate })) {
-            nextCandidates.delete(candidate);
-          } else {
-            removalFailed = true;
+        if (toRemove.length > 0) {
+          const removedResults = await mapBounded(
+            toRemove,
+            DEV_ROOT_RECONCILE_CONCURRENCY,
+            async (candidate) => ({
+              candidate,
+              removed: await removeSourceOwner({ ownerRoot: rootPath, sourcePath: candidate }),
+            }),
+          );
+          for (const { candidate, removed } of removedResults) {
+            if (removed) {
+              nextCandidates.delete(candidate);
+            } else {
+              removalFailed = true;
+            }
           }
         }
         if (!removalFailed) {
-          for (const candidate of discoveredCandidates) {
-            if (!nextCandidates.has(candidate)) await attachSource(rootPath, candidate, undefined, preparation);
-            nextCandidates.add(candidate);
+          const toAttach = [...discoveredCandidates].filter((candidate) => !nextCandidates.has(candidate));
+          if (toAttach.length > 0) {
+            await mapBounded(
+              toAttach,
+              DEV_ROOT_RECONCILE_CONCURRENCY,
+              async (candidate) => {
+                await attachSource(rootPath, candidate, undefined, preparation);
+                nextCandidates.add(candidate);
+              },
+            );
           }
         }
         root.candidates = nextCandidates;

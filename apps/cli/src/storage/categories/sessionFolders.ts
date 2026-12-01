@@ -2,7 +2,7 @@ import { basename, dirname, join } from 'node:path';
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { DEFAULT_SESSION_MEDIA_TRANSFER_CONFIG } from '@/transfers/targets/resolveSessionMediaTransferTarget';
-import { check, directoriesAtDepth, entries, exists, inUse, item, unavailableDirectory, opaqueItemTitle, isCategoryPathInScope } from './filesystem';
+import { check, directoriesAtDepth, entries, exists, inUse, item, mapBounded, STORAGE_FS_WALK_CONCURRENCY, unavailableDirectory, opaqueItemTitle, isCategoryPathInScope } from './filesystem';
 import { StorageCategoryAdapterError } from './types';
 import type { StorageCategoryContext, StorageCategoryDefinition, StorageCategoryVerdict, StorageCategoryAdapter, StorageCategoryCatalogDeps } from './types';
 import { bindFilesystemItem, filesystemAdapterForEntry } from './filesystemAdapters';
@@ -48,8 +48,10 @@ async function allocationAdapter(data: JsonValue, deps: StorageCategoryCatalogDe
     };
 }
 
-export function sessionFolderCanGo(sessionId: string | null, context: StorageCategoryContext): StorageCategoryVerdict {
-    const session = context.sessions.find(session => session.sessionId === sessionId);
+function sessionFolderCanGoForSession(
+    session: StorageCategoryContext['sessions'][number] | undefined,
+    context: StorageCategoryContext,
+): StorageCategoryVerdict {
     if (!session) return check;
     if (session.running) return { ...inUse, categoryGroup: { id: 'recent' } };
     if (session.stoppedAt === undefined) return check;
@@ -57,6 +59,11 @@ export function sessionFolderCanGo(sessionId: string | null, context: StorageCat
     return { verdict: 'caution', reason: { code: 'attachments_go' }, collectable: true, loses: [{ code: 'attachments_go' }],
         categoryGroup: { id: 'stopped', olderThanDays: context.deps.readPolicy?.().suggestUnusedAfterDays
             ?? MachineStoragePolicyV1Schema.parse({}).suggestUnusedAfterDays } };
+}
+
+export function sessionFolderCanGo(sessionId: string | null, context: StorageCategoryContext): StorageCategoryVerdict {
+    const session = sessionId === null ? undefined : context.sessions.find(session => session.sessionId === sessionId);
+    return sessionFolderCanGoForSession(session, context);
 }
 function uploadRoots(context: StorageCategoryContext) {
     return [...new Set([...context.sessions.map(session => session.cwd), ...context.projects.map(project => project.repositoryRoot),
@@ -78,31 +85,52 @@ export const sessionFolders: StorageCategoryDefinition = {
     },
     async items(context) {
         const result = [];
+        const seenPaths = new Set<string>();
+        const sessionById = new Map(context.sessions.map(session => [session.sessionId, session]));
         const managedRoot = join(context.deps.activeServerDir, 'session-directories');
         const byPath = new Map(context.allocations.map(entry => [entry.directory, entry]));
-        for (const path of await directoriesAtDepth(managedRoot, 1, unavailableDirectory(context, 'sessionFolders'), context.discoveryPaths)) {
+        const onDenied = unavailableDirectory(context, 'sessionFolders');
+        for (const path of await directoriesAtDepth(managedRoot, 1, onDenied, context.discoveryPaths)) {
             if (basename(path) === '.owners') continue;
             const record = byPath.get(path);
             if (record?.inTrash) continue;
-            result.push({ ...item('sessionFolders', path, record ? sessionFolderCanGo(record.sessionId, context) : check,
+            seenPaths.add(path);
+            result.push({ ...item('sessionFolders', path, record ? sessionFolderCanGoForSession(record.sessionId ? sessionById.get(record.sessionId) : undefined, context) : check,
                 { title: opaqueItemTitle(path, 'Session folder'), evidence: record ? ['managed_session_directory_record'] : ['managed_session_directory_record_unavailable'] }),
                 ...(record?.sessionId ? { sessionId: record.sessionId, allocationPlacement: record.payloadPlacement } : {}) });
         }
         // The ownership record may name an allocation omitted by a transient directory relist.
-        for (const record of context.allocations) if (!record.inTrash
-            && await isCategoryPathInScope(record.directory, context.discoveryPaths)
-            && !result.some(value => value.path === record.directory) && await exists(record.directory, unavailableDirectory(context, 'sessionFolders'))) {
-            result.push({ ...item('sessionFolders', record.directory, sessionFolderCanGo(record.sessionId, context),
+        // Deduplicate against seenPaths before calling realpath (isCategoryPathInScope) or lstat (exists).
+        const missingAllocations = [];
+        for (const record of context.allocations) {
+            if (record.inTrash || seenPaths.has(record.directory)) continue;
+            seenPaths.add(record.directory);
+            missingAllocations.push(record);
+        }
+        const checkedAllocations = await mapBounded(missingAllocations, STORAGE_FS_WALK_CONCURRENCY, async (record) => (
+            await isCategoryPathInScope(record.directory, context.discoveryPaths)
+            && await exists(record.directory, onDenied)
+                ? record
+                : null
+        ));
+        for (const record of checkedAllocations) {
+            if (!record) continue;
+            result.push({ ...item('sessionFolders', record.directory, sessionFolderCanGoForSession(record.sessionId ? sessionById.get(record.sessionId) : undefined, context),
                 { title: opaqueItemTitle(record.directory, 'Session folder'), evidence: ['managed_session_directory_record'] }),
                 ...(record.sessionId ? { sessionId: record.sessionId, allocationPlacement: record.payloadPlacement } : {}) });
         }
-        for (const root of uploadRoots(context)) for (const category of await entries(root, unavailableDirectory(context, 'sessionFolders'), context.discoveryPaths)) {
-            for (const path of await directoriesAtDepth(category, 1, unavailableDirectory(context, 'sessionFolders'), context.discoveryPaths)) {
-                const sessionId = context.sessions.find(session => session.sessionId === basename(path))?.sessionId;
-                result.push({ ...item('sessionFolders', path, sessionFolderCanGo(sessionId ?? null, context),
-                    { title: opaqueItemTitle(path, 'Session attachments'), evidence: ['session_workspace_upload'] }),
-                    ...(sessionId ? { sessionId } : {}) });
-            }
+        const uploadItemsByRoot = await mapBounded(uploadRoots(context), STORAGE_FS_WALK_CONCURRENCY, async (root) => {
+            const categories = await entries(root, onDenied, context.discoveryPaths);
+            const nested = await mapBounded(categories, STORAGE_FS_WALK_CONCURRENCY, async (category) =>
+                await directoriesAtDepth(category, 1, onDenied, context.discoveryPaths));
+            return nested.flat();
+        });
+        for (const path of uploadItemsByRoot.flat()) {
+            const session = sessionById.get(basename(path));
+            const sessionId = session?.sessionId;
+            result.push({ ...item('sessionFolders', path, sessionFolderCanGoForSession(session, context),
+                { title: opaqueItemTitle(path, 'Session attachments'), evidence: ['session_workspace_upload'] }),
+                ...(sessionId ? { sessionId } : {}) });
         }
         return result;
     },
