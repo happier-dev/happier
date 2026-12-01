@@ -32,6 +32,14 @@ import { MAX_PLUGIN_IDENTIFIER_BYTES } from '../../plugins/pluginId.js';
 import { AccountSettingsPersistedObjectSchema } from './accountSettingsPersistedObject.js';
 import { readRetainedConnectedAccountCatalogRecordV1 } from '../../connect/connectedAccountCatalogV1.js';
 
+it('defaults Bot faces to Row and preserves the existing 0.3 opt-out', () => {
+  expect(accountSettingsParse({}).botFacesLayout).toBe('row');
+  expect(accountSettingsParse({ homeBotFacesEnabled: true }).botFacesLayout).toBe('row');
+  expect(accountSettingsParse({ homeBotFacesEnabled: false })).toMatchObject({ botFacesLayout: 'off' });
+  expect(accountSettingsParse({ homeBotFacesEnabled: false })).not.toHaveProperty('homeBotFacesEnabled');
+  expect(accountSettingsParse({ botFacesLayout: 'grid', homeBotFacesEnabled: false }).botFacesLayout).toBe('grid');
+});
+
 it('links agent nicknames by default and preserves an explicit opt-out', () => {
   expect(accountSettingsParse({})).toHaveProperty('transcriptLinkAgentNames', true);
   expect(accountSettingsParse({ transcriptLinkAgentNames: false })).toHaveProperty('transcriptLinkAgentNames', false);

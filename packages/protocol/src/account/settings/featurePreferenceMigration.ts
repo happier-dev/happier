@@ -1,6 +1,6 @@
 export const ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION = 9;
 
-/** Retire experimental Rich defaults before a reader or writer applies current choices. */
+/** Bring retained preferences to their current shape before a reader or writer uses them. */
 export function migrateAccountSettingsFeaturePreferences(raw: Readonly<Record<string, unknown>>): Record<string, unknown> {
     const inputVersion = typeof raw.schemaVersion === 'number'
         ? raw.schemaVersion
@@ -16,6 +16,11 @@ export function migrateAccountSettingsFeaturePreferences(raw: Readonly<Record<st
             next.featureToggles = migrated;
         }
     }
+    // The unreleased boolean only carried an opt-out. An explicit layout wins.
+    if (!Object.hasOwn(raw, 'botFacesLayout') && raw.homeBotFacesEnabled === false) {
+        next.botFacesLayout = 'off';
+    }
+    delete next.homeBotFacesEnabled;
     if (inputVersion < ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION) {
         next.schemaVersion = ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION;
     }

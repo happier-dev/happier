@@ -30,7 +30,7 @@ const APPEARANCE_LOCAL_KEYS = [
 
 const APPEARANCE_ACCOUNT_KEYS = [
     'avatarStyle',
-    'homeBotFacesEnabled',
+    'botFacesLayout',
     'botFaceStyle',
     'botMotion',
     'showFlavorIcons',

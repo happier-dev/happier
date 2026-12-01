@@ -30,6 +30,8 @@ import { DEFAULT_ATTACHMENT_UPLOAD_MAX_FILE_BYTES_V1, MAX_ATTACHMENT_UPLOAD_FILE
 import { normalizeAttachmentRelativePathV1 } from '../../transfers/attachments/attachmentPathV1.js';
 import { BotFaceStyleSchema } from '../../sessions/identity/sessionBotFaceV1.js';
 
+export const BotFacesLayoutSchema = z.enum(['off', 'row', 'grid']);
+
 export const BotMotionSchema = z.enum(['lively', 'reactions', 'still']);
 export type BotMotion = z.infer<typeof BotMotionSchema>;
 
@@ -1375,7 +1377,7 @@ const ACCOUNT_CORE_CATALOG_DEFINITIONS = {
     avatarStyle: withAccountSettingAnalytics(accountPreference(AvatarStyleSchema, 'brutalist', 'avatar presentation'), trackAccountEnum),
     botFaceStyle: withAccountSettingAnalytics(accountPreference(BotFaceStyleSchema, 'dither', 'Bot face presentation'), trackAccountEnum),
     botMotion: accountPreference(BotMotionSchema, 'lively', 'Bot motion presentation'),
-    homeBotFacesEnabled: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'Home presentation'), trackAccountBoolean),
+    botFacesLayout: withAccountSettingAnalytics(accountPreference(BotFacesLayoutSchema, 'row', 'Bot faces presentation'), trackAccountEnum),
     hideInactiveSessions: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'session list presentation'), trackAccountBoolean),
     sessionListActiveColorModeV1: withAccountSettingAnalytics(accountPreference(z.enum(['activityAndAttention', 'attentionOnly', 'allActive']), 'activityAndAttention', 'session list presentation'), trackAccountEnum),
     sessionMessageSendMode: withAccountSettingAnalytics(accountPolicy(z.enum(['agent_queue', 'interrupt', 'server_pending']), 'server_pending', 'message delivery'), trackAccountEnum),

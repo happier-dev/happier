@@ -34,21 +34,22 @@ const { CommandPaletteProvider } = await import('@/components/appShell/commandPa
 
 const viewport = { width: 1440, height: 540 };
 const ignore = () => {};
-const leading = <>
+const leading = (botFacesLayout?: 'grid') => <>
     <ColumnDestinationRows column="sessions" leadingRows={[{
         id: 'board', testID: 'pinned-board', title: 'Pinned board', icon: 'squares-four', selected: false, onPress: ignore,
     }]} />
-    <HomeBotFacesRowView presentation="column" visible names={['Build bot']} onOpenBot={ignore} onOpenRoster={ignore}
+    <HomeBotFacesRowView presentation="column" layout={botFacesLayout} visible names={['Build bot']} onOpenBot={ignore} onOpenRoster={ignore}
         bots={Array.from({ length: 9 }, (_, index) => ({
             key: `build-bot-${index}`, serverId: 'home', sessionId: `build-bot-${index}`,
             face: { seed: `build-bot-${index}`, face: null }, meaningfulActivityAt: 1, activity: 'needsYou',
         }))} />
 </>;
 
-function CurrentList({ interactive }: { interactive: boolean }) {
+function CurrentList({ interactive, botFacesLayout }: { interactive: boolean; botFacesLayout?: 'grid' }) {
     const filterController = useSessionListViewFilterController('active');
+    const header = React.useMemo(() => leading(botFacesLayout), [botFacesLayout]);
     return <SessionsListViewWithFilterController corpusStorage="active" filterController={filterController}
-        pathname="/" leading={leading} surfaceOwnership={{ ownerKey: SESSION_LIST_SURFACE_OWNER_SIDEBAR, interactive }} />;
+        pathname="/" leading={header} surfaceOwnership={{ ownerKey: SESSION_LIST_SURFACE_OWNER_SIDEBAR, interactive }} />;
 }
 
 it('fits rows to content and scrolls boards, Bots and windowed sessions together under the pinned heading', async () => {
@@ -87,11 +88,11 @@ it('fits rows to content and scrolls boards, Bots and windowed sessions together
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
-    const render = (interactive: boolean) => act(async () => root.render(
+    const render = (interactive: boolean, botFacesLayout?: 'grid') => act(async () => root.render(
         <div style={{ display: 'flex', width: 368, height: viewport.height, flexDirection: 'column' }}>
             <InjectedAuthProvider credentials={account.credentials}>
                 <InboxSummaryProvider><AppPaneProvider><CommandPaletteProvider>
-                    <CollectionShellColumnScope><CurrentList interactive={interactive} /></CollectionShellColumnScope>
+                    <CollectionShellColumnScope><CurrentList interactive={interactive} botFacesLayout={botFacesLayout} /></CollectionShellColumnScope>
                 </CommandPaletteProvider></AppPaneProvider></InboxSummaryProvider>
             </InjectedAuthProvider>
         </div>,
@@ -116,10 +117,14 @@ it('fits rows to content and scrolls boards, Bots and windowed sessions together
         expect.soft(detailPressHeight).toBeGreaterThan(titleOnlyPressHeight);
         expect.soft(layout.textRects('second-line')).not.toHaveLength(0);
         expect.soft(layout.rects.get('happier-list-row-rule') ?? []).toHaveLength(0);
-        expect.soft(layout.rect('home-bot-faces.all').top).toBeGreaterThan(layout.rect('home-bot-faces.build-bot-0').top);
+        const rail = layout.rect('home-bot-faces');
+        expect.soft(layout.rect('home-bot-faces.all').top).toBe(layout.rect('home-bot-faces.build-bot-0').top);
+        expect.soft(rail.scrollWidth).toBeGreaterThan(rail.clientWidth!);
+        const endOfRail = await measureWebLayout(container, { viewport, focusedTestId: 'home-bot-faces.all' });
+        expect.soft(endOfRail.rect('home-bot-faces').scrollLeft).toBeGreaterThan(0);
         const scrollOwners = Array.from(container.querySelectorAll<HTMLElement>('div')).filter(element => {
-            const { overflowX, overflowY } = window.getComputedStyle(element);
-            return [overflowX, overflowY].some(overflow => overflow === 'auto' || overflow === 'scroll');
+            const { overflowY } = window.getComputedStyle(element);
+            return overflowY === 'auto' || overflowY === 'scroll';
         });
         expect(scrollOwners).toHaveLength(1);
         const scroller = scrollOwners[0]!;
@@ -147,6 +152,11 @@ it('fits rows to content and scrolls boards, Bots and windowed sessions together
         expect(scroller.isConnected).toBe(true);
         expect(scroller.scrollTop).toBe(100);
         expect(findFirstSession()).toBe(retainedRow);
+
+        await render(true, 'grid');
+        const grid = await measureWebLayout(container, { viewport, settle: act });
+        expect(grid.rect('home-bot-faces.all').top).toBeGreaterThan(grid.rect('home-bot-faces.build-bot-0').top);
+        expect(grid.rect('home-bot-faces').scrollWidth).toBe(grid.rect('home-bot-faces').clientWidth);
     } finally {
         await act(async () => root.unmount());
         container.remove();

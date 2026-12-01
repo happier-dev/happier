@@ -514,6 +514,12 @@ from the App definition while reusing the same Machine and retained Home volume.
 
 ## Bot pet faces (unreleased 0.3)
 
+The Account preference `botFacesLayout` stores Off, Row or Grid with Row as the
+default. The 0.3 settings reader and mutation owner carry forward an earlier
+`homeBotFacesEnabled: false` as Off when no layout has been stored. That boolean
+was absent from 0.2. The layout applies to the Sessions list. Phone Home shows
+a row whenever Bot faces are enabled.
+
 Pet atlas readers accept the original 1536 × 1872 sheet and the v2
 1536 × 2288 sheet. The decoded sheet dimensions determine `spriteVersionNumber`,
 overriding registry labels. Both share the nine animation rows; v2 additionally

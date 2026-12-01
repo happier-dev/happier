@@ -159,8 +159,7 @@ it('ends the session list rail in All Bots, which opens the one Bots roster (lab
     </InjectedAuthProvider>,
   );
   try {
-    // The parent list scrolls the column. All faces and the roster shortcut remain reachable.
-    expect(screen.findByTestId('home-bot-faces')?.props.horizontal).toBeUndefined();
+    expect(screen.findByTestId('home-bot-faces')?.props.horizontal).toBe(true);
     const markers = screen.findAllByType(BotFaceMarker);
     expect(markers).toHaveLength(bots.length);
     expect(new Set(markers.map((marker) => marker.props.size)).size).toBe(1);
@@ -274,11 +273,26 @@ it('holds every face still while the phone New Session dock holds the composer s
   }
 });
 
+it('wraps on the Sessions list when Grid is selected and keeps phone Home sideways', async () => {
+  await seedBots(9);
+  const settings = { ...storage.getState().settings, botFacesLayout: 'grid' as const };
+  storage.setState({ settings });
+  const screen = await renderScreen(
+    <InjectedAuthProvider credentials={null}>
+      <HomeBotFaces presentation="phoneList" />
+    </InjectedAuthProvider>,
+  );
+  expect(screen.findByTestId('home-bot-faces')?.props.horizontal).toBeUndefined();
+  expect(screen.findAllByType(BotFaceMarker)).toHaveLength(9);
+  await screen.update(row());
+  expect(screen.findByTestId('home-bot-faces')?.props.horizontal).toBe(true);
+});
+
 it('draws nothing when the person turns Bot faces on Home off', async () => {
   await seedBots(3);
   const before = storage.getState();
   storage.setState({
-    settings: { ...before.settings, homeBotFacesEnabled: false },
+    settings: { ...before.settings, botFacesLayout: 'off' },
   });
   const screen = await renderScreen(row());
   try {

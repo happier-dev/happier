@@ -114,6 +114,21 @@ describe('compound Settings controls through declared Action ingress', () => {
             expect(account.artifacts.list()).toHaveLength(1);
         } finally { standardCleanup(); await account.dispose(); }
     });
+    it('persists Grid and Off from the Sessions View menu', async () => {
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({
+            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
+        }) });
+        try {
+            const screen = await renderSettingsView(<SessionListViewOptionsButton />);
+            const choose = (value: string) => screen.findAll(node => typeof node.props.onSelect === 'function'
+                && node.props.items?.some((item: { id: string }) => item.id === value))[0]!.props.onSelect(value);
+            expect(account.persistedSettings.botFacesLayout).toBe('row');
+            await act(async () => { choose('botsRail:grid'); });
+            await vi.waitFor(() => expect(account.persistedSettings.botFacesLayout).toBe('grid'));
+            await act(async () => { choose('botsRail:off'); });
+            await vi.waitFor(() => expect(account.persistedSettings.botFacesLayout).toBe('off'));
+        } finally { standardCleanup(); await account.dispose(); }
+    });
     it('admits the mounted thinking choice under Off, Ask and Allowed and keeps tool preferences', async () => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({ sessionThinkingDisplayMode: 'tool',
             sessionThinkingInlinePresentation: 'summary', transcriptShowToolCalls: false,

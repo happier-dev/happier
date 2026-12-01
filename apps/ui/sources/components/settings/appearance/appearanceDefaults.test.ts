@@ -9,7 +9,8 @@ describe('Appearance reset', () => {
         expect(account).not.toHaveProperty('newSessionPresentationModeV1');
     });
 
-    it('restores the Bots default face style with the other Appearance defaults', () => {
+    it('restores the Bot face appearance defaults', () => {
+        expect(resolveAppearanceDefaults().account.botFacesLayout).toBe('row');
         expect(resolveAppearanceDefaults().account.botFaceStyle).toBe('dither');
         expect(resolveAppearanceDefaults().account.botMotion).toBe('lively');
     });

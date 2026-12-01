@@ -15,6 +15,9 @@ import {
   happierPressTransitionStyle,
 } from '@happier-dev/plugin-ui/presentation';
 
+import type { z } from 'zod';
+import type { BotFacesLayoutSchema } from '@happier-dev/protocol/account/settings/accountSettings';
+
 import type { OrderedBot } from '@/components/sessions/bots/botActivity';
 import {
   orderedBotAccessibilityLabel,
@@ -49,8 +52,7 @@ import { HomeHubReadingColumn } from './HomeHubSectionList';
 /**
  * Where the row of faces stands. `home` is phone Home's row under the greeting (lab mnBots B); `column` is the
  * Bots rail at the top of the desktop session list and `phoneList` the same rail on the phone's Sessions tab
- * (lab session-orchestration L1). Compact faces keep their fixed cells and wrap inside the desktop list.
- * The phone rail scrolls sideways.
+ * (lab session-orchestration L1). Both list presentations use the Account layout choice.
  */
 export type HomeBotFacesPresentation = 'home' | 'column' | 'phoneList';
 
@@ -84,7 +86,8 @@ export const HomeBotFaces = React.memo(function HomeBotFaces(
     presentation?: HomeBotFacesPresentation;
   }>,
 ) {
-  const enabled = useSetting('homeBotFacesEnabled') !== false;
+  const layout = useSetting('botFacesLayout');
+  const enabled = layout !== 'off';
   const visible = props.visible ?? true;
   // A surface that is not presented (a background tab, a hidden pane) reads no Bots; presented again, the
   // ordered projection is already in the store, so the faces come back in the same frame.
@@ -95,7 +98,7 @@ export const HomeBotFaces = React.memo(function HomeBotFaces(
   if (!enabled || bots.length === 0) return null;
   const presentation = props.presentation ?? 'home';
   const moving = visible && props.animate !== false && !dockHoldsSeat;
-  const row = <HomeBotFacesRow bots={bots} visible={moving} presentation={presentation} />;
+  const row = <HomeBotFacesRow bots={bots} visible={moving} presentation={presentation} layout={layout === 'grid' ? 'grid' : 'row'} />;
   if (presentation !== 'home') return row;
   return (
     <HomeHubReadingColumn>
@@ -105,8 +108,10 @@ export const HomeBotFaces = React.memo(function HomeBotFaces(
   );
 });
 
+type BotFacesLayout = Exclude<z.infer<typeof BotFacesLayoutSchema>, 'off'>;
+
 function HomeBotFacesRow(
-  props: Readonly<{ bots: readonly OrderedBot[]; visible: boolean; presentation: HomeBotFacesPresentation }>,
+  props: Readonly<{ bots: readonly OrderedBot[]; visible: boolean; presentation: HomeBotFacesPresentation; layout: BotFacesLayout }>,
 ) {
   const names = useOrderedBotNames(props.bots);
   const navigateToSession = useNavigateToSession();
@@ -127,6 +132,7 @@ export function HomeBotFacesRowView(
     names: readonly string[];
     visible: boolean;
     presentation: HomeBotFacesPresentation;
+    layout?: BotFacesLayout;
     onOpenBot: (bot: OrderedBot) => void;
     /** All Bots ends the row when the roster is reachable here. */
     onOpenRoster?: () => void;
@@ -136,11 +142,10 @@ export function HomeBotFacesRowView(
   const { theme } = useUnistyles();
   const metrics = FACES_METRICS[presentation];
   const rail = presentation !== 'home';
-  // The sideways strip is its own scroller: it windows its faces along x. The wrapped desktop column has no strip;
-  // its faces stay under the list's own scroll host (`useBotFaceMotionEligibility`).
-  const stripped = presentation !== 'column';
+  // A row windows its faces along x. Grid faces use the list's vertical viewport in useBotFaceMotionEligibility.
+  const grid = rail && props.layout === 'grid';
   const pitch = metrics.cellPx + (rail ? 0 : theme.space.s12);
-  const strip = useBotFacesStripTracker(stripped, pitch);
+  const strip = useBotFacesStripTracker(!grid, pitch);
   const faces = (
     <>
       {bots.map((bot, index) => (
@@ -173,7 +178,7 @@ export function HomeBotFacesRowView(
     </>
   );
   const accessibilityLabel = t('bots.title');
-  if (presentation === 'column') {
+  if (grid) {
     return (
       <View testID="home-bot-faces" accessibilityLabel={accessibilityLabel}
         style={[styles.railScroller, styles.railRow, styles.wrappedRail]}>

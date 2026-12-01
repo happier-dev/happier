@@ -1,5 +1,6 @@
-import { BotMotionSchema } from '@happier-dev/protocol/account/settings/accountSettings';
+import { BotFacesLayoutSchema, BotMotionSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { useThemeLibrarySummary, useThemeProfileReferenceSelection } from '@/sync/store/useThemeProfiles';
+import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { SettingAnchor, SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
 import { UI_FONT_SCALE_PRESETS } from '@/components/ui/text/uiFontScale';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
@@ -34,7 +35,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import { storage, useSettingMutable, useLocalSettingMutable } from '@/sync/domains/state/storage';
+import { storage, useSetting, useSettingMutable, useLocalSettingMutable } from '@/sync/domains/state/storage';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurnedOffNotice';
@@ -96,7 +97,8 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
     const { arrangement: paneArrangement, setArrangement: setPaneArrangement } = usePaneArrangement();
     const { placement: rightPanelPlacement, setPlacement: setRightPanelPlacement } = useRightPanelPlacement();
     const [avatarStyle, setAvatarStyle] = useSettingMutable('avatarStyle');
-    const [homeBotFacesEnabled, setHomeBotFacesEnabled] = useSettingMutable('homeBotFacesEnabled');
+    const botFacesLayout = useSetting('botFacesLayout');
+    const { setSetting } = useSettingActionFeedback();
     const [botFaceStyle, setBotFaceStyle] = useSettingMutable('botFaceStyle');
     const [botMotion, setBotMotion] = useSettingMutable('botMotion');
     const [needsYouHighlight, setNeedsYouHighlight] = useLocalSettingMutable('sessionListNeedsYouHighlight');
@@ -565,12 +567,14 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
                         }}
                     />
                     <SettingAnchor setting={APPEARANCE_SETTINGS.settings.homeBotFaces}>
-                        <Item
+                        <SegmentedChoiceItem
                             title={t('settingsAppearance.homeBotFaces')}
                             subtitle={t('settingsAppearance.homeBotFacesDescription')}
                             subtitleLines={0}
-                            rightElement={<Switch testID="settings-appearance-homeBotFaces-switch" value={homeBotFacesEnabled} onValueChange={setHomeBotFacesEnabled} />}
-                            showChevron={false}
+                            value={botFacesLayout}
+                            onChange={next => { if (next !== botFacesLayout) void setSetting(APPEARANCE_SETTINGS.settings.homeBotFaces, next); }}
+                            options={BotFacesLayoutSchema.options.map(id => ({ id, label: t(`settingsAppearance.botFacesLayoutOptions.${id}`) }))}
+                            testIDPrefix="settings-appearance-homeBotFaces"
                         />
                     </SettingAnchor>
                 </SettingSection>

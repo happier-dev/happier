@@ -1,11 +1,13 @@
 import * as React from 'react';
 
+import { APPEARANCE_SETTINGS } from '@/components/settings/appearance/appearanceSettings';
 import { SESSION_SETTINGS } from '@/components/settings/session/sessionSettings';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { COLLECTION_DISPLAY_SETTING_ANCHOR, readSessionCollectionLines } from '@/components/ui/lists/collection/collectionDisplaySettings';
 import type { SettingRef } from '@/components/settings/catalog/settingDeclarations';
 
 const choiceSettings = new Map<string, SettingRef>([
+    ['botsRail', APPEARANCE_SETTINGS.settings.homeBotFaces],
     ['attention', SESSION_SETTINGS.settings.attentionPromotion],
     ['identity', SESSION_SETTINGS.settings.identityDisplay],
 ]);

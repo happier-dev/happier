@@ -642,7 +642,7 @@ const identityHTML = () => `<div class="bid" data-bid data-motion="lively">
   </div>
   <figure class="bid__roster">
     ${labCrop('bots/list-B', [124, 272, 520, 1036], 'The Bots group at the top of My work: Release captain with two workers running, Support desk waiting on a refund reply, Dependency gardener blocked on a GitHub sign-in, PR reviewer with two workers, CI fixer idle, Docs keeper and Machine caretaker.')}
-    <figcaption>Every Bot sits at the top of My work with its face and what it is doing right now.</figcaption>
+    <figcaption>Bot faces show what’s happening at the top of My work. Choose a scrolling row or a grid, or hide the faces in the View menu.</figcaption>
   </figure>
 </div>`;
 

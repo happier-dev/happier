@@ -1,7 +1,10 @@
 import React from 'react';
-import { Platform, View, type LayoutChangeEvent, type ViewToken } from 'react-native';
+import { Platform, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ViewToken } from 'react-native';
 import { VirtualizedList } from '@/components/ui/lists/virtualized/VirtualizedList';
 import type { VirtualizedListRef } from '@/components/ui/lists/virtualized/virtualizedListTypes';
+import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
+import { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } from '@/components/ui/lists/pageRowMetrics';
+import { createNearViewportTracker } from '@/components/widgets/nearViewport';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { t, type TranslationKey } from '@/text';
 import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
@@ -253,14 +256,37 @@ export const SessionListVirtualizedContent = React.memo(function SessionListVirt
     const scheduledShown = scheduledRead ? isScheduledWorkflowGroupShown(scheduledRead) : props.scheduledSection != null;
     const [draftsShown, setDraftsShown] = React.useState(false);
     const leadingSectionsShown = scheduledShown || draftsShown;
+    const leadingRef = React.useRef<View>(null);
+    const hasLeading = props.leading != null;
+    // The leading header starts at the top of the vertical scroll content.
+    const headerViewport = React.useMemo(() => hasLeading ? createNearViewportTracker({
+        quantum: PAGE_ROW_TOUCH_MIN_HEIGHT_PX,
+        initialViewportHeight: 0,
+        overscan: false,
+        readContentNode: () => leadingRef.current,
+    }) : null, [hasLeading]);
+    const onScroll = React.useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+        headerViewport?.onScroll(event);
+        props.onScroll?.(event);
+    }, [headerViewport, props.onScroll]);
+    const onLayout = React.useCallback((event: LayoutChangeEvent) => {
+        headerViewport?.onLayout(event);
+        props.onLayout?.(event);
+    }, [headerViewport, props.onLayout]);
     const headerComponent = React.useMemo(() => (
-        props.showReminders === false ? props.leading ?? null : (
+        hasLeading || props.showReminders !== false ? (
             <>
-                {props.leading}
-                <SessionsListHeader />
+                {headerViewport ? (
+                    <PluginUiScrollActivityProvider tracker={headerViewport}>
+                        <View ref={leadingRef} collapsable={false} onLayout={headerViewport.invalidateLayout}>
+                            {props.leading}
+                        </View>
+                    </PluginUiScrollActivityProvider>
+                ) : null}
+                {props.showReminders !== false ? <SessionsListHeader /> : null}
             </>
-        )
-    ), [props.leading, props.showReminders]);
+        ) : null
+    ), [hasLeading, headerViewport, props.leading, props.showReminders]);
     const handleSupportingLayout = React.useCallback((event: LayoutChangeEvent) => {
         const sections = event.nativeEvent.layout.height > 0;
         setDraftsShown(previous => previous === sections ? previous : sections);
@@ -347,7 +373,7 @@ export const SessionListVirtualizedContent = React.memo(function SessionListVirt
             getItemType={getNodeType as any}
             getEstimatedItemSize={getEstimatedNodeSize as any}
             contentContainerStyle={contentContainerStyle as any}
-            onScroll={props.onScroll}
+            onScroll={headerViewport ? onScroll : props.onScroll}
             onScrollBeginDrag={props.onScrollBeginDrag}
             onScrollEndDrag={props.onScrollEndDrag}
             onMomentumScrollBegin={props.onMomentumScrollBegin}
@@ -364,7 +390,7 @@ export const SessionListVirtualizedContent = React.memo(function SessionListVirt
                 : undefined}
             onViewableItemsChanged={handleViewableItemsChanged as any}
             viewabilityConfig={viewabilityConfig as any}
-            onLayout={props.onLayout}
+            onLayout={headerViewport ? onLayout : props.onLayout}
             initialScrollOffset={props.initialScrollOffset}
             onContentSizeChange={props.onContentSizeChange}
             scrollEventThrottle={isWeb ? WEB_LIST_SCROLL_EVENT_THROTTLE_MS : NATIVE_LIST_SCROLL_EVENT_THROTTLE_MS}
