@@ -53,28 +53,39 @@ const loadingMarkBreathRadius = loadingMarkBreathCells * Math.sqrt(glyphPitch[0]
 /** How many digits gather into the Loading mark, each on its own cycle. */
 export const loadingGatheringDigits = 22;
 const gatheringPeriodS = 3.2;
+/** The share of a planet traveller's flight spent travelling; it settles on its cell for the rest. */
+const planetTravellerLanding = 0.8;
 
 /**
- * One gathering digit's flight on its `cycle`: it leaves
- * `from` at `emitS` on the scene clock and lands just inside the mark's edge at `into` (`R` is the mark's radius then)
- * over `durationS`, fading in and out. `seed` picks its sunrise tone. Cycle 0 starts after the first moment, so the
- * Still frame carries no digit.
+ * One gathering digit's flight on its `cycle`: it leaves `from` at `emitS` on the scene clock, reaches `into` at
+ * `landS`, just inside the mark's edge as the mark stands then (it breathes), and settles there until `emitS +
+ * durationS`. `seed` picks its sunrise tone. Cycle 0 starts after the first moment, so the Still frame carries no digit.
  */
-export function loadingGatheringFlight(index, cycle, origin = loadingMarkOrigin, R = origin.R) {
+export function loadingGatheringFlight(index, cycle, origin = loadingMarkOrigin) {
     const seed = cellHash(index, 32);
     const period = gatheringPeriodS * (0.85 + 0.3 * seed);
     const offset = period * ((index + seed) / loadingGatheringDigits);
+    const emitS = offset + cycle * period, durationS = period * 0.8;
+    const landS = emitS + durationS * planetTravellerLanding;
+    const R = loadingMarkRadiusAt(origin, landS);
     const angle = Math.PI * 2 * (index * 0.618 + cycle * 0.382 + seed * 0.1);
     const from = origin.R * (1.5 + 0.3 * cellHash(index, cycle + 7));
     const into = angle + 0.35 + 0.25 * seed;
-    // Along its bearing, the first point inside the mark: in its smile and between its ears a digit lands deeper.
+    // Along its bearing, the first point inside the mark: in its smile and between its ears a digit lands deeper. It
+    // lands on the cell holding that point, so it keeps half a cell's diagonal clear of the outline.
+    const clear = 0.05 + Math.hypot(...glyphPitch) / 2 / R;
     let reach = 0.9;
-    while (reach > 0.2 && outlineDepth(Math.cos(into) * reach, Math.sin(into) * reach, 1) < 0.05) reach -= 0.05;
+    while (reach > 0.2 && outlineDepth(Math.cos(into) * reach, Math.sin(into) * reach, 1) < clear) reach -= 0.05;
     return {
         from: { x: origin.cx + Math.cos(angle) * from, y: origin.cy + Math.sin(angle) * from },
         into: { x: origin.cx + Math.cos(into) * R * reach, y: origin.cy + Math.sin(into) * R * reach },
-        offsetS: offset, periodS: period, emitS: offset + cycle * period, durationS: period * 0.8, seed,
+        offsetS: offset, periodS: period, emitS, landS, durationS, seed,
     };
+}
+
+/** The Loading mark's radius `since` its clock started: its resting radius, grown by the breath. */
+function loadingMarkRadiusAt(origin, since) {
+    return origin.R + loadingMarkBreathRadius * planetBreathAt(since * PLANET_BREATH_SECONDS / loadingMarkBreathS);
 }
 
 /**
@@ -87,16 +98,16 @@ export function loadingGatheringFlight(index, cycle, origin = loadingMarkOrigin,
  */
 export function createLoadingMarkScene() {
     const particles = new Float32Array(loadingGatheringDigits * 8);
-    const gathering = travellerGlyphLayer({ particles, ink: 'sunrise', small: true, alpha: 0.9, fade: true });
+    const gathering = travellerGlyphLayer({ particles, ink: 'sunrise', planet: true, alpha: 0.9, fade: true });
     return (seconds, origin = loadingMarkOrigin, digitOpacity = 1, decodeFromS) => {
         const start = decodeFromS ?? 0;
         const since = Math.max(0, seconds - start);
         const breath = planetBreathAt(since * PLANET_BREATH_SECONDS / loadingMarkBreathS);
-        const R = origin.R + loadingMarkBreathRadius * breath;
+        const R = loadingMarkRadiusAt(origin, since);
         for (let index = 0; index < loadingGatheringDigits; index++) {
             const at = index * 8;
-            const { offsetS, periodS } = loadingGatheringFlight(index, 0, origin, R);
-            const flight = loadingGatheringFlight(index, Math.max(0, Math.floor((since - offsetS) / periodS)), origin, R);
+            const { offsetS, periodS } = loadingGatheringFlight(index, 0, origin);
+            const flight = loadingGatheringFlight(index, Math.max(0, Math.floor((since - offsetS) / periodS)), origin);
             particles[at] = flight.from.x;
             particles[at + 1] = flight.from.y;
             particles[at + 2] = flight.into.x;
@@ -441,6 +452,7 @@ function samplePlanet(out, grid, layer, time, theme, palette, previous) {
         out.at[at * 2] = x;
         out.at[at * 2 + 1] = y;
         out.glyph[at] = glyph;
+        if (out.rampCell) out.rampCell[Math.floor(y / cellH) * grid.cols + Math.floor(x / cellW)] = at;
         out.rgba[at * 4] = cells.rampRgba[r * 4];
         out.rgba[at * 4 + 1] = cells.rampRgba[r * 4 + 1];
         out.rgba[at * 4 + 2] = cells.rampRgba[r * 4 + 2];
@@ -556,24 +568,48 @@ function sampleMark(out, grid, layer, time, theme, palette) {
     }
 }
 
-function sampleTravellers(out, layer, time, palette) {
+// A planet traveller is one of the planet's own digits, set at its glyph size in its glyph ink: quieter while it
+// travels, it reaches the planet's cell holding its endpoint at `planetTravellerLanding` of its flight and settles
+// there into the body. The body's glyph in that cell gives way as it arrives and returns as it settles, so one
+// character holds the cell at a time.
+function sampleTravellers(out, grid, layer, time, theme, palette) {
     if (layer.stepMorphProgress !== undefined) {
         sampleStepTravellers(out, layer, time, palette);
         return;
     }
-    const { particles, ink, small, alpha = 1, fade } = layer;
+    const { particles, ink, small, planet, alpha = 1, fade } = layer;
+    const [cellW, cellH] = grid.cell;
+    const tileBase = planet ? glyphPlanetDigitFirstTile : small ? 10 : 0;
     for (let i = 0; i < particles.length; i += 8) {
         const emit = particles[i + 4], duration = particles[i + 5];
         if (time < emit || time > emit + duration) continue;
         const p = duration === 0 ? 1 : clamp((time - emit) / duration);
-        const envelope = fade ? smooth(p / 0.25) * (1 - smooth((p - 0.6) / 0.4)) : 1;
+        const envelope = !fade ? 1 : planet
+            ? smooth(p / 0.25) * mix(0.45, 1, smooth(p / planetTravellerLanding)) * (1 - smooth((p - planetTravellerLanding) / (1 - planetTravellerLanding)))
+            : smooth(p / 0.25) * (1 - smooth((p - 0.6) / 0.4));
         if (envelope <= 0) continue;
-        const travel = smooth(p);
-        const x = mix(particles[i], particles[i + 2], travel);
-        const y = mix(particles[i + 1], particles[i + 3], travel) - Math.sin(Math.PI * p) * particles[i + 6];
+        let toX = particles[i + 2], toY = particles[i + 3];
+        if (planet) {
+            toX = (Math.floor(toX * out.dpr / cellW) + 0.5) * cellW / out.dpr;
+            toY = (Math.floor(toY * out.dpr / cellH) + 0.5) * cellH / out.dpr;
+        }
+        const flown = planet ? Math.min(1, p / planetTravellerLanding) : p;
+        const travel = smooth(flown);
+        const x = mix(particles[i], toX, travel);
+        const y = mix(particles[i + 1], toY, travel) - Math.sin(Math.PI * flown) * particles[i + 6];
         const tone = particles[i + 7];
         const color = ink === 'sunrise' ? gradient(palette.body, tone, out.ink) : ink;
-        writeSprite(out, x * out.dpr, y * out.dpr, digitOf(i, 0, Math.floor(time * 6)) + (small ? 10 : 0), color, alpha * envelope * (color[3] ?? 255) / 255);
+        const opacity = alpha * envelope * (color[3] ?? 255) / 255;
+        // It retypes as it travels and holds its character once it lands.
+        const typed = planet && flown >= 1 ? emit + duration * planetTravellerLanding : time;
+        writeSprite(out, x * out.dpr, y * out.dpr, digitOf(i, 0, Math.floor(typed * 6)) + tileBase,
+            planet ? glyphInk(color, theme, palette.background, out.ink) : color, opacity);
+        const held = planet && out.rampCell && toX * out.dpr < out.width && toY * out.dpr < out.height
+            ? out.rampCell[Math.floor(toY * out.dpr / cellH) * grid.cols + Math.floor(toX * out.dpr / cellW)] : -1;
+        if (held >= 0) {
+            const yields = smooth((flown - 0.8) / 0.2) * (1 - smooth((p - planetTravellerLanding) / (1 - planetTravellerLanding)));
+            out.rgba[held * 4 + 3] = Math.round(out.rgba[held * 4 + 3] * (1 - yields));
+        }
     }
 }
 
@@ -700,6 +736,8 @@ export function inkMapFromImage(pixels, grid) {
 /** One sampler per surface owns reusable sprite storage. Its frames live until the next sample. */
 export function createGlyphFrameSampler() {
     let storage = { at: new Uint16Array(0), glyph: new Uint8Array(0), rgba: new Uint8Array(0) };
+    // The planet's ramp sprite in each cell this frame, so a landing traveller can take its cell over.
+    let rampCell = new Int32Array(0);
     const ink = [0, 0, 0];
     let previousBody;
     const sampleField = createGlyphFieldSampler();
@@ -718,7 +756,7 @@ export function createGlyphFrameSampler() {
             return sum + cols * rows * (layer.kind === 'front' && (layer.cover || layer.climbProgress !== undefined) ? 2 : 1);
         }, 0);
         if (capacity > storage.glyph.length) storage = { at: new Uint16Array(capacity * 2), glyph: new Uint8Array(capacity), rgba: new Uint8Array(capacity * 4) };
-        const out = { ...storage, ink, dpr, width, height, count: 0 };
+        const out = { ...storage, ink, dpr, width, height, count: 0, rampCell: null };
         const palette = PLANET_PALETTES[theme];
         let body;
         let field;
@@ -731,9 +769,15 @@ export function createGlyphFrameSampler() {
                     writeSprite(out, cells[p] * dpr, cells[p + 1] * dpr, cells[p + 2], ink, cells[p + 6]);
                 }
             }
-            if (layer.kind === 'planet') body = samplePlanet(out, grid, layer, time, theme, palette, previousBody);
+            if (layer.kind === 'planet') {
+                if (layers.some((other) => other.kind === 'traveller' && other.planet)) {
+                    if (rampCell.length < cols * rows) rampCell = new Int32Array(cols * rows);
+                    out.rampCell = rampCell.fill(-1, 0, cols * rows);
+                }
+                body = samplePlanet(out, grid, layer, time, theme, palette, previousBody);
+            }
             if (layer.kind === 'mark') sampleMark(out, grid, layer, time, theme, palette);
-            if (layer.kind === 'traveller') sampleTravellers(out, layer, layer.presentationTimeS ?? time, palette);
+            if (layer.kind === 'traveller') sampleTravellers(out, grid, layer, layer.presentationTimeS ?? time, theme, palette);
             if (layer.kind === 'front') sampleFront(out, grid, layer, time, palette);
         }
         previousBody = body;

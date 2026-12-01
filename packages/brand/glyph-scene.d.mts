@@ -36,6 +36,8 @@ export type MarkGlyphOptions = Readonly<{
 }>;
 export type TravellerGlyphOptions = Readonly<{
     particles: Float32Array; ink: 'sunrise' | GlyphInk; small?: boolean;
+    /** The planet's own digits at its glyph size: quieter in flight, each settles on the planet's cell holding its endpoint. */
+    planet?: boolean;
     /** Opacity of every particle in the layer (default 1). */
     alpha?: number;
     /** Presentation time from the same measured epoch when an in-flight layer is carried across a step. */
@@ -142,10 +144,10 @@ export const loadingMarkBreathCells: number;
 export const loadingGatheringDigits: number;
 export type LoadingGatheringFlight = Readonly<{
     from: Readonly<{ x: number; y: number }>; into: Readonly<{ x: number; y: number }>;
-    offsetS: number; periodS: number; emitS: number; durationS: number; seed: number;
+    offsetS: number; periodS: number; emitS: number; landS: number; durationS: number; seed: number;
 }>;
-/** One gathering digit's flight on its cycle, landing just inside the mark's edge. */
-export function loadingGatheringFlight(index: number, cycle: number, origin?: Pick<GlyphPlanetGeometry, 'cx' | 'cy' | 'R'>, R?: number): LoadingGatheringFlight;
+/** One gathering digit's flight on its cycle, landing at `landS` just inside the mark's edge as the mark breathes then. */
+export function loadingGatheringFlight(index: number, cycle: number, origin?: Pick<GlyphPlanetGeometry, 'cx' | 'cy' | 'R'>): LoadingGatheringFlight;
 /**
  * The Loading mark on its surface's clock: the Happier mark drawn as the glyph planet, breathing while digits gather
  * into it. The first moment is the Still frame (whole mark, no digit in flight); a mark that was not on screen passes

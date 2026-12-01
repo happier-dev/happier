@@ -80,7 +80,8 @@ test('phone lattice dots just outside the limb retain the sparse halo density', 
 const loadingView = (size) => ({ w: size, h: size });
 const loadingDraw = (layers, size, time, theme = 'light') => glyphFrame({ view: loadingView(size), dpr: 1, theme, layers }, { time });
 const isRampInk = (tile) => tile >= glyphRampFirstTile && tile < glyphPlanetDigitFirstTile;
-const isGatheringDigit = (tile) => tile >= 10 && tile < 20;
+/** The gathering digits are the planet's own digits, set at its glyph size (the body draws none at rest). */
+const isGatheringDigit = (tile) => tile >= glyphPlanetDigitFirstTile && tile < glyphPlanetDigitFirstTile + 10;
 const spritesOf = (frame, keep) => [...frame.sprites.glyph].flatMap((tile, index) => keep(tile)
     ? [{ x: frame.sprites.at[index * 2], y: frame.sprites.at[index * 2 + 1], tile, alpha: frame.sprites.rgba[index * 4 + 3],
         rgb: [...frame.sprites.rgba.subarray(index * 4, index * 4 + 3)] }] : []);
@@ -178,12 +179,52 @@ test('the Loading mark decodes in once, then stays whole while digits keep gathe
 });
 
 test('gathering digits land inside the mark, never in its smile or between its ears', async () => {
-    const { loadingGatheringFlight, loadingGatheringDigits } = await import('./glyph-scene.mjs');
+    const { createLoadingMarkScene, loadingGatheringFlight, loadingGatheringDigits } = await import('./glyph-scene.mjs');
     const origin = { cx: 160, cy: 160, R: 77 };
+    const scene = createLoadingMarkScene();
     for (let index = 0; index < loadingGatheringDigits; index++) for (let cycle = 0; cycle < 12; cycle++) {
-        const { into } = loadingGatheringFlight(index, cycle, origin);
-        assert.ok(markDepth(origin, into.x, into.y) > 0, `digit ${index} cycle ${cycle} lands at ${into.x.toFixed(1)}, ${into.y.toFixed(1)}`);
+        const { into, landS } = loadingGatheringFlight(index, cycle, origin);
+        // The mark as it is when the digit lands (it breathes).
+        assert.ok(markDepth({ ...origin, R: scene(landS, origin)[0].geometry.R }, into.x, into.y) > 0, `digit ${index} cycle ${cycle} lands at ${into.x.toFixed(1)}, ${into.y.toFixed(1)}`);
     }
+});
+
+test('gathering digits are the mark\'s own characters: its glyph size, quieter in flight, landing on one of its cells', async () => {
+    const { createLoadingMarkScene, loadingGatheringFlight, loadingGatheringDigits, loadingMarkSize, loadingMarkRadius } = await import('./glyph-scene.mjs');
+    const origin = { cx: loadingMarkSize / 2, cy: loadingMarkSize / 2, R: loadingMarkRadius };
+    const scene = createLoadingMarkScene();
+    const draw = (t) => loadingDraw(scene(t, origin), loadingMarkSize, t, 'dark');
+    const nearest = (frame, point) => spritesOf(frame, isGatheringDigit)
+        .map((sprite) => ({ ...sprite, distance: Math.hypot(sprite.x - point.x, sprite.y - point.y) }))
+        .sort((a, b) => a.distance - b.distance)[0];
+    let checked = 0;
+    for (let index = 0; index < loadingGatheringDigits; index++) for (let cycle = 1; cycle < 4; cycle++) {
+        const flight = loadingGatheringFlight(index, cycle, origin);
+        const [cw, ch] = draw(flight.landS).grid.cell;
+        // Landed: on the centre of the mark's cell holding its endpoint, inside the mark as it is at that moment, in the
+        // same tiles as the body's glyphs.
+        const cell = { x: (Math.floor(flight.into.x / cw) + 0.5) * cw, y: (Math.floor(flight.into.y / ch) + 0.5) * ch };
+        const landing = draw(flight.landS + 0.01);
+        const landed = nearest(landing, cell);
+        assert.ok(landed && landed.distance === 0, `digit ${index} cycle ${cycle} sits on its cell`);
+        // The body's glyph in that cell gives way: one character holds the cell.
+        const shared = spritesOf(landing, isRampInk).filter(({ x, y, alpha }) => x === cell.x && y === cell.y && alpha > 12);
+        assert.deepEqual(shared, [], `digit ${index} cycle ${cycle} shares its cell with a body glyph`);
+        // Landed, it holds its character while it settles (another digit may arrive in the same cell meanwhile).
+        const settling = spritesOf(draw((flight.landS + flight.emitS + flight.durationS) / 2), isGatheringDigit)
+            .filter(({ x, y }) => x === cell.x && y === cell.y);
+        assert.ok(settling.some(({ tile }) => tile === landed.tile), `digit ${index} cycle ${cycle} keeps its character`);
+        // In the body's glyph ink: dark lifts each colour to full value.
+        assert.ok(Math.max(...landed.rgb) > 240, `digit ${index} cycle ${cycle} ink ${landed.rgb}`);
+        const R = scene(flight.landS, origin)[0].geometry.R;
+        assert.ok(markOutlineDepth((landed.x - origin.cx) / R, (landed.y - origin.cy) / R) > 0, `digit ${index} cycle ${cycle} lands inside the mark`);
+        // In flight it is quieter than when it lands. Halfway in time it is halfway there (its easing is symmetric), within
+        // half a cell of the straight midpoint since it lands on a cell.
+        const midS = (flight.emitS + flight.landS) / 2;
+        const mid = nearest(draw(midS), { x: (flight.from.x + flight.into.x) / 2, y: (flight.from.y + flight.into.y) / 2 });
+        if (mid && mid.distance < 6) { assert.ok(mid.alpha < landed.alpha * 0.8, `quieter in flight (${mid.alpha} vs ${landed.alpha})`); checked++; }
+    }
+    assert.ok(checked > 30, `${checked} flights compared`);
 });
 
 test('the Loading mark breathes visibly within a short load, in step with the brand cycle', async () => {
