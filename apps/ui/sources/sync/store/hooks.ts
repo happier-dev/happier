@@ -4184,11 +4184,11 @@ export function useRetainArtifactBodies(
 
 /** Use the existing Account lifetime so mounted readers renew demand after restore or Home switch. */
 export function usePeripheralFeedDemand(feed: PeripheralFeed, enabled = true): void {
-  const lifetime = useActiveServerAccountScopeLifetime();
+  const lifetime = useActiveServerAccountScopeLifetime(enabled);
   React.useEffect(() => {
-    if (!enabled || !lifetime?.isCurrent()) return;
+    if (!lifetime?.isCurrent()) return;
     return sync.acquirePeripheralFeed(feed);
-  }, [feed, enabled, lifetime]);
+  }, [feed, lifetime]);
 }
 
 export function useFriends() {
@@ -4237,7 +4237,12 @@ export function useFriendsLoaded() {
 
 export function useFriend(userId: string | undefined) {
   usePeripheralFeedDemand('friends', Boolean(userId));
-  return getStorage()(useShallow((state) => (userId ? state.friends[userId] : undefined)));
+  const subscribe = React.useCallback((listener: () => void) => userId
+    ? getStorage().subscribe(listener, { friends: [userId] })
+    : () => {}, [userId]);
+  const read = React.useCallback(() => userId ? getStorage().getState().friends[userId] : undefined, [userId]);
+  const readInitial = React.useCallback(() => userId ? getStorage().getInitialState().friends[userId] : undefined, [userId]);
+  return React.useSyncExternalStore(subscribe, read, readInitial);
 }
 
 export function useUser(userId: string | undefined) {
