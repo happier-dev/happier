@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { constants as bufferConstants } from 'node:buffer';
-import { mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, rm, stat, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -116,6 +116,29 @@ export function listSessionHandoffAgentBundleSourceFilePaths(value: unknown): st
   return paths;
 }
 
+/** Rebase only the lazy slices of the artifact that the handoff job received.
+ * The parsed Agent payload never supplies a daemon filesystem read path. */
+export function rebaseSessionHandoffAgentBundleFilePaths(
+  bundle: SessionHandoffAgentBundle,
+  sourcePath: string | undefined,
+  destinationPath: string,
+): Readonly<{ bundle: SessionHandoffAgentBundle; sourcePath: string }> | null {
+  let filePath: string | undefined;
+  const visit = (value: unknown): unknown => {
+    const source = readSourceFile(value);
+    if (source) {
+      if (source.filePath !== sourcePath) throw new Error('Invalid session handoff transfer payload');
+      filePath = source.filePath;
+      return { ...source, filePath: destinationPath };
+    }
+    if (!value || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value.map(visit);
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, visit(item)]));
+  };
+  const fields = Object.fromEntries(Object.entries(bundle).map(([key, value]) => [key, visit(value)]));
+  return filePath ? { bundle: { ...fields, agentId: bundle.agentId }, sourcePath: filePath } : null;
+}
+
 async function appendFile(
   target: Awaited<ReturnType<typeof open>>,
   source: HandoffSourceFile,
@@ -223,6 +246,13 @@ async function readExactly(file: Awaited<ReturnType<typeof open>>, length: numbe
     total += bytesRead;
   }
   return buffer;
+}
+
+export function readSessionHandoffAgentBundleFileChunk(file: FileHandle, sizeBytes: number, offsetBytes: number): Promise<Buffer> {
+  if (!Number.isSafeInteger(offsetBytes) || offsetBytes < 0 || offsetBytes >= sizeBytes) {
+    throw new Error('Invalid session handoff transfer offset');
+  }
+  return readExactly(file, Math.min(COPY_CHUNK_BYTES, sizeBytes - offsetBytes), offsetBytes);
 }
 
 function materializeBundleFiles(params: Readonly<{

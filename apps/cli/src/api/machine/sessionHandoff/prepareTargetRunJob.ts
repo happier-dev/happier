@@ -115,6 +115,7 @@ export async function runSessionHandoffPrepareTargetJob(
   let prepareTargetRequest: SessionHandoffPrepareTargetRequest | undefined = initialPrepareTargetRequest ?? request;
   let actualTransportStrategy = initialTransportStrategy;
   let agentBundle: SessionHandoffAgentBundle | null = null;
+  let bundleFilePath: string | undefined;
   let payloadTransport: HandoffPayloadTransport | undefined;
   const managedDirectories = createManagedSessionDirectories({ activeServerDir, payloadPlacement: params.managedDirectoryPayloadPlacement });
   const managedIdentity = request.targetDirectory?.kind === 'managed'
@@ -184,7 +185,7 @@ export async function runSessionHandoffPrepareTargetJob(
           if (!localSourceExport?.agentBundle || (request.sessionId !== undefined && localSourceExport.sessionId !== request.sessionId)
               || localSourceExport.sourceMachineId !== request.sourceMachineId
               || localSourceExport.targetMachineId !== request.targetMachineId) throw handoffTransportUnavailable();
-          agentBundle = await readSessionHandoffAgentBundleFile(localSourceExport.agentBundle.filePath);
+          bundleFilePath = localSourceExport.agentBundle.filePath;
         } else {
           if (!params.acquirePayloadTransport) throw handoffTransportUnavailable();
           payloadTransport = await params.acquirePayloadTransport(request);
@@ -218,11 +219,11 @@ export async function runSessionHandoffPrepareTargetJob(
               }));
             }
             : undefined;
-          const destinationPath = await sourceExportStore.prepareReceivedAgentBundleFilePath(handoffId);
-          await payloadTransport.requestPayload({ transferId: buildSessionHandoffAgentBundleTransferId(handoffId), destinationPath,
+          bundleFilePath = await sourceExportStore.prepareReceivedAgentBundleFilePath(handoffId);
+          await payloadTransport.requestPayload({ transferId: buildSessionHandoffAgentBundleTransferId(handoffId), destinationPath: bundleFilePath,
             ...(reportAgentBundleTransferProgress ? { onProgress: reportAgentBundleTransferProgress } : {}) });
-          agentBundle = await readSessionHandoffAgentBundleFile(destinationPath);
         }
+        agentBundle = await readSessionHandoffAgentBundleFile(bundleFilePath);
         await persistJobRecord(buildPrepareJobRecord({
           jobId,
           handoffId,
@@ -288,7 +289,7 @@ export async function runSessionHandoffPrepareTargetJob(
         });
       }
       const imported = existingState ?? (params.memberImport
-          ? await params.memberImport.import({ bundle: agentBundle!, targetPath, sessionStorageMode,
+          ? await params.memberImport.import({ bundle: agentBundle!, bundleFilePath, targetPath, sessionStorageMode,
             ...(workspace ? { workspace } : {}), signal: new AbortController().signal })
           : await importSessionBundle(agentBundle!, targetPath, sessionStorageMode));
       const directSource = ExternalSessionsSourceSchema.parse(imported.directSource);

@@ -1,3 +1,4 @@
+import { writeFile } from 'node:fs/promises';
 import type { ClaudeHandoffTargetImportDiagnosticV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readSessionHandoffTypedImportFailureCode, SessionHandoffTypedImportError } from './import';
@@ -20,9 +21,12 @@ export type MemberSessionImportEffect = Readonly<{
   plugins: readonly AdmittedBackgroundServicePlugin[];
   generation: number;
   bundle: SessionHandoffAgentBundle;
+  stagedBundle?: Readonly<{ filePath: string; sizeBytes: number }>;
   targetDirectory: string;
   workspace?: Readonly<{ rootPath: string; sessionRelativeCwd: string }>;
 }>;
+
+export type ReadMemberSessionImportBundleChunk = (offsetBytes: number) => Promise<Uint8Array>;
 
 /** The Agent's native result, or its typed failure, for the host to project once. */
 export type MemberSessionImportRecord =
@@ -43,6 +47,7 @@ function readCode(error: unknown): string {
 async function importAsMember(
   request: MemberSessionImportEffect,
   signal: AbortSignal,
+  readBundleChunk: ReadMemberSessionImportBundleChunk | undefined,
 ): Promise<HandoffImportResultV1> {
   const refusal = () => privateProjectCheckoutRefusal('workspace_private_checkout_review_required');
   const sessionRelativeCwd = request.workspace?.sessionRelativeCwd
@@ -61,6 +66,23 @@ async function importAsMember(
     throw error;
   }
   signal.throwIfAborted();
+  if (request.stagedBundle) {
+    const { filePath, sizeBytes } = request.stagedBundle;
+    if (!readBundleChunk) throw new Error('Member handoff bundle transfer is unavailable');
+    async function* readChunks(readChunk: ReadMemberSessionImportBundleChunk) {
+      let offset = 0;
+      while (offset < sizeBytes) {
+        signal.throwIfAborted();
+        const chunk = await readChunk(offset);
+        offset += chunk.byteLength;
+        yield chunk;
+      }
+    }
+    // The native launch shim already created this member-owned operation home
+    // and its retirement owns complete and partial copies.
+    await writeFile(filePath, readChunks(readBundleChunk), { mode: 0o600, flag: 'wx', signal });
+    signal.throwIfAborted();
+  }
   // Host services stay with the daemon; the import runs with the member's own process authority.
   const registry = await loadAdmittedPluginProcessRegistrations(
     request.plugins,
@@ -109,9 +131,10 @@ async function importAsMember(
 export async function executeMemberSessionImport(
   effect: MemberSessionImportEffect,
   signal: AbortSignal,
+  readBundleChunk?: ReadMemberSessionImportBundleChunk,
 ): Promise<MemberSessionImportRecord> {
   try {
-    return { t: 'imported', value: await importAsMember(effect, signal) };
+    return { t: 'imported', value: await importAsMember(effect, signal, readBundleChunk) };
   } catch (error) {
     signal.throwIfAborted();
     return {

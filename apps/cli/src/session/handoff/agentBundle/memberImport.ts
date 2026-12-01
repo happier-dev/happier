@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { open, type FileHandle } from 'node:fs/promises';
+import { join } from 'node:path';
 import { resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { RpcHandlerContext } from '@/api/rpc/types';
@@ -23,6 +25,7 @@ import type {
   ImportedSessionHandoffBundle,
   SessionHandoffAgentBundle,
 } from '../types';
+import { readSessionHandoffAgentBundleFileChunk, rebaseSessionHandoffAgentBundleFilePaths } from './file';
 import {
   projectImportedSessionHandoffState,
   SessionHandoffTypedImportError,
@@ -31,6 +34,7 @@ import {
 import type {
   MemberSessionImportEffect,
   MemberSessionImportRecord,
+  ReadMemberSessionImportBundleChunk,
 } from './memberImportEffect';
 
 export type MemberSessionHandoffImportDeps = Readonly<{
@@ -47,6 +51,8 @@ export type MemberSessionHandoffImport = Readonly<{
   import(
     input: Readonly<{
       bundle: SessionHandoffAgentBundle;
+      /** Set by the target job from its own received or same-Machine artifact. */
+      bundleFilePath?: string;
       targetPath: string;
       sessionStorageMode: 'direct' | 'persisted';
       workspace?: Readonly<{ rootPath: string; sessionRelativeCwd: string }>;
@@ -119,6 +125,7 @@ export async function prepareMemberSessionHandoffImport(
       if (!nativeOperationRuntime) throw unavailable();
       const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
       let native: Awaited<ReturnType<ApiMachineClient['prepareNativeOperation']>> | undefined;
+      let bundleFile: FileHandle | undefined;
       try {
         const registry = lease.registry;
         const pluginId = registry.contributes.agents.find(
@@ -143,13 +150,28 @@ export async function prepareMemberSessionHandoffImport(
         });
         const executable = readHostAgentIsolationLaunchBinary(native.agentIsolation);
         if (!executable) throw unavailable();
+        const stagedPath = join(native.materialTarget.runtimeHome, 'received-agent-bundle.bin');
+        const rebasedBundle = rebaseSessionHandoffAgentBundleFilePaths(input.bundle, input.bundleFilePath, stagedPath);
+        let readBundleChunk: ReadMemberSessionImportBundleChunk | undefined;
+        let stagedBundle: MemberSessionImportEffect['stagedBundle'];
+        if (rebasedBundle) {
+          const file = await open(rebasedBundle.sourcePath, 'r');
+          bundleFile = file;
+          const { size: sizeBytes } = await file.stat();
+          stagedBundle = { filePath: stagedPath, sizeBytes };
+          readBundleChunk = async offsetBytes => {
+            input.signal.throwIfAborted();
+            return readSessionHandoffAgentBundleFileChunk(file, sizeBytes, offsetBytes);
+          };
+        }
         const effect: MemberSessionImportEffect = {
           kind: 'session_import',
           workspaceRoot,
           agentId: input.bundle.agentId,
           plugins,
           generation: registry.generation,
-          bundle: input.bundle,
+          bundle: rebasedBundle?.bundle ?? input.bundle,
+          ...(stagedBundle ? { stagedBundle } : {}),
           targetDirectory: input.targetPath,
           ...(input.workspace ? { workspace: input.workspace } : {}),
         };
@@ -182,6 +204,7 @@ export async function prepareMemberSessionHandoffImport(
             completeSessionImport: async (value: MemberSessionImportRecord) => {
               record = value;
             },
+            ...(readBundleChunk ? { readSessionImportBundleChunk: readBundleChunk } : {}),
           },
         });
         if (outcome.failure !== undefined) throw outcome.failure;
@@ -209,7 +232,7 @@ export async function prepareMemberSessionHandoffImport(
           sessionStorageMode: input.sessionStorageMode,
         });
       } finally {
-        const cleanup = await Promise.allSettled([native?.dispose(), lease.release()]);
+        const cleanup = await Promise.allSettled([bundleFile?.close(), native?.dispose(), lease.release()]);
         if (cleanup.some(result => result.status === 'rejected')) {
           logger.warnLocalFile('[Session handoff] Member import cleanup failed');
         }

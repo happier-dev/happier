@@ -1,9 +1,12 @@
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
+import { agentLaunchOperationParent, retireAgentLaunchOperationRuntime } from '@/daemon/agentIsolation/agentLaunchRuntimeFs';
+import { publishAgentLaunchMaterials } from '@/daemon/agentIsolation/agentLaunchShim';
 import { readAgentIsolationSnapshot } from '@/daemon/agentIsolation/agentIsolationPolicy';
 import { prepareRequesterNativeOperation } from '@/daemon/agentIsolation/prepareNativeOperation';
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
@@ -11,11 +14,33 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { prepareManagedSessionDirectoryRemovalAsMember } from '@/session/creation/memberSessionDirectoryRemoval';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import { workspaceCheckoutNativeBoundary as boundary } from '@/workspaces/activation/workspaceCheckoutNative.testkit';
+import { workspaceCheckoutFilesystemBoundary, workspaceCheckoutNativeBoundary as boundary } from '@/workspaces/activation/workspaceCheckoutNative.testkit';
 import { runWorkspaceEffectWorker } from '@/workspaces/activation/workspaceEffectWorker';
+import { readSessionHandoffAgentBundleFile, writeSessionHandoffAgentBundleArtifact } from './file';
 import { prepareMemberSessionHandoffImport } from './memberImport';
 
 const memberCli = '/opt/happier-member/current/happier';
+let onStagedBundleRead: (() => void) | undefined;
+
+function restrictMemberFileReads(actual: typeof import('node:fs/promises')) {
+  return {
+    ...actual,
+    async open(path: Parameters<typeof actual.open>[0], flags?: string | number, mode?: number) {
+      if (boundary.identity.getStore() === 'member' && flags === 'r') {
+        if (boundary.memberUnreadableRoots.some(root => String(path).startsWith(`${root}/`))) {
+          boundary.phases.push('member_custodian_open_denied');
+          throw Object.assign(new Error('Permission denied opening custodian bundle'), { code: 'EACCES' });
+        }
+        if (String(path).endsWith('/received-agent-bundle.bin')) {
+          expect((await actual.stat(path)).mode & 0o777).toBe(0o600);
+          boundary.phases.push('member_staged_bundle_open');
+          onStagedBundleRead?.();
+        }
+      }
+      return actual.open(path, flags, mode);
+    },
+  };
+}
 
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -45,19 +70,24 @@ vi.mock('@happier-dev/cli-common/process', async importOriginal => {
     if ('action' in frame && frame.action === 'resolve_cwd') {
       return { stdout: JSON.stringify({ status: 'resolved', cwd: frame.cwd, workspaceRoots: frame.workspaceRoots }), stderr: '' };
     }
-    expect(frame).toMatchObject({ action: 'retire_operation' });
+    if (!('action' in frame) || frame.action !== 'retire_operation' || !frame.nativeIdentity) {
+      throw new Error('Expected native operation retirement');
+    }
+    await retireAgentLaunchOperationRuntime(frame.nativeIdentity.home, frame.runtimeHome);
     return { stdout: '', stderr: '' };
   } };
 });
-afterEach(() => { boundary.reset(); vi.unstubAllEnvs(); });
+afterEach(() => { boundary.reset(); onStagedBundleRead = undefined; vi.unstubAllEnvs(); });
 
-function memberDaemon(backing: string) {
+function memberDaemon(backing: string, signal = new AbortController().signal) {
   const requester = { serverId: 'home', accountId: 'member', machineId: 'machine', installationId: 'installation' };
   const requesterIdentity = { kind: 'isolated' as const, homeServerIdentityId: 'home', requester, separationRequired: true };
-  const identity = { ...deriveAgentIsolationMemberIdentity(requesterIdentity),
-    agentUid: 2401, agentGid: 2401 };
+  const identity = { ...deriveAgentIsolationMemberIdentity(requesterIdentity), agentUid: 2401, agentGid: 2401 };
   const { workspaceRoot } = identity;
-  boundary.mounts = [{ path: workspaceRoot, backing, uid: identity.agentUid, gid: identity.agentGid, mode: 0o40770 }];
+  boundary.mounts = [
+    { path: workspaceRoot, backing, uid: identity.agentUid, gid: identity.agentGid, mode: 0o40770 },
+    { path: identity.home, backing: join(backing, 'member-home'), uid: process.getuid!(), gid: process.getgid!(), mode: 0o40700 },
+  ];
   const daemonObservation = { daemonIdentity: 'nonRoot' as const, daemonUid: 2400, daemonUsername: 'daemon', daemonPrimaryGroup: 'daemon' };
   const agentIsolation = {
     managedHappierBinaryPath: '/opt/happier/current/happier',
@@ -75,17 +105,89 @@ function memberDaemon(backing: string) {
     }),
     readMemberFolderOwner: async () => requesterIdentity,
   };
-  const context: RpcHandlerContext = { signal: new AbortController().signal, callerAuthority: 'account_automation',
+  const context: RpcHandlerContext = { signal, callerAuthority: 'account_automation',
     verifyMachineAdmissionCurrent: async () => true,
     machineAdmission: { actorAccountId: 'member', custodianAccountId: 'custodian', machineId: requester.machineId,
       installationId: requester.installationId, role: 'use', encryptionMode: 'plain' } };
   boundary.launch = async (input, output) => {
     const frame = await readAgentLaunchFrame(input);
     expect(frame).toMatchObject({ executable: memberCli, args: ['workspace-effect'], nativeIdentity: { username: identity.username, agentUid: 2401 } });
+    if ('action' in frame) throw new Error('Expected a native launch');
+    await mkdir(identity.home, { recursive: true, mode: 0o700 });
+    await publishAgentLaunchMaterials(frame, identity.home);
     await runWorkspaceEffectWorker([], { input, output, signal: context.signal, currentDirectory: () => workspaceRoot });
   };
-  return { context, agentIsolation, nativeOperationRuntime, workspaceRoot, resolveHostHomeServerIdentityId: async () => 'home' };
+  return { context, agentIsolation, nativeOperationRuntime, workspaceRoot, home: identity.home, resolveHostHomeServerIdentityId: async () => 'home' };
 }
+
+it.skipIf(process.platform !== 'linux').each(['success', 'failure', 'abort', 'foreign reference'] as const)(
+  'imports a custodian-private bundle through the member runtime and retires it on %s', async outcome => {
+    // Admitted plugins load outside Vitest's module graph. Simulate the UID's
+    // open permissions on the native builtin used by the real plugin too.
+    const nativeFs: typeof import('node:fs/promises') = createRequire(import.meta.url)('node:fs/promises');
+    const originalOpen = nativeFs.open;
+    nativeFs.open = restrictMemberFileReads(workspaceCheckoutFilesystemBoundary({ ...nativeFs })).open;
+    syncBuiltinESMExports();
+    onTestFinished(() => { nativeFs.open = originalOpen; syncBuiltinESMExports(); });
+    const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+      runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+    onTestFinished(() => plugins.dispose());
+    await withTempDir('handoff-private-bundle-', async root => {
+      const controller = new AbortController();
+      const daemon = memberDaemon(root, controller.signal);
+      const prepared = await prepareMemberSessionHandoffImport(daemon.context, daemon);
+      const configDir = join(root, 'claude');
+      vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', configDir);
+      const custodian = join(root, 'custodian');
+      await mkdir(custodian, { mode: 0o700 });
+      boundary.memberUnreadableRoots = [custodian];
+      await mkdir(join(root, 'target'));
+      const targetPath = join(daemon.workspaceRoot, 'target');
+      const transcript = '{"type":"assistant","text":"borrowed transcript bytes"}\n'.repeat(70_000);
+      const original = join(custodian, 'source.jsonl');
+      await writeFile(original, transcript, { mode: 0o600 });
+      const bundleFilePath = join(custodian, 'received-agent-bundle.bin');
+      await writeSessionHandoffAgentBundleArtifact({ filePath: bundleFilePath, agentBundle: {
+        agentId: 'claude', remoteSessionId: 'native',
+        transcriptFile: { t: 'happier.handoff.file.v1', filePath: original, offsetBytes: 0, sizeBytes: Buffer.byteLength(transcript) },
+      } });
+      const bundle = await readSessionHandoffAgentBundleFile(bundleFilePath);
+      expect(bundle.transcriptFile).toMatchObject({ filePath: bundleFilePath });
+      const abortReason = new Error('Import cancelled');
+      onStagedBundleRead = () => {
+        if (outcome === 'failure') throw Object.assign(new Error('Staged bundle read failed'), { code: 'EIO' });
+        if (outcome === 'abort') {
+          controller.abort(abortReason);
+          throw abortReason;
+        }
+      };
+      if (outcome === 'foreign reference') {
+        await expect(prepared!.import({
+          bundle: { ...bundle, transcriptFile: {
+            t: 'happier.handoff.file.v1', filePath: original, offsetBytes: 0, sizeBytes: Buffer.byteLength(transcript),
+          } },
+          bundleFilePath, targetPath, sessionStorageMode: 'persisted', signal: controller.signal,
+        })).rejects.toThrow('Invalid session handoff transfer payload');
+        expect(boundary.phases).not.toContain('native_spawn');
+        return;
+      }
+      const input = { bundle, bundleFilePath, targetPath, sessionStorageMode: 'persisted' as const, signal: controller.signal };
+      const result = prepared!.import(input);
+      if (outcome === 'success') {
+        const { directSource } = await result;
+        if (directSource.kind !== 'claudeConfig' || typeof directSource.projectId !== 'string') throw new Error('Missing imported Claude project');
+        await expect(readFile(join(configDir, 'projects', directSource.projectId, 'native.jsonl'), 'utf8')).resolves.toBe(transcript);
+      } else if (outcome === 'failure') {
+        await expect(result).rejects.toThrow('Staged bundle read failed');
+      } else {
+        await expect(result).rejects.toBe(abortReason);
+      }
+      expect(boundary.phases).toContain('member_staged_bundle_open');
+      expect(boundary.phases).not.toContain('member_custodian_open_denied');
+      await expect(readdir(agentLaunchOperationParent(daemon.home))).resolves.toEqual([]);
+    });
+  },
+);
 
 it.skipIf(process.platform !== 'linux')('runs handoff import inside the member child with only Machine policy on the daemon', async () => {
   const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,

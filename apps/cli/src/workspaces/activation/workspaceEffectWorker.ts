@@ -12,7 +12,7 @@ import { executePrivateProjectSyncEffect, privateSyncEffectError, type PrivatePr
 import { readWorkspaceSyncNativeCopyOnceBaseline } from '@/workspaces/sync/workspaceSyncTargetBootstrap';
 import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
 import { executeMemberScmRead, type MemberScmReadEffect, type MemberScmRemovalService } from '@/scm/rpc/memberScmRead';
-import { executeMemberSessionImport, type MemberSessionImportEffect, type MemberSessionImportRecord } from '@/session/handoff/agentBundle/memberImportEffect';
+import { executeMemberSessionImport, type MemberSessionImportEffect, type MemberSessionImportRecord, type ReadMemberSessionImportBundleChunk } from '@/session/handoff/agentBundle/memberImportEffect';
 import { executeMemberSessionDirectoryRemoval, type MemberSessionDirectoryRemovalEffect, type MemberSessionDirectoryRemovalService } from '@/session/creation/memberSessionDirectoryRemoval';
 
 import { executeMemberScmComparison, type MemberScmComparisonEffect, type MemberScmComparisonServices } from '@/scm/rpc/memberScmComparison';
@@ -34,6 +34,7 @@ export type WorkspaceEffectServices = Partial<MemberScmComparisonServices> & Rea
   removeScmWorktree?: MemberScmRemovalService;
   /** A member's handoff Session import: the Agent's native result or typed failure. */
   completeSessionImport?(record: MemberSessionImportRecord): Promise<void>;
+  readSessionImportBundleChunk?: ReadMemberSessionImportBundleChunk;
   removeSessionDirectory?: MemberSessionDirectoryRemovalService;
   completeSessionDirectoryRemoval?(): Promise<void>;
   readProject?: MemberProjectReadService;
@@ -103,7 +104,7 @@ export async function runWorkspaceEffectWorker(args: readonly string[], io: Read
             }
             if ('kind' in dispatched && dispatched.kind === 'session_import') {
               if (!services.completeSessionImport) throw privateProjectCheckoutRefusal();
-              await services.completeSessionImport(await executeMemberSessionImport(dispatched, signal));
+              await services.completeSessionImport(await executeMemberSessionImport(dispatched, signal, services.readSessionImportBundleChunk));
               send({ kind: 'settled', id: runId });
               return;
             }
@@ -141,7 +142,7 @@ export async function runWorkspaceEffectWorker(args: readonly string[], io: Read
             send({ kind: 'settled', id: runId });
           } catch (error) {
             // Cancellation can close the service bridge before the process receives its stop signal.
-            if ('kind' in dispatched && dispatched.kind === 'scm_read'
+            if ('kind' in dispatched && (dispatched.kind === 'scm_read' || dispatched.kind === 'session_import')
               && (signal.aborted || readRpcErrorCode(error) === 'background_service_process_bridge_closed')) return;
             // The existing bridge ErrorValue preserves PluginError.data,
             // including reason/phase. Do not flatten it into failed.code/message.
