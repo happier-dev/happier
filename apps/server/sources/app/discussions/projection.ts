@@ -315,6 +315,8 @@ export async function loadDiscussionViewerFactsInTx(tx: Tx, params: Readonly<{
     includeFirstMessage?: boolean;
     messages?: readonly DiscussionMessageRow[];
     messageAdmissions?: ReadonlyMap<string, AdmittedDiscussionMessageRow>;
+    // Complete private cursor rows for these Discussions in this read snapshot.
+    readCursors?: readonly DiscussionCursorRow[];
 }>): Promise<ReadonlyMap<string, DiscussionViewerFacts>> {
     const facts = new Map<string, DiscussionViewerFacts>();
     if (params.discussions.length === 0) return facts;
@@ -334,7 +336,7 @@ export async function loadDiscussionViewerFactsInTx(tx: Tx, params: Readonly<{
 
     // Match the explicit roster's disclosure boundary. Collective grants do not
     // disclose membership; only Accounts already disclosed by content join the roster.
-    // All five reads depend only on params.discussions and run in one DB wave.
+    // The remaining reads depend only on params.discussions and run in one DB wave.
     const [accountGrants, participants, knownActors, missingMessages, cursors] = await Promise.all([
         tx.discussionGrant.findMany({ where: { principalKind: 'account', discussionId: { in: discussionIds } },
             select: { discussionId: true, accountId: true }, orderBy: { accountId: 'asc' } }),
@@ -345,7 +347,7 @@ export async function loadDiscussionViewerFactsInTx(tx: Tx, params: Readonly<{
             ? tx.discussionMessage.findMany({ where: { OR: missing }, select: DISCUSSION_MESSAGE_SELECT })
             : Promise.resolve([] as DiscussionMessageRow[]),
         params.tracked
-            ? tx.discussionReadState.findMany({
+            ? params.readCursors ?? tx.discussionReadState.findMany({
                 where: { accountId: params.viewerAccountId, discussionId: { in: discussionIds } },
                 select: { discussionId: true, lastReadSeq: true },
             })

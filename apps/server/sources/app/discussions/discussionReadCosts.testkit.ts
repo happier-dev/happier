@@ -276,14 +276,20 @@ export function discussionReadCostContracts() {
             for (let index = 0; index < unrelated.length; index += 100) {
                 await db.discussionMessage.createMany({ data: unrelated.slice(index, index + 100).flatMap(id => post(id, 12, 5_000)) });
             }
+            const history = post(personal[0]!, 3_000, 1_000);
+            await db.discussionMessage.createMany({ data: history.slice(1) });
+            await db.discussion.update({ where: { id: personal[0] }, data: { messageSeq: history.length } });
             const visible = post(ordinaryId, 8, 1_000);
             await db.discussionMessage.createMany({ data: [...visible, ...post(teamId, 28, 3_000), ...post(groupId, 28, 4_000),
                 ...post(archivedId, 8, 5_000), ...post(keylessId, 8, 6_000), ...personal.flatMap(id => post(id, 1, 1_000))] });
             await db.discussion.update({ where: { id: ordinaryId }, data: { messageSeq: 8 } });
             await db.discussion.updateMany({ where: { id: { in: [teamId, groupId] } }, data: { messageSeq: 28 } });
             await db.discussionReadState.createMany({ data: [ordinaryId, teamId, groupId, archivedId, keylessId, unrelated[0]!, ...personal]
-                .map(discussionId => ({ discussionId, accountId: viewer.id, lastReadSeq: personal.includes(discussionId) ? 1 : 0 })) });
-            if (process.env.HAPPIER_PROFILE_DISCUSSION_ATTENTION === '1') await db.$executeRawUnsafe('ANALYZE');
+                .map(discussionId => ({ discussionId, accountId: viewer.id,
+                    lastReadSeq: discussionId === personal[0] ? history.length : personal.includes(discussionId) ? 1 : 0 })) });
+            const postgres = storage.getDbProviderFromEnv(process.env, 'postgres') === 'postgres';
+            const isCandidateRead = (sql: string) => sql.includes('candidate_discussions AS');
+            if (postgres || process.env.HAPPIER_PROFILE_DISCUSSION_ATTENTION === '1') await db.$executeRawUnsafe('ANALYZE');
             const read = () => readDiscussionAttention({ actorAccountId: viewer.id, authentication, limit: 6 });
             const expected = visible.slice(2).reverse().map(row => row.id);
             const occurrences = (result: Awaited<ReturnType<typeof read>>) => {
@@ -292,7 +298,7 @@ export function discussionReadCostContracts() {
             };
             const warm = await read();
             expect(occurrences(warm)).toEqual(expected);
-            const profile = await sqlProfile.measure(read);
+            const profile = await sqlProfile.measure(read, postgres ? isCandidateRead : undefined);
             expect(profile.result).toEqual(warm);
             expect(profile.result).toMatchObject({ ok: true, value: { incomplete: true, nextCursor: expect.any(String) } });
             if (process.env.HAPPIER_PROFILE_DISCUSSION_ATTENTION === '1') {
@@ -306,7 +312,25 @@ export function discussionReadCostContracts() {
             expect(occurrences(granted)).toHaveLength(6);
             expect(profile.statements.length).toBeGreaterThan(0);
             expect(profile.statements.length).toBeLessThanOrEqual(55);
-            expect(profile.statements.filter(statement => statement.sql.includes('candidate_discussions AS'))).toHaveLength(1);
+            const candidateReads = profile.statements.filter(statement => isCandidateRead(statement.sql));
+            expect(candidateReads).toHaveLength(1);
+            if (postgres) {
+                type ExplainNode = {
+                    'Relation Name'?: string; 'Rows Removed by Filter'?: number;
+                    'Actual Loops': number; Plans?: ExplainNode[];
+                };
+                const rawPlan = candidateReads[0]?.plan?.[0]?.[0];
+                expect(typeof rawPlan).toBe('string');
+                const [{ Plan: plan }] = JSON.parse(String(rawPlan)) as Array<{ Plan: ExplainNode }>;
+                const rejectedMessageRows = (node: ExplainNode): number =>
+                    (node['Relation Name'] === 'DiscussionMessage'
+                        ? (node['Rows Removed by Filter'] ?? 0) * node['Actual Loops'] : 0)
+                    + (node.Plans ?? []).reduce((total, child) => total + rejectedMessageRows(child), 0);
+                // EXPLAIN rounds per-loop averages. Allow one row of noise per candidate Discussion.
+                expect.soft(rejectedMessageRows(plan)).toBeLessThan(personal.length + 8);
+            }
+            expect.soft(profile.statements.filter(statement => /^\s*SELECT\b.*\bFROM\s+["`](?:public|main)["`]\.["`]DiscussionReadState["`]/is
+                .test(statement.sql))).toHaveLength(0);
             // The summary roster and page messages share one Account-profile read.
             expect(profile.statements.filter(statement => /FROM\s+["`](?:public|main)["`]\.["`]Account["`]/i.test(statement.sql)
                 && statement.sql.includes('avatar'))).toHaveLength(1);
@@ -572,7 +596,7 @@ export function discussionReadCostContracts() {
         expect(whole.value.discussions.flatMap(entry => entry.occurrences.map(row => row.message.id))).toEqual(expected.map(index => ids[index]));
         const cursorReads = measuredWhole.reads.filter(read => read.model === 'discussionReadState').length;
         console.info('DISCUSSION_READ_COST', JSON.stringify({ finding: 'D2', cursorReads }));
-        expect(cursorReads).toBe(1);
+        expect(cursorReads).toBe(0);
         await db.discussionReadState.update({ where: { discussionId_accountId: { discussionId, accountId: owner.id } }, data: { lastReadSeq: 4 } });
         const after = await readDiscussionAttention({ actorAccountId: owner.id, authentication, limit: 1 });
         expect(after).toMatchObject({ ok: true, value: { nextCursor: null, discussions: [{ occurrences: [{ message: { id: ids[4] } }] }] } });

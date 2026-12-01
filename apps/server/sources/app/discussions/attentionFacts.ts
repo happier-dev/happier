@@ -43,13 +43,14 @@ export async function readDiscussionAttention(input: Readonly<{
         const openState = JSON.stringify({ state: 'open' });
         const open = provider === 'sqlite' ? sql.sql`json(${disposition}) = ${openState}`
             : provider === 'mysql' ? sql.sql`${disposition} = CAST(${openState} AS JSON)`
-            : sql.sql`${disposition} = ${openState}::jsonb`;
+            // Match the partial-index predicate even in a generic prepared plan.
+            : sql.sql`${disposition} = '{"state":"open"}'::jsonb`;
         const candidateDiscussions = discussionCandidateIdsSql(input.actorAccountId, true, input.discussionId);
         const available = access.keylessDiscussionIds.length
             ? sql.sql`AND ids.id NOT IN (${sql.join(access.keylessDiscussionIds)})` : sql.empty;
         const fields = sql.sql`m.${name('id')} AS id, m.${name('discussionId')} AS ${name('discussionId')},
-            m.${name('createdAt')} AS ${name('createdAt')}`;
-        type Candidate = { id: string; discussionId: string; createdAt: Date | bigint | number };
+            m.${name('createdAt')} AS ${name('createdAt')}, c.${name('lastReadSeq')} AS ${name('lastReadSeq')}`;
+        type Candidate = { id: string; discussionId: string; createdAt: Date | bigint | number; lastReadSeq: number | bigint | null };
         const rows: Candidate[] = [];
         const discussionOrder = new Set<string>();
         let frontier = cursor;
@@ -80,6 +81,7 @@ export async function readDiscussionAttention(input: Readonly<{
                     WHERE ${discussionUnreadMessageAuthorSql(input.actorAccountId)} AND (${open}) IS NOT TRUE ${window}
                     UNION ALL
                     SELECT ${fields} FROM candidate_discussions d
+                    LEFT JOIN ${name('DiscussionReadState')} c ON c.${name('discussionId')} = d.id AND c.${name('accountId')} = ${input.actorAccountId}
                     JOIN ${name('DiscussionMessage')} m ON m.${name('discussionId')} = d.id
                     WHERE ${open} ${window}`;
             const candidates = await tx.$queryRaw<Candidate[]>(sql.sql`
@@ -118,8 +120,13 @@ export async function readDiscussionAttention(input: Readonly<{
         const docSourceAdmissions = new Map<string, DiscussionResult<void>>();
         const messageAdmissions = new Map<string, AdmittedDiscussionMessageRow>();
         const messageActors = new Map<string, DiscussionMessageActors>();
+        const readCursors = new Map<string, DiscussionCursorRow>();
+        for (const { discussionId, lastReadSeq } of page) {
+            if (lastReadSeq !== null) readCursors.set(discussionId, { discussionId, lastReadSeq: Number(lastReadSeq) });
+        }
         const summaries = await projectDiscussionsForViewerInTx(tx, { discussions: active, contexts, docSourceAdmissions, messageAdmissions,
-            viewerAccountId: input.actorAccountId, authentication: input.authentication, messages: selected, messageActors });
+            viewerAccountId: input.actorAccountId, authentication: input.authentication, messages: selected, messageActors,
+            readCursors: [...readCursors.values()] });
         if (!summaries.ok) return summaries;
         const readableGroups = await projectReadableMessageGroupsInTx(tx, { ...input, docSourceAdmissions, messageAdmissions, messageActors,
             groups: summaries.value.map(discussion => ({ discussionId: discussion.id, context: contexts.get(discussion.id)!,

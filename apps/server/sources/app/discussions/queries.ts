@@ -10,6 +10,7 @@ import { resolveDiscussionContextInTx, resolveDiscussionContextsInTx, discussion
     isDiscussionRecipientKeyPreparationRequiredInTx, isDiscussionCredentialCurrentInTx, readDiscussionTeamScopedIdsInTx, type DiscussionContext } from './access';
 import { buildDiscussionListCursorPredicate, decodeDiscussionListCursorV1, encodeDiscussionListCursorV1 } from './pagination';
 import { DISCUSSION_MESSAGE_SELECT, DISCUSSION_SELECT, loadDiscussionViewerFactsInTx, projectDiscussionAccountActorsInTx, projectDiscussionCapabilitiesV1, projectDiscussionMessageV1, projectDiscussionSummaryV1, validateDiscussionStoredContent, admitDiscussionStoredContent, admitDiscussionStoredMessage, type AdmittedDiscussionMessageRow, type DiscussionRow, type DiscussionMessageActors, type DiscussionMessageRow } from './projection';
+import type { DiscussionCursorRow } from './projection';
 import { discussionFailure, discussionSuccess, type DiscussionResult } from './serviceTypes';
 import { readDiscussionMessageDeliveriesByMessageIdInTx } from './deliveryProjection';
 import { prismaRuntime as sql } from '@/storage/prisma';
@@ -56,6 +57,7 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
     recipientKeyPreparationRequiredByDiscussionId?: ReadonlyMap<string, boolean>;
     messages?: readonly DiscussionMessageRow[];
     messageActors?: Map<string, DiscussionMessageActors>;
+    readCursors?: readonly DiscussionCursorRow[];
 }>): Promise<DiscussionResult<DiscussionSummaryV1[]>> {
     const firstMessages = new Map<string, DiscussionMessageV1 | null>();
     const unavailableLatestContent = new Set<string>();
@@ -77,7 +79,7 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
         knownMessages.set(row.discussionId, known);
     }
     const facts = await loadDiscussionViewerFactsInTx(tx, { viewerAccountId: input.viewerAccountId, discussions: input.discussions, tracked: true,
-        includeFirstMessage: input.anchorDocArtifactId !== undefined, messages: input.messages, messageAdmissions });
+        includeFirstMessage: input.anchorDocArtifactId !== undefined, messages: input.messages, messageAdmissions, readCursors: input.readCursors });
     for (const discussion of input.discussions) {
         const context = input.contexts.get(discussion.id), current = facts.get(discussion.id);
         if (!context || !current) return discussionFailure('discussion_invalid_content');
