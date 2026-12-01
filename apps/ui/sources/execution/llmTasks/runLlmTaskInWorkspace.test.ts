@@ -1,5 +1,6 @@
 import { beforeEach, it, expect, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 const { execute } = vi.hoisted(() => ({ execute: vi.fn() }));
@@ -75,6 +76,34 @@ it('preserves a failed Stop instead of reporting cancellation', async () => {
         instructions: 'Suggest a setup', intentInput: { input: { description: 'Bakery' } }, signal: controller.signal,
         onStarted: () => controller.abort(),
     })).toMatchObject({ ok: false, errorCode: 'machine_offline', error: 'The Machine is offline', runId: 'run_1', outcome: 'unknown' });
+});
+
+it('keeps the public Stop failure cause when the Action boundary rejects', async () => {
+    const controller = new AbortController();
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+        executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine_a' }),
+        executionRunStart: async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }),
+        executionRunWait: async () => ({ ok: false, code: 'cancelled' }),
+    }));
+    const failureCause = projectActionFailureCauseV1(
+        Object.assign(new Error('The Machine is offline'), { code: 'machine_offline' }),
+        'execution.run.rpc',
+    );
+    const failure = createActionExecuteFailureError({
+        ok: false, errorCode: 'machine_offline', error: 'The Machine is offline', failureCause,
+    });
+    execute.mockImplementation((...args: Parameters<typeof executor.execute>) =>
+        args[0] === 'execution.run.stop' ? Promise.reject(failure) : executor.execute(...args));
+
+    const result = await runLlmTaskInWorkspace({ host, choice: runner, resolvedRunner, task: 'deploy_suggestion',
+        intent: 'task', instructions: 'Suggest a setup', intentInput: { input: { description: 'Bakery' } }, signal: controller.signal,
+        onStarted: () => controller.abort(),
+    });
+
+    expect(result).toMatchObject({
+        ok: false, errorCode: 'machine_offline', error: 'The Machine is offline',
+        failureCause, runId: 'run_1', outcome: 'unknown', stopRefused: true,
+    });
 });
 
 it('starts nothing when the task was already cancelled', async () => {

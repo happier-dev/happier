@@ -1,6 +1,6 @@
 import { executionRunKindForIntent } from '@happier-dev/protocol/execution/runs/startRequest';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, type ExecutionRunError, type ExecutionRunGetResponse, type ExecutionRunStatus } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { readActionErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, readActionErrorCodeV1, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
@@ -20,7 +20,7 @@ export type LlmTaskRunStop = () => Promise<ActionExecuteResult | null>;
 
 export type LlmTaskRunResult =
     | { ok: true; terminal: ExecutionRunGetResponse }
-    | { ok: false; error: string; errorCode?: string; runId?: string; outcome?: 'pending' | 'unknown'; reason?: 'no_ready_agent' | 'no_matching_model'; unavailableAgents?: readonly LlmTaskRunnerUnavailableAgentV1[];
+    | { ok: false; error: string; errorCode?: string; failureCause?: ActionExecuteFailure['failureCause']; runId?: string; outcome?: 'pending' | 'unknown'; reason?: 'no_ready_agent' | 'no_matching_model'; unavailableAgents?: readonly LlmTaskRunnerUnavailableAgentV1[];
         /** The settled Run's own typed error (its runtime issue included), when the Run itself failed. */
         runError?: ExecutionRunError; stopRefused?: true };
 
@@ -35,12 +35,13 @@ function readObject(value: unknown): Record<string, unknown> | null {
 }
 
 function readActionError(
-    value: Extract<ActionExecuteResult, Readonly<{ ok: false }>>,
-): { ok: false; error: string; errorCode?: string } {
+    value: ActionExecuteFailure,
+): { ok: false; error: string; errorCode?: string; failureCause?: ActionExecuteFailure['failureCause'] } {
     return {
         ok: false,
         error: value.error,
         ...(typeof value.errorCode === 'string' ? { errorCode: value.errorCode } : {}),
+        ...(value.failureCause === undefined ? {} : { failureCause: value.failureCause }),
     };
 }
 
@@ -134,6 +135,8 @@ export async function runLlmTaskInWorkspace(params: Readonly<{
     const requestStop = (runId: string) => {
         accepted.stop ??= stopLlmTaskRun({ host: params.host, runId })
             .catch((error: unknown): ActionExecuteResult => {
+                const failure = parseActionExecuteFailure(error);
+                if (failure) return failure;
                 const errorCode = readActionErrorCodeV1(error) ??
                     (error instanceof Error && error.message === 'action_home_not_found' ? error.message : 'action_failed');
                 return { ok: false, error: errorCode, errorCode };
