@@ -254,9 +254,23 @@ function sendExternalActionCredentialScopeRefusal(reply: FastifyReply, request: 
     return sendExternalActionJson(reply, error.statusCode, { ...error.payload, authorizationRefusal });
 }
 
-/** The relay's typed refusal: the existing scope code plus the location that decided it. */
-function refuseRootRelay(authorizationRefusal: ExternalActionAuthorizationRefusalPhase) {
-    return { refusalCode: 'credential_scope_denied' as const, authorizationRefusal };
+type RootRelayAdmission = Readonly<{
+    kind: 'admitted';
+    principal: ExternalActionServerPrincipalV1;
+    authorization: NonNullable<ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>['executionAuthorization']>;
+    machineAdmission: NonNullable<Awaited<ReturnType<typeof readActiveMachineAdmissionInTx>>>;
+    authenticationEvidence: FastifyRequest['authTokenAuthenticationEvidence'];
+}>;
+
+type RootRelayRefusal = Readonly<{
+    kind: 'refused';
+    refusalCode: ExternalActionHttpErrorCode;
+    authorizationRefusal?: ExternalActionAuthorizationRefusalPhase;
+}>;
+
+/** The relay's typed refusal carries the existing scope code and the deciding phase. */
+function refuseRootRelay(authorizationRefusal: ExternalActionAuthorizationRefusalPhase): RootRelayRefusal {
+    return { kind: 'refused', refusalCode: 'credential_scope_denied', authorizationRefusal };
 }
 
 function sendExternalActionSubmittedUnknown(reply: FastifyReply, requestId: string | undefined,
@@ -322,7 +336,7 @@ function createRequestLifetime(
 async function readAdmittedTerminalSessionRelay(request: FastifyRequest, actionId: string,
     body: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>,
     root: ExternalActionExecutionAuthorizationBindingV1,
-    authorization: NonNullable<ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>['executionAuthorization']>) {
+    authorization: RootRelayAdmission['authorization']): Promise<RootRelayAdmission | RootRelayRefusal> {
     const requester = readExternalActionRequestPrincipal(request, actionId, body);
     if (!requester || requester === 'present_user_required' || !('authentication' in requester) || !('authentication' in root)
         || requester.authentication.kind !== 'account' || requester.authentication.tokenEpoch !== root.authentication.tokenEpoch) return refuseRootRelay('principal');
@@ -332,12 +346,12 @@ async function readAdmittedTerminalSessionRelay(request: FastifyRequest, actionI
         { actorAccountId: root.accountId, machineId: root.machineId }));
     if (!machineAdmission || machineAdmission.installationId !== root.installationId
         || machineAdmission.custodianAccountId !== root.custodianAccountId) return refuseRootRelay('machine_admission_after_principal');
-    return { principal, authorization, machineAdmission, authenticationEvidence: request.authTokenAuthenticationEvidence };
+    return { kind: 'admitted', principal, authorization, machineAdmission, authenticationEvidence: request.authTokenAuthenticationEvidence };
 }
 
 /** A previously admitted root re-enters only its same original request, without fresh caller claims. */
 async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, actionId: string,
-    body: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>) {
+    body: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>): Promise<RootRelayAdmission | RootRelayRefusal> {
     const authorization = body.executionAuthorization;
     if (!authorization || body.sessionActionOrigin || body.sessionActionSource || body.installationProof
         || body.workflowActionOrigin || body.managedContinuation || body.handoffContinuation || body.handoffPreflight) return refuseRootRelay('proof_shape');
@@ -389,11 +403,11 @@ async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, acti
     if (!principal) return refuseRootRelay('principal');
     const deployment = await readCurrentDeploymentRootEnvironmentAdmissionInTx(db, root, nativeAdmission, current.authenticationEvidence, principal.authority);
     if (!deployment.ok) return deployment.code && deployment.code !== 'credential_scope_denied'
-        ? { refusalCode: deployment.code } : refuseRootRelay('deployment_preparation');
+        ? { kind: 'refused', refusalCode: deployment.code } : refuseRootRelay('deployment_preparation');
     // A signed Account root proves credential provenance, not a higher
     // invocation authority than this authenticated request's lowering ceiling.
     const { kind: _kind, ...machineAdmission } = admission;
-    return { principal, authorization, machineAdmission, authenticationEvidence: current.authenticationEvidence };
+    return { kind: 'admitted', principal, authorization, machineAdmission, authenticationEvidence: current.authenticationEvidence };
 }
 
 /** Child phases retain the Home-issued root, never the submitting daemon's Account. */
@@ -1179,23 +1193,25 @@ export function registerExternalActionRoutes(
                 && (!wrapped.success || !wrapped.data.executionAuthorization)) {
                 return sendExternalActionCredentialScopeRefusal(reply, request, 'credential_action_admission');
             }
-            let principal = readExternalActionRequestPrincipal(request, request.params.actionId,
+            const requestPrincipal = readExternalActionRequestPrincipal(request, request.params.actionId,
                 wrapped.success ? wrapped.data : rawEnvelope?.success ? { envelope: rawEnvelope.data } : undefined);
-            if (principal === 'present_user_required') return sendExternalActionHttpError(reply, principal,
+            if (requestPrincipal === 'present_user_required') return sendExternalActionHttpError(reply, requestPrincipal,
                 wrapped.success ? wrapped.data.envelope.requestId : rawEnvelope?.success ? rawEnvelope.data.requestId : undefined);
+            let principal = requestPrincipal;
             // Which admission location refuses when no principal remains below.
             let refusal: ExternalActionAuthorizationRefusalPhase = principal ? 'principal' : 'credential_action_admission';
             let continuation: Awaited<ReturnType<typeof readManagedGuestContinuation>> = null;
-            let admittedRoot: Awaited<ReturnType<typeof readAdmittedRootRelay>> = null;
+            let admittedRoot: RootRelayAdmission | null = null;
             let workflowAdmission: WorkflowExternalActionAdmission | undefined;
             if (wrapped.success && wrapped.data.executionAuthorization) {
-                admittedRoot = await readAdmittedRootRelay(app, request, actionId.data, wrapped.data);
-                if (admittedRoot.refusalCode !== undefined) {
-                    return admittedRoot.authorizationRefusal === undefined
-                        ? sendExternalActionHttpError(reply, admittedRoot.refusalCode, wrapped.data.envelope.requestId)
-                        : sendExternalActionCredentialScopeRefusal(reply, request, admittedRoot.authorizationRefusal, wrapped.data.envelope.requestId);
+                const relay = await readAdmittedRootRelay(app, request, actionId.data, wrapped.data);
+                if (relay.kind === 'refused') {
+                    return relay.authorizationRefusal === undefined
+                        ? sendExternalActionHttpError(reply, relay.refusalCode, wrapped.data.envelope.requestId)
+                        : sendExternalActionCredentialScopeRefusal(reply, request, relay.authorizationRefusal, wrapped.data.envelope.requestId);
                 }
-                principal = admittedRoot?.principal ?? null;
+                admittedRoot = relay;
+                principal = relay.principal;
             } else if (principal && wrapped.success && wrapped.data.workflowActionOrigin) {
                 const installedWorkflow = await readInstalledWorkflowRequestPrincipal(actionId.data, wrapped.data, principal);
                 principal = installedWorkflow?.principal ?? null;
