@@ -25,7 +25,8 @@ let onStagedBundleRead: (() => void) | undefined;
 function restrictMemberFileReads(actual: typeof import('node:fs/promises')) {
   return {
     ...actual,
-    async open(path: Parameters<typeof actual.open>[0], flags?: string | number, mode?: number) {
+    async open(...args: Parameters<typeof actual.open>) {
+      const [path, flags] = args;
       if (boundary.identity.getStore() === 'member' && flags === 'r') {
         if (boundary.memberUnreadableRoots.some(root => String(path).startsWith(`${root}/`))) {
           boundary.phases.push('member_custodian_open_denied');
@@ -37,7 +38,7 @@ function restrictMemberFileReads(actual: typeof import('node:fs/promises')) {
           onStagedBundleRead?.();
         }
       }
-      return actual.open(path, flags, mode);
+      return actual.open(...args);
     },
   };
 }
