@@ -13,7 +13,10 @@
 @media (max-width: 520px) {
   .nav__ver { margin-left: 8px; padding: 0 8px 0 7px; }
   .nav__ver-more { display: none; }
-  .nav__cta { padding: 0 12px; margin-left: 2px; font-size: 13.5px; }
+  /* Phones: the wordmark leads the bar and the action is a compact pill, so the bar keeps its height and reads brand first */
+  .nav__brand img { height: 24px; }
+  .nav__cta { height: 32px; padding: 0 12px; margin-left: 2px; font-size: 13px; }
+  .nav__burger { width: 36px; height: 32px; }
   .nav__theme { width: 32px; margin-left: 0; }
   .labmode__now { display: none; }
   .labmode__btn { padding-right: 8px; gap: 4px; }

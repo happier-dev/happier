@@ -137,7 +137,7 @@ const copyBottom = () => { const f = frame.getBoundingClientRect(); const last =
 // The orbit's mark size, one per width class (the ring and the lane the limb leaves for it both read it).
 const orbitSize = (W) => (W < 700 ? 22 : W < 1100 ? 24 : 26);
 const sunrise = (W, H) => {
-  const F = H; const narrow = W < 700, below = copyBottom(), floor = F * (narrow ? 0.56 : 0.5);
+  const F = H; const narrow = W < 700, below = copyBottom(), floor = F * (narrow ? (state.logos === 'orbit' ? 0.4 : 0.56) : 0.5); // orbit on a phone: the planet follows the words, so a tall narrow frame shows the apps, not a band of planet
   const radius = (limb) => {
     const R = Math.max((F - limb) / HERO_PLANET.depth, narrow ? W * 0.92 : W * 0.3);
     // Float: the marks live beside the planet's shoulders, so a tall window keeps the disc from filling the frame's width.
@@ -220,11 +220,12 @@ function layoutHero() {
   const top = show < 1 ? fh - visible : (fh - groupH) / 2 + fh * 0.04;
   // The peek: how much of each device the first view shows, out of the room under the words (offsets ignore the scroll transform).
   const inst = $('#install'), room = fh - (heroCopy.offsetTop + inst.offsetTop + inst.offsetHeight);
-  // The resting pair follows the words, not the frame's foot: on a tall screen it stands a fixed lane under the words (room
-  // for the orbit and a band of the planet) and shows more of both apps; a short screen keeps its share of the room. Some of
-  // the window always stays below for the scroll's rise.
-  const lane = narrow ? 220 : 260;
-  const peek = clamp(Math.max(room * (narrow ? 0.42 : 0.36), room - lane), 0, visible * 0.85);
+  // The resting pair follows the words, not the frame's foot, so a tall screen shows more of both apps: on a phone-width frame
+  // it stands just under the orbit arc (the planet's limb plus a sliver of its face), on a wide one a fixed lane under the
+  // words. A short screen keeps its share of the room. The pair still reaches the frame's foot, and it always rests below
+  // where the scroll takes it, so the rise keeps its travel.
+  const g = stage.rest, restTop = narrow && g ? g.cy - g.R + 40 : fh - room + 260;
+  const peek = clamp(Math.max(room * (narrow ? 0.42 : 0.36), fh - restTop), 0, Math.min(groupH * 0.9, fh - top - 48));
   win = { w, top, visible, ar, peek }; scaleGlassRadius();
   root.style.setProperty('--rails-top', hero.offsetHeight + 'px');
   appwin.style.width = w.toFixed(1) + 'px';
@@ -334,7 +335,7 @@ const HEADS = {
 };
 const HEAD_KEYS = Object.keys(HEADS);
 let headMode = HH.mode; // decided by headline.js from ?head=, before paint
-const h1 = $('#hero-h'), hl = $('#hl'), hlRun = $('#hlRun'), hlName = $('#hlName'), leadEl = $('#lead'), agentEl = $('#agent'), h1Sr = h1.querySelector('.sr'); let ai = 0;
+const h1 = $('#hero-h'), hl = $('#hl'), hl2 = $('#hero-h .hl2'), hlRun = $('#hlRun'), hlName = $('#hlName'), leadEl = $('#lead'), agentEl = $('#agent'), h1Sr = h1.querySelector('.sr'); let ai = 0;
 const ruler = document.createElement('span'); ruler.setAttribute('aria-hidden', 'true'); ruler.style.cssText = 'position:absolute;visibility:hidden;white-space:pre;left:0;top:0'; hl.appendChild(ruler);
 const measure = (t) => { ruler.textContent = t; return ruler.getBoundingClientRect().width; };
 const phrase = () => HEADS[headMode].phrases[ai];
@@ -342,8 +343,8 @@ let hlWidths = null;
 // Phones may stack the line (the CSS owns the choice, `--hl-stack` on .hl), so the headline can be the hero's size instead
 // of shrinking every phrase to fit "Orchestrate teams of agents." on one line. A pair that fits the column stays on one line;
 // only a pair that cannot fit stacks, the lead over the varying words. When any phrase of this visit stacks, the line keeps
-// two rows for every phrase and a one-line pair sits on the lower row, against "Everywhere you go.": the headline's height
-// never changes between phrases and the pair always reads with its second line; the spare row is calm space under the eyebrow.
+// two rows for every phrase, so the headline's box never changes height; a one-line pair and "Everywhere you go." then sit
+// together in the middle of that box (half a row of space above and below), so neither gap reads as a hole.
 let hlStacked = false, hlAvail = 0, hlRows = 1;
 const pairWidths = (ph) => {
   hlWidths ??= new Map();
@@ -353,8 +354,10 @@ const pairWidths = (ph) => {
 };
 function placeName(ph) {
   const { lead, gap, w, fits } = pairWidths(ph), x = -(lead + gap + w) / 2, lh = hl.clientHeight / hlRows;
-  const yPair = hlRows === 2 ? lh : 0; // a one-line pair sits on the lower row
+  const centred = fits && hlRows === 2; // a one-line pair in a two-row box: the pair and line two centre in the box
+  const yPair = centred ? lh / 2 : 0;
   const [xRun, yRun, xName, yName] = fits ? [x, yPair, x + lead + gap, yPair] : [-lead / 2, 0, -w / 2, lh];
+  hl2.style.translate = centred ? `0 ${(-lh / 2).toFixed(2)}px` : ''; // `translate`, so the intro's own transform on line two stays separate
   hlRun.style.transform = `translate3d(${xRun.toFixed(2)}px, ${yRun.toFixed(2)}px, 0)`; hlName.style.transform = `translate3d(${xName.toFixed(2)}px, ${yName.toFixed(2)}px, 0)`;
   leadEl.style.width = (lead + 1).toFixed(2) + 'px'; agentEl.style.width = (w + 1).toFixed(2) + 'px';
 }
@@ -630,24 +633,26 @@ const desktopTarget = () => {
 };
 const desktopIcon = () => (platform === 'mac' ? 'apple' : platform === 'windows' ? 'windows' : 'monitor');
 const iconCanvas = (id, size = 24) => `<canvas data-mark="${id}" data-size="${size}" aria-hidden="true"></canvas>`;
-// While the alpha is not out (ALPHA_MODE, the site's one launch switch), the one primary action is joining the 0.3 Alpha (the
-// shared waitlist dialog, [data-open-waitlist]); the 0.2 downloads follow as the quieter "use 0.2 today" group, none filled.
-// After launch the visitor's own download leads again.
+// While the alpha is not out (ALPHA_MODE, the site's one launch switch), the one action is joining the 0.3 Alpha (the shared
+// waitlist dialog, [data-open-waitlist]), with one quiet link to the 0.2 site for anyone who came for the released app. The
+// download count stays out: it counts 0.2, and the proof row right under the hero already carries it. After launch the
+// visitor's own download leads again.
+const ZERO_TWO_SITE = 'https://happier.dev';
 function ctaHTML(place) {
-  const lead = !handheld && !ALPHA_MODE;
+  if (ALPHA_MODE) return `<div class="dla"><div class="dla__row"><div class="dlb dlb--lead"><button type="button" class="dlb__go" data-open-waitlist="home-${place}"><span>Join 0.3 Alpha</span></button></div></div><a class="dla__web" href="${ZERO_TWO_SITE}" target="_blank" rel="noopener">Looking for 0.2? Go to happier.dev ${ARROW}</a></div>`;
+  const lead = !handheld;
   const target = DESKTOP_PLATFORMS.find((p) => p.id === desktopTarget());
   const desktopLabel = OS_NAME[platform] ? `Download for ${OS_NAME[platform]}` : 'Download the desktop app';
   const desktop = `<div class="dlb${lead ? ' dlb--lead' : ''}">${target
     ? `<a href="${target.href}" data-dl-main>${iconCanvas(desktopIcon())}<span>${desktopLabel}</span></a>`
     : `<button type="button" class="dlb__go" data-dl-open="desktop">${iconCanvas(desktopIcon())}<span>${desktopLabel}</span></button>`}<button class="dlb__more" type="button" data-dl-open="desktop" aria-haspopup="menu" aria-expanded="false" aria-label="All desktop downloads">${CHEV}</button></div>`;
-  const store = `<div class="dlb${isMobileStore === 'app-store' && !ALPHA_MODE ? ' dlb--lead' : ''}"><a href="${APP_STORE_URL}" target="_blank" rel="noopener">${iconCanvas('apple')}<span>App Store</span></a></div>`;
-  const play = `<div class="dlb${isMobileStore === 'google-play' && !ALPHA_MODE ? ' dlb--lead' : ''}"><a href="${ANDROID_PLAY_URL}" target="_blank" rel="noopener">${iconCanvas('android')}<span>Google Play</span></a><button class="dlb__more" type="button" data-dl-open="android" aria-haspopup="menu" aria-expanded="false" aria-label="Other Android downloads">${CHEV}</button></div>`;
+  const store = `<div class="dlb${isMobileStore === 'app-store' ? ' dlb--lead' : ''}"><a href="${APP_STORE_URL}" target="_blank" rel="noopener">${iconCanvas('apple')}<span>App Store</span></a></div>`;
+  const play = `<div class="dlb${isMobileStore === 'google-play' ? ' dlb--lead' : ''}"><a href="${ANDROID_PLAY_URL}" target="_blank" rel="noopener">${iconCanvas('android')}<span>Google Play</span></a><button class="dlb__more" type="button" data-dl-open="android" aria-haspopup="menu" aria-expanded="false" aria-label="Other Android downloads">${CHEV}</button></div>`;
   const web = `<a class="dla__web" href="${WEB_APP_URL}" target="_blank" rel="noopener">Web app ${ARROW}</a>`;
   const cmd = platform === 'windows' ? INSTALL_COMMAND_WINDOWS : INSTALL_COMMAND_UNIX;
   // A phone needs its store; the desktop builds are a line away in #apps, and the command is for the computer that runs the agents.
   const row = handheld ? (platform === 'android' ? play : store) + web + `<a class="dla__web" href="#apps">All downloads ${ARROW}</a>` : desktop + store + play + web;
-  const alpha = ALPHA_MODE ? `<div class="dla__row"><div class="dlb dlb--lead"><button type="button" class="dlb__go" data-open-waitlist="home-${place}"><span>Join 0.3 Alpha</span></button></div></div><p class="dla__or">Or use 0.2 today</p>` : '';
-  return `<div class="dla${ALPHA_MODE ? ' dla--alpha' : ''}">${alpha}<div class="dla__row">${row}</div>
+  return `<div class="dla"><div class="dla__row">${row}</div>
     <div class="dla__foot"><span class="dla__cli">${handheld ? '<em>On your computer</em>' : ''}<b>$</b><span>${esc(cmd)}</span><button type="button" data-copy="${esc(cmd)}" aria-label="Copy the install command">${COPY_ICON}<span class="label">Copy</span></button></span>${place === 'hero' ? `<span class="dla__count" title="stats.happier.dev">${DOWNLOAD_TOTAL.toLocaleString('en')} downloads</span>` : ''}</div></div>`;
 }
 const NAV_ROWS = () => `<a role="menuitem" href="${APP_STORE_URL}" target="_blank" rel="noopener"><b>App Store</b><small>iPhone and iPad</small></a><a role="menuitem" href="${ANDROID_PLAY_URL}" target="_blank" rel="noopener"><b>Google Play</b><small>Android</small></a><a role="menuitem" href="${ANDROID_APK_URL}"><b>Android APK</b><small>Direct download</small></a><a role="menuitem" href="${WEB_APP_URL}" target="_blank" rel="noopener"><b>Web app</b><small>cloud.happier.dev</small></a>`;
