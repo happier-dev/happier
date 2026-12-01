@@ -6,7 +6,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { captureBuildInputFiles, readBuildInputDependencies } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
-import { readSourceComponentBuildInputs } from '../utils/fs/workspaceBuildInputs.mjs';
+import { readSourceComponentBuildInputs, readSourceUiVendoredPublicInputs } from '../utils/fs/workspaceBuildInputs.mjs';
 import { readCliPrivateSourceEntries, readWorkspacePackages } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { isPidAlive } from '../utils/proc/pids.mjs';
@@ -164,7 +164,7 @@ async function buildRevisionBase({ repoDir, baseDir, descriptor, preparePluginUi
     }
     await extractRevision({ repoDir, revision: descriptor.revision, outputDir: staging, archivePath });
     // Descriptors inventory the selected manifests on the Git controller.
-    // An authored-only bootstrap descriptor has no borrowed generated inputs;
+    // A full-tree descriptor has no component inventories;
     // inventory its extracted tree rather than consulting the moving checkout.
     const inputs = await Promise.all(BASE_COMPONENTS.map(component => descriptor.inputsByComponent?.[component]
       ?? readSourceComponentBuildInputs({ repoDir: staging, component })));
@@ -176,7 +176,9 @@ async function buildRevisionBase({ repoDir, baseDir, descriptor, preparePluginUi
     // ignored generated outputs survive there (the revision capture's rule).
     const shipped = await readDeclaredShippedPaths(staging, [...new Set(inputs.flatMap(input => input.workspaceDirs))]);
     const untracked = new Set(descriptor.untracked ?? []);
-    await captureBuildInputFiles({ sourceDir: repoDir, captureDir: staging, readPaths: async () => [...new Set(inputs.flatMap(input => input.files))]
+    await captureBuildInputFiles({ sourceDir: repoDir, captureDir: staging, readPaths: async () => [
+      ...inputs.flatMap(input => input.files), ...readSourceUiVendoredPublicInputs(repoDir),
+    ]
       .filter(path => !Object.hasOwn(descriptor.tree, path) && !Object.hasOwn(descriptor.overlay, path)
         && !untracked.has(path) && isRevisionKeptUntrackedPath(path, shipped)) });
     const workspaces = await readWorkspacePackages(staging);

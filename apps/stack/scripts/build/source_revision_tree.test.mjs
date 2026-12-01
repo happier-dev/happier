@@ -790,6 +790,40 @@ createRequire(import.meta.url)('prisma/build/index.js');
   assert.deepEqual(await readGeneratedClientFields(second.treeDir), { default: ['id', 'name'], sqlite: ['id', 'name'], mysql: ['id', 'name'] });
 });
 
+test('a fresh revision base carries only the host vendored UI public assets', async t => {
+  const { fixture, repoDir } = await createRevisionFixture(t);
+  const gitIn = (...args) => promisify(execFile)('git', ['-C', repoDir, ...args]);
+  const publicDir = join(repoDir, 'apps/ui/public');
+  const vendored = {
+    'monaco/vs/loader.js': 'self.monacoLoader = true;',
+    'pdfjs/6.4.299/pdf.worker.min.js': 'self.pdfWorker = true;',
+    'pdfjs/6.4.299/wasm/decoder.wasm': Buffer.from([0, 97, 115, 109]),
+  };
+  await mkdir(join(publicDir, 'monaco/vs'), { recursive: true });
+  await mkdir(join(publicDir, 'pdfjs/6.4.299/wasm'), { recursive: true });
+  await writeFile(join(repoDir, 'apps/ui/package.json'), JSON.stringify({ name: '@happier-dev/app' }));
+  await writeFile(join(repoDir, 'apps/ui/.gitignore'), 'public/monaco/\npublic/pdfjs/\npublic/ignored.js\n');
+  await gitIn('add', 'apps/ui/package.json', 'apps/ui/.gitignore');
+  await gitIn('commit', '--quiet', '-m', 'select the UI workspace');
+  await publishFixtureInstall(repoDir);
+  for (const [path, bytes] of Object.entries(vendored)) await writeFile(join(publicDir, path), bytes);
+  await writeFile(join(publicDir, 'ignored.js'), 'other ignored data');
+  await writeFile(join(publicDir, 'draft.html'), 'uncommitted public source');
+  const treesRoot = fixture.path('trees');
+  const revision = await resolveSourceTreeRevision({ repoDir, treesRoot, outputDir: fixture.path('descriptors') });
+  const tree = await prepareStackSourceRevisionTree({ repoDir, treesRoot, treeDir: fixture.path('stack/tree'),
+    descriptorPath: revision.descriptorPath });
+  for (const root of [tree.baseDir, tree.treeDir]) {
+    const capturedPublic = join(root, 'apps/ui/public');
+    for (const [path, bytes] of Object.entries(vendored)) {
+      assert.deepEqual(await readFile(join(capturedPublic, path)), Buffer.from(bytes));
+    }
+    for (const path of ['ignored.js', 'draft.html']) {
+      await assert.rejects(lstat(join(capturedPublic, path)), { code: 'ENOENT' });
+    }
+  }
+});
+
 // 2026-11-16: untracked authored files (other lanes' vault plugin, new migrations)
 // rode into reloads through a package's shipped `files` directories. A base keeps
 // only ignored generated outputs there, the same rule a revision capture applies.

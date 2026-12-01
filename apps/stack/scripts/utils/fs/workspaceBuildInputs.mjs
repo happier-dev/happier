@@ -30,6 +30,17 @@ export function isSourceGeneratedInput(path) {
     || UI_VENDORED_PUBLIC_ROOTS.some(root => path.startsWith(`${root}/`));
 }
 
+/** Inventory host-vendored assets independently of the selected Git tree. */
+export function readSourceUiVendoredPublicInputs(repoDir) {
+  return UI_VENDORED_PUBLIC_ROOTS.flatMap(root => {
+    const dir = join(repoDir, root);
+    if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return [];
+    return readdirSync(dir, { recursive: true, withFileTypes: true })
+      .filter(entry => entry.isFile())
+      .map(entry => relative(repoDir, join(entry.parentPath, entry.name)).split(sep).join('/'));
+  });
+}
+
 export function isSourceServerGeneratedInput(path) {
   return SERVER_GENERATED_INPUT_ROOTS.some(root => path.startsWith(`${root}/`));
 }
