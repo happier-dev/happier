@@ -37,6 +37,36 @@ describe('metric retained storage contracts',()=> {
    expect(refused).toBe(2);
   } finally { f.close(); }
  });
+ it('seeks across full predecessor pages without materializing the active predecessor groups again', async () => {
+  const f = await fixture();
+  try {
+   const metric = (series: number, at: number): NormalizedMetricPoint => ({
+    metricType: 'gauge', name: 'queue.depth', unit: '1',
+    dimensions: { queue: `${series}-${'x'.repeat(360)}` },
+    timeUnixNano: String(at * 1e6), value: String(at),
+   });
+   const series = Array.from({ length: 72 }, (_, index) => index);
+   const older = series.map(index => metric(index, index + 1));
+   const predecessors = series.map(index => metric(index, index + 101));
+   const window = series.map(index => metric(index, index + 201));
+   await f.store.write([...older, ...predecessors, ...window, metric(999, 150)].map(point => event('environment', point)));
+   let predecessorMaterializations = 0;
+   let acceptedPages = 0;
+   const store = createCaptureStore({ ...f.db, async query<T extends DaemonDatabaseRow>(statement: string, params?: readonly DaemonDatabaseValue[]) {
+    const plan = await f.db.query<{ detail: string }>(`EXPLAIN QUERY PLAN ${statement}`, params);
+    const rows = await f.db.query<T>(statement, params);
+    if (Buffer.byteLength(JSON.stringify(rows)) > limits.maximumResultBytes) {
+     throw Object.assign(new Error('Host result envelope exceeded'), { code: 'daemon_database_result_too_large' });
+    }
+    if (plan.some(row => row.detail === 'MATERIALIZE prior')) predecessorMaterializations += 1;
+    acceptedPages += 1;
+    return rows;
+   } }, () => {});
+   expect(await store.metricPoints({ worktree: 'environment', since: 175, until: 272 })).toEqual([...predecessors, ...window]);
+   expect(acceptedPages).toBeGreaterThan(3);
+   expect(predecessorMaterializations).toBe(1);
+  } finally { f.close(); }
+ });
  it('reads a page of histograms without a bucket query per point',async()=> {
   const f=await fixture();
   try {

@@ -144,31 +144,48 @@ export function createMetricStore(queryPage: <T extends DaemonDatabaseRow>(state
   },
   /** Includes each selected series' last pre-window sample for cumulative differencing. */
   async metricPoints(input:MetricPointsInput):Promise<readonly NormalizedMetricPoint[]> {
-   const filters=['worktree=?','at<=?','at>?'];
-   const params:DaemonDatabaseValue[]=[input.worktree,input.until,input.since];
+   const dimensions:string[]=[];
+   const dimensionValues:DaemonDatabaseValue[]=[];
    if (typeof input.name === 'string') {
-    filters.push('name=?');params.push(input.name);
+    dimensions.push('name=?');dimensionValues.push(input.name);
    } else if (input.name !== undefined) {
-    filters.push('name IN (SELECT value FROM json_each(?))');params.push(JSON.stringify(input.name));
+    dimensions.push('name IN (SELECT value FROM json_each(?))');dimensionValues.push(JSON.stringify(input.name));
    }
    for(const [column,value] of [['serviceName',input.serviceName],['serviceVersion',input.serviceVersion]] as const) {
-    if(value!==undefined){filters.push(`${column}=?`);params.push(value);}
+    if(value!==undefined){dimensions.push(`${column}=?`);dimensionValues.push(value);}
    }
+   const dimensionFilter = dimensions.length ? `AND ${dimensions.join(' AND ')}` : '';
+   const windowFilter = `worktree=? AND at<=? AND at>? ${dimensionFilter}`;
+   const windowParams = [input.worktree,input.until,input.since,...dimensionValues];
    const result:NormalizedMetricPoint[]=[];
    let cursor:{at:number;id:string}|undefined;
+   let readingWindow = false;
    let requested: number = limits.maximumResultRows;
    while(true) {
-    const cursorFilter=cursor?'AND (at,id)>(?,?)':'';
     const after=cursor?[cursor.at,cursor.id]:[];
-    // Predecessors sort before every window sample. Once the walk reaches a
-    // sample, continue directly on the indexed window.
-    const selected = cursor && cursor.at > input.since
-     ? await queryPage(`SELECT id,at,body FROM metricPoints WHERE ${filters.join(' AND ')} ${cursorFilter} ORDER BY at,id LIMIT ?`,
-      [...params,...after],requested)
-     : await queryPage(`WITH current AS (SELECT * FROM metricPoints WHERE ${filters.join(' AND ')}),
+    const continuingPrior = cursor !== undefined && !readingWindow;
+    // The first page may hold the complete result. If it fills with
+    // predecessors, seek the remaining predecessors in time order. Series
+    // identity already includes name, serviceName and serviceVersion.
+    const selected: Awaited<ReturnType<typeof queryPage>> = readingWindow
+     ? await queryPage(`SELECT id,at,body FROM metricPoints WHERE ${windowFilter} AND (at,id)>(?,?) ORDER BY at,id LIMIT ?`,
+      [...windowParams,...after],requested)
+     : continuingPrior
+     ? await queryPage(`SELECT id,at,body FROM metricPoints candidate
+WHERE worktree=? AND at<=? AND (at,id)>(?,?) ${dimensionFilter}
+AND NOT EXISTS (
+ SELECT 1 FROM metricPoints newer WHERE newer.worktree=candidate.worktree AND newer.series=candidate.series
+ AND newer.at<=? AND (newer.at,newer.id)>(candidate.at,candidate.id)
+)
+AND EXISTS (
+ SELECT 1 FROM metricPoints active WHERE active.worktree=candidate.worktree AND active.series=candidate.series
+ AND active.at>? AND active.at<=?
+)
+ORDER BY at,id LIMIT ?`,[input.worktree,input.since,...after,...dimensionValues,input.since,input.since,input.until],requested)
+     : await queryPage(`WITH current AS (SELECT * FROM metricPoints WHERE ${windowFilter}),
 prior AS (SELECT (SELECT previous.id FROM metricPoints previous WHERE previous.worktree=current.worktree AND previous.series=current.series AND previous.at<=? ORDER BY previous.at DESC,previous.id DESC LIMIT 1) AS id FROM current GROUP BY series),
 selected AS (SELECT id,at,body FROM current UNION ALL SELECT id,at,body FROM metricPoints WHERE worktree=(SELECT worktree FROM current LIMIT 1) AND id IN(SELECT id FROM prior))
-SELECT id,at,body FROM selected WHERE 1=1 ${cursorFilter} ORDER BY at,id LIMIT ?`,[...params,input.since,...after],requested);
+SELECT id,at,body FROM selected ORDER BY at,id LIMIT ?`,[...windowParams,input.since],requested);
     requested=selected.pageSize;
     // These rows have one producer; JSON and SQLite are the persistence boundary.
     const points = selected.rows.map(row => JSON.parse(String(row.body)) as NormalizedMetricPoint);
@@ -187,9 +204,15 @@ SELECT id,at,body FROM selected WHERE 1=1 ${cursorFilter} ORDER BY at,id LIMIT ?
        explicitBounds:buckets.filter(bucket=>bucket.bound!==null).map(bucket=>Number(bucket.bound))});
      } else result.push(point);
     }
-    if(selected.rows.length<selected.pageSize)break;
-    const last=selected.rows.at(-1)!;
-    cursor={at:Number(last.at),id:String(last.id)};
+    if(selected.rows.length<selected.pageSize) {
+     if (!continuingPrior) break;
+     readingWindow = true;
+    }
+    const last=selected.rows.at(-1);
+    if (last) {
+     cursor={at:Number(last.at),id:String(last.id)};
+     readingWindow ||= cursor.at > input.since;
+    }
    }
    return result;
   },
