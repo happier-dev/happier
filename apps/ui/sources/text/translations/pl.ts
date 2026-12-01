@@ -20447,6 +20447,8 @@ settingsSession: {
         environmentCreated: "Środowisko utworzone",
         deployCanceledTitle: "Nie wdrożono",
         deployCanceledBody: ({ name }: { name: string }) => `${name} jest zapisane. Wdróż je, gdy zechcesz.`,
+        /** A hand-off's quiet fact beside what stopped: the Environment exists by its name (R3 D4). */
+        deployEnvironmentSaved: ({ name }: { name: string }) => `${name} jest zapisane.`,
         partialProgressBody: "Ukończone kroki zostały zachowane. Przejdź do kroku, który wymaga uwagi.",
         openEnvironment: "Otwórz środowisko",
         createFailedTitle: "Nie udało się zapisać tego środowiska",

@@ -257,6 +257,28 @@ export function readPreparedPlatformResourceName(prepared: PreparedPlatformTarge
   return text(name) ? name : null;
 }
 
+/**
+ * What Setup's one press does with the prepared link, said once for its heading, press and result line: it creates a
+ * resource, configures the Git build of an existing one (the Protocol `existingResource` Create), or deploys to one
+ * that is ready. Resources are named by their name, never by a field label used as a noun (R3 D1, D7).
+ */
+export function describePreparedPlatformSetup(
+  prepared: PreparedPlatformTargetLink | null,
+  input: Readonly<{ platform: string; what: string }>,
+): Readonly<{ kind: 'create' | 'addBuild' | 'deploy'; heading: string | null; primary: string; result: string | null }> {
+  const resource = readPreparedPlatformResourceName(prepared, input.platform) ?? input.platform;
+  if (prepared?.kind === 'create' && prepared.providerCreate.existingResource === true) return {
+    kind: 'addBuild', heading: t('newApp.deploy.setupTitleAddBuild', { resource }),
+    primary: t('newApp.deploy.addBuildAndDeploy'), result: t('newApp.deploy.resultAddBuild', { resource, what: input.what }),
+  };
+  if (prepared?.kind === 'create') return {
+    kind: 'create', heading: null, primary: t('newApp.deploy.createAndDeploy'),
+    result: t('newApp.deploy.resultCreate', { resource, platform: input.platform, what: input.what }),
+  };
+  return { kind: 'deploy', heading: null, primary: t('newApp.deploy.deploy'),
+    result: prepared ? t('newApp.deploy.resultExisting', { resource, what: input.what }) : null };
+}
+
 /** How a prepared platform draft delivers code (Git integration or Upload), when it says; its deploy uses the same. */
 export function readPreparedPlatformSourceMethod(prepared: PreparedPlatformTargetLink | null): DeploymentSourceMethodV1 | undefined {
   if (!prepared) return undefined;

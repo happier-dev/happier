@@ -1080,7 +1080,7 @@ const deploymentPlatformLinkTranslations = {
     checkAgain: 'Sprawdź ponownie',
     link: ({ platform }) => `Połącz ${platform}`,
     ready: 'Gotowe do połączenia',
-    needsGit: 'Ten projekt nie widzi jeszcze Twojego repozytorium',
+    needsGit: ({ platform }) => `${platform} nie widzi jeszcze Twojego repozytorium`,
     needsGitBody: 'Daj mu dostęp, a potem sprawdź ponownie.',
     repositoryRequired: 'To źródło wymaga repozytorium',
     repositoryRequiredBody: 'Połącz repozytorium z tym źródłem, a następnie sprawdź ponownie.',

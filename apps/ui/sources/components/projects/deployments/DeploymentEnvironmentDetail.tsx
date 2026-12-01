@@ -1433,7 +1433,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                   onChange={(value) => { void chooseSourceMethod(value); }} />
                 {currentMethodCheck?.outcome === null ? <SurfaceStateCard size="line" kind="loading"
                   title={t('projects.deployments.platformLink.loading')} /> : currentMethodCheck?.outcome?.kind === 'ready' ? null
-                    : <DeploymentPlatformInspectState outcome={currentMethodCheck?.outcome ?? null}
+                    : <DeploymentPlatformInspectState platform={platform.title} outcome={currentMethodCheck?.outcome ?? null}
                       {...(props.onOpenRecoveryDestination ? { onOpenRecovery: props.onOpenRecoveryDestination } : {})} />}
               </ItemGroup> : null}
               {/* Serving now (lab `envOv` hero, owner 22:35Z): the address, the serving version's labelled cells and the

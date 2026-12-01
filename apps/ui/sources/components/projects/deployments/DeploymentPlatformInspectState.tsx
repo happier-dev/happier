@@ -10,7 +10,9 @@ import { readDeploymentRefusalRecovery } from './deploymentPresentation';
 import type { PlatformInspectOutcome } from './platformTargetLink';
 
 /** The sheet presents the plugin's settled inspection; it never decides prerequisites. */
-export function DeploymentPlatformInspectState({ outcome, refusal, onOpenRecovery }: Readonly<{
+export function DeploymentPlatformInspectState({ platform, outcome, refusal, onOpenRecovery }: Readonly<{
+  /** The platform's name: Git access is granted to its own Git app, so the line names it (R3 D5). */
+  platform: string;
   outcome: PlatformInspectOutcome | null;
   /** Create can need Git access before any provider resource exists. */
   refusal?: Readonly<{ code: string; details?: unknown }>;
@@ -26,7 +28,7 @@ export function DeploymentPlatformInspectState({ outcome, refusal, onOpenRecover
     : isRecord(gitRefusal?.details) && typeof gitRefusal.details.grantUrl === 'string' ? gitRefusal.details.grantUrl : null;
   if (outcome?.kind === 'needsGitAccess' || gitRefusal) return (
     <SurfaceStateCard testID="project-deployments.platform.needsGitAccess" size="line" kind="warning"
-      title={t('projects.deployments.platformLink.needsGit')}
+      title={t('projects.deployments.platformLink.needsGit', { platform })}
       reason={t('projects.deployments.platformLink.needsGitBody')}
       {...(gitRefusal ? { diagnosticCode: gitRefusal.code } : {})}
       {...(grantUrl ? { action: {

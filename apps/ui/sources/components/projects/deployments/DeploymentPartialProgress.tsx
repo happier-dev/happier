@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { presentActionFailureOutcome, type ApprovalFailureDiagnostics } from '@/components/tools/shell/approvals/approvalFailureOutcome';
@@ -33,16 +32,6 @@ export function DeploymentPartialProgress(props: Readonly<{
     { failureCause: props.failure.failureCause, machine: props.machine });
   const registry = recovery?.nextAction.destination === 'registryCredentials' ? recovery : null;
   const openProject = recovery?.nextAction.openProject;
-  const stepLabel = {
-    generation: t('projects.deployments.variablesTitle'),
-    repository: t('projects.deployments.settingsSections.moveToRepository.review'),
-    environment: t('projects.deployments.newEnvironment'),
-    target: t('projects.deployments.whereTitle'),
-    bindings: t('projects.deployments.variablesTitle'),
-    metadata: t('projects.deployments.tabSettings'),
-    domains: t('projects.deployments.tabDomains'),
-    deploy: t('projects.deployments.deploy'),
-  } satisfies Record<DeploymentPartialResult['phase'], string>;
   // The person's own Cancel on the deploy's review: nothing failed, the Environment is saved and deploys when they say.
   if (progress.phase === 'deploy' && isActionApprovalDeclinedErrorCode(props.failure.errorCode)) {
     return <ItemGroup testID={testID} header="none">
@@ -51,32 +40,35 @@ export function DeploymentPartialProgress(props: Readonly<{
         reason={t('projects.deployments.deployCanceledBody', { name: props.environmentTitle ?? t('projects.deployments.newEnvironment') })} />
     </ItemGroup>;
   }
-  return <>
-    <ItemGroup testID={testID}>
-      {progress.environmentId ? <Item title={t('projects.deployments.review.environment')}
-        subtitle={props.environmentTitle} showChevron={false} /> : null}
-      {progress.deployment && 'deploymentId' in progress.deployment ? <Item
-        title={deploymentStateLabel(progress.deployment.state)} showChevron={false} /> : null}
-      {progress.repositoryChange && 'worktree' in progress.repositoryChange && progress.repositoryChange.worktree ? <Item title={progress.repositoryChange.worktree.branchName}
-        subtitle={progress.repositoryChange.worktree.path} mode="info" /> : null}
-      {progress.repositoryChange?.headCommit ? <Item title={progress.repositoryChange.headCommit} mode="info" /> : null}
-      {progress.repositoryChange?.pullRequest ? <Item title={progress.repositoryChange.pullRequest.url}
-        onPress={() => { void requestOpenExternalUrl(progress.repositoryChange!.pullRequest!.url); }} /> : null}
-      {progress.savedSecrets.map(secret => <Item key={`${secret.phase}:${secret.name}`}
-        title={secret.name} subtitle={t('projects.deployments.variablesTitle')} showChevron={false} />)}
-    </ItemGroup>
-    <ItemGroup title={stepLabel[progress.phase]}>
-      <AttentionBanner testID={`${testID}.failed`} placement="inline" tone="danger"
-        title={t(progress.phase === 'domains' ? 'projects.deployments.domainChangeFailedTitle'
-          : progress.phase === 'deploy' ? 'projects.deployments.deployFailedTitle' : 'projects.deployments.settingChangeFailedTitle')}
-        description={registry?.remedy ?? outcome.reason ?? undefined}
-        action={recovery && openProject ? {
-          label: recovery.nextAction.label,
-          onPress: () => navigateToProjectOpen(buildProjectOpenRoute(openProject, 'clone')),
-        } : undefined}
-        details={outcome.technicalDetails.map(line => `${line.label}: ${line.value}`)} />
-      {registry && props.onOpenRecovery ? <Item testID={`${testID}.recovery`} title={registry.nextAction.label}
-        onPress={() => props.onOpenRecovery?.(registry.nextAction.destination)} /> : null}
-    </ItemGroup>
-  </>;
+  // One hand-off anatomy for every stop (R3 D4): the shared state line says what stopped, what to do and what exists
+  // (the Environment by its name), with its one next step and the technical cause behind Details. What else the
+  // producer made (a branch, a pull request, saved variables) stays listed under it.
+  const saved = progress.environmentId
+    ? t('projects.deployments.deployEnvironmentSaved', { name: props.environmentTitle ?? t('projects.deployments.newEnvironment') }) : null;
+  const remedy = registry?.remedy ?? outcome.reason ?? null;
+  const made = [
+    progress.deployment && 'deploymentId' in progress.deployment ? <Item key="deployment"
+      title={deploymentStateLabel(progress.deployment.state)} showChevron={false} /> : null,
+    progress.repositoryChange && 'worktree' in progress.repositoryChange && progress.repositoryChange.worktree ? <Item key="worktree"
+      title={progress.repositoryChange.worktree.branchName} subtitle={progress.repositoryChange.worktree.path} mode="info" /> : null,
+    progress.repositoryChange?.headCommit ? <Item key="commit" title={progress.repositoryChange.headCommit} mode="info" /> : null,
+    progress.repositoryChange?.pullRequest ? <Item key="pull" title={progress.repositoryChange.pullRequest.url}
+      onPress={() => { void requestOpenExternalUrl(progress.repositoryChange!.pullRequest!.url); }} /> : null,
+    ...progress.savedSecrets.map(secret => <Item key={`${secret.phase}:${secret.name}`}
+      title={secret.name} subtitle={t('projects.deployments.variablesTitle')} showChevron={false} />),
+  ].filter(Boolean);
+  const nextStep = recovery && openProject ? { label: recovery.nextAction.label, testID: `${testID}.failed.action`,
+    onPress: () => navigateToProjectOpen(buildProjectOpenRoute(openProject, 'clone')) }
+    : registry && props.onOpenRecovery ? { label: registry.nextAction.label, testID: `${testID}.recovery`,
+      onPress: () => props.onOpenRecovery?.(registry.nextAction.destination) } : undefined;
+  return <ItemGroup testID={testID} header="none">
+    <SurfaceStateCard testID={`${testID}.failed`} size="line" kind="error"
+      title={t(progress.phase === 'domains' ? 'projects.deployments.domainChangeFailedTitle'
+        : progress.phase === 'deploy' ? 'projects.deployments.deployFailedTitle' : 'projects.deployments.settingChangeFailedTitle')}
+      reason={[remedy, saved].filter(Boolean).join(' ') || undefined}
+      diagnosticCode={props.failure.errorCode ?? null}
+      diagnosticDetail={outcome.technicalDetails.map(line => `${line.label}: ${line.value}`).join('\n') || null}
+      {...(nextStep ? { action: nextStep } : {})} />
+    {made}
+  </ItemGroup>;
 }

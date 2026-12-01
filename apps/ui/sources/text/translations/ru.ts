@@ -20576,6 +20576,8 @@ settingsSession: {
         environmentCreated: "Окружение создано",
         deployCanceledTitle: "Не развёрнуто",
         deployCanceledBody: ({ name }: { name: string }) => `${name} сохранено. Разверните его, когда будете готовы.`,
+        /** A hand-off's quiet fact beside what stopped: the Environment exists by its name (R3 D4). */
+        deployEnvironmentSaved: ({ name }: { name: string }) => `${name} сохранено.`,
         partialProgressBody: "Завершённые шаги сохранены. Продолжите с шага, требующего внимания.",
         openEnvironment: "Открыть окружение",
         createFailedTitle: "Не удалось сохранить окружение",

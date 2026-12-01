@@ -843,9 +843,11 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         paddingLeft: 0,
         paddingRight: 0,
     },
+    // The card's own gap is the step between field rows; the rows add none, so label follows label at the lab's
+    // rhythm (lab dt12 ≈ 64 px at 1440; R3 D14).
     fieldCardRowPadding: {
-        paddingTop: theme.space.s6,
-        paddingBottom: theme.space.s6,
+        paddingTop: 0,
+        paddingBottom: 0,
     },
     // The field's label: the quiet line a read-only fact's label is (FieldLayout), above the field.
     fieldCardLabel: {

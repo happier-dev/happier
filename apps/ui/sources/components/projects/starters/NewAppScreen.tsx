@@ -943,11 +943,12 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     const target = deployFrame?.runsOn?.title ?? null;
     // Each deploy step asks its question as the step's own heading under the dialog's title band (lab deploy-target-step-1129
     // dt8–dt12: "Where should storefront run?", then Setup names what it makes); Back is the way to an earlier answer.
-    const newResource = deployFrame?.runsOn?.newResource ?? null;
+    const setupHeading = deployFrame?.runsOn?.heading ?? null;
     const [title, description] = deployStep === 'configure'
-      // Setup names what its press makes: a new resource in the platform's word for it (lab dt12 "A new Worker for storefront").
-      ? [name && newResource ? t('newApp.deploy.setupTitleNew', { resource: newResource, name })
-        : name && target ? t('newApp.deploy.setupTitle', { name, target: keepNewAppFactsTogether(target) }) : t('newApp.deploy.setupTitleUnnamed'), '']
+      // Setup says where the app goes, or what its press does when that is not a plain deploy ("Add a build trigger to
+      // field-guide", R3 D1); a field label is never a noun in it (R3 D7).
+      ? [setupHeading ?? (name && target ? t('newApp.deploy.setupTitle', { name, target: keepNewAppFactsTogether(target) })
+        : t('newApp.deploy.setupTitleUnnamed')), '']
       : [name ? t('newApp.deploy.whereTitle', { name }) : t('newApp.deploy.whereTitleUnnamed'), t('newApp.deploy.whereSub')];
     const repositoryName = deploySource.kind === 'repository' ? named ?? deploySource.projectName ?? null : null;
     const repositoryProject = deploySource.kind !== 'repository' ? null : deploySource.createdProjectName

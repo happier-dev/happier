@@ -1089,7 +1089,7 @@ const deploymentPlatformLinkTranslations = {
     checkAgain: 'Vérifier à nouveau',
     link: ({ platform }) => `Lier ${platform}`,
     ready: 'Prêt à lier',
-    needsGit: 'Ce projet ne voit pas encore votre dépôt',
+    needsGit: ({ platform }) => `${platform} ne voit pas encore votre dépôt`,
     needsGitBody: 'Donnez-lui l’accès, puis vérifiez à nouveau.',
     repositoryRequired: 'Cette source nécessite un dépôt',
     repositoryRequiredBody: 'Connectez un dépôt à cette source, puis vérifiez à nouveau.',

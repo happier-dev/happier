@@ -1068,7 +1068,7 @@ const deploymentPlatformLinkTranslations = {
     checkAgain: '再次檢查',
     link: ({ platform }) => `連結 ${platform}`,
     ready: '可以連結',
-    needsGit: '此專案還看不到你的儲存庫',
+    needsGit: ({ platform }) => `${platform} 還看不到你的儲存庫`,
     needsGitBody: '授予存取權限後再次檢查。',
     repositoryRequired: '此來源需要儲存庫',
     repositoryRequiredBody: '請為此來源連接儲存庫，然後重新檢查。',

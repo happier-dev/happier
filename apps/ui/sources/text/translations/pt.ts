@@ -20728,6 +20728,8 @@ settingsSession: {
         environmentCreated: "Ambiente criado",
         deployCanceledTitle: "Não implantado",
         deployCanceledBody: ({ name }: { name: string }) => `${name} está salvo. Implante quando quiser.`,
+        /** A hand-off's quiet fact beside what stopped: the Environment exists by its name (R3 D4). */
+        deployEnvironmentSaved: ({ name }: { name: string }) => `${name} está salvo.`,
         partialProgressBody: "As etapas concluídas foram mantidas. Continue na etapa que precisa de atenção.",
         openEnvironment: "Abrir ambiente",
         createFailedTitle: "Não foi possível salvar este ambiente",

@@ -85,6 +85,20 @@ describe('BaseModal (web)', () => {
         expect(contentStyle.alignItems).toBe('stretch');
     });
 
+    // R3 D3: a flow that keeps its top edge on a computer (Deploy an app) is still a bottom sheet on a phone: a short
+    // step (a hand-off) sits on the bottom edge like every other step, never hanging from the top over the tab bar.
+    it('keeps a phone sheet on the bottom edge when the same flow asks for the top placement on wide screens', async () => {
+        const { BaseModal } = await import('./BaseModal');
+        const screen = await renderBaseModalScreen(BaseModal, { webPlacement: 'top', placement: 'bottom' });
+
+        const container = findNodeWithStyle(screen, (style) => style.minHeight === '100%' && style.display === 'flex');
+        expect(flattenStyleProp(container?.props?.style).justifyContent).toBe('flex-end');
+        const { OverlayMotionFrame } = await import('@/components/ui/overlays/motion/overlayMotion');
+        const contentStyle = flattenStyleProp(screen.root.findByType(OverlayMotionFrame).props.style);
+        expect(contentStyle.flex).not.toBe(1);
+        expect(contentStyle.minHeight).not.toBe('100%');
+    });
+
     it('renders a plain web dialog shell instead of react-native Modal', async () => {
         const { BaseModal } = await import('./BaseModal');
         const screen = await renderBaseModalScreen(BaseModal);

@@ -129,7 +129,7 @@ export const workersPrepare: PreparationAction = { ...common, title: 'Prepare th
         details: { phase: 'link', requiredDraftPath: 'triggerUuid', remedy: 'Choose a build trigger in More settings.' } });
       // The Worker has no Git build yet: the same reviewed Create adds its trigger to this exact Worker.
       throw new PluginError({ code: 'cloudflare_worker_build_trigger_missing', details: { phase: 'link',
-        remedy: 'This Worker has no Git build trigger. Deploy adds one for the production branch.',
+        remedy: 'This Worker has no Git build trigger yet. The one added here builds the production branch on each push.',
         createRecovery: { kind: 'create', fields: [workerBuildTokenChoicePath], providerCreate: {
           existingResource: true, resourceName: environment.scriptName,
           providerIdentity: { providerAccountId: accountId, providerResourceId: workerTag,

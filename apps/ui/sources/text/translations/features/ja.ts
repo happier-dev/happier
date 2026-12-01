@@ -1078,7 +1078,7 @@ const deploymentPlatformLinkTranslations = {
     checkAgain: 'もう一度確認',
     link: ({ platform }) => `${platform} をリンク`,
     ready: 'リンクできます',
-    needsGit: 'このプロジェクトはまだリポジトリにアクセスできません',
+    needsGit: ({ platform }) => `${platform} はまだリポジトリにアクセスできません`,
     needsGitBody: 'アクセスを許可してから、もう一度確認してください。',
     repositoryRequired: 'このソースにはリポジトリが必要です',
     repositoryRequiredBody: 'このソースにリポジトリを接続してから、もう一度確認してください。',

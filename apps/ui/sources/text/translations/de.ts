@@ -20715,6 +20715,8 @@ settingsSession: {
             environmentCreated: "Umgebung erstellt",
             deployCanceledTitle: "Nicht bereitgestellt",
             deployCanceledBody: ({ name }: { name: string }) => `${name} ist gespeichert. Stelle es bereit, wenn du so weit bist.`,
+            /** A hand-off's quiet fact beside what stopped: the Environment exists by its name (R3 D4). */
+            deployEnvironmentSaved: ({ name }: { name: string }) => `${name} ist gespeichert.`,
             partialProgressBody: "Abgeschlossene Schritte bleiben erhalten. Fahre mit dem Schritt fort, der Aufmerksamkeit erfordert.",
             openEnvironment: "Umgebung öffnen",
             createFailedTitle: "Umgebung konnte nicht gespeichert werden",

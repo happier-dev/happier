@@ -1089,7 +1089,7 @@ const deploymentPlatformLinkTranslations = {
     checkAgain: 'Torna a comprovar',
     link: ({ platform }) => `Enllaça ${platform}`,
     ready: 'A punt per enllaçar',
-    needsGit: 'Aquest projecte encara no veu el teu repositori',
+    needsGit: ({ platform }) => `${platform} encara no veu el teu repositori`,
     needsGitBody: 'Dona-li accés i torna a comprovar.',
     repositoryRequired: 'Aquesta font necessita un repositori',
     repositoryRequiredBody: 'Connecta un repositori a aquesta font i torna a comprovar.',

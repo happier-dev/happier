@@ -20622,6 +20622,8 @@ settingsSession: {
         environmentCreated: "Entorno creado",
         deployCanceledTitle: "No desplegado",
         deployCanceledBody: ({ name }: { name: string }) => `${name} está guardado. Despliégalo cuando quieras.`,
+        /** A hand-off's quiet fact beside what stopped: the Environment exists by its name (R3 D4). */
+        deployEnvironmentSaved: ({ name }: { name: string }) => `${name} está guardado.`,
         partialProgressBody: "Se conservan los pasos completados. Continúa con el paso que necesita atención.",
         openEnvironment: "Abrir entorno",
         createFailedTitle: "No se pudo guardar este entorno",

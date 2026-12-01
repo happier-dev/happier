@@ -78,7 +78,8 @@ export type DeploymentPlatformLinkCopy = Readonly<{
   checkAgain: string;
   link: (params: { platform: string }) => string;
   ready: string;
-  needsGit: string;
+  /** The platform's own Git app is the grant that is missing, so the platform is named, never "this project". */
+  needsGit: (params: { platform: string }) => string;
   needsGitBody: string;
   repositoryRequired: string;
   repositoryRequiredBody: string;
@@ -188,7 +189,7 @@ export const deploymentPlatformLinkTranslations = {
     checkAgain: 'Check again',
     link: ({ platform }) => `Link ${platform}`,
     ready: 'Ready to link',
-    needsGit: 'This project can’t see your repository yet',
+    needsGit: ({ platform }) => `${platform} can’t see your repository yet`,
     needsGitBody: 'Give it access, then check again.',
     repositoryRequired: 'This Source needs a repository',
     repositoryRequiredBody: 'Connect a repository to this Source, then check again.',

@@ -1212,7 +1212,7 @@ export function DeploymentPlatformTargetEditor(
                 title={reviewMissing} />
             ) : null}
             {/* One cause, one message: a failed choices read is the sheet's message, not a stale Check result too. */}
-            {drawn.failure || createRecovery || (autoCheck && outcome?.kind === 'ready') ? null : <DeploymentPlatformInspectState outcome={outcome}
+            {drawn.failure || createRecovery || (autoCheck && outcome?.kind === 'ready') ? null : <DeploymentPlatformInspectState platform={target?.title ?? ''} outcome={outcome}
               {...(props.onOpenRecoveryDestination ? { onOpenRecovery: (destination: DeploymentFailureRecoveryDestinationV1) => {
                 onClose();
                 props.onOpenRecoveryDestination?.(destination);
@@ -1247,7 +1247,7 @@ export function DeploymentPlatformTargetEditor(
           }} />
         </ItemGroup> : null}
         {linkRefused?.code === 'needsGitAccess' ? (
-          <DeploymentPlatformInspectState outcome={null} refusal={linkRefused} />
+          <DeploymentPlatformInspectState platform={target?.title ?? ''} outcome={null} refusal={linkRefused} />
         ) : linkRefused ? (
           <SurfaceStateCard
             testID="project-deployments.platform.linkRefused"

@@ -20536,6 +20536,8 @@ settingsSession: {
         environmentCreated: "環境を作成しました",
         deployCanceledTitle: "デプロイしていません",
         deployCanceledBody: ({ name }: { name: string }) => `${name} は保存されています。準備ができたらデプロイしてください。`,
+        /** A hand-off's quiet fact beside what stopped: the Environment exists by its name (R3 D4). */
+        deployEnvironmentSaved: ({ name }: { name: string }) => `${name} は保存されています。`,
         partialProgressBody: "完了した手順は保持されています。対応が必要な手順を続けてください。",
         openEnvironment: "環境を開く",
         createFailedTitle: "この環境を保存できませんでした",

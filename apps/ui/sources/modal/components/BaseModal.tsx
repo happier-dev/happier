@@ -333,7 +333,8 @@ export function BaseModal({
             display: 'contents',
         } as unknown as ViewStyle;
 
-        const topPlacementContentStyle = webPlacement === 'top'
+        // The top placement keeps a centred card's top edge; a phone sheet stays on the bottom edge (R3 D3).
+        const topPlacementContentStyle = webPlacement === 'top' && placement === 'center'
             ? ({
                 flex: 1,
                 minHeight: '100%',

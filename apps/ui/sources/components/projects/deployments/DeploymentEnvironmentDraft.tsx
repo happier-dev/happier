@@ -108,7 +108,7 @@ import { FieldCardRowsContext } from '@/components/ui/lists/listPresentation';
 import { deployersLabel } from './DeploymentDeployerFields';
 import { DeploySetupPlaceSwitcher } from './DeploySetupPlaceSwitcher';
 import { describeDeploymentPlatformRefusal } from './deploymentPlatformRefusal';
-import { buildPlatformTargetCreateLinkInput, buildPlatformTargetLinkInput, readPreparedPlatformAccount, readPreparedPlatformResourceName,
+import { buildPlatformTargetCreateLinkInput, buildPlatformTargetLinkInput, describePreparedPlatformSetup, readPreparedPlatformAccount, readPreparedPlatformResourceName,
   readPreparedPlatformSourceMethod, type PreparedPlatformTargetLink } from './platformTargetLink';
 import type { readDeploymentPlatformTargets } from './platformTargetLink';
 import {
@@ -202,7 +202,8 @@ export type DeploymentDraftFrame = Readonly<{
   /** The answered Where: a platform's name (and its plugin, for its mark) or the Machine's. */
   runsOn: Readonly<{ kind: 'machine' | 'platform'; title: string | null; pluginId?: string | null;
     /** The platform's own word for what Setup's press makes new ("Worker"), once that is the answer. */
-    newResource?: string | null }> | null;
+    /** Setup's heading when the press does something other than deploy to the place (adds a build trigger, R3 D1). */
+    heading?: string | null }> | null;
   /** The Project's repository and branch, once its Source is read. */
   source: Readonly<{ title: string; note: string | null; repository?: boolean }> | null;
   appName: string | null;
@@ -833,18 +834,22 @@ export const DeploymentEnvironmentDraft = React.memo(
       setPrepared(null);
       setFormStep('where');
     });
-    // What Setup's press makes new, in the platform's word for it (lab dt12 "Create Worker and deploy").
-    const newResourceNoun = onPlatform && platformProvider?.kind === 'create' ? platformTarget?.create?.resourceField?.label ?? null : null;
+    const sourceTitle = source ? source.name : props.catalogApp?.title ?? null;
+    const appName = source?.name ?? (projectSelection && 'newProject' in projectSelection ? projectSelection.newProject.name.trim() || null : null);
+    const resultWhat = branch ?? appName ?? sourceTitle ?? '';
+    // What Setup's one press does with the prepared link: its heading, press and result line say it once (R3 D1, D7).
+    const platformSetup = onPlatform && platformTarget
+      ? describePreparedPlatformSetup(platformProvider, { platform: platformTarget.title, what: resultWhat }) : null;
+    // A Machine target that is not set up to host deploys cannot take this one yet: Deploy waits for its setup (R3 D9).
+    const hostWaitsForSetup = stepped && !onPlatform && chosen !== null && Boolean(host.setup) && host.readiness !== 'ready';
     const primary = draftStep === 'where'
       ? { title: t('common.continue'), disabled: !whereReady, loading: false, testID: 'project-deployments.draft.continue' }
       : draftStep === 'configure'
         // Named by what it does: it creates what is new, then deploys (dt8 "Create Worker and deploy" / "Deploy").
         ? { title: reviewingCheckout || checkoutLocation.request ? t('projects.open.submit') : createOutcomeUnknown || partial ? saveAction.title
-            : onPlatform && platformProvider?.kind === 'create'
-              ? newResourceNoun ? t('newApp.deploy.createResourceAndDeploy', { resource: newResourceNoun }) : t('newApp.deploy.createAndDeploy')
-              : t('newApp.deploy.deploy'),
+            : platformSetup?.primary ?? t('newApp.deploy.deploy'),
           disabled: checkoutLocation.request ? !checkoutLocation.input
-            : saveAction.disabled || (setupWaitsForMachine && !partial && !createOutcomeUnknown && !stepReview),
+            : saveAction.disabled || ((setupWaitsForMachine || hostWaitsForSetup) && !partial && !createOutcomeUnknown && !stepReview),
           loading: !checkoutLocation.request && saveAction.loading, testID: 'project-deployments.draft.deploy' }
         : draftStep === 'deploying' ? { title: t('common.done'), disabled: false, loading: false, testID: 'project-deployments.draft.done' }
         : { title: saveAction.title, disabled: saveAction.disabled, loading: saveAction.loading, testID: saveAction.testID };
@@ -853,17 +858,15 @@ export const DeploymentEnvironmentDraft = React.memo(
     const runsOnPluginId = onPlatform && platformTarget ? platformTarget.pluginId : null;
     // A saved Source carries no checkout path or Machine, so the summary names it by its name alone (journey-deploy:
     // "name ~/path on Machine" belongs to a local checkout, which this draft is not given).
-    const sourceTitle = source ? source.name : props.catalogApp?.title ?? null;
     // A catalog app has no saved Source yet; the summary names the app and where it comes from (journey-deploy catWhere).
     // A repository Source says where its code lives (jdF-where's quiet note after the name); the name already says which.
     const sourceNote = !source && props.catalogApp ? t('newApp.deploy.catalogSourceNote')
       : source?.repository?.provider.displayName ?? null;
     const sourceIsRepository = source?.repository != null;
-    const appName = source?.name ?? (projectSelection && 'newProject' in projectSelection ? projectSelection.newProject.name.trim() || null : null);
     const frame = React.useMemo((): DeploymentDraftFrame => ({
       step: draftStep,
       runsOn: runsOnKind ? { kind: runsOnKind, title: runsOnTitle, ...(runsOnPluginId ? { pluginId: runsOnPluginId } : {}),
-        ...(newResourceNoun ? { newResource: newResourceNoun } : {}) } : null,
+        ...(platformSetup?.heading ? { heading: platformSetup.heading } : {}) } : null,
       waitingFor: whereWaitingFor ?? configureWaitingFor,
       source: sourceTitle ? { title: sourceTitle, note: sourceNote, ...(sourceIsRepository ? { repository: true } : {}) } : null,
       appName,
@@ -875,7 +878,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       secondary: handoff && handoffPhase.phase !== 'deploying' ? { title: t('projects.deployments.openEnvironment'),
         testID: 'project-deployments.draft.openEnvironment', press: openHandoffEnvironment } : null,
       press: pressStep, back: backStep, toWhere,
-    }), [handoff, handoffPhase, openHandoffEnvironment, draftStep, runsOnKind, runsOnTitle, runsOnPluginId, newResourceNoun, whereWaitingFor, configureWaitingFor, sourceTitle, sourceNote, sourceIsRepository, appName, partial, createOutcomeUnknown, refusal, primary.title, primary.disabled,
+    }), [handoff, handoffPhase, openHandoffEnvironment, draftStep, runsOnKind, runsOnTitle, runsOnPluginId, platformSetup?.heading, whereWaitingFor, configureWaitingFor, sourceTitle, sourceNote, sourceIsRepository, appName, partial, createOutcomeUnknown, refusal, primary.title, primary.disabled,
       primary.loading, primary.testID, pressStep, backStep, toWhere]);
     const stepsHost = React.useRef(props.steps);
     stepsHost.current = props.steps;
@@ -929,7 +932,8 @@ export const DeploymentEnvironmentDraft = React.memo(
       && refusal?.kind === 'refused' ? refusal : null;
     // Create and link-existing refusals are named by what was asked of the platform (taken name, already linked).
     const platformRefusalCopy = platformRefusal && platformTarget ? describeDeploymentPlatformRefusal({
-      platform: platformTarget.title, resource: platformProvider?.kind === 'existing' ? 'existing' : 'create',
+      platform: platformTarget.title, resource: platformProvider?.kind === 'existing' ? 'existing' : platformSetup?.kind === 'addBuild' ? 'addBuild' : 'create',
+      name: readPreparedPlatformResourceName(platformProvider, platformTarget.title) ?? platformTarget.title,
       code: platformRefusal.code, ...(platformRefusal.failure?.failureCause ? { cause: platformRefusal.failure.failureCause } : {}),
     }) : null;
     // The shared deployment failure presenter gives the reason (any refusal but a taken name) and the technical details.
@@ -966,15 +970,18 @@ export const DeploymentEnvironmentDraft = React.memo(
               description={t('projects.deployments.createApprovalBody')}
             />
           ) : platformRefusal?.code === 'needsGitAccess' ? (
-            <DeploymentPlatformInspectState outcome={null} refusal={{ code: platformRefusal.code, details: platformRefusal.failure?.details }} />
+            <DeploymentPlatformInspectState platform={platformTarget?.title ?? ''} outcome={null} refusal={{ code: platformRefusal.code, details: platformRefusal.failure?.details }} />
           ) : platformRefusal && platformRefusalCopy ? (
-            <AttentionBanner
+            // The hand-off's one anatomy (R3 D4): the shared state line, as the Git-access and deploy stops use.
+            <SurfaceStateCard
               testID="project-deployments.draft.refused"
-              tone="danger"
+              size="line"
+              kind="error"
               title={platformRefusalCopy.title}
-              description={platformRefusalCopy.specific ? platformRefusalCopy.description
+              reason={platformRefusalCopy.specific ? platformRefusalCopy.description
                 : platformOutcome?.reason ?? platformRefusalCopy.description}
-              details={platformOutcome ? platformOutcome.technicalDetails.map(line => `${line.label}: ${line.value}`) : [platformRefusal.code]}
+              diagnosticCode={platformRefusal.code}
+              diagnosticDetail={platformOutcome ? platformOutcome.technicalDetails.map(line => `${line.label}: ${line.value}`).join('\n') || null : null}
             />
           ) : refusal && refusal.kind === 'refused' ? (
             <AttentionBanner
@@ -1177,12 +1184,15 @@ export const DeploymentEnvironmentDraft = React.memo(
     // Setup's first deploy to a fresh Machine (lab deploy-target-step r4/r5): one calm line names the prerequisite and its
     // one action; the recipe's own questions open behind that action, never as a form at rest under the map.
     const hostSetupAtRest = stepped && !hostSetupOpen && hostNeedsReview && Boolean(host.setup);
-    const hostBlocks = hostSetupAtRest && chosen ? (
-          <SurfaceStateCard testID="project-deployments.draft.hostNeedsSetup" size="line" kind="unavailable"
-            title={t('projects.deployments.platformLink.hostNeedsSetup')}
+    // A fresh Machine's one calm line: what it lacks and its way on, right after the sentence, under the Machine it is
+    // about in the place's card (R3 D9, D15). Its own setup glyph, not the cloud of an unreachable service.
+    const hostNeedsSetupLine = hostSetupAtRest && chosen ? (
+          <SurfaceStateCard testID="project-deployments.draft.hostNeedsSetup" size="line" kind="unavailable" iconName="wrench"
+            lineLayout="after" title={t('projects.deployments.platformLink.hostNeedsSetup')}
             action={{ label: t('projects.deployments.platformLink.hostSetupAction', { machine: machineName(chosen.id) }),
               onPress: () => setHostSetupOpen(true), testID: 'project-deployments.draft.hostSetup.open' }} />
-    ) : <>
+    ) : null;
+    const hostBlocks = hostNeedsSetupLine ? null : <>
           {/* Unknown readiness opens the Machine setup owner; a confirmed setup need can review its recipe here.
               A Machine that is not answering is unknown because of that cause, which its own notice already says. */}
           {hostNeedsReview && chosen ? (
@@ -1284,6 +1294,20 @@ export const DeploymentEnvironmentDraft = React.memo(
                   onChangeText={setComposeDocument} multiline growWithText monospace autoCapitalize="none" autoComplete="off" />}
               />
             ) : <>
+            {/* The branch is the code's second fact, after the repository and before how it is built (lab dt10-m-setup). */}
+            <ProjectRefSelect
+              testID="project-deployments.draft.ref"
+              title={t('projects.deployments.branch')}
+              value={ref}
+              defaultLabel={
+                defaultBranch
+                  ? t('projects.deployments.branchDefault', { ref: defaultBranch })
+                  : t('projects.deployments.branchChoose')
+              }
+              defaultIsPrompt={!defaultBranch}
+              compact={props.phone && !stepped}
+              onChange={setRef}
+            />
             {!onPlatform && source?.repository ? <SegmentedChoiceItem
               title={t('projects.deployments.preparation.railpack.buildStrategy')}
               testIDPrefix="project-deployments.draft.buildStrategy" value={repositoryBuild} onChange={setRepositoryBuild}
@@ -1310,19 +1334,6 @@ export const DeploymentEnvironmentDraft = React.memo(
                 return text.trim();
               }}
             />}
-            <ProjectRefSelect
-              testID="project-deployments.draft.ref"
-              title={t('projects.deployments.branch')}
-              value={ref}
-              defaultLabel={
-                defaultBranch
-                  ? t('projects.deployments.branchDefault', { ref: defaultBranch })
-                  : t('projects.deployments.branchChoose')
-              }
-              defaultIsPrompt={!defaultBranch}
-              compact={props.phone && !stepped}
-              onChange={setRef}
-            />
             {/* The agent entries are one row of What runs: its title says what they do, the two entries are its buttons,
                 beneath it on a phone (DESIGN-ACCEPT-2 C7: they were two centred sparkle links under Branch). */}
             {/* It says what gets set up and stands only while the repository has no Compose file it can see; Prepare is
@@ -1474,19 +1485,16 @@ export const DeploymentEnvironmentDraft = React.memo(
     const placeMachine = !onPlatform || setupWaitsForMachine;
     // Setup's result (lab dt11): one line saying what the press makes and then deploys, with Details beside it: the
     // facts that only Confirm used to carry (the build runtime, which Machine builds or reaches the platform).
-    const resultWhat = branch ?? appName ?? sourceTitle ?? '';
     const resultResource = onPlatform && platformTarget ? readPreparedPlatformResourceName(platformProvider, platformTarget.title) ?? platformTarget.title : null;
     const resultLine = !onPlatform ? chosen ? t('newApp.deploy.resultMachine', { machine: machineName(chosen.id), what: resultWhat }) : null
-      : platformTarget && platformProvider && resultResource ? platformProvider.kind === 'create'
-        ? t('newApp.deploy.resultCreate', { resource: resultResource, platform: platformTarget.title, what: resultWhat })
-        : t('newApp.deploy.resultExisting', { resource: resultResource, what: resultWhat })
-      : null;
+      : platformSetup?.result ?? null;
     // Details (lab dt12 cf-details): the facts behind the line, one label column, values on one edge. The Machine a platform
     // is reached from and an upload's build Machine are named here, never as rows at rest on the cards.
     const detailRows: ReadonlyArray<Readonly<{ key: string; label: string; value: React.ReactNode }>> = [
       ...(reviewRuntime ? [{ key: 'runtime', label: t('newApp.deploy.detailsRuntime'), value: <FieldValue
         value={`${reviewRuntime.name} ${reviewRuntime.version}`} note={`${reviewRuntime.tool} ${reviewRuntime.toolVersion} · ${reviewRuntime.pin}`} /> }] : []),
-      ...(chosen && (!onPlatform || codeMachine) ? [{ key: 'builtOn', label: t('newApp.deploy.detailsBuiltOn'),
+      // The result line already names a Machine target's Machine; only an upload's build Machine is a fact here (R3 D9).
+      ...(chosen && codeMachine ? [{ key: 'builtOn', label: t('newApp.deploy.detailsBuiltOn'),
         value: <FieldValue value={machineName(chosen.id)} /> }] : []),
       ...(onPlatform && platformTarget ? [{ key: 'billing', label: t('newApp.deploy.detailsBilling'),
         value: <DeployWherePlatformFooter lifetime={props.lifetime} target={platformTarget} testID="project-deployments.draft.result.billing" /> }] : []),
@@ -1572,6 +1580,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                   title: target.title, pluginId: target.pluginId, plans: target.plans ?? [] })), 'project-deployments.draft.map.comparePlans')} />
             </View>
             {placeMachine ? (machineEmpty ?? controllerField) : null}
+            {placeMachine ? hostNeedsSetupLine : null}
             {onPlatform ? platformEditor : null}
             </FieldCardRowsContext.Provider>
           </View>
@@ -1619,6 +1628,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         <View style={handedOffRefused || checkoutLocation.request ? styles.hiddenStep : null}>
         {/* Setup is the map (lab deploy-target-step-1129 dt9–dt12): what deploys, beside where it lands. */}
         {renderSetupMap(platformEditor)}
+        {placeMachine ? null : hostNeedsSetupLine}
         {hostBlocks}
         {extraGroups}
         {projectChoiceGroups}

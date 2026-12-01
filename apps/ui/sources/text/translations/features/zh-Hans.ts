@@ -1067,7 +1067,7 @@ const deploymentPlatformLinkTranslations = {
     checkAgain: '再次检查',
     link: ({ platform }) => `关联 ${platform}`,
     ready: '可以关联',
-    needsGit: '此项目还看不到你的仓库',
+    needsGit: ({ platform }) => `${platform} 还看不到你的仓库`,
     needsGitBody: '授予访问权限后再次检查。',
     repositoryRequired: '此来源需要仓库',
     repositoryRequiredBody: '请为此来源连接仓库，然后重新检查。',

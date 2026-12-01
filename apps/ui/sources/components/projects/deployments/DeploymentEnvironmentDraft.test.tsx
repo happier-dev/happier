@@ -1832,6 +1832,7 @@ describe('Environment draft Machine Home', () => {
         if (checkout === 'occupied') {
           const location = 'project-deployments.draft.checkoutLocation';
           await settle(() => expect(screen.findByTestId(location)).not.toBeNull());
+          expect(screen.getTextContent()).toMatch(/Deploys .* to taken-project/);
           expect(frame().primary.disabled).toBe(true);
           expect(frame().waitingFor).toBe(t('projects.open.destinationExists'));
           await act(async () => screen.changeTextByTestId(location, '/work/app-recovery'));
@@ -1854,11 +1855,14 @@ describe('Environment draft Machine Home', () => {
         await screen.unmount();
         return;
       }
-      const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
-      // The Environment exists now; Setup says what refused it (its banner, or the platform's own Git grant).
+      const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+      // The Environment exists now; Setup says what refused it on the hand-off's one state line (R3 D4), or the
+      // platform's own Git grant.
       await settle(() => expect(frame().created, screen.getTextContent()).toBe(true));
-      await check({ text: () => screen.getTextContent(), banner: () => screen.findAllByType(AttentionBanner)
-        .find(node => node.props.testID === 'project-deployments.draft.refused')?.props,
+      await check({ text: () => screen.getTextContent(), banner: () => {
+        const line = screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'project-deployments.draft.refused')?.props;
+        return line ? { title: line.title, description: line.reason, details: line.diagnosticDetail?.split('\n') } : undefined;
+      },
         press: async testID => { await screen.pressByTestIdAsync(testID); } });
       // The generic partial-progress view (raw Environment id, "Couldn't change this setting") is not this Review.
       expect(screen.findByTestId('project-deployments.draft.progress')).toBeNull();
@@ -1892,7 +1896,7 @@ describe('Environment draft Machine Home', () => {
     await refusePlatformCreateAfterSave('draft-platform-create-taken',
       { phase: 'deployment.provider.link', errorClass: 'Error', errorCode: 'conflict', httpStatus: 409 }, async screen => {
         // The cause is named once, where Setup shows it.
-        expect(screen.text()).toContain(t('newApp.deploy.plan.platformNameTaken', { platform: 'Beta runtime' }));
+        expect(screen.text()).toContain(t('newApp.deploy.plan.platformNameTaken', { name: 'taken-project', platform: 'Beta runtime' }));
       });
   });
 
@@ -1906,13 +1910,13 @@ describe('Environment draft Machine Home', () => {
     expect(reason).toBeTruthy();
     await refusePlatformCreateAfterSave('draft-platform-create-unauthorized', failureCause, async screen => {
       const banner = screen.banner();
-      expect(banner?.title).toBe(t('newApp.deploy.plan.platformRefusedTitle', { platform: 'Beta runtime' }));
+      expect(banner?.title).toBe(t('newApp.deploy.plan.platformRefusedTitle', { name: 'taken-project', platform: 'Beta runtime' }));
       expect(banner?.description).toBe(reason);
       expect(banner?.details).toEqual(expect.arrayContaining([
         `${t('approvals.failureTechnicalLabels.causeCode')}: unauthorized`,
       ]));
       expect(banner?.details?.join(' ')).toContain('401');
-      expect(screen.text()).not.toContain(t('newApp.deploy.plan.platformNameTaken', { platform: 'Beta runtime' }));
+      expect(screen.text()).not.toContain(t('newApp.deploy.plan.platformNameTaken', { name: 'taken-project', platform: 'Beta runtime' }));
     });
   });
 
