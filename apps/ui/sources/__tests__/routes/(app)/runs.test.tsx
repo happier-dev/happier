@@ -530,6 +530,51 @@ describe('Runs screen', () => {
         expect(routerPushSpy).not.toHaveBeenCalled();
     });
 
+    it('does not contact offline machines when opening a bare Run link', async () => {
+        routerMock.state.router.setParams({ runId: 'run-linked' });
+        machineListState.byServerId[HOME_B] = Array.from({ length: 24 }, (_, index) => createMachineFixture({
+            id: `offline-${index}`, active: false, activeAt: Date.now() - 3_600_000,
+        }));
+        daemonListRpc.mockImplementation(async (machineId) => ({ runs: machineId === 'machine-1'
+            ? [createExecutionRun({ runId: 'run-linked', status: 'succeeded' })] : [] }));
+
+        const screen = await renderRunsScreen();
+        expect(screen.findAllByType(ExecutionRunRow).map(row => row.props.run.runId)).toEqual(['run-linked']);
+        expect(routerPushSpy).toHaveBeenCalledWith('/session/sess-1/runs/run-linked?serverId=srv_server-a');
+        expect(daemonListRpc.mock.calls).toEqual([['machine-1', { serverId: HOME_A }]]);
+    });
+
+    it('checks recent machines first without opening an ambiguous bare Run link', async () => {
+        routerMock.state.router.setParams({ runId: 'same-run' });
+        machineListState.byServerId[HOME_B] = [createMachineFixture({ id: 'machine-b', activeAt: Date.now() })];
+        storage.getState().applyAuthoringMemory({ recentMachinePaths: [{ machineId: 'machine-1', path: '/repo' }] });
+        const recent = Promise.withResolvers<{ runs: DaemonExecutionRunEntry[] }>();
+        const runs = [createExecutionRun({ runId: 'same-run' })];
+        daemonListRpc.mockImplementation(async (machineId) => machineId === 'machine-1' ? recent.promise : { runs });
+
+        const screen = await renderRunsScreen(false);
+        try {
+            await waitForHomeGovernance(() => expect(daemonListRpc).toHaveBeenCalledWith('machine-1', { serverId: HOME_A }));
+            expect(daemonListRpc.mock.calls).toEqual([['machine-1', { serverId: HOME_A }]]);
+        } finally {
+            recent.resolve({ runs });
+        }
+        await waitForHomeGovernance(() => expect(screen.findAllByType(ExecutionRunRow)).toHaveLength(2));
+        expect(daemonListRpc).toHaveBeenCalledTimes(2);
+        expect(routerPushSpy).not.toHaveBeenCalled();
+    });
+
+    it('keeps an exact offline machine unknown without probing its registry', async () => {
+        routerMock.state.router.setParams({ serverId: HOME_B, machineId: 'offline-1', runId: 'run-linked' });
+        machineListState.byServerId[HOME_B] = [createMachineFixture({
+            id: 'offline-1', active: false, activeAt: Date.now() - 3_600_000,
+        })];
+
+        const screen = await renderRunsScreen();
+        expect(daemonListRpc).not.toHaveBeenCalled();
+        expect(screen.findByType(CountedDisclosureItem).props.count).toBe(1);
+    });
+
     it('selects an exact detached execution Run from fully qualified route intent, including a finished Run', async () => {
         routerMock.state.router.setParams({ serverId: 'srv_server-a', machineId: 'machine-1', runId: 'run/detached 1' });
         daemonListRpc.mockResolvedValue({

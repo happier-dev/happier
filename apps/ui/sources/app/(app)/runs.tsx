@@ -29,6 +29,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { isExecutionRunMutationCancelled } from '@/sync/ops/sessionExecutionRuns';
 import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
+import { resolveMachinePresence } from '@/sync/domains/machines/reachability/machinePresence';
 import { isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useMountedShouldContinue } from '@/hooks/ui/useMountedShouldContinue';
@@ -37,7 +38,8 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
-import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { useActiveServerAccountScope, useAuthoringMemoryField } from '@/sync/domains/state/storage';
 import { useOpenExecutionRunDetails } from '@/components/sessions/runs/useOpenExecutionRunDetails';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
@@ -114,6 +116,9 @@ export default function RunsScreen() {
   const requestedMachineId = requestedTarget?.machineId ?? null;
   const requestedRunId = requestedTarget?.runId
     ?? (routeParams.serverId === undefined && routeParams.machineId === undefined ? routeRunId : null);
+  const authoringScope = useActiveServerAccountScope();
+  const recentMachinePaths = useAuthoringMemoryField('recentMachinePaths');
+  const recentMachineIds = React.useMemo(() => new Set(recentMachinePaths.map(({ machineId }) => machineId)), [recentMachinePaths]);
   const shouldContinue = useMountedShouldContinue();
   const presentedSignal = useLayoutPresentationSignal();
   const inventory = useAllProfileMachineInventorySnapshots();
@@ -147,12 +152,19 @@ export default function RunsScreen() {
     const snapshot = inventory.find(snapshot => snapshot.kind === 'resolved' && snapshot.serverIdentityId === serverId);
     if (!binding?.isCurrent() || snapshot?.kind !== 'resolved' || snapshot.observation !== 'live'
       || snapshot.accountId !== binding.scope.accountId) return [];
+    const prioritizeRecent = requestedRunId !== null && requestedTarget === null
+      && authoringScope?.accountId === binding.scope.accountId
+      && areServerProfileIdentifiersEquivalent(authoringScope.serverId, serverId);
     return machines.flatMap(machine => {
       const machineId = machine.id.trim();
-      return machineId && isMachineVisibleForLaunchSelection(machine) && machine.availability?.kind !== 'locked'
-        ? [{ serverId, machineId, accountId: binding.scope.accountId, role: machine.access?.role,
-          automatic: requestedRunId !== null || isMachineReachable(binding.scope, machine) }]
-        : [];
+      if (!machineId || !isMachineVisibleForLaunchSelection(machine) || machine.availability?.kind === 'locked'
+        || resolveMachinePresence(machine) === 'offline') return [];
+      return [{
+        serverId, machineId, accountId: binding.scope.accountId, role: machine.access?.role,
+        // Exact navigation and Refresh can retry a prior request failure.
+        automatic: requestedTarget !== null || isMachineReachable(binding.scope, machine),
+        recent: prioritizeRecent && recentMachineIds.has(machineId),
+      }];
     });
   });
   // Presence timestamps and display metadata do not change a Run read's target
@@ -166,8 +178,9 @@ export default function RunsScreen() {
   }), [readTargetsKey]);
 
   const load = React.useCallback(async (intent?: 'retry', changedMachine?: Readonly<{ serverId: string; machineId: string }>) => {
-    const targets = changedMachine ? readTargets.filter(target => target.serverId === changedMachine.serverId
-      && target.machineId === changedMachine.machineId) : readTargets;
+    const targets = readTargets.filter(target => changedMachine
+      ? target.serverId === changedMachine.serverId && target.machineId === changedMachine.machineId
+      : intent === 'retry' || target.automatic);
     if (changedMachine && targets.length === 0) return;
     // Push reads share this presentation's admitted lifetime; they do not cancel
     // another Machine's update or replace the list with a loading state.
@@ -187,20 +200,18 @@ export default function RunsScreen() {
     });
 
     try {
-      await Promise.all(
-        targets.map(async ({ serverId, machineId, accountId, automatic }) => {
-          const binding = machineScopeBindings.get(serverId);
-          if (!binding?.isCurrent() || binding.scope.accountId !== accountId) return;
-          // Opening one exact Run is a user-requested read, like Refresh.
-          // A previous request failure must not turn that navigation into an empty list.
-          if (intent !== 'retry' && !changedMachine && !automatic) return;
-
-          const res = await machineExecutionRunsList(machineId, { serverId, accountId, signal: controller.signal });
-          if (!controller.signal.aborted && binding.isCurrent()) {
-            readsByMachineAddressKey[executionRunMachineAddressKey(serverId, machineId)] = res;
-          }
-        }),
-      );
+      const readTarget = async ({ serverId, machineId, accountId }: typeof targets[number]) => {
+        const binding = machineScopeBindings.get(serverId);
+        if (controller.signal.aborted || !binding?.isCurrent() || binding.scope.accountId !== accountId) return;
+        const res = await machineExecutionRunsList(machineId, { serverId, accountId, signal: controller.signal });
+        if (!controller.signal.aborted && binding.isCurrent()) {
+          readsByMachineAddressKey[executionRunMachineAddressKey(serverId, machineId)] = res;
+        }
+      };
+      const recentTargets = targets.filter(target => target.recent);
+      if (recentTargets.length > 0) await Promise.all(recentTargets.map(readTarget));
+      // A bare id can match another Home even after a recent Machine answered.
+      await Promise.all(targets.filter(target => !target.recent).map(readTarget));
 
       if (!controller.signal.aborted) setState(previous => aggregateMachineRunReads(addresses.map(address => ({
         ...address, result: readsByMachineAddressKey[executionRunMachineAddressKey(address.serverId, address.machineId)],
