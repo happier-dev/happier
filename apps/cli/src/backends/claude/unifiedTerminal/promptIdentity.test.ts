@@ -29,6 +29,19 @@ describe('normalizeClaudeUnifiedPromptIdentityText', () => {
     expect(normalizeClaudeUnifiedPromptIdentityText(prompt)).toBe(prompt);
   });
 
+  it('correlates a wrapped paste with native image labels outside the prompt text', () => {
+    const injected = '[Image #7]\nDiscuss that literal label.';
+    const imageLabels = '[Image #1] [Image #2]';
+    const wrapped = `${PASTE_OPEN}\n${injected}\n${PASTE_CLOSE}`;
+
+    expect(normalizeClaudeUnifiedPromptIdentityText(`${imageLabels}\n\n${wrapped}`)).toBe(injected);
+    expect(normalizeClaudeUnifiedPromptIdentityText(`${imageLabels}\n${injected}`)).toBe(`${imageLabels}\n${injected}`);
+    expect(normalizeClaudeUnifiedPromptIdentityText(`${imageLabels}\n${wrapped.replace(PASTE_CLOSE, '</pasted_content id="a8f3">')}`))
+      .toBe(`${imageLabels}\n${injected}`);
+    expect(normalizeClaudeUnifiedPromptIdentityText(`${imageLabels}\n${wrapped}\nOther user text`))
+      .toBe(`${imageLabels}\n${injected}\nOther user text`);
+  });
+
   it('distinguishes two different pasted prompts', () => {
     const left = `${PASTE_OPEN}\nship the release\n${PASTE_CLOSE}`;
     const right = `${PASTE_OPEN}\nrevert the release\n${PASTE_CLOSE}`;

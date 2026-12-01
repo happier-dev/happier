@@ -83,6 +83,59 @@ describe.each(providers)('sessionRetentionRule (%s)', (provider) => {
         }
     });
 
+    it('hard-deletes inactive unpinned sessions when enforcement is immediate or reaches its start date', async () => {
+        const stale = new Date('2026-09-01T00:00:00Z');
+        const now = new Date('2026-12-01T00:00:00Z');
+        const env = {
+            HAPPIER_SERVER_RETENTION__ENABLED: 'true',
+            HAPPIER_SERVER_RETENTION__SESSIONS__MODE: 'delete_inactive',
+            HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS: '30',
+        };
+        await db.account.create({ data: { id: 'owner' } });
+        await db.session.createMany({
+            data: ['expired', 'previously-moved', 'scheduled', 'active', 'pinned', 'recent'].map(id => ({
+                id, tag: id, accountId: 'owner', metadata: '{}',
+                active: id === 'active',
+                updatedAt: id === 'recent' ? now : stale,
+                lastActiveAt: stale,
+                cloudCopyLeftAt: id === 'previously-moved' ? stale : null,
+            })),
+        });
+        await db.sessionPin.create({ data: { sessionId: 'pinned', accountId: 'owner' } });
+        await db.sessionMessage.create({
+            data: { sessionId: 'expired', seq: 1, content: { t: 'plain', v: {} }, createdAt: stale },
+        });
+        const scheduledEnv = { ...env, HAPPIER_SERVER_RETENTION__STARTS_AT: now.toISOString() };
+        for (const previewEnv of [
+            { ...env, HAPPIER_SERVER_RETENTION__DRY_RUN: 'true' },
+            scheduledEnv,
+        ]) {
+            const result = await runRetentionSweep({
+                policy: readRetentionPolicyFromEnv(previewEnv),
+                now: new Date(now.getTime() - 1),
+                env: previewEnv,
+            });
+            expect(result.details.sessions).toMatchObject({ dryRun: true });
+            expect(await db.session.count()).toBe(6);
+            expect(await db.sessionMessage.count()).toBe(1);
+            expect(await db.session.count({ where: { cloudCopyLeftAt: { not: null } } })).toBe(1);
+            expect(await db.accountChange.count()).toBe(0);
+        }
+
+        const scheduled = await runRetentionSweep({ policy: readRetentionPolicyFromEnv(scheduledEnv), now, env: scheduledEnv });
+        expect(scheduled.details.sessions).toMatchObject({ dryRun: false, deleted: 3 });
+        expect(await db.sessionMessage.count()).toBe(0);
+        expect(await db.session.findMany({ orderBy: { id: 'asc' }, select: { id: true } }))
+            .toEqual([{ id: 'active' }, { id: 'pinned' }, { id: 'recent' }]);
+
+        await db.session.create({
+            data: { id: 'immediate', tag: 'immediate', accountId: 'owner', metadata: '{}', updatedAt: stale, lastActiveAt: stale },
+        });
+        const immediate = await runRetentionSweep({ policy: readRetentionPolicyFromEnv(env), now, env });
+        expect(immediate.details.sessions).toMatchObject({ dryRun: false, deleted: 1 });
+        expect(await db.session.findUnique({ where: { id: 'immediate' } })).toBeNull();
+    });
+
     it('keeps stale session metadata while removing its cloud transcript and shares', async () => {
         await db.account.createMany({
             data: [
@@ -128,6 +181,7 @@ describe.each(providers)('sessionRetentionRule (%s)', (provider) => {
 
         const { pruneInactiveSessionsOnce } = await import('./sessionRetentionRule');
         const result = await pruneInactiveSessionsOnce({
+            mode: 'remove_cloud_copy',
             cutoff: new Date('2027-02-01T00:00:00.000Z'),
             batchSize: 10,
             dryRun: false,
@@ -225,7 +279,8 @@ describe.each(providers)('sessionRetentionRule (%s)', (provider) => {
             }),
             HAPPIER_SERVER_RETENTION__ENABLED: 'true',
             HAPPIER_SERVER_RETENTION__STARTS_AT: startsAt.toISOString(),
-            HAPPIER_SERVER_RETENTION__SESSIONS__MODE: 'delete_inactive',
+            HAPPIER_SERVER_RETENTION__SESSIONS__MODE: 'remove_cloud_copy',
+            HAPPIER_SERVER_RETENTION__DRY_RUN: 'true',
             HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS: '60',
             HAPPIER_SERVER_RETENTION__SESSION_SIDECHAIN_MESSAGES__MODE: 'delete_older_than',
             HAPPIER_SERVER_RETENTION__SESSION_SIDECHAIN_MESSAGES__DAYS: '7',
@@ -308,6 +363,7 @@ describe.each(providers)('sessionRetentionRule (%s)', (provider) => {
 
         const { pruneInactiveSessionsOnce } = await import('./sessionRetentionRule');
         const result = await pruneInactiveSessionsOnce({
+            mode: 'remove_cloud_copy',
             cutoff: new Date('2027-02-01T00:00:00.000Z'),
             batchSize: 10,
             dryRun: false,
@@ -337,6 +393,7 @@ describe.each(providers)('sessionRetentionRule (%s)', (provider) => {
 
         const { pruneInactiveSessionsOnce } = await import('./sessionRetentionRule');
         const result = await pruneInactiveSessionsOnce({
+            mode: 'remove_cloud_copy',
             cutoff: new Date('2027-02-01T00:00:00.000Z'),
             batchSize: 10,
             dryRun: false,
@@ -365,6 +422,7 @@ describe.each(providers)('sessionRetentionRule (%s)', (provider) => {
 
         const { runSessionRetentionRule } = await import('./sessionRetentionRule');
         const result = await runSessionRetentionRule({
+            mode: 'remove_cloud_copy',
             cutoff: new Date('2026-01-01T00:00:00.000Z'),
             batchSize: 1,
             dryRun: true,

@@ -30,6 +30,18 @@ the canonical Pending owner returns it to ordinary delivery admission, including
 `after_runtime_idle`. Explicit steering does not require the foreground or
 background activity summary to become idle first.
 
+Claims are otherwise one provider invocation at a time: the server rejoins an
+unresolved `delivering` claim before claiming another row. Steers are the
+exception. While every unresolved claim is a `steer` and the runner reports the
+turn as `active_steerable`, the server may claim a further steer row
+(`steer_if_active` or `steer_now`) without waiting for the earlier steer's
+acceptance. The provider queues each steer natively and injects all of them, in
+order, at its next input boundary, with per-steer acceptance evidence (Claude
+Code replays each queued message and records one `queued_command` attachment per
+prompt). Any other candidate, an unresolved non-steer claim, or a turn that is no
+longer steerable rejoins the unresolved claim first. The runner's claim gate
+likewise ignores held steer claims and leaves the decision to the server rule.
+
 Claude terminal readiness uses positive native generation evidence even when a
 turn-start lifecycle signal is missing or delayed. Input safety and provider
 acceptance remain owned by the existing terminal readiness and custody paths.

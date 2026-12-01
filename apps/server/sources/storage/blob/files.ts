@@ -34,6 +34,10 @@ export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): 
     const s3bucket = requiredEnv(env, 'S3_BUCKET');
     const s3public = requiredEnv(env, 'S3_PUBLIC_URL');
     const s3Region = env.S3_REGION?.trim() ? env.S3_REGION.trim() : 'us-east-1';
+    // Some S3 services (OVHcloud) have no bucket policies, so a public bucket cannot
+    // grant anonymous reads; the operator opts in to per-object public-read ACLs.
+    // Off by default: AWS buckets with ACLs disabled reject them.
+    const publicObjectMetadata = env.S3_PUBLIC_READ_ACL?.trim() === 'true' ? { 'x-amz-acl': 'public-read' } : undefined;
 
     const Minio = await import('minio');
     const s3client = new Minio.Client({
@@ -55,7 +59,9 @@ export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): 
             return `${s3public}/${path}`;
         },
         async writePublicFile(path: string, data: Uint8Array) {
-            await s3client.putObject(s3bucket, path, Buffer.from(data));
+            const body = Buffer.from(data);
+            if (publicObjectMetadata) await s3client.putObject(s3bucket, path, body, body.byteLength, publicObjectMetadata);
+            else await s3client.putObject(s3bucket, path, body);
         },
     };
 }

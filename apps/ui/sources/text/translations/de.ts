@@ -8494,14 +8494,6 @@ settingsSession: {
               },
               inactiveSessionsTitle: 'Inaktive Sitzungen',
               inactiveSessionsFooter: 'Gilt, wenn du an eine Sitzung sendest, deren Agent beendet ist oder deren Maschine offline ist.',
-              pendingDrainModeTitle: 'Verarbeitung der Warteschlange',
-              pendingDrainModeFooter: 'Lege fest, ob der Agent pro Bereitschaftspunkt eine Nachricht nimmt oder die ganze Warteschlange auf einmal.',
-              pendingDrainMode: {
-                  oneAtATimeTitle: 'Eine Nachricht nach der anderen',
-                  oneAtATimeSubtitle: 'Jedes Mal, wenn der Agent bereit ist, nur die nächste offene Nachricht verarbeiten.',
-                  drainAllTitle: 'Alle offenen Nachrichten abarbeiten',
-                  drainAllSubtitle: 'Alle eingereihten Nachrichten am nächsten Bereitschaftspunkt zusammen verarbeiten (bisheriges Verhalten).',
-              },
               pendingDeliveryTimingTitle: 'Zeitpunkt der Warteschlange',
               pendingDeliveryTimingFooter: 'Lege fest, ob eingereihte Nachrichten gesendet werden, sobald die Antwort im Vordergrund fertig ist, oder erst, wenn die beobachtete Hintergrundaktivität ruht.',
               pendingDeliveryTiming: {
@@ -10721,6 +10713,8 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryRecovered: 'Provider-Authentifizierung wiederhergestellt',
         connectedServiceRuntimeAuthRecoveryCancelled: 'Wiederherstellung der Provider-Authentifizierung abgebrochen',
         connectedServiceRuntimeAuthRecoveryStopped: "Provider-Wiederherstellung beendet; kein automatischer neuer Versuch",
+        eventActionOpenLink: "Link öffnen",
+        eventActionVerifyAccount: "Konto bestätigen",
         runtimeConfigOutcomeAppliesBeforeNextMessage: 'Gilt ab deiner nächsten Nachricht',
         runtimeConfigOutcomeQueuedUntilReady: 'Eingereiht, bis bereit',
         runtimeConfigOutcomeAlreadySet: 'Schon gesetzt',

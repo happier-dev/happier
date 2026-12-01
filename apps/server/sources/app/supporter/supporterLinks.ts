@@ -1,3 +1,4 @@
+import type { FastifyReply } from "fastify";
 import { z } from "zod";
 
 import { createExternalAuthorizeUrl } from "@/app/api/routes/connect/oauthExternal/createExternalAuthorizeUrl";
@@ -13,10 +14,13 @@ import { inTx } from "@/storage/inTx";
 
 import { grantContributorInTx } from "./contributorRecords";
 import { readGitHubContributor } from "./readGitHubContributor";
-import { DEFAULT_PLAN_RETURN_URL, supporterOAuthStartSchema } from "./supporterOAuthReturn";
-import { findPerkRecord, readSupporterProof, type SupporterProof } from "./supporterPerks";
+import { DEFAULT_PLAN_RETURN_URL, parseGitHubPlanReturn } from "./supporterOAuthReturn";
+import { findPerkRecord, readSupporterProof, supporterProofSchema, type SupporterProof } from "./supporterPerks";
 
-const startRequest = supporterOAuthStartSchema.extend({ publishGitHubLogin: z.boolean().default(false) }).strict();
+const startRequest = supporterProofSchema.extend({
+    publishGitHubLogin: z.boolean().default(false),
+    returnUrl: z.string().default(DEFAULT_PLAN_RETURN_URL),
+}).strict();
 const sponsorRecipients = ["happier-dev", "leeroybrun"];
 const sponsorshipQuery = `
     query HappierSponsorships($maintainers: [String!]!, $after: String) {
@@ -89,11 +93,19 @@ export function supporterPerksConfigured(env: NodeJS.ProcessEnv): boolean {
 
 type GitHubClaimResult = "sponsor" | "supporter" | "contributor" | "none";
 
-export function supporterGitHubResult(linked: GitHubClaimResult | "error", returnUrl?: string): string {
-    const url = new URL(returnUrl ?? "https://happier.dev/supporters");
+export function sendSupporterGitHubResult(reply: FastifyReply, linked: GitHubClaimResult | "error", returnUrl: string | undefined, detached: boolean) {
+    const target = returnUrl ? parseGitHubPlanReturn(returnUrl, detached) : null;
+    if (target && !target.redirect) {
+        const message = linked === "error"
+            ? "GitHub verification failed. You can close this tab and try again in Happier."
+            : "GitHub verified — you can close this tab and return to Happier.";
+        return reply.header("cache-control", "no-store").type("text/html; charset=utf-8")
+            .send(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>GitHub verification</title><p>${message}</p></html>`);
+    }
+    const url = target?.url ?? new URL("https://happier.dev/supporters");
     url.searchParams.set("linked", linked);
-    if (returnUrl) url.searchParams.set("github", linked === "none" || linked === "error" ? linked : "claimed");
-    return url.href;
+    if (target) url.searchParams.set("github", linked === "none" || linked === "error" ? linked : "linked");
+    return reply.redirect(url.href);
 }
 
 /** Only an authenticated account or possession of its detached code can begin the OAuth round trip. */
@@ -103,11 +115,14 @@ export function registerSupporterGitHubStart(app: Fastify, env: NodeJS.ProcessEn
         config: { rateLimit: resolveApiHotEndpointRateLimit(env, "supporter.lookup") },
         schema: { body: startRequest, response: {
             200: z.object({ url: z.url() }),
+            400: z.object({ error: z.literal("invalid_return_url") }),
             404: z.object({ error: z.literal("not_found") }),
             503: z.object({ error: z.literal("oauth_unavailable") }),
         } },
     }, async (request, reply) => {
-        const { code, publishGitHubLogin, returnUrl = DEFAULT_PLAN_RETURN_URL } = request.body;
+        const { code, publishGitHubLogin, returnUrl } = request.body;
+        const target = parseGitHubPlanReturn(returnUrl, !!code);
+        if (!target) return reply.code(400).send({ error: "invalid_return_url" });
         const proof = await readSupporterProof(() => app.authenticate(request, reply), () => request.userId, code);
         if (!proof || reply.sent) return;
         if (code && !await findPerkRecord(db, proof) && await db.supporterRecord.findUnique({ where: { code }, select: { id: true } })) {
@@ -116,7 +131,7 @@ export function registerSupporterGitHubStart(app: Fastify, env: NodeJS.ProcessEn
         const url = await createExternalAuthorizeUrl({
             flow: "supporter", providerId: "github", provider: githubOAuthProvider, env,
             supporter: { ...proof, publishGitHubLogin },
-            returnUrl,
+            returnUrl: target.url.href,
         });
         return url ? reply.send({ url }) : reply.code(503).send({ error: "oauth_unavailable" });
     });
@@ -128,7 +143,7 @@ export async function claimGitHubSupporter(
     accessToken: string,
 ): Promise<GitHubClaimResult> {
     const { login, privacy } = await readGitHubSponsorship(accessToken);
-    const contribution = proof.accountId ? await readGitHubContributor(login) : false;
+    const contribution = await readGitHubContributor(login);
     if (contribution === null) throw new Error("GitHub contributions could not be read");
     const githubLogin = login.toLowerCase();
     const apply = () => inTx(async (tx): Promise<GitHubClaimResult> => {
@@ -137,9 +152,14 @@ export async function claimGitHubSupporter(
             return "none";
         }
         const now = new Date();
-        const contributorGranted = contribution && proof.accountId
-            ? await grantContributorInTx(tx, { accountId: proof.accountId, githubLogin, since: now })
-            : false;
+        let contributorGranted = false;
+        if (contribution) {
+            if (proof.accountId) {
+                contributorGranted = await grantContributorInTx(tx, { accountId: proof.accountId, githubLogin, since: now });
+            } else if (proof.code) {
+                await grantContributorInTx(tx, { code: proof.code, since: now });
+            }
+        }
 
         if (!privacy) {
             if (proof.accountId && contributorGranted) await markAccountChangedForPlanInTx(tx, proof.accountId);

@@ -3,6 +3,7 @@ import { ConnectedServiceIdSchema } from "@happier-dev/protocol";
 
 import { createEnvReset } from "../../testkit/env";
 import { createRouteTestBuilder } from "../../testkit/routeTestBuilder";
+import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 
 const resetEnv = createEnvReset();
 
@@ -75,6 +76,32 @@ describe("featuresRoutes", () => {
             expect((await getFeaturesPayload()).capabilities.server.retention).not.toHaveProperty('startsAt');
             expect((await getFeaturesPayload({ retentionNotice: '1' })).capabilities.server.retention)
                 .toMatchObject({ startsAt: Date.parse('2026-12-31T00:00:00Z') });
+        });
+
+        it.each(['delete_inactive', 'remove_cloud_copy'])('publishes %s to readers that opt in to distinct modes', async (mode) => {
+            resetEnv({
+                HAPPIER_SERVER_RETENTION__ENABLED: 'true',
+                HAPPIER_SERVER_RETENTION__SESSIONS__MODE: mode,
+                HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS: '60',
+            });
+            const { featuresRoutes } = await import('./featuresRoutes');
+            await withAuthenticatedTestApp(featuresRoutes, async app => {
+                for (const [query, expectedMode] of [
+                    ['', 'delete_inactive'],
+                    ['&retentionModes=1', mode],
+                ]) {
+                    const features = await app.inject({ url: `/v1/features?retentionNotice=1${query}` });
+                    expect(features.statusCode).toBe(200);
+                    expect(features.json().capabilities.server.retention.sessions)
+                        .toMatchObject({ mode: expectedMode, inactivityDays: 60 });
+
+                    const publicPolicy = await app.inject({ url: query ? '/v2/retention-policy?retentionModes=1' : '/v2/retention-policy' });
+                    expect(publicPolicy.statusCode).toBe(200);
+                    expect(publicPolicy.json().domains).toContainEqual({
+                        id: 'sessions', policy: { mode: expectedMode, inactivityDays: 60 },
+                    });
+                }
+            });
         });
 
         it('reports every active retention domain through an extensible complete payload', async () => {

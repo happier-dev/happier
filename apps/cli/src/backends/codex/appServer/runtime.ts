@@ -1076,7 +1076,6 @@ export function createCodexAppServerRuntime(params: Readonly<{
         drainPending: (opts?: DrainPendingOptions) => Promise<DrainPendingResult>;
         pumpPendingWhileActive?: (opts: ActiveTurnPendingPumpOptions) => Promise<void>;
         shouldDrainPendingMessages?: () => boolean;
-        maxPopPerWake?: number;
         drainAfterStartOrLoad?: boolean;
     }>;
     onInFlightSteerAvailabilityChange?: (available: boolean) => void;
@@ -1600,7 +1599,6 @@ export function createCodexAppServerRuntime(params: Readonly<{
         activeTurnPendingPumpController = controller;
         void params.pendingQueue.pumpPendingWhileActive({
             abortSignal: controller.signal,
-            maxPopPerWake: params.pendingQueue.maxPopPerWake,
             // Once the native turn exists, keep the consumer armed through terminal-settling
             // windows too. The server remains the sole owner of whether a row is eligible and
             // whether it resolves to steer or interrupt-and-send.
@@ -4506,7 +4504,6 @@ export function createCodexAppServerRuntime(params: Readonly<{
         }
         if (params.pendingQueue?.drainAfterStartOrLoad === true) {
             await params.pendingQueue.drainPending({
-                maxPopPerWake: params.pendingQueue.maxPopPerWake,
                 shouldContinue: params.pendingQueue.shouldDrainPendingMessages,
                 logPrefix: '[CodexAppServer]',
                 reason: 'startOrLoad',

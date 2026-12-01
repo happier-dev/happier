@@ -42,6 +42,7 @@ import {
     applyAgentStateRequestSettlement,
     buildAgentStateRequestSettlement,
 } from './agentStateRequestSettlement';
+import { retireCompletedRequestHistory } from '@/agent/permissions/agentStateRequestStore';
 import { AsyncLock } from '@/utils/lock';
 import { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import { registerSessionHandlers } from '@/rpc/handlers/registerSessionHandlers';
@@ -691,6 +692,8 @@ export class ApiSessionClient extends EventEmitter {
     private thinkingLatchTerminalSinceMs: number | null = null;
     private reportedStuckThinkingSelfHeal = false;
     private localActiveTurnStartedAtMs: number | null = null;
+    /** Decisions settled before this (the latest turn's end, else this runner's start) are history. */
+    private completedRequestHistoryCutoffMs = Date.now();
     private lastLocalActiveTurnProgressAtMs: number | null = null;
     private runtimeActivityProjection: RuntimeActivityProjectionForPendingDrain = {};
     private lastTurnStatusRefreshPendingVersion: number | null = null;
@@ -2120,7 +2123,10 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     private hasMaterializationBlockingCanonicalPendingDelivery(): boolean {
-        for (const localId of this.canonicalPendingDeliveryByLocalId.keys()) {
+        for (const [localId, claim] of this.canonicalPendingDeliveryByLocalId) {
+            // A steer is queued by the provider itself until its next input boundary. The server
+            // claim rule decides whether a further steer may follow it or the claim is rejoined.
+            if (claim.providerAction === 'steer') continue;
             if (
                 this.providerInputTerminalOutcomeByLocalId.get(localId) === 'accepted'
                 || !this.serverBlockedCanonicalPendingDeliveryLocalIds.has(localId)
@@ -2247,6 +2253,7 @@ export class ApiSessionClient extends EventEmitter {
             this.applyLatestTurnStatusProjection(mapped, observedAtMs);
         }
         if (!isTerminalTurnLifecycleEvent(event) || this.closed) return;
+        this.completedRequestHistoryCutoffMs = observedAtMs;
         this.localActiveTurnStartedAtMs = null;
         this.lastLocalActiveTurnProgressAtMs = null;
         logger.debug('[pendingQueue] turn-end drain trigger', {
@@ -5789,7 +5796,10 @@ export class ApiSessionClient extends EventEmitter {
             let handlerInvoked = false;
             const capture = (state: AgentState) => {
                 handlerInvoked = true;
-                const updated = handler(state);
+                const updated = retireCompletedRequestHistory(handler(state), {
+                    settledBeforeMs: this.completedRequestHistoryCutoffMs,
+                    published: state,
+                });
                 if (options?.retainPermissionCompletionsOnFailure) {
                     captured = buildAgentStateRequestSettlement(state, updated, { automaticHistory: true });
                 }

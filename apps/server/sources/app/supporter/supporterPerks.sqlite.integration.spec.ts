@@ -197,7 +197,7 @@ describe("Cloud supporter perks on SQLite", () => {
                     const callback = await app.inject({ url: `/v1/oauth/github/callback?code=test&state=${encodeURIComponent(state ?? "")}` });
                     const redirect = new URL(callback.headers.location);
                     expect(redirect.origin + redirect.pathname).toBe("https://app.happier.dev/settings/plan");
-                    expect(redirect.searchParams.get("github")).toBe("claimed");
+                    expect(redirect.searchParams.get("github")).toBe("linked");
                     expect(redirect.searchParams.get("from")).toBe("github");
                 };
                 await claim();

@@ -10,7 +10,7 @@ describe('retention/readRetentionPolicyFromEnv', () => {
             enabled: false,
             intervalMs: 60 * 60 * 1000,
             batchSize: 500,
-            dryRun: true,
+            dryRun: false,
             maxDeletesPerRulePerRun: 100_000,
             sweepTimeBudgetMs: 10_000,
             maxCandidatesPerRulePerRun: 10_000,
@@ -32,7 +32,7 @@ describe('retention/readRetentionPolicyFromEnv', () => {
             enabled: false,
             intervalMs: 60 * 60 * 1000,
             batchSize: 500,
-            dryRun: true,
+            dryRun: false,
             maxDeletesPerRulePerRun: 100_000,
             sweepTimeBudgetMs: 10_000,
             maxCandidatesPerRulePerRun: 10_000,
@@ -47,7 +47,7 @@ describe('retention/readRetentionPolicyFromEnv', () => {
         });
     });
 
-    it('requires an explicit false and a valid start timestamp before enforcement can be configured', () => {
+    it('parses an explicit dry-run setting and validates an optional start timestamp', () => {
         const startsAt = '2026-12-31T00:00:00.000Z';
         expect(readRetentionPolicyFromEnv({
             HAPPIER_SERVER_RETENTION__DRY_RUN: 'false',
@@ -94,6 +94,13 @@ describe('retention/readRetentionPolicyFromEnv', () => {
                 voiceSessionLeases: { mode: 'delete_older_than', days: 7 },
             },
         });
+    });
+
+    it('parses cloud-copy removal as a distinct finite session policy', () => {
+        expect(readRetentionPolicyFromEnv({
+            HAPPIER_SERVER_RETENTION__SESSIONS__MODE: 'remove_cloud_copy',
+            HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS: '30',
+        }).domains.sessions).toEqual({ mode: 'remove_cloud_copy', inactivityDays: 30 });
     });
 
     it('throws when a finite retention mode is missing its day value', () => {

@@ -1,5 +1,12 @@
 import { isConnectedServiceAccountReadConsented } from '@/daemon/connectedServices/consent/isConnectedServiceAccountReadConsented';
-import { buildUsageLimitIssueFingerprint, ConnectedServiceCredentialRevisionV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol';
+import {
+  buildUsageLimitIssueFingerprint,
+  ConnectedServiceCredentialRevisionV1Schema,
+  SESSION_EVENT_ACTION_SIDECAR_KEY,
+  SESSION_OPEN_URL_ACTION_LABEL_KEYS,
+  type SessionOpenUrlActionV1,
+  type SessionRuntimeIssueV1,
+} from '@happier-dev/protocol';
 import type { ConnectedServiceRuntimeFailureClassification, ConnectedServiceRuntimeFailureInput } from '@/daemon/connectedServices/runtimeAuth/types';
 import type { AcpRuntimeSessionClient } from '@/agent/acp/sessionClient';
 import { findConnectedServiceChildSelection } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
@@ -10,7 +17,8 @@ import { readGoogleAccountLink } from './codeAssistEntitlement';
 
 type Kind = ConnectedServiceRuntimeFailureClassification['kind'];
 type LimitCategory = NonNullable<ConnectedServiceRuntimeFailureClassification['limitCategory']>;
-type NativeFailure = Readonly<{ kind: Kind; limitCategory: LimitCategory; quotaScope: 'account' | 'organization' | 'model'; linkAction?: true }>;
+/** `linkAction`: the failure text carries the link that resolves it, offered with this label. */
+type NativeFailure = Readonly<{ kind: Kind; limitCategory: LimitCategory; quotaScope: 'account' | 'organization' | 'model'; linkAction?: Readonly<{ labelKey?: string }> }>;
 
 /**
  * `agy acp` reports no structured error for a failed turn: it sends one assistant chunk
@@ -37,10 +45,10 @@ const NATIVE_FAILURES: ReadonlyArray<readonly [RegExp, NativeFailure]> = [
   // Recoverable identity verification (VALIDATION_REQUIRED). Observed (agy acp, 2026-11-27, new account):
   // the bare line "Verification required" with no link; the longer forms are the CLI's own literals.
   [/^Verification required\.?$|Verification required\. Please complete verification in your browser to continue\.|Verify your account to continue\./iu,
-    { kind: 'validation', limitCategory: 'validation_failed', quotaScope: 'account', linkAction: true }],
+    { kind: 'validation', limitCategory: 'validation_failed', quotaScope: 'account', linkAction: { labelKey: SESSION_OPEN_URL_ACTION_LABEL_KEYS.verifyAccount } }],
   // Inferred rendering: CLI literal for the permanent Terms of Service block; the appeal link is the action.
   [/Your account is blocked due to a Terms of Service violation\./u,
-    { kind: 'account_disabled', limitCategory: 'disabled', quotaScope: 'account', linkAction: true }],
+    { kind: 'account_disabled', limitCategory: 'disabled', quotaScope: 'account', linkAction: {} }],
 ];
 
 function record(value: unknown): Record<string, unknown> | null { return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null; }
@@ -58,10 +66,12 @@ function readResetsAtMs(message: string): number | null {
   return Date.now() + seconds * 1000;
 }
 
-/** The verification or appeal link the CLI prints with the message (inferred: the first https URL). */
+/**
+ * The verification or appeal link the CLI prints with the message (inferred: the first https URL).
+ * Model output can imitate the failure line, so only a Google account link becomes an action.
+ */
 function readLink(message: string): string | null {
-  const url = message.match(/https:\/\/[^\s<>"']+/u)?.[0]?.replace(/[.,;:)\]]+$/u, '');
-  return url && URL.canParse(url) ? url : null;
+  return readGoogleAccountLink(message.match(/https:\/\/[^\s<>"']+/u)?.[0]?.replace(/[.,;:)\]]+$/u, ''));
 }
 
 export function classifyAgyRuntimeFailure(input: ConnectedServiceRuntimeFailureInput): ConnectedServiceRuntimeFailureClassification | null {
@@ -82,7 +92,7 @@ export function classifyAgyRuntimeFailure(input: ConnectedServiceRuntimeFailureI
     failingAccessTokenFingerprint: text(selection?.credentialFingerprint),
     resetsAtMs, retryAfterMs: null, quotaScope: failure.quotaScope, planType: null,
     rateLimits: { limitCategory: failure.limitCategory, resetAtMs: resetsAtMs, retryAfterMs: null, quotaScope: failure.quotaScope },
-    ...(link ? { action: { kind: 'open_url', url: link } as const } : {}),
+    ...(link ? { action: { kind: 'open_url', url: link, ...failure.linkAction } satisfies SessionOpenUrlActionV1 } : {}),
     source: 'stable_provider_message',
   };
 }
@@ -105,17 +115,20 @@ export async function reportAgyTurnFailure(params: Readonly<{ error: unknown; is
   const classification = params.issue ? { ...classified, runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(params.issue) } : classified;
   const report = await reportConnectedServiceRuntimeAuthFailureToDaemon({ sessionId: params.sessionId, classification, switchesThisTurn: 0, logPrefix: '[agy]' });
   if (report.report === null) logger.warn('[agy] Connected-account recovery could not reach the daemon');
-  const send = (message: string) => {
+  const send = (message: string, action?: SessionOpenUrlActionV1) => {
     if (!params.session.sendSessionEvent) return false;
-    params.session.sendSessionEvent({ type: 'message', message });
+    params.session.sendSessionEvent({ type: 'message', message, ...(action ? { [SESSION_EVENT_ACTION_SIDECAR_KEY]: action } : {}) });
     return true;
   };
   // A pool that moved the session to another account keeps its own switch message.
   if (classification.kind === 'validation' && report.statusCode !== 'switch_attempted_switched') {
+    // The failure row already offers a link agy printed with the failure.
+    if (classification.action) return;
     // Duplicate triggers of one failure coalesce onto the same daemon report.
     if (verificationReportsShown.has(report)) return;
     verificationReportsShown.add(report);
-    send(await buildVerificationMessage(classification, params.processEnv));
+    const notice = await buildVerificationNotice(classification, params.processEnv);
+    send(notice.message, notice.action);
     return;
   }
   projectConnectedServiceRuntimeAuthRecoveryReport({ report, classification, sendGenericStatusMessage: send });
@@ -124,21 +137,25 @@ export async function reportAgyTurnFailure(params: Readonly<{ error: unknown; is
 const verificationReportsShown = new WeakSet<object>();
 
 /**
- * Google's link comes from the failure text when agy printed one. Otherwise only a pool member's
- * entitlement is looked up (pool consent); any other account is told where to verify instead.
+ * Without a link from the failure text, only an account whose status reads are consented (a pool
+ * member, or the agent's account-status setting) has its entitlement looked up; any other account is
+ * told where to verify instead. The link ends the prose for readers that do not show the action.
  */
-async function buildVerificationMessage(classification: ConnectedServiceRuntimeFailureClassification, processEnv: NodeJS.ProcessEnv): Promise<string> {
-  let url = readGoogleAccountLink(classification.action?.url);
+async function buildVerificationNotice(classification: ConnectedServiceRuntimeFailureClassification, processEnv: NodeJS.ProcessEnv): Promise<Readonly<{ message: string; action?: SessionOpenUrlActionV1 }>> {
   const lookupAllowed = isConnectedServiceAccountReadConsented({ serviceId: 'antigravity', poolMember: Boolean(classification.groupId) });
-  if (!url && lookupAllowed) {
+  let url: string | null = null;
+  if (lookupAllowed) {
     const { readAgyVerificationLink } = await import('./readAgyVerificationLink');
     const link = await readAgyVerificationLink(processEnv);
     url = link.url;
     if (link.url === null) logger.warn(`[agy] Verification link unavailable: ${link.reason}`);
   }
   const intro = 'Google needs to verify this Antigravity account before it can be used.';
-  if (url) return `${intro} Open ${url} to verify, then resend your message.`;
-  return lookupAllowed
+  if (url) {
+    return { message: `${intro} Verify it, then resend your message. ${url}`,
+      action: { kind: 'open_url', labelKey: SESSION_OPEN_URL_ACTION_LABEL_KEYS.verifyAccount, url } };
+  }
+  return { message: lookupAllowed
     ? `${intro} Verify the account with Google, then resend your message.`
-    : `${intro} Sign in with this account in the Antigravity app or \`agy\` to complete verification, then resend your message.`;
+    : `${intro} Sign in with this account in the Antigravity app or \`agy\` to complete verification, then resend your message.` };
 }

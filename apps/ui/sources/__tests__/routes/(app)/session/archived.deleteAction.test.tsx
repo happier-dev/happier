@@ -2,12 +2,12 @@ import React from 'react';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createDeferred, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import { createDeferred, renderScreen } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createServerFetchWithReachabilityProbe, matchServerFetchUrl } from '@/dev/testkit/mocks/serverFetch';
 import { createTextModuleMock } from '@/dev/testkit/mocks/text';
-import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { SESSION_ACTION_DELETE_ID, SESSION_ACTION_UNARCHIVE_ID } from '@/components/sessions/actions/sessionActionIds';
 
 vi.mock('@/text', () => createTextModuleMock({ translate: (key: string) => key }));
 vi.mock('@react-navigation/native', async () => {
@@ -16,25 +16,30 @@ vi.mock('@react-navigation/native', async () => {
 });
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    type Row = Session | (SessionListRenderableSession & { serverId?: string });
-    type Section = { key: string; title: string; data: Row[] };
+    type Section = { key: string; title: string; data: unknown[] };
     return createReactNativeWebMock({
-        SectionList: ({ sections, renderItem, renderSectionHeader }: {
+        Platform: { OS: 'web' },
+        SectionList: ({ sections, renderItem, renderSectionHeader, keyExtractor }: {
             sections: Section[];
-            renderItem: (info: { item: Row; index: number; section: Section }) => React.ReactNode;
+            renderItem: (info: { item: unknown; index: number; section: Section }) => React.ReactNode;
             renderSectionHeader: (info: { section: Section }) => React.ReactNode;
+            keyExtractor: (item: unknown, index: number) => string;
         }) => React.createElement('SectionList', null, sections.map((section) => (
             React.createElement(React.Fragment, { key: section.key },
                 renderSectionHeader({ section }),
                 section.data.map((item, index) => React.createElement(
                     React.Fragment,
-                    { key: `${item.serverId}:${item.id}` },
+                    { key: keyExtractor(item, index) },
                     renderItem({ item, index, section }),
                 )),
             )
         ))),
     });
 });
+// Popover presentation boundary: the row's real menu items and selection handler are exercised.
+vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => ({
+    DropdownMenu: (props: Record<string, unknown>) => React.createElement('DropdownMenu', props),
+}));
 vi.mock('react-native-safe-area-context', () => ({
     useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
@@ -87,8 +92,38 @@ function cacheArchivedSession(session: Session): void {
     });
 }
 
-function actionButtons(root: ReactTestInstance, label: string): ReactTestInstance[] {
-    return root.findAll((node) => node.props.accessibilityLabel === label && typeof node.props.onPress === 'function');
+function deleteRequests() {
+    return vi.mocked(runtimeFetch.runtimeFetch).mock.calls.filter(([, init]) => init?.method === 'DELETE');
+}
+
+type RenderedScreen = Awaited<ReturnType<typeof renderScreen>>;
+
+/** The canonical session row for `sessionId`, as the main Sessions list renders it. */
+function findSessionRow(root: ReactTestInstance, sessionId: string): ReactTestInstance {
+    return root.find((node) => node.props.testID === `session-list-item-${sessionId}`);
+}
+
+/** Hovers a row (web) and returns the action ids its row menu offers. */
+async function rowMenuActionIds(root: ReactTestInstance, sessionId: string): Promise<string[]> {
+    const menu = await openRowMenu(root, sessionId);
+    return menu ? (menu.props.items as Array<{ id?: string }>).map((entry) => String(entry.id ?? '')) : [];
+}
+
+async function openRowMenu(root: ReactTestInstance, sessionId: string): Promise<ReactTestInstance | null> {
+    const rightArea = findSessionRow(root, sessionId)
+        .find((node) => node.props.testID === 'session-item-right-area');
+    await act(async () => { rightArea.props.onPointerEnter?.(); });
+    const row = findSessionRow(root, sessionId);
+    return row.findAll((node) => String(node.type) === 'DropdownMenu'
+        && Array.isArray(node.props.items)
+        && (node.props.items as Array<{ id?: string }>).some((entry) => String(entry.id ?? '').startsWith('ui.session.')))[0] ?? null;
+}
+
+async function selectRowAction(screen: RenderedScreen, sessionId: string, actionId: string): Promise<void> {
+    const menu = await openRowMenu(screen.root, sessionId);
+    if (!menu) throw new Error(`Expected a row menu for ${sessionId}`);
+    // Dispatch like a menu press: the action may wait on a confirmation, so callers observe its outcome.
+    act(() => { void menu.props.onSelect(actionId); });
 }
 
 // Exercise the real store, targeting, executor, sync operations, and server context.
@@ -126,22 +161,24 @@ describe('Archived sessions delete action', () => {
 
         const cancellation = createDeferred<boolean>();
         modalConfirm.mockReturnValueOnce(cancellation.promise);
-        await pressTestInstanceAsync(actionButtons(screen.root, 'sessionInfo.deleteSession')[0]);
+        await selectRowAction(screen, archived.id, SESSION_ACTION_DELETE_ID);
+        await vi.waitFor(() => expect(modalConfirm).toHaveBeenCalled());
         expect(modalConfirm).toHaveBeenCalledWith(
             'sessionInfo.deleteSession',
             'sessionInfo.deleteSessionWarning',
             expect.objectContaining({ destructive: true }),
         );
         expect(apiSocket.request).not.toHaveBeenCalled();
-        expect(runtimeFetch.runtimeFetch).not.toHaveBeenCalled();
+        expect(deleteRequests()).toHaveLength(0);
         await act(async () => { cancellation.resolve(false); });
         expect(apiSocket.request).not.toHaveBeenCalled();
-        expect(runtimeFetch.runtimeFetch).not.toHaveBeenCalled();
+        expect(deleteRequests()).toHaveLength(0);
         expect(screen.getTextContent()).toContain('Owned Archived Session');
 
         const confirmation = createDeferred<boolean>();
         modalConfirm.mockReturnValueOnce(confirmation.promise);
-        await pressTestInstanceAsync(actionButtons(screen.root, 'sessionInfo.deleteSession')[0]);
+        await selectRowAction(screen, archived.id, SESSION_ACTION_DELETE_ID);
+        await vi.waitFor(() => expect(modalConfirm).toHaveBeenCalledTimes(2));
         const collision = archivedSession({ serverId: serverB.id, active: true, archivedAt: null });
         await act(async () => {
             setActiveServerId(serverB.id);
@@ -150,7 +187,7 @@ describe('Archived sessions delete action', () => {
         await act(async () => { confirmation.resolve(true); });
 
         await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('Owned Archived Session'));
-        const request = vi.mocked(runtimeFetch.runtimeFetch).mock.calls.find(([, init]) => init?.method === 'DELETE');
+        const request = deleteRequests()[0];
         expect(request?.[0]).toEqual(matchServerFetchUrl(`${serverA.serverUrl}/v1/sessions/${archived.id}`));
         expect(new Headers(request?.[1]?.headers).get('Authorization')).toBe(`Bearer ${token}`);
         expect(apiSocket.request).not.toHaveBeenCalled();
@@ -163,20 +200,21 @@ describe('Archived sessions delete action', () => {
         cacheArchivedSession(archived);
         const fetch = vi.mocked(runtimeFetch.runtimeFetch);
         let attempts = 0;
-        fetch.mockImplementation(httpWithReachabilityProbe(async () => {
+        fetch.mockImplementation(httpWithReachabilityProbe(async (_input, init) => {
+            if (init?.method !== 'DELETE') return Response.json({});
             attempts += 1;
             return attempts === 1 ? new Response('Delete rejected', { status: 500 }) : Response.json({});
         }));
         const Screen = (await import('@/app/(app)/session/archived')).default;
         const screen = await renderScreen(<Screen />);
 
-        await pressTestInstanceAsync(actionButtons(screen.root, 'sessionInfo.deleteSession')[0]);
+        await selectRowAction(screen, archived.id, SESSION_ACTION_DELETE_ID);
         await vi.waitFor(() => expect(modalAlert).toHaveBeenLastCalledWith('common.error', 'Delete rejected'));
         expect(screen.getTextContent()).toContain('Owned Archived Session');
 
-        await pressTestInstanceAsync(actionButtons(screen.root, 'sessionInfo.deleteSession')[0]);
+        await selectRowAction(screen, archived.id, SESSION_ACTION_DELETE_ID);
         await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('Owned Archived Session'));
-        expect(fetch.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(2);
+        expect(deleteRequests()).toHaveLength(2);
     });
 
     it('offers stop-and-delete for owned active and connected rows while withholding delete from ineligible rows', async () => {
@@ -211,18 +249,19 @@ describe('Archived sessions delete action', () => {
         expect(screen.getTextContent()).toContain('Shared archive');
         expect(screen.getTextContent()).toContain('Active archive');
         expect(screen.getTextContent()).toContain('Connected archive');
-        expect(actionButtons(screen.root, 'sessionInfo.deleteSession')).toHaveLength(2);
+        const offered: Record<string, string[]> = {};
         for (const session of rows) {
-            const title = screen.root.findAll((node) => node.props.children === session.metadata?.name)[0];
-            expect(title).toBeDefined();
-            let row = title.parent;
-            while (row && typeof row.props.onPress !== 'function') row = row.parent;
-            if (!row) throw new Error(`Expected session row for ${session.id}`);
-            expect(actionButtons(row, 'sessionInfo.deleteSession')).toHaveLength(
-                session.id === 'active' || session.id === 'connected' ? 1 : 0,
-            );
+            offered[session.id] = await rowMenuActionIds(screen.root, session.id);
         }
-        expect(actionButtons(screen.root, 'sessionInfo.unarchiveSession').length).toBeGreaterThan(0);
+        // Delete follows the same eligibility as the main list's row menu: owned running or
+        // connected rows offer stop-and-delete, a shared or unknown-terminal row withholds it, and a
+        // hidden inactive row offers it exactly as it would in the main list.
+        expect(Object.entries(offered)
+            .filter(([, ids]) => ids.includes(SESSION_ACTION_DELETE_ID))
+            .map(([id]) => id)
+            .sort()).toEqual(['active', 'connected', 'hidden']);
+        expect(offered.active).toContain(SESSION_ACTION_UNARCHIVE_ID);
+        expect(offered.hidden).not.toContain(SESSION_ACTION_UNARCHIVE_ID);
     });
 
     it('unarchives through the real operation and removes the row from the archive screen', async () => {
@@ -231,7 +270,7 @@ describe('Archived sessions delete action', () => {
         const Screen = (await import('@/app/(app)/session/archived')).default;
         const screen = await renderScreen(<Screen />);
 
-        await pressTestInstanceAsync(actionButtons(screen.root, 'sessionInfo.unarchiveSession')[0]);
+        await selectRowAction(screen, archived.id, SESSION_ACTION_UNARCHIVE_ID);
         await vi.waitFor(() => expect(storage.getState().sessions[archived.id]?.archivedAt).toBeNull());
         expect(apiSocket.request).toHaveBeenCalledWith(`/v2/sessions/${archived.id}/unarchive`, { method: 'POST' });
         expect(screen.getTextContent()).not.toContain('Owned Archived Session');

@@ -19,7 +19,7 @@ describe('session retention routes', () => {
         const activity = new Date(now - 62 * dayMs);
         vi.stubEnv('HAPPIER_SERVER_RETENTION__ENABLED', 'true');
         vi.stubEnv('HAPPIER_SERVER_RETENTION__STARTS_AT', new Date(startsAt).toISOString());
-        vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__MODE', 'delete_inactive');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__MODE', 'remove_cloud_copy');
         vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS', '60');
 
         await db.account.createMany({ data: [{ id: 'viewer' }, { id: 'other' }] });
@@ -55,6 +55,11 @@ describe('session retention routes', () => {
             ],
         });
 
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__MODE', 'delete_inactive');
+        expect((await leaving.invoke({ userId: 'viewer' })).response).toMatchObject({
+            count: 3, sessions: [{ id: 'due-a' }, { id: 'due-b' }, { id: 'moved' }],
+        });
+
         vi.stubEnv('HAPPIER_SERVER_RETENTION__ENABLED', 'false');
         expect((await leaving.invoke({ userId: 'viewer' })).reply.statusCode).toBe(404);
     });
@@ -66,7 +71,7 @@ describe('session retention routes', () => {
         const activity = new Date(now - 85 * day);
         vi.stubEnv('HAPPIER_SERVER_RETENTION__ENABLED', 'true');
         vi.stubEnv('HAPPIER_SERVER_RETENTION__STARTS_AT', new Date(now - 60 * day).toISOString());
-        vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__MODE', 'delete_inactive');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__MODE', 'remove_cloud_copy');
         vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS', '60');
         vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify({
             v: 1, graceDays: 14, teams: null, supporter: null,

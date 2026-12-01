@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { lazySchema } from '../lazySchema.js';
-import { SupporterKindV1Schema } from './supporterV1.js';
+import { ContributorPassV1Schema, SupporterKindV1Schema } from './supporterV1.js';
 
 /**
  * Per-Account limits. `null` means no limit (or keep forever).
@@ -155,7 +155,7 @@ export const AccountPlanResponseV1Schema = lazySchema(() => z.object({
   /** Edition of the financial Supporter pass. Older servers may send the retired Contributor kind. */
   supporterKind: z.union([SupporterKindV1Schema.nullable(), z.literal('contributor').transform(() => null)]).optional(),
   /** A merged-PR grant with its own permanent number and ISO 8601 grant date. */
-  contributor: z.object({ number: z.number().int().positive(), since: z.iso.datetime() }).nullable().optional(),
+  contributor: ContributorPassV1Schema.nullable().optional(),
   /**
    * Whether this server can link a supporter's Discord account (its Discord OAuth app is
    * configured). Missing on older servers, which reads as no: the app offers no Link Discord.

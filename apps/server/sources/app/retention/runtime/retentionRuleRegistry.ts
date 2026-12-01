@@ -2,7 +2,7 @@ import { accountTierWhere, type LimitTable } from '@/app/plans/accountLimits';
 import type { RetentionSessionWhere } from '@/app/retention/retentionEligibleSessionWhere';
 import { RETENTION_DAY_MS } from '@/app/retention/retentionNotice';
 import type { RetentionDomainPolicies, RetentionPolicy } from '@/app/retention/config/retentionPolicyTypes';
-import { resolveEffectiveRetentionDomains } from '@/app/retention/config/retentionPolicyState';
+import { resolveEffectiveRetentionDomains, resolveFiniteSessionRetentionMode } from '@/app/retention/config/retentionPolicyState';
 
 import { runAccountChangeRetentionRule } from '@/app/retention/rules/accountChangeRetentionRule';
 import { createAutomationRunEventRetentionRule } from '@/app/retention/rules/automationRunEventRetentionRule';
@@ -124,6 +124,7 @@ const RETENTION_DOMAIN_DEFINITIONS = Object.freeze({
             return createTieredRule('sessions', 'sessionRetentionDays', async (params, cutoff, tier) => {
                 const result = await runSessionRetentionRule({
                     ...params,
+                    mode: resolveFiniteSessionRetentionMode(params.policy),
                     cutoff,
                     batchSize: Math.min(params.batchSize, params.maxCandidatesPerRulePerRun ?? params.batchSize),
                     after,

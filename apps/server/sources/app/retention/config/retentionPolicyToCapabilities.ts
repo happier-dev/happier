@@ -20,14 +20,14 @@ export function retentionPolicyToCapabilities(policy: RetentionPolicy, table?: L
         domains.sessions.mode === 'keep_forever'
             ? { mode: 'keep_forever' as const }
             : {
-                mode: 'delete_inactive' as const,
+                mode: domains.sessions.mode,
                 inactivityDays: domains.sessions.inactivityDays,
                 requires: ['updatedAt', 'lastActiveAt'] as ['updatedAt', 'lastActiveAt'],
             };
 
     return {
         policyVersion: 1,
-        ...(enabled && (sessions.mode === 'delete_inactive' || hasPaidSessionRetention) && policy.startsAt !== undefined
+        ...(enabled && (sessions.mode !== 'keep_forever' || hasPaidSessionRetention) && policy.startsAt !== undefined
             ? { startsAt: policy.startsAt, noticeDays: policy.noticeDays }
             : {}),
         enabled,

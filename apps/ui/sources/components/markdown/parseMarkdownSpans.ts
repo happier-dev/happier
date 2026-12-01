@@ -2,11 +2,13 @@ import type { MarkdownSpan } from "./parseMarkdown";
 import { normalizeMarkdownLinkUrl } from './enriched/enrichedMarkdownLinkHandling';
 
 // Streaming repair completes partial markup before parsing. Keep literal delimiters in finished text.
-const linkPattern = /\[(?<linkText>[^\]]+)\](?:\((?<destination>[^)]+)\))?/;
-const codePattern = /`(?<code>[^`]+)`/;
+// Positional groups only: Babel emulates named groups with a RegExp subclass, and Hermes' matchAll
+// ignores subclasses, so `match.groups` is undefined on native.
+const linkPattern = /\[([^\]]+)\](?:\(([^)]+)\))?/;
+const codePattern = /`([^`]+)`/;
 const pattern = new RegExp([
-    /\*\*(?<bold>.+?)\*\*/,
-    /\*(?<italic>[^\s*](?:[^*]*[^\s*])?)\*/,
+    /\*\*(.+?)\*\*/,
+    /\*([^\s*](?:[^*]*[^\s*])?)\*/,
     linkPattern,
     codePattern,
 ].map((token) => token.source).join('|'), 'g');
@@ -29,6 +31,8 @@ function pushMergedSpan(out: MarkdownSpan[], span: MarkdownSpan): void {
 }
 
 function splitPlainTextWithAutoLinks(text: string, styles: MarkdownSpan['styles'] = []): MarkdownSpan[] {
+/** Plain text with its bare http(s)/www URLs as link spans; markdown syntax stays literal. */
+export function splitPlainTextWithAutoLinks(text: string): MarkdownSpan[] {
     const out: MarkdownSpan[] = [];
     let lastIndex = 0;
     let match: RegExpExecArray | null;
@@ -75,6 +79,10 @@ function parseStyledSpans(inner: string, styles: MarkdownSpan['styles']): Markdo
 
     for (const match of inner.matchAll(styledContentPattern)) {
         const { linkText, destination } = match.groups!;
+    for (const match of inner.matchAll(boldContentPattern)) {
+        const [, , linkText, destination] = match;
+        // Keep code and unfinished link syntax literal inside bold text.
+        if (!linkText || !destination) continue;
         if (match.index > lastIndex) {
             for (const s of splitPlainTextWithAutoLinks(inner.slice(lastIndex, match.index), styles)) {
                 pushMergedSpan(spans, s);
@@ -105,7 +113,7 @@ export function parseMarkdownSpans(markdown: string, header: boolean) {
             spans.push(...splitPlainTextWithAutoLinks(plainText));
         }
 
-        const { bold, italic, linkText, destination, code } = match.groups!;
+        const [, bold, italic, linkText, destination, code] = match;
         if (bold) {
             spans.push(...parseStyledSpans(bold, header ? [] : ['bold']));
         } else if (italic) {

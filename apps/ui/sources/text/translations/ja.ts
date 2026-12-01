@@ -9186,17 +9186,6 @@ settingsSession: {
       },
       inactiveSessionsTitle: '非アクティブなセッション',
       inactiveSessionsFooter: 'エージェントが停止している、またはマシンがオフラインのセッションに送信したときに適用されます。',
-        pendingDrainModeTitle: "保留キューの処理",
-        pendingDrainModeFooter:
-          "エージェントが準備できるたびに1件だけ処理するか、保留キュー全体をまとめて処理するかを選びます。",
-        pendingDrainMode: {
-          oneAtATimeTitle: "1件ずつ処理",
-          oneAtATimeSubtitle:
-            "エージェントが準備できるたびに、次の保留メッセージだけを処理します。",
-          drainAllTitle: "保留メッセージをすべて処理",
-          drainAllSubtitle:
-            "次の準備完了タイミングで、キュー内の全メッセージをまとめて処理します（従来の動作）。",
-        },
         pendingDeliveryTimingTitle: "保留キューの送信タイミング",
         pendingDeliveryTimingFooter:
           "保留メッセージをメイン応答の準備完了後に送信するか、追跡中のランタイム活動がすべてアイドルになるまで待つかを選びます。",
@@ -11614,6 +11603,8 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryRecovered: "プロバイダー認証が復旧しました",
     connectedServiceRuntimeAuthRecoveryCancelled: "プロバイダー認証の復旧がキャンセルされました",
         connectedServiceRuntimeAuthRecoveryStopped: "プロバイダーの復旧は停止しました。自動再試行は行われません",
+        eventActionOpenLink: "リンクを開く",
+        eventActionVerifyAccount: "アカウントを確認",
     runtimeConfigOutcomeAppliesBeforeNextMessage: "次のメッセージの前に適用されます",
     runtimeConfigOutcomeQueuedUntilReady: "準備が整うまでキューに入っています",
     runtimeConfigOutcomeAlreadySet: "設定済み",

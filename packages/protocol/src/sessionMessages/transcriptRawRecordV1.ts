@@ -13,6 +13,7 @@ import {
 import { createSessionMessageMetaSchema } from './sessionMessageMeta.js';
 import type { SessionMessageMeta } from './sessionMessageMeta.js';
 import { lazySchema } from '../lazySchema.js';
+import { SESSION_EVENT_ACTION_SIDECAR_KEY } from './sessionEventActionV1.js';
 
 const UsageDataSchema = lazySchema(() => z
   .object({
@@ -648,6 +649,8 @@ const AgentEventSchema = lazySchema(() => z.discriminatedUnion('type', [
        * divider, never silenced, and never a departure boundary.
        */
       [SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY]: z.unknown().optional(),
+      /** The notice's link, read only through `readSessionEventOpenUrlActionV1`; `unknown` for the reason above. */
+      [SESSION_EVENT_ACTION_SIDECAR_KEY]: z.unknown().optional(),
     }),
   ),
   withAgentEventLifecycle(

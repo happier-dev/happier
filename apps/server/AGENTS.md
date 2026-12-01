@@ -63,7 +63,7 @@ Prefer existing domain folders and module owners before creating new top-level f
 - Do not use migrations as a workaround for unrelated schema drift. Identify and fix the owning schema/migration path.
 - Use `inTx` for database operations that must be transactional.
 - Use `afterTx` for events/side effects that must run only after a successful commit.
-- Read sets, not rows: a loop over a result that issues one query per item (access witness, host reference, membership) is an N+1; resolve the set in one query inside the same transaction. Scope predicates must be index-servable on every shipped engine: an `OR` of correlated relation arms forces a scan, so read each arm through its own index (`id IN (…)`) and check the plan shape on SQLite and PostgreSQL.
+- Read sets, not rows: a loop over a result that issues one query per item (access witness, host reference, membership) is an N+1; resolve the set in one query inside the same transaction. Scope predicates must be index-servable on every shipped engine: an `OR` of correlated relation arms forces a scan, so read each arm through its own index (`id IN (…)`) and check the plan shape on SQLite and PostgreSQL. Queries inside one transaction share one connection, so `Promise.all` does not overlap them: cut the statement count (one set read, `groupBy`, a join) instead.
 - Do not run non-transactional side effects (file uploads, external calls, notifications, etc.) inside DB transactions.
 - For complex DB fields, use JSON deliberately and validate at the application boundary.
 

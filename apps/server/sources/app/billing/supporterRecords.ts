@@ -76,16 +76,20 @@ export async function transferSupporterRecordInTx(tx: Tx, from: string, to: stri
     return true;
 }
 
-export function toSupporterFactsV1(record: SupporterRecordRow): SupporterRecordFactsV1 {
-    const kind = SupporterKindV1Schema.safeParse(record.kind);
+export function toSupporterFactsV1(
+    record: SupporterRecordRow | null,
+    contributor?: Exclude<SupporterRecordFactsV1["contributor"], true | null | undefined>,
+): SupporterRecordFactsV1 {
+    const kind = SupporterKindV1Schema.safeParse(record?.kind);
+    const grant = contributor ?? ((record?.contributor || record?.kind === "contributor") ? true : undefined);
     return {
-        number: record.number,
+        number: record?.number ?? null,
         kind: kind.data ?? null,
-        ...((record.contributor || record.kind === "contributor") && { contributor: true as const }),
-        grantedAt: record.grantedAt?.getTime() ?? null,
-        recurringActive: record.recurringActive,
-        recurringSince: record.recurringSince?.getTime() ?? null,
-        revokedAt: record.revokedAt?.getTime() ?? null,
+        ...(grant !== undefined && { contributor: grant }),
+        grantedAt: record?.grantedAt?.getTime() ?? null,
+        recurringActive: record?.recurringActive ?? false,
+        recurringSince: record?.recurringSince?.getTime() ?? null,
+        revokedAt: record?.revokedAt?.getTime() ?? null,
     };
 }
 
@@ -193,13 +197,18 @@ export async function writeAccountSupporterRecordInTx(tx: Tx, params: Readonly<{
     const existing = await tx.supporterRecord.findUnique({ where: { accountId: params.accountId }, select: { id: true, ...SUPPORTER_RECORD_SELECT } });
     // A code without facts is pending; re-sending the stored code keeps what it already settled.
     if (!params.facts && existing?.code === params.code) return { changed: false };
-    const legacyContributor = params.facts?.contributor === true && params.facts.number !== null;
-    const contributorGranted = legacyContributor && await grantContributorInTx(tx, {
-        accountId: params.accountId,
-        since: params.facts?.grantedAt != null ? new Date(params.facts.grantedAt) : new Date(),
-    });
-    if (legacyContributor && params.facts?.kind === null) return { changed: contributorGranted };
     const facts = params.facts;
+    const contributor = facts?.contributor;
+    let contributorChanged = false;
+    if (contributor && contributor !== true) {
+        contributorChanged = await grantContributorInTx(tx, { accountId: params.accountId, pass: contributor });
+    } else if (contributor === true && facts.number !== null) {
+        contributorChanged = await grantContributorInTx(tx, {
+            accountId: params.accountId,
+            since: facts.grantedAt != null ? new Date(facts.grantedAt) : new Date(),
+        });
+        if (facts.kind === null) return { changed: contributorChanged };
+    }
     const recurringActive = facts?.recurringActive === true && facts.revokedAt === null;
     let recurringSince: Date | null = null;
     if (recurringActive && facts) {
@@ -217,7 +226,7 @@ export async function writeAccountSupporterRecordInTx(tx: Tx, params: Readonly<{
         recurringSince,
         revokedAt: facts?.revokedAt != null ? new Date(facts.revokedAt) : null,
     };
-    if (existing && sameSupporterRow(existing, next)) return { changed: contributorGranted };
+    if (existing && sameSupporterRow(existing, next)) return { changed: contributorChanged };
     if (existing) {
         await tx.supporterRecord.update({ where: { id: existing.id }, data: next });
     } else {

@@ -5,10 +5,19 @@ import { renderHook, standardCleanup } from '@/dev/testkit';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
 
-import { SESSION_ACTION_SET_APPEARANCE_COLOR_ID } from '@/components/sessions/actions/sessionActionIds';
+import { SESSION_ACTION_SET_APPEARANCE_COLOR_ID, SESSION_ACTION_UNARCHIVE_ID } from '@/components/sessions/actions/sessionActionIds';
 import type { SessionAppearanceColor } from '@/sync/domains/session/organization/appearanceColor';
 
 import { useSessionRowActionMenu } from './useSessionRowActionMenu';
+
+// Server RPC adapter boundary: the row menu and the session action executor run for real above it.
+const sessionOps = vi.hoisted(() => ({
+    sessionUnarchiveWithServerScope: vi.fn(async (..._args: unknown[]) => ({ success: true as const })),
+}));
+vi.mock('@/sync/ops', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/sync/ops')>()),
+    sessionUnarchiveWithServerScope: sessionOps.sessionUnarchiveWithServerScope,
+}));
 
 const ACCENT_COLORS = {
     blue: '#0000FF', green: '#00FF00', orange: '#FFAA00', yellow: '#FFFF00', red: '#FF0000', indigo: '#4400FF', purple: '#AA00FF',
@@ -100,6 +109,35 @@ describe('useSessionRowActionMenu', () => {
         });
 
         expect(onSelectCustomMenuItem).toHaveBeenCalledWith('session.copyDebugInformation');
+    });
+
+    it('unarchives an archived session from its row menu', async () => {
+        const session: SessionListRenderableSession = {
+            id: 'session_archived', active: false, archivedAt: 10, owner: 'user_1', accessLevel: undefined, seq: 4,
+            lastViewedSessionSeq: 4, latestTurnStatus: 'completed', createdAt: 1, updatedAt: 1, activeAt: 1,
+            metadataVersion: 1, agentStateVersion: 1, metadata: null, thinking: false, thinkingAt: 0, presence: 1,
+        };
+        const target = createSessionActionTarget({ session, serverId: 'server_1', currentUserId: 'user_1', isConnected: false });
+        const hook = await renderHook(() => useSessionRowActionMenu({
+            target,
+            sessionName: 'Archived session',
+            hideInactiveSessions: false,
+            iconColor: '#999',
+            activeTags: [],
+            knownTags: [],
+            tagsEnabled: false,
+            isNativeMobile: false,
+            setContextMenuOpen: vi.fn(),
+            openTagsMenuFromContext: vi.fn(),
+        }));
+
+        expect(hook.getCurrent().moreMenuItems.some((item) => item.id === SESSION_ACTION_UNARCHIVE_ID)).toBe(true);
+        await act(async () => {
+            await hook.getCurrent().handleMoreMenuSelect(SESSION_ACTION_UNARCHIVE_ID);
+        });
+
+        expect(sessionOps.sessionUnarchiveWithServerScope).toHaveBeenCalledTimes(1);
+        expect(sessionOps.sessionUnarchiveWithServerScope.mock.calls[0]?.[0]).toBe('session_archived');
     });
 
     it('offers a session colour beside the frequent session actions and writes the chosen colour', async () => {

@@ -66,7 +66,6 @@ type CatalogAcpProviderRuntimeParams<TBackendOptions extends object> = {
   resolveSessionConfigOptionUpdate?: Parameters<typeof createAcpRuntime>[0]['resolveSessionConfigOptionUpdate'];
   sessionMediaProviderRoots?: readonly (string | null | undefined)[];
   startupOverrides?: Parameters<typeof createAcpRuntime>[0]['startupOverrides'];
-  pendingQueueDrainMaxPopPerWake?: number;
   providerInputConsumer: SessionProviderInputConsumer<unknown, unknown>;
 };
 
@@ -130,7 +129,6 @@ export function createCatalogProviderAcpRuntime<TBackendOptions extends object =
       // Exact pending actions such as send-now/interrupt must be claimable while a
       // turn is in flight even when this catalog provider cannot steer.
       drainDuringTurn: true,
-      maxPopPerWake: params.pendingQueueDrainMaxPopPerWake,
       inputConsumer: params.providerInputConsumer,
     },
     ...(shouldPersistSessionMedia

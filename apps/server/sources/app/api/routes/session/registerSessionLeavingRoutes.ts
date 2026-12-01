@@ -8,7 +8,8 @@ import {
 
 import { resolveAccountPlan, resolveLimitTable } from '@/app/plans/accountLimits';
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
-import { cloudTranscriptSessionWhere, retentionEligibleSessionWhere } from '@/app/retention/retentionEligibleSessionWhere';
+import { resolveFiniteSessionRetentionMode } from '@/app/retention/config/retentionPolicyState';
+import { retentionEligibleSessionWhere, retentionSessionScopeWhere } from '@/app/retention/retentionEligibleSessionWhere';
 import { DEFAULT_RETENTION_NOTICE_DAYS, isRetentionNoticeWindowOpen, resolveRetentionNoticeRule, RETENTION_DAY_MS } from '@/app/retention/retentionNotice';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
 import { db } from '@/storage/db';
@@ -39,13 +40,14 @@ async function readNoticeRule(accountId: string, now: Date) {
     const graceEndsAt = resolved.graceEndsAt?.getTime() ?? null;
     const remainingGrace = graceEndsAt === null ? null : graceEndsAt - now.getTime();
     const noticeDays = policy.noticeDays ?? DEFAULT_RETENTION_NOTICE_DAYS;
-    return resolveRetentionNoticeRule({
+    const rule = resolveRetentionNoticeRule({
         policy,
         graceEndsAt: graceEndsAt ?? resolved.previousGraceEndsAt?.getTime(),
         retentionDays: remainingGrace !== null && remainingGrace <= noticeDays * RETENTION_DAY_MS
             ? table.base.sessionRetentionDays
             : resolved.limits.sessionRetentionDays,
     });
+    return rule ? { rule, mode: resolveFiniteSessionRetentionMode(policy) } : null;
 }
 
 function latestActivityMs(updatedAt: Date, lastActiveAt: Date) {
@@ -73,9 +75,10 @@ export function registerSessionLeavingRoutes(app: Fastify) {
     }, async (request, reply) => {
         const now = new Date();
         const userId = request.userId;
-        const rule = await readNoticeRule(request.userId, now);
-        if (!rule) return reply.code(404).send({ error: 'Retention notice unavailable' });
+        const notice = await readNoticeRule(userId, now);
+        if (!notice) return reply.code(404).send({ error: 'Retention notice unavailable' });
 
+        const { rule, mode } = notice;
         const { limit = 50, cursor } = request.query ?? {};
         const afterId = cursor ? decodeV2SessionListCursorV1(cursor) : null;
         if (cursor && !afterId) return reply.code(400).send({ error: 'Invalid cursor format' });
@@ -84,7 +87,7 @@ export function registerSessionLeavingRoutes(app: Fastify) {
         }
 
         const cutoff = new Date(now.getTime() + (rule.noticeDays - rule.retentionDays) * RETENTION_DAY_MS + 1);
-        const where = { accountId: userId, ...retentionEligibleSessionWhere(cutoff) };
+        const where = { accountId: userId, ...retentionEligibleSessionWhere(cutoff, { mode }) };
         const [totals, rows] = await Promise.all([
             db.session.aggregate({ where, _count: true, _max: { updatedAt: true, lastActiveAt: true } }),
             db.session.findMany({
@@ -131,14 +134,14 @@ export function registerSessionLeavingRoutes(app: Fastify) {
         },
     }, async (request, reply) => {
         const now = new Date();
-        const policyRule = await readNoticeRule(request.userId, now);
-        const rule = policyRule && isRetentionNoticeWindowOpen(policyRule, now) ? policyRule : null;
+        const notice = await readNoticeRule(request.userId, now);
+        const rule = notice && isRetentionNoticeWindowOpen(notice.rule, now) ? notice.rule : null;
         const windowStartMs = now.getTime() - SUMMARY_WINDOW_DAYS * RETENTION_DAY_MS;
         const olderThan = rule ? new Date(now.getTime() - rule.retentionDays * RETENTION_DAY_MS) : null;
         const rows = await db.session.findMany({
             where: {
                 accountId: request.userId,
-                ...cloudTranscriptSessionWhere(),
+                ...retentionSessionScopeWhere(notice?.mode ?? 'remove_cloud_copy'),
                 OR: [
                     { updatedAt: { gte: new Date(windowStartMs) } },
                     ...(olderThan ? [{

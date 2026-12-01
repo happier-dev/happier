@@ -121,7 +121,6 @@ type RuntimeSessionMediaMessage = Extract<AgentMessage, { type: 'session-media' 
 type RuntimeSessionMediaSource = RuntimeSessionMediaMessage['media'][number];
 type RuntimeSessionMediaPersistResult = SessionMediaPersistResult;
 type AcpPendingQueueCommon = {
-  maxPopPerWake?: number;
   drainDuringTurn?: boolean;
   drainAfterStartOrLoad?: boolean;
 };
@@ -759,7 +758,6 @@ export function createAcpRuntime(params: {
     let result;
     try {
       result = await pendingQueueInputConsumer.drainPending({
-        maxPopPerWake: params.pendingQueue.maxPopPerWake,
         abortSignal: controller?.signal,
         logPrefix: '[ACP]',
         reason: controller ? 'acp-pending-pump' : 'acp-start-or-load',
@@ -784,7 +782,6 @@ export function createAcpRuntime(params: {
     pendingPumpController = controller;
     void pendingQueueInputConsumer.pumpPendingWhileActive({
       abortSignal: controller.signal,
-      maxPopPerWake: params.pendingQueue.maxPopPerWake,
       shouldContinue: () => turnState.turnInFlight && pendingPumpController === controller,
       logPrefix: '[ACP]',
       reason: 'acp-active-turn',

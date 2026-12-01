@@ -8933,17 +8933,6 @@ settingsSession: {
         },
         inactiveSessionsTitle: 'Nieaktywne sesje',
         inactiveSessionsFooter: 'Dotyczy wysyłania do sesji, której agent się zatrzymał lub której maszyna jest offline.',
-        pendingDrainModeTitle: "Przetwarzanie kolejki oczekujących",
-        pendingDrainModeFooter:
-          "Wybierz, czy agent pobiera jedną wiadomość przy każdej gotowości, czy grupuje całą kolejkę oczekujących.",
-        pendingDrainMode: {
-          oneAtATimeTitle: "Jedna wiadomość naraz",
-          oneAtATimeSubtitle:
-            "Przetwarzaj tylko następną oczekującą wiadomość za każdym razem, gdy agent jest gotowy.",
-          drainAllTitle: "Opróżnij wszystkie oczekujące",
-          drainAllSubtitle:
-            "Przetwarzaj razem wszystkie wiadomości w kolejce przy następnej gotowości (starsze zachowanie).",
-        },
         pendingDeliveryTimingTitle: "Moment obsługi kolejki oczekujących",
         pendingDeliveryTimingFooter:
           "Wybierz, czy wiadomości oczekujące mają zostać wysłane po gotowości odpowiedzi głównej, czy czekać aż śledzona aktywność runtime będzie bezczynna.",
@@ -11384,6 +11373,8 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryRecovered: "Uwierzytelnianie dostawcy odzyskane",
     connectedServiceRuntimeAuthRecoveryCancelled: "Odzyskiwanie uwierzytelniania dostawcy anulowane",
         connectedServiceRuntimeAuthRecoveryStopped: "Odzyskiwanie dostawcy zatrzymane; brak automatycznych ponownych prób",
+        eventActionOpenLink: "Otwórz link",
+        eventActionVerifyAccount: "Zweryfikuj konto",
     runtimeConfigOutcomeAppliesBeforeNextMessage: "Zostanie zastosowane przed następną wiadomością",
     runtimeConfigOutcomeQueuedUntilReady: "W kolejce do czasu gotowości",
     runtimeConfigOutcomeAlreadySet: "Już ustawione",

@@ -4,6 +4,7 @@ import { readPolarConfig } from "@/app/billing/polarClient";
 import { readRevenueCatConfig } from "@/app/billing/revenueCatClient";
 import { ACTIVE_FINANCIAL_SUPPORTER, readNextSupporterNumberInTx } from "@/app/billing/supporterRecords";
 import { countAccountPinsInTx } from "@/app/session/organization/sessionPinLimit";
+import { CONTRIBUTOR_PASS_SELECT, toContributorPass } from "@/app/supporter/contributorRecords";
 import { readDiscordConfig } from "@/app/supporter/supporterDiscord";
 import { readWalletConfig } from "@/app/supporter/wallet/walletConfig";
 import type { Tx } from "@/storage/inTx";
@@ -37,7 +38,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
         }),
         tx.contributorRecord.findUnique({
             where: { accountId: params.accountId },
-            select: { number: true, createdAt: true },
+            select: CONTRIBUTOR_PASS_SELECT,
         }),
     ]);
     if (!account) return null;
@@ -79,7 +80,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
             nextSupporterNumber: await readNextSupporterNumberInTx(tx),
         }),
         supporterRing: account.supporterRing,
-        contributor: contributor ? { number: contributor.number, since: contributor.createdAt.toISOString() } : null,
+        contributor: contributor ? toContributorPass(contributor) : null,
         supporterKind: SupporterKindV1Schema.safeParse(record?.kind).data ?? null,
         discordAvailable: readDiscordConfig(params.env) !== null,
         walletAvailable: { apple: wallet.apple !== null, google: wallet.google !== null },

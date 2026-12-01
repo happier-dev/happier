@@ -1139,6 +1139,13 @@ export {
 } from './sessionMessages/transcriptRawRecordV1.js';
 export { coerceSessionUserPromptV1 } from './sessionMessages/coerceSessionUserPromptV1.js';
 export {
+  SESSION_EVENT_ACTION_SIDECAR_KEY,
+  SESSION_OPEN_URL_ACTION_LABEL_KEYS,
+  SessionOpenUrlActionV1Schema,
+  readSessionEventOpenUrlActionV1,
+  type SessionOpenUrlActionV1,
+} from './sessionMessages/sessionEventActionV1.js';
+export {
   SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_V1,
   SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1,
   SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,

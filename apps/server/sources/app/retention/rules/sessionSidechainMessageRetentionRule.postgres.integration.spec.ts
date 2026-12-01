@@ -113,6 +113,7 @@ describe.skipIf(!databaseUrl)('retention PostgreSQL walk cost', () => {
         const { pruneInactiveSessionsOnce } = await import('./sessionRetentionRule');
         queries.length = 0;
         const page = await pruneInactiveSessionsOnce({
+            mode: 'remove_cloud_copy',
             cutoff, now, batchSize: 100, dryRun: true,
             tierWhere: { account: { is: accountTierWhere('base', table, now) } },
         });

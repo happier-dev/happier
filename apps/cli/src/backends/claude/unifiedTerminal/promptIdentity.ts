@@ -1,3 +1,5 @@
+import { isClaudeImageMarkerSequence } from './claudePastedTextMarker';
+
 /**
  * Claude records a bracketed-paste prompt wrapped in its own paste markers, each on its own line:
  *
@@ -12,16 +14,32 @@
  * pastes reads back as different text, so provider acceptance never correlates and the delivered
  * message stays "delivering" forever.
  */
-const CLAUDE_PASTED_CONTENT_MARKER_LINE = /^<\/?pasted_content id="[^"]*">$/;
+const CLAUDE_PASTED_CONTENT_MARKER_LINE = /^<(\/?)pasted_content id="([^"]*)">$/;
 
 export function normalizeClaudeUnifiedPromptIdentityText(value: string): string {
-  return value
+  const lines = value
     .replace(/\r\n?/g, '\n')
     // Claude's native paste editor expands each tab to four spaces before hooks and JSONL.
     // Keep every acceptance and echo consumer on this same provider identity rule.
     .replaceAll('\t', '    ')
+    .trimEnd()
     .split('\n')
-    .map((line) => line.trimEnd())
+    .map((line) => line.trimEnd());
+
+  // Claude 2.1.332 emits native images as a separate label line before the wrapped text in
+  // both UserPromptSubmit and the transcript. A label inside the wrapper is user text.
+  const firstLineIndex = lines.findIndex(Boolean);
+  const firstLine = lines[firstLineIndex];
+  if (firstLine !== undefined && isClaudeImageMarkerSequence(firstLine)) {
+    const openingLine = lines.find((line, index) => index > firstLineIndex && line.length > 0);
+    const opening = CLAUDE_PASTED_CONTENT_MARKER_LINE.exec(openingLine ?? '');
+    const closing = CLAUDE_PASTED_CONTENT_MARKER_LINE.exec(lines.at(-1) ?? '');
+    if (opening?.[1] === '' && closing?.[1] === '/' && opening[2] === closing[2]) {
+      lines.splice(firstLineIndex, 1);
+    }
+  }
+
+  return lines
     .filter((line) => !CLAUDE_PASTED_CONTENT_MARKER_LINE.test(line))
     .join('\n')
     .trim();

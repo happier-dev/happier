@@ -8498,14 +8498,6 @@ settingsSession: {
                 },
                 inactiveSessionsTitle: 'Sessions inactives',
                 inactiveSessionsFooter: 'S’aplica quan envies a una sessió amb l’agent aturat o la màquina fora de línia.',
-              pendingDrainModeTitle: 'Processament de la cua d’espera',
-              pendingDrainModeFooter: 'Tria si l’agent agafa un missatge per cada moment de disponibilitat o si agrupa tota la cua pendent.',
-              pendingDrainMode: {
-                  oneAtATimeTitle: 'Un missatge cada vegada',
-                  oneAtATimeSubtitle: 'Processa només el següent missatge pendent cada vegada que l’agent està a punt.',
-                  drainAllTitle: 'Buida tots els missatges pendents',
-                  drainAllSubtitle: 'Processa tots els missatges en cua junts al següent moment de disponibilitat (comportament heretat).',
-              },
               pendingDeliveryTimingTitle: 'Moment de la cua d’espera',
               pendingDeliveryTimingFooter: 'Tria si els missatges pendents s’envien quan la resposta principal està a punt o si esperen que s’aturi tota l’activitat de runtime seguida.',
               pendingDeliveryTiming: {
@@ -10657,6 +10649,8 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryRecovered: 'Autenticació del proveïdor recuperada',
         connectedServiceRuntimeAuthRecoveryCancelled: 'Recuperació d\'autenticació del proveïdor cancel·lada',
         connectedServiceRuntimeAuthRecoveryStopped: "La recuperació del proveïdor s’ha aturat; no es tornarà a intentar automàticament",
+        eventActionOpenLink: "Obre l’enllaç",
+        eventActionVerifyAccount: "Verifica el compte",
         runtimeConfigOutcomeAppliesBeforeNextMessage: 'S’aplicarà abans del teu proper missatge',
         runtimeConfigOutcomeQueuedUntilReady: 'En cua fins que estigui a punt',
         runtimeConfigOutcomeAlreadySet: 'Ja està configurat',

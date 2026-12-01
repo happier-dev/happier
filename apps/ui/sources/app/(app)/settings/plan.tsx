@@ -6,7 +6,7 @@ import { usePlanSurfaceVisibility } from '@/components/settings/plans/usePlanSur
 
 export default function PlanSupporterRoute() {
     const visibility = usePlanSurfaceVisibility();
-    const params = useLocalSearchParams<{ supporterCode?: string; offer?: string }>();
+    const params = useLocalSearchParams<{ supporterCode?: string; offer?: string; github?: string }>();
     if (!visibility.visible) {
         // Both bits off: the page does not exist on this server and a direct link lands on Settings.
         return visibility.resolved ? <Redirect href="/settings" /> : null;
@@ -18,6 +18,7 @@ export default function PlanSupporterRoute() {
             supporter={visibility.supporter}
             prefilledSupporterCode={typeof params.supporterCode === 'string' ? params.supporterCode : null}
             showSupporterOffer={params.offer === 'supporter'}
+            githubReturn={typeof params.github === 'string'}
         />
     );
 }

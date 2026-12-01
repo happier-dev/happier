@@ -22,7 +22,6 @@ import { createPermissionModeQueueState } from '@/agent/runtime/createPermission
 import {
   resolveRuntimeAwarePendingForegroundSteerability,
   resolveSessionPendingQueueDeliveryTiming,
-  resolveSessionPendingQueueMaxPopPerWake,
 } from '@/agent/runtime/sessionInput/pendingQueueDrainPolicy';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/sessionInput/SessionProviderInputConsumer';
 import type { SessionProviderInputConsumer } from '@/agent/runtime/sessionInput/types';
@@ -158,7 +157,6 @@ export type StandardAcpProviderConfig = {
     memoryRecallGuidanceEnabled: boolean;
     processEnv?: NodeJS.ProcessEnv;
     toolDelivery: 'native_mcp' | 'shell_bridge' | 'unsupported';
-    pendingQueueDrainMaxPopPerWake?: number;
     providerInputConsumer: SessionProviderInputConsumer<unknown, unknown>;
     turnAssistantPreviewTracker: TurnAssistantPreviewTracker;
     onProviderTurnCompleted?: (result: ProviderTurnCompletionResult) => void;
@@ -276,7 +274,6 @@ export async function runStandardAcpProvider(
   // keep policy/tooling decisions in the ACP family instead of inheriting a built-in default.
   const policyAgentId = resolveAgentIdFromFlavor(config.flavor) ?? 'customAcp';
   const accountSettings = opts.accountSettingsContext?.settings ?? null;
-  const pendingQueueDrainMaxPopPerWake = resolveSessionPendingQueueMaxPopPerWake(accountSettings);
   const permissionModeSeed = resolvePermissionModeSeedForAgentStart({
     agentId: policyAgentId,
     backendTarget: opts.backendTarget,
@@ -596,7 +593,6 @@ export async function runStandardAcpProvider(
   const providerInputConsumer = createSessionProviderInputConsumerFn({
     messageQueue,
     session,
-    pendingDrainMaxPopPerWake: pendingQueueDrainMaxPopPerWake,
     resolvePendingQueueDeliveryTiming: () => resolveSessionPendingQueueDeliveryTiming(
       opts.accountSettingsContext?.settings ?? null,
     ),
@@ -625,7 +621,6 @@ export async function runStandardAcpProvider(
     memoryRecallGuidanceEnabled,
     processEnv: withCurrentHappierSessionId(process.env, session.sessionId),
     toolDelivery,
-    pendingQueueDrainMaxPopPerWake,
     providerInputConsumer: providerInputConsumer as SessionProviderInputConsumer<unknown, unknown>,
     turnAssistantPreviewTracker,
     onProviderTurnCompleted: (turnResult) => {

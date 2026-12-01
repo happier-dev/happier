@@ -52,5 +52,5 @@ export async function readWalletCard(accountId: string, card: WalletCardKind | u
         where: { accountId },
         select: { number: true, createdAt: true, account: { select: holderSelect } },
     });
-    return contributor ? toWalletCard("contributor", contributor.number, contributor.createdAt, contributor.account) : null;
+    return contributor?.account ? toWalletCard("contributor", contributor.number, contributor.createdAt, contributor.account) : null;
 }

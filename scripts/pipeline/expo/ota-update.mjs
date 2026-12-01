@@ -11,7 +11,7 @@ import { applyExpoWebModalEnv } from './expoWebModalEnv.mjs';
 import { applyExpoNodeHeapEnv } from '../../expo/expoNodeHeapEnv.mjs';
 import { normalizeInteractiveOverride, resolveExpoInteractivity } from './resolve-expo-interactivity.mjs';
 import { resolveEasBuildProfileEnv } from './resolve-eas-build-profile-env.mjs';
-import { createCanonicalFingerprintFromExpoFingerprint } from './canonical-fingerprint.mjs';
+import { generateProjectFingerprintHash } from './project-fingerprint.mjs';
 import {
   MOBILE_RELEASE_PROFILES,
   MOBILE_RELEASE_ENVIRONMENT_CHOICES,
@@ -215,38 +215,6 @@ function resolveOtaFingerprintProfile(environment, platform) {
 }
 
 /**
- * @param {{
- *   opts: { dryRun: boolean };
- *   uiDir: string;
- *   platform: 'ios' | 'android';
- *   env: Record<string, string>;
- * }} params
- * @returns {string}
- */
-function generateCanonicalOtaFingerprintHash({ opts, uiDir, platform, env }) {
-  const fpJson = run(
-    opts,
-    'yarn',
-    [
-      '--silent',
-      'fingerprint',
-      'fingerprint:generate',
-      '--platform',
-      platform,
-    ],
-    { cwd: uiDir, env: { ...env, EXPO_TOKEN: '' }, stdio: 'pipe' },
-  ).trim();
-  if (!fpJson) return '';
-  const parsed = JSON.parse(fpJson);
-  const canonical = createCanonicalFingerprintFromExpoFingerprint(parsed);
-  const rawHash = String(parsed?.hash ?? parsed?.fingerprintHash ?? '').trim();
-  if (canonical.hash && rawHash && canonical.hash !== rawHash) {
-    console.log(`[pipeline] expo ota fingerprint: platform=${platform} raw=${rawHash} canonical=${canonical.hash}`);
-  }
-  return String(canonical.hash || rawHash).trim();
-}
-
-/**
  * OTA updates must be generated with the same env inputs as the corresponding native build profile;
  * otherwise iOS/Android builds won't be eligible to download the update. We also support an explicit
  * runtimeVersion override for maintenance trains that need to target an older store binary.
@@ -287,7 +255,7 @@ function resolveOtaFingerprintEnv(uiDir, environment, profileId) {
   return resolved;
 }
 
-function main() {
+async function main() {
   const repoRoot = path.resolve(process.cwd());
   const { values } = parseArgs({
     options: {
@@ -385,11 +353,12 @@ function main() {
   let runtimeVersion =
     explicitRuntimeVersion ||
     (phase !== 'publish' && normalizedEnvironment === 'publicdev' && platform !== 'all'
-      ? generateCanonicalOtaFingerprintHash({
-          opts,
+      ? await generateProjectFingerprintHash({
           uiDir,
           platform,
+          profile: otaFingerprintProfile,
           env: easCommandEnv,
+          capture: (cmd, args, extra) => run(opts, cmd, args, { ...extra, stdio: 'pipe' }),
         })
       : '');
   if (runtimeVersion) {
@@ -496,4 +465,4 @@ function main() {
   }
 }
 
-main();
+await main();

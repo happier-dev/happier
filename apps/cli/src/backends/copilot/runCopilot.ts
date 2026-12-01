@@ -27,7 +27,7 @@ export async function runCopilot(opts: StandardAcpProviderRunOptions & {
     machineMetadata: initialMachineMetadata,
     loadTerminalDisplay: async () => (await import('@/backends/copilot/ui/CopilotTerminalDisplay')).CopilotTerminalDisplay,
     resolveRuntimeDirectory: ({ session, metadata }) => session.getMetadataSnapshot()?.path ?? metadata.path,
-    createRuntime: ({ directory, machineId, session, messageBuffer, mcpServers, permissionHandler, setThinking, getPermissionMode, memoryRecallGuidanceEnabled, processEnv, pendingQueueDrainMaxPopPerWake, providerInputConsumer }) => createCopilotAcpRuntime({
+    createRuntime: ({ directory, machineId, session, messageBuffer, mcpServers, permissionHandler, setThinking, getPermissionMode, memoryRecallGuidanceEnabled, processEnv, providerInputConsumer }) => createCopilotAcpRuntime({
       directory,
       machineId,
       session,
@@ -38,7 +38,6 @@ export async function runCopilot(opts: StandardAcpProviderRunOptions & {
       memoryRecallGuidanceEnabled,
       getPermissionMode,
       processEnv,
-      pendingQueueDrainMaxPopPerWake,
       providerInputConsumer,
     }),
     onAttachMetadataSnapshotMissing: (error) => {

@@ -62,7 +62,7 @@ function readBaseLimits(env: NodeJS.ProcessEnv): AccountLimitsV1 {
     // retention is disabled): limits describe the tier, the sweep still obeys `enabled`.
     const domains = readRetentionPolicyFromEnv(env).domains;
     return {
-        sessionRetentionDays: domains.sessions.mode === "delete_inactive" ? domains.sessions.inactivityDays : null,
+        sessionRetentionDays: domains.sessions.mode === "keep_forever" ? null : domains.sessions.inactivityDays,
         subagentRetentionDays: domains.sessionSidechainMessages.mode === "delete_older_than" ? domains.sessionSidechainMessages.days : null,
         toolOutputRetentionDays: null,
         pinnedSessions: capPinLimit(readPlansFeatureEnv(env).sessionPinsMax),

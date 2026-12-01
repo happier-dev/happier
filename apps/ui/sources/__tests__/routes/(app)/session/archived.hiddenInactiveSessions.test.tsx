@@ -1,7 +1,9 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import { act } from 'react-test-renderer';
+import { renderScreen } from '@/dev/testkit';
+import { SESSION_ACTION_UNARCHIVE_ID } from '@/components/sessions/actions/sessionActionIds';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol';
 import { createStorageStoreMock } from '@/dev/testkit/mocks/storage';
@@ -36,6 +38,7 @@ vi.mock('@expo/vector-icons', () => ({
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock({
+        Platform: { OS: 'web' },
         SectionList: ({ sections, renderItem, renderSectionHeader, keyExtractor, contentContainerStyle, ...rest }: any) => {
             capturedSectionListProps = { sections, renderItem, renderSectionHeader, keyExtractor, contentContainerStyle, ...rest };
             return React.createElement(
@@ -73,9 +76,6 @@ vi.mock('react-native-safe-area-context', () => ({
 vi.mock('@/components/ui/text/Text', () => ({
     Text: (props: any) => React.createElement('Text', props, props.children),
 }));
-vi.mock('@/components/ui/avatar/Avatar', () => ({
-    Avatar: (props: any) => React.createElement('Avatar', props, null),
-}));
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock({
@@ -87,12 +87,18 @@ vi.mock('@/modal', async () => {
 vi.mock('@/hooks/session/useNavigateToSession', () => ({
     useNavigateToSession: () => mockNavigateToSession,
 }));
-vi.mock('@/hooks/server/useEffectiveServerSelection', () => ({
+vi.mock('@/hooks/server/useEffectiveServerSelection', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/hooks/server/useEffectiveServerSelection')>(),
     useResolvedActiveServerSelection: () => ({
         activeServerId: mockSessions.activeServerId,
     }),
 }));
-vi.mock('@/sync/ops', () => ({
+// Popover presentation boundary: the row's real menu items and selection handler are exercised.
+vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => ({
+    DropdownMenu: (props: any) => React.createElement('DropdownMenu', props),
+}));
+vi.mock('@/sync/ops', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/ops')>(),
     sessionUnarchiveWithServerScope: vi.fn(async () => ({ success: true, archivedAt: null })),
 }));
 vi.mock('@/sync/sync', () => ({
@@ -140,6 +146,18 @@ vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
 import { Modal } from '@/modal';
 import { storage } from '@/sync/domains/state/storage';
 import { sessionUnarchiveWithServerScope } from '@/sync/ops';
+
+/** Selects an action from the canonical row menu of `sessionId`, as a hover + menu press would. */
+async function selectRowAction(screen: Awaited<ReturnType<typeof renderScreen>>, sessionId: string, actionId: string) {
+    const row = () => screen.root.find((node: any) => node.props?.testID === `session-list-item-${sessionId}`);
+    const rightArea = row().find((node: any) => node.props?.testID === 'session-item-right-area');
+    await act(async () => { rightArea.props.onPointerEnter?.(); });
+    const menu = row().findAll((node: any) => String(node.type) === 'DropdownMenu'
+        && Array.isArray(node.props?.items)
+        && node.props.items.some((entry: any) => entry?.id === actionId))[0];
+    if (!menu) throw new Error(`Expected ${actionId} in the row menu of ${sessionId}`);
+    await act(async () => { await menu.props.onSelect(actionId); });
+}
 
 describe('Archived sessions route', () => {
     beforeEach(() => {
@@ -512,9 +530,7 @@ describe('Archived sessions route', () => {
 
         const Screen = (await import('@/app/(app)/session/archived')).default;
         const screen = await renderScreen(<Screen />);
-        const unarchiveButton = screen.root.find((node: any) => node.props?.accessibilityLabel === 'sessionInfo.unarchiveSession');
-
-        await pressTestInstanceAsync(unarchiveButton, 'unarchive session');
+        await selectRowAction(screen, 'archived-1', SESSION_ACTION_UNARCHIVE_ID);
 
         expect(Modal.alert).not.toHaveBeenCalled();
         expect(Modal.confirm).not.toHaveBeenCalled();
@@ -531,8 +547,7 @@ describe('Archived sessions route', () => {
             updatedAt: 20, metadata: { name: 'Archived Session', path: '/tmp/archived' }, serverId: 'server-archived' }];
         const Screen = (await import('@/app/(app)/session/archived')).default;
         const screen = await renderScreen(<Screen />);
-        const button = screen.root.find((node) => node.props.accessibilityLabel === 'sessionInfo.unarchiveSession');
-        await pressTestInstanceAsync(button, 'unarchive session');
+        await selectRowAction(screen, 'archived-1', SESSION_ACTION_UNARCHIVE_ID);
         expect(Modal.confirm).toHaveBeenCalled();
         expect(sessionUnarchiveWithServerScope).not.toHaveBeenCalled();
     });

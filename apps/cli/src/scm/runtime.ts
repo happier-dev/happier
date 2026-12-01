@@ -96,7 +96,15 @@ export function runScmCommand(input: {
     env?: Record<string, string | undefined>;
 }): Promise<ScmExecResult> {
     return new Promise((resolvePromise) => {
-        const child = spawn(input.bin, input.args, {
+        const globalArgs: string[] = [];
+        if (input.bin === 'git') {
+            globalArgs.push('--no-optional-locks');
+            // Working-tree diff can still refresh the index with optional locks disabled.
+            if (input.args[0] === 'diff') {
+                globalArgs.push('-c', 'diff.autoRefreshIndex=false');
+            }
+        }
+        const child = spawn(input.bin, [...globalArgs, ...input.args], {
             cwd: input.cwd,
             env: input.env ? { ...process.env, ...input.env } : process.env,
             stdio: ['pipe', 'pipe', 'pipe'],

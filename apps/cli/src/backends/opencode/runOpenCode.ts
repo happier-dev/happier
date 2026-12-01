@@ -102,7 +102,7 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
       mountRemoteUi = controller.mount;
       unmountRemoteUi = controller.unmount;
     },
-    createRuntime: ({ directory, machineId, session, messageBuffer, mcpServers, permissionHandler, setThinking, getPermissionMode, memoryRecallGuidanceEnabled, processEnv, pendingQueueDrainMaxPopPerWake, providerInputConsumer }) => {
+    createRuntime: ({ directory, machineId, session, messageBuffer, mcpServers, permissionHandler, setThinking, getPermissionMode, memoryRecallGuidanceEnabled, processEnv, providerInputConsumer }) => {
       if (backendMode === 'acp') {
         return createOpenCodeAcpRuntime({
           directory,
@@ -115,7 +115,6 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
           memoryRecallGuidanceEnabled,
           getPermissionMode,
           processEnv,
-          pendingQueueDrainMaxPopPerWake,
           providerInputConsumer,
         });
       }
@@ -133,7 +132,6 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
         pendingQueue: {
           drainPending: (drainOpts) => providerInputConsumer.drainPending(drainOpts),
           drainAfterStartOrLoad: true,
-          maxPopPerWake: pendingQueueDrainMaxPopPerWake,
         },
       });
       return serverRuntime;

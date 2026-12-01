@@ -36,7 +36,6 @@ import { createSessionProviderInputConsumer } from '@/agent/runtime/sessionInput
 import type { SessionProviderInputConsumer } from '@/agent/runtime/sessionInput/types';
 import {
   resolveSessionPendingQueueDeliveryTiming,
-  resolveSessionPendingQueueMaxPopPerWake,
 } from '@/agent/runtime/sessionInput/pendingQueueDrainPolicy';
 import type { MessageBatch } from '@/agent/runtime/sessionInput/types';
 import { normalizePendingDeliveryLocalIds } from '@/agent/runtime/session/pendingDelivery/undeliverableProviderPrompt';
@@ -191,7 +190,6 @@ export async function runGemini(opts: {
   //
 
   const accountSettings = opts.accountSettingsContext?.settings ?? null;
-  const pendingQueueDrainMaxPopPerWake = resolveSessionPendingQueueMaxPopPerWake(accountSettings);
   const permissionModeSeed = resolvePermissionModeSeedForAgentStart({
     agentId: 'gemini',
     explicitPermissionMode: opts.permissionMode,
@@ -818,7 +816,6 @@ export async function runGemini(opts: {
 	          ? { waitForMetadataUpdate: (signal?: AbortSignal) => session.waitForMetadataUpdate(signal) }
 	          : {}),
 	      },
-	      pendingDrainMaxPopPerWake: pendingQueueDrainMaxPopPerWake,
 	      resolvePendingQueueDeliveryTiming: () => resolveSessionPendingQueueDeliveryTiming(
 	        getActiveAccountSettingsSnapshot()?.settings ?? accountSettings,
 	      ),

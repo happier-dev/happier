@@ -8917,17 +8917,6 @@ settingsSession: {
       },
       inactiveSessionsTitle: 'Неактивные сеансы',
       inactiveSessionsFooter: 'Применяется при отправке в сеанс, агент которого остановлен или машина не в сети.',
-        pendingDrainModeTitle: "Обработка очереди ожидания",
-        pendingDrainModeFooter:
-          "Выберите, забирает ли агент одно сообщение при каждой готовности или обрабатывает всю очередь ожидания сразу.",
-        pendingDrainMode: {
-          oneAtATimeTitle: "По одному сообщению",
-          oneAtATimeSubtitle:
-            "Обрабатывать только следующее ожидающее сообщение каждый раз, когда агент готов.",
-          drainAllTitle: "Обработать всю очередь",
-          drainAllSubtitle:
-            "Обработать все сообщения в очереди вместе при следующей готовности (старое поведение).",
-        },
         pendingDeliveryTimingTitle: "Когда отправлять очередь",
         pendingDeliveryTimingFooter:
           "Выберите, отправлять ли ожидающие сообщения после готовности основного ответа или ждать, пока вся отслеживаемая активность runtime станет неактивной.",
@@ -11278,6 +11267,8 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryRecovered: "Аутентификация провайдера восстановлена",
     connectedServiceRuntimeAuthRecoveryCancelled: "Восстановление аутентификации провайдера отменено",
         connectedServiceRuntimeAuthRecoveryStopped: "Восстановление провайдера остановлено; автоматических повторов не будет",
+        eventActionOpenLink: "Открыть ссылку",
+        eventActionVerifyAccount: "Подтвердить аккаунт",
     runtimeConfigOutcomeAppliesBeforeNextMessage: "Применится перед вашим следующим сообщением",
     runtimeConfigOutcomeQueuedUntilReady: "В очереди до готовности",
     runtimeConfigOutcomeAlreadySet: "Уже установлено",
