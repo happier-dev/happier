@@ -39,8 +39,6 @@ export type AcpToolObservation = Readonly<{
 }>;
 
 export type AcpToolIdentity = Readonly<{
-    /** Exact, length-delimited in-memory correlation key. Never persist or log this value. */
-    correlationKey: string;
     callLocalId: string;
     resultLocalId: string;
 }>;

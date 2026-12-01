@@ -1,4 +1,4 @@
-import { createAcpToolIdentity, createAcpTurnIdentity } from './identity';
+import { createAcpProviderCallKey, createAcpToolIdentity, createAcpTurnIdentity } from './identity';
 import {
     claimAcpToolResultPublication,
     createMutableAcpToolCallRecord,
@@ -20,20 +20,31 @@ type Tombstone = Readonly<{
     finalizedAtMs: number;
 }>;
 
+function setCallForTurn<T>(calls: Map<string, Map<string, T>>, providerCallKey: string, turnId: string, value: T): void {
+    let callsByTurn = calls.get(providerCallKey);
+    if (!callsByTurn) {
+        callsByTurn = new Map();
+        calls.set(providerCallKey, callsByTurn);
+    }
+    callsByTurn.set(turnId, value);
+}
+
 export class AcpToolCallAccumulator {
     // Late ACP updates carry no turn identity. Retain correlation for this runtime's
     // lifetime; reset/dispose retire it with the owning Session, never by age/count.
-    private readonly active = new Map<string, MutableAcpToolCallRecord>();
-    private readonly tombstones = new Map<string, Tombstone>();
+    private readonly active = new Map<string, Map<string, MutableAcpToolCallRecord>>();
+    private readonly tombstones = new Map<string, Map<string, Tombstone>>();
+    private activeCount = 0;
+    private terminalCount = 0;
     private readonly closedTurns = new Set<string>();
     private disposed = false;
 
     get activeSize(): number {
-        return this.active.size;
+        return this.activeCount;
     }
 
     get tombstoneSize(): number {
-        return this.tombstones.size;
+        return this.terminalCount;
     }
 
     get closedTurnSize(): number {
@@ -44,8 +55,10 @@ export class AcpToolCallAccumulator {
         this.assertActive();
         this.assertObservation(observation);
         const identity = createAcpToolIdentity(observation);
-        const tombstone = this.tombstones.get(identity.correlationKey);
-        const record = tombstone?.record ?? this.active.get(identity.correlationKey);
+        const providerCallKey = createAcpProviderCallKey(observation);
+        const tombstonesByTurn = this.tombstones.get(providerCallKey);
+        const tombstone = tombstonesByTurn?.get(observation.turnId);
+        const record = tombstone?.record ?? this.active.get(providerCallKey)?.get(observation.turnId);
         const allSidechainsTurnKey = createAcpTurnIdentity({
             sessionId: observation.sessionId,
             turnId: observation.turnId,
@@ -66,11 +79,11 @@ export class AcpToolCallAccumulator {
             if (!changed) {
                 return Object.freeze({ kind: 'ignored', reason: 'duplicate' });
             }
-            if (tombstone) {
+            if (tombstonesByTurn && tombstone) {
                 const result = snapshotAcpToolResult(record);
                 const publishResult = claimAcpToolResultPublication(record, result);
-                this.tombstones.delete(identity.correlationKey);
-                this.tombstones.set(identity.correlationKey, Object.freeze({
+                tombstonesByTurn.delete(observation.turnId);
+                tombstonesByTurn.set(observation.turnId, Object.freeze({
                     record,
                     finalizedAtMs: Math.max(tombstone.finalizedAtMs, observation.observedAtMs),
                 }));
@@ -82,19 +95,20 @@ export class AcpToolCallAccumulator {
                     revision: observation.revision,
                 });
             }
-            return this.emitActiveRecord(identity.correlationKey, record);
+            return this.emitActiveRecord(providerCallKey, record);
         }
 
         const created = createMutableAcpToolCallRecord(observation, identity);
         mergeAcpToolObservation(created, observation);
-        this.active.set(identity.correlationKey, created);
-        return this.emitActiveRecord(identity.correlationKey, created);
+        setCallForTurn(this.active, providerCallKey, observation.turnId, created);
+        this.activeCount += 1;
+        return this.emitActiveRecord(providerCallKey, created);
     }
 
     terminalizeTurn(input: TerminalizeAcpToolTurnInput): readonly AcpToolAccumulatorEmission[] {
         this.assertActive();
         const emissions: AcpToolAccumulatorEmission[] = [];
-        const records = [...this.active.values()]
+        const records = [...this.active.values()].flatMap((callsByTurn) => [...callsByTurn.values()])
             .filter((record) => record.sessionId === input.sessionId
                 && record.turnId === input.turnId
                 && (input.sidechainId === undefined || record.sidechainId === input.sidechainId));
@@ -127,8 +141,8 @@ export class AcpToolCallAccumulator {
     }
 
     peek(sessionId: string, turnId: string, sidechainId: string | null, toolCallId: string): MergedAcpToolCall | null {
-        const identity = createAcpToolIdentity({ sessionId, turnId, sidechainId, toolCallId });
-        const record = this.active.get(identity.correlationKey) ?? this.tombstones.get(identity.correlationKey)?.record;
+        const providerCallKey = createAcpProviderCallKey({ sessionId, sidechainId, toolCallId });
+        const record = this.active.get(providerCallKey)?.get(turnId) ?? this.tombstones.get(providerCallKey)?.get(turnId)?.record;
         return record ? snapshotAcpToolCall(record) : null;
     }
 
@@ -144,12 +158,13 @@ export class AcpToolCallAccumulator {
         sidechainId: string | null;
         toolCallId: string;
     }>): string | null {
+        const providerCallKey = createAcpProviderCallKey(input);
         let newest: Tombstone | null = null;
-        for (const records of [this.tombstones.values(), this.active.values()]) {
-            for (const entry of records) {
+        const matchingCalls = [this.tombstones.get(providerCallKey), this.active.get(providerCallKey)];
+        for (const callsByTurn of matchingCalls) {
+            if (!callsByTurn) continue;
+            for (const entry of callsByTurn.values()) {
                 const record = 'record' in entry ? entry.record : entry;
-                if (record.sessionId !== input.sessionId || record.sidechainId !== input.sidechainId
-                    || record.toolCallId !== input.toolCallId) continue;
                 const finalizedAtMs = 'record' in entry ? entry.finalizedAtMs : record.observedAtMs;
                 if (newest === null || finalizedAtMs > newest.finalizedAtMs
                     || (finalizedAtMs === newest.finalizedAtMs && record.revision > newest.record.revision)) {
@@ -165,7 +180,7 @@ export class AcpToolCallAccumulator {
         turnId: string;
         sidechainId?: string | null;
     }>): readonly MergedAcpToolCall[] {
-        return Object.freeze([...this.active.values()]
+        return Object.freeze([...this.active.values()].flatMap((callsByTurn) => [...callsByTurn.values()])
             .filter((record) => record.sessionId === input.sessionId
                 && record.turnId === input.turnId
                 && (input.sidechainId === undefined || record.sidechainId === input.sidechainId))
@@ -176,6 +191,8 @@ export class AcpToolCallAccumulator {
         this.active.clear();
         this.tombstones.clear();
         this.closedTurns.clear();
+        this.activeCount = 0;
+        this.terminalCount = 0;
     }
 
     dispose(): void {
@@ -186,7 +203,7 @@ export class AcpToolCallAccumulator {
         this.disposed = true;
     }
 
-    private emitActiveRecord(correlationKey: string, record: MutableAcpToolCallRecord): AcpToolAccumulatorEmission {
+    private emitActiveRecord(providerCallKey: string, record: MutableAcpToolCallRecord): AcpToolAccumulatorEmission {
         if (!isAcpToolTerminalStatus(record.status)) {
             return Object.freeze({
                 kind: 'progress',
@@ -195,13 +212,17 @@ export class AcpToolCallAccumulator {
             });
         }
 
-        this.active.delete(correlationKey);
+        const activeByTurn = this.active.get(providerCallKey);
+        activeByTurn?.delete(record.turnId);
+        if (activeByTurn?.size === 0) this.active.delete(providerCallKey);
+        this.activeCount -= 1;
         const result = snapshotAcpToolResult(record);
         const publishResult = claimAcpToolResultPublication(record, result);
-        this.tombstones.set(correlationKey, Object.freeze({
+        setCallForTurn(this.tombstones, providerCallKey, record.turnId, Object.freeze({
             record,
             finalizedAtMs: record.observedAtMs,
         }));
+        this.terminalCount += 1;
         return Object.freeze({
             kind: 'terminal',
             call: snapshotAcpToolCall(record),

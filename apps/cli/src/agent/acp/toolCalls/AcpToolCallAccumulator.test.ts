@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { AcpToolCallAccumulator } from './AcpToolCallAccumulator';
 import { createAcpToolIdentity } from './identity';
@@ -474,6 +474,38 @@ describe('AcpToolCallAccumulator', () => {
                 call: { toolCallId, localId: identity.callLocalId },
                 result: { localId: identity.resultLocalId },
             });
+        }
+    });
+
+    it('looks up retained calls without visiting unrelated tool IDs from a long Session', () => {
+        const accumulator = new AcpToolCallAccumulator();
+        const unrelatedCalls = 4_097;
+        for (let index = 0; index < unrelatedCalls; index += 1) {
+            accumulator.observe(observation(1, { status: 'completed' }, { toolCallId: `unrelated-${index}` }));
+        }
+        const target = { sessionId: 'session-1', sidechainId: null, toolCallId: 'reused' };
+        accumulator.observe(observation(1, { status: 'completed' }, { ...target, turnId: 'first', observedAtMs: 1 }));
+        accumulator.observe(observation(2, { status: 'completed' }, { ...target, turnId: 'second', observedAtMs: 2 }));
+        accumulator.observe(observation(3, { status: 'running' }, { ...target, turnId: 'third', observedAtMs: 3 }));
+        accumulator.observe(observation(4, { status: 'completed' }, {
+            ...target, sidechainId: 'child', turnId: 'child', observedAtMs: 4,
+        }));
+
+        const allTombstones = vi.spyOn(accumulator['tombstones'], 'values');
+        const allActive = vi.spyOn(accumulator['active'], 'values');
+        try {
+            expect(accumulator.findNewestRetainedTurnId(target)).toBe('third');
+            accumulator.observe(observation(4, { status: 'completed' }, {
+                ...target, turnId: 'third', observedAtMs: 4,
+            }));
+            expect(accumulator.findNewestRetainedTurnId(target)).toBe('third');
+            expect(accumulator.findNewestRetainedTurnId({ ...target, sidechainId: 'child' })).toBe('child');
+            console.info(`NA-11 unrelated IDs=${unrelatedCalls} global traversals=${allTombstones.mock.calls.length + allActive.mock.calls.length}`);
+            expect(allTombstones).not.toHaveBeenCalled();
+            expect(allActive).not.toHaveBeenCalled();
+        } finally {
+            allTombstones.mockRestore();
+            allActive.mockRestore();
         }
     });
 
