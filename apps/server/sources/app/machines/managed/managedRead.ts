@@ -1,19 +1,16 @@
 import type { ManagedMachineRoles } from './managedRole';
-import { hasStoredOpaquePresetEnvelope, isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque, readAdmittedOpaquePresetLaunch } from './managedMachineProjection';
+import { hasStoredOpaquePresetEnvelope, isStoredOpaquePresetMachine, managedMachineProjectionSelect, projectManagedMachineFull, projectManagedMachineOpaque, readAdmittedOpaquePresetLaunch } from './managedMachineProjection';
 import { type ManagedMachineActionInputV1, type ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isManagedOpaquePresetResourceDependencyV1, isManagedOpaquePresetResourceDispositionV1, ManagedResourceDependencyV1Schema, type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { SharedSavedSecretRefV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { isManagedOpaquePresetMachineV1, redactManagedMachineCredentialReferences, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { projectAdmittedManagedMachinePresetForRecipientV1, projectManagedMachinePresetForRecipientV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { SHARED_SAVED_SECRET_REF_V1_PREFIX } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { Prisma } from '@prisma/client';
 import type { ManagedTargetRequesterV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
-import { getActivePrismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { listSavedSecretReferenceCarrierPathsV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { isExternalActionRequestVersionAllowedForAccountModeV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -43,14 +40,7 @@ export async function readManagedResourceDependenciesInTx(tx: Tx, target: Manage
         ? await tx.savedSecretResource.findMany({ where: { ownerAccountId: target.accountId }, select: { id: true } }) : [];
     const machineIds = new Set(machines.map(machine => machine.id));
     const secretIds = new Set(secrets.map(secret => secret.id));
-    const ownedOrReferenced = target.kind === 'account' ? [
-        { custodianAccountId: target.accountId },
-        // Immutable setup may carry additive reference fields; the matcher
-        // below remains authoritative for those candidate rows.
-        ...(secretIds.size > 0 ? [
-            { machineSetup: { not: getActivePrismaRuntime().DbNull } },
-        ] : []),
-    ] : [];
+    const owned = target.kind === 'account' ? { custodianAccountId: target.accountId } : {};
     const read = (where: Prisma.ManagedMachineWhereInput) => tx.managedMachine.findMany({
         where: { allocation: { in: ["may-exist", "bound"] }, ...where,
             ...(target.kind === "plugin" || target.kind === "connected-account" ? { custodianAccountId: target.accountId } : {}),
@@ -59,26 +49,26 @@ export async function readManagedResourceDependenciesInTx(tx: Tx, target: Manage
             } : {}),
         },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        select: { ...managedMachineProjectionSelect, createdAt: true },
     });
-    const rows = await read(target.kind === 'account' ? { OR: ownedOrReferenced }
-        : target.kind === 'saved-secret' ? { OR: [
-            { bootstrapCredentialRef: jsonPathEquals(['resourceId'], target.resourceId) },
-            { machineSetup: { not: getActivePrismaRuntime().DbNull } },
-        ] } : {});
+    const rows = await read(target.kind === 'account' ? owned
+        : target.kind === 'saved-secret'
+            ? { bootstrapCredentialRef: jsonPathEquals(['resourceId'], target.resourceId) }
+            : { presetId: null });
     if (target.kind === 'account') {
-        // Custodian/setup and controller selections are disjoint.
-        for (const ids of portableQueryChunks({ values: [...machineIds], bindingsPerValue: 1,
-            fixedBindings: 4 + (secretIds.size > 0 ? 2 : 0) })) {
-            rows.push(...await read({ controllerMachineId: { in: [...ids] }, NOT: { OR: ownedOrReferenced } }));
+        // Keep the controller query's existing SQLite allowance for allocation,
+        // custody exclusion, and compiler overhead near the portable bind limit.
+        const fixedBindings = 6;
+        // Custodian and controller selections are disjoint.
+        for (const ids of portableQueryChunks({ values: [...machineIds], bindingsPerValue: 1, fixedBindings })) {
+            rows.push(...await read({ controllerMachineId: { in: [...ids] }, NOT: owned }));
         }
         // Bootstrap references are selected by the owned secrets, never by
         // secret-owner Account on the retained allocation (shared references cross Accounts).
-        // Each JSON equality binds path/value for comparison and type qualification;
-        // allocation binds two values and the custodian exclusion binds one.
-        for (const ids of portableQueryChunks({ values: [...secretIds], bindingsPerValue: 4,
-            fixedBindings: 3 })) {
+        // Each JSON equality binds path/value for comparison and type qualification.
+        for (const ids of portableQueryChunks({ values: [...secretIds], bindingsPerValue: 4, fixedBindings })) {
             rows.push(...await read({ OR: ids.map(id => ({ bootstrapCredentialRef: jsonPathEquals(['resourceId'], id) })),
-                NOT: { OR: ownedOrReferenced } }));
+                NOT: owned }));
         }
         rows.sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime() || left.id.localeCompare(right.id));
     }
@@ -87,40 +77,34 @@ export async function readManagedResourceDependenciesInTx(tx: Tx, target: Manage
     // reference; project it once after the bounded independent selections.
     const selectedRows = target.kind === 'account' ? new Map(rows.map(row => [row.id, row])).values() : rows;
     for (const row of selectedRows) {
-        // Preset declaration and setup content is opaque. In particular, resource
-        // dependency review must not turn a retained ciphertext row into a server
-        // plaintext parser. Account retirement still needs structural custody for
-        // its own retained allocations and controller-owned allocations.
+        let matches: boolean;
+        if (target.kind === 'account' || target.kind === 'saved-secret') {
+            const bootstrap = SharedSavedSecretRefV1Schema.safeParse(row.bootstrapCredentialRef);
+            matches = target.kind === 'account'
+                ? row.custodianAccountId === target.accountId
+                    || (row.controllerMachineId !== null && machineIds.has(row.controllerMachineId))
+                    || (bootstrap.success && secretIds.has(bootstrap.data.resourceId))
+                : bootstrap.success && bootstrap.data.resourceId === target.resourceId;
+        } else {
+            const launch = readManagedLaunchSnapshot(row.launch);
+            const credentials = launch?.credentials?.flatMap(credential => 'account' in credential ? [credential.account] : []) ?? [];
+            matches = target.kind === 'plugin'
+                ? launch?.provider.pluginId === target.pluginId || credentials.some(credential => credential.service.pluginId === target.pluginId)
+                : credentials.some(credential => sameQualifiedConnectedAccountRef(credential, target.ref));
+        }
+        if (!matches) continue;
+        // Preset Setup dependencies belong to the keyholding reference census.
+        // Home reviews structural custody, including the separately stored bootstrap key.
         if (isStoredOpaquePresetMachine(row)) {
-            const matchesAccountCustody = target.kind === 'account'
-                && (row.custodianAccountId === target.accountId
-                    || row.controllerMachineId !== null && machineIds.has(row.controllerMachineId));
-            if (matchesAccountCustody) {
-                const machine = projectManagedMachineOpaque(row);
-                dependencies.push(ManagedResourceDependencyV1Schema.parse({
-                    managedId: machine.id, homeId: machine.homeId, custodianAccountId: machine.custodianAccountId,
-                    intentRevision: machine.intentRevision, controller: machine.controller,
-                    allocation: machine.allocation, observation: machine.observation, cleanup: machine.cleanup,
-                    opaquePreset: true,
-                }));
-            }
+            const machine = projectManagedMachineOpaque(row);
+            dependencies.push(ManagedResourceDependencyV1Schema.parse({
+                managedId: machine.id, homeId: machine.homeId, custodianAccountId: machine.custodianAccountId,
+                intentRevision: machine.intentRevision, controller: machine.controller,
+                allocation: machine.allocation, observation: machine.observation, cleanup: machine.cleanup,
+                opaquePreset: true,
+            }));
             continue;
         }
-        const bootstrap = SharedSavedSecretRefV1Schema.safeParse(row.bootstrapCredentialRef);
-        const launch = target.kind === "plugin" || target.kind === "connected-account" ? readManagedLaunchSnapshot(row.launch) : undefined;
-        const credentials = launch?.credentials?.flatMap(credential => 'account' in credential ? [credential.account] : []) ?? [];
-        const setupReferencesSecret = (resourceId: string) => listSavedSecretReferenceCarrierPathsV1(row.machineSetup,
-            { secretId: `${SHARED_SAVED_SECRET_REF_V1_PREFIX}${resourceId}` }).length > 0;
-        const matches = target.kind === "account"
-                ? row.custodianAccountId === target.accountId || (row.controllerMachineId !== null && machineIds.has(row.controllerMachineId))
-                || (bootstrap.success && secretIds.has(bootstrap.data.resourceId))
-                || [...secretIds].some(setupReferencesSecret)
-            : target.kind === "saved-secret"
-                ? (bootstrap.success && bootstrap.data.resourceId === target.resourceId) || setupReferencesSecret(target.resourceId)
-                : target.kind === "plugin"
-                    ? launch?.provider.pluginId === target.pluginId || credentials.some(credential => credential.service.pluginId === target.pluginId)
-                    : credentials.some(credential => sameQualifiedConnectedAccountRef(credential, target.ref));
-        if (!matches) continue;
         const machine = projectManagedMachineFull(row);
         dependencies.push(ManagedResourceDependencyV1Schema.parse({
             managedId: machine.id, homeId: machine.homeId, custodianAccountId: machine.custodianAccountId,

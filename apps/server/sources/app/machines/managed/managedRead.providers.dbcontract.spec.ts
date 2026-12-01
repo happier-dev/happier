@@ -473,14 +473,14 @@ describe('managed query selection on disposable databases', () => {
         const direct = () => inReadSnapshot(tx => readManagedResourceDependenciesInTx(tx, { kind: 'saved-secret', resourceId }));
         const beforeReferenceChange = await measureManagedRows(direct);
         expect(beforeReferenceChange.value.map(dependency => dependency.managedId)).toEqual([bootstrap.id]);
-        expect.soft(beforeReferenceChange.rows).toBe(2);
+        expect.soft(beforeReferenceChange.rows).toBe(beforeReferenceChange.value.length);
         const referenceChanged = unrelated[65]!;
         await db.managedMachine.update({ where: { id: referenceChanged.id }, data: {
             bootstrapCredentialRef: { kind: 'shared_resource', resourceId } } });
         const afterReferenceChange = await measureManagedRows(direct);
         expect(afterReferenceChange.value.map(dependency => dependency.managedId).sort())
             .toEqual([bootstrap.id, referenceChanged.id].sort());
-        expect.soft(afterReferenceChange.rows).toBe(3);
+        expect.soft(afterReferenceChange.rows).toBe(afterReferenceChange.value.length);
         const accountAfterReferenceChange = await measureManagedRows(read);
         expect(accountAfterReferenceChange.value.map(dependency => dependency.managedId).sort())
             .toEqual([...updated.value.map(dependency => dependency.managedId), referenceChanged.id].sort());

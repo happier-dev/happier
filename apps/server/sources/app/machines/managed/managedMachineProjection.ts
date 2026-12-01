@@ -89,7 +89,19 @@ export function readManagedAdmissionState(value: unknown): StoredManagedAdmissio
     return value as StoredManagedAdmission;
 }
 
-function projectManagedMachineStructural(row: StoredManagedMachine) {
+/** Persisted fields consumed by the checked Machine projections. */
+export const managedMachineProjectionSelect = {
+    id: true, homeId: true, custodianAccountId: true, controllerMachineId: true,
+    controllerInstallationId: true, admittedInput: true, presetId: true, presetRevision: true,
+    presetConfigurationRevision: true, presetSetupRevision: true, launch: true, reviewedFacts: true,
+    machineSetup: true, allocation: true, creationState: true, resource: true,
+    nativeOperationRef: true, recovery: true, bootstrapCredentialRef: true, enrolledMachineId: true,
+    desired: true, desiredWhen: true, desiredAfterMs: true, intentRevision: true, archivedAt: true,
+    retention: true, wakeOnAcceptedMessage: true, observation: true, cleanup: true,
+} satisfies Partial<Record<keyof StoredManagedMachine, true>>;
+type ManagedMachineProjectionRow = Pick<StoredManagedMachine, keyof typeof managedMachineProjectionSelect>;
+
+function projectManagedMachineStructural(row: ManagedMachineProjectionRow) {
     const admission = readManagedAdmissionState(row.admittedInput);
     const submitted = admission.submittedEffect;
     const enrollmentIdentity = admission.computeInput?.enrollmentIdentity;
@@ -168,7 +180,7 @@ const managedMachineFullReadSchema = lazyDefinition(() => {
 });
 
 /** Compose a raw snapshot. The owning Account's admitted one-off inventory can use it directly. */
-export function projectManagedMachineFull(row: StoredManagedMachine, admission?: 'owned-inventory'): ManagedMachineFullV1 {
+export function projectManagedMachineFull(row: ManagedMachineProjectionRow, admission?: 'owned-inventory'): ManagedMachineFullV1 {
     const { structural, enrollmentIdentity, workspaceAttachment } = projectManagedMachineStructural(row);
     const storedReviewedFacts = row.reviewedFacts as (Omit<NonNullable<ManagedMachineFullV1['reviewedFacts']>, 'provisioner'> & {
         provisioner?: ManagedDeclaration['provisioner'] | Pick<ManagedDeclaration, 'provisioner'>;
@@ -208,7 +220,7 @@ const managedOpaquePresetReadSchema = lazyDefinition(() =>
     }));
 
 /** Project an already selected opaque row without opening its private content. */
-export function projectManagedMachineOpaque(row: StoredManagedMachine, admittedLaunch?: StoredOpaquePresetLaunch): ManagedOpaquePresetMachineV1 {
+export function projectManagedMachineOpaque(row: ManagedMachineProjectionRow, admittedLaunch?: StoredOpaquePresetLaunch): ManagedOpaquePresetMachineV1 {
     const storedOpaquePreset = admittedLaunch ?? readStoredOpaquePresetLaunch(row.launch);
     const { structural } = projectManagedMachineStructural(row);
     const projection = {

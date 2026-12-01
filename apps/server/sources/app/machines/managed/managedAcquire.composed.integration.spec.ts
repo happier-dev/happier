@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "v
 import { readFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { db } from "@/storage/db";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
@@ -585,7 +586,7 @@ describe("managed acquisition durable authority", () => {
             .toMatchObject({ role: 'manage', encryptionMode: 'plain', accessState: 'refused', reason: 'encryption_material_unavailable' });
     });
 
-    it('includes immutable setup secret references in the retained resource dependency census', async () => {
+    it('retains cross-Account bootstrap custody without loading opaque preset Setup rows', async () => {
         const homeId = `srv_${'a'.repeat(32)}`;
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const resourceId = 'immutable-setup-secret';
@@ -594,21 +595,63 @@ describe("managed acquisition durable authority", () => {
             displayName: 'Setup token', kind: 'token', encryptionMode: 'plain',
             storedContent: JSON.stringify({ t: 'plain', v: { v: 1, name: 'Setup token', kind: 'token', value: 'private' } }) } });
         const launch = { provider: { pluginId: 'fixture.setup', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} };
+        const presetLaunch = storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', recipients: [],
+            content: { t: 'plain', v: { v: 1, name: launch.name, launch, setup: { secretRefs: {
+                v: 1, bindings: { TOKEN: { ref: `happier:shared-secret:v1:${resourceId}`, revision: 1 } },
+            } } } } });
         const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: account.id, name: 'Preset',
-            launch, controllerMachineId: 'immutable-controller', controllerInstallationId: 'immutable-install' } });
+            launch: presetLaunch, controllerMachineId: 'immutable-controller', controllerInstallationId: 'immutable-install' } });
         const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: account.id,
             controllerMachineId: 'immutable-controller', controllerInstallationId: 'immutable-install',
-            admittedActionRequestId: 'immutable-setup-census', admittedInput: {}, launch, presetId: preset.id, presetRevision: 0,
+            admittedActionRequestId: 'retained-bootstrap-census', admittedInput: {}, launch,
             allocation: 'may-exist', archivedAt: new Date(), retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
-            machineSetup: { state: 'pending', setup: { secretRefs: { v: 1,
-                bindings: { TOKEN: { ref: `happier:shared-secret:v1:${resourceId}`, revision: 1 } } } } } } });
-        expect((await inTx(tx => readManagedResourceDependenciesInTx(tx, { kind: 'saved-secret', resourceId })))
-            .map(dependency => dependency.managedId)).toEqual([row.id]);
-        expect((await inTx(tx => readManagedResourceDependenciesInTx(tx, { kind: 'account', accountId: secretOwner.id })))
-            .map(dependency => dependency.managedId)).toEqual([row.id]);
+            bootstrapCredentialRef: { kind: 'shared_resource', resourceId } } });
+        await db.managedMachine.createMany({ data: Array.from({ length: 128 }, (_, index) => ({
+            homeId, custodianAccountId: account.id, controllerMachineId: 'unrelated-controller',
+            controllerInstallationId: 'unrelated-install', admittedActionRequestId: `opaque-setup-${index}`,
+            admittedInput: {}, launch: presetLaunch, presetId: preset.id, presetRevision: 0,
+            allocation: 'may-exist', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            machineSetup: { state: 'pending' },
+        })) });
+        for (const target of [{ kind: 'saved-secret', resourceId }, { kind: 'account', accountId: secretOwner.id }] as const) {
+            const returned: Array<{ id: string }> = [];
+            const queries: unknown[] = [];
+            const stop = observeSqliteRequests({ after(request, result) {
+                if (request.model !== 'ManagedMachine' || request.action !== 'findMany') return;
+                queries.push(request.args);
+                if (Array.isArray(result)) returned.push(...result);
+            } });
+            try {
+                const dependencies = await inTx(tx => readManagedResourceDependenciesInTx(tx, target));
+                expect(dependencies.map(dependency => dependency.managedId)).toEqual([row.id]);
+                expect.soft(returned).toHaveLength(1);
+                expect.soft(returned[0]).not.toHaveProperty('admittedActionRequestId');
+                expect.soft(returned[0]).not.toHaveProperty('lastSessionStartedAt');
+                const bootstrap = { bootstrapCredentialRef: expect.any(Object) };
+                const referenceLookup = expect.objectContaining({
+                    where: expect.objectContaining(target.kind === 'saved-secret' ? bootstrap : { OR: [expect.objectContaining(bootstrap)] }),
+                    select: expect.objectContaining({ id: true }),
+                });
+                expect.soft(queries).toEqual(target.kind === 'saved-secret' ? [referenceLookup] : [
+                    expect.objectContaining({ where: expect.objectContaining({ custodianAccountId: secretOwner.id }) }),
+                    referenceLookup,
+                ]);
+            } finally {
+                stop();
+            }
+        }
         expect(await inTx(tx => readManagedResourceDependenciesInTx(tx, { kind: 'saved-secret', resourceId: 'unrelated-secret' }))).toEqual([]);
         await db.managedMachine.update({ where: { id: row.id }, data: { allocation: 'confirmed-absent' } });
         expect(await inTx(tx => readManagedResourceDependenciesInTx(tx, { kind: 'saved-secret', resourceId }))).toEqual([]);
+        // The separately stored bootstrap key is server-visible even when
+        // the provisioner's Setup and declaration are opaque.
+        const opaque = await db.managedMachine.update({ where: { homeId_admittedActionRequestId: { homeId, admittedActionRequestId: 'opaque-setup-0' } }, data: {
+            bootstrapCredentialRef: { kind: 'shared_resource', resourceId },
+        } });
+        for (const target of [{ kind: 'saved-secret', resourceId }, { kind: 'account', accountId: secretOwner.id }] as const) {
+            expect(await inTx(tx => readManagedResourceDependenciesInTx(tx, target)))
+                .toMatchObject([{ managedId: opaque.id, opaquePreset: true }]);
+        }
     });
 
     it("qualifies retained wake against the selected native provisioner at admission", () => {

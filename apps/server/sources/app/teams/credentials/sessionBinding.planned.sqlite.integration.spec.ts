@@ -10,6 +10,7 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observePrismaReads } from '@/testkit/observePrismaReads';
+import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 
 import {
     admitSessionTeamCredentialBindingInTx,
@@ -42,7 +43,7 @@ import { deleteMachinePool } from "@/app/machines/pools/machinePoolService";
 import type { MachineDaemonPresenceSocketServer } from "@/app/machines/machineDaemonPresence";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerSessionAccessGrantRoutes } from "@/app/api/routes/session/registerSessionAccessGrantRoutes";
-import { readManagedCredentialDeliveryAuthorityInTx, readManagedNativeCredentialBindingForGuestInTx } from '@/app/machines/managed/credentialDeliveryAdmission';
+import { prepareManagedCredentialDeliveryForAction, readManagedCredentialDeliveryAuthorityInTx, readManagedNativeCredentialBindingForGuestInTx } from '@/app/machines/managed/credentialDeliveryAdmission';
 import { suspendTeamMemberForActorInTx, reactivateTeamMemberForActorInTx } from '@/app/teams/memberships/memberAdministration';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -698,6 +699,20 @@ describe("planned Session Team credential selection (SQLite)", () => {
             expect(await authority()).toBeNull();
             await db.machine.update({ where: { id: f.controller.id }, data: { revokedAt: null } });
             expect(await authority()).not.toBeNull();
+            const forwardRpcForUser = vi.fn<Fastify['forwardRpcForUser']>();
+            const prepare = (actorAccountId: string, operation: 'install' | 'release') =>
+                prepareManagedCredentialDeliveryForAction({ forwardRpcForUser }, {
+                    actorAccountId, machineId: f.controller.id, request: { ...request, operation },
+                    authentication: TEST_AUTHENTICATION,
+                });
+            const observed = await captureSqliteTransactionModes('SessionTeamCredentialBinding', async () => [
+                await prepare(f.creator.id, 'release'),
+                await prepare(f.stranger.id, 'release'),
+                await prepare(f.stranger.id, 'install'),
+            ]);
+            expect(observed.result).toEqual([true, false, false]);
+            expect(forwardRpcForUser).not.toHaveBeenCalled();
+            expect(observed).toMatchObject({ readSnapshots: 3, writeTransactions: 0 });
             const qualified = await inTx(tx => readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachineInTx(tx, {
                 accountId: f.creator.id, request, authentication: TEST_AUTHENTICATION,
             }));

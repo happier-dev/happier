@@ -45,7 +45,13 @@ describe("machinesRoutes (AccountChange integration)", () => {
             expect(legacy.statusCode).toBe(200);
             expect(legacy.json()).toMatchObject([{ id: "m1", activeAt: machine.lastActiveAt.getTime() + 60_000 }]);
 
-            await db.machine.update({ where: { id: "m1" }, data: { metadata: "after", metadataVersion: { increment: 1 } } });
+            // Persist identical versions and timestamps. The existing validator
+            // still changes when either serialized body changes.
+            await db.machine.update({ where: { id: "m1" }, data: { daemonState: "other-state", updatedAt: machine.updatedAt } });
+            const daemonChanged = await conditional();
+            expect(daemonChanged.statusCode).toBe(200);
+            expect(daemonChanged.headers.etag).not.toBe(full.headers.etag);
+            await db.machine.update({ where: { id: "m1" }, data: { daemonState: "state", metadata: "after", updatedAt: machine.updatedAt } });
             const changed = await conditional();
             expect(changed.statusCode).toBe(200);
             expect(changed.headers.etag).not.toBe(full.headers.etag);

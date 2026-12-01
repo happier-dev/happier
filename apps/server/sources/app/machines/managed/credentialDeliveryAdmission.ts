@@ -1,7 +1,7 @@
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { isStoredOpaquePresetMachine } from './managedMachineProjection';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
-import { inTx, type Tx } from '@/storage/inTx';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ManagedCredentialInstallInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
@@ -190,8 +190,8 @@ export function readManagedCredentialDeliveryPendingAuthorityInTx(tx: Tx, input:
  * authenticated custodian response before final Action admission rereads it. */
 export async function prepareManagedCredentialDeliveryForAction(app: Pick<Fastify, 'forwardRpcForUser'>,
     input: ManagedCredentialDeliveryAuthorityInput): Promise<boolean> {
-    if (input.request.operation === 'release') return await inTx(tx => readManagedCredentialDeliveryAuthorityInTx(tx, input)) !== null;
-    const accepted = await inTx(tx => readManagedCredentialDeliveryPendingAuthorityInTx(tx, input));
+    if (input.request.operation === 'release') return await inReadSnapshot(tx => readManagedCredentialDeliveryAuthorityInTx(tx, input)) !== null;
+    const accepted = await inReadSnapshot(tx => readManagedCredentialDeliveryPendingAuthorityInTx(tx, input));
     if (!accepted?.admission || await readManagedNativeCredentialQualification(app, accepted) !== 'supported') return false;
     const binding = accepted.binding;
     const source = accepted.admission.sourceBinding;
