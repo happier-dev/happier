@@ -43,6 +43,10 @@ export interface ValidateExtensionImportBoundariesResult {
   violations: ExtensionImportBoundaryViolation[];
 }
 
+export function formatExtensionImportBoundaryViolation(violation: ExtensionImportBoundaryViolation): string {
+  return `${violation.filePath}: forbidden import ${JSON.stringify(violation.specifier)} (${violation.kind}) - ${violation.details}`;
+}
+
 function normalizeRepoPath(filePath: string): string {
   return filePath.split('\\').join('/');
 }
@@ -684,10 +688,7 @@ export function validateExtensionImportBoundaries(options?: {
     return a.specifier.localeCompare(b.specifier);
   });
 
-  const errors = sortedViolations.map(
-    (violation) =>
-      `${violation.filePath}: forbidden import ${JSON.stringify(violation.specifier)} (${violation.kind}) - ${violation.details}`,
-  );
+  const errors = sortedViolations.map(formatExtensionImportBoundaryViolation);
 
   return {
     ok: errors.length === 0,

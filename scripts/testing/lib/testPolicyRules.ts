@@ -1,11 +1,11 @@
 import { findDeprecatedImportMatches } from '../migrations/lib/deprecatedImportRules.ts';
 import { type EnforcementMode, type InventoryFile } from '../migrations/lib/migrationTypes.ts';
 import {
-  containsRawNulByte,
   countActiveServerSnapshotEmptyMemoReads,
   countActiveServerSnapshotRefInitializerReads,
   countActiveServerSnapshotStateInitializerReads,
   countDirectDetachedSpawnCalls,
+  countRawNulBytes,
   isCanonicalTestSpawnHelperPath,
   isTestPolicyFile,
   stripStringsAndComments,
@@ -21,6 +21,7 @@ export interface PolicyFinding {
   mode: EnforcementMode;
   filePath: string;
   message: string;
+  occurrences?: number;
 }
 
 export interface PolicyFindingReport {
@@ -120,12 +121,16 @@ export function collectPolicyFindings(
       });
     }
 
-    if (testFile && hasPattern(codeText, /\b(?:const|let|var)\s+\w+\s*=\s*[^?\n]*\?\s*(?:it|test|describe)\s*:\s*(?:it|test|describe)\.skip\b/)) {
+    const hiddenSkipCount = testFile
+      ? codeText.match(/\b(?:const|let|var)\s+\w+\s*=\s*[^?\n]*\?\s*(?:it|test|describe)\s*:\s*(?:it|test|describe)\.skip\b/g)?.length ?? 0
+      : 0;
+    if (hiddenSkipCount > 0) {
       findings.push({
         ruleId: 'no-hidden-skip-alias',
         mode: isProviderProbeTestFile(file.filePath) ? 'report-only' : 'enforce',
         filePath: file.filePath,
         message: 'Hidden skip aliases are forbidden in test files.',
+        occurrences: hiddenSkipCount,
       });
     }
 
@@ -144,62 +149,65 @@ export function collectPolicyFindings(
         mode: 'enforce',
         filePath: file.filePath,
         message: 'Detached background test processes must use the canonical test spawn helpers instead of raw child_process.spawn.',
+        occurrences: detachedSpawnCount,
       });
     }
 
-    if (!testFile && hasPattern(file.content, /@happier-dev\/tests\//)) {
+    const runtimeTestkitImportCount = testFile ? 0 : file.content.match(/@happier-dev\/tests\//g)?.length ?? 0;
+    if (runtimeTestkitImportCount > 0) {
       findings.push({
         ruleId: 'no-testkit-imports-in-runtime',
         mode: 'enforce',
         filePath: file.filePath,
         message: 'Non-test source must not import @happier-dev/tests internals.',
+        occurrences: runtimeTestkitImportCount,
       });
     }
 
-    if (containsRawNulByte(file.content)) {
+    const rawNulByteCount = countRawNulBytes(file.content);
+    if (rawNulByteCount > 0) {
       findings.push({
         ruleId: 'no-nul-byte-in-source',
         mode: 'enforce',
         filePath: file.filePath,
+        occurrences: rawNulByteCount,
         message:
           'Source contains a raw NUL byte. Git then classifies the file as binary and recursive rg/grep skip it silently, '
           + 'so negative-requirement audits over this file return false negatives. Write the separator as the \\u0000 escape instead.',
       });
     }
 
-    if (
-      file.filePath.startsWith('apps/ui/sources/')
-      && countActiveServerSnapshotEmptyMemoReads(file.filePath, file.content) > 0
-    ) {
+    const uiSource = file.filePath.startsWith('apps/ui/sources/');
+    const snapshotMemoReads = uiSource ? countActiveServerSnapshotEmptyMemoReads(file.filePath, file.content) : 0;
+    if (snapshotMemoReads > 0) {
       findings.push({
         ruleId: 'no-active-server-snapshot-empty-memo',
         mode: 'enforce',
         filePath: file.filePath,
         message: 'Active server snapshots must not be captured in empty React useMemo dependencies; use useActiveServerSnapshot or include a reactive dependency.',
+        occurrences: snapshotMemoReads,
       });
     }
 
-    if (
-      file.filePath.startsWith('apps/ui/sources/')
-      && countActiveServerSnapshotStateInitializerReads(file.filePath, file.content) > 0
-    ) {
+    const snapshotStateReads = uiSource ? countActiveServerSnapshotStateInitializerReads(file.filePath, file.content) : 0;
+    if (snapshotStateReads > 0) {
       findings.push({
         ruleId: 'no-active-server-snapshot-state-capture',
         mode: 'enforce',
         filePath: file.filePath,
         message: 'Active server snapshots must not be captured in React state initializers; use useActiveServerSnapshot or useSyncExternalStore.',
+        occurrences: snapshotStateReads,
       });
     }
 
-    if (
-      file.filePath.startsWith('apps/ui/sources/')
-      && countActiveServerSnapshotRefInitializerReads(file.filePath, file.content) > 0
-    ) {
+    const snapshotRefReads = uiSource ? countActiveServerSnapshotRefInitializerReads(file.filePath, file.content) : 0;
+    if (snapshotRefReads > 0) {
       findings.push({
         ruleId: 'no-active-server-snapshot-ref-capture',
         mode: 'enforce',
         filePath: file.filePath,
         message: 'Active server snapshots must not be captured in React ref initializers; use useActiveServerSnapshot or capture inside the event that needs the current value.',
+        occurrences: snapshotRefReads,
       });
     }
 

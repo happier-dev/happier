@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { collectPolicyReport, resolvePolicyExitCode, runTestPolicy } from './validateTestPolicy.ts';
@@ -82,16 +82,73 @@ test('resolvePolicyExitCode rejects a new internal mock even with a canonical UI
   assert.equal(resolvePolicyExitCode(report), 1);
 });
 
-test('test:policy fails when an extension violates import boundaries', async () => {
+function createRatchetFixture(t: TestContext) {
   const rootDir = mkdtempSync(join(tmpdir(), 'happier-test-policy-extension-import-boundary-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const source = 'apps/cli/src/policy-ratchet.test.ts';
+  const extension = 'packages/plugins/acme/src/index.ts';
+  mkdirSync(join(rootDir, 'apps/cli/src'), { recursive: true });
   mkdirSync(join(rootDir, 'packages/plugins/acme/src'), { recursive: true });
-  writeFileSync(
-    join(rootDir, 'packages/plugins/acme/src/index.ts'),
-    "import { something } from '@/api/types';\nexport const ok = true;\n",
-    'utf8',
-  );
+  const sourceBody = "vi.mock('./domainOwner');\nconst maybeTest = enabled ? it : it.skip;\n";
+  const extensionBody = "import { something } from '@/api/types';\nexport const ok = true;\n";
+  writeFileSync(join(rootDir, source), sourceBody);
+  writeFileSync(join(rootDir, extension), extensionBody);
+  const options = {
+    rootDir,
+    baseline: [
+      {
+        ruleId: 'no-new-internal-module-mocks',
+        filePath: source,
+        signature: '1 internal-module vi.mock call(s), baseline 0; replace internal mocks with composed tests.',
+      },
+      { ruleId: 'no-hidden-skip-alias', filePath: source, signature: 'Hidden skip aliases are forbidden in test files.' },
+      { ruleId: 'extension-import:forbidden-alias', filePath: extension, signature: '@/api/types' },
+    ],
+  };
+  return { options, source, sourceBody, extension, extensionBody };
+}
 
-  const report = await runTestPolicy({ rootDir });
-  assert.equal(report.extensionImportBoundaries.ok, false);
+test('test:policy accepts the recorded source and extension findings', async (t) => {
+  const { options, extension } = createRatchetFixture(t);
+  const report = await runTestPolicy(options);
+  assert.equal(report.exitCode, 0);
+  assert.deepEqual(report.policy.enforcedFindings, []);
+  assert.deepEqual(report.extensionImportBoundaries.violations, []);
+
+  writeFileSync(join(options.rootDir, extension), 'export const ok = true;\n');
+  const afterFix = await runTestPolicy(options);
+  assert.equal(afterFix.exitCode, 0);
+  assert.deepEqual(afterFix.staleBaseline.map(({ filePath }) => filePath), [extension]);
+});
+
+test('test:policy rejects a new source violation in a file with recorded debt', async (t) => {
+  const { options, source, sourceBody } = createRatchetFixture(t);
+  writeFileSync(join(options.rootDir, source), `${sourceBody}vi.mock('./anotherOwner');\n`);
+
+  const report = await runTestPolicy(options);
   assert.equal(report.exitCode, 1);
- });
+  assert.equal(report.extensionImportBoundaries.ok, true);
+  assert.deepEqual(report.policy.enforcedFindings.map(({ ruleId, filePath }) => [ruleId, filePath]), [
+    ['no-new-internal-module-mocks', source],
+  ]);
+});
+
+test('test:policy rejects a new extension import in a file with recorded debt', async (t) => {
+  const { options, extension, extensionBody } = createRatchetFixture(t);
+  writeFileSync(join(options.rootDir, extension), `${extensionBody}import '@/api/other';\n`);
+
+  const report = await runTestPolicy(options);
+  assert.equal(report.exitCode, 1);
+  assert.deepEqual(report.policy.enforcedFindings, []);
+  assert.equal(report.extensionImportBoundaries.ok, false);
+  assert.deepEqual(report.extensionImportBoundaries.violations.map(({ specifier }) => specifier), ['@/api/other']);
+});
+
+test('test:policy rejects another occurrence of a baselined file-level violation', async (t) => {
+  const { options, source, sourceBody } = createRatchetFixture(t);
+  writeFileSync(join(options.rootDir, source), `${sourceBody}const anotherTest = enabled ? it : it.skip;\n`);
+
+  const report = await runTestPolicy(options);
+  assert.equal(report.exitCode, 1);
+  assert.deepEqual(report.policy.enforcedFindings.map(({ ruleId }) => ruleId), ['no-hidden-skip-alias']);
+});

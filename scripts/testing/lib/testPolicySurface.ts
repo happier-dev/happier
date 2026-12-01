@@ -18,8 +18,8 @@ export function isTestPolicyFile(filePath: string): boolean {
  * Reads raw content on purpose: every instance so far has been a separator inside a template
  * literal, which `stripStringsAndComments` erases.
  */
-export function containsRawNulByte(content: string): boolean {
-  return content.includes(String.fromCharCode(0));
+export function countRawNulBytes(content: string): number {
+  return content.match(/\0/g)?.length ?? 0;
 }
 
 export function isCanonicalTestSpawnHelperPath(filePath: string): boolean {
@@ -91,6 +91,7 @@ function collectSpawnBindings(sourceFile: ts.SourceFile): { identifiers: Set<str
 
       if (ts.isObjectBindingPattern(declaration.name)) {
         for (const element of declaration.name.elements) {
+          if (!ts.isIdentifier(element.name)) continue;
           const importedName = element.propertyName && ts.isIdentifier(element.propertyName) ? element.propertyName.text : element.name.text;
           if (importedName === 'spawn') {
             identifiers.add(element.name.text);
