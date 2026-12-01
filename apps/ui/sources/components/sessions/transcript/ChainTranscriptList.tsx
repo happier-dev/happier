@@ -13,6 +13,7 @@ import {
     type ChatListItemsBuildCache,
 } from '@/components/sessions/chatListItems';
 import { MessageViewWithSessionCommon } from '@/components/sessions/transcript/MessageView';
+import { mergeThinkingGroupMessage } from '@/components/sessions/transcript/thinking/mergeThinkingGroupMessage';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { useSetting } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
@@ -183,7 +184,7 @@ function findLatestThinkingMessage(messages: readonly Message[]): Extract<Messag
 /** Exact ownership: rows that render the message themselves (N2c: a tool unit owns its tool message). */
 function doesItemOwnMessageId(item: ChainTranscriptListItem, messageId: string): boolean {
     if (item.kind === 'message') {
-        return item.messageId === messageId;
+        return item.messageId === messageId || item.thinkingGroupMessageIds?.includes(messageId) === true;
     }
     if (item.kind === 'tool-group-tool') {
         return item.toolMessageId === messageId;
@@ -1061,9 +1062,18 @@ export const ChainTranscriptList = React.memo(function ChainTranscriptList(props
             return null;
         }
 
-        const message = messagesById[item.messageId];
-        if (!message) return null;
+        const storedMessage = messagesById[item.messageId];
+        if (!storedMessage) return null;
+        const message = mergeThinkingGroupMessage({
+            message: storedMessage,
+            thinkingGroupMessageIds: item.thinkingGroupMessageIds,
+            getMessageById: (messageId) => messagesById[messageId] ?? null,
+        });
         const isThinking = message.kind === 'agent-text' && message.isThinking === true;
+        const rowActiveThinkingMessageId = activeThinkingMessageId != null &&
+            item.thinkingGroupMessageIds?.includes(activeThinkingMessageId) === true
+            ? message.id
+            : activeThinkingMessageId;
 
         return (
             <View testID={`${testIdPrefix}-${message.id}`}>
@@ -1073,7 +1083,7 @@ export const ChainTranscriptList = React.memo(function ChainTranscriptList(props
                     sessionId={props.sessionId}
                     forcePermissionPromptsInTranscript={props.forcePermissionPromptsInTranscript}
                     interaction={props.interaction}
-                    activeThinkingMessageId={activeThinkingMessageId}
+                    activeThinkingMessageId={rowActiveThinkingMessageId}
                     thinkingExpanded={isThinking ? resolveThinkingExpanded(message.id) : undefined}
                     onThinkingExpandedChange={isThinking ? (next) => setThinkingExpanded(message.id, next) : undefined}
                     forkCommon={transcriptSessionCommon.fork}

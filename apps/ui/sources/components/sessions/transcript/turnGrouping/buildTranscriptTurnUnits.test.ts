@@ -30,6 +30,14 @@ function agentMessage(id: string, createdAt: number, seq?: number): AgentTextMes
     };
 }
 
+function thinkingMessage(id: string, createdAt: number, seq?: number): AgentTextMessage {
+    return {
+        ...agentMessage(id, createdAt, seq),
+        text: `thinking:${id}`,
+        isThinking: true,
+    };
+}
+
 function toolMessage(id: string, createdAt: number, seq?: number): ToolCallMessage {
     return {
         kind: 'tool-call',
@@ -187,6 +195,140 @@ describe('buildTranscriptTurnUnits', () => {
             'msg:t2',
             'toolCalls:turn:u1:t1#footer',
         ]);
+    });
+
+    it('groups adjacent thinking messages into one transcript row without hiding assistant text boundaries', () => {
+        const messagesById = indexMessages([
+            thinkingMessage('thinking-1', 1, 1),
+            thinkingMessage('thinking-2', 2, 2),
+            agentMessage('answer-1', 3, 3),
+            thinkingMessage('thinking-3', 4, 4),
+        ]);
+
+        const result = buildTranscriptTurnUnits({
+            items: [
+                { kind: 'message', id: 'msg:thinking-1', messageId: 'thinking-1', createdAt: 1, seq: 1 },
+                { kind: 'message', id: 'msg:thinking-2', messageId: 'thinking-2', createdAt: 2, seq: 2 },
+                { kind: 'message', id: 'msg:answer-1', messageId: 'answer-1', createdAt: 3, seq: 3 },
+                { kind: 'message', id: 'msg:thinking-3', messageId: 'thinking-3', createdAt: 4, seq: 4 },
+            ],
+            getMessageById: lookupIn(messagesById),
+            isGroupExpanded: expandedAlways,
+            collapsedPreviewCount: 0,
+        });
+
+        expect(result.map((item) => item.kind === 'message' ? item.messageId : item.kind)).toEqual([
+            'thinking-1',
+            'answer-1',
+            'thinking-3',
+        ]);
+        expect(result[0]).toMatchObject({
+            kind: 'message',
+            messageId: 'thinking-1',
+            thinkingGroupMessageIds: ['thinking-1', 'thinking-2'],
+        });
+        expect(result[1]).toMatchObject({
+            kind: 'message',
+            messageId: 'answer-1',
+        });
+        expect(result[1]).not.toHaveProperty('thinkingGroupMessageIds');
+        expect(result[2]).toMatchObject({
+            kind: 'message',
+            messageId: 'thinking-3',
+        });
+        expect(result[2]).not.toHaveProperty('thinkingGroupMessageIds');
+
+        const restoredIndex = resolveTranscriptViewportAnchorIndex({
+            anchor: { itemId: 'msg:thinking-2', messageId: 'thinking-2', seq: 2 },
+            items: result,
+        });
+        expect(restoredIndex).toBe(0);
+    });
+
+    it('groups adjacent thinking message content inside a semantic turn', () => {
+        const messagesById = indexMessages([
+            thinkingMessage('thinking-1', 1, 1),
+            thinkingMessage('thinking-2', 2, 2),
+        ]);
+
+        const result = buildTranscriptTurnUnits({
+            items: [turnItem({
+                id: 'turn:u1',
+                userMessageId: null,
+                content: [
+                    { kind: 'message', messageId: 'thinking-1' },
+                    { kind: 'message', messageId: 'thinking-2' },
+                ],
+            })],
+            getMessageById: lookupIn(messagesById),
+            isGroupExpanded: expandedAlways,
+            collapsedPreviewCount: 0,
+        });
+
+        expect(result).toHaveLength(1);
+        expect(result[0]).toMatchObject({
+            kind: 'message',
+            messageId: 'thinking-1',
+            thinkingGroupMessageIds: ['thinking-1', 'thinking-2'],
+        });
+    });
+
+    it('does not group thinking messages across a rendered tool group boundary', () => {
+        const messagesById = indexMessages([
+            thinkingMessage('thinking-1', 1, 1),
+            toolMessage('tool-1', 2, 2),
+            thinkingMessage('thinking-2', 3, 3),
+        ]);
+
+        const result = buildTranscriptTurnUnits({
+            items: [turnItem({
+                id: 'turn:u1',
+                userMessageId: null,
+                content: [
+                    { kind: 'message', messageId: 'thinking-1' },
+                    { kind: 'tool_calls', id: 'toolCalls:turn:u1:tool-1', toolMessageIds: ['tool-1'] },
+                    { kind: 'message', messageId: 'thinking-2' },
+                ],
+            })],
+            getMessageById: lookupIn(messagesById),
+            isGroupExpanded: expandedAlways,
+            collapsedPreviewCount: 0,
+        });
+
+        const thinkingRows = result.filter((item) => item.kind === 'message');
+        expect(thinkingRows.map((item) => item.messageId)).toEqual(['thinking-1', 'thinking-2']);
+        expect(thinkingRows.every((item) => item.thinkingGroupMessageIds == null)).toBe(true);
+    });
+
+    it('does not merge thinking messages across a fork-origin boundary', () => {
+        const messagesById = indexMessages([
+            thinkingMessage('parent-thinking', 1, 1),
+            thinkingMessage('child-thinking', 2, 2),
+        ]);
+
+        const result = buildTranscriptTurnUnits({
+            items: [turnItem({
+                id: 'turn:fork',
+                userMessageId: null,
+                content: [
+                    { kind: 'message', messageId: 'parent-thinking' },
+                    { kind: 'message', messageId: 'child-thinking' },
+                ],
+            })],
+            getMessageById: lookupIn(messagesById),
+            metadataByMessageId: {
+                'parent-thinking': { originSessionId: 'parent', isReadOnlyContext: true },
+                'child-thinking': { originSessionId: 'child', isReadOnlyContext: false },
+            },
+            isGroupExpanded: expandedAlways,
+            collapsedPreviewCount: 0,
+        });
+
+        expect(result.map((item) => item.kind === 'message' ? item.messageId : item.kind)).toEqual([
+            'parent-thinking',
+            'child-thinking',
+        ]);
+        expect(result.every((item) => item.kind !== 'message' || item.thinkingGroupMessageIds == null)).toBe(true);
     });
 
     it('produces the same final units after suffix-window backfill as a full synchronous turn build', () => {

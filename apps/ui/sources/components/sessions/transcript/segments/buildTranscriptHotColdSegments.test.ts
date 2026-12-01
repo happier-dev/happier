@@ -38,6 +38,23 @@ describe('buildTranscriptHotColdSegments', () => {
         expect(result.hotItems.map((item) => item.id)).toEqual(['m2', 'm3']);
     });
 
+    it('keeps a grouped thinking row hot when the active thinking message is inside the group', () => {
+        const result = buildTranscriptHotColdSegments({
+            enabled: true,
+            hotTailItemCount: 1,
+            items: [
+                { kind: 'message', id: 'm1', messageId: 'm1' },
+                { kind: 'message', id: 'msg:t1', messageId: 't1', thinkingGroupMessageIds: ['t1', 't2'] },
+                { kind: 'message', id: 'm2', messageId: 'm2' },
+            ],
+            activeThinkingMessageId: 't2',
+            expandedToolCallsAnchorMessageIds: new Set<string>(),
+        });
+
+        expect(result.coldItems.map((item) => item.id)).toEqual(['m1']);
+        expect(result.hotItems.map((item) => item.id)).toEqual(['msg:t1', 'm2']);
+    });
+
     it('widens the hot segment to keep expanded tool groups in the live tail', () => {
         const result = buildTranscriptHotColdSegments({
             enabled: true,
@@ -316,6 +333,26 @@ describe('buildTranscriptHotColdSegments', () => {
             // the streaming row and what follows it are the live tail (hot, in real layout).
             expect(result.coldItems.map((item) => item.id)).toEqual(['m1', 'tools-1']);
             expect(result.hotItems.map((item) => item.id)).toEqual(['m2', 'pending']);
+        });
+
+        it('uses a grouped thinking row as the native live-tail anchor when the streaming message is inside the group', () => {
+            const result = buildTranscriptHotColdSegments({
+                enabled: true,
+                hotTailItemCount: 1,
+                maxHotTailItems: 4,
+                liveTailOnly: true,
+                liveTailAnchorMessageId: 'thinking-2',
+                items: [
+                    { kind: 'message', id: 'm1', messageId: 'm1' },
+                    { kind: 'message', id: 'msg:thinking-1', messageId: 'thinking-1', thinkingGroupMessageIds: ['thinking-1', 'thinking-2'] },
+                    { kind: 'pending-queue', id: 'pending' },
+                ],
+                activeThinkingMessageId: null,
+                expandedToolCallsAnchorMessageIds: new Set<string>(),
+            });
+
+            expect(result.coldItems.map((item) => item.id)).toEqual(['m1']);
+            expect(result.hotItems.map((item) => item.id)).toEqual(['msg:thinking-1', 'pending']);
         });
 
         it('uses running tool-call rows as native live-tail anchors without requiring thinking pulse', () => {

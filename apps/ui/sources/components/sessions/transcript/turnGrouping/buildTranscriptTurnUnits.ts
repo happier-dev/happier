@@ -1,5 +1,5 @@
 import type { ChatListItem } from '@/components/sessions/chatListItems';
-import type { Message } from '@/sync/domains/messages/messageTypes';
+import { isThinkingTranscriptMessage, type Message } from '@/sync/domains/messages/messageTypes';
 
 import type { TranscriptTurn } from './buildTranscriptTurns';
 
@@ -196,6 +196,51 @@ function appendToolGroupUnits(params: Readonly<{
     });
 }
 
+function groupAdjacentThinkingMessageItems(params: Readonly<{
+    items: readonly TranscriptTurnUnitListItem[];
+    getMessageById: (messageId: string) => Message | null;
+}>): TranscriptTurnUnitListItem[] {
+    const output: TranscriptTurnUnitListItem[] = [];
+    const isThinkingItem = (item: TranscriptTurnUnitListItem): item is Extract<ChatListItem, { kind: 'message' }> => (
+        item.kind === 'message' && isThinkingTranscriptMessage(params.getMessageById(item.messageId) ?? undefined)
+    );
+    const hasSameMessageContext = (
+        left: Extract<ChatListItem, { kind: 'message' }>,
+        right: Extract<ChatListItem, { kind: 'message' }>,
+    ): boolean => (
+        (left.originSessionId ?? undefined) === (right.originSessionId ?? undefined) &&
+        (left.isReadOnlyContext ?? undefined) === (right.isReadOnlyContext ?? undefined)
+    );
+
+    for (let index = 0; index < params.items.length; index += 1) {
+        const item = params.items[index]!;
+        if (!isThinkingItem(item)) {
+            output.push(item);
+            continue;
+        }
+
+        let end = index + 1;
+        while (end < params.items.length) {
+            const candidate = params.items[end]!;
+            if (!isThinkingItem(candidate) || !hasSameMessageContext(item, candidate)) break;
+            end += 1;
+        }
+        if (end === index + 1) {
+            output.push(item);
+            continue;
+        }
+
+        output.push({
+            ...item,
+            thinkingGroupMessageIds: params.items
+                .slice(index, end)
+                .map((groupedItem) => (groupedItem as Extract<ChatListItem, { kind: 'message' }>).messageId),
+        });
+        index = end - 1;
+    }
+    return output;
+}
+
 export function buildTranscriptTurnUnits(params: Readonly<{
     items: readonly TranscriptTurnUnitSourceItem[];
     getMessageById: (messageId: string) => Message | null;
@@ -259,5 +304,8 @@ export function buildTranscriptTurnUnits(params: Readonly<{
         output.push(item);
     }
 
-    return output;
+    return groupAdjacentThinkingMessageItems({
+        items: output,
+        getMessageById: params.getMessageById,
+    });
 }

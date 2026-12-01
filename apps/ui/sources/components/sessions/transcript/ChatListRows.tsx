@@ -1,12 +1,13 @@
 import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 
-import { useMessage } from '@/sync/domains/state/storage';
+import { useMessage, useMessagesByIds } from '@/sync/domains/state/storage';
 import type { Metadata } from '@/sync/domains/state/storageTypes';
 import type { Message } from '@/sync/domains/messages/messageTypes';
 import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import type { PersistedSessionMessagePinV1 } from '@/sync/domains/messages/pins/sessionMessagePins';
 import { MessageView, MessageViewWithSessionCommon } from './MessageView';
+import { mergeThinkingGroupMessage } from './thinking/mergeThinkingGroupMessage';
 import { deriveReadOnlyTranscriptInteraction } from '@/components/sessions/transcript/forkContext/deriveReadOnlyTranscriptInteraction';
 import {
     hasTranscriptSessionCommonProps,
@@ -37,9 +38,30 @@ import {
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import type { TranscriptEventEmphasisByMessageId } from '@/components/sessions/transcript/events/transcriptEventEmphasis';
 
+const EMPTY_MESSAGE_IDS: readonly string[] = [];
+
+const MergedThinkingGroupMessage = React.memo(function MergedThinkingGroupMessage(props: Readonly<{
+    baseMessage: Message;
+    children: (message: Message) => React.ReactNode;
+    sessionId: string;
+    thinkingGroupMessageIds: readonly string[];
+}>) {
+    const groupedThinkingMessages = useMessagesByIds(props.sessionId, props.thinkingGroupMessageIds);
+    const message = React.useMemo(() => {
+        const groupedById = new Map(groupedThinkingMessages.map((groupedMessage) => [groupedMessage.id, groupedMessage]));
+        return mergeThinkingGroupMessage({
+            message: props.baseMessage,
+            thinkingGroupMessageIds: props.thinkingGroupMessageIds,
+            getMessageById: (messageId) => groupedById.get(messageId) ?? null,
+        });
+    }, [props.baseMessage, groupedThinkingMessages, props.thinkingGroupMessageIds]);
+    return <>{props.children(message)}</>;
+});
+
 export const ChatListMessageRow = React.memo(function ChatListMessageRow(props: {
     sessionId: string;
     messageId: string;
+    thinkingGroupMessageIds?: readonly string[];
     messageOverride?: Message | null;
     originSessionId?: string;
     isReadOnlyContext?: boolean;
@@ -62,62 +84,78 @@ export const ChatListMessageRow = React.memo(function ChatListMessageRow(props: 
 } & Partial<TranscriptSessionCommonProps>) {
     const originSessionId = props.originSessionId ?? props.sessionId;
     const committedMessage = useMessage(originSessionId, props.messageId);
-    const message = props.messageOverride ?? committedMessage;
+    const thinkingGroupMessageIds = props.thinkingGroupMessageIds ?? EMPTY_MESSAGE_IDS;
+    const baseMessage = props.messageOverride ?? committedMessage;
     const messageRevision = props.getMessageRevisionById?.(props.messageId) ?? null;
-    if (!message) return null;
 
-    const isThinking = message.kind === 'agent-text' && message.isThinking === true;
-    const readOnlyInteraction = deriveReadOnlyTranscriptInteraction(props.interaction, props.isReadOnlyContext === true);
-    const historical = isMessageRolledBack({ message, rollbackRanges: props.rollbackRanges });
-    const canUseParentCommon = originSessionId === props.sessionId && hasTranscriptSessionCommonProps(props);
-    const messageView = canUseParentCommon ? (
-        <MessageViewWithSessionCommon
-            message={message}
-            messageRevision={messageRevision}
-            metadata={props.metadata}
-            sessionId={originSessionId}
-            activeThinkingMessageId={props.activeThinkingMessageId}
-            thinkingExpanded={isThinking ? props.resolveThinkingExpanded(message.id) : undefined}
-            onThinkingExpandedChange={isThinking ? (next) => props.setThinkingExpanded(message.id, next) : undefined}
-            interaction={readOnlyInteraction}
-            rollbackAction={props.rollbackAction ?? null}
-            historical={historical}
-            eventEmphasis={props.eventEmphasisByMessageId?.[message.id]}
-            approvalRequests={props.approvalRequests}
-            messagePins={props.messagePins}
-            onToggleMessagePin={props.onToggleMessagePin}
-            onToggleToolPin={props.onToggleMessagePin}
-            forkCommon={props.forkCommon}
-            messageDisplayCommon={props.messageDisplayCommon}
-            toolChromeCommon={props.toolChromeCommon}
-            toolRouteCommon={props.toolRouteCommon}
-        />
-    ) : (
-        <MessageView
-            message={message}
-            messageRevision={messageRevision}
-            metadata={props.metadata}
-            sessionId={originSessionId}
-            activeThinkingMessageId={props.activeThinkingMessageId}
-            thinkingExpanded={isThinking ? props.resolveThinkingExpanded(message.id) : undefined}
-            onThinkingExpandedChange={isThinking ? (next) => props.setThinkingExpanded(message.id, next) : undefined}
-            interaction={readOnlyInteraction}
-            rollbackAction={props.rollbackAction ?? null}
-            historical={historical}
-            eventEmphasis={props.eventEmphasisByMessageId?.[message.id]}
-            approvalRequests={props.approvalRequests}
-            messagePins={props.messagePins}
-            onToggleMessagePin={props.onToggleMessagePin}
-            onToggleToolPin={props.onToggleMessagePin}
-        />
-    );
-    return (
-        <View testID={`${TRANSCRIPT_WEB_MESSAGE_PREPEND_ANCHOR_TEST_ID_PREFIX}${props.messageId}`}>
-            <View testID={`transcript-message-${props.messageId}`}>
-                {messageView}
+    const renderRow = (message: Message) => {
+        const isThinking = message.kind === 'agent-text' && message.isThinking === true;
+        const readOnlyInteraction = deriveReadOnlyTranscriptInteraction(props.interaction, props.isReadOnlyContext === true);
+        const historical = isMessageRolledBack({ message, rollbackRanges: props.rollbackRanges });
+        const canUseParentCommon = originSessionId === props.sessionId && hasTranscriptSessionCommonProps(props);
+        const messageView = canUseParentCommon ? (
+            <MessageViewWithSessionCommon
+                message={message}
+                messageRevision={messageRevision}
+                metadata={props.metadata}
+                sessionId={originSessionId}
+                activeThinkingMessageId={props.activeThinkingMessageId}
+                thinkingExpanded={isThinking ? props.resolveThinkingExpanded(message.id) : undefined}
+                onThinkingExpandedChange={isThinking ? (next) => props.setThinkingExpanded(message.id, next) : undefined}
+                interaction={readOnlyInteraction}
+                rollbackAction={props.rollbackAction ?? null}
+                historical={historical}
+                eventEmphasis={props.eventEmphasisByMessageId?.[message.id]}
+                approvalRequests={props.approvalRequests}
+                messagePins={props.messagePins}
+                onToggleMessagePin={props.onToggleMessagePin}
+                onToggleToolPin={props.onToggleMessagePin}
+                forkCommon={props.forkCommon}
+                messageDisplayCommon={props.messageDisplayCommon}
+                toolChromeCommon={props.toolChromeCommon}
+                toolRouteCommon={props.toolRouteCommon}
+            />
+        ) : (
+            <MessageView
+                message={message}
+                messageRevision={messageRevision}
+                metadata={props.metadata}
+                sessionId={originSessionId}
+                activeThinkingMessageId={props.activeThinkingMessageId}
+                thinkingExpanded={isThinking ? props.resolveThinkingExpanded(message.id) : undefined}
+                onThinkingExpandedChange={isThinking ? (next) => props.setThinkingExpanded(message.id, next) : undefined}
+                interaction={readOnlyInteraction}
+                rollbackAction={props.rollbackAction ?? null}
+                historical={historical}
+                eventEmphasis={props.eventEmphasisByMessageId?.[message.id]}
+                approvalRequests={props.approvalRequests}
+                messagePins={props.messagePins}
+                onToggleMessagePin={props.onToggleMessagePin}
+                onToggleToolPin={props.onToggleMessagePin}
+            />
+        );
+        return (
+            <View testID={`${TRANSCRIPT_WEB_MESSAGE_PREPEND_ANCHOR_TEST_ID_PREFIX}${props.messageId}`}>
+                <View testID={`transcript-message-${props.messageId}`}>
+                    {messageView}
+                </View>
             </View>
-        </View>
-    );
+        );
+    };
+
+    if (!baseMessage) return null;
+    if (thinkingGroupMessageIds.length > 1) {
+        return (
+            <MergedThinkingGroupMessage
+                baseMessage={baseMessage}
+                sessionId={originSessionId}
+                thinkingGroupMessageIds={thinkingGroupMessageIds}
+            >
+                {renderRow}
+            </MergedThinkingGroupMessage>
+        );
+    }
+    return renderRow(baseMessage);
 });
 
 export const TranscriptRowShell = React.memo(function TranscriptRowShell(props: Readonly<{

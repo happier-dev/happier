@@ -54,7 +54,10 @@ export function resolveTranscriptItemActiveThinkingMessageId(
 ): string | null {
     if (!activeThinkingMessageId) return null;
     if (item.kind === 'message') {
-        return item.messageId === activeThinkingMessageId ? activeThinkingMessageId : null;
+        if (item.messageId === activeThinkingMessageId) return activeThinkingMessageId;
+        return item.thinkingGroupMessageIds?.includes(activeThinkingMessageId) === true
+            ? item.messageId
+            : null;
     }
     if (item.kind === 'turn') {
         return turnContainsMessageId(item.turn, activeThinkingMessageId) ? activeThinkingMessageId : null;
@@ -156,7 +159,13 @@ export function buildTranscriptRowShellSignature(params: Readonly<{
             // rows that can actually grow; `resolveMessageRowState` owns the decision.
             structuralKey: TRANSCRIPT_GROWING_ROW_STATES.has(rowState)
                 ? buildGrowingMessageShellStructuralKey(item.messageId)
-                : buildMessageShellStructuralKey(item.messageId, message, params.getMessageRevisionById(item.messageId)),
+                : (item.thinkingGroupMessageIds ?? [item.messageId])
+                    .map((messageId) => buildMessageShellStructuralKey(
+                        messageId,
+                        params.getMessageById(messageId),
+                        params.getMessageRevisionById(messageId),
+                    ))
+                    .join('|'),
             expansionKey: [
                 'tools:none',
                 buildThinkingExpansionKey({

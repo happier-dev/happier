@@ -17,6 +17,7 @@ export function collectTranscriptNavigationMessageIdsForItem(
 
     if (item.kind === 'message') {
         add(item.messageId);
+        for (const messageId of item.thinkingGroupMessageIds ?? []) add(messageId);
     } else if (item.kind === 'tool-calls-group') {
         for (const messageId of item.toolMessageIds) add(messageId);
     } else if (item.kind === 'turn') {

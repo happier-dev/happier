@@ -4,7 +4,7 @@ type SegmentableTranscriptContentItem =
     | { kind: string };
 
 type SegmentableTranscriptListItem =
-    | { kind: 'message'; id: string; messageId: string }
+    | { kind: 'message'; id: string; messageId: string; thinkingGroupMessageIds?: readonly string[] }
     | { kind: 'tool-calls-group'; id: string; toolMessageIds: readonly string[] }
     | { kind: 'tool-group-header' | 'tool-group-expand' | 'tool-group-tool' | 'tool-group-footer'; id: string; toolMessageIds: readonly string[] }
     | { kind: 'pending-queue'; id: string }
@@ -94,7 +94,7 @@ export function buildTranscriptHotColdSegments<T extends SegmentableTranscriptLi
         for (let index = 0; index < items.length; index += 1) {
             const item = items[index]!;
             if (item.kind === 'message') {
-                if (item.messageId === liveTailAnchorMessageId) { activeIndex = index; break; }
+                if (item.messageId === liveTailAnchorMessageId || item.thinkingGroupMessageIds?.includes(liveTailAnchorMessageId) === true) { activeIndex = index; break; }
                 continue;
             }
             if (
@@ -172,7 +172,10 @@ export function buildTranscriptHotColdSegments<T extends SegmentableTranscriptLi
     for (let index = 0; index < items.length; index += 1) {
         const item = items[index]!;
         if (item.kind === 'message') {
-            if (item.messageId === params.activeThinkingMessageId) {
+            if (
+                item.messageId === params.activeThinkingMessageId ||
+                (params.activeThinkingMessageId != null && item.thinkingGroupMessageIds?.includes(params.activeThinkingMessageId) === true)
+            ) {
                 splitIndex = Math.min(splitIndex, index);
             }
             continue;

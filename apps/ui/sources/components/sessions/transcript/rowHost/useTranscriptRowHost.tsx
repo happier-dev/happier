@@ -441,6 +441,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                         <ChatListMessageRow
                             sessionId={sessionId}
                             messageId={item.messageId}
+                            thinkingGroupMessageIds={item.thinkingGroupMessageIds}
                             messageOverride={item.originSessionId ? (messagesById[item.messageId] ?? null) : undefined}
                             originSessionId={item.originSessionId}
                             isReadOnlyContext={item.isReadOnlyContext}
