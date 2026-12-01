@@ -3,6 +3,6 @@ import { projectResourceRequesterContext } from './daemonContributionRegistryPro
 
 describe('Resource requester projection', () => {
     it.each(['present_user', 'account_automation'] as const)('preserves %s when neither caller is a Session agent', authority => {
-        expect(projectResourceRequesterContext({ callerAuthority: authority })).toEqual({ agentCaller: false, authority });
+        expect(projectResourceRequesterContext({ callerAuthority: authority, signal: new AbortController().signal })).toEqual({ agentCaller: false, authority });
     });
 });

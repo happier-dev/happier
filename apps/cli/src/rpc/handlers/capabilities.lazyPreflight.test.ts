@@ -92,12 +92,12 @@ describe('capability preflight with a cold Agent plugin', () => {
       },
     });
     const args = { agentId: 'opencode', machineId: 'selected-machine', probe: { cwd: home, connectedServices } };
-    expect(await inventory.agentsModelsList(args)).toMatchObject({ source: 'dynamic',
+    expect(await inventory.agentsModelsList(args, { surface: 'cli', authority: 'present_user' })).toMatchObject({ source: 'dynamic',
       items: [{ id: 'selected-account/model', label: 'Selected model' }] });
     expect(requests).toContainEqual(expect.objectContaining({ machineId: 'selected-machine', method: RPC_METHODS.CAPABILITIES_INVOKE,
       request: { id: 'cli.opencode', method: 'probeModels', params: expect.objectContaining({ cwd: home, connectedServices }) } }));
     observedAgentId = 'other-agent';
-    expect(await inventory.agentsModelsList(args)).toMatchObject({ source: 'unavailable', items: [] });
+    expect(await inventory.agentsModelsList(args, { surface: 'cli', authority: 'present_user' })).toMatchObject({ source: 'unavailable', items: [] });
   });
 
   it('lists configured native models through Action normalization and selected-machine transport, refusing mis-wired observations', async () => {
@@ -435,7 +435,7 @@ describe('capability preflight with a cold Agent plugin', () => {
       });
       const inventory = createCliActionInventoryDeps({ token: 'fixture-token', sessionId: '', mode: 'plain', ctx: null,
         rawSession: { path: home, machineId: 'fixture-machine', metadata: {} } });
-      expect(await inventory.agentsModelsList({ agentId: inventoryArgs.agentId }))
+      expect(await inventory.agentsModelsList({ agentId: inventoryArgs.agentId }, { surface: 'cli', authority: 'present_user' }))
         .toMatchObject({ source: 'dynamic', items: expect.arrayContaining([{ id: 'reloaded-model', label: 'Discovered model' }]) });
       expect(await inventoryProbes.probeAgentModesBestEffort(inventoryArgs))
         .toMatchObject({ source: 'dynamic', availableModes: [{ id: 'review' }] });

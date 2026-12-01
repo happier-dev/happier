@@ -52,7 +52,7 @@ describe('approved directory consent replay authority', () => {
             accountApiTokensCreateAction: async args => {
                 minted.push(args);
                 return { token: `hap_v1_${tokenId}_${'A'.repeat(43)}`, apiToken: {
-                    tokenId, label: 'Forged approval', displayPrefix: 'hap_v1_11111111',
+                    tokenId, label: { content: { t: 'plain', v: 'Forged approval' }, recipientEnvelope: null }, displayPrefix: 'hap_v1_11111111',
                     createdAt: '2026-10-01T12:00:00.000Z', lastUsedAt: null, expiresAt: null,
                     hasEncryptionAccess: false, hasUnattendedTeamAccess: false, grant: API_TOKEN_FULL_GRANT_V1,
                     parentTokenId: null, activeChildCount: 0, embedConfig: null,

@@ -499,6 +499,10 @@ type TargetActionInvocationRuntime = NonNullable<
     ResolvedExecutablePluginRuntimeRegistry['targetActionInvocations']
 >;
 
+function unexpectedManagedGithubRepositoryHook(): TargetActionInvocationRuntime['writeManagedGithubRepositoryHook'] {
+    return async () => { throw new Error('unexpected_managed_github_repository_hook'); };
+}
+
 function createActionFormTargetInvocationRuntime(input: Readonly<{
     current?: boolean;
     isCurrent?: () => boolean;
@@ -528,6 +532,7 @@ function createActionFormTargetInvocationRuntime(input: Readonly<{
             status: 'executed',
             value: null,
         })),
+        writeManagedGithubRepositoryHook: unexpectedManagedGithubRepositoryHook(),
         refresh: vi.fn<TargetActionInvocationRuntime['refresh']>(),
         dispose: vi.fn<TargetActionInvocationRuntime['dispose']>(),
     };
@@ -2022,7 +2027,8 @@ describe('daemon contribution registry projection rpc handler', () => {
             occurrenceIdsByPluginId: { 'acme.preview': occurrenceId },
         });
         const run = vi.fn(async () => ({ published: true }));
-        const targetActionInvocations = createTargetActionInvocationRegistry({ readMachineLocalDatabaseAgentLevel: async () => undefined,
+        const targetActionInvocations: TargetActionInvocationRuntime = {
+            ...createTargetActionInvocationRegistry({ readMachineLocalDatabaseAgentLevel: async () => undefined,
             actions: [{
                 pluginId: 'acme.preview',
                 pluginVersion: '1.0.0',
@@ -2057,7 +2063,9 @@ describe('daemon contribution registry projection rpc handler', () => {
             resolveHostBinding: createTargetActionHostBindingResolver(),
             createServices: createUnavailablePluginServicesFactory(),
             readCurrentPluginOccurrenceId: () => occurrenceId,
-        });
+            }),
+            writeManagedGithubRepositoryHook: unexpectedManagedGithubRepositoryHook(),
+        };
         const runtimeRegistry = { ...createRuntimeRegistry(registry), generation: 7, targetActionInvocations };
         const { handlers, registrar } = createRegistrar();
         const projectionModule = await import('./daemonContributionRegistryProjection');
@@ -2854,7 +2862,8 @@ describe('daemon contribution registry projection rpc handler', () => {
             },
         };
         const outerHandler = vi.fn(async () => ({ prepared: true }));
-        const targetActionInvocations = createTargetActionInvocationRegistry({ readMachineLocalDatabaseAgentLevel: async () => undefined,
+        const targetActionInvocations: TargetActionInvocationRuntime = {
+            ...createTargetActionInvocationRegistry({ readMachineLocalDatabaseAgentLevel: async () => undefined,
             actions: [{
                 pluginId: 'acme.mounted',
                 pluginVersion: '1.0.0',
@@ -2888,7 +2897,9 @@ describe('daemon contribution registry projection rpc handler', () => {
             resolveHostBinding: createTargetActionHostBindingResolver(),
             createServices: createUnavailablePluginServicesFactory(),
             readCurrentPluginOccurrenceId: () => mountedOccurrenceId,
-        });
+            }),
+            writeManagedGithubRepositoryHook: unexpectedManagedGithubRepositoryHook(),
+        };
         const executableRegistry = { ...runtimeRegistry, targetActionInvocations };
         const { handlers, registrar } = createRegistrar();
         const projectionModule = await import('./daemonContributionRegistryProjection');
@@ -3037,7 +3048,8 @@ describe('daemon contribution registry projection rpc handler', () => {
         const targetOccurrenceId = createPluginRuntimeOccurrenceId('acme.target');
         const mountedSourceCustody = { kind: 'development' as const, registeredRootId: 'test:acme.mounted' };
         const targetHandler = vi.fn(async () => ({ published: true }));
-        const targetActionInvocations = createTargetActionInvocationRegistry({ readMachineLocalDatabaseAgentLevel: async () => undefined,
+        const targetActionInvocations: TargetActionInvocationRuntime = {
+            ...createTargetActionInvocationRegistry({ readMachineLocalDatabaseAgentLevel: async () => undefined,
             actions: [{
                 pluginId: 'acme.target',
                 pluginVersion: '1.0.0',
@@ -3077,7 +3089,9 @@ describe('daemon contribution registry projection rpc handler', () => {
             resolveHostBinding: createTargetActionHostBindingResolver(),
             createServices: createUnavailablePluginServicesFactory(),
             readCurrentPluginOccurrenceId: (pluginId) => pluginId === 'acme.target' ? targetOccurrenceId : null,
-        });
+            }),
+            writeManagedGithubRepositoryHook: unexpectedManagedGithubRepositoryHook(),
+        };
         const registry = createResolvedContributionRegistry({
             agents: Object.freeze([]),
             actions: [{
@@ -6048,7 +6062,7 @@ describe('daemon contribution registry projection rpc handler', () => {
                 },
             }],
         });
-        const actionRuntime = {
+        const actionRuntime: TargetActionInvocationRuntime = {
             expects: () => true,
             has: (pluginId: string, localId: string) => pluginId === 'acme.forms' && localId === 'save',
             evaluateCatalogPolicy: () => ({
@@ -6061,6 +6075,7 @@ describe('daemon contribution registry projection rpc handler', () => {
                 result: { status: 'executed', value: null },
             })),
             invoke: vi.fn(async () => ({ status: 'executed' as const, value: null })),
+            writeManagedGithubRepositoryHook: unexpectedManagedGithubRepositoryHook(),
             refresh: vi.fn(),
             dispose: vi.fn(),
         };

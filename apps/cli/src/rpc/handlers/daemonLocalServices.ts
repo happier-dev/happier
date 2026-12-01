@@ -47,6 +47,8 @@ export type DaemonLocalServicesMachineRpcRoutes = Pick<DaemonLocalServicePreview
     sessionAccounts?: Pick<RequesterSessionAccountContextCustody, 'resolveSessionAccountContext' | 'releaseSessionAccountContext'>;
 }>;
 
+type LocalServiceStartReview = Awaited<ReturnType<NonNullable<LocalServiceLauncherRoutes['prepareStartApproval']>>>;
+
 /** The Session a Services call names: an Action's own `sessionId` or invoking Session, a launcher read's or
  * watch's Session scope, or its Start review's request. */
 function readServiceCallSessionId(raw: unknown): string | undefined {
@@ -242,7 +244,7 @@ export function registerDaemonLocalServicesMachineRpcHandlers(
                 const reader = await readLauncher(context, request.startReview ? undefined : true);
                 const review = request.startReview;
                 const prepare = options.localServicesLauncher?.prepareStartApproval;
-                let startReview: DaemonLocalServiceLauncherSnapshotResponseV1['startReview'];
+                let startReview: LocalServiceStartReview | undefined;
                 if (review) {
                     if (request.machineId !== review.request.machineId || request.machineId !== options.machineId
                         || !prepare || !context || !options.resolveLauncherActionExecutor) startReview = {
