@@ -1326,12 +1326,15 @@ registration callback.
 `contributes.openableContentViewers` declares a plugin-owned viewer for content
 the host can open. Each row has a local `id`, a required `destination`, and one
 or more `contentClasses`; it can further narrow matching with normalized
-`mimeTypes` and `extensions`.
+`mimeTypes` and `extensions`. With `defaultForExtensions: true`, the host can
+choose this viewer from the file's name when the extension matches and the
+person has no saved viewer preference. Declare at least one exact extension.
 
 `destination` is a same-plugin local reference to `contributes.ui.views`. It is
 not a renderer, route, placement, or host-projection binding. The referenced
 view independently declares its direct V2 `container`, `target`, and `renderer`;
 the viewer only associates matching openable content with that existing view.
+Workspace file viewers use a singleton `detailsTab` view.
 
 ## Search providers
 

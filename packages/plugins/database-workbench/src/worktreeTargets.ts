@@ -53,15 +53,22 @@ function admittedScope(scope: DatabaseTargetsListInputV1['scope'], identity: Req
     return scope;
 }
 function scopeKey(scope: WorktreeScope): string { return createCanonicalJsonSigningInput(scope); }
-function accessFacts(requester: Request['requester'], agentAccess: DatabaseAgentAccessV1) {
+function accessFacts(target: DatabaseWorktreeTargetV1, requester: Request['requester'], agentAccess: DatabaseAgentAccessV1) {
     if (!requester) throw new PluginError({ code: 'plugin_service_unavailable' });
-    // Whoever runs the worktree may write it (P3); the agent level is this Machine's stored choice.
-    return { person: { mayWrite: true, editingOff: false }, agentAccess, requester };
+    const editingOff = target.source.kind === 'sqlite_file' && target.source.readOnly === true;
+    return { person: { mayWrite: !editingOff, editingOff }, agentAccess, requester };
 }
 /** P3 A1: a worktree database starts at Read & write (asks first); the executing daemon hands this level to
  * the approval applier (F10), so agent writes ask even over the person's Allow. Its owner changes it. */
 const DEFAULT_WORKTREE_AGENT_ACCESS: DatabaseAgentAccessV1 = 'readWriteAsk';
-const levelKey = (target: DatabaseWorktreeTargetV1) => `worktree-access/v1/${encodeURIComponent(createCanonicalJsonSigningInput(target))}`;
+function levelKey(target: DatabaseWorktreeTargetV1): string {
+    // Both openings honor the same Machine preference for this file.
+    const { source } = target;
+    const policyTarget = source.kind === 'sqlite_file' && source.readOnly
+        ? { ...target, source: { kind: source.kind, path: source.path } }
+        : target;
+    return `worktree-access/v1/${encodeURIComponent(createCanonicalJsonSigningInput(policyTarget))}`;
+}
 function levelStore(request: Request): LevelStore {
     if (!request.storage) throw new PluginError({ code: 'plugin_service_unavailable' });
     return request.storage;
@@ -100,7 +107,7 @@ export function createWorktreeDatabaseTargets(): Readonly<{
             message: 'The dev server that provides this database is stopped. Start it, then try again.' });
         if (source.kind === 'service' && !entry?.variables.includes(source.variable)) return unavailable();
         const agentAccess = await readLevel(request, target);
-        const decision = decideDatabaseAccessV1({ ...accessFacts(request.requester, agentAccess), operation: request.access });
+        const decision = decideDatabaseAccessV1({ ...accessFacts(target, request.requester, agentAccess), operation: request.access });
         if (!decision.ok) throw new PluginError({ code: decision.refusal });
         if (source.kind === 'sqlite_file') {
             return { target, agentAccess, async readConnectionString() {
@@ -138,7 +145,7 @@ export function createWorktreeDatabaseTargets(): Readonly<{
         const label = source.kind === 'sqlite_file' ? source.path : `${origin} · ${source.variable}`;
         return { target, label, ...selected, capabilities: [...selected.capabilities],
             origin: { label: origin, environment: 'development' },
-            access: summarizeDatabaseAccessV1(accessFacts(request.requester, agentAccess)),
+            access: summarizeDatabaseAccessV1(accessFacts(target, request.requester, agentAccess)),
             placement: { serverId: workspace.serverId, accountId: target.accountId,
                 machineId: machine.machineId, installationId: target.installationId } };
     };
@@ -231,7 +238,7 @@ export function createWorktreeDatabaseTargets(): Readonly<{
             if (target.source.kind !== 'service' && request.input.subscriptionId === undefined) {
                 await readConnectionString();
             }
-            return { agentAccess, access: summarizeDatabaseAccessV1(accessFacts(request.requester, agentAccess)) };
+            return { agentAccess, access: summarizeDatabaseAccessV1(accessFacts(target, request.requester, agentAccess)) };
         },
         async setAccess(request) {
             request.signal?.throwIfAborted();

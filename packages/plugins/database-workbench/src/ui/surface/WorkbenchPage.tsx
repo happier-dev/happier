@@ -3,6 +3,7 @@ import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
+  Button,
   EmptyState,
   ListDetailLayout,
   LoadingState,
@@ -136,19 +137,22 @@ export function WorkbenchMain(props: Readonly<{
 /** The workbench page: the rail beside what it opens; on a phone the rail pushes its choice. */
 function WorkbenchPage(context: RenderContext) {
   const { target, display, place, root } = React.useMemo(() => decodeWorkbenchSubPath(context.subPath), [context.subPath]);
+  const file = useHostDatabaseWorkbench()?.openableSqliteTarget;
+  if (file) return <LinkedWorkbenchPage context={context} target={file} place={place} root filePreview />;
   return target
     ? <LinkedWorkbenchPage context={context} target={target} display={display} place={place} root={root} />
     : <MountedWorkbenchPage context={context} launch={readWorkbenchLaunchInput(context)} place={place} root={root} />;
 }
 
-function LinkedWorkbenchPage({ context, target, display, place, root }: Readonly<{
+function LinkedWorkbenchPage({ context, target, display, place, root, filePreview = false }: Readonly<{
   context: RenderContext;
   target: DatabaseTargetV1;
   display?: WorkbenchTargetDisplay;
   place: WorkbenchPlace;
   root: boolean;
+  filePreview?: boolean;
 }>) {
-  const linked = useLinkedWorkbench(context, target, display);
+  const linked = useLinkedWorkbench(context, target, display, !filePreview);
   const host = useHostDatabaseWorkbench();
   const t = usePluginTranslation();
   const stopped = linked.status === 'unavailable' && isPluginError(linked.error) && linked.error.code === 'database_service_stopped';
@@ -200,17 +204,18 @@ function LinkedWorkbenchPage({ context, target, display, place, root }: Readonly
   }
   // Reading through the Account relay without a held connection changes nothing the person can act on, so the page
   // says nothing about it.
-  return <MountedWorkbenchPage context={context} place={place} root={root}
+  return <MountedWorkbenchPage context={context} place={place} root={root} filePreview={filePreview}
     launch={readWorkbenchLaunchInput(context, linked.descriptor)} client={linked.client} />;
 }
 
-function MountedWorkbenchPage({ context, launch, place, root, client }: Readonly<{
+function MountedWorkbenchPage({ context, launch, place, root, client, filePreview = false }: Readonly<{
   context: RenderContext;
   launch: WorkbenchLaunchInput | null;
   place: WorkbenchPlace;
   /** No place in the address: the database's root, which a phone shows as the rail. */
   root: boolean;
   client?: WorkbenchClient;
+  filePreview?: boolean;
 }>) {
   const translate = usePluginTranslation();
   const descriptor = launch?.descriptor;
@@ -229,7 +234,7 @@ function MountedWorkbenchPage({ context, launch, place, root, client }: Readonly
         : null,
     [targetKey, place],
   );
-  const options = React.useMemo(() => ({ pageLocation: true }), []);
+  const options = React.useMemo(() => ({ pageLocation: !filePreview }), [filePreview]);
   const instance = useWorkbenchMount(context, launch, initial, options, client);
   useMountedWorkbenchAddress(context, instance, targetKey);
   // A link straight to a place goes to the root first and opens the place from there once the page has reached it,
@@ -267,12 +272,32 @@ function MountedWorkbenchPage({ context, launch, place, root, client }: Readonly
   }
   return (
     <WorkbenchProvider instance={instance}>
-      <WorkbenchLayout targetKey={targetKey} scope={launch.scope} root={root} />
+      {filePreview
+        ? <FileWorkbenchLayout targetKey={targetKey} scope={launch.scope} />
+        : <WorkbenchLayout targetKey={targetKey} scope={launch.scope} root={root} />}
     </WorkbenchProvider>
   );
 }
 
-function WorkbenchLayout(props: Readonly<{ targetKey: string; scope: WorkbenchLaunchInput['scope']; root: boolean }>) {
+type WorkbenchLayoutScope = Readonly<{ targetKey: string; scope: WorkbenchLaunchInput['scope'] }>;
+
+function FileWorkbenchLayout(props: WorkbenchLayoutScope) {
+  const { mode } = useWorkbenchLocation();
+  return <WorkbenchLayout {...props} root={mode === 'overview'} filePreview />;
+}
+
+function FileWorkbenchBack() {
+  const layout = useHappierCollectionLayout();
+  const translate = usePluginTranslation();
+  const instance = useWorkbenchInstance();
+  if (layout?.mode !== 'stacked') return null;
+  return (
+    <Button title={translate('plugins.database.file.backToTables', 'Back to tables')} variant="plain" size="small"
+      onPress={() => { void instance.navigate({ mode: 'overview', relation: undefined }); }} />
+  );
+}
+
+function WorkbenchLayout(props: WorkbenchLayoutScope & Readonly<{ root: boolean; filePreview?: boolean }>) {
   const translate = usePluginTranslation();
   const label = useWorkbenchInstance().target(props.targetKey).label;
   const [forgotten, setForgotten] = React.useState(false);
@@ -295,7 +320,12 @@ function WorkbenchLayout(props: Readonly<{ targetKey: string; scope: WorkbenchLa
       // A phone opens on the rail (lab tablesp) and pushes the page it picks; the host's Back returns to the rail.
       stackedPane={props.root ? 'list' : 'detail'}
       list={(layout) => <WorkbenchRail targetKey={props.targetKey} pushes={layout?.mode === 'stacked'} />}
-      detail={<WorkbenchMain targetKey={props.targetKey} scope={props.scope} root={props.root} onForgot={forget} />}
+      detail={props.filePreview
+        ? <Stack grow gap="small">
+            {!props.root ? <Row><FileWorkbenchBack /></Row> : null}
+            <WorkbenchMain targetKey={props.targetKey} scope={props.scope} root={props.root} />
+          </Stack>
+        : <WorkbenchMain targetKey={props.targetKey} scope={props.scope} root={props.root} onForgot={forget} />}
     />
   );
 }

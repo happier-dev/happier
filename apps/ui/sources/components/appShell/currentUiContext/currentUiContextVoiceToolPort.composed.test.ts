@@ -1739,6 +1739,51 @@ describe('current UI context Voice tool port', () => {
             expect(handler).toHaveBeenCalledTimes(1);
         } finally { unregister(); await fixture.composition.unload(); }
     });
+    it('borrows the current AppShell declaration when a reverse CLI Action arrives before publication', async () => {
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { AppShellPluginUiProjectionValueProvider, useAppShellPluginUiProjection } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const { readCurrentAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const connection = await restoreServerAccountForTest({ serverUrl: 'https://current-ui-client.test',
+            accountId: 'current-ui-account', request: homes.request });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the current Account');
+        const fixture = createCurrentUiClientActionFixture({ serverId: lifetime.scope.serverId, surfaces: ['cli'],
+            handler: async (_input, context) => ({ surface: context.invocationSurface }) });
+        function Runtime({ projection }: Readonly<{ projection: PluginUiProjectionModel }>) {
+            const defaults = useAppShellPluginUiProjection(value => value);
+            return React.createElement(AppShellPluginUiProjectionValueProvider, { declarationReady: true, value: { ...defaults,
+                ...lifetime!.scope, accountLifetime: lifetime, pluginUiProjection: projection, phase: 'current',
+                accountCensusPending: projection === EMPTY_PLUGIN_UI_PROJECTION, interactionEnabled: true,
+                clientExecutableActivation: { status: 'ready' },
+            } });
+        }
+        const screen = await renderScreen(React.createElement(Runtime, { projection: EMPTY_PLUGIN_UI_PROJECTION }));
+        const unregister = registerCurrentUiContextActionPort((invocationSurface, hostAction) => createCurrentUiContextVoiceToolPort({
+            invocationSurface, hostAction, readProjection: readCurrentAppShellPluginUiProjection, readNavigationBinding: () => null,
+            reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} },
+        }));
+        const receive = createCurrentUiContributedActionRpcHandler({ machineId: CLIENT_ACTION_HOST_ORIGIN.machineId,
+            ...lifetime.scope, readProjection: readCurrentAppShellPluginUiProjection, isCurrent: lifetime.isCurrent,
+            execute: createDefaultActionExecutor().execute });
+        const controller = new AbortController();
+        const request = { v: 1, action: CLIENT_ACTION_ID, input: null, surface: 'cli',
+            expectedContributorOccurrenceId: fixture.action.occurrenceId };
+        try {
+            await fixture.composition.unload();
+            const pending = receive(request, { signal: controller.signal });
+            await fixture.composition.reconcile([fixture.activation]);
+            await screen.update(React.createElement(Runtime, { projection: fixture.projection }));
+            expect(await pending).toEqual({ ok: true, result: { surface: 'cli' } });
+            expect(await receive({ ...request, expectedContributorOccurrenceId: 'retired' })).toMatchObject({
+                ok: false, errorCode: 'contributed_action_unavailable', actionHandlerInvocation: 'notStarted',
+            });
+        } finally {
+            controller.abort(); unregister(); await fixture.composition.unload(); await screen.unmount(); await connection.dispose();
+        }
+    });
+
     it('delivers contributed Actions through the real Machine reverse registration and refuses a mis-bound receiver', async () => {
         const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
         const connection = await restoreServerAccountForTest({ serverUrl: 'https://current-ui-client.test',

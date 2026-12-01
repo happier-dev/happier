@@ -279,6 +279,9 @@ The dedicated `review-text-viewer` destination accepts only a host-issued opaque
 editor handle, or write capability. Ordinary review panel, Session details, and
 activity renderers instead declare only their Resource and Action methods, so a
 mount with no openable-content binding is not refused for unrelated methods.
+A viewer can declare `defaultForExtensions: true` alongside its exact
+`extensions`. The host considers it for files matching those selectors when
+the person has no saved viewer preference.
 
 The separate `review-session-status-details` Session view consumes the
 `review-session-status` dynamic Resource. Its daemon producer reads and watches

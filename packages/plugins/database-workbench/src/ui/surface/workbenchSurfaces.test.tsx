@@ -105,6 +105,38 @@ function billingDatabase(): DatabaseDescriptorV1 {
     access: { canRead: true, canWrite: false },
   };
 }
+
+it('opens a mount-bound SQLite file from the workspace Files details in the existing Workbench', async () => {
+  const descriptor = billingDatabase();
+  if (descriptor.target.kind !== 'worktree') throw new Error('Expected a worktree database');
+  const target = { ...descriptor.target, source: { kind: 'sqlite_file' as const, path: 'fixture.sqlite', readOnly: true as const } };
+  const connected = { ...descriptor, engine: 'sqlite' as const, label: 'fixture.sqlite', target,
+    access: { canRead: true, canWrite: false, reason: 'database_editing_off' as const } };
+  const databaseWorkbench = {
+    openableSqliteTarget: target,
+    activityResource() { throw new Error('The preview did not open Activity'); },
+    lastLook() { throw new Error('The preview did not open a statistics comparison'); },
+  };
+  const daemon = daemonAnswers([connected]);
+  const page = await createPluginUiTestkit({
+    identity: { instanceId: 'sqlite-file-details', mountNonce: 'sqlite-file-details' },
+    authorPlugin: { id: 'happier.database', version: '0.0.0' },
+    launchInput: { kind: 'workspaceFile', handle: 'workspaceFile_selected' },
+    surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+      pluginId: 'happier.database', localId: 'sqlite-project-file' }, container: 'detailsTab' },
+      target: { kind: 'project', projectKey: target.projectKey } }),
+    surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={{
+      renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
+      databaseWorkbench,
+    }}>{renderPage(context)}</PluginUiHostPresentationScope>,
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: { ...connectionResourceHandlers(connected), executeAction: daemon },
+  });
+  try {
+    await page.findByRole('button', { name: 'invoices' });
+    expect(await page.queryByText('Open a database from Dev servers')).toBeUndefined();
+  } finally { await page.dispose(); }
+});
 const descriptor = billingDatabase();
 const scope =
   descriptor.target.kind === 'worktree'

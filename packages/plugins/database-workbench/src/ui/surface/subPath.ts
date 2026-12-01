@@ -1,4 +1,4 @@
-import { DatabaseTargetV1Schema, type DatabaseDescriptorV1, type DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
+import { DatabaseTargetV1Schema, type DatabaseDescriptorV1, type DatabaseTargetV1, type DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { decodeBase64, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { normalizePluginUiSubPathV1 } from '@happier-dev/plugin-sdk/ui';
 import type { WorkbenchLocation } from '../models.js';
@@ -60,13 +60,22 @@ export function encodeWorkbenchRootSubPath(target: DatabaseTargetV1, display?: W
 
 /** Placement names the host installation. The selector carries only the target and display facts. */
 export function encodeWorkbenchPageSubPath(
-  { placement, target, engine, label, origin }: DatabaseDescriptorV1,
+  input: DatabaseDescriptorV1 | DatabaseWorktreeTargetV1,
   /** Omitted: the database's root. */
   location?: WorkbenchPlace,
 ): string {
+  const descriptor = 'placement' in input ? input : undefined;
+  const target = 'placement' in input ? input.target : input;
+  const placement = 'placement' in input ? input.placement : {
+    serverId: input.workspace.serverId,
+    machineId: input.workspace.kind === 'managed' ? input.workspace.controller.machineId : input.workspace.machineId,
+    installationId: input.installationId,
+  };
   const prefix = `~run-on/${placement.serverId}/${placement.machineId}/${placement.installationId}/`;
   // Managed read setup may refuse before the demand can return a descriptor.
-  const display = target.kind === 'managed_deployment' ? { engine, label, origin: databaseOriginName(origin) } : undefined;
+  const display = target.kind === 'managed_deployment' && descriptor
+    ? { engine: descriptor.engine, label: descriptor.label, origin: databaseOriginName(descriptor.origin) }
+    : undefined;
   return encodeWorkbenchSubPath(location, target, display, prefix);
 }
 

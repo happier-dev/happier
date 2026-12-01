@@ -6,6 +6,7 @@ import type {
   DatabaseStatsObservationV1,
   DatabaseTargetV1,
   DatabaseTargetsListInputV1,
+  DatabaseWorktreeTargetV1,
 } from '@happier-dev/plugin-sdk/database';
 import type { ReactNode } from 'react';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
@@ -36,6 +37,8 @@ export type WorktreeServiceDatabaseTarget = Extract<DatabaseTargetV1, { kind: 'w
 type EnvironmentAccessPolicy =Extract<DatabaseAccessReadResultV1, { setBy: 'environment' }>;
 
 export type HostDatabaseWorkbench = Readonly<{
+  /** The SQLite file selected in this same-realm Workspace Files mount. */
+  openableSqliteTarget?: DatabaseWorktreeTargetV1;
   /**
    * The Services Start Action for the stopped dev server a worktree database comes from (the same Action an agent
    * calls). The database page shows it when the database refuses with `database_service_stopped`.

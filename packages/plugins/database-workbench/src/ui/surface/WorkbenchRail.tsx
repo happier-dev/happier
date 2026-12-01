@@ -97,7 +97,7 @@ export function AccessWord(
             : translate('plugins.database.access.readUnavailable', 'Database access could not be read'))}
           details={failure?.code}
           onRetry={selected.refresh} retryLabel={translate('plugins.database.retry', 'Try again')} /> :
-          <Text value={databaseAccessLine(translate, access)} />}
+          <Text value={databaseAccessLine(translate, access, environmentTarget !== null)} />}
         {open && selected.status === 'loading' ? <LoadingState layout="line" rows={1} /> : null}
         {open && !unavailable && selected.value?.setBy === 'machine'
           ? <MachineAgentAccess key={targetKey} targetKey={targetKey} level={selected.value.agentAccess} /> : null}
@@ -110,13 +110,15 @@ export function AccessWord(
   </>;
 }
 
-function databaseAccessLine(t: PluginTranslate, access: DatabaseAccessSummaryV1): string {
+function databaseAccessLine(t: PluginTranslate, access: DatabaseAccessSummaryV1, isEnvironment: boolean): string {
   if (access.canWrite) {
     return t('plugins.database.access.canEditLine', 'You can edit rows here. Every change is reviewed before it’s applied.');
   }
   switch (access.reason) {
     case 'database_editing_off':
-      return t('plugins.database.access.editingOff', 'Database editing is off for this Environment.');
+      return isEnvironment
+        ? t('plugins.database.access.editingOff', 'Database editing is off for this Environment.')
+        : t('plugins.database.access.readOnlyLine', 'You can browse tables and run read-only SQL.');
     case 'database_not_an_editor':
       return t('plugins.database.access.notEditor', 'You aren’t in this Environment’s database editors.');
     case 'database_agent_access_none':

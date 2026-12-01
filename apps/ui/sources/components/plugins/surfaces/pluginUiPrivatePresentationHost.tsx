@@ -279,6 +279,7 @@ export type PluginUiPrivatePresentationHostOptions = Readonly<{
     runPress?: import('@happier-dev/plugin-ui/advanced').PluginUiPresentationHost['runPress'];
     /** Canonical mounted plugin identity, supplied by the physical host. */
     pluginId?: string;
+    openableSqliteTarget?: HostDatabaseWorkbench['openableSqliteTarget'];
     /** Workspace image bytes stay bound to the physical mount's already admitted target. */
     markdownWorkspace?: PluginMarkdownWorkspace;
     renderDragSource?: (input: DragSourceProps) => React.ReactNode;
@@ -902,11 +903,13 @@ export function createPluginUiPrivatePresentationHost(
     const pluginId = options?.pluginId;
     const automations = options?.automations;
     const markdownWorkspace = options?.markdownWorkspace;
+    const openableSqliteTarget = options?.openableSqliteTarget;
     return Object.freeze({
         ...presentationRenderers,
         ...(automations ? {
             databaseWorkbench: {
                 ...DATABASE_WORKBENCH_HOST,
+                ...(openableSqliteTarget ? { openableSqliteTarget } : {}),
                 ...(pluginId ? {
                     useActivityRefreshIntervalMs: function useActivityRefreshIntervalMs(presented: boolean) {
                         return useWorkbenchActivityRefreshInterval(pluginId, automations.accountLifetime, presented);

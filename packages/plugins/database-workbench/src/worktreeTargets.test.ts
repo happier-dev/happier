@@ -253,18 +253,36 @@ it('opens only the addressed existing SQLite file through Worktree acquisition',
     };
     const operation = { operation: 'statement.run' as const, mode: 'read' as const,
         statement: { sql: 'SELECT label FROM selected', parameters: [] },
-        target: { ...scope, source: { kind: 'sqlite_file' as const, path: 'selected file.sqlite' } },
+        target: { ...scope, source: { kind: 'sqlite_file' as const, path: 'selected file.sqlite', readOnly: true as const } },
     };
     try {
         const opened = await targets.resolve({ ...request, input: operation });
         try {
-            expect(opened.descriptor).toMatchObject({ engine: 'sqlite', label: 'selected file.sqlite', target: operation.target });
+            expect(opened.descriptor).toMatchObject({
+                engine: 'sqlite', label: 'selected file.sqlite', target: operation.target,
+                access: { canRead: true, canWrite: false, reason: 'database_editing_off' },
+            });
             expect(JSON.stringify(opened.descriptor)).not.toContain(directory);
             expect(await opened.connection.execute(operation)).toMatchObject({ ok: true,
                 results: [{ rows: [{ cells: [{ type: 'text', value: 'chosen-file' }] }] }] });
         } finally { await opened.connection.close(); }
+        const write = { operation: 'statement.run' as const, target: operation.target,
+            mode: 'write' as const, executionMode: 'transaction' as const,
+            statements: [{ sql: "INSERT INTO selected VALUES ('unexpected')", parameters: [] }] };
+        for (const requester of ['person', 'agent'] as const) {
+            await expect(targets.admit({ ...request, requester, access: 'write', input: write }))
+                .rejects.toMatchObject({ code: 'database_editing_off' });
+        }
+        await expect(targets.resolve({ ...request, access: 'write', input: write }))
+            .rejects.toMatchObject({ code: 'database_editing_off' });
+        await expect(targets.admit({ ...request, access: 'write', input: { ...write, target: { ...scope,
+            source: { kind: 'sqlite_file', path: 'selected file.sqlite' } } } }))
+            .resolves.toMatchObject({ access: { canWrite: true } });
         await expect(targets.resolve({ ...request, input: { ...operation, target: { ...scope,
             source: { kind: 'sqlite_file', path: 'absent.sqlite' } } } })).rejects.toMatchObject({ code: 'database_target_unavailable' });
+        await expect(targets.resolve({ ...request, requester: 'agent', input: operation,
+            identity: { ...identity, requesterAccount: { accountId: 'visitor' } } }))
+            .rejects.toMatchObject({ code: 'database_target_unavailable' });
     } finally { await rm(directory, { recursive: true, force: true }); }
 });
 

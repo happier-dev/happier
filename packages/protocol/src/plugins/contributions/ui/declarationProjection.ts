@@ -851,6 +851,7 @@ function projectOpenableContentViewers(
                 contentClasses: Object.freeze([...definition.contentClasses]),
                 ...(definition.mimeTypes === undefined ? {} : { mimeTypes: Object.freeze([...definition.mimeTypes]) }),
                 ...(definition.extensions === undefined ? {} : { extensions: Object.freeze([...definition.extensions]) }),
+                ...(definition.defaultForExtensions ? { defaultForExtensions: definition.defaultForExtensions } : {}),
             }),
             destination: Object.freeze({ pluginId, localId: definition.destination }),
         });

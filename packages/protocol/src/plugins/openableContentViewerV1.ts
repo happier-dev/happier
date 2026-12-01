@@ -54,6 +54,7 @@ export const OpenableContentViewerSelectorV1Schema = lazyZodSchema(() => z.pipe(
   contentClasses: z.array(OpenableContentClassV1Schema).check(z.minLength(1), z.maxLength(8)),
   mimeTypes: z.optional(z.array(z.string().check(z.minLength(1), z.maxLength(256))).check(z.maxLength(64))),
   extensions: z.optional(z.array(z.string().check(z.minLength(1), z.maxLength(256))).check(z.maxLength(64))),
+  defaultForExtensions: z.optional(z.literal(true)),
 }), z.transform((value, context) => {
   const contentClasses = [...new Set(value.contentClasses)];
   if (contentClasses.length !== value.contentClasses.length) {
@@ -61,6 +62,11 @@ export const OpenableContentViewerSelectorV1Schema = lazyZodSchema(() => z.pipe(
       code: 'custom',
       path: ['contentClasses'],
       message: 'Openable content classes must not contain duplicates.', input: context.value });
+  }
+  if (value.defaultForExtensions && !value.extensions?.length) {
+    context.issues.push({ code: 'custom', path: ['defaultForExtensions'],
+      message: 'A default viewer must declare the extensions it opens.', input: context.value });
+    return z.NEVER;
   }
   try {
     return {
@@ -71,6 +77,7 @@ export const OpenableContentViewerSelectorV1Schema = lazyZodSchema(() => z.pipe(
       ...(value.extensions === undefined ? {} : {
         extensions: uniqueNormalizedEntries(value.extensions, normalizeOpenableContentExtensionV1, 'extension'),
       }),
+      ...(value.defaultForExtensions ? { defaultForExtensions: true as const } : {}),
     };
   } catch (error) {
     context.issues.push({
@@ -88,11 +95,13 @@ export const PluginOpenableContentViewerContributionV1Schema = lazyZodSchema(() 
   contentClasses: z.array(OpenableContentClassV1Schema).check(z.minLength(1), z.maxLength(8)),
   mimeTypes: z.optional(z.array(z.string().check(z.minLength(1), z.maxLength(256))).check(z.maxLength(64))),
   extensions: z.optional(z.array(z.string().check(z.minLength(1), z.maxLength(256))).check(z.maxLength(64))),
+  defaultForExtensions: z.optional(z.literal(true)),
 }), z.transform((value, context) => {
   const normalized = OpenableContentViewerSelectorV1Schema.safeParse({
     contentClasses: value.contentClasses,
     ...(value.mimeTypes === undefined ? {} : { mimeTypes: value.mimeTypes }),
     ...(value.extensions === undefined ? {} : { extensions: value.extensions }),
+    ...(value.defaultForExtensions ? { defaultForExtensions: value.defaultForExtensions } : {}),
   });
   if (!normalized.success) {
     normalized.error.issues.forEach((issue) => void context.issues.push({

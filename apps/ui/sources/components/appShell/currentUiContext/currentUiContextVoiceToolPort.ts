@@ -40,7 +40,7 @@ import {
     type PluginUiProjectionModel,
     type PluginUiActionProjection,
 } from '@/sync/domains/plugins/ui/projection';
-import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { readCommittedAppShellClientActionAdmission, readCurrentAppShellPluginUiProjection, type AppShellPluginUiProjectionRead } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { projectedActionToDefinition } from './contributedActionDefinition';
 import { machinePluginActionSchemasRead } from '@/sync/ops/machineContributionRegistryProjection';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
@@ -676,7 +676,7 @@ export function createCurrentUiContributedActionRpcHandler(input: Readonly<{
     machineId: string;
     serverId: string;
     accountId?: string;
-    readProjection: () => PluginUiProjectionModel | null;
+    readProjection: (scope?: AppShellPluginUiProjectionRead) => PluginUiProjectionModel | null;
     isCurrent: () => boolean;
     canExecute?: () => boolean;
     execute: PluginSurfaceHostActionExecute;
@@ -701,8 +701,14 @@ export function createCurrentUiContributedActionRpcHandler(input: Readonly<{
                 || origin?.accountId !== invokingAccount.accountId || origin.serverId !== input.serverId
                 || action.occurrenceId !== request.expectedContributorOccurrenceId) return unavailable();
         } else {
-            const resolved = resolveCurrentAction(input.readProjection, request.action);
-            if (!resolved || resolved.action.execution.target !== 'client'
+            const scope = input.accountId ? { serverId: input.serverId, accountId: input.accountId } : undefined;
+            const readProjection = scope
+                ? () => input.readProjection({ scope, declarationsOnly: true }) : input.readProjection;
+            const resolved = await acquireCurrentContributedAction({
+                readProjection, identity: request.action, admission: readCommittedAppShellClientActionAdmission(),
+                scope, signal: context?.signal, isCurrent,
+            });
+            if (!isCurrent() || !resolved || resolved.action.execution.target !== 'client'
                 || resolved.action.occurrenceId !== request.expectedContributorOccurrenceId) return unavailable();
             if (resolved.kind === 'account') {
                 if (resolved.origin.accountId !== input.accountId

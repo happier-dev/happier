@@ -551,7 +551,7 @@ export default {
           time: 'Step 1',
           station: 'Discover',
           title: 'Your databases, already listed',
-          text: 'Dev databases from your worktrees, the Environments you deploy with Happier, and linked Neon, Supabase or Railway databases show up on their own. Anything else connects with a saved connection string, and no manual SSH tunnel is needed.',
+          text: 'Dev databases from your worktrees, the Environments you deploy with Happier, and linked Neon, Supabase or Railway databases show up on their own. Open a SQLite file from a worktree’s Files list for a read-only preview, or ask an Agent to open it. Connect other databases with a saved connection string.',
           pic: { ...FIND_DEV, crop: [880, 200, 1880, 1300], alt: 'Database Workbench listing local worktree dev databases and deployed Environments.' },
         },
         {

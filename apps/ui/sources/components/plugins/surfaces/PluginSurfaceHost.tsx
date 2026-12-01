@@ -917,6 +917,7 @@ function MountedPluginWidgetArea(props: Readonly<{
 }
 
 function PluginReactNativeSurfaceHost(props: Readonly<{
+    openableSqliteTarget?: BoundPluginSurfaceController['openableSqliteTarget'];
     renderWidgetArea?: DeclarativeWidgetAreaRender;
     entityDragBinding?: PluginEntityDragDropBinding | null;
     readLiveStreamViewing: BoundPluginSurfaceController['readLiveStreamViewing'];
@@ -1302,6 +1303,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
             canonicalRenderIdentity.brand,
             {
                 pluginId: canonicalRenderIdentity.pluginId,
+                openableSqliteTarget: props.openableSqliteTarget,
                 automations: {
                     accountLifetime: canonicalAccountLifetime,
                     target: canonicalRenderIdentity.target,
@@ -1383,6 +1385,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
             props.focusEligible,
             canonicalRenderIdentity.brand,
             canonicalRenderIdentity.pluginId,
+            props.openableSqliteTarget,
             canonicalRenderIdentity.target,
             brandTargetPresentation?.fallbackBrandDisplayName,
             brandTargetPresentation?.machineId,
@@ -4259,6 +4262,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                 ?? descriptor!.id;
         return renderWithTargetedSurfaceBoundary(
             <PluginReactNativeSurfaceHost
+                openableSqliteTarget={controller.openableSqliteTarget}
                 {...(renderDeclarativeWidgetArea ? { renderWidgetArea: renderDeclarativeWidgetArea } : {})}
                 entityDragBinding={entityDragBinding}
                 readLiveStreamViewing={controller.readLiveStreamViewing}

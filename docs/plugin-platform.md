@@ -9205,7 +9205,10 @@ The existing plugin read budgets are unchanged, and the built-in viewer remains
 available in the chooser. Every matching, currently available installed viewer
 is offered in the existing horizontally scrollable chooser; viewer count does
 not truncate the choices. Matching and runtime admission still apply to each
-viewer, including externally installed plugins.
+viewer, including externally installed plugins. A viewer can declare
+`defaultForExtensions: true` with its exact extensions. The host chooses the
+most specific available matching default when the person has no saved viewer
+preference. A saved preference for the built-in viewer takes precedence.
 
 The File page hosts those viewers on phones as well as desktop/tablet. Runtime
 admission uses the same destination Registry predicate: the chooser identifies

@@ -122,7 +122,7 @@ import {
 } from './openPluginConnectedAccounts';
 import { createPluginContextualResourceReadClient, type PluginSurfaceResourceReadTransport } from './pluginSurfaceResourceRead';
 import { createPluginContextualResourceWatchClient, type PluginSurfaceResourceWatchTransport } from './pluginSurfaceResourceWatch';
-import type { PluginSurfaceOpenableContentBinding } from './pluginSurfaceOpenableContent';
+import { readMountedDatabaseWorkbenchOpenableTarget, type PluginSurfaceOpenableContentBinding } from './pluginSurfaceOpenableContent';
 import {
     createPluginActionInputSelectionHostApiHandler,
 } from './pluginActionInputSelectionHostApi';
@@ -449,6 +449,7 @@ export type BoundPluginSurfaceBinding = Readonly<{
 }>;
 
 export type BoundPluginSurfaceController = Readonly<{
+    openableSqliteTarget?: ReturnType<typeof readMountedDatabaseWorkbenchOpenableTarget>;
     readAdmittedMachineBinding?: BoundPluginSurfaceMountLifetime['readAdmittedMachineBinding'];
     /** Published Machine access narrows Actions while Resources stay readable. */
     actionsReadOnly?: boolean;
@@ -913,7 +914,12 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             isCurrent,
         )
         : undefined;
-    const isOpenableContentViewer = binding?.openableContent !== undefined;
+    const openableSqliteTarget = readMountedDatabaseWorkbenchOpenableTarget({
+        pluginId: surfaceContext.pluginId, target: input.facts.surfaceTarget,
+        account: accountLifetime?.scope, binding: binding?.openableContent,
+    });
+    const opaqueOpenableContent = openableSqliteTarget ? undefined : binding?.openableContent;
+    const isOpenableContentViewer = opaqueOpenableContent !== undefined;
     if (!accountActiveAtConstruction || !parentActiveAtConstruction) {
         const hostApi = createPluginSurfaceHostApi({
             surfaceContext,
@@ -1676,7 +1682,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             ? { resolveContributedAction: input.facts.resolveContributedAction }
             : {}),
         ...(clientAction ? { clientAction } : {}),
-        ...(daemon && binding?.openableContent ? { openableContent: binding.openableContent } : {}),
+        ...(daemon && opaqueOpenableContent ? { openableContent: opaqueOpenableContent } : {}),
         ...(binding?.openSurface ? { openSurface: binding.openSurface } : {}),
         ...(binding?.resourceNavigation ? { resourceNavigation: binding.resourceNavigation } : {}),
         readMountedHostApiHandlers: () => ({ ...readHostApiMountedHandlers(),
@@ -1781,6 +1787,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
     let publishedResourceStore: PluginUiResourceStore | undefined;
     return Object.freeze({
         surfaceContext,
+        ...(openableSqliteTarget ? { openableSqliteTarget } : {}),
         readAdmittedMachineBinding,
         get actionsReadOnly() { return !canManageActions(); },
         hostApi,

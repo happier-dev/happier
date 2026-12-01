@@ -97,6 +97,14 @@ describe('openable workspace content contract', () => {
     }).success).toBe(false);
   });
 
+  it('accepts a default only for explicitly declared extensions', () => {
+    const selector = { contentClasses: ['binary'] as const, defaultForExtensions: true as const };
+    expect(normalizeOpenableContentViewerSelectorV1({ ...selector, extensions: ['.SQLITE'] }))
+      .toMatchObject({ defaultForExtensions: true, extensions: ['.sqlite'] });
+    expect(() => normalizeOpenableContentViewerSelectorV1(selector)).toThrow();
+    expect(() => normalizeOpenableContentViewerSelectorV1({ ...selector, extensions: [] })).toThrow();
+  });
+
   it('normalizes selectors and uses semantic specificity plus identity, not installation order', () => {
     const markdown = PluginOpenableContentViewerContributionV1Schema.parse({
       id: 'markdown',

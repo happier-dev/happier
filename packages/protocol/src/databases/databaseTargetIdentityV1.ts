@@ -11,7 +11,7 @@ const id = z.string().check(z.minLength(1));
 export const DatabaseWorktreeSourceV1Schema = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('service'), serviceId: id, variable: id }),
     z.strictObject({ kind: z.literal('env_file'), path: id, variable: id }),
-    z.strictObject({ kind: z.literal('sqlite_file'), path: id }),
+    z.strictObject({ kind: z.literal('sqlite_file'), path: id, readOnly: z.optional(z.literal(true)) }),
 ]);
 export type DatabaseWorktreeSourceV1 = z.infer<typeof DatabaseWorktreeSourceV1Schema>;
 

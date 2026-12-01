@@ -24,6 +24,14 @@ operations. Check the operations shown for your selected database and login.
   supported. See [deployment database setup](/extras/deploy-an-app#4-add-postgresql-and-configure-backups)
   and [Railway connection requirements](/extras/deploy-an-app#link-a-railway-managed-database).
 
+Open a `.sqlite`, `.db`, or `.sqlite3` file from a worktree’s **Files** list
+to browse its tables and run read-only SQL in Database Workbench. You can
+choose another viewer from the file’s viewer menu.
+
+An Agent can open the same read-only preview with the
+`happier.database/actions/ui/open` Action. Its `target` input takes a worktree
+database address with a `sqlite_file` source and a path relative to that worktree.
+
 ## Read data and stage edits
 
 Check the database name and Machine before opening a table or running SQL.

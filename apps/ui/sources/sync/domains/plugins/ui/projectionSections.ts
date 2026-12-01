@@ -12,7 +12,7 @@ export const APP_SHELL_PRESENTATION_FIELDS_BY_SECTION = {
     'familiesById.subjectKinds': ['subjectKindsById'],
     'familiesById.storeKinds': ['storeKindsById'],
     'familiesById.pluginUi': ['translationsByPluginId', 'sessionHeaderActionsById', 'searchProvidersById',
-        'hostedWebById', 'reactNativeBundlesById', 'surfacePlacementsById', 'settingsGroupsById', 'settingsPagesById',
+        'hostedWebById', 'reactNativeBundlesById', 'surfacePlacementsById', 'openableContentViewersById', 'settingsGroupsById', 'settingsPagesById',
         'listExtensionsById', 'unknownEntriesById'],
 } as const satisfies Record<string, readonly (keyof PluginUiProjectionModel)[]>;
 

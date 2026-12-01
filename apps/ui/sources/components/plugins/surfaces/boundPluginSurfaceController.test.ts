@@ -3774,6 +3774,30 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         });
     });
 
+    it('gives the mounted Database Workbench its existing connection Resource transport', () => {
+        const pluginId = 'happier.database';
+        const controller = createBoundPluginSurfaceController({
+            facts: {
+                ...FACTS, pluginId, contributionId: 'sqlite-project-file', placement: 'projectSurface',
+                surfaceTarget: { kind: 'project', installationId: 'installation', projectKey: 'project',
+                    checkout: { id: 'checkout', serverId: FACTS.serverId, machineId: FACTS.machineId, rootPath: '/repo', createdAtMs: 1 } },
+                executionOrigin: { ...FACTS.executionOrigin,
+                    materializationRef: { ...FACTS.executionOrigin.materializationRef, pluginId } },
+            },
+            binding: {
+                openableContent: {
+                    ref: { kind: 'workspaceFile', handle: 'workspaceFile_opaque' },
+                    workspaceFile: { target: { machineId: FACTS.machineId, rootPath: '/repo' }, path: 'example.db' },
+                    stat: async () => ({ status: 'unsupported' }),
+                    read: async () => ({ status: 'unsupported' }),
+                },
+            },
+        });
+        try {
+            expect(controller.admissionMethods).toEqual(expect.arrayContaining(['readResource', 'watchResource', 'executeAction']));
+        } finally { controller.dispose(); }
+    });
+
     it('installs bounded openable-content handlers only for the selected reference', async () => {
         const stat = vi.fn(async () => ({
             status: 'ready' as const,

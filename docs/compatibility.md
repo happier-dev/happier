@@ -11437,6 +11437,14 @@ Railway Project choices carry it as optional presentation metadata in the
 existing options result. Choices without an icon keep their earlier behavior.
 Load matching Protocol, Railway plugin, and app readers on this cut.
 
+Unreleased 0.3 Database Workbench accepts a closed `target` arm on
+`happier.database/actions/ui/open` for opening a worktree SQLite file. The
+existing `descriptor` arm still opens discovered databases. The preview
+address marks its `sqlite_file` source with `readOnly: true`, which the
+worktree access owner enforces before any write. Addresses that omit the
+field keep their existing access. Load matching 0.3 SDK, manifest, client, and
+daemon readers together. The released 0.2 client has no matching contract.
+
 Unreleased 0.3 Telemetry accepts optional `evidence: "application"` on
 `capture/trace/get` and `kind: "log"` on `capture/query/get`. These selections
 keep application detail reads within ordinary source admission. Requests that

@@ -15,6 +15,7 @@ import type {
     PluginUiSurfacePlacementProjection,
 } from '@/sync/domains/plugins/ui/projection';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
+import { createPluginUiProjectionUnionPublication, mergeInstalledPluginUiProjections } from '@/sync/domains/plugins/ui/projectionUnion';
 
 import {
     isWorkspaceFileOpenableContentViewerEligible,
@@ -47,6 +48,7 @@ function viewer(input: Readonly<{
 function candidate(input: Readonly<{
     pluginId: string;
     viewer: PluginOpenableContentViewerContributionV1;
+    targetKind?: 'project' | 'session';
     instancePolicy?: 'singleton' | 'multiple';
 }>): WorkspaceFileViewerCandidate {
     const binding = normalizePluginUiDestinationBindingV1({
@@ -54,7 +56,7 @@ function candidate(input: Readonly<{
         destinationId: input.viewer.destination,
         rendererId: `${input.viewer.id}-renderer`,
         container: 'detailsTab',
-        target: { kind: 'session' },
+        target: { kind: input.targetKind ?? 'session' },
         instancePolicy: input.instancePolicy,
     });
     if (!binding) throw new Error('test viewer destination binding must be admitted');
@@ -68,6 +70,7 @@ function candidate(input: Readonly<{
             contentClasses: input.viewer.contentClasses,
             ...(input.viewer.mimeTypes === undefined ? {} : { mimeTypes: input.viewer.mimeTypes }),
             ...(input.viewer.extensions === undefined ? {} : { extensions: input.viewer.extensions }),
+            ...(input.viewer.defaultForExtensions ? { defaultForExtensions: true as const } : {}),
         },
         destination: { pluginId: input.pluginId, localId: input.viewer.destination },
     } satisfies PluginUiOpenableContentViewerProjection;
@@ -92,6 +95,60 @@ function preferences(selections: WorkspaceFileViewerPreferencesV1['selections'])
 }
 
 describe('resolveWorkspaceFileViewer', () => {
+    it('opens the declared SQLite viewer after composing the machine and Account projections', () => {
+        const sqlite = candidate({ pluginId: 'happier.database', targetKind: 'project', viewer: {
+            id: 'database', destination: 'database-view', contentClasses: ['binary'],
+            extensions: ['.sqlite'], defaultForExtensions: true,
+        } });
+        const executionOrigin = { serverIdentityId: 'srv_home', materializationRef: {
+            pluginId: 'happier.database', machineId: 'machine', materializationId: 'installation',
+        } };
+        const machine = {
+            ...EMPTY_PLUGIN_UI_PROJECTION,
+            generation: 1,
+            openableContentViewersById: { [sqlite.entry.id]: { ...sqlite.entry, executionOrigin } },
+            surfacePlacementsById: { [sqlite.placement.id]: { ...sqlite.placement, executionOrigin } },
+        };
+        const publication = createPluginUiProjectionUnionPublication().publish([{
+            machineId: 'machine', serverId: 'home', projection: machine, phase: 'current', interactionEnabled: true,
+        }], new Map([['happier.database', executionOrigin]]));
+        const projection = mergeInstalledPluginUiProjections([EMPTY_PLUGIN_UI_PROJECTION], publication.pluginUiProjection);
+        if (!projection) throw new Error('Expected the composed projection');
+
+        const availablePluginViewers = resolveWorkspaceFileViewerCandidates({
+            projection, targetKind: 'project', platform: 'web', formFactor: 'tablet',
+        });
+        expect(resolveWorkspaceFileViewer({ metadata: { contentClass: 'binary', extension: '.sqlite' },
+            availablePluginViewers, preferences: preferences({}) })).toMatchObject({ kind: 'plugin', candidate: { identity: sqlite.entry.identity } });
+    });
+
+    it('uses the declared SQLite extension default until a saved preference applies', () => {
+        const extensions = ['.sqlite', '.db', '.sqlite3'];
+        const sqlite = candidate({ pluginId: 'happier.database', viewer: {
+            id: 'database', destination: 'database-view', contentClasses: ['binary'], extensions,
+        } });
+        const declared = { ...sqlite, entry: { ...sqlite.entry, viewer: { ...sqlite.entry.viewer, defaultForExtensions: true as const } } };
+        for (const extension of extensions) {
+            const input = { metadata: { contentClass: 'binary' as const, extension }, availablePluginViewers: [declared] };
+            expect(resolveWorkspaceFileViewer({ ...input, preferences: preferences({}) })).toMatchObject({ kind: 'plugin', candidate: { candidate: declared } });
+            expect(resolveWorkspaceFileViewer({ ...input, preferences: preferences({ [`extension:${extension}`]: { kind: 'builtin' } }) })).toEqual({ kind: 'builtin' });
+        }
+        expect(resolveWorkspaceFileViewer({ metadata: { contentClass: 'binary', extension: '.dat' },
+            availablePluginViewers: [declared], preferences: preferences({}) })).toEqual({ kind: 'builtin' });
+    });
+
+    it('can select a declared extension default without admitting snapshot-only viewers', () => {
+        const viewer = { id: 'database', destination: 'database-view', contentClasses: ['binary' as const], extensions: ['.sqlite'] };
+        const sqlite = candidate({ pluginId: 'happier.database', viewer: { ...viewer, defaultForExtensions: true } });
+        const snapshot = candidate({ pluginId: 'example.snapshot', viewer });
+        const model = resolveWorkspaceFileViewerChoiceModel({
+            metadata: { contentClass: 'binary', extension: '.sqlite' }, metadataSource: 'filename',
+            availablePluginViewers: [sqlite, snapshot], preferences: preferences({}),
+        });
+        expect(model.selected).toMatchObject({ kind: 'plugin', candidate: { candidate: sqlite } });
+        expect(model.choices).not.toContainEqual(expect.objectContaining({ kind: 'plugin', candidate: expect.objectContaining({ candidate: snapshot }) }));
+    });
+
     it('offers a tab-local built-in text alternative without changing the Account preference', () => {
         const stored = preferences({});
         const model = resolveWorkspaceFileViewerChoiceModel({

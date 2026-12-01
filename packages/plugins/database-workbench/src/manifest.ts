@@ -15,7 +15,7 @@ import { DATABASE_INSIGHT_SOURCES_POINT_REF_V1, DatabaseInsightSourceContributio
 import { CAPTURED_DATABASE_FINDING_EVENT_REF_V1, CapturedDatabaseFindingV1Schema } from '@happier-dev/database-protocol';
 import { emitDatabaseFindingObservation } from './insights/events.js';
 import {
-    WORKBENCH_PAGE_ARTIFACT_ID, WORKBENCH_PAGE_RENDERER_ID, WORKBENCH_PAGE_VIEW_ID,
+    WORKBENCH_FILE_RENDERER_ID, WORKBENCH_PAGE_ARTIFACT_ID, WORKBENCH_PAGE_RENDERER_ID, WORKBENCH_PAGE_VIEW_ID,
     WORKBENCH_PANEL_ARTIFACT_ID, WORKBENCH_PANEL_RENDERER_ID, WORKBENCH_PANEL_VIEW_ID,
     WORKBENCH_RAIL_ARTIFACT_ID, WORKBENCH_RAIL_RENDERER_ID,
 } from './ui/surface/views.js';
@@ -35,6 +35,14 @@ const workbenchSettingsTitle = { key: 'plugins.database.settings.title', fallbac
 
 const translationLocales = ['ca', 'de', 'en', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru', 'zh-Hans', 'zh-Hant'] as const;
 const translations = translationLocales.map(locale => ({ locale, resourceId: `i18n-${locale.toLowerCase()}` }));
+const sqliteFileView = {
+    container: 'detailsTab', instancePolicy: 'singleton',
+    renderer: WORKBENCH_FILE_RENDERER_ID, title: workbenchSettingsTitle,
+} as const;
+const sqliteFileViews = [
+    { ...sqliteFileView, id: 'sqlite-project-file', target: { kind: 'project' } },
+    { ...sqliteFileView, id: 'sqlite-session-file', target: { kind: 'session' } },
+] satisfies import('@happier-dev/plugin-sdk/ui').PluginUiViewV2Input[];
 
 function manualTargets(context: PluginInvocationContext) {
     return createManualDatabaseTargets({ storage: context.services.storage.daemon, identity: context,
@@ -102,6 +110,12 @@ export const plugin = definePlugin({
             fields: [activityRefreshSetting],
         },
     },
+    openableContentViewers: Object.fromEntries(sqliteFileViews.map(({ id }) => [`${id}-viewer`, {
+        destination: id,
+        contentClasses: ['binary'] as const,
+        extensions: ['.sqlite', '.db', '.sqlite3'],
+        defaultForExtensions: true as const,
+    }])),
     ui: {
         translations,
         settingsGroups: [{ id: 'workbench', title: workbenchSettingsTitle, icon: 'settings' }],
@@ -126,6 +140,7 @@ export const plugin = definePlugin({
             databaseRenderer: WORKBENCH_RAIL_RENDERER_ID,
             insightsRenderer: WORKBENCH_RAIL_RENDERER_ID,
         }),
+        ...sqliteFileViews,
         ],
         renderers: [{
             id: 'activity-settings-renderer',
@@ -142,6 +157,9 @@ export const plugin = definePlugin({
         }, {
             id: WORKBENCH_PAGE_RENDERER_ID, kind: 'reactNative', artifact: WORKBENCH_PAGE_ARTIFACT_ID,
             requiredHostMethods: ['executeAction', 'actionControl', 'replacePageLocation', 'setUnsavedChanges', 'deviceState', 'notify'],
+        }, {
+            id: WORKBENCH_FILE_RENDERER_ID, kind: 'reactNative', artifact: WORKBENCH_PAGE_ARTIFACT_ID,
+            requiredHostMethods: ['executeAction', 'readResource', 'watchResource', 'setUnsavedChanges', 'deviceState'],
         }, {
             id: WORKBENCH_RAIL_RENDERER_ID, kind: 'reactNative', artifact: WORKBENCH_RAIL_ARTIFACT_ID,
             requiredHostMethods: ['executeAction', 'readResource', 'watchResource', 'openSurface', 'actionControl', 'setUnsavedChanges', 'deviceState', 'notify'],

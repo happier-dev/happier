@@ -2,7 +2,7 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { DatabaseStatsObservationV1, DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
-import { DATABASE_RELATIONS_LIST_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { DATABASE_PLUGIN_ID_V1, DATABASE_RELATIONS_LIST_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkitExecuteActionInput } from '@happier-dev/plugin-sdk/testing';
@@ -24,6 +24,7 @@ import { useDatabaseActivity, WorkbenchProvider } from '../../../../../../packag
 import type { WorkbenchClient } from '../../../../../../packages/plugins/database-workbench/src/ui/models';
 import { clearPersistenceStorage, getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { createPluginUiPrivatePresentationHost } from './pluginUiPrivatePresentationHost';
+import { createWorkspaceFileOpenableContentBinding, readMountedDatabaseWorkbenchOpenableTarget } from './pluginSurfaceOpenableContent';
 
 installDisconnectedServerSocketBoundary();
 
@@ -44,6 +45,31 @@ function observation(calls: string, observedAtMs: number): Extract<DatabaseStats
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); clearPersistenceStorage(); });
 
 describe('mounted database workbench host owners', () => {
+    it('hands only the matched Worktree’s mounted SQLite file to the Database renderer', () => {
+        const project = {
+            kind: 'project' as const, projectKey: 'project', installationId: 'installation',
+            checkout: { id: 'checkout', serverId: scope.serverId, machineId: 'machine', rootPath: '/repo', createdAtMs: 1 },
+        };
+        const accountLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const openableContent = createWorkspaceFileOpenableContentBinding({
+            target: { machineId: 'machine', serverId: scope.serverId, rootPath: '/repo' }, filePath: 'data.sqlite',
+        });
+        const automations = { accountLifetime, isCurrent: accountLifetime.isCurrent, target: project };
+        const selected = { pluginId: DATABASE_PLUGIN_ID_V1, binding: openableContent, target: project, account: scope };
+        const options = { pluginId: DATABASE_PLUGIN_ID_V1, openableSqliteTarget: readMountedDatabaseWorkbenchOpenableTarget(selected), automations };
+        expect(createPluginUiPrivatePresentationHost(undefined, options).databaseWorkbench.openableSqliteTarget)
+            .toMatchObject({
+                kind: 'worktree', accountId: scope.accountId, projectKey: 'project', installationId: 'installation',
+                workspace: { workspaceId: 'checkout', rootPath: '/repo' },
+                source: { kind: 'sqlite_file', path: 'data.sqlite', readOnly: true },
+            });
+        expect(readMountedDatabaseWorkbenchOpenableTarget({ ...selected, pluginId: 'example.other' })).toBeUndefined();
+        expect(readMountedDatabaseWorkbenchOpenableTarget({
+            ...selected, target: { ...project, checkout: { ...project.checkout, rootPath: '/repo-other' } },
+        })).toBeUndefined();
+        expect(openableContent.ref).not.toHaveProperty('path');
+    });
+
     it('wires the shared mount to Activity and isolates last look by its viewer instead of the launch scope', async () => {
         const host = createPluginUiPrivatePresentationHost(undefined);
         const descriptor = { ...createDatabaseDescriptorV1Fixture(), target };

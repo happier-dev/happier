@@ -1,7 +1,7 @@
 import { DATABASE_ACCESS_READ_ACTION_ID_V1, UI_DATABASE_DRAFT_READ_ACTION_ID_V1, UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1, UI_DATABASE_NAVIGATE_ACTION_ID_V1, UI_DATABASE_OPEN_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import type { PluginClientApi, PluginEphemeralSharedScope } from '@happier-dev/plugin-sdk';
 import { databaseActionLocalIdV1, databaseActionMetadata, type PluginActionDefinition, type PluginClientActionContext } from '@happier-dev/plugin-sdk/actions';
-import { DatabaseAccessReadResultV1Schema, DatabaseDescriptorV1Schema, DatabaseFilterV1Schema, DatabaseRelationV1Schema } from '@happier-dev/plugin-sdk/database';
+import { DatabaseAccessReadResultV1Schema, DatabaseDescriptorV1Schema, DatabaseFilterV1Schema, DatabaseRelationV1Schema, DatabaseWorktreeTargetV1Schema } from '@happier-dev/plugin-sdk/database';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { WorkbenchInstance } from '../workbench.js';
@@ -30,10 +30,11 @@ const draftReadInput = defineProtocolObject({
 const historyClearInput = defineProtocolObject({ address }, { policy: 'closed' });
 const unavailable = { status: 'unavailable' } as const;
 const unavailableSchema = defineProtocolObject({ status: defineProtocolLiteral(unavailable.status) }, { policy: 'closed' });
-const inputSchema = defineProtocolObject({
-    descriptor: DatabaseDescriptorV1Schema,
-    place: defineProtocolObject(placeFields, { policy: 'closed' }).optional(),
-}, { policy: 'closed' });
+const place = defineProtocolObject(placeFields, { policy: 'closed' }).optional();
+const inputSchema = defineProtocolUnion([
+    defineProtocolObject({ descriptor: DatabaseDescriptorV1Schema, place }, { policy: 'closed' }),
+    defineProtocolObject({ target: DatabaseWorktreeTargetV1Schema, place }, { policy: 'closed' }),
+]);
 const resultSchema = defineProtocolUnion([
     defineProtocolObject({ status: defineProtocolLiteral('opened'), subPath: defineProtocolString() }, { policy: 'closed' }),
     unavailableSchema,
@@ -165,6 +166,9 @@ export function invokeOpenWorkbench(input: unknown, { signal, ui }: Readonly<{
     signal: AbortSignal;
     ui: Pick<PluginUiHostApi, 'openSurface'>;
 }>) {
-    const { descriptor, place } = inputSchema.parse(input);
-    return openWorkbenchPage(ui, descriptor, place, signal);
+    const operand = inputSchema.parse(input);
+    if ('descriptor' in operand) return openWorkbenchPage(ui, operand.descriptor, operand.place, signal);
+    const { target } = operand;
+    if (target.source.kind !== 'sqlite_file') return Promise.resolve(unavailable);
+    return openWorkbenchPage(ui, { ...target, source: { ...target.source, readOnly: true } }, operand.place, signal);
 }

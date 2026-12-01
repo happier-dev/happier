@@ -106,7 +106,7 @@ type LinkedWorkbench =
   | LinkedWorkbenchReady;
 
 export function useLinkedWorkbench(
-  context: RenderContext, target: DatabaseTargetV1, display: WorkbenchTargetDisplay | undefined,
+  context: RenderContext, target: DatabaseTargetV1, display: WorkbenchTargetDisplay | undefined, pageLocation = true,
 ): LinkedWorkbench {
   const { hostApi } = context;
   const targetKey = workbenchTargetKey(target);
@@ -119,7 +119,7 @@ export function useLinkedWorkbench(
     result: LinkedWorkbenchFailure | LinkedWorkbenchReady;
   }>();
   React.useEffect(() => {
-    const client = createHostWorkbenchClient(hostApi, { pageLocation: true, pageTarget: target,
+    const client = createHostWorkbenchClient(hostApi, { pageLocation, pageTarget: target,
       pageDisplay: display });
     let active = true;
     const request = new AbortController();
@@ -138,7 +138,7 @@ export function useLinkedWorkbench(
     };
     // The target key keeps the same demand when only the relation changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hostApi, targetKey, attempt]);
+  }, [hostApi, targetKey, attempt, pageLocation]);
   if (settled?.hostApi !== hostApi || settled.targetKey !== targetKey || settled.attempt !== attempt)
     return { status: 'loading' };
   return settled.result.status === 'unavailable' ? { ...settled.result, retry } : settled.result;
