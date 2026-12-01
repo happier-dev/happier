@@ -78,6 +78,14 @@ describe('capture Action producer bindings', () => {
                 const next = await read({ source, page: { limit: 100, before: first.nextCursor } });
                 expect(next.items[0]?.at).toBe(first.items.at(-1)!.at - 1);
             }
+            const routes = Array.from({ length: 64 }, (_, at) => `/items/${at}/`.padEnd(600, 'x'));
+            await runtime.store.write(routes.map((endpointRoute, at) => ({
+                id: `ranked-${at}`, worktree: 'selected', kind: 'span', source: 'otlp', at,
+                spanKind: 2, durationMs: at, endpointMethod: 'GET', endpointRoute,
+            })));
+            const ranked = await readers.listCapturedEndpoints({ source, page: { limit: routes.length }, orderBy: 'meanDurationDesc' });
+            expect(ranked.items.map(row => row.route)).toEqual([...routes].reverse());
+            expect(ranked).not.toHaveProperty('nextCursor');
         } finally { fixture.close(); }
     });
 

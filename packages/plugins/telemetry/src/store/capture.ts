@@ -423,6 +423,7 @@ FROM selected ORDER BY at DESC,id DESC`;
   async endpoints(input: CaptureEndpointListInput): Promise<readonly CaptureEndpointSummary[]> {
    const result: CaptureEndpointSummary[] = [];
    let cursor = input.before;
+   let pageBudget: number = limits.maximumResultRows;
    while (result.length < input.limit) {
     const predicates = ['worktree = (SELECT worktree FROM capturePartition)', "kind = 'span'", 'spanKind = 2', "endpointMethod IS NOT NULL AND endpointMethod <> ''", "endpointRoute IS NOT NULL AND endpointRoute <> ''"];
     const params: DaemonDatabaseValue[] = [input.worktree];
@@ -436,6 +437,7 @@ FROM selected ORDER BY at DESC,id DESC`;
     const after = cursor ? 'WHERE (serviceName,method,route) > (?,?,?)' : '';
     if (cursor) params.push(cursor.serviceName, cursor.method, cursor.route);
     const order = input.orderBy ? '1.0 * totalDurationMs / requestCount DESC, serviceName,method,route' : 'serviceName,method,route';
+    const rankedOffset = input.orderBy && result.length > 0 ? ` OFFSET ${result.length}` : '';
     // Select endpoint keys before attribution. Only traces belonging to this
     // page enter the analysis projection; all history stays at the SQL owner.
     const statement = `WITH RECURSIVE
@@ -446,7 +448,7 @@ endpointGroups AS (
  SUM(CASE WHEN outcome = 'error' OR httpStatusCode >= 500 THEN 1 ELSE 0 END) AS errorCount,
  SUM(COALESCE(durationMs,0)) AS totalDurationMs FROM endpointCandidates ${selectedKey} GROUP BY serviceName,method,route
 ),
-selectedEndpoints AS (SELECT * FROM endpointGroups ${after} ORDER BY ${order} LIMIT ?),
+selectedEndpoints AS (SELECT * FROM endpointGroups ${after} ORDER BY ${order} LIMIT ?${rankedOffset}),
 endpointRequestVersions AS (
  SELECT request.*,ROW_NUMBER() OVER (PARTITION BY traceId,spanId ORDER BY at,id) AS version
  FROM endpointCandidates request
@@ -464,11 +466,12 @@ endpointDatabaseTimes AS (
 )
 SELECT selected.*,COALESCE(timing.databaseTimeMs,0) AS databaseTimeMs FROM selectedEndpoints selected
 LEFT JOIN endpointDatabaseTimes timing USING(serviceName,method,route) ORDER BY ${order}`;
-    const requested = Math.min(input.limit - result.length, limits.maximumResultRows);
+    const requested = Math.min(input.limit - result.length, pageBudget);
     const { rows, pageSize } = await queryPage<CaptureEndpointSummary>(statement, params, requested);
     result.push(...rows);
-    if (input.orderBy || rows.length < pageSize) break;
-    cursor = rows.at(-1);
+    if (rows.length < pageSize) break;
+    if (input.orderBy) pageBudget = pageSize;
+    else cursor = rows.at(-1);
    }
    return result;
   },
