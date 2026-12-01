@@ -809,4 +809,63 @@ describe('GitHub triage get', () => {
     expect(repoReadStartedBeforeSubIssuesResolved).toBe(true);
     expect(repoBStartedBeforeRepoAResolved).toBe(true);
   });
+
+  it('overlaps PR fetch, checks counts, and repository metadata in one concurrent wave when routingToken is known', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const { observation } = await runGet({
+      localRef: PULL_REQUEST_REF,
+      respond: (request) => {
+        const pathname = new URL(request.url).pathname;
+        if (pathname === `/repos/${ROUTING_TOKEN}/pulls/1284` || pathname === '/graphql' || pathname === `/repos/${ROUTING_TOKEN}`) {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          return new Promise((resolve) => {
+            setTimeout(() => {
+              inFlight -= 1;
+              if (pathname === `/repos/${ROUTING_TOKEN}/pulls/1284`) {
+                resolve({ status: 200, body: GITHUB_PULL_REQUEST_RESPONSE });
+              } else if (pathname === '/graphql') {
+                resolve(githubChecksBatchResponse(request));
+              } else {
+                resolve({ status: 200, body: GITHUB_REPOSITORY_RESPONSE });
+              }
+            }, 15);
+          });
+        }
+        return undefined;
+      },
+    });
+    expect(observation.kind).toBe('present');
+    expect(maxInFlight).toBe(3);
+  });
+
+  it('overlaps repository-id lookup and PR fetch when routingToken is null (direct route)', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const { observation } = await runGet({
+      localRef: PULL_REQUEST_REF,
+      routingToken: null,
+      respond: (request) => {
+        const pathname = new URL(request.url).pathname;
+        if (pathname === '/repositories/4210' || pathname === '/repositories/4210/pulls/1284') {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          return new Promise((resolve) => {
+            setTimeout(() => {
+              inFlight -= 1;
+              resolve({
+                status: 200,
+                body: pathname === '/repositories/4210' ? GITHUB_REPOSITORY_RESPONSE : GITHUB_PULL_REQUEST_RESPONSE,
+              });
+            }, 15);
+          });
+        }
+        if (pathname === '/graphql') return githubChecksBatchResponse(request);
+        return undefined;
+      },
+    });
+    expect(observation.kind).toBe('present');
+    expect(maxInFlight).toBe(2);
+  });
 });

@@ -52,7 +52,7 @@ export function useTriageListWindowViewDemand(
     // Hand the declared read's readiness edge to the same window/coalescing owner.
     if (!active || readiness.pending || readiness.ready === false || (!mountOrScopeChanged && !regainedActivity && !reacquire)) return;
 
-    const ownerSnapshot = (readOwner as Readonly<{ getSnapshot?: () => Readonly<{ pending?: string }> }> | null)
+    const ownerSnapshot = (readOwner as Readonly<{ getSnapshot?: () => Readonly<{ pending?: string; freshness?: string; window?: unknown; sourceAdmissionPending?: true }> }> | null)
       ?.getSnapshot?.();
     // Confirming ready: true after an initial pass already ran under unspecified readiness
     // (undefined -> true, never pending or ready: false) is not an outage recovery.
@@ -61,6 +61,14 @@ export function useTriageListWindowViewDemand(
       && preceding.readiness.ready === undefined
       && readiness.ready === true;
     if (confirmedFromUnspecified && !mountOrScopeChanged && !regainedActivity && !recoveredFromUnready && ownerSnapshot !== undefined) {
+      return;
+    }
+    // Returning to a warm, already-populated fresh shared window on mount does not
+    // require an immediate duplicate provider rescan; explicit Refresh and host
+    // activity regain still refresh normally.
+    if (mountOrScopeChanged && !regainedActivity && !reacquire
+      && ownerSnapshot?.window !== undefined && ownerSnapshot.freshness === 'fresh'
+      && ownerSnapshot.sourceAdmissionPending !== true) {
       return;
     }
 

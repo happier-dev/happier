@@ -237,19 +237,29 @@ export async function runGithubTriageGet(
   // A pin retains identity, not provider routing. Ask GitHub for the current
   // locator by its immutable repository id, then use the ordinary exact ladder.
   // Malformed supplied locators remain refusals rather than alternate routing.
+  let preloadedPullRequestRead: GithubPullRequestReadV1 | undefined;
   if (input.routingToken == null) {
     const repositoryId = readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope);
     if (repositoryId === null) return { observation: unresolved(input.localRef, GITHUB_MISSING_LOCATOR_FAILURE, dependencies.client.requestId) };
     const repositories = dependencies.repositories ?? createGithubRepositoryReader({ client: dependencies.client, now: dependencies.now });
-    const repository = await repositories.read({ repositoryId });
+    const pullRequestUrl = input.localRef.kindId === 'pull-request'
+      ? buildGithubApiUrl(['repositories', repositoryId, 'pulls', input.localRef.entryId])
+      : null;
+    const [repository, pullRequestRead] = await Promise.all([
+      repositories.read({ repositoryId }),
+      pullRequestUrl === null
+        ? Promise.resolve(undefined)
+        : readGithubPullRequest(input.localRef, null, repositories, dependencies, pullRequestUrl),
+    ]);
     if (repository.kind !== 'readable') return { observation: unresolved(input.localRef, repository.failure, dependencies.client.requestId) };
     if (repository.repositoryId !== repositoryId) return { observation: unresolved(input.localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE, dependencies.client.requestId) };
     if (repository.repositoryKey === null) return { observation: unresolved(input.localRef, GITHUB_MISSING_LOCATOR_FAILURE, dependencies.client.requestId) };
     input = { ...input, routingToken: repository.repositoryKey };
     dependencies = { ...dependencies, repositories };
+    preloadedPullRequestRead = pullRequestRead;
   }
   if (input.localRef.kindId !== 'dependabot-alert' && input.localRef.kindId !== 'code-scanning-alert') {
-    return { observation: await readGithubNonAlertTriageGet(input, dependencies) };
+    return { observation: await readGithubNonAlertTriageGet(input, dependencies, preloadedPullRequestRead) };
   }
   const route = parseGithubRoutingToken(input.routingToken);
   if (route === null) return { observation: unresolved(input.localRef, GITHUB_MISSING_LOCATOR_FAILURE, dependencies.client.requestId) };
@@ -266,6 +276,7 @@ export async function runGithubTriageGet(
 async function readGithubNonAlertTriageGet(
   input: GithubGetInputV1,
   dependencies: GithubGetDependenciesV1,
+  preloadedPullRequestRead?: GithubPullRequestReadV1,
 ): Promise<GithubTriageObservationV1> {
   const route = parseGithubRoutingToken(input.routingToken);
   if (route === null) {
@@ -276,19 +287,54 @@ async function readGithubNonAlertTriageGet(
     ?? createGithubRepositoryReader({ client: dependencies.client, now: dependencies.now });
 
   if (input.localRef.kindId === 'pull-request') {
-    const read = await readGithubPullRequest(input.localRef, route, repositories, dependencies);
+    const parsedNumber = Number(input.localRef.entryId);
+    const canOverlapPullRequestWave = preloadedPullRequestRead === undefined
+      && POSITIVE_DECIMAL_PATTERN.test(input.localRef.entryId)
+      && Number.isSafeInteger(parsedNumber)
+      && parsedNumber >= 1;
+    let read: GithubPullRequestReadV1;
+    let prefetchedChecks: Awaited<ReturnType<typeof readGithubChecksConditionBatch>>[number] | undefined;
+    let prefetchedRepository: Awaited<ReturnType<typeof repositories.read>> | undefined;
+    if (canOverlapPullRequestWave) {
+      const [prRead, [checksResult], repoResult] = await Promise.all([
+        readGithubPullRequest(input.localRef, route, repositories, dependencies),
+        readGithubChecksConditionBatch([{
+          route, pullRequestNumber: parsedNumber, depth: 'counts',
+        }], dependencies),
+        repositories.read(route),
+      ]);
+      read = prRead;
+      prefetchedChecks = checksResult;
+      prefetchedRepository = repoResult;
+    } else {
+      read = preloadedPullRequestRead ?? await readGithubPullRequest(input.localRef, route, repositories, dependencies);
+    }
     if (read.observation.kind !== 'present' || read.facts?.headRevision == null) return read.observation;
     const currentRoute = parseGithubRoutingToken(read.observation.locator.routingToken) ?? route;
-    // The opened detail needs the same head-qualified counts the list shows, not
-    // context pages. Reuse the invocation-local repository reader in parallel so
-    // initial PR detailData carries overview + capabilities without extra serial RTTs.
-    const [[checks], repository] = await Promise.all([
-      readGithubChecksConditionBatch([{
-        route: currentRoute, pullRequestNumber: read.facts.number, headSha: read.facts.headRevision, depth: 'counts',
-      }], dependencies),
-      repositories.read(currentRoute),
-    ]);
-    const surface = checks?.surface;
+    const sameRoute = currentRoute.owner.toLowerCase() === route.owner.toLowerCase()
+      && currentRoute.name.toLowerCase() === route.name.toLowerCase();
+    let checks: Awaited<ReturnType<typeof readGithubChecksConditionBatch>>[number] | undefined;
+    let repository: Awaited<ReturnType<typeof repositories.read>>;
+    if (canOverlapPullRequestWave && sameRoute && prefetchedRepository !== undefined) {
+      checks = prefetchedChecks;
+      repository = prefetchedRepository;
+    } else {
+      // The opened detail needs the same head-qualified counts the list shows, not
+      // context pages. Reuse the invocation-local repository reader in parallel so
+      // initial PR detailData carries overview + capabilities without extra serial RTTs.
+      const [[freshChecks], freshRepository] = await Promise.all([
+        readGithubChecksConditionBatch([{
+          route: currentRoute, pullRequestNumber: read.facts.number, headSha: read.facts.headRevision, depth: 'counts',
+        }], dependencies),
+        repositories.read(currentRoute),
+      ]);
+      checks = freshChecks;
+      repository = freshRepository;
+    }
+    const rawSurface = checks?.surface;
+    const headSuperseded = rawSurface?.observation?.currentHeadSha != null
+      && rawSurface.observation.currentHeadSha !== read.facts.headRevision;
+    const surface = headSuperseded ? undefined : rawSurface;
     const facts = buildGithubStateRowFactsV1({
       reviewDecision: null,
       checks: surface == null ? 'unavailable' : projectGithubChecksRowState(surface),
@@ -470,11 +516,12 @@ function readGithubPullRequestFacts(
  */
 export async function readGithubPullRequest(
   localRef: GithubTriageEntryLocalRefV1,
-  route: GithubRepositoryRouteV1,
+  route: GithubRepositoryRouteV1 | null,
   repositories: GithubRepositoryReaderV1,
   dependencies: GithubGetDependenciesV1,
+  overrideUrl?: string,
 ): Promise<GithubPullRequestReadV1> {
-  const url = buildGithubApiUrl(['repos', route.owner, route.name, 'pulls', localRef.entryId]);
+  const url = overrideUrl ?? buildGithubApiUrl(['repos', route!.owner, route!.name, 'pulls', localRef.entryId]);
   let response: GithubApiResponseV1;
   try {
     response = await dependencies.client.request({ url });
@@ -486,11 +533,13 @@ export async function readGithubPullRequest(
     // Repository metadata can remain readable when the credential cannot
     // read pull requests. The repository lookup can establish that the path
     // was reassigned, but cannot establish that the pull request is absent.
-    const confirmation = await confirmRepositoryIdentity(
-      repositories,
-      route,
-      localRef.collisionScope,
-    );
+    const confirmation = route === null
+      ? 'unreadable'
+      : await confirmRepositoryIdentity(
+        repositories,
+        route,
+        localRef.collisionScope,
+      );
     return observed(unresolved(
       localRef,
       confirmation === 'reassigned'
@@ -524,7 +573,11 @@ export async function readGithubPullRequest(
   if (!Number.isSafeInteger(number) || number < 1) {
     return observed(unresolved(localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE, dependencies.client.requestId));
   }
-  const resolved = await readRepositoryId(repositories, route, view.repositoryId);
+  const resolved = route === null
+    ? (view.repositoryId !== null
+      ? Object.freeze({ kind: 'resolved' as const, repositoryId: view.repositoryId })
+      : Object.freeze({ kind: 'failed' as const, failure: GITHUB_ROUTE_BODY_MISMATCH_FAILURE }))
+    : await readRepositoryId(repositories, route, view.repositoryId);
   if (resolved.kind === 'failed') return observed(unresolved(localRef, resolved.failure, dependencies.client.requestId));
 
   const observedRef = buildGithubEntryLocalRef({
@@ -766,7 +819,11 @@ export async function readGithubIssue(
   if (view.number !== input.localRef.entryId) {
     return observedIssue(unresolved(input.localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE, dependencies.client.requestId));
   }
-  const resolved = await readRepositoryId(repositories, route, view.repositoryId);
+  const resolved = route === null
+    ? (view.repositoryId !== null
+      ? Object.freeze({ kind: 'resolved' as const, repositoryId: view.repositoryId })
+      : Object.freeze({ kind: 'failed' as const, failure: GITHUB_ROUTE_BODY_MISMATCH_FAILURE }))
+    : await readRepositoryId(repositories, route, view.repositoryId);
   if (resolved.kind === 'failed') {
     return observedIssue(unresolved(input.localRef, resolved.failure, dependencies.client.requestId));
   }

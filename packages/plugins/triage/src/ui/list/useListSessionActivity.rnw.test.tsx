@@ -447,4 +447,70 @@ describe('the list relationship join', () => {
         expect(calls).toBe(1);
         await expect(fixture.getByText('links:sess-54')).resolves.toBeDefined();
     });
+
+    it('reuses already-completed and in-flight per-entry session links when additional source rows arrive in the same pass', async () => {
+        const pr1 = testkitEntryRef({ entryId: 'pr-1' });
+        const pr2 = testkitEntryRef({ entryId: 'pr-2' });
+        const issue3 = testkitEntryRef({ entryId: 'issue-3' });
+        const requestedEntryIds: string[][] = [];
+        let releaseFirst!: () => void;
+        const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+        let setEntries!: (next: readonly TriageEntryRefV1[]) => void;
+
+        const surface = defineUiSurface(() => {
+            const [entries, updateEntries] = React.useState<readonly TriageEntryRefV1[]>([pr1, pr2]);
+            setEntries = updateEntries;
+            const activity = useTriageListSessionActivityV1({
+                entryRefs: entries,
+                acquisition: 1,
+                active: true,
+            });
+            return <Text value={`pr1:${(activity.linkedSessions.get(triageEntryRowKey(pr1)) ?? []).join(',')}|issue3:${(activity.linkedSessions.get(triageEntryRowKey(issue3)) ?? []).join(',')}`} />;
+        });
+
+        let fixture!: PluginUiTestkit;
+        await act(async () => {
+            fixture = await createPluginUiTestkit({
+                identity: { instanceId: 'per-entry-reuse', mountNonce: 'per-entry-reuse-1' },
+                authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+                surface,
+                surfaceContext: createSurfaceContextFixture(),
+                adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+                handlers: {
+                    executeAction: async (request) => {
+                        const input = request.input as { entries: readonly { entryRef: TriageEntryRefV1 }[] };
+                        const ids = input.entries.map((entry) => entry.entryRef.entryId);
+                        requestedEntryIds.push(ids);
+                        if (requestedEntryIds.length === 1) await firstGate;
+                        return {
+                            kind: 'entries',
+                            entries: input.entries.map(({ entryRef }) => ({
+                                entryRef,
+                                result: {
+                                    kind: 'complete',
+                                    links: [{ entryRef, sessionId: `sess-${entryRef.entryId}`, linkedAtMs: 1, displayPath: entryRef.entryId }],
+                                    lanes: completeCoverage(entryRef),
+                                },
+                            })),
+                        };
+                    },
+                },
+            });
+        });
+        mounted.push(fixture);
+
+        // First wave starts for [pr-1, pr-2] while in flight.
+        await act(async () => { await Promise.resolve(); });
+        expect(requestedEntryIds).toEqual([['pr-1', 'pr-2']]);
+
+        // Second source settles in the SAME pass (acquisition = 1), adding issue-3 while Wave 1 is still in flight.
+        await act(async () => { setEntries([pr1, pr2, issue3]); });
+        await act(async () => { await Promise.resolve(); });
+
+        // Must NOT re-request pr-1 or pr-2; only issue-3 is newly fetched.
+        expect(requestedEntryIds).toEqual([['pr-1', 'pr-2'], ['issue-3']]);
+
+        await act(async () => { releaseFirst(); await Promise.resolve(); });
+        await expect(fixture.getByText('pr1:sess-pr-1|issue3:sess-issue-3')).resolves.toBeDefined();
+    });
 });

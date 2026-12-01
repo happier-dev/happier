@@ -1001,4 +1001,152 @@ describe('GitHub issue-comment Channel polling', () => {
       etag: null,
     });
   });
+
+  it('overlaps independent per-PR reads and per-PR review reads concurrently while preserving deterministic endpoint ordering', async () => {
+    let inFlightPulls = 0;
+    let maxInFlightPulls = 0;
+    let inFlightReviews = 0;
+    let maxInFlightReviews = 0;
+    const prNumbers = [11, 12, 13, 14];
+    const endpoints = prNumbers.map((number) => ({
+      id: `github:repository:77:issue:${9000 + number}:number:${number}`,
+      kind: 'githubPullRequest' as const,
+      audience: 'shared' as const,
+      label: `#${number} PR ${number}`,
+      parentId: '77',
+      parentLabel: 'acme/widgets',
+      pullRequest: { repository: 'acme/widgets', number },
+    }));
+
+    const client = {
+      async request(input: Readonly<{ url: string }>) {
+        const parsed = new URL(input.url);
+        if (parsed.pathname === '/repos/acme/widgets/pulls/comments') {
+          return { status: 200, headers: {}, body: new TextEncoder().encode('[]') };
+        }
+        const prMatch = parsed.pathname.match(/^\/repositories\/77\/pulls\/(\d+)$/u);
+        if (prMatch) {
+          const num = Number(prMatch[1]);
+          inFlightPulls += 1;
+          maxInFlightPulls = Math.max(maxInFlightPulls, inFlightPulls);
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          inFlightPulls -= 1;
+          return {
+            status: 200,
+            headers: {},
+            body: new TextEncoder().encode(JSON.stringify({
+              id: 9000 + num,
+              number: num,
+              state: 'open',
+              draft: false,
+              merged: false,
+              mergeable: true,
+              mergeable_state: 'clean',
+              updated_at: '2026-08-10T12:00:00Z',
+              base: { repo: { id: 77, full_name: 'acme/widgets' } },
+              head: { sha: `sha-${num}`, ref: `branch-${num}`, repo: { id: 77, full_name: 'acme/widgets' } },
+            })),
+          };
+        }
+        const reviewsMatch = parsed.pathname.match(/^\/repos\/acme\/widgets\/pulls\/(\d+)\/reviews$/u);
+        if (reviewsMatch) {
+          inFlightReviews += 1;
+          maxInFlightReviews = Math.max(maxInFlightReviews, inFlightReviews);
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          inFlightReviews -= 1;
+          return { status: 200, headers: {}, body: new TextEncoder().encode('[]') };
+        }
+        throw new Error(`Unexpected URL: ${input.url}`);
+      },
+      async requestWithoutFollowingRedirects() {
+        throw new Error('Must not use manual redirect read');
+      },
+    };
+
+    const result = expectPollBatch(await pollGithubIssueCommentsForChannels({
+      ...pollInput({
+        client,
+        checkpoint: {
+          v: 1,
+          updatedAtIso: '2026-08-10T12:00:00.000Z',
+          commentIdAtUpdatedAt: '10',
+          etag: null,
+          pullRequestUpdates: Object.fromEntries(endpoints.map((ep, idx) => [ep.id, {
+            head: { sha: `sha-${prNumbers[idx]}`, ref: `branch-${prNumbers[idx]}` },
+            state: 'open',
+            conflict: false,
+            inlineAt: '2026-08-10T12:00:00.000Z',
+            inlineRevisions: {},
+            reviews: {},
+            checks: {},
+            commentsBaseline: { updatedAtIso: '2026-08-10T12:00:00.000Z', commentIdAtUpdatedAt: '10' },
+          }])),
+        },
+        limit: 20,
+      }),
+      commentDemand: false,
+      pullRequestEndpoints: endpoints,
+      feedbackEndpoints: endpoints,
+    }));
+
+    expect(maxInFlightPulls).toBeGreaterThan(1);
+    expect(maxInFlightReviews).toBeGreaterThan(1);
+    expect(result.pullRequestEndpoints?.map((ep) => ep.id)).toEqual(endpoints.map((ep) => ep.id));
+  });
+
+  it('overlaps independent issue metadata lookups during issue-comment polling while preserving comment order', async () => {
+    let inFlightIssues = 0;
+    let maxInFlightIssues = 0;
+    const issueNumbers = [21, 22, 23];
+    const client = {
+      async request(input: Readonly<{ url: string }>) {
+        const parsed = new URL(input.url);
+        if (parsed.pathname === '/repos/acme/widgets/issues/comments') {
+          return {
+            status: 200,
+            headers: {},
+            body: new TextEncoder().encode(JSON.stringify(issueNumbers.map((issueNumber, idx) => ({
+              id: 500 + idx,
+              body: `comment-${issueNumber}`,
+              created_at: `2026-08-10T12:00:1${idx}Z`,
+              updated_at: `2026-08-10T12:00:1${idx}Z`,
+              issue_url: `https://api.github.com/repos/acme/widgets/issues/${issueNumber}`,
+              user: { id: 700, login: 'alice', type: 'User' },
+            })))),
+          };
+        }
+        const issueMatch = parsed.pathname.match(/^\/repos\/acme\/widgets\/issues\/(\d+)$/u);
+        if (issueMatch) {
+          const num = Number(issueMatch[1]);
+          inFlightIssues += 1;
+          maxInFlightIssues = Math.max(maxInFlightIssues, inFlightIssues);
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          inFlightIssues -= 1;
+          return {
+            status: 200,
+            headers: {},
+            body: new TextEncoder().encode(JSON.stringify({ id: 8000 + num, number: num, title: `Issue ${num}` })),
+          };
+        }
+        throw new Error(`Unexpected URL: ${input.url}`);
+      },
+      async requestWithoutFollowingRedirects() {
+        throw new Error('Must not use manual redirect read');
+      },
+    };
+
+    const result = expectPollBatch(await pollGithubIssueCommentsForChannels(pollInput({
+      client,
+      checkpoint: {
+        v: 1,
+        updatedAtIso: '2026-08-10T12:00:00.000Z',
+        commentIdAtUpdatedAt: '10',
+        etag: null,
+      },
+      limit: 20,
+    })));
+
+    expect(maxInFlightIssues).toBeGreaterThan(1);
+    expect(fullTextObservations(result).map((obs) => obs.message.id)).toEqual(['500', '501', '502']);
+  });
 });

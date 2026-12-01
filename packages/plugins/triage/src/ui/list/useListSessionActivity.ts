@@ -19,9 +19,15 @@ type LinksByEntry = ReadonlyMap<string, readonly string[]>;
 type LinkRead = Readonly<{ owner: PluginUiEphemeralSharedScope | null; links: LinksByEntry;
   status: 'reading' | 'ready' | 'unavailable'; linkedReadFailed: boolean }>;
 
+type SharedEntryReadResult = Readonly<{ complete: boolean; links: readonly string[] }>;
+
 type SharedSessionLinksState = {
   completed: Readonly<{ readKey: string; links: LinksByEntry }> | null;
   inFlight: Readonly<{ readKey: string; promise: Promise<LinksByEntry> }> | null;
+  entryAcquisitionKey: string | null;
+  entryCompleted: Map<string, readonly string[]>;
+  entryInFlight: Map<string, Promise<SharedEntryReadResult>>;
+  controllers: Set<AbortController>;
 };
 
 function acquireSharedSessionLinksState(owner: PluginUiEphemeralSharedScope | null): Readonly<{
@@ -31,11 +37,24 @@ function acquireSharedSessionLinksState(owner: PluginUiEphemeralSharedScope | nu
   if (owner === null) return { state: null, release() {} };
   const lease = owner.acquire<SharedSessionLinksState>(
     TRIAGE_LIST_SESSION_LINKS_SHARED_KEY_V1,
-    () => ({
-      value: { completed: null, inFlight: null },
-      retainWhenIdle: true,
-      dispose() {},
-    }),
+    () => {
+      const controllers = new Set<AbortController>();
+      return {
+        value: {
+          completed: null,
+          inFlight: null,
+          entryAcquisitionKey: null,
+          entryCompleted: new Map(),
+          entryInFlight: new Map(),
+          controllers,
+        },
+        retainWhenIdle: true,
+        dispose() {
+          for (const controller of controllers) controller.abort();
+          controllers.clear();
+        },
+      };
+    },
   );
   if (lease === null || lease === undefined) return { state: null, release() {} };
   return { state: lease.value, release: () => lease.release() };
@@ -149,6 +168,17 @@ export function useTriageListSessionActivityV1(input: Readonly<{
   const taskProjectionRef = useRef(input.taskProjection);
   taskProjectionRef.current = input.taskProjection;
   const completedReadRef = useRef<Readonly<{ owner: PluginUiEphemeralSharedScope | null; readKey: string; demand: number; links: LinksByEntry }> | null>(null);
+  const localEntryStateRef = useRef<SharedSessionLinksState | null>(null);
+  if (localEntryStateRef.current === null) {
+    localEntryStateRef.current = {
+      completed: null,
+      inFlight: null,
+      entryAcquisitionKey: null,
+      entryCompleted: new Map(),
+      entryInFlight: new Map(),
+      controllers: new Set(),
+    };
+  }
   const [read, setRead] = useState<LinkRead>({ owner, links: new Map(), status: 'reading', linkedReadFailed: false });
   const [demand, setDemand] = useState(0);
 
@@ -212,15 +242,17 @@ export function useTriageListSessionActivityV1(input: Readonly<{
           } else selected.push({ entryRef, ...(sourceInstanceId === undefined ? {} : { sourceInstanceId }) });
         }
         const runRead = async (): Promise<LinksByEntry> => {
-          const result = selected.length === 0 ? { kind: 'entries' as const, entries: [] }
-            : TriageReadSourceSessionLinksActionResultV1Schema.parse(await host.executeAction(
-            TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1,
-            { v: 1, entries: selected },
-            { signal: cancellation.signal },
-          ));
-          if (result.kind !== 'entries') throw new Error('triage:sessionLinks:invalidBatchResult');
+          const entryState = shared ?? localEntryStateRef.current!;
+          const acquisitionKey = JSON.stringify(input.acquisition ?? null);
+          if (entryState.entryAcquisitionKey !== acquisitionKey) {
+            entryState.entryAcquisitionKey = acquisitionKey;
+            entryState.entryCompleted.clear();
+            entryState.entryInFlight.clear();
+          }
+          const entryScopeKey = (entryRef: TriageEntryRefV1, sourceInstanceId?: string) =>
+            JSON.stringify([triageEntryRowKey(entryRef), sourceInstanceId ?? null]);
           const incomplete = new Set<string>();
-          for (const entry of [...projected, ...result.entries]) {
+          for (const entry of projected) {
             const relation = normalizeTriageSourceSessionLinksCoverageV1(entry.result);
             const key = triageEntryRowKey(entry.entryRef);
             if (!entries.has(key)) throw new Error('triage:sessionLinks:unexpectedEntry');
@@ -229,7 +261,93 @@ export function useTriageListSessionActivityV1(input: Readonly<{
             }
             if (relation.kind !== 'complete') incomplete.add(key);
           }
-          if (projected.length + result.entries.length !== entries.size) throw new Error('triage:sessionLinks:incomplete');
+
+          const joinedPromises: Array<readonly [string, Promise<SharedEntryReadResult>]> = [];
+          const missing: Array<Readonly<{ entryRef: TriageEntryRefV1; sourceInstanceId?: string }>> = [];
+          const canReusePerEntry = demand === 0;
+          for (const selection of selected) {
+            const key = triageEntryRowKey(selection.entryRef);
+            const scopeKey = entryScopeKey(selection.entryRef, selection.sourceInstanceId);
+            if (canReusePerEntry) {
+              const cached = entryState.entryCompleted.get(scopeKey);
+              if (cached !== undefined) {
+                links.set(key, [...cached]);
+                continue;
+              }
+              const existing = entryState.entryInFlight.get(scopeKey);
+              if (existing !== undefined) {
+                joinedPromises.push([key, existing]);
+                continue;
+              }
+            }
+            missing.push(selection);
+          }
+
+          let missingPromise: Promise<ReadonlyMap<string, SharedEntryReadResult>> | null = null;
+          if (missing.length > 0) {
+            const batchController = new AbortController();
+            entryState.controllers.add(batchController);
+            const signal = canReusePerEntry ? batchController.signal : cancellation.signal;
+            const batchPromise = (async (): Promise<ReadonlyMap<string, SharedEntryReadResult>> => {
+              try {
+                const result = TriageReadSourceSessionLinksActionResultV1Schema.parse(await host.executeAction(
+                  TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1,
+                  { v: 1, entries: missing },
+                  { signal },
+                ));
+                if (result.kind !== 'entries') throw new Error('triage:sessionLinks:invalidBatchResult');
+                const byKey = new Map<string, SharedEntryReadResult>();
+                const missingKeys = new Set(missing.map(item => triageEntryRowKey(item.entryRef)));
+                const sourceByKey = new Map(missing.map(item => [triageEntryRowKey(item.entryRef), item.sourceInstanceId] as const));
+                for (const entry of result.entries) {
+                  const relation = normalizeTriageSourceSessionLinksCoverageV1(entry.result);
+                  const key = triageEntryRowKey(entry.entryRef);
+                  if (!missingKeys.has(key)) throw new Error('triage:sessionLinks:unexpectedEntry');
+                  const deduped = Array.from(new Set(relation.links.map(link => link.sessionId)));
+                  const complete = relation.kind === 'complete';
+                  byKey.set(key, { complete, links: deduped });
+                  if (complete && entryState.entryAcquisitionKey === acquisitionKey) {
+                    entryState.entryCompleted.set(entryScopeKey(entry.entryRef, sourceByKey.get(key)), deduped);
+                  }
+                }
+                if (result.entries.length !== missing.length) throw new Error('triage:sessionLinks:incomplete');
+                return byKey;
+              } finally {
+                entryState.controllers.delete(batchController);
+              }
+            })();
+            missingPromise = batchPromise;
+            if (canReusePerEntry) {
+              for (const selection of missing) {
+                const key = triageEntryRowKey(selection.entryRef);
+                const scopeKey = entryScopeKey(selection.entryRef, selection.sourceInstanceId);
+                const perEntryPromise = batchPromise.then(
+                  (byKey) => byKey.get(key) ?? { complete: false, links: [] },
+                );
+                entryState.entryInFlight.set(scopeKey, perEntryPromise);
+                void perEntryPromise.finally(() => {
+                  if (entryState.entryInFlight.get(scopeKey) === perEntryPromise) {
+                    entryState.entryInFlight.delete(scopeKey);
+                  }
+                }).catch(() => {});
+              }
+            }
+          }
+
+          const [joinedResults, missingResults] = await Promise.all([
+            Promise.all(joinedPromises.map(async ([key, entryPromise]) => [key, await entryPromise] as const)),
+            missingPromise ?? Promise.resolve(null),
+          ]);
+          for (const [key, entryResult] of joinedResults) {
+            if (entryResult.complete || entryResult.links.length > 0) links.set(key, [...entryResult.links]);
+            if (!entryResult.complete) incomplete.add(key);
+          }
+          if (missingResults !== null) {
+            for (const [key, entryResult] of missingResults) {
+              if (entryResult.complete || entryResult.links.length > 0) links.set(key, [...entryResult.links]);
+              if (!entryResult.complete) incomplete.add(key);
+            }
+          }
           failedEntries = incomplete;
           if (incomplete.size > 0) throw new Error('triage:sessionLinks:incomplete');
           return links;

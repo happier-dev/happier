@@ -556,6 +556,44 @@ type GithubChannelPollInput = Readonly<{
   signal?: AbortSignal;
 }>;
 
+const MAX_POLL_CONCURRENCY = 6;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  mapper: (item: T, index: number) => Promise<R>,
+  signal?: AbortSignal,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  let firstError: unknown;
+  let hasError = false;
+  const workerCount = Math.min(Math.max(1, concurrency), items.length);
+  const worker = async () => {
+    while (true) {
+      if (hasError) return;
+      signal?.throwIfAborted();
+      const current = nextIndex;
+      if (current >= items.length) return;
+      nextIndex += 1;
+      try {
+        results[current] = await mapper(items[current]!, current);
+      } catch (error) {
+        if (!hasError) {
+          hasError = true;
+          firstError = error;
+        }
+        return;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  if (hasError) throw firstError;
+  signal?.throwIfAborted();
+  return results;
+}
+
 /** One Channel cursor commits comments and linked-PR check observations together. */
 export async function pollGithubIssueCommentsForChannels(input: GithubChannelPollInput): Promise<ConversationPollResultV1> {
   return pollWithGithubChannelCadence(input.client, input.nowMs ?? Date.now(), client => (
@@ -600,44 +638,63 @@ async function pollGithubIssueCommentsAndPullRequests(input: GithubChannelPollIn
     }
   }
   const pullRequestEndpoints: ConversationResolvedEndpointV1[] = [];
-  const pullRequests: Array<{ endpoint: Extract<ConversationResolvedEndpointV1, { kind: 'githubPullRequest' }>;
-    number: number; pr: JsonRecord; headSha: string | null; pullRequestUrl: string }> = [];
-  for (const endpoint of endpoints.values()) {
-    signal.throwIfAborted();
-    const parsed = parseGithubChannelEndpoint(endpoint, input.config.repository.repositoryId);
-    if (parsed.kind !== 'githubPullRequest') throw new RangeError('GitHub CI polling requires a pull-request endpoint');
-    // PR numbers do not transfer between repositories. Pin the repository ID so
-    // rename/reuse cannot substitute another PR at the old owner/name route.
-    const repositoryRoute = `/repositories/${encodeURIComponent(input.config.repository.repositoryId)}`;
-    const pullRequestUrl = `${GITHUB_API_ORIGIN}${repositoryRoute}/pulls/${parsed.issueNumber}`;
-    const prResponse = await input.client.request({ url: pullRequestUrl });
-    if (prResponse.status !== 200) throw new GithubIssueCommentPollResponseError(prResponse);
-    const pr = decodeJson(prResponse);
-    const repository = isRecord(pr) && isRecord(pr.base) && isRecord(pr.base.repo) ? pr.base.repo : null;
-    if (!isRecord(pr) || pr.number !== parsed.issueNumber || repository === null
-      || readGithubPositiveDecimal(repository.id, 'repository id') !== input.config.repository.repositoryId) {
-      throw new RangeError('GitHub PR response identity does not match its endpoint');
-    }
-    let headSha: string | null = null;
-    if (demandedEndpointIds.has(endpoint.id)) {
-      const head = isRecord(pr.head) ? pr.head : null;
-      if (!head || typeof head.sha !== 'string' || !head.sha) throw new RangeError('GitHub PR head is unavailable');
-      headSha = head.sha;
-    }
-    pullRequests.push({ endpoint, number: parsed.issueNumber, pr, headSha, pullRequestUrl });
-  }
+  const pullRequests = await mapWithConcurrency(
+    [...endpoints.values()],
+    MAX_POLL_CONCURRENCY,
+    async (endpoint) => {
+      signal.throwIfAborted();
+      const parsed = parseGithubChannelEndpoint(endpoint, input.config.repository.repositoryId);
+      if (parsed.kind !== 'githubPullRequest') throw new RangeError('GitHub CI polling requires a pull-request endpoint');
+      // PR numbers do not transfer between repositories. Pin the repository ID so
+      // rename/reuse cannot substitute another PR at the old owner/name route.
+      const repositoryRoute = `/repositories/${encodeURIComponent(input.config.repository.repositoryId)}`;
+      const pullRequestUrl = `${GITHUB_API_ORIGIN}${repositoryRoute}/pulls/${parsed.issueNumber}`;
+      const prResponse = await input.client.request({ url: pullRequestUrl });
+      if (prResponse.status !== 200) throw new GithubIssueCommentPollResponseError(prResponse);
+      const pr = decodeJson(prResponse);
+      const repository = isRecord(pr) && isRecord(pr.base) && isRecord(pr.base.repo) ? pr.base.repo : null;
+      if (!isRecord(pr) || pr.number !== parsed.issueNumber || repository === null
+        || readGithubPositiveDecimal(repository.id, 'repository id') !== input.config.repository.repositoryId) {
+        throw new RangeError('GitHub PR response identity does not match its endpoint');
+      }
+      let headSha: string | null = null;
+      if (demandedEndpointIds.has(endpoint.id)) {
+        const head = isRecord(pr.head) ? pr.head : null;
+        if (!head || typeof head.sha !== 'string' || !head.sha) throw new RangeError('GitHub PR head is unavailable');
+        headSha = head.sha;
+      }
+      return { endpoint, number: parsed.issueNumber, pr, headSha, pullRequestUrl };
+    },
+    signal,
+  );
   const ciPullRequests = pullRequests.filter(({ endpoint }) => ciEndpointIds.has(endpoint.id));
   const checks = await readGithubChecksConditionBatch(ciPullRequests.map(({ number, headSha, pullRequestUrl }) => ({
     route: input.config.repository, repositoryId: input.config.repository.repositoryId, pullRequestUrl,
     pullRequestNumber: number, headSha: headSha!, includeStatus: true,
   })), { client: input.client, now: () => input.nowMs ?? Date.now(), signal });
   const surfaces = new Map(ciPullRequests.map(({ endpoint }, index) => [endpoint.id, checks[index]?.surface ?? undefined]));
-  for (const { endpoint, number, pr, headSha } of pullRequests) {
+  const collectedUpdates = await mapWithConcurrency(
+    pullRequests,
+    MAX_POLL_CONCURRENCY,
+    async ({ endpoint, number, pr, headSha }) => {
+      signal.throwIfAborted();
+      const remoteState = readGithubPullRequestState(pr);
+      const state = remoteState === 'draft' ? 'open' : remoteState;
+      if (headSha === null) return { state, native: null };
+      const surface = surfaces.get(endpoint.id);
+      const native = await collectGithubPullRequestUpdates({ client: input.client, config: input.config, endpoint, pr, number, state,
+        previous: updates[endpoint.id], baseline: result.kind === 'checkpointOnly', feedback: feedbackEndpointIds.has(endpoint.id), commentBaseline,
+        inlineRows, checks: surface?.observation?.state === 'superseded' ? [] : surface?.observations, signal });
+      return { state, native };
+    },
+    signal,
+  );
+  for (let prIndex = 0; prIndex < pullRequests.length; prIndex += 1) {
+    const { endpoint, number, pr, headSha } = pullRequests[prIndex]!;
+    const { state, native } = collectedUpdates[prIndex]!;
     signal.throwIfAborted();
     // Only the pinned PR response establishes remote merge/close state.
     // Neither an empty open-PR list nor CI implies closure.
-    const remoteState = readGithubPullRequestState(pr);
-    const state = remoteState === 'draft' ? 'open' : remoteState;
     const pullRequest = endpoint.pullRequest?.repository === input.config.repository.nameWithOwner
       && endpoint.pullRequest.number === number
       ? endpoint.pullRequest
@@ -659,7 +716,7 @@ async function pollGithubIssueCommentsAndPullRequests(input: GithubChannelPollIn
       pullRequestEndpoints.push(refreshed);
       return refreshed;
     };
-    if (headSha === null) {
+    if (headSha === null || native === null) {
       projectEndpoint();
       delete updates[endpoint.id];
       continue;
@@ -669,10 +726,6 @@ async function pollGithubIssueCommentsAndPullRequests(input: GithubChannelPollIn
       mergeable: typeof pr.mergeable === 'boolean' ? pr.mergeable : null,
       mergeableState: typeof pr.mergeable_state === 'string' ? pr.mergeable_state : null, surface });
     const refreshedEndpoint = projectEndpoint(fixResolution);
-    signal.throwIfAborted();
-    const native = await collectGithubPullRequestUpdates({ client: input.client, config: input.config, endpoint, pr, number, state,
-      previous: updates[endpoint.id], baseline: result.kind === 'checkpointOnly', feedback: feedbackEndpointIds.has(endpoint.id), commentBaseline,
-      inlineRows, checks: surface?.observation?.state === 'superseded' ? [] : surface?.observations, signal });
     if (!native.head || !native.checkpoint) throw new RangeError('GitHub PR evidence requires its exact head SHA and ref');
     snapshots.set(endpoint.id, { head: native.head, endpoint: refreshedEndpoint });
     updates[endpoint.id] = native.checkpoint;
@@ -866,6 +919,58 @@ async function pollGithubIssueComments(input: GithubChannelPollInput, writeAcces
   });
   const commentsById = new Map(windowComments.map((comment) => [comment.id, comment]));
   const issuesByNumber = new Map<number, GithubIssueRecordV1>();
+  // Pre-fetch unique issue metadata concurrently before projecting observations in deterministic order.
+  const uniqueIssueNumbers: number[] = [];
+  const seenIssueNumbers = new Set<number>();
+  for (const entry of classification.classifications) {
+    if (entry.kind === 'alreadyClassified') continue;
+    const comment = commentsById.get(entry.commentId);
+    if (!comment) throw new RangeError('GitHub issue-comment cursor lost its classified comment');
+    if (!seenIssueNumbers.has(comment.issueNumber)) {
+      seenIssueNumbers.add(comment.issueNumber);
+      uniqueIssueNumbers.push(comment.issueNumber);
+    }
+  }
+  const fetchedIssues = await mapWithConcurrency(
+    uniqueIssueNumbers,
+    MAX_POLL_CONCURRENCY,
+    async (issueNumber) => {
+      const response = await input.client.request({ url: issueUrl(input.config.repository, issueNumber) });
+      if (response.status !== 200) throw new GithubIssueCommentPollResponseError(response);
+      const issue = parseGithubIssue(decodeJson(response));
+      if (issue.number !== issueNumber) throw new RangeError('GitHub issue identity did not match its comment');
+      return issue;
+    },
+    input.signal,
+  );
+  for (const issue of fetchedIssues) {
+    issuesByNumber.set(issue.number, issue);
+  }
+  // Pre-fetch unique PR commenter repository write-access checks concurrently.
+  const pendingActors: Array<{ key: string; actor: GithubIssueCommentRecordV1['actor'] }> = [];
+  const seenActorKeys = new Set<string>(writeAccessByActor.keys());
+  for (const entry of classification.classifications) {
+    if (entry.kind === 'alreadyClassified') continue;
+    const comment = commentsById.get(entry.commentId)!;
+    const issue = issuesByNumber.get(comment.issueNumber)!;
+    if (issue.kind !== 'githubPullRequest' || comment.body === null) continue;
+    const actorKey = `${comment.actor.id}:${comment.actor.label}`;
+    if (!seenActorKeys.has(actorKey)) {
+      seenActorKeys.add(actorKey);
+      pendingActors.push({ key: actorKey, actor: comment.actor });
+    }
+  }
+  if (pendingActors.length > 0) {
+    const accessResults = await mapWithConcurrency(
+      pendingActors,
+      MAX_POLL_CONCURRENCY,
+      ({ actor }) => readCommenterRepositoryWriteAccess(input.client, input.config.repository, actor),
+      input.signal,
+    );
+    for (let i = 0; i < pendingActors.length; i += 1) {
+      writeAccessByActor.set(pendingActors[i]!.key, accessResults[i] ?? null);
+    }
+  }
   // Invocation-local only: share a commenter's read without retaining grants
   // across polls, so the next poll observes revocations with the same credential.
   const observations: ConversationNormalizedIngressV1[] = [];
@@ -874,14 +979,7 @@ async function pollGithubIssueComments(input: GithubChannelPollInput, writeAcces
     if (entry.kind === 'alreadyClassified') continue;
     const comment = commentsById.get(entry.commentId);
     if (!comment) throw new RangeError('GitHub issue-comment cursor lost its classified comment');
-    let issue = issuesByNumber.get(comment.issueNumber);
-    if (!issue) {
-      const response = await input.client.request({ url: issueUrl(input.config.repository, comment.issueNumber) });
-      if (response.status !== 200) throw new GithubIssueCommentPollResponseError(response);
-      issue = parseGithubIssue(decodeJson(response));
-      if (issue.number !== comment.issueNumber) throw new RangeError('GitHub issue identity did not match its comment');
-      issuesByNumber.set(comment.issueNumber, issue);
-    }
+    const issue = issuesByNumber.get(comment.issueNumber)!;
     const createdAtMs = Date.parse(comment.createdAtIso);
     const updatedAtMs = Date.parse(comment.updatedAtIso);
     const shell = Object.freeze({

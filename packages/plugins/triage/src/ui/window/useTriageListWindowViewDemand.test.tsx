@@ -247,4 +247,20 @@ describe('the mounted Triage list view-demand producer', () => {
       lease.release();
     }
   });
+
+  it('does not trigger a redundant scan when mounting onto an already-populated fresh shared window', async () => {
+    const readiness = Object.freeze({ pending: false, ready: true, revision: 0 });
+    const freshOwner = {
+      getSnapshot: () => ({
+        pending: 'idle',
+        freshness: 'fresh',
+        passes: 1,
+        window: { rows: [], lanes: [], coverage: 'complete', assembledAtMs: 1 },
+      }),
+    };
+    const demand = vi.fn(async () => {});
+    render({ active: true, demand, readiness, readOwner: freshOwner });
+    await act(async () => { await Promise.resolve(); });
+    expect(demand).not.toHaveBeenCalled();
+  });
 });

@@ -693,9 +693,10 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const refreshState = resolveTriageListRefreshV1(window.snapshot, eligibilityNowMs);
 
   // Keep view demand attached to the shell so the same window and activity
-  // survive toolbar moves. Cold direct detail routes stay demand-silent until dismissed.
+  // survive toolbar moves and pushed detail open/close transitions. Cold direct
+  // detail routes stay demand-silent until dismissed.
   useTriageListWindowViewDemand(
-    listActive || (surfaceActivity.active && window.snapshot.window === undefined && !coldDetailCanQualifyWithoutWindow),
+    surfaceActivity.active && !coldDetailCanQualifyWithoutWindow,
     window.refresh,
     window.readiness,
     window.readOwner,
