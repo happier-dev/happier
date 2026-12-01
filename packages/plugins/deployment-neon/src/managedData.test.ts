@@ -252,7 +252,7 @@ describe('activated Neon managed data target', () => {
           branches: expect.objectContaining({ create: 'branches-create', delete: 'branches-delete' }), connectionSecret: { save: 'connections-save' } }) })]);
       expect(h.kit.registration('actions', 'connections-save')).toBeDefined();
       for (const id of Object.keys(dataActions)) expect(entry.manifest.contributes.actions?.find(action => action.id === id)?.surfaces)
-        .toEqual(expect.arrayContaining(['ui', 'agent']));
+        .toEqual(expect.arrayContaining(['ui', 'agent', 'mcp']));
       expect(h.kit.registration('connectedAccountDescriptors', 'neon')).toBeDefined();
       const target = entry.manifest.contributes.deploymentTargets?.[0];
       if (target?.role !== 'data') throw new Error('Missing Neon data target');

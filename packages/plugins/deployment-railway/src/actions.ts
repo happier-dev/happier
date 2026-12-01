@@ -36,7 +36,7 @@ const linkResult = closed({ serviceName: text, engine: status('postgres', 'mysql
   providerConsole: closed({ label: text, url: text }),
 });
 
-const common = { execution, scopes: ['global'] as const, surfaces: ['cli', 'plugin', 'ui', 'agent'] as const, placementBindings: [],
+const common = { execution, scopes: ['global'] as const, surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'] as const, placementBindings: [],
   hostAccess: [networkAccess, ACCOUNT_PURPOSE], connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: ACCOUNT_PURPOSE }] } as const;
 
 type SelectionInput = Scope & { workspaceId: string; providerAccountId: string; railwayEnvironmentId: string };

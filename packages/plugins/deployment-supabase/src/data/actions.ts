@@ -7,7 +7,7 @@ import { dataActionInputHints } from './inputs.js';
 
 export const accountExecution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;
 function action(operation: Operation, title: string, description: string, readOnly: boolean) {
-  return { title, description, surfaces: ['cli', 'plugin', 'ui', 'agent'] as const, placementBindings: [], execution: accountExecution,
+  return { title, description, surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'] as const, placementBindings: [], execution: accountExecution,
     inputSchema: actionSchema(operation), resultSchema: resultSchema(operation), readOnly,
     inputHints: dataActionInputHints[operation],
     dangerLevel: readOnly ? 'safe' as const : operation === 'branches-delete' || operation === 'projects-delete' ? 'destructive' as const : operation === 'connections-save' ? 'writesLocal' as const : 'writesRemote' as const,

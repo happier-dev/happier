@@ -180,4 +180,12 @@ describe('adopted Railway database removal', () => {
       ]);
     } finally { await h.kit.dispose(); }
   });
+
+  it('declares ui, agent, and mcp surfaces on all Railway managed database actions', () => {
+    const actions = entry.manifest.contributes.actions ?? [];
+    expect(actions.length).toBeGreaterThan(0);
+    for (const action of actions) {
+      expect(action.surfaces, action.id).toEqual(expect.arrayContaining(['ui', 'agent', 'mcp']));
+    }
+  });
 });

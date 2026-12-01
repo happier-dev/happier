@@ -196,7 +196,7 @@ describe('activated Supabase managed data target', () => {
     const h = await host(() => ({}));
     try {
       for (const id of Object.keys(dataActions)) expect(entry.manifest.contributes.actions?.find(action => action.id === id)?.surfaces)
-        .toEqual(expect.arrayContaining(['ui', 'agent']));
+        .toEqual(expect.arrayContaining(['ui', 'agent', 'mcp']));
       expect(entry.manifest.contributes.deploymentTargets).toEqual([expect.objectContaining({ role: 'data', targetKind: 'supabase',
         dataV1: expect.objectContaining({ projects: expect.objectContaining({ provision: 'projects-provision', link: 'projects-link' }),
           branches: expect.objectContaining({ create: 'branches-create', delete: 'branches-delete' }), connectionSecret: { save: 'connections-save' } }) })]);

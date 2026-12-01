@@ -6,7 +6,7 @@ import { dataInputHints as hints } from './inputs.js';
 import { DeploymentTargetRoleResultV1ProtocolSchema } from '@happier-dev/plugin-sdk';
 
 export const accountExecution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;
-const common = { execution: accountExecution, scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent'], placementBindings: [],
+const common = { execution: accountExecution, scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], placementBindings: [],
   hostAccess: ['neon-api', provider.purpose], connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: provider.purpose }] } as const;
 const read = { ...common, dangerLevel: 'safe', readOnly: true } as const;
 const write = { ...common, dangerLevel: 'writesRemote', readOnly: false } as const;
