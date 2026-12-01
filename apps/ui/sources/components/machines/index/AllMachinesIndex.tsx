@@ -80,6 +80,16 @@ import { MachineAttentionStatedAbove } from '@/components/machines/widgets/machi
 
 const NO_ATTENTION_ENTRIES: readonly MachineAttentionEntry[] = [];
 const NO_ITEMS: MachineIndexItem[] = [];
+
+type HostFactTarget = Readonly<{ key: string; serverId: string; machineId: string }>;
+type HostFactInputs = Parameters<typeof resolveServerScopedMachine>[0];
+const NO_HOST_FACTS: ReadonlyMap<string, string> = new Map();
+function hostFactKey(serverId: string, machineId: string): string {
+    return `${serverId}\u0000${machineId}`;
+}
+function readHostFactTargetKey(target: HostFactTarget): string {
+    return target.key;
+}
 const NO_MACHINE_KEYS: readonly Readonly<{ serverId: string; machineId: string }>[] = [];
 const NO_METRICS: readonly MachineSummaryMetric[] = [];
 
@@ -307,30 +317,41 @@ function AllMachinesIndexBody() {
             ...(tab ? { tab } : {}) }) as never));
         if (result !== true) fireAndForget(result, { tag: 'AllMachinesIndex.needsYou' });
     }, [door, router]);
-    // Host facts are published resources: read per machine from the store as one string, since the groups carry
-    // machine facts only (a resource publication must not rebuild this page; a changed host still shows at once).
-    const hostTargetsKey = JSON.stringify(viewModel.visibleMachineGroups.map(group => [group.serverId, group.machines.map(machine => machine.id)]));
-    const selectFacts = React.useMemo(() => {
-        let last: { machines: unknown; lists: unknown; json: string } | null = null;
-        return (state: Parameters<typeof resolveServerScopedMachine>[0]): string => {
-            // Re-derived only when machine inventory changes, not on every store write.
-            if (last && last.machines === state.machines && last.lists === state.machineListByServerId) return last.json;
-            const facts: [string, string][] = [];
-            for (const [serverId, machineIds] of JSON.parse(hostTargetsKey) as [string, string[]][]) {
-                for (const machineId of machineIds) {
-                    const host = readMachinePublishedResources(resolveServerScopedMachine(state, serverId, machineId)?.daemonState)?.host;
-                    if (host) facts.push([JSON.stringify([serverId, machineId]), t('machineVitals.header.coresMemory', {
+    // Host facts are published resources, read per machine from the store, since the groups carry machine facts only
+    // (a resource publication must not rebuild this page; a changed host still shows at once).
+    const hostTargets = useReconciledStableRows(React.useMemo(() => viewModel.visibleMachineGroups.flatMap(group => group.machines
+        .map((machine): HostFactTarget => ({ key: hostFactKey(group.serverId, machine.id), serverId: group.serverId, machineId: machine.id }))),
+    [viewModel.visibleMachineGroups]), readHostFactTargetKey);
+    const selectHostFacts = React.useMemo(() => {
+        // A fact is derived once per published daemon state; the map keeps its identity until a fact changes.
+        const factByDaemonState = new WeakMap<object, string | null>();
+        let inputs: HostFactInputs | null = null;
+        let published = NO_HOST_FACTS;
+        return (state: HostFactInputs): ReadonlyMap<string, string> => {
+            if (inputs && inputs.machines === state.machines && inputs.machineListByServerId === state.machineListByServerId
+                && inputs.machineRecordsByServerId === state.machineRecordsByServerId
+                && inputs.machineListStatusByServerId === state.machineListStatusByServerId) return published;
+            inputs = state;
+            const next = new Map<string, string>();
+            for (const target of hostTargets) {
+                const daemonState = resolveServerScopedMachine(state, target.serverId, target.machineId)?.daemonState;
+                if (typeof daemonState !== 'object' || daemonState === null) continue;
+                let fact = factByDaemonState.get(daemonState);
+                if (fact === undefined) {
+                    const host = readMachinePublishedResources(daemonState)?.host;
+                    fact = host ? t('machineVitals.header.coresMemory', {
                         cores: resolveMachineCoreCount(host), memory: formatMachineBytes(host.memoryTotalBytes, 'memory'),
-                    })]);
+                    }) : null;
+                    factByDaemonState.set(daemonState, fact);
                 }
+                if (fact !== null) next.set(target.key, fact);
             }
-            last = { machines: state.machines, lists: state.machineListByServerId, json: JSON.stringify(facts) };
-            return last.json;
+            if (next.size !== published.size || [...next].some(([key, fact]) => published.get(key) !== fact)) published = next;
+            return published;
         };
     // `language`: the facts are localized.
-    }, [hostTargetsKey, language]);
-    const factsJson = storage(selectFacts);
-    const factsByMachine = React.useMemo(() => new Map(JSON.parse(factsJson) as [string, string][]), [factsJson]);
+    }, [hostTargets, language]);
+    const factsByMachine = storage(selectHostFacts);
     // Inventory revisions remain current at the store; only changed row facts
     // replace the Collection's item, rather than every item on a heartbeat.
     const answeredItems = useReconciledStableRows(React.useMemo((): MachineIndexItem[] => sections.flatMap(section => section.rows.map(row => ({
@@ -338,7 +359,7 @@ function AllMachinesIndexBody() {
         key: machineCollectionRowKey(row),
         sectionKey: section.key,
         thisComputer: row.kind === 'machine' && row.machineId === thisComputerMachineId,
-        facts: factsByMachine.get(JSON.stringify([row.serverId, row.kind === 'machine' ? row.machineId : row.enrolledMachineId ?? ''])) ?? null,
+        facts: factsByMachine.get(hostFactKey(row.serverId, row.kind === 'machine' ? row.machineId : row.enrolledMachineId ?? '')) ?? null,
     }))), [factsByMachine, sections, thisComputerMachineId]), readKey);
     // The first answer is held whole behind the Collection's loading contract: rows, headline and count land once,
     // together, and a later re-read keeps what is already shown (same first load as the list column).

@@ -599,6 +599,46 @@ describe('All machines (the Settings door index)', () => {
     expect(tree.findAll(node => node.props?.testID === `${row}:title-suffix`)).toHaveLength(0);
   });
 
+  it('keeps host facts without re-reading published resources across heartbeats, and shows a changed host at once', async () => {
+    const published = (logicalCores: number) => MachinePublishedResourceSummaryV1Schema.parse({ v: 1, vitals: { state: 'reporting' },
+      host: { logicalCores, memoryTotalBytes: 2 ** 34, bootedAt: 1 }, attention: { level: 'calm', reasons: [] } });
+    await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: [
+      { ...machine('big', 'Big', 'big.local'), daemonState: { status: 'running', resources: published(64) } },
+      { ...machine('small', 'Small', 'small.local'), daemonState: { status: 'running', resources: published(8) } },
+    ] }]);
+    const tree = await renderPage();
+    await act(async () => {
+      const stage = tree.findAll(node => node.props?.testID === 'machines.index.collection:stage' && typeof node.props?.onLayout === 'function')[0]!;
+      stage.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1440, height: 900 } } });
+    });
+    const text = (node: { children: unknown[] } | undefined): string => !node ? '' : node.children
+      .map(child => typeof child === 'string' ? child : text(child as { children: unknown[] })).join('');
+    const { t } = await import('@/text');
+    const cores = (count: number) => t('machineVitals.header.coresMemory', { cores: count, memory: '16 GB' }).split(' · ')[0]!;
+    const line2 = (id: string) => text(tree.findAll(node => typeof node.type === 'string' && node.props?.testID === `machines.index.facts.machine:srv_a:${id}`)[0]);
+    await waitForHomeGovernance(() => expect(line2('big')).toContain(cores(64)));
+    // Call-through instrumentation at the published-resource schema boundary; no domain logic is replaced.
+    const parses = vi.spyOn(MachinePublishedResourceSummaryV1Schema, 'safeParse');
+    try {
+      const serverId = getActiveServerSnapshot().serverId;
+      let current = storage.getState().machines.big!;
+      for (let tick = 1; tick <= 3; tick++) {
+        current = { ...current, seq: current.seq + 1, activeAt: Date.now(), updatedAt: Date.now() };
+        await act(async () => storage.getState().applyMachines([current], false, { sourceServerId: serverId }));
+        await flushHookEffects();
+      }
+      // A heartbeat leaves every machine's published resources as they were: no host fact is re-derived.
+      expect(parses.mock.calls.filter(([value]) => value === current.daemonState?.resources)).toEqual([]);
+      expect(line2('big')).toContain(cores(64));
+      await act(async () => storage.getState().applyMachines([{ ...current, seq: current.seq + 1,
+        daemonStateVersion: current.daemonStateVersion + 1,
+        daemonState: { status: 'running', resources: published(96) } }], false, { sourceServerId: serverId }));
+      await flushHookEffects();
+      expect(line2('big')).toContain(cores(96));
+      expect(line2('small')).toContain(cores(8));
+    } finally { parses.mockRestore(); }
+  });
+
   it('gives the Status column the room the row leaves at desktop width, so its sentence is not cut (LABPARITY-ACCEPT-F fix 1)', async () => {
     // No Machine reports, so the index stands Status where the metric columns would be.
     await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: [
