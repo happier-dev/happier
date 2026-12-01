@@ -549,9 +549,12 @@ describe('fetchAndApplyArtifactsList', () => {
         const artifactEncryption = new ArtifactEncryption(key);
         const dataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(key));
         const changedDataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(23)));
+        const provenanceDataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(26)));
+        const batches = vi.spyOn(encryption, 'decryptEncryptionKeys');
+        const individualUnwraps = vi.spyOn(encryption, 'decryptEncryptionKey');
         const rows: Artifact[] = await Promise.all([1, 2].map(async index => ({ ...plainHead(index),
             kindHint: 'approval_request.v1',
-            encryptionMode: 'e2ee' as const, dataEncryptionKey,
+            encryptionMode: 'e2ee' as const, dataEncryptionKey, provenanceDataEncryptionKey,
             header: await artifactEncryption.encryptHeader({ title: `Profile ${index}`, kind: 'approval_request.v1', approvalStatus: 'open' }),
             body: await artifactEncryption.encryptBody({ body: `Profile body ${index}` }), publicAudience: 'none' as const })));
         const paths: string[] = [];
@@ -567,7 +570,7 @@ describe('fetchAndApplyArtifactsList', () => {
             contentPublicKey: recipientPublic });
         const prepared: ArtifactRecipientKeyEnvelopeCommitInputV1[] = [];
         const census = (artifact: Artifact) => ({ artifactId: artifact.id, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
-            dataEncryptionKey, callerDataEncryptionKey: changed ? changedDataEncryptionKey : dataEncryptionKey,
+            dataEncryptionKey, provenanceDataEncryptionKey, callerProvenanceDataEncryptionKey: provenanceDataEncryptionKey, callerDataEncryptionKey: changed ? changedDataEncryptionKey : dataEncryptionKey,
             recipients: [{ recipientAccountId: 'recipient', contentKey: { status: 'available',
                 accountSigningPublicKey: Buffer.from(signingPublic).toString('hex'), contentPublicKey: encodeBase64(recipientPublic),
                 contentPublicKeySignature: encodeBase64(signature) }, contentPublicKeyFingerprint: recipientFingerprint,
@@ -606,6 +609,8 @@ describe('fetchAndApplyArtifactsList', () => {
         const { fetchArtifactsWithBodiesFromApi } = await import('./syncArtifacts');
         const params = { credentials: { token: 'token' }, encryption, artifactDataKeys: new Map(), request };
         const details = await fetchArtifactsWithBodiesFromApi({ ...params, artifactIds: rows.map(row => row.id) });
+        expect(batches.mock.calls.map(([envelopes]) => envelopes.length)).toEqual([4]);
+        expect(individualUnwraps.mock.calls.length).toBe(0);
         expect(paths.filter(path => !path.endsWith('/key-envelopes'))).toEqual(['/v1/artifacts/read']);
         expect(prepared.map(input => input.artifactId).sort()).toEqual(rows.map(row => row.id).sort());
         expect(details).toMatchObject([{ status: 'fulfilled', value: { body: 'Profile body 1' } },

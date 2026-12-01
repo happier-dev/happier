@@ -1257,7 +1257,9 @@ async function openArtifactReadBatchFromApi(params: Omit<Parameters<typeof fetch
     const { encryption, artifactDataKeys, detailReads } = params;
     if (!shouldContinue()) return [];
     const artifacts = detailReads.flatMap(item => item.ok && (!params.ownerOnly || item.artifact.access === 'owner') ? [item.artifact] : []);
-    await resolveArtifactDataKeys({ artifacts, encryption, artifactDataKeys, workClass: params.workClass });
+    const workClass = params.workClass ?? 'bulk';
+    const provenanceKeys = new Map<string, Uint8Array | null>();
+    const contentKeys = await resolveArtifactDataKeys({ artifacts, encryption, artifactDataKeys, provenanceKeys, workClass });
     throwIfAborted(params.signal);
     if (!shouldContinue()) return [];
     return Promise.allSettled(detailReads.map(async item => {
@@ -1266,8 +1268,9 @@ async function openArtifactReadBatchFromApi(params: Omit<Parameters<typeof fetch
             if (item.error === 'artifact_not_found') return null;
             throw new HappyError(item.error, item.retryable, { code: item.error, status: item.status });
         }
-        return openArtifactWithRecipientKeyPreparation({ ...params, workClass: params.workClass ?? 'bulk', artifact: item.artifact,
-            recipientCensus: item.recipientCensus });
+        return openArtifactWithRecipientKeyPreparation({ ...params, workClass, artifact: item.artifact,
+            recipientCensus: item.recipientCensus, resolvedDataKey: contentKeys.get(item.artifactId) ?? null,
+            resolvedProvenanceDataKey: provenanceKeys.get(item.artifactId) ?? null });
     }));
 }
 
@@ -1323,11 +1326,13 @@ async function openArtifactWithRecipientKeyPreparation(params: Readonly<{
     recipientCensus?: ArtifactAccessRecipientCensusResponseV1 | null;
     prepareRecipientKeys?: boolean;
     workClass?: CryptoWorkerWorkClass;
+    resolvedDataKey?: Uint8Array | null;
+    resolvedProvenanceDataKey?: Uint8Array | null;
 }>): Promise<DecryptedArtifact | null> {
-    const { artifact, encryption, artifactDataKeys } = params;
+    const { artifact, artifactDataKeys } = params;
     throwIfAborted(params.signal);
     if (params.ownerOnly && artifact.access !== 'owner') return null;
-    const opened = await decryptArtifactWithBody({ artifact, encryption, artifactDataKeys, previousArtifacts: params.previousArtifacts, workClass: params.workClass });
+    const opened = await decryptArtifactWithBody(params);
     throwIfAborted(params.signal);
     if (opened?.isDecrypted && opened.storageMode === 'e2ee' && params.prepareRecipientKeys !== false) {
         const key = artifactDataKeys.get(artifact.id);
