@@ -31,6 +31,7 @@ export async function readSessionLatestExternalShareableActivity(input: Readonly
                 if (!currentness.isCurrent()) throw new Error('session_activity_retired');
             };
             const { session } = await readSessionSnapshotForAuthority({ authority, sessionId: input.sessionId,
+                includeTurns: false, includeMetadataTupleMutationSnapshot: false,
                 isCurrent: () => { check(); return true; } });
             check();
             if (session.access?.capabilities.readTranscript !== true) return { kind: 'hidden' };

@@ -18,6 +18,7 @@ export async function expectHomePageReadCosts(params: Readonly<{
     settled: (screen: Screen) => void;
     cold: RequestCounts;
     returning: RequestCounts;
+    countAllRequests?: boolean;
     checkIdleTimers?: boolean;
 }>): Promise<Screen> {
     const { home, cold, returning } = params;
@@ -27,7 +28,7 @@ export async function expectHomePageReadCosts(params: Readonly<{
     const count = (start: number) => {
         const result = Object.fromEntries([...paths].map(path => [path, 0]));
         for (const { path } of home.requests.slice(start)) {
-            if (paths.has(path)) result[path] += 1;
+            if (params.countAllRequests || paths.has(path)) result[path] = (result[path] ?? 0) + 1;
         }
         return result;
     };
