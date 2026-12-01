@@ -1,5 +1,6 @@
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET_ACTION_ID, EXTERNAL_SESSION_STATUS_GET_ACTION_ID, EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET_ACTION_ID, EXTERNAL_SESSION_STATUS_GET_ACTION_ID, EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { ExternalSessionTranscriptReadAfterRequestSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
@@ -24,23 +25,30 @@ export function createHostExternalSessionActionAdapter(params: Readonly<{
 }>): HostExternalSessionAction {
   return async ({ actionId, input, context, signal }) => {
     const spec = getActionSpec(actionId);
-    const semantic = spec.inputSchema.parse(input);
-    // This family has either explicit Machine selectors or a canonical linked
-    // Session reference. Only parsed declared fields participate in routing.
+    const readAfter = actionId === EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID
+      ? ExternalSessionTranscriptReadAfterRequestSchema.parse(input) : null;
+    const semantic = readAfter ?? spec.inputSchema.parse(input);
+    // A linked reference comes from the admitted Session target or a declared
+    // selector parsed by the Action schema.
     const request = semantic && typeof semantic === 'object' && 'request' in semantic ? semantic.request : undefined;
     const nestedSessionId = request && typeof request === 'object' && 'sessionId' in request ? request.sessionId : undefined;
     const directSessionId = semantic && typeof semantic === 'object' && 'sessionId' in semantic ? semantic.sessionId : undefined;
-    const sessionId = typeof nestedSessionId === 'string' ? nestedSessionId
-      : typeof directSessionId === 'string' ? directSessionId : null;
+    const boundReadAfterSession = readAfter && context.externalActionTarget?.kind === 'session'
+      ? context.externalActionTarget.sessionId : null;
+    const sessionId = boundReadAfterSession ?? (typeof nestedSessionId === 'string' ? nestedSessionId
+      : typeof directSessionId === 'string' ? directSessionId : null);
     let transportValue: unknown = semantic;
     let ownerMachineId: string | undefined;
-    if (sessionId && (actionId === EXTERNAL_SESSION_STATUS_GET_ACTION_ID || actionId === EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID)) {
+    if (sessionId && (readAfter || actionId === EXTERNAL_SESSION_STATUS_GET_ACTION_ID || actionId === EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID)) {
+      // Placement has already selected the Session. Resolve its linked source
+      // before a caller-provided native cursor or record reaches the provider.
       const linked = await loadPersistedLinkedExternalSession({ credentials: params.credentials, sessionId,
+        ...(readAfter ? { expectedIdentity: readAfter } : {}),
         ...(signal ? { signal } : {}) });
       if (!linked.ok) return { ok: false, errorCode: linked.errorCode, error: linked.error };
       ownerMachineId = linked.session.machineId;
-      if (actionId === EXTERNAL_SESSION_STATUS_GET_ACTION_ID) {
-        transportValue = { sessionId, machineId: linked.session.machineId, agentId: linked.session.agentId,
+      if (readAfter || actionId === EXTERNAL_SESSION_STATUS_GET_ACTION_ID) {
+        transportValue = { ...(readAfter ?? { sessionId }), machineId: linked.session.machineId, agentId: linked.session.agentId,
           remoteSessionId: linked.session.remoteSessionId, source: linked.session.source };
       } else {
         transportValue = captureExternalSessionTakeoverStartInputV1(
