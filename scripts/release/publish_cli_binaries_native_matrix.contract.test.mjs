@@ -6,6 +6,8 @@ import { join, relative, resolve, sep } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import { bundledPluginManifestAssetRelativePath } from '../../apps/cli/scripts/build-owned/bundledPlugins/manifestAssetPath.mjs';
+import { readIndexedBundledDeclarationManifest } from '../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { collectPublisherExternalActionUses } from './workflowSecurityTestkit.mjs';
 
 const repoRootPath = fileURLToPath(new URL('../../', import.meta.url));
@@ -233,7 +235,7 @@ test('managed wrapper source, diagnostics, notices, and workflows agree on exact
     /^\s*golang\.org\/x\/vuln v1\.6\.0 \/\/ indirect$/m,
     'the managed module must pin the reviewed govulncheck tool dependency in tidy form',
   );
-  assert.match(goMod, /^\s*github\.com\/router-for-me\/CLIProxyAPI\/v8 v8\.0\.61$/m);
+  assert.match(goMod, /^\s*github\.com\/router-for-me\/CLIProxyAPI\/v8 v8\.0\.80$/m);
   assert.match(buildSource, /Go 1\.26\.10 toolchain is required/);
   assert.match(notices, /^Go toolchain go1\.26\.10$/m);
   assert.match(notices, /^source identity: go1\.26\.10$/m);
@@ -920,39 +922,34 @@ test('the plugin package ships its managed runtime while the CLI payload remains
   const manifest = JSON.parse(await readFile(resolve(packageRoot, 'package.json'), 'utf8'));
   assert.equal(manifest.scripts?.['managed-runtime:build'], 'go -C ./managed-runtime run ./tools/build');
 
-  // `.happier-plugin/` is the projected plugin package: the manifest the daemon reads to
-  // build catalogs without executing plugin code, plus the bundled daemon runtime that the
-  // manifest itself points at. The daemon bundle lives here rather than in `dist/` so the
-  // TypeScript compiler and the plugin bundler do not both own one output directory.
-  assert.deepEqual(manifest.files, ['assets', 'dist', '.happier-plugin', 'package.json']);
+  // The manifest and generated runtime have separate directories in the package.
+  assert.deepEqual(manifest.files, ['assets', 'dist', '.happier-plugin', '.happier-plugin-build', 'package.json']);
 
-  const projected = JSON.parse(await readFile(resolve(packageRoot, '.happier-plugin/plugin.json'), 'utf8'));
-  const daemonEntrypoint = String(projected.entrypoints?.daemon ?? '');
-  assert.equal(daemonEntrypoint, './.happier-plugin/daemon.js');
+  // The release contract runs on a clean checkout. Use the tracked CLI declaration;
+  // the package manifest and daemon bundle are materialized during publication.
+  const projected = readIndexedBundledDeclarationManifest(resolve(
+    repoRootPath, 'apps/cli', bundledPluginManifestAssetRelativePath('cliproxyapi'),
+  ));
+  assert.equal(projected.entrypoints?.daemon, './.happier-plugin-build/daemon.js');
 
-  const materialized = (await readdir(resolve(packageRoot, '.happier-plugin'), { recursive: true, withFileTypes: true }))
-    .filter((entry) => entry.isFile())
-    .map((entry) => relative(
-      resolve(packageRoot, '.happier-plugin'),
-      resolve(entry.parentPath ?? entry.path, entry.name),
-    ).split(sep).join('/'))
-    .sort();
-  // Only `plugin.json` is tracked here: `.gitignore` keeps the bundled runtime and its
-  // chunks out of Git because the bundled-plugin publisher writes them at build time. This
-  // job runs on a bare checkout, so requiring `daemon.js` on disk would assert the build
-  // ran rather than the package shape. What the shape actually forbids is a Go binary,
-  // archive, or build input becoming a second binary distribution surface, so every file
-  // present must be a declared member: the projected manifest, the exact daemon entry that
-  // manifest points at, one of that bundle's code-split chunks, or the canonical
-  // daemon publisher's output-transition metadata retained after a local build.
-  const declaredDaemonEntry = daemonEntrypoint.replace('./.happier-plugin/', '');
-  assert.ok(materialized.includes('plugin.json'), 'the projected plugin manifest must be published');
+  const materialized = [];
+  for (const directory of ['.happier-plugin', '.happier-plugin-build']) {
+    const entries = await readdir(resolve(packageRoot, directory), { recursive: true, withFileTypes: true })
+      .catch((error) => {
+        if (error.code === 'ENOENT') return [];
+        throw error;
+      });
+    for (const entry of entries) {
+      if (entry.isDirectory()) continue;
+      materialized.push(relative(packageRoot, resolve(entry.parentPath ?? entry.path, entry.name)).split(sep).join('/'));
+    }
+  }
   assert.deepEqual(
-    materialized.filter((entry) => (
-      entry !== 'plugin.json'
-      && entry !== declaredDaemonEntry
-      && entry !== '.happier-daemon-outputs.json'
-      && !entry.startsWith('.happier-chunks/')
+    materialized.sort().filter((entry) => (
+      entry !== '.happier-plugin/plugin.json'
+      && `./${entry}` !== projected.entrypoints.daemon
+      && entry !== '.happier-plugin-build/.happier-daemon-outputs.json'
+      && !/^\.happier-plugin-build\/\.happier-chunks\/[^/]+\.js$/.test(entry)
     )),
     [],
     'only the projected manifest, declared daemon outputs, and publisher metadata may be materialized here',

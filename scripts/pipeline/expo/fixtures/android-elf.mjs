@@ -1,7 +1,7 @@
 import { gunzipSync } from 'node:zlib';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { writeZipFixture } from './zip.mjs';
 
 // Complete real AArch64 ELF shared objects, generated on Linux with GCC 13.3:
 // int fixture_value(void) { return 16; }
@@ -23,6 +23,10 @@ export function createAndroidAabFixture(directory, { alignment = '16k', aabPath 
   // AAPT2 XmlNode: package dev.happier.app, versionCode4242, versionName1.2.3.
   fs.writeFileSync(path.join(directory, 'base/manifest/AndroidManifest.xml'), Buffer.from('CqkBGghtYW5pZmVzdCIaEgdwYWNrYWdlGg9kZXYuaGFwcGllci5hcHAiPwoqaHR0cDovL3NjaGVtYXMuYW5kcm9pZC5jb20vYXBrL3Jlcy9hbmRyb2lkEgt2ZXJzaW9uQ29kZRoENDI0MiJACipodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvcmVzL2FuZHJvaWQSC3ZlcnNpb25OYW1lGgUxLjIuMw==', 'base64'));
   fs.writeFileSync(path.join(directory, 'BundleConfig.pb'), Buffer.from('1206120408011002', 'hex'));
-  execFileSync('zip', ['-qr', aabPath, 'base', 'BundleConfig.pb'], { cwd: directory });
+  writeZipFixture(aabPath, directory, [
+    'base/lib/arm64-v8a/libfixture.so',
+    'base/manifest/AndroidManifest.xml',
+    'BundleConfig.pb',
+  ]);
   return aabPath;
 }

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { resolveWorkflowScriptPath } from './workflow-script-flags.mjs';
+import { resolveWorkflowScriptPath, workflowNodeInvocations } from './workflow-script-flags.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
@@ -50,12 +50,10 @@ test('workflows only reference existing node script entrypoints', () => {
         ).trim();
         if (!workingDirectory || workingDirectory.includes('${{')) continue;
 
-        const re = /\bnode\s+([./A-Za-z0-9_-]+\.mjs)\b/g;
-        for (const match of step.run.matchAll(re)) {
-          const scriptRel = String(match[1] ?? '').trim();
-          if (!scriptRel || path.isAbsolute(scriptRel)) continue;
+        for (const { rawPath: scriptRel, directory } of workflowNodeInvocations(step.run, workingDirectory)) {
+          if (!/^[./A-Za-z0-9_-]+\.mjs$/.test(scriptRel) || path.isAbsolute(scriptRel)) continue;
 
-          const abs = path.join(repoRoot, resolveWorkflowScriptPath(scriptRel, workingDirectory, checkoutRoots));
+          const abs = path.join(repoRoot, resolveWorkflowScriptPath(scriptRel, directory, checkoutRoots));
           if (!fs.existsSync(abs)) {
             missing.push({ workflow: normalizePath(workflowName), script: normalizePath(scriptRel) });
           }

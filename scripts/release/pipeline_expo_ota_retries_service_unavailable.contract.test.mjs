@@ -67,6 +67,7 @@ test('expo ota reports an unknown outcome without replaying a publish after a lo
       env: {
         ...process.env,
         PATH: `${stub.binDir}:${process.env.PATH ?? ''}`,
+        npm_execpath: path.join(stub.binDir, 'pnpm'),
         // Non-interactive OTA publishes require a token; a stub value is enough because `npx` is stubbed.
         EXPO_TOKEN: 'contract-test',
         SENTRY_AUTH_TOKEN: '',

@@ -62,7 +62,12 @@ await writeFile(join(output, 'index.js'), 'export const ready = ' + policy.inclu
   // Redirect only process launch/OS admission. Dependency traversal, the real
   // package build, output validation and staged publication remain canonical.
   const native = await installWorkspaceAdmissionProcessFixture(t, root);
-  withPatchedProcessEnv(t, { ...native.env, HAPPIER_STACK_REPO_DIR: root, HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR: null });
+  // Give the isolated worker enough memory independently of the AUTO host's load.
+  await native.setMemoryObservation?.({ availableMemoryKiB: 70 * 1024 ** 2, totalMemoryKiB: 70 * 1024 ** 2 });
+  const removedRunnerKeys = Object.fromEntries(Object.keys(process.env)
+    .filter(key => !Object.hasOwn(native.env, key)).map(key => [key, null]));
+  withPatchedProcessEnv(t, { ...removedRunnerKeys, ...native.env,
+    HAPPIER_STACK_REPO_DIR: root, HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR: null });
   assert.equal(existsSync(join(protocol, 'dist/index.js')), false);
   await preparePerfSourceDependencies('candidate', root, t.signal, true);
   assert.equal((await import(pathToFileURL(join(driver, 'driver.mjs')).href)).ready, true);

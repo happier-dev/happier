@@ -25,6 +25,8 @@ test('local release delegates an already-materialized exact candidate to hosted 
   executable(join(bin, 'git'), `#!/bin/sh
 set -eu
 echo "git $*" >> ${JSON.stringify(log)}
+if [ "$1" = rev-parse ] && [ "$2" = --is-inside-work-tree ]; then printf 'true\n'; exit 0; fi
+if [ "$1" = --no-optional-locks ] && [ "$2" = status ] && [ "$3" = --porcelain=v1 ]; then exit 0; fi
 if [ "$1" = diff ] && [ "$2" = --cached ]; then exit 0; fi
 if [ "$1" = rev-parse ] && [ "$2" = --abbrev-ref ]; then printf 'dev\n'; exit 0; fi
 if [ "$1" = ls-remote ] && [ "$3" = refs/heads/v0.3 ]; then printf '${DEV_SOURCE_SHA}\trefs/heads/v0.3\n'; exit 0; fi
@@ -77,8 +79,8 @@ exit 0
     assert.match(commands, /-f deploy_targets=server,server_runner/);
     assert.match(commands, /-f validation_profile=integrated/);
     assert.doesNotMatch(commands, /-f checks_profile=/, 'the public validation profile must own check depth');
-    assert.doesNotMatch(commands, /git ls-remote origin refs\/heads\/dev/, 'resume must revalidate the approved candidate SHA rather than substitute the advanced branch tip');
-    assert.match(commands, new RegExp(`git fetch --no-tags --depth=1 origin ${DEV_SOURCE_SHA}`));
+    assert.doesNotMatch(commands, /git ls-remote origin refs\/heads\/(?:dev|v0\.3)/, 'resume must revalidate the approved candidate SHA rather than substitute the advanced branch tip');
+    assert.match(commands, new RegExp(`^git fetch .*\\borigin ${DEV_SOURCE_SHA}$`, 'm'));
     assert.match(commands, new RegExp(`-f authorized_promotion_source_sha=${DEV_SOURCE_SHA}`));
     assert.match(commands, new RegExp(`-f workflow_control_sha=${WORKFLOW_CONTROL_SHA}`));
     assert.match(commands, /-f hmaint_operation_id=rel_hosted_20260809/);
@@ -106,11 +108,13 @@ test('local release keeps its script-owned release-control corridor clean even w
 set -eu
 echo "git $*" >> ${JSON.stringify(log)}
 if [ "$1" = rev-parse ] && [ "$2" = --is-inside-work-tree ]; then printf 'true\\n'; exit 0; fi
-if [ "$1" = status ] && [ "$2" = --porcelain=v1 ]; then printf '%s\\n' "\${HAPPIER_TEST_GIT_STATUS:-}"; exit 0; fi
+if [ "$1" = --no-optional-locks ] && [ "$2" = status ] && [ "$3" = --porcelain=v1 ]; then printf '%s\\n' "\${HAPPIER_TEST_GIT_STATUS:-}"; exit 0; fi
 if [ "$1" = ls-remote ] && [ "$3" = refs/heads/v0.3 ]; then printf '${DEV_SOURCE_SHA}\\trefs/heads/v0.3\\n'; exit 0; fi
 if [ "$1" = fetch ]; then exit 0; fi
 if [ "$1" = cat-file ]; then exit 0; fi
 if [ "$1" = rev-parse ] && [ "$2" = FETCH_HEAD ]; then printf '${DEV_SOURCE_SHA}\\n'; exit 0; fi
+if [ "$1" = rev-parse ] && [ "$2" = --is-shallow-repository ]; then printf 'false\\n'; exit 0; fi
+if [ "$1" = merge-base ] && [ "$2" = --is-ancestor ]; then [ "$3" = "$4" ]; exit $?; fi
 echo "unexpected git call: $*" >&2; exit 2
 `);
 
@@ -236,12 +240,16 @@ test('local production release defaults its hosted dispatch to the stable profil
   executable(join(bin, 'git'), `#!/bin/sh
 set -eu
 echo "git $*" >> ${JSON.stringify(log)}
+if [ "$1" = rev-parse ] && [ "$2" = --is-inside-work-tree ]; then printf 'true\n'; exit 0; fi
+if [ "$1" = --no-optional-locks ] && [ "$2" = status ] && [ "$3" = --porcelain=v1 ]; then exit 0; fi
 if [ "$1" = diff ] && [ "$2" = --cached ]; then exit 0; fi
 if [ "$1" = rev-parse ] && [ "$2" = --abbrev-ref ]; then printf 'dev\n'; exit 0; fi
 if [ "$1" = ls-remote ] && [ "$3" = refs/heads/preview ]; then printf '${PREVIEW_SOURCE_SHA}\trefs/heads/preview\n'; exit 0; fi
 if [ "$1" = fetch ]; then exit 0; fi
 if [ "$1" = cat-file ]; then exit 0; fi
 if [ "$1" = rev-parse ] && [ "$2" = FETCH_HEAD ]; then printf '${PREVIEW_SOURCE_SHA}\n'; exit 0; fi
+if [ "$1" = rev-parse ] && [ "$2" = --is-shallow-repository ]; then printf 'false\n'; exit 0; fi
+if [ "$1" = merge-base ] && [ "$2" = --is-ancestor ]; then [ "$3" = "$4" ]; exit $?; fi
 echo "unexpected git call: $*" >&2; exit 2
 `);
   executable(join(bin, 'gh'), `#!/bin/sh
@@ -423,11 +431,14 @@ test('detached local dispatch consumes the complete target-owned dry-run transpo
   executable(join(bin, 'git'), `#!/bin/sh
 set -eu
 if [ "$1" = rev-parse ] && [ "$2" = --is-inside-work-tree ]; then printf 'true\\n'; exit 0; fi
-if [ "$1" = status ] || [ "$1" = diff ]; then exit 0; fi
+if [ "$1" = --no-optional-locks ] && [ "$2" = status ] && [ "$3" = --porcelain=v1 ]; then exit 0; fi
+if [ "$1" = diff ] && [ "$2" = --cached ]; then exit 0; fi
 if [ "$1" = rev-parse ] && [ "$2" = --abbrev-ref ]; then printf 'HEAD\\n'; exit 0; fi
 if [ "$1" = ls-remote ]; then printf '%s\\t%s\\n' "\${HAPPIER_TEST_SOURCE_SHA}" "$3"; exit 0; fi
 if [ "$1" = fetch ] || [ "$1" = cat-file ]; then exit 0; fi
 if [ "$1" = rev-parse ] && [ "$2" = FETCH_HEAD ]; then printf '%s\\n' "\${HAPPIER_TEST_SOURCE_SHA}"; exit 0; fi
+if [ "$1" = rev-parse ] && [ "$2" = --is-shallow-repository ]; then printf 'false\\n'; exit 0; fi
+if [ "$1" = merge-base ] && [ "$2" = --is-ancestor ]; then [ "$3" = "$4" ]; exit $?; fi
 exit 2
 `);
   executable(join(bin, 'gh'), `#!${process.execPath}
@@ -463,7 +474,7 @@ fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify(process.argv.slice(2
       assert.equal(plan.hostedDispatch.inputs.validation_profile, environment === 'preview' ? 'integrated' : 'stable');
       assert.equal(plan.hostedDispatch.inputs.authorized_promotion_source_sha, DEV_SOURCE_SHA);
       const grantArgs = [...args, '--release-profile', 'integrated',
-        '--include-validation-suites', 'binary-smoke', '--waive-validation-suites', 'source-contracts',
+        '--include-validation-suites', 'binary-smoke', '--waive-validation-suites', 'session-continuity',
         '--approve-public-sdk-release', 'true', '--plugin-sdk-ready', 'true',
         '--plugin-sdk-api-classification', 'compatible', '--plugin-sdk-migration-notes', '2026-11-01.1',
         '--sdk-auth-readiness', 'waived', '--sdk-auth-waiver', 'approved-auth-review',
@@ -472,6 +483,8 @@ fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify(process.argv.slice(2
       const grantResult = spawnSync(process.execPath, [...grantArgs, '--dry-run', '--json'], { cwd: repoRoot, env, encoding: 'utf8' });
       assert.equal(grantResult.status, 0, grantResult.stderr);
       const grantPlan = JSON.parse(grantResult.stdout);
+      assert.equal(grantPlan.hostedDispatch.inputs.include_validation_suites, 'binary-smoke');
+      assert.equal(grantPlan.hostedDispatch.inputs.waive_validation_suites, 'session-continuity');
       const replayPath = join(root, 'approved-replay.json');
       const priorGrant = structuredClone(grantPlan);
       priorGrant.hostedDispatch.inputs.ci_run_id = '455';

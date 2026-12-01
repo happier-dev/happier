@@ -11,13 +11,19 @@ async function read(relativePath) {
 test('the Iroh package owns one pinned Rust command and existing CI consumes it', async () => {
   const packageJson = JSON.parse(await read('packages/iroh-native/package.json'));
   const workflow = await read('.github/workflows/tests.yml');
+  const wasmBindgenAction = await read('.github/actions/install-ci-wasm-bindgen/action.yml');
+  const rustLock = await read('packages/iroh-native/rust/Cargo.lock');
   assert.match(packageJson.scripts['test:rust:local'], /cargo test --locked[\s\S]*--workspace --all-targets/u);
   assert.match(
     packageJson.scripts['test:rust:local'],
     /cargo test --locked[\s\S]*-p happier-iroh-core --all-targets --features test-relay-fixture/u,
   );
   assert.match(packageJson.scripts['test:rust:local'], /verify-browser-iroh-wasm\.mjs/u);
-  assert.match(workflow, /cargo install wasm-bindgen-cli[\s\S]*Run the canonical pinned Rust suite[\s\S]*pnpm --filter @happier-dev\/iroh-native run test:rust/u);
+  assert.match(workflow, /uses: \.\/\.github\/actions\/install-ci-wasm-bindgen[\s\S]*Run the canonical pinned Rust suite[\s\S]*pnpm --filter @happier-dev\/iroh-native run test:rust/u);
+  assert.match(wasmBindgenAction, /cargo install wasm-bindgen-cli --version "\$WASM_BINDGEN_VERSION" --locked/u);
+  const lockedVersion = rustLock.match(/name = "wasm-bindgen"\nversion = "([^"]+)"/u)?.[1];
+  assert.ok(lockedVersion);
+  assert.equal(wasmBindgenAction.match(/WASM_BINDGEN_VERSION: '([^']+)'/u)?.[1], lockedVersion);
 });
 
 test('CLI native release matrix builds and loads the Iroh addon from the packaged payload', async () => {

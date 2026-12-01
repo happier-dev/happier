@@ -96,6 +96,7 @@ test('expo ota update passes the canonical EAS build-profile env that affects fi
       cwd: repoRoot,
       env: {
         ...buildCleanEnv(),
+        npm_execpath: path.join(stub.binDir, 'pnpm'),
         PATH: `${stub.binDir}:${process.env.PATH ?? ''}`,
       },
       encoding: 'utf8',
@@ -135,6 +136,7 @@ test('expo ota update passes identity env for publicdev without forcing internal
       cwd: repoRoot,
       env: {
         ...buildCleanEnv(),
+        npm_execpath: path.join(stub.binDir, 'pnpm'),
         PATH: `${stub.binDir}:${process.env.PATH ?? ''}`,
       },
       encoding: 'utf8',
@@ -178,6 +180,7 @@ test('expo ota update forwards an explicit maintenance runtime version when requ
       cwd: repoRoot,
       env: {
         ...buildCleanEnv(),
+        npm_execpath: path.join(stub.binDir, 'pnpm'),
         PATH: `${stub.binDir}:${process.env.PATH ?? ''}`,
       },
       encoding: 'utf8',

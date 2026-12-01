@@ -237,9 +237,6 @@ jobs:
           INPUT_PUBLISH_CLI: ${{ inputs.publish_cli }}
           INPUT_PUBLISH_STACK: ${{ inputs.publish_stack }}
           INPUT_PUBLISH_SERVER: ${{ inputs.publish_server }}
-          INPUT_CLI_VERSION: ${{ inputs.cli_version }}
-          INPUT_STACK_VERSION: ${{ inputs.stack_version }}
-          INPUT_SERVER_VERSION: ${{ inputs.server_version }}
           INPUT_PUBLISH_PLUGIN_SDK: ${{ inputs.publish_plugin_sdk }}
           INPUT_PUBLISH_PLUGINS: ${{ inputs.publish_plugins }}
           INPUT_PUBLISH_SDK: ${{ inputs.publish_sdk }}
@@ -254,9 +251,6 @@ jobs:
             --publish-cli "$INPUT_PUBLISH_CLI" \
             --publish-stack "$INPUT_PUBLISH_STACK" \
             --publish-server "$INPUT_PUBLISH_SERVER" \
-            --cli-version "$INPUT_CLI_VERSION" \
-            --stack-version "$INPUT_STACK_VERSION" \
-            --server-version "$INPUT_SERVER_VERSION" \
             --publish-plugin-sdk "$INPUT_PUBLISH_PLUGIN_SDK" \
             --publish-plugins "$INPUT_PUBLISH_PLUGINS" \
             --publish-sdk "$INPUT_PUBLISH_SDK" \
@@ -343,9 +337,6 @@ jobs:
           INPUT_PUBLISH_CLI: ${{ inputs.publish_cli }}
           INPUT_PUBLISH_STACK: ${{ inputs.publish_stack }}
           INPUT_PUBLISH_SERVER: ${{ inputs.publish_server }}
-          INPUT_CLI_VERSION: ${{ inputs.cli_version }}
-          INPUT_STACK_VERSION: ${{ inputs.stack_version }}
-          INPUT_SERVER_VERSION: ${{ inputs.server_version }}
           INPUT_PUBLISH_PLUGIN_SDK: ${{ inputs.publish_plugin_sdk }}
           INPUT_PUBLISH_PLUGINS: ${{ inputs.publish_plugins }}
           INPUT_PUBLISH_SDK: ${{ inputs.publish_sdk }}
@@ -360,9 +351,6 @@ jobs:
             --publish-cli "$INPUT_PUBLISH_CLI" \
             --publish-stack "$INPUT_PUBLISH_STACK" \
             --publish-server "$INPUT_PUBLISH_SERVER" \
-            --cli-version "$INPUT_CLI_VERSION" \
-            --stack-version "$INPUT_STACK_VERSION" \
-            --server-version "$INPUT_SERVER_VERSION" \
             --publish-plugin-sdk "$INPUT_PUBLISH_PLUGIN_SDK" \
             --publish-plugins "$INPUT_PUBLISH_PLUGINS" \
             --publish-sdk "$INPUT_PUBLISH_SDK" \

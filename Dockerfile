@@ -301,7 +301,8 @@ const path = require('path');
 
 const repoRootDir = process.cwd();
 const nodeModulesDir = path.join(repoRootDir, 'node_modules');
-const keepEntries = new Set(['.bin']);
+// Prisma writes its generated default client next to the installed @prisma/client scope.
+const keepEntries = new Set(['.bin', '.prisma']);
 const visitedPackageJsonPaths = new Set();
 const workspacePackageJsonPaths = new Map([
   ['@happier-dev/server', path.join(repoRootDir, 'apps/server/package.json')],
@@ -434,6 +435,9 @@ COPY --from=server-runtime --chown=node:node /repo/apps/server /repo/apps/server
 COPY --from=server-runtime --chown=node:node /repo/packages/agents /repo/packages/agents
 COPY --from=server-runtime --chown=node:node /repo/packages/brand /repo/packages/brand
 COPY --from=server-runtime --chown=node:node /repo/packages/cli-common /repo/packages/cli-common
+COPY --from=server-runtime --chown=node:node /repo/packages/databases /repo/packages/databases
+COPY --from=server-runtime --chown=node:node /repo/packages/deployment-protocol /repo/packages/deployment-protocol
+COPY --from=server-runtime --chown=node:node /repo/packages/deployments /repo/packages/deployments
 COPY --from=server-runtime --chown=node:node /repo/packages/iroh-native /repo/packages/iroh-native
 COPY --from=server-runtime --chown=node:node /repo/packages/peer-mediation /repo/packages/peer-mediation
 COPY --from=server-runtime --chown=node:node /repo/packages/peer-transport /repo/packages/peer-transport

@@ -149,8 +149,9 @@ test("server images share the production dependency closure and retain their dec
       name: "@img/sharp-linux-x64", version: "0.35.5",
     });
     const nativeAddon = path.join(fixtureRoot, "apps/server/node_modules/@img/sharp-linux-x64/runtime.node");
-    const generatedEngine = path.join(fixtureRoot, "node_modules/.prisma/client/query-engine.node");
-    for (const file of [nativeAddon, generatedEngine]) {
+    // The hoisted default Prisma client loads its generated WASM compiler from .prisma.
+    const queryCompiler = path.join(fixtureRoot, "node_modules/.prisma/client/query_compiler_fast_bg.wasm-base64.js");
+    for (const file of [nativeAddon, queryCompiler]) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, "runtime-output");
     }
@@ -174,7 +175,7 @@ test("server images share the production dependency closure and retain their dec
     assert.equal(fs.existsSync(path.join(fixtureRoot, "node_modules/@huggingface/transformers")), false);
     assert.equal(fs.existsSync(path.join(fixtureRoot, "node_modules/@happier-dev/cli")), false);
     assert.equal(fs.existsSync(path.join(fixtureRoot, "apps/server/node_modules/sharp/package.json")), true);
-    for (const file of [nativeAddon, generatedEngine]) assert.equal(fs.readFileSync(file, "utf8"), "runtime-output");
+    for (const file of [nativeAddon, queryCompiler]) assert.equal(fs.readFileSync(file, "utf8"), "runtime-output");
     assert.equal(fs.existsSync(path.join(fixtureRoot, "node_modules/redis-memory-server/package.json")), false);
     assert.equal(fs.existsSync(path.join(fixtureRoot, "node_modules/extract-zip/package.json")), false);
     for (const name of visited) {

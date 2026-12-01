@@ -1255,6 +1255,10 @@ jobs:
       publish_rolling: false
 
   verify_cli_candidate:
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
     name: Verify cli immutable candidate
     if: ${{ always() && needs.plan.result == 'success' && needs.prepare_release_candidate.result == 'success' && needs.publish_cli_binaries.result == 'success' }}
     needs: [plan, prepare_release_candidate, publish_cli_binaries]
@@ -1283,6 +1287,10 @@ jobs:
       waive_validation_suites: ${{ inputs.waive_validation_suites }}
 
   verify_stack_candidate:
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
     name: Verify stack immutable candidate
     if: ${{ always() && needs.plan.result == 'success' && needs.prepare_release_candidate.result == 'success' && needs.publish_hstack_binaries.result == 'success' }}
     needs: [plan, prepare_release_candidate, publish_hstack_binaries]
@@ -1311,6 +1319,10 @@ jobs:
       waive_validation_suites: ${{ inputs.waive_validation_suites }}
 
   verify_server_candidate:
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
     name: Verify server immutable candidate
     if: ${{ always() && needs.plan.result == 'success' && needs.prepare_release_candidate.result == 'success' && needs.publish_server_runtime.result == 'success' }}
     needs: [plan, prepare_release_candidate, publish_server_runtime]
@@ -1339,6 +1351,10 @@ jobs:
       waive_validation_suites: ${{ inputs.waive_validation_suites }}
 
   verify_runner_candidate:
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
     name: Verify runner immutable candidate
     if: ${{ always() && needs.plan.result == 'success' && needs.prepare_release_candidate.result == 'success' && needs.publish_runner_binaries.result == 'success' }}
     needs: [plan, prepare_release_candidate, publish_runner_binaries]
@@ -1367,6 +1383,10 @@ jobs:
       waive_validation_suites: ${{ inputs.waive_validation_suites }}
 
   verify_ui_web_candidate:
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
     name: Verify ui_web immutable candidate
     if: ${{ always() && needs.plan.result == 'success' && needs.prepare_release_candidate.result == 'success' && needs.publish_ui_web.result == 'success' }}
     needs: [plan, prepare_release_candidate, publish_ui_web]
@@ -1643,6 +1663,10 @@ jobs:
           gh api "${args[@]}" --jq '.commit.html_url' | tee -a "$GITHUB_STEP_SUMMARY"
 
   release_verify:
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
     name: Release Verification (release-verify.yml)
     needs: [resolve_resume, plan, release_admission, prepare_release_candidate, verify_release_candidates, deploy_plan, deploy_ui, deploy_server, deploy_website, deploy_docs, publish_hstack_binaries, publish_runner_binaries, promote_cli_binaries, promote_hstack_binaries, promote_runner_binaries, promote_server_runtime, promote_ui_web, publish_docker, publish_npm, publish_server_runtime, publish_ui_web, publish_cli_binaries, publish_homebrew_tap]
     if: ${{ always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan.result == 'success' && needs.release_admission.result == 'success' && needs.prepare_release_candidate.result == 'success' && inputs.dry_run != true && needs.resolve_resume.result == 'success' && needs.verify_release_candidates.result == 'success' && (needs.promote_cli_binaries.result == 'success' || (needs.promote_cli_binaries.result == 'skipped' && (needs.plan.outputs.publish_cli_binaries_needed != 'true' || needs.resolve_resume.outputs.cli_rolling_complete == 'true'))) && (needs.promote_hstack_binaries.result == 'success' || (needs.promote_hstack_binaries.result == 'skipped' && (needs.plan.outputs.publish_stack != 'true' || needs.resolve_resume.outputs.stack_rolling_complete == 'true'))) && (needs.promote_server_runtime.result == 'success' || (needs.promote_server_runtime.result == 'skipped' && (needs.plan.outputs.publish_server_runtime_needed != 'true' || needs.resolve_resume.outputs.server_rolling_complete == 'true'))) && (needs.promote_runner_binaries.result == 'success' || (needs.promote_runner_binaries.result == 'skipped' && (needs.plan.outputs.publish_runner_binaries_needed != 'true' || needs.resolve_resume.outputs.runner_rolling_complete == 'true'))) && (needs.promote_ui_web.result == 'success' || (needs.promote_ui_web.result == 'skipped' && (needs.plan.outputs.publish_ui_web_needed != 'true' || needs.resolve_resume.outputs.ui_web_rolling_complete == 'true'))) && (needs.deploy_ui.result == 'success' || needs.deploy_ui.result == 'skipped') && (needs.deploy_server.result == 'success' || needs.deploy_server.result == 'skipped') && (needs.deploy_website.result == 'success' || needs.deploy_website.result == 'skipped') && (needs.deploy_docs.result == 'success' || needs.deploy_docs.result == 'skipped') && (needs.publish_docker.result == 'success' || needs.publish_docker.result == 'skipped') && (needs.publish_npm.result == 'success' || needs.publish_npm.result == 'skipped') && (needs.deploy_plan.outputs.deploy_ui_requested != 'true' || needs.deploy_ui.result == 'success' || needs.deploy_plan.outputs.deploy_ui_resume_complete == 'true') }}

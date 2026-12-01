@@ -76,7 +76,8 @@ Module._load = function (id, ...rest) {
 printf '%s\\n' "$ACTOOL_EXECUTABLE"
 `, { mode: 0o755 });
   fs.symlinkSync(realActool, resolve(bin, 'actool'));
-  fs.writeFileSync(resolve(bin, 'pnpm'), `#!/bin/sh
+  const pnpmPath = resolve(bin, 'pnpm');
+  fs.writeFileSync(pnpmPath, `#!/bin/sh
 if [ "$1" = --version ]; then printf '12.14.0\\n'; exit 0; fi
 if [ "$1" = run ] || [ "$1" = --silent ]; then exit 0; fi
 [ "$1" = exec ] && shift
@@ -94,6 +95,7 @@ exec actool "--compile" "path with spaces" "quote' dollar$" "$2"
     const env = {
       ...process.env,
       PATH: `${bin}:${process.env.PATH ?? ''}`,
+      npm_execpath: pnpmPath,
       RUNNER_TEMP: temp,
       ACTOOL_EXECUTABLE: realActool,
       ACTOOL_CAPTURE: capture,

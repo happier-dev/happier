@@ -109,19 +109,17 @@ test('release-verify computes published relay predecessor with explicit boolean 
   );
 });
 
-test('release-verify workflow supports dev channel and maps installer channel per release lane', async () => {
+test('release-verify dispatch maps each supported release channel to its installer channel', async () => {
   const raw = await readFile(join(repoRoot, '.github', 'workflows', 'release-verify.yml'), 'utf8');
+  const workflow = YAML.parse(raw);
+  const expectedChannels = { alpha: 'alpha', dev: 'dev', preview: 'preview', production: 'stable' };
+  const expression = workflow.jobs.verify.with.installers_channel.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
+  const installerChannel = Function('inputs', `return (${expression});`);
 
-  assert.match(
-    raw,
-    /options:\n(?:\s+- .*\n)*\s+- dev\n(?:\s+- .*\n)*\s+- preview\n(?:\s+- .*\n)*\s+- production/m,
-    'release-verify workflow_dispatch should allow dev/preview/production channels',
-  );
-  assert.match(
-    raw,
-    /installers_channel:\s*\$\{\{\s*inputs\.channel == 'production' && 'stable' \|\| inputs\.channel == 'dev' && 'dev' \|\| 'preview'\s*\}\}/,
-    'release-verify should map production->stable, dev->dev, preview->preview when forwarding installer channel',
-  );
+  assert.deepEqual(workflow.on.workflow_dispatch.inputs.channel.options.toSorted(), Object.keys(expectedChannels).toSorted());
+  for (const [channel, expected] of Object.entries(expectedChannels)) {
+    assert.equal(installerChannel({ channel }), expected, channel);
+  }
 });
 
 test('release-verify forwards real platform and service validation from the resolved profile', async () => {

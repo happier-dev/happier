@@ -124,11 +124,10 @@ test('install.ps1 semver-sorts rolling assets and keeps default asset patterns c
     /function Get-ReleaseAssetVersionSortKey\s*\{[\s\S]*stable[\s\S]*preview[\s\S]*dev/i,
     'expected install.ps1 to build a semantic sort key that preserves stable/preview/dev prerelease ordering',
   );
-  assert.match(
-    raw,
-    /function Resolve-InstallerDefaultVersionPattern\s*\{[\s\S]*preview[\s\S]*-preview[\s\S]*publicdev[\s\S]*-dev/i,
-    'expected install.ps1 to derive the default rolling version pattern from the selected channel',
-  );
+  const defaultPattern = extractPowerShellBlock(raw, 'function Resolve-InstallerDefaultVersionPattern');
+  assert.match(defaultPattern, /if \(\$Channel -eq 'preview' -or \$Channel -eq 'alpha'\) \{\s*return "\[\^-\]\+-\$\{Channel\}/i);
+  assert.match(defaultPattern, /if \(\$Channel -eq 'publicdev'\) \{\s*return '\[\^-\]\+-dev/i);
+  assert.match(defaultPattern, /return '\[\^-\]\+'\s*\}$/i);
   assert.match(
     raw,
     /function Resolve-InstallerRequestedVersionPattern\s*\{[\s\S]*Resolve-InstallerDefaultVersionPattern/i,

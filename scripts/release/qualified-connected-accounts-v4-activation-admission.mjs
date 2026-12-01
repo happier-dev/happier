@@ -99,8 +99,8 @@ export const QUALIFIED_CONNECTED_ACCOUNTS_V4_ROLLBACK_SUPPORT = Object.freeze([
         content: 'export async function startPublicManagedProviderRuntime',
       }),
       Object.freeze({
-        path: 'apps/cli/src/daemon/startup/startDaemonSessionControlRuntime.ts',
-        content: "'sessionDemand' as const,",
+        path: 'apps/cli/src/daemon/agentRuntime/invocationServices.ts',
+        content: "reason: 'sessionDemand' as const,",
       }),
       Object.freeze({
         path: 'apps/cli/src/providers/lifecycle/managedEndpointRecovery.ts',

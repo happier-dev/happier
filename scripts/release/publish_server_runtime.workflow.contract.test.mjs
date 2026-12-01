@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import { listPublicReleaseChannelInputLabels } from '../pipeline/release/lib/public-release-rings.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
@@ -37,11 +38,14 @@ test('publish-server-runtime workflow publishes rolling server-preview tag via r
   assert.match(finalizeRun, /--prepared-artifacts/);
 });
 
-test('publish-server-runtime supports dev and resolves auto source_ref from the selected channel', async () => {
+test('publish-server-runtime supports every public release channel and resolves auto source_ref from the selected channel', async () => {
   const raw = await loadWorkflow('publish-server-runtime.yml');
   const parsed = YAML.parse(raw);
 
-  assert.deepEqual(parsed.on.workflow_dispatch.inputs.channel.options, ['preview', 'dev', 'stable']);
+  assert.deepEqual(
+    [...parsed.on.workflow_dispatch.inputs.channel.options].sort(),
+    listPublicReleaseChannelInputLabels().sort(),
+  );
   assert.match(raw, /node scripts\/pipeline\/release\/resolve-public-release-channel-meta\.mjs/);
   assert.match(raw, /id:\s*channel_meta/);
   const sourceCheckout = parsed.jobs.prepare.steps.find((step) => step.name === 'Checkout exact source as inert data');

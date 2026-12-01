@@ -162,7 +162,10 @@ function trustedCheckouts(job) {
 }
 
 function publicReadJob(workflow, job) {
-  return readOnly(job.permissions ?? workflow.permissions) && onlyBuiltinToken(workflow, job)
+  const permissions = job.permissions ?? workflow.permissions;
+  return readOnly(permissions) && Object.entries(permissions).every(([scope, value]) => (
+    value === 'none' || ['actions', 'contents', 'issues'].includes(scope)
+  )) && onlyBuiltinToken(workflow, job)
     && (job.steps ?? []).filter((step) => actionName(step.uses) === 'actions/checkout')
       .every((step) => step.with?.['persist-credentials'] === false);
 }
@@ -207,9 +210,6 @@ const exceptions = {
       && (job.permissions ?? workflow.permissions)?.issues === 'write' && job.steps.filter((step) => actionName(step.uses) === 'actions/checkout')
         .every((step) => step.with?.ref === '${{ github.event.repository.default_branch }}' && step.with?.['persist-credentials'] === false),
   },
-  'nightly-dev.yml/snapshot_source_issues': { rules: ['actor-admission'], reason: 'Public issue snapshot with read-only built-in token.', matches: publicReadJob },
-  'nightly-dev.yml/prepare_release_candidate': { rules: ['actor-admission'], reason: 'Public source preparation with an explicit read-only built-in token.', matches: publicReadJob },
-  'nightly-dev.yml/verify_source_ci': { rules: ['actor-admission'], reason: 'Public exact-source CI evidence read.', matches: publicReadJob },
   'nightly-dev.yml/advance_source_issues_to_dev': {
     rules: ['actor-admission'], reason: 'Nightly trusted-control bookkeeping writes only issue stage facts.',
     matches: (workflow, job) => !hasSecrets({ env: workflow.env, job }) && job.environment === undefined
@@ -227,9 +227,6 @@ const exceptions = {
         .every((step) => step.with?.ref === undefined && step.with?.['persist-credentials'] === false)
       && job.steps.filter((step) => step.run).every((step) => String(step.run).includes('scripts/pipeline/github/reconcile-issue-stage.mjs advance')),
   },
-  'release-source-validation.yml/ci': { rules: ['actor-admission'], reason: 'Public exact-source CI verification with a read-only token.', matches: publicReadJob },
-  'release-verify.yml/verify_candidate_identity': { rules: ['actor-admission'], reason: 'Public signed candidate verification with a read-only token.', matches: publicReadJob },
-  'resolve-release-resume.yml/resolve': { rules: ['actor-admission'], reason: 'Public prior-run and digest verification with a read-only token.', matches: publicReadJob },
   'perf-comment-v0-3.yml/comment': {
     rules: ['trusted-control', 'actor-admission'],
     reason: 'Owner W2 (2026-11-18): report-only sticky PR comment from trusted default-branch control; the head run identity only selects the open pull request, and its artifact is read as data.',
@@ -331,7 +328,7 @@ async function securityViolations(workflows, rule, options = {}) {
       // Local callees are inspected in this same suite and own their admission.
       // An external workflow is opaque here and cannot inherit that exemption.
       const inspectedCallee = typeof job.uses === 'string' && job.uses.startsWith('./.github/workflows/');
-      if (rule === 'actor-admission' && exposed && !allowed && !candidateReadToken
+      if (rule === 'actor-admission' && exposed && !allowed && !candidateReadToken && !publicReadJob(workflow, job)
         && !inspectedCallee && !guardedByActor(jobs, id)) {
         violations.push(`${label}: credential-bearing job has no required actor guard`);
       }
@@ -377,7 +374,7 @@ test('publisher action recursion rejects local action paths outside the reposito
   }
 });
 
-test('publisher action recursion visits aliased local-action cycles once', async () => {
+test('publisher action recursion visits aliased local-action cycles once, including a trusted checkout subdirectory', async () => {
   const repositoryRoot = await mkdtemp(join(tmpdir(), 'publisher-action-cycle-'));
   await mkdir(join(repositoryRoot, 'actions', 'a'), { recursive: true });
   await mkdir(join(repositoryRoot, 'actions', 'b'), { recursive: true });
@@ -402,9 +399,16 @@ test('publisher action recursion visits aliased local-action cycles once', async
 
   try {
     const externalUses = await collectPublisherExternalActionUses({
-      jobs: { publish: { steps: [{ uses: './actions/a' }] } },
+      jobs: { publish: { steps: [
+        {
+          uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262',
+          with: { repository: '${{ job.workflow_repository }}', ref: '${{ job.workflow_sha }}', path: 'trusted-control' },
+        },
+        { uses: './trusted-control/actions/a' },
+      ] } },
     }, { repositoryRoot });
     assert.deepEqual(externalUses.sort(), [
+      'actions/checkout@11d5960a326750d5838078e36cf38b85af677262',
       'example/a@1111111111111111111111111111111111111111',
       'example/b@2222222222222222222222222222222222222222',
     ]);
@@ -609,6 +613,30 @@ function compliantFixture() {
     },
   }]]);
 }
+
+test('built-in read-only token use requires ephemeral checkout and no secret access', async () => {
+  const file = 'workflow-public-read.yml';
+  const fixture = new Map([[file, { jobs: { read: {
+    permissions: { contents: 'read', actions: 'read' },
+    steps: [{
+      uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262',
+      with: { 'persist-credentials': false },
+    }, { env: { GH_TOKEN: '${{ github.token }}' }, run: 'gh run list' }],
+  } } }]]);
+  assert.deepEqual(await securityViolations(fixture, 'actor-admission'), []);
+  for (const mutate of [
+    (job) => { job.permissions.contents = 'write'; },
+    (job) => { job.permissions.packages = 'read'; },
+    (job) => { delete job.steps[0].with['persist-credentials']; },
+    (job) => { job.steps[1].env.GH_TOKEN = '${{ secrets.READ_TOKEN }}'; },
+  ]) {
+    const changed = structuredClone(fixture);
+    mutate(changed.get(file).jobs.read);
+    assert.deepEqual(await securityViolations(changed, 'actor-admission'), [
+      `${file}/read: credential-bearing job has no required actor guard`,
+    ]);
+  }
+});
 
 test('security mutation fixtures reject each broken trust boundary and accept the legitimate publisher', async () => {
   const fixture = compliantFixture();

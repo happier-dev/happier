@@ -82,7 +82,8 @@ else process.exit(1);
   for (const command of ['ditto', 'xcrun']) {
     writeFileSync(join(bin, command), '#!/usr/bin/env node\nprocess.exit(0);\n', { mode: 0o755 });
   }
-  writeFileSync(join(bin, 'pnpm'), `#!/usr/bin/env node
+  const pnpmPath = join(bin, 'pnpm');
+  writeFileSync(pnpmPath, `#!/usr/bin/env node
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const args = process.argv.slice(2);
@@ -100,6 +101,7 @@ process.stdout.write(${JSON.stringify(`Signature: ${signature}\n`)});
     env: {
       ...process.env,
       PATH: `${bin}:${process.env.PATH ?? ''}`,
+      npm_execpath: pnpmPath,
       RUNNER_TEMP: join(root, 'tmp'),
       TAURI_SIGNING_PRIVATE_KEY: 'opaque-key',
       TAURI_PRIVATE_KEY: 'legacy-key',

@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { readAndroidAabMetadata } from './read-android-aab-metadata.mjs';
+import { writeZipFixture } from './fixtures/zip.mjs';
 
 // Fixture follows Android AAPT2 Resources.proto, XmlNode field 1 / XmlElement
 // fields 3+4 / XmlAttribute fields 1+2+3+6 / Item field 7 / Primitive field 6.
@@ -40,7 +40,7 @@ export function archiveFixture(t, bytes = manifest()) {
   mkdirSync(path.join(dir, 'base', 'manifest'), { recursive: true });
   writeFileSync(path.join(dir, 'base', 'manifest', 'AndroidManifest.xml'), bytes);
   const aabPath = path.join(dir, 'fixture.aab');
-  execFileSync('zip', ['-q', aabPath, 'base/manifest/AndroidManifest.xml'], { cwd: dir });
+  writeZipFixture(aabPath, dir, ['base/manifest/AndroidManifest.xml']);
   return aabPath;
 }
 

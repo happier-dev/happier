@@ -256,6 +256,7 @@ test('malicious branch and release inputs remain opaque publisher arguments', ()
       INPUT_ALLOW_RESET: 'false',
       INPUT_CONFIRM: 'promote main from safe',
       INPUT_DRY_RUN: 'true',
+      INPUT_PRESERVE_TARGET_DESCENDANT: 'false',
     },
   });
 

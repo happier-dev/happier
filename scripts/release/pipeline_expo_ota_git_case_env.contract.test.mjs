@@ -100,6 +100,7 @@ function runExpoOtaUpdateWithStubbedCommands({
       env: {
         ...process.env,
         PATH: `${stub.binDir}:${process.env.PATH ?? ''}`,
+        npm_execpath: path.join(stub.binDir, 'pnpm'),
         EXPO_TOKEN: '',
         // Keep the contract test hermetic: when SENTRY_AUTH_TOKEN is set in the outer environment
         // (for example from Keychain-loaded pipeline secrets), ota-update will attempt a best-effort

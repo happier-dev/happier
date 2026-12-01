@@ -86,7 +86,8 @@ test('release workflow fans a versioned Stack target through immutable publicati
   ]);
   const jobs = parse(raw)?.jobs ?? {};
   const publisher = jobs.publish_hstack_binaries;
-  const candidateVerifier = jobs.verify_release_candidates;
+  const candidateVerifier = jobs.verify_stack_candidate;
+  const candidateGate = jobs.verify_release_candidates;
   const promoter = jobs.promote_hstack_binaries;
   const npm = jobs.publish_npm;
   const finalVerifier = jobs.release_verify;
@@ -98,21 +99,29 @@ test('release workflow fans a versioned Stack target through immutable publicati
   assert.match(String(publisher?.with?.authorized_sha ?? ''), /needs\.prepare_release_candidate\.outputs\.source_sha/);
   assert.equal(publisher?.with?.publish_rolling, false);
 
+  assert.equal(candidateVerifier?.uses, './.github/workflows/release-verify.yml');
   assert.ok(candidateVerifier?.needs?.includes('publish_hstack_binaries'));
+  assert.match(String(candidateVerifier?.if ?? ''), /needs\.publish_hstack_binaries\.result == 'success'/);
   assert.match(String(candidateVerifier?.with?.candidate_stack_version ?? ''), /needs\.publish_hstack_binaries\.outputs\.version/);
-  assert.match(String(candidateVerifier?.with?.verify_stack_release ?? ''), /needs\.publish_hstack_binaries\.result == 'success'/);
+  assert.equal(candidateVerifier?.with?.verify_stack_release, true);
+  assert.ok(candidateGate?.needs?.includes('verify_stack_candidate'));
+  assert.match(String(candidateGate?.if ?? ''), /needs\.publish_hstack_binaries\.result == 'success' && needs\.verify_stack_candidate\.result == 'success'/);
 
   assert.equal(promoter?.uses, './.github/workflows/publish-hstack-binaries.yml');
-  assert.ok(promoter?.needs?.includes('verify_release_candidates'));
+  assert.ok(promoter?.needs?.includes('verify_stack_candidate'));
   assert.ok(promoter?.needs?.includes('publish_hstack_binaries'));
-  assert.match(String(promoter?.if ?? ''), /needs\.verify_release_candidates\.result == 'success'/);
+  assert.match(String(promoter?.if ?? ''), /needs\.verify_stack_candidate\.result == 'success'/);
   assert.match(String(promoter?.with?.retry_version ?? ''), /needs\.publish_hstack_binaries\.outputs\.version/);
 
+  assert.ok(npm?.needs?.includes('verify_stack_candidate'));
   assert.match(String(npm?.if ?? ''), /needs\.plan\.outputs\.publish_stack == 'true'/);
+  assert.match(String(npm?.if ?? ''), /needs\.plan\.outputs\.publish_stack != 'true' \|\| needs\.verify_stack_candidate\.result == 'success'/);
   assert.match(String(npm?.with?.publish_stack ?? ''), /needs\.plan\.outputs\.publish_stack == 'true'/);
 
+  assert.ok(finalVerifier?.needs?.includes('verify_release_candidates'));
   assert.ok(finalVerifier?.needs?.includes('publish_hstack_binaries'));
   assert.ok(finalVerifier?.needs?.includes('promote_hstack_binaries'));
+  assert.match(String(finalVerifier?.if ?? ''), /needs\.verify_release_candidates\.result == 'success'/);
   assert.match(String(finalVerifier?.if ?? ''), /needs\.promote_hstack_binaries\.result == 'success'/);
   assert.equal(finalVerifier?.with?.candidate_stack_version, undefined, 'final signoff must re-read rolling Stack refs rather than verify only its immutable candidate');
   assert.equal(finalVerifier?.with?.verify_stack_release, "${{ needs.plan.outputs.publish_stack == 'true' }}");
@@ -285,25 +294,23 @@ test('release-npm is compatible with npm trusted publishing (OIDC)', async () =>
   assert.doesNotMatch(raw, /NPM_TOKEN is required for npm publish\./);
 });
 
-test('release-npm installs Sapling before cli integration tests', async () => {
+test('release-npm uses source contract evidence before packing without retesting or signing binary candidates', async () => {
   const raw = await loadWorkflow('release-npm.yml');
+  const workflow = parse(raw);
+  const steps = workflow.jobs.release.steps;
+  const contractsIndex = steps.findIndex((step) => step.name === 'Run release contract tests');
+  const packIndex = steps.findIndex((step) => step.name === 'npm pack (pipeline)');
 
-  assert.match(
-    raw,
-    /release:[\s\S]*?runs-on:\s*ubuntu-22\.04/,
-    'release-npm should pin ubuntu-22.04 because the Sapling installer is Ubuntu 22.04 specific',
-  );
   assert.doesNotMatch(
     raw,
     /MINISIGN_|bootstrap-minisign|release-prepare-binary-assets/,
     'npm candidate packing must not cross the binary-signing trust boundary',
   );
-  assert.match(
-    raw,
-    /- name: Install Sapling[\s\S]*?if:\s*inputs\.publish_cli && inputs\.run_tests[\s\S]*?bash scripts\/ci\/install_sapling_ubuntu22\.sh/,
-    'release-npm should install Sapling in the cli test lane before running sapling integration tests',
-  );
-  assert.match(raw, /- name: Run cli tests[\s\S]*?pnpm --dir apps\/cli run test:integration/);
+  assert.ok(contractsIndex >= 0 && contractsIndex < packIndex, 'source contract validation must precede npm packing');
+  assert.equal(steps[contractsIndex].if, "${{ inputs.source_contracts_result != 'success' }}");
+  assert.match(steps[contractsIndex].run, /pnpm run test:release:contracts/);
+  assert.equal(workflow.on.workflow_call.inputs.run_tests, undefined);
+  assert.match(steps[packIndex].run, /--run-tests false/);
 });
 
 test('release-npm derives unique preview prerelease versions from base versions', async () => {
@@ -321,9 +328,13 @@ test('release-npm derives unique preview prerelease versions from base versions'
   // Server runner package is canonicalized under packages/relay-server.
   assert.doesNotMatch(raw, /packages\/server\//, 'release-npm must not reference removed packages/server');
   assert.match(raw, /dir="packages\/relay-server"/);
-  assert.match(raw, /SERVER_RUNNER_DIR:\s*\$\{\{ steps\.server_runner\.outputs\.dir \}\}/);
-  assert.match(raw, /SERVER_RUNNER_DIR:\s*\$\{\{ steps\.server_runner\.outputs\.dir \}\}[\s\S]*?pnpm --dir "\$\{SERVER_RUNNER_DIR\}" run test/);
-  assert.match(raw, /node scripts\/pipeline\/run\.mjs npm-release[\s\S]*?--server-runner-dir "\$\{SERVER_RUNNER_DIR\}"/);
+  const steps = parse(raw).jobs.release.steps;
+  const metadata = steps.find((step) => step.name === 'Resolve release metadata');
+  const pack = steps.find((step) => step.name === 'npm pack (pipeline)');
+  assert.equal(metadata.env.SERVER_RUNNER_DIR, '${{ steps.server_runner.outputs.dir }}');
+  assert.match(metadata.run, /--server-runner-dir "\$SERVER_RUNNER_DIR"/);
+  assert.equal(pack.env.SERVER_RUNNER_DIR, metadata.env.SERVER_RUNNER_DIR);
+  assert.match(pack.run, /--server-runner-dir "\$\{SERVER_RUNNER_DIR\}"/);
 
   const script = await loadFile('scripts/pipeline/npm/resolve-release-metadata.mjs');
   assert.match(script, /npm-set-preview-versions/);

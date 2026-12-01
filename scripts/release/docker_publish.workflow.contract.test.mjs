@@ -120,16 +120,30 @@ test('publish-docker supports workflow_call and is wired from release workflow',
   const dockerJob = YAML.parse(release).jobs.publish_docker;
   for (const dependency of [
     'plan', 'release_admission', 'prepare_release_candidate',
-    'verify_release_candidates', 'publish_cli_binaries',
-    'publish_server_runtime', 'promote_cli_binaries', 'promote_server_runtime', 'promote_ui_web',
+    'verify_cli_candidate', 'verify_server_candidate', 'publish_cli_binaries',
+    'publish_server_runtime', 'promote_cli_binaries', 'promote_server_runtime',
   ]) {
     assert.ok(dockerJob.needs.includes(dependency), 'publish_docker must wait for ' + dependency);
   }
-  assert.match(
-    release,
-    /publish_docker:[\s\S]*?needs\.verify_release_candidates\.result == 'success'[\s\S]*?\(needs\.promote_cli_binaries\.result == 'success' \|\| needs\.promote_cli_binaries\.result == 'skipped'\)[\s\S]*?\(needs\.promote_server_runtime\.result == 'success' \|\| needs\.promote_server_runtime\.result == 'skipped'\)[\s\S]*?\(needs\.promote_ui_web\.result == 'success' \|\| needs\.promote_ui_web\.result == 'skipped'\)/,
-    'publish_docker should fail closed unless candidate verification and the required artifact promotions succeeded',
-  );
+  const needs = Object.fromEntries(dockerJob.needs.map((job) => [job, { result: 'success', outputs: {} }]));
+  const canPublish = Function('needs', 'inputs', 'always', `return (${dockerJob.if});`);
+  const publish = () => canPublish(needs, { force_deploy: true }, () => true);
+  assert.equal(publish(), true);
+  for (const [artifact, product] of [['cli_binaries', 'cli'], ['server_runtime', 'server']]) {
+    const verifier = needs[`verify_${product}_candidate`];
+    const promotion = needs[`promote_${artifact}`];
+    const output = `publish_${artifact}_needed`;
+    needs.plan.outputs[output] = 'true';
+    verifier.result = 'skipped';
+    assert.equal(publish(), false, `${product} verification is required when publishing its candidate`);
+    verifier.result = 'success';
+    promotion.result = 'failure';
+    assert.equal(publish(), false, `${product} promotion failure blocks Docker publishing`);
+    needs.plan.outputs[output] = 'false';
+    verifier.result = 'skipped';
+    promotion.result = 'skipped';
+    assert.equal(publish(), true, `Docker can reuse the existing ${product} artifact`);
+  }
   assert.match(
     release,
     /publish_docker:[\s\S]*?\(inputs\.force_deploy == true \|\| needs\.plan\.outputs\.publish_server == 'true' \|\| needs\.plan\.outputs\.publish_cli == 'true' \|\| needs\.plan\.outputs\.changed_ui == 'true' \|\| needs\.plan\.outputs\.changed_server == 'true' \|\| needs\.plan\.outputs\.changed_cli == 'true' \|\| needs\.plan\.outputs\.changed_cli_stack_shared == 'true' \|\| needs\.plan\.outputs\.changed_shared == 'true' \|\| needs\.plan\.outputs\.changed_iroh_relay == 'true' \|\| needs\.plan\.outputs\.changed_sqlite_helper == 'true'\)/,
@@ -219,9 +233,9 @@ test('hosted promotions publish before deploying and deploy the publisher exact 
   assert.ok(manualImages);
   assert.match(manualImages.env.DOKPLOY_API_APPLICATION_ID, /inputs\.component == 'server'/);
   assert.match(manualImages.env.DOKPLOY_UI_APPLICATION_ID, /inputs\.component == 'ui'/);
-  // Production UI deployment never falls back to the preview server URL.
+  // Hosted UI deployments use the matching server for production and Alpha.
   assert.equal(manualImages.env.DOKPLOY_UI_SERVER_URL,
-    "${{ vars[format('HAPPIER_{0}_SERVER_URL', inputs.environment == 'production' && 'PRODUCTION' || 'PREVIEW')] }}");
+    "${{ vars[format('HAPPIER_{0}_SERVER_URL', inputs.environment == 'production' && 'PRODUCTION' || inputs.environment == 'alpha' && 'ALPHA' || 'PREVIEW')] }}");
   const webhooks = steps.find((step) => step.name === 'Trigger deploy webhook(s)');
   assert.match(webhooks.if, /inputs\.component != 'server' && inputs\.component != 'ui'/);
 });

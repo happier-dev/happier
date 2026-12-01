@@ -1,12 +1,59 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import YAML from 'yaml';
 
 const workflow = YAML.parse(readFileSync(new URL('../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
+
+test('ordinary source CI admits core E2E and routes UI integration through the affected gate on v0.3', () => {
+  for (const [id, flag] of [['e2e-core', 'run_e2e_core'], ['ui-integration', 'run_ui']]) {
+    const expression = workflow.jobs[id].if.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
+    const admitted = Function('inputs', 'github', `return (${expression});`);
+    for (const event_name of ['push', 'pull_request', 'schedule']) {
+      for (const branch of ['v0.3', 'dev']) {
+        const github = { event_name, ref_name: branch, base_ref: branch };
+        const affectedGate = branch === 'v0.3' && event_name !== 'schedule';
+        const jobId = affectedGate && id === 'ui-integration' ? 'gate-unit' : id;
+        assert.equal(admitted({ select_jobs_explicitly: false }, github), jobId === id, `${id}: ${event_name} ${branch}`);
+        for (const dependency of workflow.jobs[jobId].needs) {
+          const dependencyExpression = workflow.jobs[dependency].if?.replace(/^\$\{\{\s*|\s*\}\}$/g, '') ?? 'true';
+          const prerequisiteAdmitted = Function('inputs', 'github', `return (${dependencyExpression});`);
+          assert.equal(prerequisiteAdmitted({ select_jobs_explicitly: false }, github), true, `${id}: ${dependency} must run`);
+        }
+        for (const selected of [false, true]) {
+          assert.equal(admitted({ select_jobs_explicitly: true, [flag]: selected }, github), selected);
+        }
+      }
+    }
+  }
+});
+
+test('the affected gate runs the real UI integration command on the first UI partition', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'happier-gate-ui-integration-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const log = join(root, 'pnpm.log');
+  writeFileSync(join(root, 'pnpm'), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$PNPM_LOG"\n', { mode: 0o755 });
+
+  const step = workflow.jobs['gate-unit'].steps.find((candidate) => candidate.env?.GATE_PACKAGES && candidate.run?.includes('run test:integration'));
+  assert.ok(step);
+  const expression = step.if.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replaceAll('steps.gate-unit-install', "steps['gate-unit-install']");
+  const selected = Function('matrix', 'steps', 'cancelled', `return (${expression});`);
+  for (const part of [1, 2]) {
+    assert.equal(selected({ part }, { 'gate-unit-install': { outcome: 'success' } }, () => false), part === 1);
+  }
+
+  const result = spawnSync('bash', ['-c', step.run], {
+    cwd: fileURLToPath(new URL('../../', import.meta.url)),
+    env: { ...process.env, GATE_PACKAGES: 'ui', PATH: `${root}:${process.env.PATH}`, PNPM_LOG: log },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['--dir apps/ui run test:integration']);
+});
 
 test('automatic metadata child keeps artifact gates and only permits the source compiler to skip with admitted metadata', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'happier-metadata-gate-'));

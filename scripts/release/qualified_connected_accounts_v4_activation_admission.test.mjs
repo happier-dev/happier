@@ -106,8 +106,8 @@ test('qualified V4 activation admission pins current envelope reader, exact kind
           absent: false,
         },
         {
-          path: 'apps/cli/src/daemon/startup/startDaemonSessionControlRuntime.ts',
-          content: "'sessionDemand' as const,",
+          path: 'apps/cli/src/daemon/agentRuntime/invocationServices.ts',
+          content: "reason: 'sessionDemand' as const,",
           absent: false,
         },
         {

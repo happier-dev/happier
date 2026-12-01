@@ -100,6 +100,10 @@ jobs:
           esac
 
   providers:
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     needs: [trusted_ref_guard]
     uses: ./.github/workflows/tests.yml
     secrets: inherit

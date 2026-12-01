@@ -69,13 +69,27 @@ export function resolveWorkflowScriptPath(scriptPath, workingDirectory = '.', ch
   return runtimePath;
 }
 
-export function scriptCalls(run, workingDirectory = '.', checkoutDirectories = [], packageDirectories = new Map()) {
+export function* workflowNodeInvocations(run, workingDirectory = '.') {
   const source = withoutHeredocs(run).replace(/(?:\\|`)\r?\n/g, ' ');
-  const calls = [];
-  const pattern = /\bnode\s+(["']?[^\s"';|()<>]*scripts\/[^\s"';|()<>]+\.mjs["']?)/g;
+  const pattern = /\b(?:pnpm\s+--dir\s+([./\w-]+)\s+exec\s+)?node\s+(["']?[^\s"';|()<>]+\.mjs["']?)(?=\s|$|[;|&)<>])/g;
   for (const match of source.matchAll(pattern)) {
-    const preceding = source.slice(0, match.index);
-    let rawPath = match[1].replace(/["']/g, '');
+    yield {
+      rawPath: match[2].replace(/["']/g, ''),
+      directory: match[1] ? path.posix.join(workingDirectory, match[1]) : workingDirectory,
+      source,
+      index: match.index,
+      argsStart: match.index + match[0].length,
+    };
+  }
+}
+
+export function scriptCalls(run, workingDirectory = '.', checkoutDirectories = [], packageDirectories = new Map()) {
+  const calls = [];
+  for (const invocation of workflowNodeInvocations(run, workingDirectory)) {
+    let { rawPath } = invocation;
+    if (!rawPath.includes('scripts/')) continue;
+    const { source, index, directory, argsStart } = invocation;
+    const preceding = source.slice(0, index);
     const variable = rawPath.match(/^\$\{(\w+)\}\//);
     if (variable && variable[1] !== 'GITHUB_WORKSPACE') {
       const assignment = [...preceding.matchAll(new RegExp(`\\b${variable[1]}=["']([^\\n"']+)["']`, 'g'))].at(-1)?.[1];
@@ -85,15 +99,19 @@ export function scriptCalls(run, workingDirectory = '.', checkoutDirectories = [
       // Package roots identify repository source; the workflow may run from another package.
       rawPath = `$GITHUB_WORKSPACE/${rawPath}`;
     }
-    const script = resolveWorkflowScriptPath(rawPath, workingDirectory, checkoutDirectories);
-    const { result: args } = words(source, match.index + match[0].length);
+    const script = resolveWorkflowScriptPath(rawPath, directory, checkoutDirectories);
+    const { result: args } = words(source, argsStart);
     const expanded = [];
     for (const arg of args) {
       const arrays = [...arg.matchAll(/\$\{([A-Za-z_]\w*)\[@\]/g)].map((item) => item[1]);
       if (arrays.length) {
         for (const name of new Set(arrays)) {
           const assignments = [...preceding.matchAll(new RegExp(`\\b${name}\\+?=\\(`, 'g'))];
-          if (!assignments.length) throw new Error(`${script}: unresolved shell argument array ${name}`);
+          if (!assignments.length) {
+            // A here-string read supplies runtime data and declares no literal flags.
+            if (new RegExp(`\\bread\\s+-r\\s+-a\\s+${name}\\s+<<<`).test(preceding)) continue;
+            throw new Error(`${script}: unresolved shell argument array ${name}`);
+          }
           // Conditional assignments represent alternative valid paths; validate their union.
           for (const assignment of assignments) expanded.push(...words(preceding, assignment.index + assignment[0].length).result);
         }
@@ -341,7 +359,12 @@ export function parserFlags(root, script, command, entryFunction) {
       if (value?.startsWith('--') && value.endsWith('=') && method === 'startsWith') {
         let owner = node.parent;
         while (owner && !ts.isArrowFunction(owner)) owner = owner.parent;
-        if (owner && ts.isCallExpression(owner.parent) && ts.isPropertyAccessExpression(owner.parent.expression) && owner.parent.expression.name.text === 'find' && owner.parent.expression.expression.getText(tree) === 'process.argv.slice(2)') { flags.add(value.slice(0, -1)); recognized = true; }
+        if (owner && ts.isCallExpression(owner.parent) && ts.isPropertyAccessExpression(owner.parent.expression)
+          && owner.parent.expression.name.text === 'find'
+          && ['process.argv', 'process.argv.slice(2)'].includes(owner.parent.expression.expression.getText(tree))) {
+          flags.add(value.slice(0, -1));
+          recognized = true;
+        }
       }
     }
     if (ts.isBinaryExpression(node) && [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken].includes(node.operatorToken.kind) && literal(node.right)?.startsWith('--') && ts.isIdentifier(node.left) && /^(?:arg|a|token)$/.test(node.left.text)) {
@@ -370,12 +393,17 @@ export function parserFlags(root, script, command, entryFunction) {
   if (!commandFound) throw new Error(`${script}: unknown subcommand ${command}`);
   if (!recognized) {
     const delegates = new Set();
+    const argvParsers = new Set();
     selectedWalk((node) => {
-      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && imports.has(node.expression.text)) delegates.add(node.expression.text);
+      if (!ts.isCallExpression(node) || !ts.isIdentifier(node.expression) || !imports.has(node.expression.text)) return;
+      const name = node.expression.text;
+      delegates.add(name);
+      if (node.arguments[0]?.getText(tree) === 'process.argv') argvParsers.add(name);
     });
+    const candidates = argvParsers.size ? argvParsers : delegates;
     // Entrypoint wrappers delegate to one imported CLI owner (binary publishers use this).
-    if (delegates.size === 1) {
-      const name = [...delegates][0];
+    if (candidates.size === 1) {
+      const name = [...candidates][0];
       return parserFlags(root, imports.get(name), undefined, importedNames.get(name));
     }
     throw new Error(`${script}: unrecognized CLI parser`);

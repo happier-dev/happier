@@ -39,6 +39,10 @@ test('workflow parser contract rejects ignored map flags and flags owned by anot
           node "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/run.mjs" alpha \\
             --alpha true
           node "$GITHUB_WORKSPACE/scripts/publish.mjs" --channel "$(node -p "require('./package.json').version")"
+      - run: |
+          read -r -a files <<< "$FILES"
+          pnpm --dir packages/tests exec node scripts/heartbeat.mjs --config fixture.config.ts "\${files[@]}"
+          node scripts/measure.mjs --native-from-export=fixture
 `);
   write('scripts/map.mjs', `export function parseMap(argv) { const map = new Map(); for (const a of argv) map.set(a, true); return map; }`);
   write('scripts/changed.mjs', `import { parseMap as readMap } from './map.mjs';
@@ -55,18 +59,29 @@ export function publish() { const options = {channel: {type: 'string'}}; readArg
 function unrelatedParser() { readArguments({options: {unrelated: {type: 'string'}}}); }
 const unrelatedArrow = () => readArguments({options: {unrelated: {type: 'string'}}});
 throw new Error('Publisher must never execute during contract inspection');`);
+  write('packages/tests/scripts/heartbeat.mjs', `import { parse as read, run } from './args.mjs';
+const { config } = read(process.argv); run(config);`);
+  write('packages/tests/scripts/args.mjs', `export function parse(argv) {
+for (const arg of argv.slice(2)) { if (arg === '--config') return { config: true }; }
+return {}; }
+export function run(config) { throw new Error('Wrapper must never execute during contract inspection'); }`);
+  write('scripts/measure.mjs', `const nativeExport = process.argv.find(arg => arg.startsWith('--native-from-export='));`);
   assert.deepEqual(validateReleaseScriptFlags(root).failures, []);
   const workflow = path.join(root, '.github/workflows/child.yml');
   fs.writeFileSync(workflow, fs.readFileSync(workflow, 'utf8')
     .replace('--base main', '--bases main').replace('--alpha true', '--beta true')
     .replace('--channel ', '--unrelated ')
+    .replace('--config fixture.config.ts', '--confgi fixture.config.ts')
+    .replace('--native-from-export=fixture', '--native-export=fixture')
     + '          node "$GITHUB_WORKSPACE/scripts/pipeline/run.mjs" missing\n');
   const failures = validateReleaseScriptFlags(root).failures;
-  assert.equal(failures.length, 4);
+  assert.equal(failures.length, 6);
   assert.match(failures[0], /changed\.mjs does not consume --bases/);
   assert.match(failures[1], /run\.mjs alpha does not consume --beta/);
   assert.match(failures[2], /publish\.mjs does not consume --unrelated/);
-  assert.match(failures[3], /run\.mjs: unknown subcommand missing/);
+  assert.match(failures[3], /packages\/tests\/scripts\/heartbeat\.mjs does not consume --confgi/);
+  assert.match(failures[4], /measure\.mjs does not consume --native-export/);
+  assert.match(failures[5], /run\.mjs: unknown subcommand missing/);
   write('scripts/changed.mjs', `unknownParser(process.argv.slice(2));`);
   assert.match(validateReleaseScriptFlags(root).failures[0], /changed\.mjs: unrecognized CLI parser/);
 });

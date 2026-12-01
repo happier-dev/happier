@@ -326,6 +326,11 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
 
   release_verify:
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+      pull-requests: read
     name: Verify exact immutable nightly candidates
     needs: [prepare_release_candidate, cli, hstack, runner, server_runtime, ui_web, resolve_validation_risk, resolve_resume, verify_source_ci]
     uses: ./.github/workflows/release-verify.yml
@@ -473,6 +478,11 @@ jobs:
       build_sqlite_helper: true
 
   verify_promoted:
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+      pull-requests: read
     name: Verify promoted nightly references
     needs: [prepare_release_candidate, promote_runner, docker, verify_source_ci]
     uses: ./.github/workflows/release-verify.yml

@@ -34,7 +34,7 @@ test('explicit CLI selection owns the managed runtime without spilling into othe
 
 test('every run selector resolves to its complete job set', () => {
   assert.deepEqual(SELECTOR_JOBS.run_ui, ['ui-unit', 'ui-integration', 'ui', 'action-map-drift']);
-  assert.deepEqual(SELECTOR_JOBS.run_shared_packages, ['shared-packages-unit', 'process-identity-windows']);
+  assert.deepEqual(SELECTOR_JOBS.run_shared_packages, ['shared-packages-unit', 'process-identity-windows', 'session-holder-windows']);
   assert.deepEqual(SELECTOR_JOBS.run_build_smoke, ['build-smoke']);
   assert.deepEqual(SELECTOR_JOBS.run_installers_smoke, [
     'installers-smoke-linux',
@@ -144,7 +144,7 @@ test('every path-filtered job publishes whether its guarded command actually exe
   const pathFilteredJobs = Object.entries(workflow?.jobs ?? {})
     // ci_plan produces selection; it is not a guarded test-command consumer.
     .filter(([id, job]) => id !== 'ci_plan' && (job?.steps ?? []).some((step) => String(step?.uses ?? '').includes('dorny/paths-filter')));
-  assert.deepEqual(pathFilteredJobs.map(([id]) => id).sort(), ['action-map-drift', 'ui-e2e', 'workspace-sync-real']);
+  assert.deepEqual(pathFilteredJobs.map(([id]) => id).sort(), ['action-map-drift', 'session-holder-windows', 'ui-e2e', 'workspace-sync-real']);
   const ordinary = jobsForSelectedInputs({ inputs: {}, eventName: 'push' });
   for (const [id, job] of pathFilteredJobs) {
     assert.match(
@@ -154,6 +154,26 @@ test('every path-filtered job publishes whether its guarded command actually exe
     );
     assert.equal(ordinary.has(id), false, `${id} path-filters in ordinary CI, so an irrelevant-path success is valid`);
   }
+});
+
+test('Windows Session holder failures reach the summary in ordinary and explicitly selected runs', () => {
+  const workflow = YAML.parse(readFileSync(new URL('../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
+  const id = 'session-holder-windows';
+  const job = workflow.jobs[id];
+  const cargo = job.steps.find((step) => /cargo test --locked -p happier-session-holder/.test(step.run ?? ''));
+  assert.ok(cargo);
+  assert.equal(job.outputs?.command_executed, cargo.if);
+  assert.ok(workflow.jobs.ci_summary.needs.includes(id));
+
+  const ordinary = jobsForSelectedInputs({ inputs: {} });
+  const explicit = jobsForSelectedInputs({ inputs: { select_jobs_explicitly: true, run_shared_packages: true } });
+  const holderFailures = (requiredJobs, result, commandExecuted) => collectCiSummary({
+    needs: { [id]: { result, outputs: { command_executed: commandExecuted } } }, requiredJobs,
+  }).failures.filter((lane) => lane.id === id);
+  assert.equal(holderFailures(ordinary, 'success', 'false').length, 0);
+  assert.equal(holderFailures(ordinary, 'failure', 'true').length, 1);
+  assert.equal(holderFailures(explicit, 'success', 'false').length, 1);
+  assert.equal(holderFailures(explicit, 'success', 'true').length, 0);
 });
 
 test('ordinary CI requires non-filtered default lanes but leaves path-filtered defaults outcome-driven', () => {

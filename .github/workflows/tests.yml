@@ -351,6 +351,7 @@ jobs:
           epoch="$(git rev-parse HEAD:pnpm-lock.yaml HEAD:pnpm-workspace.yaml \
             HEAD:scripts/workspaces/ensureWorkspacePackagesBuilt.mjs \
             HEAD:scripts/workspaces/buildTypeScriptPackageDist.mjs \
+            HEAD:scripts/workspaces/pruneRetiredCompilerOutputs.mjs \
             HEAD:scripts/workspaces/workspaceOutputScriptArgs.mjs | sha256sum | cut -c1-16)"
           echo "prefix=gate-workspace-build-v1-${RUNNER_OS}-${epoch}-" >> "$GITHUB_OUTPUT"
           echo "packages=$(git rev-parse HEAD:packages)" >> "$GITHUB_OUTPUT"
@@ -2003,6 +2004,11 @@ jobs:
   session-holder-windows:
     if: ${{ !inputs.select_jobs_explicitly || inputs.run_shared_packages }}
     name: Session holder (Windows ${{ matrix.runner }})
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      command_executed: ${{ inputs.select_jobs_explicitly || github.event_name == 'schedule' || steps.changes.outputs.holder == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -4139,7 +4145,7 @@ jobs:
   ci_summary:
     if: ${{ always() && !(!inputs.select_jobs_explicitly && ((github.event_name == 'push' && github.ref_name == 'v0.3') || (github.event_name == 'pull_request' && github.base_ref == 'v0.3'))) }}
     name: CI result summary (all lanes)
-    needs: [process-identity-windows, ci_plan, pre-release-packaged-cli, pre-release-mobile-native, cliproxyapi-managed-runtime, ui-e2e, workspace-sync-real, mobile-e2e-android, mobile-e2e-ios, ui-unit, ui-integration, ui, action-map-drift, shared-packages-unit, plugin-workspaces-unit, server, home-iroh-real, server-db-contract, cli, stack, release-contracts, installers-smoke-linux, installers-smoke-macos, installers-smoke-windows, artifact-verify, binary-smoke, build-smoke, cli-update-continuity, daemon-continuity, session-continuity, release-assets-docker, self-host-systemd-e2e, self-host-launchd-e2e, self-host-schtasks-e2e, self-host-daemon-e2e, typecheck, cli-daemon-e2e, e2e-core, e2e-core-slow, trusted_ref_guard, release_actor_guard, providers, stress]
+    needs: [process-identity-windows, session-holder-windows, ci_plan, pre-release-packaged-cli, pre-release-mobile-native, cliproxyapi-managed-runtime, ui-e2e, workspace-sync-real, mobile-e2e-android, mobile-e2e-ios, ui-unit, ui-integration, ui, action-map-drift, shared-packages-unit, plugin-workspaces-unit, server, home-iroh-real, server-db-contract, cli, stack, release-contracts, installers-smoke-linux, installers-smoke-macos, installers-smoke-windows, artifact-verify, binary-smoke, build-smoke, cli-update-continuity, daemon-continuity, session-continuity, release-assets-docker, self-host-systemd-e2e, self-host-launchd-e2e, self-host-schtasks-e2e, self-host-daemon-e2e, typecheck, cli-daemon-e2e, e2e-core, e2e-core-slow, trusted_ref_guard, release_actor_guard, providers, stress]
     timeout-minutes: 15
     runs-on: ubuntu-24.04
     permissions:

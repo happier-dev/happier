@@ -16,6 +16,10 @@ concurrency:
 
 jobs:
   self_host:
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     uses: ./.github/workflows/tests.yml
     with:

@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { writeZipFixture } from '../pipeline/expo/fixtures/zip.mjs';
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..');
 const easBuildId = '123e4567-e89b-12d3-a456-426614174000';
@@ -63,7 +64,7 @@ test('dispatches the actual local IPA identity without an EAS build id or a seco
 <key>CFBundleVersion</key><string>305</string>
 </dict></plist>`);
   const ipa = path.join(f.dir, 'candidate.ipa');
-  execFileSync('zip', ['-qr', ipa, 'Payload'], { cwd: f.dir });
+  writeZipFixture(ipa, f.dir, ['Payload/Happier.app/Info.plist']);
   const result = f.run({ mode: 'local', platform: 'ios', profile: 'publicdev', artifactPath: ipa });
   assert.equal(result.status, 0, result.stderr);
   const [args] = f.requests();

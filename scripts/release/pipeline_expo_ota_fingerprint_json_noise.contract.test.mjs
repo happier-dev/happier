@@ -83,6 +83,7 @@ test('expo ota fingerprint generation captures large EAS JSON output without ENO
       env: {
         ...process.env,
         PATH: `${binDir}:${process.env.PATH ?? ''}`,
+        npm_execpath: path.join(binDir, 'pnpm'),
         EXPO_TOKEN: '',
         SENTRY_AUTH_TOKEN: '',
       },
@@ -162,6 +163,7 @@ test('expo ota fingerprint generation tolerates noisy pretty-printed EAS JSON ou
       env: {
         ...process.env,
         PATH: `${binDir}:${process.env.PATH ?? ''}`,
+        npm_execpath: path.join(binDir, 'pnpm'),
         EXPO_TOKEN: '',
         SENTRY_AUTH_TOKEN: '',
       },
