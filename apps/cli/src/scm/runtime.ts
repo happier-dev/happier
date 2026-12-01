@@ -96,7 +96,9 @@ export function runScmCommand(input: {
     env?: Record<string, string | undefined>;
 }): Promise<ScmExecResult> {
     return new Promise((resolvePromise) => {
-        const child = spawn(input.bin, input.args, {
+        // Git can skip optional index refreshes while still taking locks required by writes.
+        const args = input.bin === 'git' ? ['--no-optional-locks', ...input.args] : input.args;
+        const child = spawn(input.bin, args, {
             cwd: input.cwd,
             env: input.env ? { ...process.env, ...input.env } : process.env,
             stdio: ['pipe', 'pipe', 'pipe'],
