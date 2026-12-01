@@ -2238,7 +2238,6 @@ async function rolling(repo) {
     const path = rollingHeadPath(state, scope);
     return existsSync(path) ? readFileSync(path, 'utf8').trim() : '';
   };
-  const behind = () => scopes.filter(scope => recorded(scope) !== head());
   const payload = [process.execPath, ...process.execArgv, fileURLToPath(import.meta.url), '--compiler-admitted'];
   // The subprocess coordinates exact-tree worker requests from the repository. It does not prepare a local worktree.
   const workerPass = (scope, phase = 'pass') => {
@@ -2252,10 +2251,9 @@ async function rolling(repo) {
   for (;;) {
     let stalledHead;
     try {
-      // Keep the existing coordinator lock path so the previous verifier and fresh kicks cannot overlap.
       stalledHead = await withWorkspaceBundleLock(async () => {
         if (!maintainedScratch) {
-          // This is the rolling verifier's lock, independent of every commit writer and replay.
+          console.error(`[rolling-head-typecheck] starting at HEAD ${head()}`);
           const { commitGateScratchRoot } = await import('./commitGateScratch.mjs');
           const { reclaimScratchBeforeAllocation } = await import('../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs');
           await reclaimScratchBeforeAllocation(commitGateScratchRoot());
@@ -2277,14 +2275,21 @@ async function rolling(repo) {
             return status === 0 || status === TYPECHECK_ATTRIBUTION_DEFERRED_EXIT;
           },
         });
-      }, { lockPath: join(state, 'worktree.lock'), timeoutMs: null, wait: false });
+      }, { lockPath: join(state, 'rolling.lock'), timeoutMs: null, wait: false });
     } catch (error) {
-      if (error?.code === WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE) return 0; // the holder re-reads HEAD before releasing
-      throw error;
+      if (error?.code !== WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE) throw error;
+      // The holder re-reads HEAD before releasing. Its lease error includes the observed owner.
+      console.error(`[rolling-head-typecheck] did not start: ${error.message}`);
+      return COMMIT_GATE_EXIT.unavailable;
     }
     // Closes the window between the holder's last HEAD read and its release.
     if (readGateReportQueue(state).some(entry => entry.startsWith(EXACT_REPORT))) continue;
-    if (stalledHead === head() || !behind().length) return 0;
+    const current = head();
+    if (stalledHead === current) return 0; // Incomplete scope verdicts are logged by the round.
+    if (scopes.every(scope => recorded(scope) === current)) {
+      console.error(`[rolling-head-typecheck] up to date at ${current}`);
+      return 0;
+    }
   }
 }
 

@@ -611,11 +611,33 @@ test('rolling CLI leaves controller replay available while retaining one verifie
   const entry = fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url));
   const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state, P03_COMMIT_TREE_WORK_DIR: scratch, FIXTURE_WORKER_CALLS: calls };
   const run = (...args) => spawnSync(process.execPath, [entry, ...args], { cwd: repo, env, encoding: 'utf8' });
-  const result = run('--rolling');
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'), new RegExp(`ROLLING-INCOMPLETE scope=packages .*head=${head} .*worker-unavailable`));
-  assert.ok(readFileSync(calls, 'utf8').trim().split('\n').every(arg => arg === '--execution-workers-with-memory-floor=compilation'));
-  assert.equal(existsSync(join(state, 'worktree')), false, 'rolling must leave controller worktree preparation to replay');
+  await t.test('a legacy manual replay cannot block rolling startup', async () => {
+    await withWorkspaceBundleLock(() => {
+      const result = run('--rolling');
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stderr, /starting at HEAD/u);
+      assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'), new RegExp(`ROLLING-INCOMPLETE scope=packages .*head=${head} .*worker-unavailable`));
+      assert.ok(readFileSync(calls, 'utf8').trim().split('\n').every(arg => arg === '--execution-workers-with-memory-floor=compilation'));
+      assert.equal(existsSync(join(state, 'worktree')), false, 'rolling must leave controller worktree preparation to replay');
+    }, { lockPath: join(state, 'worktree.lock') });
+  });
+
+  await t.test('a second rolling verifier reports the active lease holder', async () => {
+    await withWorkspaceBundleLock(() => {
+      const result = run('--rolling');
+      assert.equal(result.status, 75, result.stdout + result.stderr);
+      assert.match(result.stderr, new RegExp(`did not start: .*rolling\\.lock .*pid=${process.pid}\\b`, 'u'));
+    }, { lockPath: join(state, 'rolling.lock') });
+  });
+
+  await t.test('an up-to-date verifier explains its successful exit', async () => {
+    await writeFile(join(state, 'rolling-head'), head + '\n');
+    const before = existsSync(calls) ? readFileSync(calls, 'utf8') : '';
+    const result = run('--rolling');
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, new RegExp(`up to date at ${head}`, 'u'));
+    assert.equal(existsSync(calls) ? readFileSync(calls, 'utf8') : '', before, 'a current verifier need not query the worker pool');
+  });
 
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
   const baseTree = git('rev-parse', 'HEAD^^{tree}');
@@ -623,14 +645,11 @@ test('rolling CLI leaves controller replay available while retaining one verifie
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, JSON.stringify({ tree: baseTree, package: 'packages/leaf', rows: [], ms: 0 }));
   await withWorkspaceBundleLock(() => {
-    const previous = readFileSync(calls, 'utf8');
-    assert.equal(run('--rolling').status, 0);
-    assert.equal(readFileSync(calls, 'utf8'), previous, 'a concurrent rolling owner consumes the kick');
     const replay = spawnSync(process.execPath, [entry, head], { cwd: repo, env, encoding: 'utf8', timeout: 5000 });
     assert.equal(replay.status, 1, replay.error?.message ?? replay.stderr);
     assert.match(replay.stdout, /^INCOHERENT .* incomplete=1 /m);
     assert.match(replay.stderr, /\[typecheck-fixture\] compiler started/u);
-  }, { lockPath: join(state, 'worktree.lock') });
+  }, { lockPath: join(state, 'rolling.lock') });
 });
 
 test('a git index lock left in the warm worktree by a killed check does not stop later passes', async t => {
