@@ -418,8 +418,9 @@ export function UsageRunLengthBody(props: UsageChartStyleBodyProps) {
 export function UsageRecordsStyleBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
   const metric = resolveUsageChartMetric(props.query.metric, 'tokens');
-  // Its longest streak counts days with the records' measure, as Sky does (W2).
-  useStyleCaption(t('usage.board.charts.inputPersonalRecords'), usageActiveDayBasis(metric, props.slice.howYouWork?.agentCalendar?.periodSummary.totals.tokensFromParts));
+  // Its longest streak counts days with the records' measure, as Sky does (W2). The Busiest day row says when tokens were
+  // added up from the reported parts; the half-column caption stays short enough to read whole.
+  useStyleCaption(t('usage.board.charts.inputPersonalRecords'), usageActiveDayBasis(metric));
   const facts = React.useMemo(() => projectUsageRecordFacts(props.slice, metric, Date.now()), [props.slice, metric]);
   if (!facts) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   const dates = usageChartDateLabels(props.query);

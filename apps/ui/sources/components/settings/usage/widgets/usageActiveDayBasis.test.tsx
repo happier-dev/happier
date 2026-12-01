@@ -64,11 +64,11 @@ it.each([
   await screen.unmount();
 });
 
-it('names Agent time in the Period summary frame when that variant is shown', async () => {
+it('names no basis in the Period summary frame when it shows Agent time instead of a day figure (acceptance 71 N6)', async () => {
   const screen = await renderScreen(<Card body={<UsagePeriodSummaryWidget {...props} id="usage_period_summary"
     query={{ ...query, includeSessionEvidence: true }} />} />);
   const caption = screen.findByType(WidgetFrame).props.source;
-  expect(caption).toContain(t('usage.board.page.agentTime'));
+  expect(caption).not.toContain(t('usage.board.page.agentTime'));
   expect(caption).not.toContain(t('usage.board.charts.activeBasis_usage'));
   await screen.unmount();
 });
@@ -91,4 +91,15 @@ describe('each day-figure card names what it counts as an active day', () => {
     expect(screen.getTextContent()).toContain(t(basis));
     await screen.unmount();
   });
+});
+
+it('keeps the Recap caption to its name and measure when tokens were added up from parts (acceptance 71 R1)', async () => {
+  const calendar = slice.howYouWork!.agentCalendar!;
+  const partsSlice = { ...slice, howYouWork: { ...slice.howYouWork!, agentCalendar: { ...calendar,
+    periodSummary: { ...calendar.periodSummary, totals: { ...calendar.periodSummary.totals, tokensFromParts: true as const } } } } };
+  const screen = await renderScreen(<Card body={<UsageRecordsStyleBody {...props} slice={partsSlice} model={{ ...props.model, slice: partsSlice }} id="usage_recap" />} />);
+  const caption = screen.findByType(WidgetFrame).props.source;
+  expect(caption).toContain(t('usage.board.charts.activeBasis_tokens'));
+  expect(caption).not.toContain(t('usage.board.page.tokensFromParts'));
+  await screen.unmount();
 });

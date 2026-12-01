@@ -33,11 +33,10 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   const previousCost = useUsageComparisonCost(props.slice, props.query.costBasis,
     props.query.metric === 'cost' ? view?.pageCost.selection : null);
   const period = usagePeriodPhrase(props.query);
-  const basis = view
-    ? props.query.includeSessionEvidence
-      ? t('usage.board.page.agentTime')
-      : view.insights.activeDays !== null || view.hero.longestStreakDays !== null ? usageActiveDayBasis('usage') : null
-    : null;
+  // The caption names what counts as an active day only when the card shows a day figure; the Agent time variant
+  // already says its measure in its own fact.
+  const basis = view && !props.query.includeSessionEvidence
+    && (view.insights.activeDays !== null || view.hero.longestStreakDays !== null) ? usageActiveDayBasis('usage') : null;
   useWidgetFrameBodyCaption(basis ? `${period} · ${basis}` : period);
   if (!view)
     return <UsageBodyNoUsage slice={props.slice} testID={props.testID} readingShape={{ kind: 'summary' }} onRetry={props.model.refresh} />;

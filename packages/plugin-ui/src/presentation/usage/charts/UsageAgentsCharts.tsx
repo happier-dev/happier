@@ -2,6 +2,7 @@ import { useId, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { Circle, Defs, Ellipse, G, Marker, Path, Pattern, Rect } from 'react-native-svg';
 import { HAPPIER_WIDGET_FRAME_METRICS } from '../../layout/WidgetFrame.js';
+import { HAPPIER_DATA_METRICS } from '../../data/dataMetrics.js';
 
 import { HappierText } from '../../text/Text.js';
 import { ChartDatum, ChartDrawing, ChartMark, ChartPathMark, ChartPlotHitTarget } from '../../data/ChartDatum.js';
@@ -344,9 +345,8 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
       const share = shareOf(week, id);
       return share === null ? unknown : qualify(formatHappierDataValueWithPrecision(exactPercent(share), props.labels.values.percent(share)));
     })] as const);
-  return <UsageChartColumn testID={props.testID} onLayout={onLayout}>
-    <ChartDrawing style={{ height }} accessibilityLabel={props.label}>
-      {width !== null && weeks.length >= 2 ? (() => {
+  const colour = (id: string | null) => agentOf(props.agents, id)?.color ?? props.theme.colors.mutedText;
+  const drawing = width !== null && weeks.length >= 2 ? (() => {
         const max = Math.max(...weeks.map(weight)) || 1;
         const inset = 4;
         const mid = (height - 20) / 2, half = mid - 6, x = (index: number) => inset + (index / (weeks.length - 1)) * (width - 2 * inset);
@@ -381,10 +381,7 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
           const d = segments.join('');
           return { id, low, high, d, shares, segmentBounds };
         });
-        const colour = (id: string | null) => agentOf(props.agents, id)?.color ?? props.theme.colors.mutedText;
-        return <><Svg width={width} height={height}>
-          {bands.map((band) => <Path key={band.id ?? "unknown"} d={band.d} fill={colour(band.id)} fillOpacity={0.9} />)}
-          {(() => {
+        const placement = (() => {
             const [leader, runnerUp] = bands.slice(-2).reverse();
             if (!leader) return null;
             const minRoom = 16;
@@ -455,6 +452,11 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
                 placement = candidate;
               }
             }
+            return placement;
+          })();
+        return { unnamed: placement === null, node: <><Svg width={width} height={height}>
+          {bands.map((band) => <Path key={band.id ?? "unknown"} d={band.d} fill={colour(band.id)} fillOpacity={0.9} />)}
+          {(() => {
             if (!placement) return null;
             const { index, labelX, labels } = placement;
             return labels.map(({ band, text }) => {
@@ -462,8 +464,18 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
               return <G key={`l${band.id ?? "unknown"}`}>{svgText.draw({ x: labelX, y: y + 4, anchor: 'middle', tone: 'onMark', size: 'body', text })}</G>;
             });
           })()}
-          {weeks.map((week, index) => index % 3 === 0 || index === weeks.length - 1 ? svgText.draw({ x: x(index), y: height - 3,
-            anchor: index === weeks.length - 1 ? 'end' : index === 0 ? 'start' : 'middle', text: props.labels.week(week.start) }, `w${index}`) : null)}
+          {(() => {
+            // Every third week and the last. The last label always shows; a mid label that would crowd it yields.
+            const last = weeks.length - 1;
+            const extent = (text: string) => text.length * svgText.fontSize * HAPPIER_DATA_METRICS.averageCharacterEm;
+            const lastLeft = x(last) - extent(props.labels.week(weeks[last]!.start)) - HAPPIER_DATA_METRICS.columnGapPx;
+            return weeks.map((week, index) => {
+              if (index !== last && index % 3 !== 0) return null;
+              const text = props.labels.week(week.start);
+              if (index !== last && x(index) + extent(text) / (index === 0 ? 1 : 2) > lastLeft) return null;
+              return svgText.draw({ x: x(index), y: height - 3, anchor: index === last ? 'end' : index === 0 ? 'start' : 'middle', text }, `w${index}`);
+            });
+          })()}
         </Svg>{bands.flatMap((band) => weeks.map((week, index) => {
           const share = band.shares[index] ?? null;
           const left = index === 0 ? 0 : (x(index - 1) + x(index)) / 2;
@@ -475,9 +487,16 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
                 .filter(Boolean).join(' · ') || undefined, color: colour(band.id) }}
             bounds={{ x: left, y: 0, width: right - left, height }}
             focusBounds={{ x: left, y: mid - band.high[index]!, width: right - left, height: band.high[index]! - band.low[index]! }} />;
-        }))}</>;
-      })() : null}
+        }))}</> };
+      })() : null;
+  return <UsageChartColumn testID={props.testID} onLayout={onLayout}>
+    <ChartDrawing style={{ height }} accessibilityLabel={props.label}>
+      {drawing?.node}
     </ChartDrawing>
+    {/* When no band has room for its name, the shared key names every colour under the plot. */}
+    {drawing?.unnamed ? <UsageChartKey theme={props.theme} testID={`${props.testID}.key`} items={order.slice().reverse().map((id) => ({
+      id: id ?? 'unknown', label: shortName(props.agents, id, props.labels.unknownAgent),
+      swatch: { kind: 'dot' as const, color: colour(id) } }))} /> : null}
     <UsageChartCaption theme={props.theme}>{[props.labels.caption, coverage?.long].filter(Boolean).join(' · ')}</UsageChartCaption>
     <UsageChartValues theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
       table={{ columns: [{ label: props.labels.values.weekColumn }, ...(showTotals ? [{ label: totalColumn }] : []),

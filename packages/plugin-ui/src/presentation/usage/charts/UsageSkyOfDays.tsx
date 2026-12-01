@@ -13,6 +13,7 @@ import { HappierText } from '../../text/Text.js';
 import { happierSvgGradientStop } from '../../layout/svgGradientStop.js';
 import { ChartDrawing, ChartPlotHitTarget, findTopChartMark } from '../../data/ChartDatum.js';
 import { formatHappierDataValue, formatHappierDataValueWithPrecision } from '../../data/dataModel.js';
+import { HAPPIER_DATA_METRICS } from '../../data/dataMetrics.js';
 
 import {
   UsageDecorativeSvg as Svg,
@@ -561,35 +562,41 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
                 ) : null,
               ];
             })}
-            {geometry.brackets.map((bracket, index) => [
-              <Path
-                key={`b${index}`}
-                d={`M${r1(bracket.from)},${bracket.y + 5}V${bracket.y}H${r1(bracket.to)}V${bracket.y + 5}`}
-                fill="none"
-                stroke={ink.text}
-                strokeOpacity={0.3}
-              />,
-              svgText.draw(
-                {
-                  x: bracket.anchorEnd ? bracket.to : bracket.from,
-                  y: bracket.y - 5,
-                  anchor: bracket.anchorEnd ? 'end' : 'start',
-                  tone: 'secondary',
-                  size: 'body',
-                  text: small
-                    ? labels.streakShort(
-                        bracket.run.days,
-                        bracket.kind !== 'now',
-                      )
-                    : bracket.kind === 'ongoing'
-                      ? labels.streakBestOngoing(bracket.run.days)
-                      : bracket.kind === 'best'
-                        ? labels.streakBest(bracket.run.days)
-                        : labels.streakNow(bracket.run.days),
-                },
-                `bl${index}`,
-              ),
-            ])}
+            {geometry.brackets.map((bracket, index) => {
+              const text = small
+                ? labels.streakShort(
+                    bracket.run.days,
+                    bracket.kind !== 'now',
+                  )
+                : bracket.kind === 'ongoing'
+                  ? labels.streakBestOngoing(bracket.run.days)
+                  : bracket.kind === 'best'
+                    ? labels.streakBest(bracket.run.days)
+                    : labels.streakNow(bracket.run.days);
+              // A label ending at its run reads right to left only when it still fits inside the plot's left edge.
+              const anchorEnd = bracket.anchorEnd &&
+                bracket.to - text.length * (svgText.styles.body.fontSize ?? 13) * HAPPIER_DATA_METRICS.averageCharacterEm >= 0;
+              return [
+                <Path
+                  key={`b${index}`}
+                  d={`M${r1(bracket.from)},${bracket.y + 5}V${bracket.y}H${r1(bracket.to)}V${bracket.y + 5}`}
+                  fill="none"
+                  stroke={ink.text}
+                  strokeOpacity={0.3}
+                />,
+                svgText.draw(
+                  {
+                    x: anchorEnd ? bracket.to : bracket.from,
+                    y: bracket.y - 5,
+                    anchor: anchorEnd ? 'end' : 'start',
+                    tone: 'secondary',
+                    size: 'body',
+                    text,
+                  },
+                  `bl${index}`,
+                ),
+              ];
+            })}
             {geometry.months.map((month, index) =>
               svgText.draw(
                 geometry.edgeDays

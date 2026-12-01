@@ -5,6 +5,7 @@ import { SURFACE_CONTEXT_THEME_FIXTURE as theme } from '../../../../../plugin-sd
 import { mountThroughReactNativeWeb } from '../../../rnwMount.testSupport.js';
 import { ChartInteractionProvider } from '../../data/ChartDatum.js';
 import { resolveHappierTypeRoleStyle } from '../../text/typeRole.js';
+import { HAPPIER_DATA_METRICS } from '../../data/dataMetrics.js';
 import { UsageAgentRiver, UsageConstellation, UsageCrew, UsageOrbit, UsageScore, UsageShipped } from './UsageAgentsCharts.js';
 import * as widgetPresentation from '../../../components/WidgetPresentation.js';
 
@@ -79,6 +80,7 @@ describe('Agent chart exact data targets', () => {
           labels: text.filter(label => label.text?.includes('%')),
           axis: text.filter(label => label.text?.startsWith('Week ')),
           exactValues: chart.container.querySelector('[role="table"]')!.textContent,
+          key: chart.container.querySelector('[data-testid="chart.key"]')?.textContent ?? null,
         };
       } finally { chart.unmount(); }
     }
@@ -88,10 +90,11 @@ describe('Agent chart exact data targets', () => {
       { width: 800, week: 3, expected: ['Claude Code 50%', 'Codex 50%'] },
     ])('names both leading Agents at a week that fits on a $width px River', ({ width, week, expected }) => {
       // Cut 61's visitor preview. The Week of Nov 9 had 61.54% Claude, and Nov 16 had a 50/50 mix.
-      const { labels, axis } = drawLabels(width, [
+      const { labels, axis, key } = drawLabels(width, [
         [0, 0], [0.6, 0.4], [8 / 13, 5 / 13], [0.5, 0.5], [0, 0],
       ]);
       expect(labels.map(label => label.text)).toEqual(expected);
+      expect(key).toBeNull();
       const firstWeek = axis.find(tick => tick.text === 'Week 0')!;
       const fourthWeek = axis.find(tick => tick.text === 'Week 3')!;
       const selectedWeekX = firstWeek.x + (fourthWeek.x - firstWeek.x) * week / 3;
@@ -103,9 +106,9 @@ describe('Agent chart exact data targets', () => {
       const shares = Array.from({ length: 12 }, (_, index) =>
         index < 8 ? [0, 0] as const : index === 8 ? [0.6, 0.4] as const : [0.61, 0.39] as const);
       const { labels, axis, exactValues } = drawLabels(358, shares);
+      const week3 = axis.find(tick => tick.text === 'Week 3')!;
       const week6 = axis.find(tick => tick.text === 'Week 6')!;
-      const week9 = axis.find(tick => tick.text === 'Week 9')!;
-      const lastZeroX = week6.x + (week9.x - week6.x) / 3;
+      const lastZeroX = week6.x + (week6.x - week3.x) / 3;
       const fontSize = resolveHappierTypeRoleStyle('meta', theme, undefined).fontSize ?? 13;
       for (const label of labels) {
         const left = label.x - (label.text?.length ?? 0) * fontSize * 0.33;
@@ -168,11 +171,43 @@ describe('Agent chart exact data targets', () => {
       expect(exactValues).toContain('15%');
     });
 
+    it('names every band in the shared key when no inline label fits a 358 px River', () => {
+      // Cut 71's phone visitor River: no week has room for a pair or the leader alone.
+      const { labels, key } = drawLabels(358, steepMix, 'amount', steepTotals);
+      expect(labels).toEqual([]);
+      expect(key).toContain('Claude Code');
+      expect(key).toContain('Codex');
+    });
+
     it('keeps shares in Values when neither label fits the isolated week marks', () => {
       const { labels, exactValues } = drawLabels(358, [null, [0.5, 0.5], null], 'amount', [null, 100, null]);
       expect(labels).toEqual([]);
       expect(exactValues).toContain('Week 150%50%');
     });
+  });
+
+  it.each([358, 720])('keeps every River week label clear of its neighbours over 14 weeks at %s px', (width) => {
+    // Cut 71: with 14 weeks, the label every third week landed one week before the last ("Nov 23" over "Nov 30").
+    const weeks = Array.from({ length: 14 }, (_, index) => ({ start: `Week ${index}`, end: `End ${index}`, partial: false, total: null,
+      shares: [{ agentId: 'claude', share: 0.6 }, { agentId: 'codex', share: 0.4 }] }));
+    const chart = mount(<UsageAgentRiver {...common} width={width} model={{ width: 'share', weeks }}
+      labels={{ week: String, partialWeek: String, inline: () => '', caption: '', unknownAgent: 'Unknown', values: { ...values, weekColumn: 'Week', percent } }} />);
+    try {
+      const charWidth = (resolveHappierTypeRoleStyle('micro', theme, undefined).fontSize ?? 11) * HAPPIER_DATA_METRICS.averageCharacterEm;
+      const ticks = [...chart.container.querySelectorAll('svg text')].filter(label => label.textContent?.startsWith('Week '))
+        .filter((label, index, all) => all.findIndex(other => other.textContent === label.textContent) === index)
+        .map(label => {
+          const x = Number.parseFloat(label.getAttribute('x') ?? '');
+          const size = (label.textContent?.length ?? 0) * charWidth;
+          const anchor = label.getAttribute('text-anchor');
+          const left = anchor === 'end' ? x - size : anchor === 'middle' ? x - size / 2 : x;
+          return { text: label.textContent, left, right: left + size };
+        }).sort((a, b) => a.left - b.left);
+      expect(ticks.at(-1)?.text).toBe('Week 13');
+      for (let index = 1; index < ticks.length; index++) {
+        expect(ticks[index]!.left, `${ticks[index - 1]!.text} overlaps ${ticks[index]!.text}`).toBeGreaterThanOrEqual(ticks[index - 1]!.right);
+      }
+    } finally { chart.unmount(); }
   });
 
   it('inspects each River week through the actual sloping band shape', () => {

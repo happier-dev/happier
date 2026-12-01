@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../../../rnwMount.testSupport.js';
 import { SURFACE_CONTEXT_THEME_FIXTURE } from '../../../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
+import { HAPPIER_DATA_METRICS } from '../../data/dataMetrics.js';
+import { resolveHappierTypeRoleStyle } from '../../text/typeRole.js';
 import { UsageSkyOfDays, type UsageSkyLabels, type UsageSkyModel } from './UsageSkyOfDays.js';
 
 const query = (root: HTMLElement, id: string) => root.querySelector<HTMLElement>(`[data-testid="${id}"]`);
@@ -97,6 +99,25 @@ describe('Sky of days', () => {
       expect(texts).not.toContain('11');
       const last = [...mount.container.querySelectorAll('svg text')].find(node => node.textContent === '2026-11-13');
       expect(last!.getAttribute('text-anchor')).toBe('end');
+    } finally { mount.unmount(); }
+  });
+  it.each([0, 1])('keeps a phone streak label on day %s inside the plot at 324 px (acceptance 71 N5)', (day) => {
+    const start = Date.UTC(2026, 10, 7);
+    const days = Array.from({ length: 7 }, (_, index) => ({
+      date: new Date(start + index * 86_400_000).toISOString().slice(0, 10),
+      state: index === day ? 'active' as const : 'inactive' as const, value: index === day ? 40 : undefined, leader: null,
+    }));
+    const run = { startDate: days[day]!.date, endDate: days[day]!.date, days: 1 };
+    const mount = mountThroughReactNativeWeb(<UsageSkyOfDays theme={SURFACE_CONTEXT_THEME_FIXTURE} paint={paint} agents={agents}
+      model={{ encoding: 'amount', colourBy: 'leadingAgent', days, best: run }} labels={labels} label="Sky of days" width={324} testID="sky-phone" />);
+    try {
+      const label = [...mount.container.querySelectorAll('svg text')].find(node => node.textContent === '1-day streak');
+      expect(label).toBeTruthy();
+      const x = Number(label!.getAttribute('x'));
+      const fontSize = resolveHappierTypeRoleStyle('meta', SURFACE_CONTEXT_THEME_FIXTURE, undefined).fontSize ?? 13;
+      const extent = '1-day streak'.length * fontSize * HAPPIER_DATA_METRICS.averageCharacterEm;
+      const left = label!.getAttribute('text-anchor') === 'end' ? x - extent : x;
+      expect(left).toBeGreaterThanOrEqual(0);
     } finally { mount.unmount(); }
   });
   it('keeps a phone week\'s top guide label clear below its streak bracket (acceptance 1113 #11)', () => {
