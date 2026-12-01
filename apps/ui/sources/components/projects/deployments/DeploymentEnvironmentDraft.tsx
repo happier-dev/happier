@@ -1488,7 +1488,7 @@ export const DeploymentEnvironmentDraft = React.memo(
             {detailRows.length ? (
               // A disclosure: its chevron says whether the facts are open (lab dt12 "Details ›" / "Details ⌄").
               <HappierPressable testID="project-deployments.draft.result.details" accessibilityRole="button"
-                accessibilityState={{ expanded: detailsOpen }} onPress={() => setDetailsOpen(open => !open)} style={styles.detailsToggle}>
+                expanded={detailsOpen} onPress={() => setDetailsOpen(open => !open)} style={styles.detailsToggle}>
                 <Text variant="body" style={{ color: theme.colors.text.secondary }}>{t('newApp.deploy.details')}</Text>
                 <Icon name={detailsOpen ? 'caret-down' : 'caret-right'} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
               </HappierPressable>
