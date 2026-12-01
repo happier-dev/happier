@@ -849,15 +849,18 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         sessionId,
     ]);
 
-    React.useEffect(() => {
-        // An existing streamed row can grow without a new activity id or scroll
-        // event. Web's scroll node also owns the viewport when host onLayout is 0.
+    // An existing streamed row can grow without a new activity id or scroll
+    // event. Web's scroll node also owns the viewport when host onLayout is 0.
+    const refreshJumpToBottomVisibility = React.useCallback(() => {
         const metrics = platformOS === 'web' ? resolveWebScrollMetrics() : null;
         commitJumpToBottomDistanceForVisibility(
             metrics ? getWebTranscriptDistanceFromBottom(metrics) : jumpToBottomDistanceFromBottomRef.current,
             metrics?.clientHeight ?? listLayoutHeight,
         );
-    }, [commitJumpToBottomDistanceForVisibility, listContentHeight, listLayoutHeight, platformOS, resolveWebScrollMetrics]);
+    }, [commitJumpToBottomDistanceForVisibility, listLayoutHeight, platformOS, resolveWebScrollMetrics]);
+    React.useEffect(() => {
+        refreshJumpToBottomVisibility();
+    }, [listContentHeight, refreshJumpToBottomVisibility]);
 
     const jumpToBottomAffordance = resolveJumpToBottomAffordanceState({
         distanceFromBottom: jumpToBottomGeometry.distanceFromBottom,
@@ -1541,6 +1544,14 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         sessionId,
     ]);
 
+    // A content height the host measured but did not commit as render state still moves the
+    // distance from the bottom and the visible range: apply the two effects that height would
+    // otherwise have triggered, without rendering the host.
+    const observeUncommittedContentHeight = React.useCallback(() => {
+        refreshJumpToBottomVisibility();
+        observeTranscriptNavigationVisibilityForSession();
+    }, [observeTranscriptNavigationVisibilityForSession, refreshJumpToBottomVisibility]);
+
     return React.useMemo(() => ({
         commitJumpToBottomDistanceForVisibility,
         flushPendingJumpSeqViewportPromotionForExit,
@@ -1550,6 +1561,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         jumpToBottomAffordance,
         jumpToTranscriptTarget,
         observeTranscriptNavigationVisibilityForSession,
+        observeUncommittedContentHeight,
         onScrollToIndexFailed,
         preemptExplicitJumpForUserTakeover,
         promotePendingJumpSeqViewportSnapshot,
@@ -1563,6 +1575,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         jumpToBottomAffordance,
         jumpToTranscriptTarget,
         observeTranscriptNavigationVisibilityForSession,
+        observeUncommittedContentHeight,
         onScrollToIndexFailed,
         preemptExplicitJumpForUserTakeover,
         promotePendingJumpSeqViewportSnapshot,

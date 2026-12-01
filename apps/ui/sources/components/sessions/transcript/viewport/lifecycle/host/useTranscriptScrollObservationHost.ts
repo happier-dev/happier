@@ -249,6 +249,8 @@ export type TranscriptScrollObservationHostDeps = Readonly<{
     sessionEntryViewportRef: MutableRef<{ sessionId: string; shouldFollowBottom: boolean } | null>;
     sessionId: string;
     shouldCommitContentHeightState: (height: number) => boolean;
+    /** Applies what a measured content height moves without the host rendering (see `shouldCommitContentHeightState`). */
+    observeUncommittedContentHeight: () => void;
     shouldIgnoreNativeInvalidScrollObservation: (rawOffsetY: number, distanceFromLiveTailPx: number) => boolean;
     shouldSuppressGenericViewportStateForProtectedJumpSeq: () => boolean;
     showFirstPaintPlaceholder: boolean;
@@ -1498,6 +1500,9 @@ export function useTranscriptScrollObservationHost(
         commitLayoutHeight: (height: number) => {
             deps.listLayoutHeightRef.current = height;
             deps.setListLayoutHeight(height);
+            // A settled web transcript keeps streamed heights in the ref only; a new pane height is
+            // judged against the current content, in the same render.
+            if (deps.platformOS === 'web') deps.setListContentHeight(deps.listContentHeightRef.current);
         },
         observeMountSettleMetrics: () => {
             deps.observeMountSettleMetrics({
@@ -1517,13 +1522,16 @@ export function useTranscriptScrollObservationHost(
         recordNativeVisibleWindowTelemetry: deps.recordNativeVisibleWindowTelemetry,
         runEntryRestoreAttempt: deps.runEntryRestoreAttempt,
     }), [
+        deps.listContentHeightRef,
         deps.listLayoutHeightRef,
         deps.lastPinOffsetForIntentRef,
         deps.observeMountSettleMetrics,
+        deps.platformOS,
         deps.recordNativeVisibleWindowTelemetry,
         deps.recordViewportTelemetryEvent,
         deps.resolveViewportTelemetryMode,
         deps.runEntryRestoreAttempt,
+        deps.setListContentHeight,
         deps.setListLayoutHeight,
     ]);
     const contentSizeObservationApplierEffects = React.useMemo<TranscriptContentSizeObservationApplierEffects>(() => ({
@@ -1531,6 +1539,8 @@ export function useTranscriptScrollObservationHost(
             deps.listContentHeightRef.current = measuredContentHeight;
             if (deps.shouldCommitContentHeightState(measuredContentHeight)) {
                 deps.setListContentHeight(measuredContentHeight);
+            } else {
+                deps.observeUncommittedContentHeight();
             }
         },
         observeMountSettleMetrics: () => {
@@ -1554,6 +1564,7 @@ export function useTranscriptScrollObservationHost(
         deps.listContentHeightRef,
         deps.lastPinOffsetForIntentRef,
         deps.observeMountSettleMetrics,
+        deps.observeUncommittedContentHeight,
         deps.recordNativeVisibleWindowTelemetry,
         deps.recordViewportTelemetryEvent,
         deps.resolveViewportTelemetryMode,

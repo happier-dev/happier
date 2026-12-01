@@ -54,6 +54,7 @@ import {
 } from '@/components/sessions/transcript/viewport/lifecycle/lifecycleHost';
 import { useTranscriptNativeViewportLifecycle } from '@/components/sessions/transcript/viewport/lifecycle/host/useTranscriptNativeViewportLifecycle';
 import { useTranscriptNativeMountSettleLifecycle } from '@/components/sessions/transcript/viewport/lifecycle/host/useTranscriptNativeMountSettleLifecycle';
+import { resolveTranscriptPaneFit } from '@/components/sessions/transcript/viewport/lifecycle/transcriptPaneFit';
 import type {
     BottomFollowAutomaticWriter,
 } from '@/components/sessions/transcript/viewport/bottomFollow/writeScheduler';
@@ -1319,12 +1320,17 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         props.sessionId,
         resolveViewportCommand,
     ]);
+    // Mirrors the Find model's open state for the content-height commit policy; the host itself
+    // does not render on Find open (only the Find surface subscribes).
+    const transcriptFindOpenRef = React.useRef(false);
     const {
         observeMountSettleMetrics,
         recordLayoutCommitObserved,
         shouldCommitContentHeightState,
     } = useTranscriptNativeMountSettleLifecycle({
+        committedListContentHeight: listContentHeight,
         composerInsetHeightRef,
+        entryRestoreOwner,
         jumpToSeqActive: props.jumpToSeq != null,
         lastPinOffsetForIntentRef,
         lifecycleHost,
@@ -1337,6 +1343,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         sessionOpenLatch,
         setNativeMountSettleDeadlineReached,
         setNativeMountSettleStable,
+        transcriptFindOpenRef,
     });
     const paintTelemetry = useTranscriptPaintTelemetry({
         clearWebStablePaintRetry,
@@ -1941,6 +1948,18 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
             readClearancePx: () => findClearanceRef.current,
         }, context),
     });
+    React.useEffect(() => {
+        // Opening Find hands its ruler the current content height; while it stays open the
+        // commit policy commits every measured height.
+        const syncFindOpen = () => {
+            const open = transcriptFind.getSnapshot().open;
+            if (open === transcriptFindOpenRef.current) return;
+            transcriptFindOpenRef.current = open;
+            if (open) setListContentHeight(listContentHeightRef.current);
+        };
+        syncFindOpen();
+        return transcriptFind.subscribe(syncFindOpen);
+    }, [transcriptFind]);
     useCommittedTranscriptRef(
         shouldSuppressGenericViewportStateForProtectedJumpSeqRef,
         shouldSuppressGenericViewportStateForProtectedJumpSeq,
@@ -1969,11 +1988,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
                 // fall through to measurement-based heuristic
             }
         }
-        const layout = listLayoutHeight;
-        const content = listContentHeight;
-        if (!Number.isFinite(layout) || layout <= 0) return false;
-        if (!Number.isFinite(content) || content <= 0) return false;
-        return content > layout + 16;
+        return resolveTranscriptPaneFit(listContentHeight, listLayoutHeight) === 'scrollable';
     }, [listContentHeight, listLayoutHeight, resolveWebScrollMetrics]);
     useCommittedTranscriptRef(isScrollableRef, isScrollable);
     // Initial fill has already advanced the sole older cursor and reported that more rows
@@ -2109,6 +2124,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         pinThresholdPx,
         pinThresholdPxRef,
         platformOS: Platform.OS,
+        observeUncommittedContentHeight: jumpHost.observeUncommittedContentHeight,
         preemptExplicitJumpForUserTakeover: jumpHost.preemptExplicitJumpForUserTakeover,
         preemptEntryRestoreTransaction,
         prependHost,
@@ -2263,7 +2279,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
                     reducedMotion={reducedMotionPreferred}
                     sessionId={props.sessionId}
                     transcriptContentWidthPx={Math.min(listLayoutWidthPx, transcriptContentMaxWidth)}
-                    transcriptFitsPane={listContentHeight > 0 && listLayoutHeight > 0 && listContentHeight <= listLayoutHeight}
+                    transcriptFitsPane={resolveTranscriptPaneFit(listContentHeight, listLayoutHeight) === 'fits'}
                     transcriptMaxWidthPx={transcriptContentMaxWidth}
                 />
                 <TranscriptNavigationReturnPill
