@@ -170,15 +170,6 @@ function RoutedUsagePage({ sessionId }: Readonly<{ sessionId?: string }>) {
         onFiltersChange={onFiltersChange} onLayoutChange={onLayoutChange} />;
 }
 
-afterEach(async () => {
-    currentRoute.segments = ['(app)', 'settings', 'usage'];
-    currentRoute.params = {};
-    vi.restoreAllMocks();
-    standardCleanup(); unregister?.(); unregister = undefined; reader = null;
-    retireActiveServerAccountScopeLifetime(); invalidateUsageQueryResources(); await home?.dispose(); home = undefined;
-    socketBoundary?.dispose(); socketBoundary = undefined;
-});
-
 
 /** The page scope one filter shows: its chip's selection, which the bar reads from the mounted page context. */
 function shownScope(filters: React.ComponentProps<typeof UsageFilterBar>['scopeFilters'], field: string): readonly string[] {
@@ -186,6 +177,15 @@ function shownScope(filters: React.ComponentProps<typeof UsageFilterBar>['scopeF
 }
 
 describe('mounted Usage page scope commands', () => {
+    afterEach(async () => {
+        currentRoute.segments = ['(app)', 'settings', 'usage'];
+        currentRoute.params = {};
+        vi.restoreAllMocks();
+        standardCleanup(); unregister?.(); unregister = undefined; reader = null;
+        retireActiveServerAccountScopeLifetime(); invalidateUsageQueryResources(); await home?.dispose(); home = undefined;
+        socketBoundary?.dispose(); socketBoundary = undefined;
+    });
+
     it('keeps Overview entries, projections and subscriptions bounded across twenty settled period and filter switches', async () => {
         const { Session: InspectorSession } = await import('node:inspector');
         const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
@@ -3564,5 +3564,125 @@ describe('mounted Usage page scope commands', () => {
         const retired = await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
             input: { commandId: currentId }, context: { surface: 'ui' } });
         expect(retired.ok).toBe(false);
+    });
+});
+
+describe('Usage tab read budgets', () => {
+    let budgetHome: Awaited<ReturnType<typeof serveActionHomes>> | undefined;
+
+    afterEach(async () => {
+        vi.restoreAllMocks();
+        standardCleanup();
+        retireActiveServerAccountScopeLifetime();
+        invalidateUsageQueryResources();
+        const servedHome = budgetHome;
+        budgetHome = undefined;
+        await servedHome?.dispose();
+    });
+
+    it.each([1, 4])('opens and returns to the Usage tab with %i visible cards sharing one accounting batch', async visibleCards => {
+        const nowMs = 1_710_000_000_000;
+        vi.spyOn(Date, 'now').mockReturnValue(nowMs);
+        const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+        await prepareSessionDraftPersistenceStorage();
+        const layoutId = 'costs';
+        const accountingPath = '/v2/usage/query-batch';
+        let layoutArtifact: ReturnType<typeof createLayoutArtifactHttpBoundary<WidgetAreaLayoutV1>> | undefined;
+        // The Home harness installs the real Sync singleton bridge before restoring credentials.
+        budgetHome = await serveActionHomes({ homes: [{ key: 'a', serverUrl: `https://usage-tab-budget-${visibleCards}.test`, accountId: 'account-a' }],
+            route: request => {
+                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+                // The served Home projects this accounting fixture onto the physical batch transport.
+                if (request.path === '/v2/usage/query') return Response.json(accounting);
+                if (layoutArtifact && request.path.startsWith('/v1/artifacts')) {
+                    return layoutArtifact.request(request.url, { method: request.method, body: JSON.stringify(request.body) });
+                }
+                return createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
+            } });
+        const censusHome = budgetHome;
+        const server = censusHome.homes.a!;
+        const scope = { serverId: server.id, accountId: 'account-a' };
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        publishAppliedActiveServerRuntimeAvailability(true);
+        const surface: WidgetSurfaceRefV1 = { ...scope, owner: { kind: 'corePage', pageId: 'usage', area: 'main', layoutId } };
+        const { flattenWidgetLayoutWidgetsV1 } = await import('@happier-dev/protocol/widgets');
+        const costs = createUsageWidgetPresets().find(preset => preset.id === layoutId)!;
+        const costCard = flattenWidgetLayoutWidgetsV1(costs.items).find(({ instance }) => instance.definition.id === 'usage_cost_facts')!;
+        const layout = WidgetAreaLayoutV1Schema.parse({ v: 1, surface, items: Array.from({ length: visibleCards }, (_, index) => ({
+            ...costCard, instance: { ...costCard.instance, id: `cost-card-${index}` },
+        })) });
+        layoutArtifact = createLayoutArtifactHttpBoundary('account-a', { artifactId: buildWidgetSurfaceArtifactIdV1(surface),
+            kind: WIDGET_SURFACE_ARTIFACT_KIND_V1, defaultLayout: layout, parseLayout: value => WidgetAreaLayoutV1Schema.parse(value),
+            buildHeader: buildWidgetSurfaceArtifactHeaderV1 });
+        layoutArtifact.seed(layout);
+
+        const { getSyncSingleton } = await import('@/sync/runtime/getSyncSingleton');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+        const storage = getStorage();
+        await waitForHomeGovernance(() => {
+            const state = storage.getState();
+            expect(state.settingsScope).toMatchObject(scope);
+            expect(state.isDataReady).toBe(true);
+        });
+        expect(await getSyncSingleton().awaitBootstrapForegroundAcquisition()).toBe(true);
+
+        const [{ createSessionFixture }, { createHydratedPlainMachineFixture }, { publishMachineInventoryForTest }] = await Promise.all([
+            import('@/dev/testkit/fixtures/sessionFixtures'),
+            import('@/dev/testkit/fixtures/machineFixtures'),
+            import('@/dev/testkit/harness/machinePresence'),
+        ]);
+        await publishMachineInventoryForTest(scope, Array.from({ length: 600 }, (_, index) => createHydratedPlainMachineFixture({
+            id: `budget-machine-${index}`, accountId: scope.accountId, machine: { activeAt: nowMs, presenceProtocolVersion: 1 },
+        })));
+        storage.getState().applySessions(Array.from({ length: 1_000 }, (_, index) => createSessionFixture({
+            id: `budget-session-${index}`, serverId: scope.serverId, createdAt: nowMs - 1_000, updatedAt: nowMs,
+        })));
+
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { WorkspaceRouteBody } = await import('@/app/(app)/settings/usage');
+        // The harness drives tab transitions. The hosted route still binds its own router.
+        const navigation = { push: () => {}, replace: () => {}, back: () => {} };
+        const visit = (open: boolean) => <InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                {open ? <DestinationInstanceHost tabId="usage" pathname="/settings/usage"
+                    ref={{ kind: 'settings', params: { pageId: 'usage', layoutId, period: '7days', metric: 'cost' } }}
+                    focused visible navigation={navigation}>
+                    <WorkspaceRouteBody />
+                </DestinationInstanceHost> : null}
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>;
+        const { createLayoutChangeEvent } = await import('@/dev/testkit/fixtures/nativeEventFixtures');
+        const viewport = { x: 0, y: 0, width: 1000, height: 900 };
+        const noDetailReads = {
+            '/v2/usage/query': 0, [USAGE_SESSION_EVIDENCE_PATH]: 0, '/v1/machines': 0, '/v1/machines/read-batch': 0,
+            '/v2/sessions': 0, '/v2/sessions/active': 0, '/v2/sessions/query': 0, '/v2/sessions/read-batch': 0,
+            'individual Session detail': 0, 'individual Machine detail': 0,
+        };
+        await expectHomePageReadCosts({
+            home: { get requests() {
+                return censusHome.httpRequests.map(({ path }) => {
+                    if (/^\/v[12]\/sessions\/budget-session-/.test(path)) return { path: 'individual Session detail' };
+                    if (path.startsWith('/v1/machines/budget-machine-')) return { path: 'individual Machine detail' };
+                    return { path };
+                });
+            } },
+            mount: () => renderMeasuredPage(visit(true), viewport.width),
+            leave: visit(false),
+            returnTo: async screen => {
+                await screen.update(visit(true));
+                await act(async () => screen.findByTestId('usage-page')!.props.onLayout?.(createLayoutChangeEvent(viewport)));
+            },
+            settled: screen => {
+                expect(screen.findByType(WidgetAreaLayoutBar).props.selectedId).toBe(layoutId);
+                const cards = screen.findAllByType(UsageCostFactsWidget);
+                expect(cards).toHaveLength(visibleCards);
+                for (const card of cards) expect(card.props.slice.accounting?.totals).toEqual(totals);
+            },
+            cold: { [accountingPath]: 1, ...noDetailReads },
+            returning: { [accountingPath]: 0, ...noDetailReads },
+            // Presence timers belong to cached Machine rows. The harness still counts all idle HTTP.
+            checkIdleTimers: false,
+        });
     });
 });
