@@ -996,6 +996,7 @@ type MachineRegistrationMode = 'immediate' | 'deferred-to-daemon-runtime';
 async function authAndPrepareMachineIfNeeded(
     opts: AuthAndMachineSetupOptions,
     machineRegistrationMode: MachineRegistrationMode,
+    persistedCredentials?: StoredCredentials | null,
 ): Promise<{
     credentials: StoredCredentials;
     machineId: string;
@@ -1005,7 +1006,10 @@ async function authAndPrepareMachineIfNeeded(
 
     // Step 1: Handle authentication
     // An obsolete stored bearer means signing in again; this flow's login replaces it.
-    let credentials = opts.rePair ? null : await readStoredCredentials().catch(returnNullOnCliReloginRequired);
+    let credentials = opts.rePair ? null : persistedCredentials;
+    if (credentials === undefined) {
+        credentials = await readStoredCredentials().catch(returnNullOnCliReloginRequired);
+    }
     let machineSetup: Readonly<{ machineId: string }> | null = null;
     let accountMaterialRecoveryRequired = false;
 
@@ -1173,11 +1177,11 @@ export async function authAndSetupMachineIfNeeded(opts: AuthAndMachineSetupOptio
  * Prepare local daemon identity without registering it over the network.
  * Daemon registration and retry ownership begins after bootstrap state is published.
  */
-export async function authAndPrepareDaemonMachineIfNeeded(): Promise<{
+export async function authAndPrepareDaemonMachineIfNeeded(persistedCredentials?: StoredCredentials | null): Promise<{
     credentials: StoredCredentials;
     machineId: string;
 }> {
-    return await authAndPrepareMachineIfNeeded({}, 'deferred-to-daemon-runtime');
+    return await authAndPrepareMachineIfNeeded({}, 'deferred-to-daemon-runtime', persistedCredentials);
 }
 
 export async function registerMachineWithAuthenticatedHomeRuntime(input: Readonly<{

@@ -160,6 +160,30 @@ describe('prepareDaemonBootstrapContext', () => {
     expect(order).toEqual(['transport', 'auth', 'api']);
   });
 
+  it('looks up the preferred host while the verified Home API client is being created', async () => {
+    let releaseApi!: () => void;
+    const apiPending = new Promise<void>(resolve => { releaseApi = resolve; });
+    mocks.createApiClient.mockImplementation(async () => {
+      await apiPending;
+      return { setLocalMachineId: vi.fn() };
+    });
+    mocks.isDaemonRunningCurrentlyInstalledHappyVersion.mockResolvedValue(false);
+    mocks.acquireDaemonLock.mockResolvedValue({ kind: 'acquired-lock' });
+
+    const bootstrap = prepareDaemonBootstrapContext({
+      daemonLockHandle: null,
+      initialMachineMetadata: { platform: 'darwin' } as never,
+      startupSource: 'manual',
+    });
+    try {
+      await vi.waitFor(() => expect(mocks.createApiClient).toHaveBeenCalled());
+      expect(mocks.getPreferredHostName).toHaveBeenCalled();
+    } finally {
+      releaseApi();
+      await (await bootstrap).approvalRecovery;
+    }
+  });
+
   it.each([
     ['missing', null],
     ['obsolete', new CliReloginRequiredError()],

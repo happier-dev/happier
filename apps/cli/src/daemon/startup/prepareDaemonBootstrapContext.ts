@@ -46,14 +46,16 @@ export async function prepareDaemonBootstrapContext(
     const persistedCredentials = await readStoredCredentials().catch(returnNullOnCliReloginRequired);
     await params.prepareServerTransport?.({ persistedCredentials });
 
-    const auth = await authAndPrepareDaemonMachineIfNeeded();
+    const auth = await authAndPrepareDaemonMachineIfNeeded(persistedCredentials);
     const credentials = auth.credentials;
     let machineId = auth.machineId;
     logger.debug('[DAEMON RUN] Auth and local machine identity preparation complete');
 
     await params.verifyServerTransport?.({ credentials });
-    const api = await ApiClient.create(credentials);
-    const preferredHost = await getPreferredHostName();
+    const [api, preferredHost] = await Promise.all([
+        ApiClient.create(credentials),
+        getPreferredHostName(),
+    ]);
     const metadataForRegistration: MachineMetadata = { ...params.initialMachineMetadata, host: preferredHost };
     let preflightMachineRegistration: Awaited<ReturnType<typeof ensureMachineRegistered>> | null = null;
 

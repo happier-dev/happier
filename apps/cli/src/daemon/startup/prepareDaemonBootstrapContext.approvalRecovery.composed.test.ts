@@ -140,16 +140,21 @@ it.each(['plain', 'e2ee'] as const)('settles only daemon-owned executing approva
       const builtInUnclaimed = await seedBuiltIn(ownMachineId, 'own-built-in-unclaimed', 'approved');
       const appClaim = await seedBuiltIn(undefined, 'app-archive-claimed', 'executing');
       const startupFileReads = vi.spyOn(fsPromises, 'readFile');
+      const preparedHomeCredentials: (StoredCredentials | null)[] = [];
       const bootstrapPromise = prepareDaemonBootstrapContext({ daemonLockHandle: lock,
         initialMachineMetadata: { host: 'fixture', platform: 'linux', happyCliVersion: '0.0.0',
           homeDir: configuration.happyHomeDir, happyHomeDir: configuration.happyHomeDir,
-          happyLibDir: configuration.happyHomeDir }, startupSource: 'manual' });
+          happyLibDir: configuration.happyHomeDir }, startupSource: 'manual',
+        prepareServerTransport: async ({ persistedCredentials }) => {
+          preparedHomeCredentials.push(persistedCredentials);
+        } });
       let contextReady = false;
       void bootstrapPromise.then(() => { contextReady = true; }, () => {});
       try {
         await vi.waitFor(() => expect(contextReady).toBe(true));
         const bootstrap = await bootstrapPromise;
         expect(bootstrap.machineId).toBe(ownMachineId);
+        expect(preparedHomeCredentials).toEqual([bootstrap.credentials]);
         expect(approvalStates.get(own)).toBe('executing');
         releaseRecovery();
         await bootstrap.approvalRecovery;
@@ -157,6 +162,8 @@ it.each(['plain', 'e2ee'] as const)('settles only daemon-owned executing approva
         releaseRecovery();
         await bootstrapPromise.catch(() => undefined);
       }
+      expect(startupFileReads.mock.calls.filter(([path]) => path === configuration.privateKeyFile),
+        'Home preparation and daemon identity share one read of the stored credential').toHaveLength(1);
       const states = (selection: URLSearchParams) => selection.get('approvalStates');
       expect(selections.filter(selection => states(selection) === JSON.stringify(['executing'])),
         'Startup must reach its one recovery selection').toHaveLength(1);
