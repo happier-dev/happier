@@ -372,7 +372,7 @@ if [ "${1-}" = --heavyweight-admission ] || [ "${1-}" = --heavyweight-admission-
   heavyweight_payload_started=0
   trap 'heavyweight_report_pre_dispatch_failure "$?"' EXIT
   # Capture placement before replacing caller aliases with the canonical host
-  # identity. A placed worker's nested local wrapper keeps worker admission.
+  # identity. Explicit inherited commands retain the worker admission class.
   heavyweight_admission_placement=worker
   if [ "$heavyweight_admission_machine" = local ] && [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ]; then
     heavyweight_admission_placement=local
@@ -399,6 +399,8 @@ if [ "${1-}" = --heavyweight-admission ] || [ "${1-}" = --heavyweight-admission-
   if [ "$heavyweight_require_inherited" != 1 ]; then try_run_self_dispatching_package_command "$@"; fi
   run_heavyweight_admission "$heavyweight_admission_root" "$heavyweight_admission_class" "$heavyweight_admission_machine" "$@"
 fi
+
+refuse_admitted_worker_redispatch
 
 mark_public_typecheck_dispatch() {
   # Host selection alone does not authorize finite implementation tasks.
@@ -2626,11 +2628,12 @@ for argument in "$@"; do
     fi
   fi
 done
-if [ "$telemetry_platform" = linux ] && [ "$resource_governor_priority" = background ]; then
+if [ "$telemetry_platform" = linux ] && [ "$resource_governor_priority" = background ] \
+  && { [ "$heavyweight_admission_required" -ne 1 ] || [ "${policy_selfPublisher-0}" = 1 ]; }; then
   case "$nested_worker_tool" in
     vitest|rg|typescript-native)
-      # Resolve the actual host's admitted share at the existing worker
-      # adapter. Dispatcher reservations include jobs still awaiting RAM.
+      # Only unadmitted payloads need the worker's local adapter. Admitted
+      # payloads run directly under the broker's existing CPU and memory grant.
       remote_command_arguments=" $(quote_remote "$remote_executor_repo/apps/stack/bin/hstack-exec") --local --$remote_command_arguments"
       ;;
   esac

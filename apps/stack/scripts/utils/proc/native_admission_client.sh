@@ -51,6 +51,14 @@ heavyweight_count_admitted_owners() {
   fi
 }
 
+refuse_admitted_worker_redispatch() {
+  if [ "${HAPPIER_DEV_TARGET_EXECUTION-}" = 1 ] \
+    && [ -n "${HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT-}${HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN-}" ]; then
+    printf '%s\n' '[preferred-execution] HSTACK_NESTED_WORKER_DISPATCH: execute the command directly inside the admitted worker payload' >&2
+    exit 64
+  fi
+}
+
 ensure_native_job_cpu_budget() {
   [ -z "${GOMAXPROCS+x}" ] || return 0
   native_job_platform=$(uname -s 2>/dev/null || true)

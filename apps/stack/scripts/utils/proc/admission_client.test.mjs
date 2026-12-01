@@ -572,7 +572,7 @@ test('failed modern inheritance diagnoses missing and mismatched fields without 
   }
 });
 
-test('an admitted launcher payload nests hstack-exec without a second broker acquisition',
+test('an admitted worker payload refuses nested dispatch and can explicitly reuse admission',
   { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
     const fixture = await restartFixture(t);
     const trace = fixture.path('acquisitions');
@@ -597,8 +597,16 @@ Socket.prototype.write = function (chunk, ...args) {
     await writeFile(smoke, 'console.log("nested");');
     const parent = fixture.own(spawn('/bin/sh', [fixture.native.launcher,
       '--heavyweight-admission', '--class=focused-validation', '--machine=worker', '--',
-      '/bin/bash', '-c', 'set -eu; /bin/sh "$1" --heavyweight-admission --class=focused-validation --require-inherited -- /usr/bin/printf inherited; exec /bin/sh "$1" --local -- "$2" --test "$3"',
-      'nested-admission', fixture.native.launcher, process.execPath, smoke],
+      '/bin/bash', '-c', [
+        'set -eu',
+        '/bin/sh "$1" --heavyweight-admission --class=focused-validation --require-inherited -- /usr/bin/printf inherited',
+        'for mode in --local --target=worker auto; do',
+        '  opts=(); if [ "$mode" != auto ]; then opts+=("$mode"); fi',
+        '  status=0; /bin/sh "$1" "${opts[@]}" -- /usr/bin/printf bad-dispatch || status=$?',
+        '  printf " %s=%s" "$mode" "$status"',
+        'done',
+        'exec "$2" --test "$3"',
+      ].join('\n'), 'nested-admission', fixture.native.launcher, process.execPath, smoke],
     { env: { ...env, PATH: `${bin}:${process.env.PATH}`,
       NODE_OPTIONS: `${env.NODE_OPTIONS} --import=${pathToFileURL(preload).href}`,
       HAPPIER_STACK_PM_CACHE_BASE_DIR: '', HAPPIER_DEV_TARGET_EXECUTION: '1' }, stdio: ['ignore', 'pipe', 'pipe'] }));
@@ -607,6 +615,9 @@ Socket.prototype.write = function (chunk, ...args) {
     parent.child.stderr.on('data', value => { stderr += value; });
     assert.deepEqual(await parent.closed, [0, null], stderr);
     assert.match(stdout, /inherited/);
+    assert.match(stdout, /--local=64 --target=worker=64 auto=64/u);
+    assert.doesNotMatch(stdout, /bad-dispatch/u);
+    assert.equal((stderr.match(/HSTACK_NESTED_WORKER_DISPATCH/g) ?? []).length, 3, stderr);
     assert.match(stdout, /nested/, stderr);
     assert.equal((await readFile(trace, 'utf8')).trim().split('\n').length, 1,
       'one outer acquisition and zero nested acquisitions');
