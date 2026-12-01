@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
 import { useCollectionRowSelection } from '@/components/ui/lists/collection/useCollectionRowSelection';
-import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
+import { ListSelectionMark } from '@/components/ui/selection/SelectionCheckGlyph';
 import type { ApiTokenSettingsToken } from '@/components/settings/apiTokens/apiTokenSettingsController';
 
 import { ApiTokenStatusGlyph } from '@/components/settings/apiTokens/ApiTokenStatusGlyph';
@@ -42,7 +42,7 @@ export const EmbedRow = React.memo(function EmbedRow(props: Readonly<{
             subtitle={summary}
             accessibilityLabel={[props.token.label, statusLabel, summary].filter(Boolean).join(', ')}
             selected={selection.isSelectionMode ? selection.isSelected : rail ? props.selected === true : undefined}
-            leftElement={selection.isSelectionMode ? <SelectionCheckGlyph state={selection.isSelected ? 'checked' : 'unchecked'} /> : undefined}
+            leftElement={selection.isSelectionMode ? <ListSelectionMark selected={selection.isSelected} /> : undefined}
             {...(props.multiSelection ? { pressableRef: selection.pressableRef, onFocus: selection.onFocus, onKeyDown: selection.onKeyDown,
                 onLongPress: selection.onLongPress, accessibilityRole: selection.isSelectionMode ? 'checkbox' as const : 'button' as const,
                 accessibilityChecked: selection.isSelectionMode ? selection.isSelected : undefined } : {})}

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { HappierWorkRowShell, HappierWorkSummary, isHappierWorkSummaryMultiline, joinHappierFacts, useHappierPageSection, type HappierWorkRowShellProps, type HappierWorkSummaryProps } from '@happier-dev/plugin-ui/presentation';
 import { WORK_HOST, useWorkTheme } from '@/components/work/workTheme';
-import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
+import { ListSelectionMark } from '@/components/ui/selection/SelectionCheckGlyph';
 import { useInboxRowSelection } from './InboxSelection';
 
 /**
@@ -57,7 +57,7 @@ export const InboxWorkRow = React.memo(function InboxWorkRow(props: Readonly<{
         onAccessibilityAction={props.onAccessibilityAction} density={density} showDivider={props.showDivider}
         multiline={isHappierWorkSummaryMultiline({ facts, factsTail: props.narrow ? props.time : undefined, byline: props.byline })} theme={theme} host={WORK_HOST}>
         <HappierWorkSummary testID={`${props.testID}.summary`} title={props.title} phase={props.phase ?? 'attention'}
-            mark={selecting ? <SelectionCheckGlyph state={selection.isSelected ? 'checked' : 'unchecked'} /> : props.mark} facts={facts} factsTail={props.narrow ? props.time : undefined} byline={props.byline} trailingState={props.narrow ? null : status} trailingTime={density === 'pane' && !props.narrow ? props.time : undefined}
+            mark={selecting ? <ListSelectionMark selected={selection.isSelected} /> : props.mark} facts={facts} factsTail={props.narrow ? props.time : undefined} byline={props.byline} trailingState={props.narrow ? null : status} trailingTime={density === 'pane' && !props.narrow ? props.time : undefined}
             accessibilityLabel={label} accessibilityLiveRegion={props.accessibilityLiveRegion} density={density} attentionMark={false}
             titleLines={props.narrow && density === 'page' ? 2 : 1} theme={theme} host={WORK_HOST} />
     </HappierWorkRowShell>;

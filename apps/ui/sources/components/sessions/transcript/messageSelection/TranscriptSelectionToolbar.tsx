@@ -181,8 +181,8 @@ export function TranscriptSelectionToolbar(props: Readonly<{
                 : { width: '100%' }}
         >
             <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.transcript}
-                // The transcript seats its bar above the composer (ruling 06).
-                placement="inline"
+                // Above the composer on a wide pane (ruling 06); a phone's bar takes the tab bar's slot (owner 12-01 P2).
+                placement="seated"
                 visible={state.isSelectionMode}
                 testID="transcript-selection-toolbar"
                 label={t('transcript.selection.selectedCount', { count: state.count })}

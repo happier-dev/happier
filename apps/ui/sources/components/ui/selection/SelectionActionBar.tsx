@@ -22,7 +22,7 @@ import { renderSelectionBarMaterialSurface } from './selectionBarMaterialSurface
 import { SelectionBarVerbStrip } from './SelectionBarVerbStrip';
 import { CoreSelectionBarOverflowMenu, CoreSelectionBarActionHint } from './selectionBarPresentation';
 import { HelpTextSideContext } from '@/components/ui/overlays/helpTextSide';
-import { SelectionActionBarPinnedFrame, useSelectionActionBarPinnedBottom } from './SelectionActionBarPinnedFrame';
+import { PhoneSelectionActionBarFrame, SelectionActionBarPinnedFrame, useSelectionActionBarPinnedBottom } from './SelectionActionBarPinnedFrame';
 export { SELECTION_ACTION_BAR_RESERVE_PX, SelectionActionBarReserve } from './SelectionActionBarPinnedFrame';
 
 function CoreSelectionBarText(props: React.ComponentProps<HappierSelectionActionBarHost['Text']>): React.ReactElement {
@@ -62,9 +62,11 @@ export type SelectionActionBarProps = Omit<HappierSelectionActionBarProps, 'colo
      * shell's floating bottom chrome or the safe area, and the page keeps `SelectionActionBarReserve` clear under its
      * last content while it shows. Its parent is the page's own frame, not its scroll content. On a phone it is the
      * one bottom chrome while it shows: the tab bar yields, and the bar takes its slot and capsule.
-     * `inline`: a surface that seats the bar itself (a dialog's footer, the transcript above its composer).
+     * `inline`: a surface that seats the bar itself at every width (a dialog's footer, code selection's own phone seat).
+     * `seated`: a surface that seats the bar itself on a wide layout (the transcript above its composer); on a phone it
+     * takes the tab bar's slot while it shows, as a pinned bar does and a plugin List's footer does (owner 12-01 P2).
      */
-    placement?: 'inline' | 'pinned';
+    placement?: 'inline' | 'pinned' | 'seated';
     listType: SelectionBarListType;
 }>;
 
@@ -78,7 +80,7 @@ export type SelectionActionBarProps = Omit<HappierSelectionActionBarProps, 'colo
 export function SelectionActionBar({ placement = 'pinned', listType, ...props }: SelectionActionBarProps): React.ReactElement | null {
     const { theme } = useUnistyles();
     // The shell decides once that a page bar holds the phone's bottom; the tab bar folds while it does.
-    const claimsPhoneBottom = useClaimPhoneBottomForPageBar(placement === 'pinned' && props.visible);
+    const claimsPhoneBottom = useClaimPhoneBottomForPageBar(placement !== 'inline' && props.visible);
     const bottom = useSelectionActionBarPinnedBottom(claimsPhoneBottom);
     const reducedMotion = useReducedMotionPreference();
     // Floating glass in the page's ink, like the tab bar and menus; only the primary verb wears the inverted pair.
@@ -115,6 +117,7 @@ export function SelectionActionBar({ placement = 'pinned', listType, ...props }:
     const content = <HelpTextSideContext.Provider value="above">
         <View pointerEvents="box-none" onLayout={selectionPlacement.onContainerLayout} style={{ width: '100%' }}>{bar}{selectionPlacement.menu}</View>
     </HelpTextSideContext.Provider>;
-    if (placement !== 'pinned') return content;
+    if (placement === 'inline') return content;
+    if (placement === 'seated') return <PhoneSelectionActionBarFrame active={claimsPhoneBottom}>{content}</PhoneSelectionActionBarFrame>;
     return <SelectionActionBarPinnedFrame bottom={bottom}>{content}</SelectionActionBarPinnedFrame>;
 }

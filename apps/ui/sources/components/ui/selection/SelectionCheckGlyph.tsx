@@ -14,8 +14,22 @@ export type SelectionCheckSize = 'regular' | 'compact';
 export const SELECTION_CHECK_GLYPH_SIZE_PX: Readonly<Record<SelectionCheckSize, number>> = { regular: 18, compact: 16 };
 
 /**
- * The checkbox mark of a list or tree row: one item (checked or not) or a group (`mixed` when some of
- * it is selected). It is only the mark: the control around it owns the press and the checked state.
+ * A row's mark while its list is in selection mode (Sessions, the transcript, Inbox, Workflows and every
+ * Collection): one ink circle, filled with a check when the row is selected (DESIGN.md: selection is ink).
+ * It is only the mark: the row or control around it owns the press, the checked state and the row tint.
+ * A form's opt-in and a tree's include box are choices, not a selection mode; they keep `SelectionCheckGlyph`.
+ */
+export function ListSelectionMark(props: Readonly<{ selected: boolean; size?: SelectionCheckSize }>): React.ReactElement {
+    const { theme } = useUnistyles();
+    const size = SELECTION_CHECK_GLYPH_SIZE_PX[props.size ?? 'regular'];
+    return props.selected
+        ? <Icon name="check-circle" weight="fill" size={size} color={theme.colors.text.primary} />
+        : <Icon name="circle" size={size} color={theme.colors.text.tertiary} />;
+}
+
+/**
+ * The checkbox mark of a form choice or a tree row: one item (checked or not) or a group (`mixed` when some
+ * of it is selected). It is only the mark: the control around it owns the press and the checked state.
  */
 export function SelectionCheckGlyph(props: Readonly<{ state: SelectionCheckState; size?: SelectionCheckSize }>): React.ReactElement {
     const { theme } = useUnistyles();

@@ -30,7 +30,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { CollectionStatusGlyph, type CollectionRowStatus } from '@/components/ui/lists/collection/CollectionStatusGlyph';
 import type { ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
 import { useCollectionRowSelection } from '@/components/ui/lists/collection/useCollectionRowSelection';
-import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
+import { ListSelectionMark } from '@/components/ui/selection/SelectionCheckGlyph';
 
 
 export interface ProfilesListProps {
@@ -209,7 +209,7 @@ const ProfileRow = React.memo(function ProfileRow(props: ProfileRowProps) {
             title={props.displayName}
             subtitle={subtitle}
             leftElement={selection.isSelectionMode
-                ? <SelectionCheckGlyph state={selection.isSelected ? 'checked' : 'unchecked'} />
+                ? <ListSelectionMark selected={selection.isSelected} />
                 : <ProfileCompatibilityIcon profile={props.profile} backendEntries={props.backendEntries} size={PROFILE_ROW_MARK_PX} />}
             showChevron={props.showChevron}
             selected={selection.isSelectionMode ? selection.isSelected : props.isSelected}

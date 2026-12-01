@@ -32,7 +32,7 @@ import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { useSessionDisplayNameProjections } from '@/sync/store/hooks';
 import { useDiscussionSessionLabelProjection } from './discussionSessionLabel';
 import type { ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
-import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
+import { ListSelectionMark } from '@/components/ui/selection/SelectionCheckGlyph';
 import { useCollectionRowSelection } from '@/components/ui/lists/collection/useCollectionRowSelection';
 
 /** The protocol supplies at most three recent authors. */
@@ -379,7 +379,7 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
             density="compact"
             showChevron={false}
             showDivider={false}
-            {...(selection.isSelectionMode ? { leftElement: <SelectionCheckGlyph state={selection.isSelected ? 'checked' : 'unchecked'} /> } : column ? { leftElement: mark } : {
+            {...(selection.isSelectionMode ? { leftElement: <ListSelectionMark selected={selection.isSelected} /> } : column ? { leftElement: mark } : {
                 // A pane row's one face takes the pane's icon slot itself, so its title starts on the same
                 // text edge as Followers and Following beneath it.
                 icon: authors[0] ? <View testID={`session-discussion-row-recent-authors-${discussion.id}`}>

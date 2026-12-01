@@ -138,14 +138,11 @@ import { resolveToolTranscriptSidechainId } from '@/components/tools/shell/views
 
 const NO_AGENT_INLINE_PICTURES: ReadonlyArray<Readonly<{ path: string; numberKey: string }>> = Object.freeze([]);
 
-const TRANSCRIPT_SELECTION_CHECKBOX_ANCHOR_TOP = 0;
 // The jump-landing ring inherits the radius of the element it paints, so each
 // archetype hands its own corner radius to the shared attention surface.
 const TRANSCRIPT_MESSAGE_HIGHLIGHT_RADIUS = 12;
 const TRANSCRIPT_AGENT_BLOCK_HIGHLIGHT_RADIUS = 16;
 const TRANSCRIPT_EVENT_ROW_HIGHLIGHT_RADIUS = 10;
-const TRANSCRIPT_SELECTION_CHECKBOX_ANCHOR_RIGHT = 0;
-const TRANSCRIPT_SELECTION_CHECKBOX_ANCHOR_Z_INDEX = 2;
 
 function shouldEnableFallbackTextNativeSelection(platformOS: typeof Platform.OS): boolean {
   return platformOS !== 'ios';
@@ -1162,14 +1159,13 @@ function UserTextBlock(props: {
           style={[styles.structuredUserMessageContainer, props.historical ? styles.historicalMessageContainer : null]}
         >
           {selectionEnabled && selectableMessage ? (
-            <View style={styles.messageSelectionCheckboxSlot}>
-              <MessageSelectionCheckbox
-                messageId={props.message.id}
-                role={selectableMessage.role}
-                previewText={selectableMessage.text}
-                testID={`transcript-message-select-checkbox:${props.message.id}`}
-              />
-            </View>
+            <MessageSelectionCheckbox
+              messageId={props.message.id}
+              role={selectableMessage.role}
+              previewText={selectableMessage.text}
+              testID={`transcript-message-select-checkbox:${props.message.id}`}
+              edge="inset"
+            />
           ) : null}
           <TranscriptJumpAttention
             sessionAddress={transcriptSource.sessionId === props.sessionId ? normalizeSessionAddress(transcriptSource.serverId, props.sessionId) : null}
@@ -1307,14 +1303,13 @@ function UserTextBlock(props: {
         style={[styles.userMessageContainer, props.historical ? styles.historicalMessageContainer : null]}
       >
         {selectionEnabled && selectableMessage ? (
-          <View style={styles.messageSelectionCheckboxSlot}>
-            <MessageSelectionCheckbox
-              messageId={props.message.id}
-              role={selectableMessage.role}
-              previewText={selectableMessage.text}
-              testID={`transcript-message-select-checkbox:${props.message.id}`}
-            />
-          </View>
+          <MessageSelectionCheckbox
+            messageId={props.message.id}
+            role={selectableMessage.role}
+            previewText={selectableMessage.text}
+            testID={`transcript-message-select-checkbox:${props.message.id}`}
+            edge="inset"
+          />
         ) : null}
         <View
           style={styles.userMessageWrapper}
@@ -1742,14 +1737,13 @@ function AgentTextBlock(props: {
         ]}
       >
         {selectionEnabled && selectableMessage ? (
-          <View style={styles.messageSelectionCheckboxSlot}>
-            <MessageSelectionCheckbox
-              messageId={props.message.id}
-              role={selectableMessage.role}
-              previewText={selectableMessage.text}
-              testID={`transcript-message-select-checkbox:${props.message.id}`}
-            />
-          </View>
+          <MessageSelectionCheckbox
+            messageId={props.message.id}
+            role={selectableMessage.role}
+            previewText={selectableMessage.text}
+            testID={`transcript-message-select-checkbox:${props.message.id}`}
+            edge="flush"
+          />
         ) : null}
         {structuredNode}
         {isStructuredOnly ? null : (
@@ -2252,12 +2246,6 @@ const styles = StyleSheet.create((theme) => ({
   structuredToolPinAction: {
     alignSelf: 'flex-end',
     marginTop: theme.space.s4,
-  },
-  messageSelectionCheckboxSlot: {
-    position: 'absolute',
-    top: TRANSCRIPT_SELECTION_CHECKBOX_ANCHOR_TOP,
-    right: TRANSCRIPT_SELECTION_CHECKBOX_ANCHOR_RIGHT,
-    zIndex: TRANSCRIPT_SELECTION_CHECKBOX_ANCHOR_Z_INDEX,
   },
   debugText: {
     color: theme.colors.message.event.foreground,

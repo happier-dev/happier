@@ -1,6 +1,6 @@
 import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBarListTypes';
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import {
@@ -21,7 +21,7 @@ import { buildSessionBulkActionResultSummary } from '@/components/sessions/actio
 import { SelectionActionBar, type SelectionActionBarAction } from '@/components/ui/selection/SelectionActionBar';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
-import { useOptionalSafeAreaInsets } from '@/hooks/ui/useOptionalSafeAreaInsets';
+import { useClaimSidebarNewSessionSlot } from '@/components/ui/navigation/sidebarNewSessionSlot';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import {
@@ -188,7 +188,6 @@ const stylesheet = StyleSheet.create(() => ({
 export function SessionListSelectionActionBarHost(props: SessionListSelectionActionBarHostProps = {}): React.ReactElement | null {
     const styles = stylesheet;
     const phone = useDeviceType() === 'phone';
-    const safeAreaInsets = useOptionalSafeAreaInsets();
     const bottomChromeHeight = useSessionCockpitBottomChromeHeight();
     const selection = useOptionalSessionListSelectionState();
     const selectionActions = useOptionalSessionListSelectionActions();
@@ -227,11 +226,9 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
         presentedCountRef.current = selection.count;
     }
     const presentedCount = selection.isSelectionMode ? selection.count : presentedCountRef.current;
-    const actionBarBottomInset = resolveSelectionActionBarBottomInset({
-        bottomChromeHeight,
-        safeAreaBottom: safeAreaInsets.bottom,
-        isWeb: Platform.OS === 'web',
-    });
+    // In the desktop column the bar takes the floating "+" slot while it shows; the "+" steps aside.
+    const newSessionSlotBottom = useClaimSidebarNewSessionSlot(!phone && visible);
+    const actionBarBottomInset = resolveSelectionActionBarBottomInset({ bottomChromeHeight, newSessionSlotBottom });
     // Select all is offered while it would add a row: the visible, eligible rows the selection owner's
     // selectAllVisible takes. `targetsByKey` holds only the selected rows' targets, so it cannot decide this.
     const hasUnselectedVisibleTargets = React.useMemo(() => selection.visibleOrderedKeys.some((key) => {

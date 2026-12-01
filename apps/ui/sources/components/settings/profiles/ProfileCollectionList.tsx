@@ -31,7 +31,7 @@ import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { useCollectionRowSelection } from '@/components/ui/lists/collection/useCollectionRowSelection';
-import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
+import { ListSelectionMark } from '@/components/ui/selection/SelectionCheckGlyph';
 import type { ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
 import { ProfileBulkSelection, ProfileSelectionToggle, useProfileBulkSelection } from './ProfileBulkSelection';
 import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
@@ -223,7 +223,7 @@ function ProfileRailRow({ store, profile, ...props }: React.ComponentProps<typeo
     const selection = useCollectionRowSelection(profile.isBuiltIn ? undefined : store, profile.id);
     return <Item {...props}
         selected={selection.isSelectionMode ? selection.isSelected : props.selected}
-        {...(selection.isSelectionMode ? { leftElement: <SelectionCheckGlyph state={selection.isSelected ? 'checked' : 'unchecked'} /> } : {})}
+        {...(selection.isSelectionMode ? { leftElement: <ListSelectionMark selected={selection.isSelected} /> } : {})}
         onPress={event => { if (!selection.selectOnPress(event)) props.onPress?.(event); }}
         {...(!profile.isBuiltIn ? { onLongPress: selection.onLongPress, pressableRef: selection.pressableRef,
             onFocus: selection.onFocus, onKeyDown: selection.onKeyDown,

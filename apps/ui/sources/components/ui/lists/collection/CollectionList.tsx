@@ -39,7 +39,7 @@ import { useHeaderControlMetrics, type HeaderControlMetrics } from '@/components
 import { Item, type ItemProps } from '@/components/ui/lists/Item';
 import { useCollectionRowSelection } from './useCollectionRowSelection';
 import type { ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
-import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
+import { ListSelectionMark } from '@/components/ui/selection/SelectionCheckGlyph';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ITEM_ROW_WITH_SUBTITLE_PADDING_VERTICAL_PX, ITEM_SUBTITLE_TEXT_METRICS, ITEM_TITLE_TEXT_METRICS } from '@/components/ui/lists/itemDensityMetrics';
@@ -822,7 +822,7 @@ const CollectionColumnRow = React.memo(function CollectionColumnRow(props: Colle
             {...(webTreeItem ? WEB_TREE_ROW_PRESS_PROPS : props.treeItem)}
             {...(webTreeItem ? null : treeFocus)}
             subtitleStyle={props.subtitleMono ? styles.monoSubtitle : undefined}
-            {...(selection.isSelectionMode ? { leftElement: <SelectionCheckGlyph state={selection.isSelected ? 'checked' : 'unchecked'} /> } : treeLead
+            {...(selection.isSelectionMode ? { leftElement: <ListSelectionMark selected={selection.isSelected} /> } : treeLead
                 ? treeLead
                 : props.leftElement
                 ? { leftElement: props.leftElement, leftElementWhenHovered: props.leftElementWhenHovered }

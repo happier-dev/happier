@@ -17,6 +17,7 @@ function CheckboxHarness() {
                 role="assistant"
                 previewText="Assistant response preview"
                 testID="checkbox-m1"
+                edge="flush"
             />
         </>
     );
@@ -71,6 +72,7 @@ describe('MessageSelectionCheckbox', () => {
                 role="assistant"
                 previewText="Assistant response preview"
                 testID="checkbox-m1"
+                edge="flush"
             />,
         );
 
@@ -90,13 +92,15 @@ describe('MessageSelectionCheckbox', () => {
         const unchecked = findPressableByTestId(screen, 'checkbox-m1');
         expect(unchecked.props.accessibilityRole).toBe('checkbox');
         expect(unchecked.props.accessibilityState).toMatchObject({ checked: false });
-        expect(resolvePressableStyle(unchecked).backgroundColor).toEqual(expect.any(String));
-        expect(screen.findByType('Icon').props.name).toBe('square');
+        // The shared list selection mark alone: no pill behind it (DESIGN.md: selection is ink).
+        expect(resolvePressableStyle(unchecked).backgroundColor).toBeUndefined();
+        expect(screen.findByType('Icon').props.name).toBe('circle');
 
         await pressByTestId(screen, 'checkbox-m1');
 
         expect(findPressableByTestId(screen, 'checkbox-m1').props.accessibilityState).toMatchObject({ checked: true });
-        expect(screen.findByType('Icon').props.name).toBe('check-square');
+        expect(resolvePressableStyle(findPressableByTestId(screen, 'checkbox-m1')).backgroundColor).toBeUndefined();
+        expect(screen.findByType('Icon').props.name).toBe('check-circle');
     });
 
     it('uses a role and truncated preview in the accessibility label', async () => {
