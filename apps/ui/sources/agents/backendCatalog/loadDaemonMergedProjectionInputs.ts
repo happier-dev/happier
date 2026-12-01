@@ -625,7 +625,7 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
             ...(params.serverId ? { serverId: params.serverId } : {}),
             ...(accountLifetime ? { accountLifetime } : {}),
             signal: requestAbort.signal,
-            ...(knownProjection ? { knownProjection } : {}),
+            ...(knownProjection ? { knownProjection, sectionBodies: held?.sectionHolding?.bodies } : {}),
             sections,
             deferSectionWork: full,
             onManifest: revealManifest,

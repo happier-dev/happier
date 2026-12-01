@@ -1140,6 +1140,70 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         expect(agentSectionReads).toBe(1);
     });
 
+    it('does not parse installed package bodies again when a held Machine manifest acquires Resources', async () => {
+        const { loadDaemonMergedProjectionCacheEntry } = await import('./loadDaemonMergedProjectionInputs');
+        const account = createAccountLifetime('account-a');
+        onTestFinished(() => account.retire());
+        const locator = '/qa-incremental-installed-package';
+        const published = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+            protocolVersion: 1, projectionDigest: 'a'.repeat(64), projection: { ...daemonProjection(1),
+                installedPackagesById: { 'qa.catalog': { id: 'qa.catalog', displayName: 'Catalog', enabled: true,
+                    source: { kind: 'local', locator } } },
+                agentsById: { codex: { id: 'codex', title: 'Codex' } },
+                resourcesById: { 'qa.catalog/detail': { id: 'detail', pluginId: 'qa.catalog',
+                    resourceKind: 'config', scope: 'global', contentType: 'application/json' } },
+                familiesById: { pluginUi: { family: 'pluginUi', entriesById: {
+                    translations: { id: 'translations', pluginId: 'qa.catalog', occurrenceId: 'catalog-1',
+                        contributionKind: 'translations', locales: ['en'] },
+                } } },
+            },
+        });
+        // A producer can send a family entry this reader cannot admit. Its
+        // typed rejection still depends on the admitted installation source.
+        const pluginUi = published.projection.familiesById.pluginUi!;
+        const translations = { ...pluginUi.entriesById.translations! };
+        Reflect.set(translations, 'id', false);
+        const snapshot = buildDeferredDaemonProjectionSections({ ...published, projection: { ...published.projection,
+            familiesById: { ...published.projection.familiesById, pluginUi: { ...pluginUi, entriesById: { translations } } },
+        } });
+        let manifests = 0;
+        network.setRpcAckResponder(async ({ payload }) => {
+            const request = payload as Readonly<{ sectionRead?: { digest: string; offset: number; includeDigests?: readonly string[] } }>;
+            if (!request.sectionRead) {
+                manifests += 1;
+                return { ok: true, result: snapshot.manifest };
+            }
+            const { digest, offset, includeDigests } = request.sectionRead;
+            return { ok: true, result: snapshot.read(digest, offset, includeDigests) };
+        });
+        const parse = vi.spyOn(JSON, 'parse');
+        onTestFinished(() => parse.mockRestore());
+        const installedParses = () => parse.mock.calls.filter(([text]) => text.includes(locator)).length;
+        const params = { ...projectionScope, accountLifetime: account.lifetime, reuseFreshReady: true };
+        const before = await loadDaemonMergedProjectionCacheEntry({ ...params, sections: ['agentsById'] });
+        expect(before?.kind).toBe('ready');
+        expect(installedParses()).toBeGreaterThan(0);
+        parse.mockClear();
+        const after = await loadDaemonMergedProjectionCacheEntry({ ...params, sections: ['resourcesById'] });
+        expect(after).toMatchObject({ kind: 'ready', inputs: { pluginProjectionV2: {
+            agentsById: { codex: { title: 'Codex' } },
+            installedPackagesById: { 'qa.catalog': { source: { locator } } },
+            resourcesById: { 'qa.catalog/detail': { id: 'detail' } },
+        } } });
+        expect(manifests).toBe(1);
+        expect(installedParses()).toBe(0);
+        const withInvalidFamily = await loadDaemonMergedProjectionCacheEntry({ ...params, sections: ['familiesById.pluginUi'] });
+        expect(withInvalidFamily).toMatchObject({ kind: 'ready', inputs: { pluginProjectionV2: {
+            installedPackagesById: { 'qa.catalog': { source: { locator } } },
+            familiesById: { pluginUi: { entriesById: {} } },
+            diagnostics: [{ plugin: { id: 'qa.catalog' }, data: { code: 'plugin_compatibility_projection_invalid' } }],
+        } } });
+        expect(withInvalidFamily?.kind === 'ready'
+            ? withInvalidFamily.inputs.pluginProjectionV2.familiesById.pluginUi?.entriesById : undefined).toEqual({});
+        expect(manifests).toBe(1);
+        expect(installedParses()).toBe(0);
+    });
+
     it('does not repeat verified presentation pages when Voice holds the same digest and presentation remounts', async () => {
         const { loadDaemonMergedProjectionCacheEntry } = await import('./loadDaemonMergedProjectionInputs');
         const { DAEMON_AGENT_CATALOG_SECTIONS } = await import('./agentCatalogSections');

@@ -3,7 +3,7 @@ import { DaemonContributionRegistryProjectionSectionsResponseSchema, reassembleD
     DaemonProjectionSectionBodyResponseSchema, computeDaemonProjectionSectionDigestAsync, demandedDaemonProjectionSections,
     DAEMON_PROJECTION_SECTION_STALE_CODE, DAEMON_PROJECTION_SECTION_FRAME_BYTES,
     groupDaemonProjectionSectionDemand, isDaemonProjectionSectionPartDemanded,
-    type DaemonProjectionDeferredSectionsResponse } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+    type DaemonProjectionDeferredSectionsResponse, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { digest as platformDigest } from '@/platform/digest';
 import { parseDaemonContributionRegistryProjectionDescribeResponse } from '@/sync/api/daemon/daemonContributionRegistryProjectionProtocol';
 import { RpcError } from '@/sync/runtime/rpcErrors';
@@ -83,6 +83,8 @@ export async function readDeferredProjection(params: Readonly<{
     deferSectionWork?: boolean;
     sections?: readonly string[];
     held: ReadonlyMap<string, readonly string[]>;
+    /** Already admitted for this exact held manifest and Account lifetime. */
+    admittedInstalledPackages?: PluginProjectionV2['installedPackagesById'];
     shared?: DaemonProjectionSectionCache;
     /** Completed, digest-verified transfers. The caller may retain them if assembly is cancelled. */
     fetched?: Map<string, readonly string[]>;
@@ -91,7 +93,7 @@ export async function readDeferredProjection(params: Readonly<{
     signal?: AbortSignal;
     read(digest: string, offset: number, includeDigests: readonly string[]): Promise<unknown>;
 }>) {
-    const bodies = new Map<string, readonly string[]>();
+    const bodies = new Map<string, readonly string[]>(params.admittedInstalledPackages ? params.held : undefined);
     /** Bodies this hydration read from the Machine, for the device store. */
     const fetched = params.fetched ?? new Map<string, readonly string[]>();
     const pendingReads = params.shared?.pendingReads ?? new Map<string, Promise<readonly string[] | undefined>>();
@@ -249,7 +251,8 @@ export async function readDeferredProjection(params: Readonly<{
     // A plugin-sliced demand reads its section's index once and only the
     // selected plugins' bodies; a whole-section demand reads every body.
     const pluginsBySection = groupDaemonProjectionSectionDemand(loadedSections);
-    const indexSections = [...pluginsBySection.keys()];
+    const indexSections = [...pluginsBySection.keys()].filter(section =>
+        section !== 'installedPackagesById' || !params.admittedInstalledPackages);
     const indexDigests = indexSections.flatMap(section => {
         const binding = params.manifest.bindingSections?.[section];
         return binding ? [params.manifest.sections[section]!, binding] : [params.manifest.sections[section]!];
@@ -319,7 +322,18 @@ export async function readDeferredProjection(params: Readonly<{
     const idle = params.deferSectionWork ? waitForDaemonProjectionIdle(params.signal) : undefined;
     if (idle) await idle;
     params.signal?.throwIfAborted();
-    const parsed = parseDaemonContributionRegistryProjectionDescribeResponse(response);
+    let parsed = parseDaemonContributionRegistryProjectionDescribeResponse(response);
+    if (params.admittedInstalledPackages) {
+        if (!parsed) {
+            // Protocol repair of a malformed optional family consults the
+            // plugin's installed source to produce a typed diagnostic.
+            projection.installedPackagesById = params.admittedInstalledPackages;
+            parsed = parseDaemonContributionRegistryProjectionDescribeResponse(response);
+        }
+        if (parsed) parsed = Object.freeze({ ...parsed, projection: Object.freeze({
+            ...parsed.projection, installedPackagesById: params.admittedInstalledPackages,
+        }) });
+    }
     if (!parsed || parsed.projectionDigest !== params.manifest.projectionDigest) throw new InvalidDaemonProjectionSection('projection-admission');
     // Only an admitted answer's bodies are stored; nothing new, nothing written.
     if (params.store && fetched.size) {

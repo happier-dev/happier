@@ -418,8 +418,15 @@ export async function machineContributionRegistryProjectionDescribe(
                 opts?.signal?.addEventListener('abort', cancel, { once: true });
                 if (opts?.signal?.aborted) cancel();
                 try {
+                    const held = opts?.deferredProjection;
+                    const known = opts?.knownProjection;
+                    const admittedInstalledPackages = held?.manifest === manifest
+                        && known?.projectionDigest === manifest.projectionDigest
+                        && held.loadedSections.includes('installedPackagesById')
+                        ? known.projection.installedPackagesById : undefined;
                     return await readDeferredProjection({
                         manifest,
+                        admittedInstalledPackages,
                         sections: opts?.sections,
                         deferSectionWork: opts?.deferSectionWork,
                         held: opts?.sectionBodies ?? new Map(),
