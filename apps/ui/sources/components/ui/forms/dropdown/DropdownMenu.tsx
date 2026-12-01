@@ -242,6 +242,11 @@ export type DropdownMenuProps = Readonly<{
     matchTriggerWidth?: boolean;
     popoverBoundaryRef?: React.RefObject<any> | null;
     /**
+     * The drawn field box of a page field select whose trigger the caller draws itself (`trigger`): its choices hang
+     * from that box at its width, as an `itemTrigger` page field's do, on every screen.
+     */
+    fieldAnchorRef?: React.RefObject<View | null>;
+    /**
      * Optional: anchor the popover to an external ref instead of the internal trigger host.
      * Useful for context menus that open from right-click/long-press on a row.
      */
@@ -418,11 +423,13 @@ export function DropdownMenu(props: DropdownMenuProps) {
     const pageTrigger = isPagePresentation ? 'field' : null;
     // A page field's choices hang from the drawn field box at its width, not from the whole row around it.
     const fieldBoxRef = React.useRef<View>(null);
-    // On a phone the menu is the panel above or below its trigger: it hangs from the whole row, so opening upward it
-    // ends above the field's own label instead of covering it (DESIGN-ACCEPT-WIZARD-1201 #12).
-    const phonePanel = useDeviceType() === 'phone' && (props.popoverPhonePresentation ?? 'panel') === 'panel';
-    const fieldAnchored = Boolean(props.itemTrigger) && pageTrigger === 'field' && !props.popoverAnchor && !phonePanel;
-    const resolvedAnchorRef = props.popoverAnchorRef ?? (fieldAnchored ? fieldBoxRef : anchorRef);
+    // A page field's choices hang below their drawn field box at its width on every screen; on a phone too, where the
+    // screen-wide panel opening upward covered the field's own label (lab dt12-cf-accountp; R3 D2). A caller that names
+    // a phone presentation keeps it.
+    const phone = useDeviceType() === 'phone';
+    const fieldAnchored = (Boolean(props.itemTrigger) && pageTrigger === 'field' || Boolean(props.fieldAnchorRef)) && !props.popoverAnchor;
+    const phoneField = fieldAnchored && phone && props.popoverPhonePresentation === undefined;
+    const resolvedAnchorRef = props.popoverAnchorRef ?? (fieldAnchored ? props.fieldAnchorRef ?? fieldBoxRef : anchorRef);
     const selection = React.useMemo<DropdownMenuSelection>(() => ({ anchor: props.popoverAnchor ?? { kind: 'view', ref: resolvedAnchorRef } }),
         [props.popoverAnchor, resolvedAnchorRef]);
     const submenuAnchorsRef = React.useRef(new Map<string, React.RefObject<unknown>>());
@@ -435,7 +442,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
     // less its gutters, with submenus pushing inside it. A desktop width or a side placement left a plain menu
     // narrow, or at the top of the screen beside a trigger near the bottom (NATIVE-SWEEP L10).
     // `anchored` is the plain anchored popover path, which leaves `Popover` without a phone presentation.
-    const requestedPhonePresentation = props.popoverPhonePresentation ?? 'panel';
+    const requestedPhonePresentation = props.popoverPhonePresentation ?? (phoneField ? 'anchored' : 'panel');
     const phonePresentation = requestedPhonePresentation === 'anchored' ? undefined : requestedPhonePresentation;
     const findMenuItem = React.useCallback((id: string) => {
         if (!props.itemSource) return menuItems.find((item) => item.id === id);
@@ -461,7 +468,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
     const resultsPaddingBottom = typeof props.resultsPaddingBottom === 'number'
         ? props.resultsPaddingBottom
         : (props.search ? contentPadding : 0);
-    const requestedPlacement = props.placement ?? 'auto-vertical';
+    const requestedPlacement = props.placement ?? (phoneField ? 'bottom' : 'auto-vertical');
     const edgePadding = React.useMemo(() => {
         // Popover `edgePadding` is implemented as container padding (transparent background).
         // For left/right menus this creates visible empty space above/below the overlay, which looks
@@ -942,6 +949,8 @@ export function DropdownMenu(props: DropdownMenuProps) {
                     anchor={props.popoverAnchor}
                     autoFocusOnOpen
                     placement={requestedPlacement}
+                    // A phone field's choices stay below it and take the room there, never flipping over its label (R3 D2).
+                    {...(phoneField ? { flip: false } : {})}
                     gap={props.gap ?? (matchTriggerWidth ? 0 : DROPDOWN_MENU_TRIGGER_GAP_PX)}
                     maxHeightCap={maxHeightCap}
                     placementMinSpace={placementMinSpace}

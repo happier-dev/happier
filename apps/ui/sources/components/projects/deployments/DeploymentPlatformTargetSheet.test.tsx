@@ -1422,10 +1422,7 @@ it.each(['vercel', 'pages', 'workers', 'workers-settings'] as const)('reads the 
     await waitForHomeGovernance(() => expect(screen.root.findAllByType(ConnectedAccountPurposeTargetChooser)).toHaveLength(1));
     await act(async () => screen.root.findByType(ConnectedAccountPurposeTargetChooser).props.onChange({ kind: 'account', account }, null));
     if (settings) {
-      const newWorker = () => screen.root.findAllByType(ActionInputFields)
-        .find(node => node.props.fields[0]?.path === 'providerEnvironment');
-      await waitForHomeGovernance(() => expect(newWorker()).toBeDefined());
-      await act(async () => newWorker()!.props.resolveChoiceAction(newWorker()!.props.fields[0]).run());
+      // The account has no Worker to pick, so Setup's card opens on New by itself (R3 D8); nothing to press.
     } else {
       const mode = screen.root.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'project-deployments.platform.mode');
       if (!mode) throw new Error('Expected the provider creation mode');
@@ -1640,6 +1637,88 @@ it.each([
     await screen.unmount();
   } finally {
     await receiver.dispose();
+    await installed.dispose();
+    context.dispose();
+  }
+});
+
+// R3 D8 (lab dt10-rw-setup): an empty existing list leaves New as the only answer, so Setup's card opens on New with its
+// name suggested instead of "Choose…" and a disabled Deploy; the person's own way back to Existing stays put.
+it('opens Setup\'s card on New when the existing resource list is settled and empty', async () => {
+  const pluginId = 'com.example.setup-only-new';
+  const projectSourceId = 'source-setup-only-new';
+  const service = DEPLOYMENT_TARGETS_TEST_SERVICE;
+  const authored = createDeploymentTargetsTestPlugin(pluginId, async () => {}, { emptyChoices: true, create: true,
+    createResourceField: true, createSourceMethod: 'gitIntegration' });
+  const serverId = await homes.addHome({ name: 'Setup only new', serverUrl: 'https://setup-only-new.test',
+    serverIdentityId: `srv_${'7'.repeat(32)}`, accountId: 'owner', currentAccount: true });
+  const context = await captureLazyActionAccountContext(serverId);
+  const installed = await installPortableAccountPluginReleaseForTest({ manifest: authored.manifest,
+    activate: api => authored.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account), accountLifetime: context.accountLifetime, publishProjection: true });
+  const producer = await createPluginTestkit({ manifest: authored.manifest, module: authored });
+  try {
+    const definition = authored.manifest.contributes.inputTypes?.[0];
+    if (!definition) throw new Error('Expected the declared input type');
+    const typeRef = { pluginId, localId: definition.id };
+    const resourceRef = qualifyPluginContributionReferenceV1(definition.options!.resource, pluginId);
+    const resource = authored.manifest.contributes.resources?.find(entry => entry.id === resourceRef.localId);
+    if (resource?.source !== 'dynamic') throw new Error('Expected the declared dynamic options Resource');
+    const runtime = producer.registration('resources', resource.id);
+    if (!runtime) throw new Error('Expected the authored options Resource registration');
+    const machineId = 'only-new-controller';
+    const receiverProjection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+      familiesById: { inputTypes: { family: 'inputTypes', entriesById: {
+        [buildQualifiedPluginContributionKey(typeRef)]: { id: buildQualifiedPluginContributionKey(typeRef), pluginId,
+          pluginVersion: authored.manifest.version, definition },
+      } } }, resourcesById: { [buildQualifiedPluginContributionKey(resourceRef)]: {
+        pluginId, id: resource.id, resourceKind: resource.kind, scope: resource.scope,
+        execution: resource.execution, accountRuntimeDeclared: true,
+      } } });
+    receiverRpc.call.mockImplementation(async () => ({ protocolVersion: 1, projection: receiverProjection }));
+    await publishMachineInventoryForTest(context, [createMachineFixture({ id: machineId, activeAt: Date.now(), access: {
+      custodian: { accountId: context.accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready',
+    } })]);
+    let optionReads = 0;
+    await answerExternalActionAccountForHome(homes, serverId, { actionId: 'action.options.resolve', machineId,
+      installationId: 'only-new-installation', tokenEpoch: 0, execute: async raw => {
+        optionReads++;
+        const input = getActionSpec('action.options.resolve').inputSchema.parse(raw);
+        const bytes = await runtime.read(createTestResourceInvocationContext());
+        const page: unknown = JSON.parse(typeof bytes === 'string' ? bytes : new TextDecoder().decode(bytes));
+        return getActionSpec('action.options.resolve').outputSchema!.parse({ actionId: input.actionId ?? null,
+          fieldPath: input.fieldPath ?? null, optionsSourceId: input.optionsSourceId ?? null,
+          ...(page !== null && typeof page === 'object' ? page : {}) });
+      } });
+    homes.answer(serverId, `GET /v1/projects/sources/${projectSourceId}`, { body: { ok: true, canManage: true, source: {
+      id: projectSourceId, revision: 1, name: 'App', owner: { kind: 'account', accountId: 'owner' }, audience: [], createdByAccountId: 'owner',
+      repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+        repository: { nameWithOwner: 'example/field-guide' }, protocol: 'https' } } } });
+    homes.answer(serverId, 'POST /v1/deployments/targets/list', { body: { ok: true, items: [], nextCursor: null, coverage: 'complete' } });
+    const { DeploymentPlatformTargetEditor } = await import('./DeploymentPlatformTargetSheet');
+    const screen = await renderScreen(<DeploymentPlatformTargetEditor name="Site"
+      environment={{ projectSourceId, definition: { kind: 'repository' }, controllerMachineId: machineId, repositoryBranch: 'main' }}
+      ownerAccountId="owner" lifetime={context.accountLifetime} initialTargetKey={`${pluginId}/beta`}
+      actions={createDeploymentActions(context.accountLifetime, projectSourceId)} sourceMethod="gitIntegration" presentation="card"
+      renderSetup={(content: React.ReactNode, more: React.ReactNode) => <>{content}{more}</>}
+      onPrepared={() => {}} onClose={() => {}} onApproval={() => {}} />);
+    await waitForHomeGovernance(() => expect(screen.root.findAllByType(ConnectedAccountPurposeTargetChooser)).toHaveLength(1));
+    await act(async () => screen.root.findByType(ConnectedAccountPurposeTargetChooser).props
+      .onChange({ kind: 'account', account: { service, accountId: 'cloud-account' } }, null));
+    const field = (path: string) => screen.root.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === path);
+    await waitForHomeGovernance(async () => { await act(async () => {}); expect(optionReads).toBeGreaterThan(0); expect(field('providerAccountId')).toBeDefined(); });
+    await act(async () => field('providerAccountId')!.props.onPatch({ providerAccountId: 'cloud' }));
+    await waitForHomeGovernance(async () => {
+      await act(async () => {});
+      expect(screen.findByTestId('project-deployments.platform.chooseExisting'), screen.getTextContent()).not.toBeNull();
+    });
+    // The person goes back to Existing: the empty list does not throw them onto New again.
+    await screen.pressByTestIdAsync('project-deployments.platform.chooseExisting');
+    await act(async () => {});
+    await act(async () => {});
+    expect(screen.findByTestId('project-deployments.platform.chooseExisting')).toBeNull();
+    await screen.unmount();
+  } finally {
+    await producer.dispose();
     await installed.dispose();
     context.dispose();
   }

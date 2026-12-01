@@ -53,6 +53,8 @@ export async function answerDeploymentTargetInspectForHome(params: Readonly<{
 export function createDeploymentTargetsTestPlugin(pluginId: string, runInspect: (name: string, input: JsonValue) => Promise<void> = async () => {},
   options: Readonly<{ emptyChoices?: boolean; upload?: boolean; create?: boolean; teardown?: boolean; plans?: boolean; reviewNotice?: string; createProductionBranch?: boolean;
     createSourceMethod?: 'gitIntegration' | 'upload';
+    /** Beta declares its existing-resource field and Create's name field as one resource (Setup's card). */
+    createResourceField?: boolean;
     /** Inspect of beta refuses with a declared Create recovery that asks for these production branch choices. */
     recoveryChoices?: readonly string[];
     buildRuntime?: Readonly<{ name: string; version: string; pin: string; tool: string; toolVersion: string }> }> = {}) {
@@ -158,6 +160,7 @@ export function createDeploymentTargetsTestPlugin(pluginId: string, runInspect: 
         actions: { inspect: 'inspect-alpha', link: 'link', deploy: 'deploy', observe: 'observe' } },
       beta: { role: 'runtime', title: 'Beta runtime', targetKind: 'beta', icon: 'server-outline', targetSchema: closed, linkSchema: closed, nativeSelectorSchema,
         ...declaredPlans,
+        ...(options.createResourceField ? { createResourceField: { existingPath: 'beta', namePath: 'resourceName', label: 'Beta project' } } : {}),
         actions: { inspect: 'inspect-beta', link: 'link', deploy: 'deploy', observe: 'observe',
           ...(options.create ? { create: 'create-beta' } : {}),
           ...(options.upload ? { uploadDeploy: 'upload' } : {}),

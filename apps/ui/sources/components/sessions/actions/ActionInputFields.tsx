@@ -122,6 +122,11 @@ export function ActionInputFields(props: Readonly<{
     busy?: boolean;
     resolveFieldOptions: ResolveSessionActionFieldOptions;
     presentMarkedOptions?: boolean;
+    /**
+     * A host's identity mark for a field's choices (Setup's resource field wears its platform's mark, as its New name
+     * does): it stands for every option's declared glyph, in the menu and on the field, so the marks agree (R3 D10).
+     */
+    resolveOptionMark?: (field: EffectiveActionInputField) => React.ReactNode | undefined;
     resolveChoiceAction?: (field: EffectiveActionInputField) => Readonly<{
         label: string;
         run: () => void;
@@ -192,6 +197,7 @@ export function ActionInputFields(props: Readonly<{
                     && (optionState === undefined || optionState.status === 'ready')
                     && (choiceAction?.presentation === 'dropdown' || (props.presentMarkedOptions && options.some(option => option.icon !== undefined)))) {
                     return <MarkedActionChoice key={path} label={label} frame={props.frame} value={selection}
+                        mark={props.resolveOptionMark?.(field)}
                         options={options} disabled={!props.editable || field.disabled || props.busy === true}
                         testID={props.resolveFieldTestID?.(field)} onChange={onChange} />;
                 }
@@ -246,6 +252,8 @@ function MarkedActionChoice(props: Readonly<{
     frame: 'field' | 'none' | undefined;
     value: ActionInputOptionValue | readonly ActionInputOptionValue[] | undefined;
     options: readonly (HappierSelectOption<ActionInputOptionValue> & Pick<ActionFieldOption, 'icon'>)[];
+    /** One mark for every choice in place of its declared glyph; the choice that makes a new one keeps its add mark. */
+    mark?: React.ReactNode;
     disabled: boolean;
     testID: string | undefined;
     onChange: (value: unknown) => void;
@@ -259,7 +267,8 @@ function MarkedActionChoice(props: Readonly<{
     const items = choices.map(({ key, option, selected, disabled }) => ({
         id: key, title: option.label, subtitle: option.description, accessibilityLabel: option.accessibilityLabel,
         checked: selected, disabled,
-        ...(option.icon === undefined ? {} : { icon: <Icon name={resolvePluginUiIconName(option.icon)}
+        ...(props.mark !== undefined && option.value !== CHOICE_ACTION_VALUE ? { icon: props.mark }
+            : option.icon === undefined ? {} : { icon: <Icon name={resolvePluginUiIconName(option.icon)}
             size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> }),
     }));
     const selected = items.find(item => item.checked);

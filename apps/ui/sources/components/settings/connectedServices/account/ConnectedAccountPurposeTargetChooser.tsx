@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { useDeviceType } from '@/utils/platform/responsive';
 import { View } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -404,7 +403,6 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
   const subtitleNeedsYou = Boolean(selected?.presentation.unavailableReason) && baseSubtitle === triggerStatus;
   // A page field's choices hang from the drawn field box at its width, as DropdownMenu's own field select does.
   const fieldBoxRef = React.useRef<View>(null);
-  const phone = useDeviceType() === 'phone';
   const targetsTitle = props.restriction?.sentence ?? serviceTitle;
   const categoryTitles = React.useMemo(() => ({ [TARGETS_CATEGORY]: targetsTitle }), [targetsTitle]);
   return (
@@ -418,8 +416,8 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
       showCategoryTitles
       categoryTitles={categoryTitles}
       separateCategories
-      // A phone's menu panel hangs from the whole row (DropdownMenu), never over the field's own label.
-      popoverAnchorRef={fieldColors && !phone ? fieldBoxRef : undefined}
+      // A page field's choices hang from its drawn box at its width, below it on a phone too (DropdownMenu; R3 D2).
+      fieldAnchorRef={fieldColors ? fieldBoxRef : undefined}
       popoverAccessibilityLabel={purposeTitle}
       trigger={({ open: menuOpen, toggle }) => (
         <Item

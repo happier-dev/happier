@@ -621,6 +621,24 @@ export function DeploymentPlatformTargetEditor(
   // The choice is rebuilt each render; its serialized form says when it changed.
   const soleChoiceKey = soleChoice ? JSON.stringify(soleChoice) : null;
   React.useEffect(() => { if (soleChoiceKey) applySoleChoice(); }, [soleChoiceKey, applySoleChoice]);
+  // New is the only answer when the existing resource's settled list is empty (an empty Railway project): Setup opens on
+  // New with its suggested name, so Deploy is ready (lab dt10-rw-setup, R3 D8). Once per place and scope, so the
+  // person's own way back to Existing stays where they put it.
+  const existingResourceField = mayPreselect && resourceField && !create
+    ? fields.find(field => field.path === resourceField.existingPath) : undefined;
+  const existingResourceChoices = existingResourceField ? options.state(existingResourceField) : null;
+  const onlyNewKey = existingResourceField && existingResourceChoices?.status === 'ready' && existingResourceChoices.nextCursor === undefined
+    && existingResourceChoices.options.length === 0 && resolveOptions(existingResourceField).length === 0
+    && getValueAtPath(values, existingResourceField.path) === undefined
+    ? JSON.stringify([target?.key, fields.filter(field => field.path !== existingResourceField.path).map(field => getValueAtPath(values, field.path))])
+    : null;
+  const openedOnNew = React.useRef<string | null>(null);
+  const openOnNew = useEventCallback(() => { chooseMode('create'); });
+  React.useEffect(() => {
+    if (!onlyNewKey || openedOnNew.current === onlyNewKey) return;
+    openedOnNew.current = onlyNewKey;
+    openOnNew();
+  }, [onlyNewKey, openOnNew]);
   const recoveryDrawn = drawPlatformFields(recoveryFields, recoveryValues ?? EMPTY_VALUES, (field) => options.state(field), () => false);
   const recoveryMissing = recoveryFields.find(field => getValueAtPath(recoveryValues ?? EMPTY_VALUES, field.path) === undefined) ?? null;
   const recoveryReady = Boolean(recoveryDraft && !recoveryMissing && !recoveryDrawn.failure);
@@ -963,6 +981,9 @@ export function DeploymentPlatformTargetEditor(
         resolveFieldOptions={resolveOptions}
         resolveChoiceAction={resolveChoiceAction}
         presentMarkedOptions={props.presentation === 'card'}
+        // The resource is the place's own thing: existing ones wear the platform's mark, as the New name does (R3 D10).
+        resolveOptionMark={entry => card && target && !create && resourceField?.existingPath === entry.path
+          ? <PluginMark title={target.title} pluginId={target.pluginId} size="glyph" /> : undefined}
         resolveOptionsEmptyAction={field => resourceField?.existingPath !== field.path && field.required ? emptyChoiceLead : undefined}
         resolveFieldTestID={(entry) => `project-deployments.platform.field:${entry.path}`}
         onPatch={patch}
