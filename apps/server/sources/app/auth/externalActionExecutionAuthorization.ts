@@ -79,6 +79,7 @@ import { isDeploymentWorkspaceListHttpPurpose, isDeploymentPreparationHttpPurpos
     readDeploymentDomainMaintenanceSourceInTx,
     readDeploymentEnvironmentContentPreparationHttpPurpose, readDeploymentEnvironmentSetupHttpPurpose,
     readDeploymentDatabaseReadAccessBindingHttpPurpose,
+    readDeploymentDatabaseReadAccessCandidateReadHttpPurpose,
     isDeploymentMoveToRepositoryHttpEffect, readDeploymentMoveToRepositoryHttpPurpose,
     readDeclaredDeploymentPreparationHttpRead, readDeploymentPreparationHttpReadPurpose, readDeploymentReferenceHttpPurpose,
     readDeploymentReferenceServiceListInTx,
@@ -3838,6 +3839,9 @@ async function readDeploymentDataQueryHttpPurpose(verified: VerifiedSignedChildR
                         ? { deploymentId: admission.databaseTarget.deploymentId } : {} : {}),
             contentCustody: true } } };
     }
+    // Its bindings child's candidate, reopened under the root for Team grant preparation.
+    if (verified.effectActionId === admission.actionId && readDeploymentDatabaseReadAccessSetupV1(admission)
+        && await readDeploymentDatabaseReadAccessCandidateReadHttpPurpose(db, verified.binding, proof)) return {};
     if (verified.effectActionId !== admission.actionId || !isReadOnlyArtifactHttpPurpose(proof)) return false;
     const artifact = /^\/v1\/artifacts\/([^/?#]+)$/u.exec(proof.path);
     if (!artifact) return false;

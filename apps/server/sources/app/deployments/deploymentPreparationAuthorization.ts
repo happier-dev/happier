@@ -5,7 +5,7 @@ import * as deploymentActionIds from '@happier-dev/protocol/deployments/deployme
 import * as managedIds from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import * as sourceActionIds from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { DeploymentApprovalEnvironmentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
-import { readDeploymentDatabaseReadAccessBindingChildV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { readDeploymentDatabaseReadAccessBindingChildV1, readDeploymentDatabaseReadAccessSetupV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { z } from '@happier-dev/protocol/zodRuntimePolicy';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { DeploymentEnvironmentCreateInputV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
@@ -1120,6 +1120,22 @@ export async function readDeploymentDatabaseReadAccessBindingHttpPurpose(tx: Tx,
         && parsed.data.contentArtifactId === id && parsed.data.contentHeaderVersion === 1 && parsed.data.contentBodyVersion === 1
         && parsed.data.telemetryMachineId === undefined && parsed.data.telemetryCapabilities === undefined
         && parsed.data.targetLinkContent === undefined && matches(parsed.data);
+}
+
+/**
+ * The same read setup's candidate reads, signed by its admitted root. A writer's Artifact GETs carry the root,
+ * not the child's review proof, so a Team-owned Environment's grant preparation reopens the candidate (and reads
+ * its grants and recipients) this way. Only reads of that one fixed candidate id are admitted.
+ */
+export async function readDeploymentDatabaseReadAccessCandidateReadHttpPurpose(tx: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
+    proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown }>,
+): Promise<boolean> {
+    const setup = readDeploymentDatabaseReadAccessSetupV1(binding.deploymentReadAdmission);
+    if (!setup?.allowsBindingWrite || proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
+    const id = createDeploymentEnvironmentContentArtifactIdV1({ ...binding, environmentId: setup.environmentId,
+        actionId: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 });
+    return await readDeploymentPrivateCandidatePublicationHttpPurpose(tx, setup.environmentId, proof, id,
+        DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1) === true;
 }
 
 /** Environment setup publishes only its reviewed configuration and bindings candidate. */

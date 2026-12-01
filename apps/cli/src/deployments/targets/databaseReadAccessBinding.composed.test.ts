@@ -71,7 +71,7 @@ type ReadSetup = 'attach' | 'apply';
 // sealed to the controller. Read setup's reviewed binding child adds the limited login in the same
 // Apply (or Attach). Home, its signed route and admission, the Artifact store and the daemon's
 // bindings writer stay real; only the Railway runtime is a database row.
-async function openReadSetup(mode: ReadSetupMode, setup: ReadSetup) {
+async function openReadSetup(mode: ReadSetupMode, setup: ReadSetup, owner: 'account' | 'team' = 'account') {
   const home = await createDeploymentSocketHome({
     encryptionMode: mode,
     serverId,
@@ -116,12 +116,22 @@ async function openReadSetup(mode: ReadSetupMode, setup: ReadSetup) {
           body: JSON.stringify(body),
         }),
       );
+      // Team-owned deployment content is shared with the Team as Deploy's own writers share it.
+      if (team) await runWithServerHttpBaseUrl(home.baseUrl, () => artifacts.accessGrants.set(
+        { artifactId: created.artifactId, principal: { kind: 'team', teamId: team.id }, accessLevel: 'admin' }));
       return {
         contentArtifactId: created.artifactId,
         contentHeaderVersion: created.revision.headerVersion,
         contentBodyVersion: created.revision.bodyVersion,
       };
     };
+    // A Team-owned Project: its Environment content is shared with the Team, so the child prepares Team recipients.
+    const team = owner === 'team' ? await db.team.create({ data: { name: 'Railway app managers' } }) : null;
+    if (team) {
+      await db.teamMembership.create({ data: { teamId: team.id, accountId: home.accountId, role: 'owner' } });
+      await db.machineGrant.create({ data: { machineId: home.machineId, principalKind: 'team', teamId: team.id,
+        accessLevel: 'view', createdByAccountId: home.accountId } });
+    }
     const sourceResponse = await fetch(
       `${home.baseUrl}/v1/projects/sources`,
       {
@@ -135,6 +145,7 @@ async function openReadSetup(mode: ReadSetupMode, setup: ReadSetup) {
           requestKey: randomUUID(),
           name: 'Railway app',
           audience: [],
+          ...(team ? { owner: { kind: 'team', teamId: team.id } } : {}),
         }),
       },
     );
@@ -463,15 +474,17 @@ async function openReadSetup(mode: ReadSetupMode, setup: ReadSetup) {
 }
 
 it.each([
-  ['plain', 'attach'],
-  ['e2ee', 'attach'],
-  ['plain', 'apply'],
-  ['e2ee', 'apply'],
+  ['plain', 'attach', 'account'],
+  ['e2ee', 'attach', 'account'],
+  ['plain', 'apply', 'account'],
+  ['e2ee', 'apply', 'account'],
+  // A Team-owned Environment: the child shares its candidate with the Team before Home commits it.
+  ['e2ee', 'apply', 'team'],
 ] as const)(
-  'binds the read login from the reviewed %s read setup child (%s) next to a Railway runtime and its writer',
-  async (mode, setup) => {
+  'binds the read login from the reviewed %s read setup child (%s, %s-owned) next to a Railway runtime and its writer',
+  async (mode, setup, owner) => {
     const { home, lifetime, environment, postgres, reader, incumbent, parent, context, daemon } =
-      await openReadSetup(mode, setup);
+      await openReadSetup(mode, setup, owner);
     try {
       const settled = await runWithServerHttpBaseUrl(home.baseUrl, () =>
         invokeHostReviewedChildV1({
