@@ -52,9 +52,11 @@ export function createTriageRunConfiguredActionHandler() {
                     const sourceContext = await readConfiguredSourceContext(context);
                     if (context.signal.aborted) return finish({ kind: 'cancelled' });
                     if (sourceContext.targetedContributions === null) return finish({ kind: 'unavailable', reason: 'evidenceInvalid' });
-                    for (const entry of selected) {
-                        const facts = await readTriageEntrySessionFactsV1(host, entry, sourceContext.targetedContributions, context.signal);
-                        if (context.signal.aborted) return finish({ kind: 'cancelled' });
+                    const resolvedFacts = await Promise.all(
+                        selected.map((entry) => readTriageEntrySessionFactsV1(host, entry, sourceContext.targetedContributions!, context.signal)),
+                    );
+                    if (context.signal.aborted) return finish({ kind: 'cancelled' });
+                    for (const facts of resolvedFacts) {
                         if (facts === null) return finish({ kind: 'unavailable', reason: 'evidenceInvalid' });
                         entries.push(facts);
                     }
@@ -106,16 +108,17 @@ export function createTriageRunConfiguredActionHandler() {
         const unavailableKeys: string[] = [];
         const retainedInputs = resumeStart?.state.kind === 'single' ? [resumeStart.state.input]
             : resumeStart?.state.kind === 'bulk' ? resumeStart.state.units.map((unit) => unit.input) : [];
-        for (const selected of selectedEntries) {
-            if (context.signal.aborted) break;
-            const key = triageEntryRowKey(selected.entryRef);
-            const facts = continuing
-                ? readTriageRetainedEntrySessionFactsV1(selected, retainedInputs, sourceContext.targetedContributions)
-                : await readTriageEntrySessionFactsV1(host, selected, sourceContext.targetedContributions ?? undefined, context.signal);
-            if (facts === null) { unavailableKeys.push(key); continue; }
+        const resolvedFacts = continuing
+            ? selectedEntries.map((selected) => readTriageRetainedEntrySessionFactsV1(selected, retainedInputs, sourceContext.targetedContributions))
+            : await Promise.all(
+                selectedEntries.map((selected) => readTriageEntrySessionFactsV1(host, selected, sourceContext.targetedContributions ?? undefined, context.signal)),
+            );
+        if (context.signal.aborted) return finish({ v: 1, status: 'cancelled' });
+        for (let index = 0; index < selectedEntries.length; index += 1) {
+            const facts = resolvedFacts[index] ?? null;
+            if (facts === null) { unavailableKeys.push(triageEntryRowKey(selectedEntries[index]!.entryRef)); continue; }
             entries.push(facts);
         }
-        if (context.signal.aborted) return finish({ v: 1, status: 'cancelled' });
         if (!continuing && entries.length === 0) return finish({ v: 1, status: 'unavailable', reason: 'noEntriesAvailable', unavailableKeys });
         if (!continuing && destination === 'single' && unavailableKeys.length > 0) {
             return finish({ v: 1, status: 'unavailable', reason: 'singleEntryRequired', unavailableKeys });

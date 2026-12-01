@@ -5,7 +5,6 @@ import {
   useForgeCiQueryV1, useForgeCiQueryValueV1, useForgeCiQueryStatusV1,
   readForgeOperationStateV1, presentForgeCiStatusV1, ForgeCiStateNotice,
   type ForgeCiBindingV1, type ForgeCiMountedViewV1,
-  useForgeCiMutationV1,
 } from '@happier-dev/forge-ci/ui';
 import {
   CheckStatusGlyph, Collection, Icon, LoadingState, Row, SurfaceState, Text,
@@ -84,12 +83,8 @@ export function WorkflowsCollection({
   const host = usePluginHostApi();
   const selection = useListMultiSelectionController({ scopeKey: JSON.stringify(repository), rows: 'collection' });
   const [busy, setBusy] = React.useState(false);
-  const pendingKey = React.useRef<string | null>(null);
+  const [pendingOperation, setPendingOperation] = React.useState<'enableWorkflow' | 'disableWorkflow' | null>(null);
   const [outcomes, setOutcomes] = React.useState<ReadonlyMap<string, ForgeCiMutationResultV1>>(new Map());
-  const mutation = useForgeCiMutationV1(ci, result => {
-    const key = pendingKey.current;
-    if (key !== null) setOutcomes(previous => new Map(previous).set(key, result));
-  });
   const baseAnatomy = React.useMemo<CollectionAnatomy<ForgeCiWorkflowV1>>(
     () => ({
       glyph: () => <Icon name="workflow" tone="neutral" />,
@@ -194,8 +189,8 @@ export function WorkflowsCollection({
       testID="github.actions.workflows"
       selection={{ multiple: { store: selection } }}
       footer={<ListSelectionActionBar testID="github.actions.workflows.selection" actions={[
-        { id: 'enableWorkflow', label: translate('plugins.github.actions.bulk.enable', 'Enable selected'), glyph: 'run', emphasis: 'primary', disabled: busy, busy: mutation.state.pending === 'enableWorkflow' },
-        { id: 'disableWorkflow', label: translate('plugins.github.actions.bulk.disable', 'Disable selected'), glyph: 'stop', emphasis: 'destructive', disabled: busy, busy: mutation.state.pending === 'disableWorkflow' },
+        { id: 'enableWorkflow', label: translate('plugins.github.actions.bulk.enable', 'Enable selected'), glyph: 'run', emphasis: 'primary', disabled: busy, busy: pendingOperation === 'enableWorkflow' },
+        { id: 'disableWorkflow', label: translate('plugins.github.actions.bulk.disable', 'Disable selected'), glyph: 'stop', emphasis: 'destructive', disabled: busy, busy: pendingOperation === 'disableWorkflow' },
       ]} onAction={(operation, keys) => {
         if (busy || (operation !== 'enableWorkflow' && operation !== 'disableWorkflow')) return;
         const byKey = new Map((workflows ?? []).map(workflow => [workflow.id, workflow]));
@@ -204,11 +199,27 @@ export function WorkflowsCollection({
           setBusy(true);
           try {
             if (operation === 'disableWorkflow' && !await host.confirm(translate('plugins.github.actions.bulk.disableConfirm', 'Disable {count} selected workflows?', { count: selected.length }))) return;
-            for (const workflow of selected) {
-              pendingKey.current = workflow.id;
-              await mutation.run(operation, { repository, workflowId: workflow.id });
+            const adapter = ci.adapter;
+            if (!adapter) return;
+            setPendingOperation(operation);
+            const settled = await Promise.allSettled(
+              selected.map(async workflow => ({
+                key: workflow.id,
+                result: await adapter[operation]({ repository, workflowId: workflow.id }),
+              })),
+            );
+            const fulfilled = settled.flatMap(entry => entry.status === 'fulfilled' ? [entry.value] : []);
+            if (fulfilled.length > 0) {
+              setOutcomes(previous => {
+                const next = new Map(previous);
+                for (const { key, result } of fulfilled) next.set(key, result);
+                return next;
+              });
+              if (ci.reads) {
+                await Promise.allSettled(fulfilled.map(({ result }) => ci.reads!.completeMutation(operation, result)));
+              }
             }
-          } finally { pendingKey.current = null; setBusy(false); }
+          } finally { setPendingOperation(null); setBusy(false); }
         })();
       }} />}
       accessibilityLabel={translate(

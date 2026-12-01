@@ -860,6 +860,129 @@ describe('GitHub webhook Action', () => {
       signal: controller.signal,
     } as never)).rejects.toMatchObject({ name: 'AbortError' });
   });
+
+  it('reports automation webhook status concurrently and isolates non-abort report failures', async () => {
+    const createDeferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+      return { promise, resolve, reject };
+    };
+    const reportGates: Array<ReturnType<typeof createDeferred<unknown>>> = [];
+    const execute = vi.fn(async (actionId: string) => {
+      if (actionId === 'automation.event.sources.list') {
+        return {
+          kind: 'page' as const,
+          revision: '7',
+          definitions: [
+            sourceDefinition('automation-1', 'github:repository:77'),
+            sourceDefinition('automation-2', 'github:repository:77'),
+          ],
+          nextCursor: null,
+        };
+      }
+      if (actionId === 'automation.event.admit') {
+        return {
+          results: [
+            { kind: 'admitted' as const, runId: 'run-1', checkpointSafe: true as const },
+            { kind: 'admitted' as const, runId: 'run-2', checkpointSafe: true as const },
+          ],
+        };
+      }
+      if (actionId === 'automation.event.source.status.report') {
+        const gate = createDeferred<unknown>();
+        reportGates.push(gate);
+        return await gate.promise;
+      }
+      throw new Error(`unexpected Action ${actionId}`);
+    });
+
+    const running = createGithubWebhookActionHandlerV1()(input, contextWithActions(execute));
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    // 1 catalog report + 2 source status reports must all be in flight concurrently.
+    expect(reportGates).toHaveLength(3);
+
+    // Reject the first report with a non-abort error; siblings still succeed and delivery settles.
+    reportGates[0]!.reject(new Error('transient_status_failure'));
+    reportGates[1]!.resolve({});
+    reportGates[2]!.resolve({});
+
+    await expect(running).resolves.toEqual({ kind: 'settled', disposition: 'accepted' });
+  });
+
+  it('admits independent normalized webhook events concurrently while preserving deterministic disposition', async () => {
+    const createDeferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((res) => { resolve = res; });
+      return { promise, resolve };
+    };
+    const lifecycleRef = { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-lifecycle-v1' };
+    const openedRef = { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-opened-v1' };
+    const admitGates = new Map<string, ReturnType<typeof createDeferred<unknown>>>();
+    const startedEventIds: string[] = [];
+
+    const execute = vi.fn(async (actionId: string, value: unknown) => {
+      if (actionId === 'automation.event.sources.list') {
+        return {
+          kind: 'page' as const,
+          revision: '7',
+          nextCursor: null,
+          definitions: [
+            { ...sourceDefinition('automation-1', 'github:repository:77'), eventRef: openedRef },
+            { ...sourceDefinition('automation-2', 'github:repository:77'), eventRef: lifecycleRef },
+          ],
+        };
+      }
+      if (actionId === 'automation.event.admit') {
+        const localId = (value as { eventRef: { localId: string } }).eventRef.localId;
+        startedEventIds.push(localId);
+        const gate = createDeferred<unknown>();
+        admitGates.set(localId, gate);
+        return await gate.promise;
+      }
+      if (actionId === 'automation.event.source.status.report') return {};
+      throw new Error(`unexpected Action ${actionId}`);
+    });
+
+    const body = Buffer.from(JSON.stringify({
+      action: 'opened',
+      repository: { id: 77, full_name: 'acme/widgets' },
+      pull_request: {
+        id: 455,
+        number: 33,
+        title: 'Preview',
+        created_at: '2026-08-10T12:04:05Z',
+        labels: [{ name: 'agent-ok' }],
+        assignees: [{ login: 'octocat' }],
+        user: { id: 99, login: 'octocat', type: 'User' },
+        head: { sha: 'a'.repeat(40), ref: 'preview', repo: { id: 77, full_name: 'acme/widgets' } },
+        base: { ref: 'main', repo: { id: 77, full_name: 'acme/widgets' } },
+      },
+    }));
+
+    const running = createGithubWebhookActionHandlerV1()({
+      ...input,
+      request: {
+        ...input.request,
+        headers: [{ name: 'x-github-event', value: 'pull_request' }],
+        rawBodyBytes: body.byteLength,
+        rawBodyBase64: body.toString('base64'),
+      },
+      verified: { verifier: 'github_hmac_sha256_v1', eventType: 'pull_request' },
+    }, contextWithActions(execute));
+
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    // Both independent normalized events must enter admit concurrently before either settles.
+    expect(startedEventIds).toEqual([openedRef.localId, lifecycleRef.localId]);
+
+    // Settle out of order: lifecycle first, then opened.
+    admitGates.get(lifecycleRef.localId)!.resolve({ results: [{ kind: 'admitted', runId: 'run-2', checkpointSafe: true }] });
+    admitGates.get(openedRef.localId)!.resolve({ results: [{ kind: 'admitted', runId: 'run-1', checkpointSafe: true }] });
+
+    await expect(running).resolves.toEqual({ kind: 'settled', disposition: 'accepted' });
+  });
 });
 
 function definitionSelector(automationId: string) {

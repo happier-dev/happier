@@ -94,4 +94,73 @@ describe('GitHub selected operations', () => {
       expect(await fixture.queryByText('2 selected')).toBeUndefined();
     });
   });
+
+  it.each([
+    ['enableWorkflow', 'Enable selected', true],
+    ['rerunAll', 'Re-run selected', false],
+  ] as const)('dispatches %s mutations across selected rows concurrently and records out-of-order mixed outcomes', async (operation, label, workflows) => {
+    const createDeferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>(res => { resolve = res; });
+      return { promise, resolve };
+    };
+    const startedIds: string[] = [];
+    const gates = new Map<string, ReturnType<typeof createDeferred<JsonValue>>>();
+    const rows = ['101', '102'].map(runId => ({ ...native.run, ref: { ...native.run.ref, runId }, title: `Run ${runId}` }));
+    const workflowRows = ['41', '42'].map(id => ({ id, name: `Workflow ${id}`, nativeState: 'disabled_manually' as const }));
+    const page = (items: readonly unknown[]) => ({ rows: items, omittedRowCount: 0, projectionTruncated: false, continuation: null, incomplete: null });
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+      fixture = await createPluginUiTestkit({
+        identity: { instanceId: `bulk-concurrent-${operation}`, mountNonce: 'bulk-concurrent' },
+        authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
+        surface: defineUiSurface(context => <GithubActionsPage context={{ ...context, subPath: workflows ? 'workflows' : '' }} />),
+        surfaceContext: createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'bulk-concurrent', repository } }),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: scope() }),
+        handlers: {
+          watchResource: async () => ({}),
+          executeAction: async ({ action, input }): Promise<JsonValue> => {
+            const id = typeof action === 'string' ? action : action.localId;
+            if (id === GITHUB_CI_ACTION_IDS_V1[operation]) {
+              const parsed = ForgeCiActionInputSchemasV1[operation].parse(input);
+              const itemId = 'workflowId' in parsed ? parsed.workflowId : parsed.runId;
+              startedIds.push(itemId);
+              const gate = createDeferred<JsonValue>();
+              gates.set(itemId, gate);
+              return await gate.promise;
+            }
+            if (id === GITHUB_CI_ACTION_IDS_V1.listWorkflows) return { kind: 'value', value: page(workflowRows) } as JsonValue;
+            if (id === GITHUB_CI_ACTION_IDS_V1.readRun) return { kind: 'value', value: rows[0] } as JsonValue;
+            return { kind: 'value', value: page(id === GITHUB_CI_ACTION_IDS_V1.listRuns ? rows : []) } as JsonValue;
+          },
+        },
+      });
+    });
+    mounted.push(fixture);
+    const root = document.querySelector(`[data-testid="github.actions.${workflows ? 'workflows' : 'runs'}"]`)!;
+    const firstRow = root.querySelector(`[data-testid="${workflows ? 'github.actions.workflow.41' : 'forge-ci.run.101'}"]`)!;
+    await act(async () => { key(firstRow, workflows ? ' ' : 'x'); key(firstRow, 'ArrowDown', { shiftKey: true }); });
+    await fixture.getByText('2 selected');
+
+    await act(async () => {
+      await fixture.press(await fixture.getByRole('button', { name: label }));
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+    });
+
+    // Both selected rows must be in flight concurrently before either settles.
+    const [firstId, secondId] = workflows ? ['41', '42'] : ['101', '102'];
+    expect(startedIds).toEqual([firstId, secondId]);
+
+    // Resolve out of order: second row accepted first, first row rejected second.
+    await act(async () => {
+      gates.get(secondId)!.resolve({ kind: 'accepted', affected: { repository } });
+      gates.get(firstId)!.resolve({ kind: 'rejected', failure: { class: 'permission', code: 'bulk_first_denied' } });
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+    });
+
+    await vi.waitFor(() => {
+      expect(document.querySelector(`[data-testid="${workflows ? 'github.actions.workflow.42' : 'forge-ci.run.102'}"]`)?.textContent).toContain('Accepted');
+      expect(document.querySelector(`[data-testid="${workflows ? 'github.actions.workflow.41' : 'forge-ci.run.101'}"]`)?.textContent).toContain('The sign-in for GitHub has no access');
+    });
+  });
 });

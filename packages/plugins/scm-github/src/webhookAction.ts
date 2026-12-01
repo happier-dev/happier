@@ -156,17 +156,20 @@ async function reportAutomationWebhookStatus(params: Readonly<{
   context: PluginInvocationContext;
   reports: readonly AutomationEventSourceStatusReportV1[];
 }>): Promise<void> {
-  try {
-    for (const report of params.reports) {
-      params.context.signal.throwIfAborted();
-      await params.context.services.actions.execute(
+  params.context.signal.throwIfAborted();
+  const settled = await Promise.allSettled(
+    params.reports.map((report) =>
+      params.context.services.actions.execute(
         'automation.event.source.status.report',
         report,
         { signal: params.context.signal },
-      );
-    }
-  } catch (error) {
-    if (params.context.signal.aborted) throw error;
+      ),
+    ),
+  );
+  if (params.context.signal.aborted) {
+    const rejected = settled.find((entry): entry is PromiseRejectedResult => entry.status === 'rejected');
+    if (rejected !== undefined) throw rejected.reason;
+    params.context.signal.throwIfAborted();
   }
 }
 
@@ -362,12 +365,18 @@ async function handleGithubWebhookActionV1(
   }
   try {
     const currentSources = await readCurrentAutomationSources(context);
-    let disposition: 'ignored' | 'accepted' = 'ignored';
-    for (const event of normalized.automationEvents) {
-      const result = await admitAutomationWebhookEvent({ input, normalized: event, context, currentSources });
-      if (result.kind !== 'settled') return result;
-      if (result.disposition === 'accepted') disposition = 'accepted';
-    }
+    const results = await Promise.all(
+      normalized.automationEvents.map((event) =>
+        admitAutomationWebhookEvent({ input, normalized: event, context, currentSources }),
+      ),
+    );
+    const unsettled = results.find((result) => result.kind !== 'settled');
+    if (unsettled !== undefined) return unsettled;
+    const disposition: 'ignored' | 'accepted' = results.some(
+      (result) => result.kind === 'settled' && result.disposition === 'accepted',
+    )
+      ? 'accepted'
+      : 'ignored';
     return { kind: 'settled', disposition };
   } catch (error) {
     if (context.signal.aborted) throw error;

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ForgeCiStateNotice, readForgeOperationStateV1, useForgeCiMutationV1, useForgeCiRunAnatomyV1, type ForgeCiBindingV1 } from '@happier-dev/forge-ci/ui';
+import { ForgeCiStateNotice, readForgeOperationStateV1, useForgeCiRunAnatomyV1, type ForgeCiBindingV1 } from '@happier-dev/forge-ci/ui';
 import {
   useHappierCollection,
   ListSelectionActionBar, useListMultiSelectionController, usePluginHostApi, Text,
@@ -54,12 +54,8 @@ export function useGithubRunsCollectionV1(
   const host = usePluginHostApi();
   const selection = useListMultiSelectionController({ scopeKey: input.scopeKey, rows: 'collection' });
   const [busy, setBusy] = React.useState(false);
-  const pendingKey = React.useRef<string | null>(null);
+  const [pendingOperation, setPendingOperation] = React.useState<'rerunAll' | 'cancelRun' | null>(null);
   const [outcomes, setOutcomes] = React.useState<ReadonlyMap<string, ForgeCiMutationResultV1>>(new Map());
-  const mutation = useForgeCiMutationV1(input.ci, result => {
-    const key = pendingKey.current;
-    if (key !== null) setOutcomes(previous => new Map(previous).set(key, result));
-  });
   const anatomy = React.useMemo(() => ({
     ...baseAnatomy,
     reason: (run: ForgeCiRunV1) => {
@@ -73,8 +69,8 @@ export function useGithubRunsCollectionV1(
   const selectionBar = React.createElement(ListSelectionActionBar, {
     testID: 'github.actions.runs.selection',
     actions: [
-      { id: 'rerunAll', label: translate('plugins.github.actions.bulk.rerun', 'Re-run selected'), glyph: 'refresh', emphasis: 'primary', disabled: busy, busy: mutation.state.pending === 'rerunAll' },
-      { id: 'cancelRun', label: translate('plugins.github.actions.bulk.cancel', 'Cancel selected'), glyph: 'stop', emphasis: 'destructive', disabled: busy, busy: mutation.state.pending === 'cancelRun' },
+      { id: 'rerunAll', label: translate('plugins.github.actions.bulk.rerun', 'Re-run selected'), glyph: 'refresh', emphasis: 'primary', disabled: busy, busy: pendingOperation === 'rerunAll' },
+      { id: 'cancelRun', label: translate('plugins.github.actions.bulk.cancel', 'Cancel selected'), glyph: 'stop', emphasis: 'destructive', disabled: busy, busy: pendingOperation === 'cancelRun' },
     ],
     onAction: (operation, keys) => {
       if (busy || (operation !== 'rerunAll' && operation !== 'cancelRun')) return;
@@ -84,11 +80,27 @@ export function useGithubRunsCollectionV1(
         setBusy(true);
         try {
           if (operation === 'cancelRun' && !await host.confirm(translate('plugins.github.actions.bulk.cancelConfirm', 'Cancel {count} selected runs?', { count: selected.length }))) return;
-          for (const run of selected) {
-            pendingKey.current = githubRunCollectionKeyV1(run);
-            await mutation.run(operation, { repository: run.ref.repository, runId: run.ref.runId, ...(run.currentAttempt === undefined ? {} : { attempt: run.currentAttempt.attemptId }) });
+          const adapter = input.ci.adapter;
+          if (!adapter) return;
+          setPendingOperation(operation);
+          const settled = await Promise.allSettled(
+            selected.map(async run => ({
+              key: githubRunCollectionKeyV1(run),
+              result: await adapter[operation]({ repository: run.ref.repository, runId: run.ref.runId, ...(run.currentAttempt === undefined ? {} : { attempt: run.currentAttempt.attemptId }) }),
+            })),
+          );
+          const fulfilled = settled.flatMap(entry => entry.status === 'fulfilled' ? [entry.value] : []);
+          if (fulfilled.length > 0) {
+            setOutcomes(previous => {
+              const next = new Map(previous);
+              for (const { key, result } of fulfilled) next.set(key, result);
+              return next;
+            });
+            if (input.ci.reads) {
+              await Promise.allSettled(fulfilled.map(({ result }) => input.ci.reads!.completeMutation(operation, result)));
+            }
           }
-        } finally { pendingKey.current = null; setBusy(false); }
+        } finally { setPendingOperation(null); setBusy(false); }
       })();
     },
   });
