@@ -1146,6 +1146,7 @@ describe('usage query captured Resource adapter', () => {
     { transport: 'json', compact: true, range: '7days', writeFailure: false, contextAdvance: false, active: false, includeTranscriptEvidence: false },
   ] as const)('opens E2EE evidence and reuses compact Session facts without transcript reads ($transport, compact=$compact, range=$range, writeFailure=$writeFailure, contextAdvance=$contextAdvance, active=$active, transcript=$includeTranscriptEvidence, paginated=$paginated, unopenedFirstPage=$unopenedFirstPage, comparePagePartitions=$comparePagePartitions, pageFailure=$pageFailure, partFailure=$partFailure)', async (testCase) => {
     const { transport, compact, range, writeFailure, contextAdvance, active, includeTranscriptEvidence } = testCase;
+    const partFailure = 'partFailure' in testCase ? testCase.partFailure : undefined;
     const paginated = 'paginated' in testCase && testCase.paginated;
     const unopenedFirstPage = 'unopenedFirstPage' in testCase && testCase.unopenedFirstPage;
     const comparePagePartitions = 'comparePagePartitions' in testCase && testCase.comparePagePartitions;
@@ -1243,10 +1244,10 @@ describe('usage query captured Resource adapter', () => {
       const input = UsageSessionEvidenceRequestSchema.parse(request.body);
       if (input.requests[0]!.query.includeTranscriptEvidence) {
         transcriptAttempts++;
-        if ('partFailure' in testCase) {
+        if (partFailure !== undefined) {
           return Response.json({
             requests: input.requests.map(demand => ({ query: demand.query, sessionIds: [id] })),
-            results: [{ sessionId: id, detail: { status: testCase.partFailure,
+            results: [{ sessionId: id, detail: { status: partFailure,
               body: { error: 'Session metadata privacy upgrade required', code: 'metadata_privacy_upgrade_required' } } }],
           } satisfies UsageSessionEvidenceResponse);
         }
@@ -1407,7 +1408,7 @@ describe('usage query captured Resource adapter', () => {
       if (range === '90days') expect(await invokeHistory('status')).toMatchObject({ status: 'idle' });
       let read = range === '90days' ? await invokeHistory('read')
         : await readUiUsageHistory(captured, { query }, { onProgress: state => { progress.push(state.status); } });
-      if ('partFailure' in testCase) {
+      if (partFailure !== undefined) {
         expect(read).toMatchObject({ status: 'partial', errorCode: 'metadata_privacy_upgrade_required',
           progress: { selected: 1, completed: 0, failed: 0 } });
         expect(factWrites).toHaveLength(0);
@@ -11938,7 +11939,7 @@ describe('usage query Work composition', () => {
       return content && decodeUsageQueryResource(content).results[0];
     };
     const workSource = (slice: ReturnType<typeof readPage>) => slice?.sources.find(source => source.source === 'work');
-    const links = (slice: ReturnType<typeof readPage>) => (slice?.work?.outcomes ?? []).map(row => row.pullRequest.number).sort((a, b) => a - b);
+    const links = (slice: ReturnType<typeof readPage>) => (slice?.work?.outcomes ?? []).map(row => row.pullRequest.number).sort((a, b) => (a ?? 0) - (b ?? 0));
     const branches = (slice: ReturnType<typeof readPage>) => (slice?.work?.branches ?? []).map(row => row.branch.ref).sort();
     const nineLinks = Array.from({ length: 9 }, (_, index) => index + 1);
     const stop = entry.subscribe(() => {}, true);
