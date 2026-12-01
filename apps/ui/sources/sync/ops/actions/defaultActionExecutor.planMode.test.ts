@@ -926,7 +926,8 @@ describe('default Action executor mode and catalog contracts', () => {
     const triageCaller = { kind: 'plugin' as const, pluginId: 'happier.triage', contributionLocalId: 'sessions/run-configured-v1',
       occurrenceId: '["@happier-dev/plugins-triage","happier.triage","0.0.0"]',
       sourceCustody: { kind: 'development' as const, registeredRootId: 'triage-test-root' } };
-    let triageAttachments;
+    type TriageAttachmentDraft = NonNullable<ReturnType<typeof import('../../../../../../packages/plugins/triage/src/composer/mutationPlan').buildTriageEntryAttachmentDraftV1>>;
+    let triageAttachments: TriageAttachmentDraft[] | undefined;
     if (triage) {
       const { buildTriageEntryAttachmentDraftV1, buildTriageEntryAttachmentPresentation } =
         await import('../../../../../../packages/plugins/triage/src/composer/mutationPlan');

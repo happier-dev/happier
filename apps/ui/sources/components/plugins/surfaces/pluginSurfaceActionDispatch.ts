@@ -1650,7 +1650,7 @@ async function executeClientContributedAction(
     const invocationSurface = input.invocationSurface ?? 'ui';
     const originSurface = readActionOriginSurface(input);
     if (!originSurface) return clientActionFailure('plugin_action_origin_unavailable');
-    const automationContext: ActionExecutorContext = { ...hostContext,
+    const automationContext: { -readonly [Key in keyof ActionExecutorContext]: ActionExecutorContext[Key] } = { ...hostContext,
         surface: invocationSurface, authority: invocationAuthority, serverId: authority.serverId,
         ...('machineId' in authority && !readActionAutomationExecutionMachineV1(hostContext ?? {})
             ? { admittedMachineTarget: { machineId: authority.machineId, serverId: authority.serverId } } : {}),

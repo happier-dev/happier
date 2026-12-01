@@ -1127,7 +1127,7 @@ export type LazyActionAccountContext = Awaited<ReturnType<typeof captureLazyActi
 
 /** One RPC observation borrows its Action's caller and Account cancellation owners. */
 export async function withActionAccountRequestSignal<TResult>(
-    account: Partial<Pick<LazyActionAccountContext, 'accountLifetime' | 'invocationSignal'>> | undefined,
+    account: Readonly<{ accountLifetime?: ServerAccountScopeLifetime; invocationSignal?: AbortSignal }> | undefined,
     signal: AbortSignal | undefined,
     operation: (signal: AbortSignal | undefined) => Promise<TResult>,
 ): Promise<TResult> {

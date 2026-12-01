@@ -1,5 +1,6 @@
 import { createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
-import { PluginError, type ActionFailureCauseV1 } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PluginUiMachineServiceLogsReadReferenceV1Schema } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
 import {
     type PluginUiResourceSubscriptionEventV1,

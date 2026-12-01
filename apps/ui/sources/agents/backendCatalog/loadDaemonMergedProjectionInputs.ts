@@ -124,7 +124,9 @@ export function clearDaemonMergedProjectionCacheForTests(): void {
 
 /** The admitted catalog read belongs to this projection's existing Account lifetime. */
 function acquireProjectionCatalogRead<T>(
-    entry: Pick<ProjectionCacheEntry, 'accountScope' | 'accountCurrentness'>,
+    entry: Pick<ProjectionCacheEntry, 'accountScope'> & {
+        accountCurrentness?: Pick<ActiveServerAccountScopeLifetime, 'isCurrent' | 'onRetire'>;
+    },
     holding: { current: ProjectionCatalogRead<T> | null },
     load: (signal: AbortSignal, accountScope: ServerAccountScope) => Promise<T>,
     onDispose?: () => void,
@@ -171,7 +173,7 @@ export function acquireDaemonMergedWorkflowActionCatalog(
     onDispose?: () => void,
 ) {
     return acquireProjectionCatalogRead(entry, entry.workflowActionCatalog, async (signal, accountScope) => {
-        const [{ createFrontDoorActionExecute, requireActionSuccess }, { projectedActionToDefinition }, { ActionSpecSearchResultSchema }] = await Promise.all([
+        const [{ createFrontDoorActionExecute, requireActionSuccess: assertActionSucceeded }, { projectedActionToDefinition }, { ActionSpecSearchResultSchema }] = await Promise.all([
             import('@/sync/ops/actions/frontDoorRuntimeActionExecutor'),
             import('@/components/appShell/currentUiContext/contributedActionDefinition'),
             import('@happier-dev/protocol/actions/specs/catalog'),
@@ -185,6 +187,7 @@ export function acquireDaemonMergedWorkflowActionCatalog(
         const result = await execute('action.spec.search', { purpose: 'automation', limit: null }, {
             surface: 'ui', signal, serverId: accountScope.serverId, expectedAccountId: accountScope.accountId,
         });
+        const requireActionSuccess: typeof assertActionSucceeded = assertActionSucceeded;
         requireActionSuccess(result, 'action.spec.search');
         return ActionSpecSearchResultSchema.parse(result.result).actionSpecs;
     }, onDispose);
@@ -196,13 +199,14 @@ export function acquireDaemonMergedWorkflowEventCatalog(
     machineId: string,
 ) {
     return acquireProjectionCatalogRead(entry, entry.workflowEventCatalog, async (signal, accountScope) => {
-        const [{ createFrontDoorActionExecute, requireActionSuccess }, { WorkflowEventsListOutputV1Schema }] = await Promise.all([
+        const [{ createFrontDoorActionExecute, requireActionSuccess: assertActionSucceeded }, { WorkflowEventsListOutputV1Schema }] = await Promise.all([
             import('@/sync/ops/actions/frontDoorRuntimeActionExecutor'),
             import('@happier-dev/protocol/actions/specs/workflowEvents'),
         ]);
         const result = await createFrontDoorActionExecute()('workflow.events.list', { machineId, serverId: accountScope.serverId }, {
             surface: 'ui', signal, serverId: accountScope.serverId, expectedAccountId: accountScope.accountId,
         });
+        const requireActionSuccess: typeof assertActionSucceeded = assertActionSucceeded;
         requireActionSuccess(result, 'workflow.events.list');
         return WorkflowEventsListOutputV1Schema.parse(result.result).events;
     });
