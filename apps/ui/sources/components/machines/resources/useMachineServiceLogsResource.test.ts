@@ -237,7 +237,7 @@ describe('native Machine logs Resource demand', () => {
         }
     });
 
-    it('applies pushed build-log pages watch events incrementally without duplicating prior text or triggering extra reads', async () => {
+    it('uses invalidation-driven reads and Follow OFF->ON resync for build logs rather than pushed pages delivery', async () => {
         const transport = await import('@/sync/api/externalActionAccountTransport');
         const reference: Extract<PluginUiHostReadReferenceV1, { hostRead: 'deployments.logs' }> = {
             hostRead: 'deployments.logs',
@@ -265,22 +265,31 @@ describe('native Machine logs Resource demand', () => {
             kind: 'page',
             page: { sourceRevision: 'build-rev-1', text: 'line1\n', nextCursor: { sourceRevision: 'build-rev-1', token: '6' }, truncated: false },
         };
+        const updatedPage: ManagedServiceNativeLogResultV1 = {
+            kind: 'page',
+            page: { sourceRevision: 'build-rev-1', text: 'line1\nline2\n', nextCursor: { sourceRevision: 'build-rev-1', token: '12' }, truncated: false },
+        };
+        const resyncedPage: ManagedServiceNativeLogResultV1 = {
+            kind: 'page',
+            page: { sourceRevision: 'build-rev-1', text: 'line1\nline2\nline3\n', nextCursor: { sourceRevision: 'build-rev-1', token: '18' }, truncated: false },
+        };
+        let currentPage: ManagedServiceNativeLogResultV1 = initialPage;
         const methods: string[] = [];
-        let deliverPage: ((page: ManagedServiceNativeLogResultV1) => void) | undefined;
+        let deliverInvalidated: ((digest: `sha256:${string}`) => void) | undefined;
         const original = vi.spyOn(transport, 'executeOriginalAccountMachineAction').mockImplementation(async request => {
             const continuation = request.resourceContinuation;
             if (!continuation) throw new Error('Expected resource continuation');
             methods.push(continuation.method);
             if (continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ) {
-                return { ok: true, result: { ok: true, resource: reference, ...encode(initialPage) } };
+                return { ok: true, result: { ok: true, resource: reference, ...encode(currentPage) } };
             }
             if (continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN) {
                 const subscriptionId = continuation.params.subscriptionId;
-                const opened = { ok: true as const, subscriptionId, digest: encode(initialPage).digest };
+                const opened = { ok: true as const, subscriptionId, digest: encode(currentPage).digest };
                 request.onHostResourceFrame?.(opened);
-                deliverPage = nextPage => request.onHostResourceFrame?.({
+                deliverInvalidated = digest => request.onHostResourceFrame?.({
                     ok: true, status: 'event',
-                    event: { version: 1, kind: 'pages', subscriptionId, pages: [encode(nextPage)] },
+                    event: { version: 1, kind: 'invalidated', subscriptionId, digest },
                 });
                 const signal = request.signal!;
                 if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
@@ -288,27 +297,26 @@ describe('native Machine logs Resource demand', () => {
             }
             return { ok: true, result: { ok: true, closed: true } };
         });
-        const hook = await renderHook(() => useMachineServiceLogsResource({
-            reference, accountLifetime, active: true, follow: true,
-        }));
+        const hook = await renderHook((props: { follow: boolean }) => useMachineServiceLogsResource({
+            reference, accountLifetime, active: true, ...props,
+        }), { initialProps: { follow: true } });
         try {
             await vi.waitFor(() => expect(hook.getCurrent().value).toEqual(initialPage));
-            await vi.waitFor(() => expect(deliverPage).toBeDefined());
-            const delta1: ManagedServiceNativeLogResultV1 = {
-                kind: 'page',
-                page: { rowId: 'build-rev-1:6:12', sourceRevision: 'build-rev-1', text: 'line2\n', nextCursor: { sourceRevision: 'build-rev-1', token: '12' }, truncated: false },
-            };
-            await act(async () => { deliverPage!(delta1); });
-            await vi.waitFor(() => expect(hook.getCurrent().value).toMatchObject({ kind: 'page', page: { text: 'line1\nline2\n' } }));
-            // Replay of the same rowId must deduplicate without duplicating text.
-            await act(async () => { deliverPage!(delta1); });
-            const delta2: ManagedServiceNativeLogResultV1 = {
-                kind: 'page',
-                page: { rowId: 'build-rev-1:12:18', sourceRevision: 'build-rev-1', text: 'line3\n', nextCursor: { sourceRevision: 'build-rev-1', token: '18' }, truncated: false },
-            };
-            await act(async () => { deliverPage!(delta2); });
-            await vi.waitFor(() => expect(hook.getCurrent().value).toMatchObject({ kind: 'page', page: { text: 'line1\nline2\nline3\n' } }));
+            await vi.waitFor(() => expect(deliverInvalidated).toBeDefined());
             expect(methods.filter(m => m === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)).toHaveLength(1);
+            currentPage = updatedPage;
+            await act(async () => { deliverInvalidated!(encode(updatedPage).digest); });
+            await vi.waitFor(() => expect(hook.getCurrent().value).toEqual(updatedPage));
+            expect(methods.filter(m => m === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)).toHaveLength(2);
+            await hook.rerender({ follow: false });
+            await flushHookEffects();
+            const readsBeforeResync = methods.filter(m => m === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ).length;
+            expect(readsBeforeResync).toBe(3);
+            currentPage = resyncedPage;
+            await hook.rerender({ follow: true });
+            await flushHookEffects();
+            await vi.waitFor(() => expect(hook.getCurrent().value).toEqual(resyncedPage));
+            expect(methods.filter(m => m === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)).toHaveLength(readsBeforeResync + 1);
         } finally {
             await hook.unmount();
             original.mockRestore();

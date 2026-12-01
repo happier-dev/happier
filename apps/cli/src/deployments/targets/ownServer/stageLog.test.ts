@@ -87,7 +87,7 @@ describe('operation-owned deployment stage file', () => {
         } finally { await rm(deploymentRoot, { recursive: true, force: true }); }
     });
 
-    it('delivers a retained build-stage append through the existing admitted host Resource watch and closes its exact reference', async () => {
+    it('delivers a retained build-stage append as an invalidation digest through the existing admitted host Resource watch and closes its exact reference', async () => {
         const deploymentRoot = await mkdtemp(join(tmpdir(), 'happier-stage-resource-'));
         const resourceOwner = createStablePluginUiResourceWatchOwner({ isPluginConsumerCurrent: () => false, readPluginOccurrenceId: () => null });
         try {
@@ -107,11 +107,11 @@ describe('operation-owned deployment stage file', () => {
                 sourceRevision: initial.page.sourceRevision };
             expect(DaemonPluginUiResourceReadRequestSchema.parse({ machineId: 'runtime', resource })).toEqual({ machineId: 'runtime', resource });
             const digest = (value: unknown) => `sha256:${createHash('sha256').update(JSON.stringify(value)).digest('hex')}`;
-            let pushedPage: unknown;
+            const emitSpy = vi.fn();
             await resourceOwner.openHost({ accountId: 'account', subscriptionId: 'build', resource, async bind(signal, emit) {
                 let subscription: { dispose(): Promise<void> } | undefined;
                 const value = await readOwnServerDeploymentStageLogs(host, receipt, { ref: 'build', tail: true,
-                    observation: { signal, emit: page => { pushedPage = page; return emit(digest(page)); }, accept: value => { subscription = value; } } });
+                    observation: { signal, invalidate: nextDigest => { void emit(nextDigest); }, emit: emitSpy, accept: value => { subscription = value; } } });
                 if (!subscription) throw new Error('Expected sink watch');
                 return { digest: digest(value), dispose: () => subscription!.dispose() };
             } });
@@ -119,24 +119,19 @@ describe('operation-owned deployment stage file', () => {
             const request = { hostAccountId: 'account', subscriptionId: 'build', resource };
             const event = await resourceOwner.next(request);
             expect(event).toMatchObject({ status: 'event', event: { kind: 'invalidated' } });
-            if (event.status !== 'event' || event.event.kind !== 'invalidated') throw new Error('Expected pushed resource edge');
+            if (event.status !== 'event' || event.event.kind !== 'invalidated') throw new Error('Expected invalidation resource edge');
+            expect(emitSpy).not.toHaveBeenCalled();
+            expect('pages' in event.event ? event.event.pages : undefined).toBeUndefined();
             const delta = await readOwnServerDeploymentStageLogs(host, receipt, { ref: 'build', cursor: initial.page.nextCursor! });
             if (delta.kind !== 'page') throw new Error('Expected delta stage page');
-            const expectedDelta = {
-                kind: 'page',
-                page: {
-                    ...delta.page,
-                    rowId: `${delta.page.sourceRevision}:${initial.page.nextCursor!.token}:${delta.page.nextCursor!.token}`,
-                },
-            };
-            expect(pushedPage).toMatchObject({ kind: 'page', page: { text: delta.page.text, rowId: expectedDelta.page.rowId } });
-            expect(event.event.digest).toBe(digest(pushedPage));
+            expect(delta.page.text).toBe('two [REDACTED]\n');
+            expect(event.event.digest).toBe(`sha256:${createHash('sha256').update(JSON.stringify(delta.page.nextCursor)).digest('hex')}`);
             expect(await resourceOwner.close({ ...request, resource: { ...resource, input: { ...resource.input, ref: 'other-step' } } })).toBe(false);
             expect(await resourceOwner.close(request)).toBe(true);
             await file.close();
         } finally { resourceOwner.retire(); await rm(deploymentRoot, { recursive: true, force: true }); }
     });
-    it('pushes only changed selected-step masked tails after reopen, with no polling or unrelated-step delivery', async () => {
+    it('invalidates only changed selected-step tails after reopen, without pushing raw bytes or unrelated-step delivery', async () => {
         const deploymentRoot = await mkdtemp(join(tmpdir(), 'happier-stage-follow-'));
         try {
             const placement = { deploymentRoot, environmentInstanceId: resolveOwnServerDeploymentEnvironmentInstanceIdForHost('home', 'environment'),
@@ -149,34 +144,37 @@ describe('operation-owned deployment stage file', () => {
             } };
             await first.close();
             const controller = new AbortController();
-            const pages: unknown[] = [];
-            const deliveries: Array<string | undefined> = [];
+            const invalidated: string[] = [];
+            const emitSpy = vi.fn();
             let release: { dispose(): Promise<void> } | undefined;
             const initial = await readOwnServerDeploymentStageLogs({ deploymentRoot, serverId: 'home', machineId: 'runtime', installationId: 'installation' },
                 receipt, { ref: 'build', tail: true, observation: { signal: controller.signal,
-                    emit: (value: unknown, delivery?: string) => { pages.push(value); deliveries.push(delivery); }, accept: value => { release = value; } } });
+                    invalidate: nextDigest => { invalidated.push(nextDigest); },
+                    emit: emitSpy, accept: value => { release = value; } } });
             expect(initial).toMatchObject({ kind: 'page', page: { text: 'before restart [REDACTED]\n' } });
             expect(release).toBeDefined();
             const reopened = await openOwnServerDeploymentStageLog({ ...placement, expected: first.provenance });
             await reopened.beginStep({ stepId: 'build' });
             reopened.appendRedacted('stderr', Buffer.from('after restart [REDACTED]\n'));
-            await vi.waitFor(() => expect(pages).toHaveLength(1));
-            expect(pages[0]).toMatchObject({ kind: 'page', page: { text: 'after restart [REDACTED]\n' } });
-            expect(deliveries[0]).toBe('pages');
+            await vi.waitFor(() => expect(invalidated).toHaveLength(1));
+            expect(invalidated[0]).toMatch(/^sha256:[0-9a-f]{64}$/u);
+            expect(emitSpy).not.toHaveBeenCalled();
             await reopened.beginStep({ stepId: 'cleanup' });
             for (let i = 0; i < 100; i++) reopened.appendRedacted('stdout', Buffer.from('unrelated cleanup\n'));
             await new Promise<void>(resolve => setImmediate(resolve));
-            expect(pages).toHaveLength(1);
+            expect(invalidated).toHaveLength(1);
+            expect(emitSpy).not.toHaveBeenCalled();
             controller.abort();
             await release?.dispose();
             await reopened.beginStep({ stepId: 'build' });
             reopened.appendRedacted('stdout', Buffer.from('closed consumer\n'));
             await reopened.close();
             await new Promise<void>(resolve => setImmediate(resolve));
-            expect(pages).toHaveLength(1);
+            expect(invalidated).toHaveLength(1);
+            expect(emitSpy).not.toHaveBeenCalled();
         } finally { await rm(deploymentRoot, { recursive: true, force: true }); }
     });
-    it('emits non-duplicated delta pages within the 8 KiB cap across consecutive appends and invalidates on rotation', async () => {
+    it('invalidates with changing digests across consecutive appends and rotation, never calling emit with raw bytes or pages', async () => {
         const deploymentRoot = await mkdtemp(join(tmpdir(), 'happier-stage-delta-'));
         try {
             const environmentInstanceId = resolveOwnServerDeploymentEnvironmentInstanceIdForHost('home', 'environment');
@@ -190,7 +188,7 @@ describe('operation-owned deployment stage file', () => {
             } };
             const host = { deploymentRoot, serverId: 'home', machineId: 'runtime', installationId: 'installation' };
             const controller = new AbortController();
-            const emitted: Array<{ value: Awaited<ReturnType<typeof readOwnServerDeploymentStageLogs>>; delivery?: string }> = [];
+            const emitSpy = vi.fn();
             const invalidated: string[] = [];
             let release: { dispose(): Promise<void> } | undefined;
             const initial = await readOwnServerDeploymentStageLogs(host, receipt, {
@@ -198,27 +196,20 @@ describe('operation-owned deployment stage file', () => {
                 observation: {
                     signal: controller.signal,
                     invalidate: digest => { invalidated.push(digest); },
-                    emit: (value, delivery) => { emitted.push({ value, delivery }); },
+                    emit: emitSpy,
                     accept: value => { release = value; },
                 },
             });
             expect(initial).toMatchObject({ kind: 'page', page: { text: 'line1\n' } });
             file.appendRedacted('stdout', Buffer.from('line2\n'));
-            await vi.waitFor(() => expect(emitted).toHaveLength(1));
+            await vi.waitFor(() => expect(invalidated).toHaveLength(1));
             file.appendRedacted('stdout', Buffer.from('line3\n'));
-            await vi.waitFor(() => expect(emitted).toHaveLength(2));
-            expect(emitted.map(entry => entry.delivery)).toEqual(['pages', 'pages']);
-            const texts = emitted.map(entry => entry.value.kind === 'page' ? entry.value.page.text : '');
-            expect(texts).toEqual(['line2\n', 'line3\n']);
-            expect((initial.kind === 'page' ? initial.page.text : '') + texts.join('')).toBe('line1\nline2\nline3\n');
-            for (const entry of emitted) {
-                expect(entry.value.kind).toBe('page');
-                if (entry.value.kind === 'page') {
-                    expect(Buffer.byteLength(entry.value.page.text, 'utf8')).toBeLessThanOrEqual(MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES);
-                    expect(entry.value.page.rowId).toBeTruthy();
-                }
-            }
-            // Rotation / truncation moves sourceRevision/offset: falls back to observation.invalidate() cleanly.
+            await vi.waitFor(() => expect(invalidated).toHaveLength(2));
+            expect(invalidated[0]).toMatch(/^sha256:[0-9a-f]{64}$/u);
+            expect(invalidated[1]).toMatch(/^sha256:[0-9a-f]{64}$/u);
+            expect(invalidated[1]).not.toBe(invalidated[0]);
+            expect(emitSpy).not.toHaveBeenCalled();
+            // Rotation / truncation moves sourceRevision/offset: invalidates with a fresh digest.
             await file.close();
             const logPath = join(deploymentRoot, environmentInstanceId, 'releases', 'deployment', '.happier', 'deploy.log');
             await rename(logPath, `${logPath}.old`);
@@ -226,15 +217,17 @@ describe('operation-owned deployment stage file', () => {
             const rotated = await openOwnServerDeploymentStageLog({ ...placement, expected: file.provenance });
             await rotated.beginStep({ stepId: 'build' });
             rotated.appendRedacted('stdout', Buffer.from('rotated\n'));
-            await vi.waitFor(() => expect(invalidated).toHaveLength(1));
-            expect(emitted).toHaveLength(2);
+            await vi.waitFor(() => expect(invalidated).toHaveLength(3));
+            expect(invalidated[2]).toMatch(/^sha256:[0-9a-f]{64}$/u);
+            expect(invalidated[2]).not.toBe(invalidated[1]);
+            expect(emitSpy).not.toHaveBeenCalled();
             controller.abort();
             await release?.dispose();
             await rotated.close();
         } finally { await rm(deploymentRoot, { recursive: true, force: true }); }
     });
-    it('awaits handOff backpressure across overlapping rapid appends and coalesces bursts without concurrent emits', async () => {
-        const deploymentRoot = await mkdtemp(join(tmpdir(), 'happier-stage-backpressure-'));
+    it('coalesces overlapping rapid appends into invalidations and never falls back to emit when invalidate is absent', async () => {
+        const deploymentRoot = await mkdtemp(join(tmpdir(), 'happier-stage-coalesce-'));
         try {
             const placement = { deploymentRoot, environmentInstanceId: resolveOwnServerDeploymentEnvironmentInstanceIdForHost('home', 'environment'),
                 deploymentId: 'deployment', machineId: 'runtime', installationId: 'installation' };
@@ -246,45 +239,43 @@ describe('operation-owned deployment stage file', () => {
             } };
             const host = { deploymentRoot, serverId: 'home', machineId: 'runtime', installationId: 'installation' };
             const controller = new AbortController();
-            let inFlight = 0;
-            let maxInFlight = 0;
-            const pendingReleases: Array<() => void> = [];
-            const emittedTexts: string[] = [];
+            const invalidated: string[] = [];
+            const emitSpy = vi.fn();
+            const noInvalidateEmitSpy = vi.fn();
             let release: { dispose(): Promise<void> } | undefined;
+            let noInvalidateRelease: { dispose(): Promise<void> } | undefined;
             await readOwnServerDeploymentStageLogs(host, receipt, {
                 ref: 'build', tail: true,
                 observation: {
                     signal: controller.signal,
-                    emit: value => {
-                        inFlight++;
-                        maxInFlight = Math.max(maxInFlight, inFlight);
-                        if (value.kind === 'page') emittedTexts.push(value.page.text);
-                        return new Promise<void>(resolve => {
-                            pendingReleases.push(() => { inFlight--; resolve(); });
-                        });
-                    },
+                    invalidate: digest => { invalidated.push(digest); },
+                    emit: emitSpy,
                     accept: value => { release = value; },
                 },
             });
+            await readOwnServerDeploymentStageLogs(host, receipt, {
+                ref: 'build', tail: true,
+                observation: {
+                    signal: controller.signal,
+                    emit: noInvalidateEmitSpy,
+                    accept: value => { noInvalidateRelease = value; },
+                },
+            });
             file.appendRedacted('stdout', Buffer.from('chunk-a\n'));
-            await vi.waitFor(() => expect(pendingReleases).toHaveLength(1));
-            // Overlapping rapid appends while first handOff is parked must coalesce, never overlap.
             file.appendRedacted('stdout', Buffer.from('chunk-b\n'));
             file.appendRedacted('stdout', Buffer.from('chunk-c\n'));
-            await new Promise<void>(resolve => setImmediate(resolve));
-            expect(pendingReleases).toHaveLength(1);
-            expect(maxInFlight).toBe(1);
-            // Release first handOff: second emit delivers coalesced chunk-b + chunk-c.
-            pendingReleases.shift()!();
-            await vi.waitFor(() => expect(pendingReleases).toHaveLength(1));
-            expect(maxInFlight).toBe(1);
-            expect(emittedTexts).toEqual(['chunk-a\n', 'chunk-b\nchunk-c\n']);
-            // Aborting and releasing the parked handOff exits cleanly without further emits.
+            await vi.waitFor(() => expect(invalidated.length).toBeGreaterThanOrEqual(1));
+            const latest = await readOwnServerDeploymentStageLogs(host, receipt, { ref: 'build', tail: true });
+            if (latest.kind !== 'page') throw new Error('Expected latest stage tail');
+            expect(latest.page.text).toBe('init\nchunk-a\nchunk-b\nchunk-c\n');
+            await vi.waitFor(() => expect(invalidated.at(-1))
+                .toBe(`sha256:${createHash('sha256').update(JSON.stringify(latest.page.nextCursor)).digest('hex')}`));
+            expect(emitSpy).not.toHaveBeenCalled();
+            expect(noInvalidateEmitSpy).not.toHaveBeenCalled();
             controller.abort();
-            pendingReleases.shift()!();
             await release?.dispose();
+            await noInvalidateRelease?.dispose();
             await file.close();
-            expect(inFlight).toBe(0);
         } finally { await rm(deploymentRoot, { recursive: true, force: true }); }
     });
     it('associates masked bytes with step refs, pages only that step and retains the association after reopen', async () => {

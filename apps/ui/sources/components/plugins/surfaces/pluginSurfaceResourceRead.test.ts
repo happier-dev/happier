@@ -415,7 +415,10 @@ it('binds selected Resource reads to the mounted surface without replacing host 
     } finally { adapter.dispose(); store.dispose(); }
 });
 
-it.each(['runtime', 'build'] as const)('uses pages delivery for deployments.logs (%s) contextual reads', (kind) => {
+it.each([
+    ['runtime', 'pages'],
+    ['build', undefined],
+] as const)('sets delivery for deployments.logs (%s) contextual reads to %s', (kind, expectedDelivery) => {
     const client = createPluginContextualResourceReadClient({
         resource: {
             machineId: 'machine-1',
@@ -429,5 +432,5 @@ it.each(['runtime', 'build'] as const)('uses pages delivery for deployments.logs
             },
         },
     });
-    expect(client.delivery).toBe('pages');
+    expect(client.delivery).toBe(expectedDelivery);
 });

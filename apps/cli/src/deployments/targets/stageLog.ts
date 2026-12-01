@@ -191,7 +191,7 @@ export type DeploymentStageLogReadOptions = Readonly<{
     ref?: string; tail?: true; cursor?: ManagedServiceNativeLogCursorV1; signal?: AbortSignal;
     expectedSourceRevision?: string;
     observation?: Readonly<{ signal: AbortSignal; invalidate?(digest: string): void;
-        emit(value: ManagedServiceNativeLogResultV1, delivery?: 'pages'): void | Promise<void>;
+        emit?(value: ManagedServiceNativeLogResultV1, delivery?: 'pages'): void | Promise<void>;
         accept(value: Readonly<{ dispose(): Promise<void> }>): void }>;
 }>;
 type LogHost = Readonly<{ deploymentRoot: string; serverId: string; machineId: string; installationId: string }>;
@@ -202,12 +202,12 @@ export async function readDeploymentStageLogs(host: LogHost, receipt: Deployment
     const observation = options.observation;
     if (!observation) return readStageLogPage(host, receipt, options);
     let currentReceipt = receipt;
-    let lastCursor: ManagedServiceNativeLogCursorV1 | undefined;
+    let baseline: string | undefined;
     let dirty = false;
     let draining = false;
     let active = false;
     let catchUp = () => {};
-    let pendingEmit: Promise<void> | undefined;
+    const digestOf = (key: string): string => `sha256:${createHash('sha256').update(key).digest('hex')}`;
     const signal = AbortSignal.any([observation.signal, ...(options.signal ? [options.signal] : [])]);
     const path = resolveDeploymentStageLogPathForHost({ deploymentRoot: host.deploymentRoot,
         environmentInstanceId: resolveOwnServerDeploymentEnvironmentInstanceIdForHost(host.serverId, receipt.deployment.environmentId),
@@ -215,16 +215,12 @@ export async function readDeploymentStageLogs(host: LogHost, receipt: Deployment
     const logs = createManagedServiceNativeLogs({ signal, maxBytes: MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES,
         isCurrent: () => !signal.aborted, redactedValues: () => [], async invoke(request) {
             if (request.kind === 'read') return readStageLogPage(host, currentReceipt, options);
-            const takePendingEmit = (): Promise<void> | undefined => {
-                const next = pendingEmit;
-                pendingEmit = undefined;
-                return next;
-            };
-            const emitAndAwait = async (value: ManagedServiceNativeLogResultV1) => {
-                pendingEmit = undefined;
-                request.emit(value);
-                const awaiting = takePendingEmit();
-                if (awaiting) await awaiting;
+            const invalidate = (key: string) => {
+                if (key === baseline || signal.aborted) return;
+                baseline = key;
+                // Invalidation-only watch: never push raw Stage Log bytes on the host watch so every
+                // fresh read re-enters the Home-admitted `deployments.logs` Action.
+                observation.invalidate?.(digestOf(key));
             };
             const drain = async () => {
                 if (!active || draining || signal.aborted) return;
@@ -232,32 +228,12 @@ export async function readDeploymentStageLogs(host: LogHost, receipt: Deployment
                 try {
                     while (dirty && !signal.aborted) {
                         dirty = false;
-                        const prevOffset = lastCursor?.token ?? '0';
-                        const raw = lastCursor
-                            ? await readStageLogPage(host, currentReceipt, { ...options, tail: undefined, cursor: lastCursor, observation: undefined, signal })
-                            : await readStageLogPage(host, currentReceipt, { ...options, observation: undefined, signal });
+                        const raw = await readStageLogPage(host, currentReceipt, {
+                            ...options, cursor: undefined, tail: true, observation: undefined, signal,
+                        });
                         if (signal.aborted) return;
-                        if (raw.kind === 'source-changed') {
-                            // Truncation, rotation, or backwards offset: invalidate so the UI performs a clean full read.
-                            const digest = `sha256:${createHash('sha256').update(JSON.stringify(raw)).digest('hex')}`;
-                            const fresh = await readStageLogPage(host, currentReceipt, { ...options, observation: undefined, signal });
-                            if (signal.aborted) return;
-                            lastCursor = fresh.kind === 'page' ? fresh.page.nextCursor ?? undefined : undefined;
-                            if (observation.invalidate) observation.invalidate(digest);
-                            else await Promise.resolve(observation.emit(raw));
-                            continue;
-                        }
-                        if (raw.kind !== 'page') {
-                            await emitAndAwait(raw);
-                            continue;
-                        }
-                        const nextCursor = raw.page.nextCursor ?? undefined;
-                        if (raw.page.text.length === 0 && nextCursor?.token === lastCursor?.token) continue;
-                        if (nextCursor) lastCursor = nextCursor;
-                        const rowId = `${raw.page.sourceRevision}:${prevOffset}:${nextCursor?.token ?? prevOffset}`;
-                        const delta: ManagedServiceNativeLogResultV1 = { kind: 'page', page: { ...raw.page, rowId } };
-                        if (raw.page.truncated) dirty = true;
-                        await emitAndAwait(delta);
+                        const key = raw.kind === 'page' ? JSON.stringify(raw.page.nextCursor) : JSON.stringify(raw);
+                        invalidate(key);
                     }
                 } finally { draining = false; }
             };
@@ -274,11 +250,7 @@ export async function readDeploymentStageLogs(host: LogHost, receipt: Deployment
                 catchUp();
             };
             catchUp = () => { void drain().catch(() => {
-                if (!signal.aborted) {
-                    pendingEmit = undefined;
-                    request.emit({ kind: 'unavailable', reason: 'unavailable' });
-                    void takePendingEmit()?.catch(() => {});
-                }
+                if (!signal.aborted) invalidate(JSON.stringify({ kind: 'unavailable', reason: 'unavailable' }));
             }); };
             const listeners = observers.get(path) ?? new Set<(change: StageLogChange) => void>();
             listeners.add(listener); observers.set(path, listeners);
@@ -287,14 +259,12 @@ export async function readDeploymentStageLogs(host: LogHost, receipt: Deployment
                 if (listeners.size === 0) observers.delete(path);
             } };
         } });
-    const watch = await logs.watch({ signal, emit: value => {
-        pendingEmit = Promise.resolve(observation.emit(value, 'pages'));
-    } });
+    const watch = await logs.watch({ signal, emit: () => {} });
     try {
         // Subscribe BEFORE the first page. An append during admission is reconciled from this same sink.
         const value = await readStageLogPage(host, currentReceipt, options);
         if (value.kind !== 'page') { await watch.dispose(); return value; }
-        lastCursor = value.page.nextCursor ?? undefined;
+        baseline = JSON.stringify(value.page.nextCursor);
         active = true;
         observation.accept(watch);
         if (dirty) {
