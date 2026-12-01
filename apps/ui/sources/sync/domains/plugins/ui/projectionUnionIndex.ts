@@ -106,11 +106,17 @@ export function prepareProjectionPluginIndex(model: PluginUiProjectionModel, pre
         const sliceModel = Object.freeze({ ...(old?.model ?? EMPTY_PLUGIN_UI_PROJECTION),
             connectedAccountDescriptorsById: old?.model.connectedAccountDescriptorsById
                 ?? EMPTY_PLUGIN_UI_PROJECTION.connectedAccountDescriptorsById ?? EMPTY_UNION_FAMILY, ...maps }) as PluginUiProjectionModel;
-        const entries = (old ? DECLARATION_MAP_KEYS : DECLARATION_MAP_KEYS.filter(key => group[key]))
-            .flatMap(key => Object.values(sliceModel[key]));
-        const retainedEntries = old && old.entries.length === entries.length && entries.every((entry, index) => entry === old.entries[index])
-            ? old.entries : Object.freeze(entries);
-        slices[id] = Object.freeze({ model: sliceModel, entries: retainedEntries });
+        // A replica changes its installation facts while sharing the declaration vector.
+        const previousEntries = old?.entries;
+        if (previousEntries && !DECLARATION_MAP_KEYS.some(key => maps[key] !== undefined)) {
+            slices[id] = Object.freeze({ model: sliceModel, entries: previousEntries });
+            continue;
+        }
+        const declarationFamilies = old ? DECLARATION_MAP_KEYS : DECLARATION_MAP_KEYS.filter(key => group[key]);
+        const entries = declarationFamilies.flatMap(key => Object.values(sliceModel[key]));
+        const retained = previousEntries && previousEntries.length === entries.length && entries.every((entry, index) => entry === previousEntries[index])
+            ? previousEntries : Object.freeze(entries);
+        slices[id] = Object.freeze({ model: sliceModel, entries: retained });
     }
     const ids = Object.keys(slices);
     if (previous && ids.length === Object.keys(previous.slices).length && ids.every(id => slices[id] === previous.slices[id])) return previous;
