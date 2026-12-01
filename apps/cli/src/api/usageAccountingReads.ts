@@ -8,6 +8,7 @@ import { resolveUsageAccountingAsOfMs, type resolveUsagePageAccountingReads,
 
 import { collectUsageAnalyticsBatchDelivery } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { admitUsageAnalyticsServerPrices } from '@happier-dev/protocol/usage/usageCostFacts';
+import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { createUsageNdjsonFramer } from '@happier-dev/protocol/usage/usageNdjson';
 
 function admitAccountingBatch(data: unknown): UsageAnalyticsQueryBatchResponse | undefined {
@@ -30,7 +31,8 @@ function admitAccountingBatch(data: unknown): UsageAnalyticsQueryBatchResponse |
   }
 }
 
-type ReadResponse = ActionExecuteFailure | Readonly<{ sourceFailure: Pick<ActionExecuteFailure, 'errorCode' | 'details' | 'failureCause'> }>
+type SourceFailure = Pick<ActionExecuteFailure, 'errorCode' | 'details' | 'failureCause'>;
+type ReadResponse = ActionExecuteFailure | Readonly<{ sourceFailure: SourceFailure }>
   | Readonly<{ response: { status: number; data: unknown } }>;
 
 /** One accounting acquisition per Action batch, using Home's shared read snapshot. */
@@ -38,6 +40,7 @@ export async function readUsageAccountingSnapshots(input: Readonly<{
   reads: ReturnType<typeof resolveUsagePageAccountingReads>;
   nowMs: number;
   projectScopeKeys?: (projectKey: string) => Iterable<string>;
+  authenticationFailure?: ActionExecuteFailure;
   readCompactSupport: () => Promise<boolean>;
   post: (path: string, body: unknown, accept?: string) => Promise<ReadResponse>;
 }>): Promise<Array<UsageAccountingSourceSnapshot | ActionExecuteFailure>> {
@@ -58,18 +61,21 @@ export async function readUsageAccountingSnapshots(input: Readonly<{
   if ('ok' in result) return [result];
   const failed = (errorCode: string, status: 'error' | 'unsupported' = 'error'): UsageAccountingSourceSnapshot[] =>
     reads.map(({ query, period }) => ({ query, period, status, errorCode }));
-  if ('sourceFailure' in result) {
-    const { errorCode, details, failureCause } = result.sourceFailure;
-    return failed(errorCode).map(snapshot => ({ ...snapshot,
+  const sourceFailed = ({ errorCode, details, failureCause }: SourceFailure) =>
+    failed(errorCode).map(snapshot => ({ ...snapshot,
       ...(details === undefined ? {} : { details }),
       ...(failureCause === undefined ? {} : { failureCause }),
     }));
-  }
+  if ('sourceFailure' in result) return sourceFailed(result.sourceFailure);
   const { status, data } = result.response;
-  if (status === 404 && data !== null && typeof data === 'object' && 'error' in data
-    && (data.error === 'not_found' || data.error === 'Session not found')) return failed('denied');
-  if (status === 404 || status === 405 || status === 501) return failed('unsupported', 'unsupported');
-  if (status >= 400) return failed(readUnexpectedActionErrorDiagnosticV1({ response: result.response }).errorCode ?? 'usage_query_failed');
+  if (status >= 400) {
+    const { refusal, kind, errorCode } = classifyUsageHomeHttpFailure(status, data, { route: 'accounting' });
+    if (refusal) return sourceFailed(refusal);
+    if (kind === 'auth' && input.authenticationFailure) return [input.authenticationFailure];
+    if (errorCode === 'unsupported') return failed(errorCode, 'unsupported');
+    return failed((kind === 'auth' ? undefined : errorCode)
+      ?? readUnexpectedActionErrorDiagnosticV1({ response: result.response }).errorCode ?? 'usage_query_failed');
+  }
   if (!batch) {
     const parsed = UsageAnalyticsQueryResponseSchema.safeParse(data);
     return parsed.success ? [{ query: reads[0]!.query, period: reads[0]!.period, status: 'available',

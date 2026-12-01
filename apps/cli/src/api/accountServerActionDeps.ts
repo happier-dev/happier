@@ -88,7 +88,7 @@ import {
 } from '@/api/externalActionExecutionAuthorization';
 import { captureSessionOrganizationDisplayHost } from '@/api/sessionOrganizationDisplayHost';
 import { resolveSessionProjectScopeV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
-import { readUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
+import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { resolveUsagePageAggregation, UsageAccountingSourceSnapshot, UsagePoolSourceSnapshot, UsageQueryPoolSnapshot, UsageQuerySourceState } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
@@ -555,11 +555,10 @@ export function createAccountServerActionDeps(input: Readonly<{
     if (!dispatched.ok) return dispatched;
     if (context.signal?.aborted) return failure(refresh ? 'outcome_unknown' : 'cancelled');
     if (input.isCredentialCurrent && !await input.isCredentialCurrent()) return failure('credential_scope_retired');
-    const refusal = readUsageHomeHttpFailure(dispatched.response.status, dispatched.response.data);
-    if (refusal) return refusal;
-    if (isAuthenticationStatus(dispatched.response.status)) return homeAuthenticationRefused();
-    if ([404, 405, 501].includes(dispatched.response.status)) return failure('unsupported');
-    if (dispatched.response.status >= 400) return failure('usage_prices_read_failed');
+    if (dispatched.response.status >= 400) {
+      const { refusal, kind, errorCode } = classifyUsageHomeHttpFailure(dispatched.response.status, dispatched.response.data);
+      return refusal ?? (kind === 'auth' ? homeAuthenticationRefused() : failure(errorCode ?? 'usage_prices_read_failed'));
+    }
     const { UsageModelPriceCatalogSchema } = await import('@happier-dev/protocol/usage/usageModelPriceSchemas');
     const parsed = UsageModelPriceCatalogSchema.safeParse(dispatched.response.data);
     return parsed.success ? parsed.data : failure(refresh ? 'outcome_unknown' : 'usage_price_catalog_invalid');
@@ -700,11 +699,13 @@ export function createAccountServerActionDeps(input: Readonly<{
         if (context.signal?.aborted) return failure('cancelled');
         if (input.isCredentialCurrent && !await input.isCredentialCurrent()) return failure('credential_scope_retired');
         if (!dispatched.ok) return dispatched;
-        const refusal = readUsageHomeHttpFailure(dispatched.response.status, dispatched.response.data);
-        if (refusal) return refusal;
-        if (isAuthenticationStatus(dispatched.response.status)) return homeAuthenticationRefused();
-        if ([404, 405, 501].includes(dispatched.response.status)) return { kind: 'unavailable' };
-        if (dispatched.response.status < 200 || dispatched.response.status >= 300) return failure('public_profile_read_failed');
+        if (dispatched.response.status < 200 || dispatched.response.status >= 300) {
+          const { refusal, kind, errorCode } = classifyUsageHomeHttpFailure(dispatched.response.status, dispatched.response.data);
+          if (refusal) return refusal;
+          if (kind === 'auth') return homeAuthenticationRefused();
+          if (errorCode === 'unsupported') return { kind: 'unavailable' };
+          return failure(errorCode ?? 'public_profile_read_failed');
+        }
         const parsed = PublicProfileReadResultV1Schema.safeParse(dispatched.response.data);
         return parsed.success ? parsed.data : failure('public_profile_read_invalid');
       },
@@ -742,13 +743,11 @@ export function createAccountServerActionDeps(input: Readonly<{
             context.signal?.throwIfAborted();
             if (!result.ok) throw createActionExecuteFailureError(result);
             const { status, data } = result.response;
-            const refusal = readUsageHomeHttpFailure(status, data);
-            if (refusal) throw createActionExecuteFailureError(refusal);
-            if (status >= 400) throw Object.assign(new Error('Usage source unavailable'), {
-              code: isAuthenticationStatus(status) ? 'denied'
-                : [404, 405, 501].includes(status) ? 'unsupported' : 'read_failed',
-              status,
-            });
+            if (status >= 400) {
+              const { refusal, errorCode } = classifyUsageHomeHttpFailure(status, data);
+              if (refusal) throw createActionExecuteFailureError(refusal);
+              throw Object.assign(new Error('Usage source unavailable'), { code: errorCode ?? 'read_failed', status });
+            }
             return data;
           };
           const settleRead = <T>(read: Promise<T>) => read.then(value => ({ ok: true as const, value }),
@@ -789,6 +788,7 @@ export function createAccountServerActionDeps(input: Readonly<{
               }
             }
             return await readUsageAccountingSnapshots({ reads: accountingReads, nowMs: accountingNowMs, projectScopeKeys,
+              authenticationFailure: homeAuthenticationRefused(),
               readCompactSupport: async () => {
                 const features = await input.resolveServerFeaturesSnapshot?.()
                   ?? await (await import('@/features/serverFeaturesClient')).fetchServerFeaturesSnapshot({ serverUrl: serverHttpBaseUrl, signal: context.signal });
@@ -803,9 +803,6 @@ export function createAccountServerActionDeps(input: Readonly<{
                   signal: context.signal, sideEffectClass: 'read', accept });
                 if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
                 if (!dispatched.ok) return { sourceFailure: dispatched };
-                const refusal = readUsageHomeHttpFailure(dispatched.response.status, dispatched.response.data);
-                if (refusal) return { sourceFailure: refusal };
-                if (isAuthenticationStatus(dispatched.response.status)) return homeAuthenticationRefused();
                 return { response: dispatched.response };
               },
             });

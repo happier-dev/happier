@@ -91,7 +91,7 @@ async function readCliUsageHistory(
             headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...headers({ method, path, body }),
                 ...(accept ? { Accept: accept } : {}) },
             validateStatus: () => true, timeout: configuration.sessionControlHttpTimeoutMs });
-        const refusal = readUsageHomeHttpFailure(response.status, response.data);
+        const refusal = method === 'GET' ? readUsageHomeHttpFailure(response.status, response.data) : null;
         if (refusal) throw createActionExecuteFailureError(refusal);
         return response;
     };
