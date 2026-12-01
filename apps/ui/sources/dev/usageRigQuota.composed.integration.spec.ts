@@ -1143,15 +1143,18 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
                 recordId: snapshot.recordId, recordKey: snapshot.recordKey, payloadMode: 'plain_json_v1', status: 'ok', snapshot,
                 fetchedAt: now, staleAfterMs: snapshot.staleAfterMs } }));
         expect(persisted.dailySummary).toEqual({ status: 'written', days: 1 });
-        const { cursor: baselineCursor } = CurrentCursorResponseSchema.parse(await send('/v2/cursor', 'GET', undefined));
         const { sync } = await import('../sync/sync');
-        let cursorHeld = false;
+        let heldCursorRead: Promise<{ response: Response; cursor: number }> | undefined;
         let heldHistory: { started: boolean; release: ReturnType<typeof createDeferred<void>> } | undefined;
         const context = await restoreRigAccount(origin, account.id, { token }, (input, init) => {
             const path = new URL(String(input)).pathname;
-            if (path === '/v2/cursor' && !cursorHeld) {
-                cursorHeld = true;
-                return releaseCursor.promise.then(() => fetch(input, init));
+            if (path === '/v2/cursor' && !heldCursorRead) {
+                heldCursorRead = releaseCursor.promise.then(async () => {
+                    const response = await fetch(input, init);
+                    const { cursor } = CurrentCursorResponseSchema.parse(await response.clone().json());
+                    return { response, cursor };
+                });
+                return heldCursorRead.then(({ response }) => response);
             }
             const history = heldHistory;
             if (path.endsWith('/day-summaries') && history && !history.started) {
@@ -1181,7 +1184,7 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
                 const release = entry.subscribe(() => {}, true);
                 try {
                     await expect.poll(() => hold.started, { timeout: 20_000 }).toBe(true);
-                    expect(cursorHeld).toBe(true);
+                    expect(heldCursorRead).toBeDefined();
                     await trigger();
                     const observed = homeEvents.slice(firstEvent).some(event => event.source === undefined
                         && event.entityIds === undefined && event.usageAccountingAffects === expected?.usageAccountingAffects
@@ -1192,14 +1195,22 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
                     const value = decodeUsageQueryResource(entry.getSnapshot().value!);
                     expect(value.results[0]?.quota?.[0]?.pageFacts?.historyStatus).toBe('complete');
                     const reads = traffic.slice(begin).filter(row => row.method === 'GET' && row.kind === 'summary');
-                    console.info('quota-rig cold cursor', JSON.stringify({ period, summaryReads: reads.length, events: homeEvents.slice(firstEvent) }));
+                    console.info('quota-rig cold cursor', JSON.stringify({
+                        period,
+                        summaryReads: reads.length,
+                        requests: reads.map(({ path, range, status, purpose }) => ({ path, range, status, purpose })),
+                        events: homeEvents.slice(firstEvent),
+                    }));
                     return reads.length;
                 } finally { hold.release.resolve(); heldHistory = undefined; release(); }
             };
             expect(await measure('year', async () => {
                 expect(sync.readAppliedAccountChangesCursor(serverId, account.id)).toBeUndefined();
+                if (!heldCursorRead) throw new Error('Initial Account cursor request was not held');
                 releaseCursor.resolve();
-                await expect.poll(() => sync.readAppliedAccountChangesCursor(serverId, account.id)).toBe(baselineCursor);
+                // Account restore can advance the server cursor after fixture setup.
+                const { cursor } = await heldCursorRead;
+                await expect.poll(() => sync.readAppliedAccountChangesCursor(serverId, account.id)).toBe(cursor);
             })).toBe(1);
             // Recovery with no evidence about what changed must still read again.
             expect(await measure('30days', () => publishHomeAccountChange(serverId), {})).toBe(2);
