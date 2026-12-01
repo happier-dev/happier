@@ -129,9 +129,22 @@ vi.mock("@/storage/db", () => ({
             async $queryRaw(query: unknown) {
                 if (Array.isArray(query)) return inTxPostgresControlStatementMock.$queryRaw(query as unknown as TemplateStringsArray);
                 if (typeof query !== 'object' || query === null || !('sql' in query)
-                    || typeof query.sql !== 'string' || !query.sql.includes('availabilityCursor')) {
+                    || typeof query.sql !== 'string') {
                     throw new Error('Unexpected Availability fixture SQL');
                 }
+                if (query.sql.includes('row_to_json(facts)')) {
+                    const rows: ReturnType<typeof materializationRow>[] =
+                        await boundary.transactionSnapshot.pluginMachineMaterialization.findMany();
+                    // This snapshot fixture has one slot set. The real PostgreSQL
+                    // contract covers grouping distinct sets and restoring row order.
+                    return rows.length === 0 ? [] : [{
+                        uiArtifacts: rows[0]!.uiArtifacts,
+                        facts: JSON.stringify(rows.map(({ uiArtifacts: _slots, ...row }, index) => ({
+                            ...row, ordinal: index + 1,
+                        }))),
+                    }];
+                }
+                if (!query.sql.includes('availabilityCursor')) throw new Error('Unexpected Availability fixture SQL');
                 const account = await boundary.transactionSnapshot.account.findUnique();
                 const intent = await boundary.transactionSnapshot.accountPluginIntent.findUnique();
                 return [{ availabilityCursor: account.seq, ...intent, projectScopeText: null,
