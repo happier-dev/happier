@@ -89,21 +89,35 @@ function hasAnonymousGrant(policy: string): boolean {
 const PRIVACY_PROBE_PREFIX = '.happier-privacy-probe/';
 
 type PrivacyProbeObjects = {
-    write(key: string, body: Buffer): Promise<void>;
-    remove(key: string): Promise<void>;
+    /** Resolves to the written version id on a versioned bucket. */
+    write(key: string, body: Buffer): Promise<string | undefined>;
+    remove(key: string, versionId: string | undefined): Promise<void>;
 };
+
+function writtenVersionId(result: unknown): string | undefined {
+    const versionId = result && typeof result === 'object' && 'versionId' in result ? result.versionId : undefined;
+    return typeof versionId === 'string' && versionId !== '' ? versionId : undefined;
+}
 
 const PRIVATE_OBJECT_ACL = { 'x-amz-acl': 'private' };
 
-/** A probe object an earlier start could not delete is removed at the next admission. */
+/**
+ * A probe object an earlier start could not delete is removed at the next admission,
+ * every version and delete marker of it, so a versioned bucket keeps no copy.
+ */
 async function removeLeftoverPrivacyProbes(client: InstanceType<typeof import('minio').Client>, bucket: string): Promise<void> {
     try {
-        const names: string[] = [];
-        for await (const item of client.listObjectsV2(bucket, PRIVACY_PROBE_PREFIX, true)) {
-            if (item && typeof item === 'object' && 'name' in item && typeof item.name === 'string') names.push(item.name);
+        const leftovers: Array<{ name: string; versionId: string | undefined }> = [];
+        for await (const item of client.listObjects(bucket, PRIVACY_PROBE_PREFIX, true, { IncludeVersion: true })) {
+            if (item && typeof item === 'object' && 'name' in item && typeof item.name === 'string') {
+                leftovers.push({ name: item.name, versionId: writtenVersionId(item) });
+            }
         }
-        for (const name of names) await client.removeObject(bucket, name);
-        if (names.length > 0) log({ module: 'files', level: 'warn', leftoverPrivacyProbes: names.length }, 'Removed private S3 storage probe objects left by an earlier start');
+        for (const { name, versionId } of leftovers) {
+            if (versionId) await client.removeObject(bucket, name, { versionId });
+            else await client.removeObject(bucket, name);
+        }
+        if (leftovers.length > 0) log({ module: 'files', level: 'warn', leftoverPrivacyProbes: leftovers.length }, 'Removed private S3 storage probe objects left by an earlier start');
     } catch (error) {
         log({ module: 'files', level: 'warn', errorClass: error instanceof Error ? error.name : 'unknown' },
             'Could not list or remove leftover private S3 storage probe objects');
@@ -118,8 +132,9 @@ async function removeLeftoverPrivacyProbes(client: InstanceType<typeof import('m
 async function refusesAnonymousRead(objects: PrivacyProbeObjects, objectUrl: (key: string) => string): Promise<boolean> {
     const key = `${PRIVACY_PROBE_PREFIX}${randomUUID()}`;
     let outcome: number | 'write_failed' | 'request_failed' = 'write_failed';
+    let versionId: string | undefined;
     try {
-        await objects.write(key, Buffer.from('happier private storage probe'));
+        versionId = await objects.write(key, Buffer.from('happier private storage probe'));
         outcome = 'request_failed';
         const response = await fetch(objectUrl(key), { redirect: 'manual' });
         outcome = response.status;
@@ -129,7 +144,7 @@ async function refusesAnonymousRead(objects: PrivacyProbeObjects, objectUrl: (ke
     } finally {
         if (outcome !== 'write_failed') {
             try {
-                await objects.remove(key);
+                await objects.remove(key, versionId);
             } catch (error) {
                 log({ module: 'files', level: 'warn', errorClass: error instanceof Error ? error.name : 'unknown' },
                     'Private S3 storage probe object cleanup failed');
@@ -219,10 +234,9 @@ export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): 
         // one. Admission drops it only for a bucket that has ACLs disabled, where an
         // object cannot carry an ACL at all.
         let privateObjectMetadata: Record<string, string> | undefined = PRIVATE_OBJECT_ACL;
-        const putPrivateObject = async (key: string, body: Buffer | Readable, size: number) => {
-            if (privateObjectMetadata) await s3client.putObject(privateBucket, key, body, size, privateObjectMetadata);
-            else await s3client.putObject(privateBucket, key, body, size);
-        };
+        const putPrivateObject = async (key: string, body: Buffer | Readable, size: number): Promise<unknown> =>
+            privateObjectMetadata ? await s3client.putObject(privateBucket, key, body, size, privateObjectMetadata)
+                : await s3client.putObject(privateBucket, key, body, size);
         configurePrivateBackend({
             accountPetKeyPrefix: ACCOUNT_PET_S3_PRIVATE_FILE_PREFIX,
             async writePrivateFile(key, data) {
@@ -287,15 +301,16 @@ export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): 
             return await refusesAnonymousRead({
                 async write(key, body) {
                     try {
-                        await putPrivateObject(key, body, body.byteLength);
+                        return writtenVersionId(await putPrivateObject(key, body, body.byteLength));
                     } catch (error) {
                         const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
                         if (code !== 'AccessControlListNotSupported') throw error;
                         privateObjectMetadata = undefined;
-                        await putPrivateObject(key, body, body.byteLength);
+                        return writtenVersionId(await putPrivateObject(key, body, body.byteLength));
                     }
                 },
-                remove: key => s3client.removeObject(privateBucket, key),
+                remove: (key, versionId) => versionId ? s3client.removeObject(privateBucket, key, { versionId })
+                    : s3client.removeObject(privateBucket, key),
             }, key => anonymousObjectUrl(privateBucket, key));
         });
     }

@@ -6000,8 +6000,9 @@ and restart the Home.
   anonymous reads. Admission then writes a probe object under
   `.happier-privacy-probe/`, makes one unsigned path-style GET for it at `S3_HOST`,
   admits the bucket only on 401/403 and deletes the probe; a readable object, a
-  redirect or a failed request refuses it. Leftover probe objects are removed at the
-  next start. Every private write sets `x-amz-acl: private`, unless the probe write
+  redirect or a failed request refuses it. The probe is deleted by the version id its
+  write returned, and leftover probe objects (every version and delete marker) are
+  removed at the next start. Every private write sets `x-amz-acl: private`, unless the probe write
   showed the bucket has ACLs disabled (`AccessControlListNotSupported`); objects
   written earlier keep their own ACL and need an operator audit. The check runs at startup only: making the bucket public
   later exposes its objects until the next restart, which then refuses it. Binary Artifact uploads return

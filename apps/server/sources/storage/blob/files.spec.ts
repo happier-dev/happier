@@ -369,20 +369,41 @@ describe('storage/files (S3 env parsing)', () => {
     ]);
   });
 
-  it('removes probe objects an earlier start left behind', async () => {
+  it('removes every version of probe objects an earlier start left behind, including delete markers', async () => {
     vi.resetModules();
-    const removed: string[] = [];
+    const removed: Array<[string, unknown]> = [];
+    const listObjects = vi.fn((bucket: string, prefix: string, recursive: boolean, options?: { IncludeVersion?: boolean }) =>
+      Readable.from(bucket === 'private' && prefix === '.happier-privacy-probe/' && recursive && options?.IncludeVersion ? [
+        { name: '.happier-privacy-probe/left-over', versionId: 'v1' },
+        { name: '.happier-privacy-probe/left-over', versionId: 'marker', isDeleteMarker: true },
+      ] : []));
     vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
       bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'),
-      putObject: vi.fn().mockResolvedValue(undefined),
-      listObjectsV2: (bucket: string, prefix: string) => Readable.from(bucket === 'private' && prefix === '.happier-privacy-probe/'
-        ? [{ name: '.happier-privacy-probe/left-over' }] : []),
-      removeObject: async (_bucket: string, key: string) => { removed.push(key); },
+      putObject: vi.fn().mockResolvedValue({ etag: 'e', versionId: null }), listObjects,
+      removeObject: async (_bucket: string, key: string, options?: { versionId?: string }) => { removed.push([key, options?.versionId]); },
     })) }));
     const files = await import('./files');
     await files.initFilesS3FromEnv(privateEnv);
     await files.loadFiles();
-    expect(removed).toContain('.happier-privacy-probe/left-over');
+    expect(removed).toEqual(expect.arrayContaining([
+      ['.happier-privacy-probe/left-over', 'v1'], ['.happier-privacy-probe/left-over', 'marker'],
+    ]));
     await expect(files.writePrivateFile('artifacts/a/b', Uint8Array.of(1))).resolves.toBeUndefined();
+  });
+
+  it('deletes the probe by the version id its write returned, so a versioned bucket keeps no copy', async () => {
+    vi.resetModules();
+    const removed: Array<[string, unknown]> = [];
+    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+      bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'),
+      putObject: vi.fn().mockResolvedValue({ etag: 'e', versionId: 'probe-v1' }),
+      removeObject: async (_bucket: string, key: string, options?: { versionId?: string }) => { removed.push([key, options?.versionId]); },
+    })) }));
+    const files = await import('./files');
+    await files.initFilesS3FromEnv(privateEnv);
+    await files.loadFiles();
+    expect(removed).toHaveLength(1);
+    expect(removed[0]![0]).toMatch(/^\.happier-privacy-probe\//);
+    expect(removed[0]![1]).toBe('probe-v1');
   });
 });
