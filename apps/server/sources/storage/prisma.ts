@@ -8,7 +8,7 @@ import { acquirePgliteDirLock } from "./locks/pgliteLock";
 import { resolveLightSqliteBusyTimeoutMsFromEnv } from "@/flavors/light/sqliteConnectionConfig";
 import { log, warn } from "@/utils/logging/log";
 import { AsyncLock } from "@/utils/runtime/lock";
-import { databaseQueryDurationHistogram, registerDatabasePoolStatsReader } from "@/app/monitoring/metrics/databaseDriverMetrics";
+import { databaseQueryDurationHistogram, readDatabasePoolLogFields, registerDatabasePoolStatsReader } from "@/app/monitoring/metrics/databaseDriverMetrics";
 import { readMetricsServerConfigFromEnv } from "@/config/monitoring";
 import { readDatabaseTransactionConfigFromEnv } from "@/config/databaseTransactions";
 import { isSharedDatabaseConsumer } from "@/config/sharedDatabaseConsumer";
@@ -16,13 +16,14 @@ import {
     createDefaultPrismaClient,
     createGeneratedPrismaClient,
     loadDefaultPrismaClientModule,
+    type PrismaClientConstructionOptions,
     withConnectionLimit,
 } from "./prismaClientConstruction";
 import { isPrismaErrorCode, readPrismaDriverErrorCause, readSharedQaSchemaMismatchDiagnostic, withPrismaQueryValidationDiagnostic } from './prismaErrors';
-import { annotateWebLatencyQuery, timeWebLatencyPhase } from '@/utils/webLatencyTrace';
+import { annotateWebLatencyQuery, hasWebLatencyDriverStatements, timeWebLatencyPhase } from '@/utils/webLatencyTrace';
 import { notifySqliteCommittedWrite } from './sqliteCommittedWrites';
 import { resolvePostgresServerApplicationName } from "./postgresApplicationName";
-import { createPrismaDriverAdapter } from "./prismaDriverAdapters";
+import { createPrismaDriverAdapter, type PostgresDriverTrace } from "./prismaDriverAdapters";
 export { isPrismaErrorCode } from './prismaErrors';
 export type TransactionClient = PrismaNamespace.TransactionClient;
 export type PrismaClientType = PrismaClientInstance;
@@ -139,11 +140,26 @@ function withSqliteCommittedWriteSignal(client: PrismaClientType): PrismaClientT
     });
 }
 
-/** Clients that serve requests feed the statement-duration histogram when the metrics server is on. */
-function runtimeClientOptions(): Readonly<{ observeStatementDurationMs?: (durationMs: number) => void }> {
-    return readMetricsServerConfigFromEnv(process.env).enabled
-        ? { observeStatementDurationMs: (durationMs) => databaseQueryDurationHistogram.observe(durationMs) }
-        : {};
+const postgresWebLatencyTrace: PostgresDriverTrace = {
+    checkout(connect) {
+        if (!hasWebLatencyDriverStatements()) return connect();
+        const pool = readDatabasePoolLogFields();
+        return timeWebLatencyPhase('db.driver.pool.checkout', connect, undefined, undefined, () => ({ pool }));
+    },
+    query(run) {
+        return hasWebLatencyDriverStatements()
+            ? timeWebLatencyPhase('db.driver.query', run, undefined, undefined, result => ({ rowCount: result.rows.length }))
+            : run();
+    },
+};
+
+/** Serving clients use the existing metrics and request trace gates independently. */
+function runtimeClientOptions(): Pick<PrismaClientConstructionOptions, "observeStatementDurationMs" | "postgresTrace"> {
+    return {
+        ...(readMetricsServerConfigFromEnv(process.env).enabled
+            ? { observeStatementDurationMs: (durationMs: number) => databaseQueryDurationHistogram.observe(durationMs) } : {}),
+        ...(process.env.HAPPIER_WEB_LATENCY_TRACE === '1' ? { postgresTrace: postgresWebLatencyTrace } : {}),
+    };
 }
 
 let _db: ReturnType<typeof withSharedQaSchemaDiagnostics> | null = null;

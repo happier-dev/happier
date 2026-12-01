@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import type { Prisma } from "@prisma/client";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { db, initDbPostgres, shutdownDbClient } from "@/storage/db";
 import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prisma";
+import { logger } from "@/utils/logging/log";
+import { withWebLatencyTrace } from "@/utils/webLatencyTrace";
 import { createPluginAvailabilityOperations } from "./operations";
 
 describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Availability materialization read costs", () => {
@@ -12,10 +14,71 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Availability ma
         if (!process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL || process.env.DATABASE_URL !== process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL) {
             throw new Error("Run with a disposable PostgreSQL DB-contract database");
         }
+        vi.stubEnv("HAPPIER_WEB_LATENCY_TRACE", "1");
         initDbPostgres();
         await db.$connect();
     });
-    afterAll(async () => { await shutdownDbClient(); });
+    afterAll(async () => {
+        await shutdownDbClient();
+        vi.unstubAllEnvs();
+    });
+
+    it("joins inventory statements, packed materialization and checkout to the request without exposing values", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const machineId = randomUUID();
+        const installId = randomUUID();
+        const requestId = randomUUID();
+        const serverIdentityId = "srv_availability_read_trace";
+        const records: Record<string, unknown>[] = [];
+        const previousLevel = logger.level;
+        logger.level = "trace";
+        const spies = (["trace", "debug"] as const).map(level =>
+            vi.spyOn(logger, level).mockImplementation((record: unknown) => {
+                if (record && typeof record === "object") records.push(record as Record<string, unknown>);
+            }));
+        try {
+            await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: "{}",
+                installationId: machineId, pluginMaterializationRevision: 1n } });
+            await db.pluginMachineMaterialization.create({ data: {
+                accountId: account.id, machineId, serverIdentityId, materializationId: installId,
+                pluginId: "com.acme.trace-fixture", version: "1.0.0", sourceClass: "bundledFirstParty",
+                portableRelease: false, enabled: true, trustState: "trusted", observedAt: new Date(), uiArtifacts: [],
+            } });
+            const operations = createPluginAvailabilityOperations({ resolveServerIdentityId: async () => serverIdentityId });
+            const result = await withWebLatencyTrace(requestId, () => operations.readMaterializations({ accountId: account.id, input: {} }));
+            expect(result.snapshots[0]?.materializations[0]?.materializationId).toBe(installId);
+            const spans = records.filter(record => record.requestId === requestId);
+            const phase = (name: string) => spans.find(record => record.phase === name);
+            const transactionClass = "plugin-availability.inventory";
+            const attempt = spans.find(record => record.phase === "db.transaction.phases" && record.transactionClass === transactionClass);
+            expect(attempt).toMatchObject({ transactionClass, settlement: "committed", attemptId: expect.any(Number) });
+            expect(phase("db.driver.pool.checkout")).toMatchObject({ attemptId: attempt?.attemptId, elapsedMs: expect.any(Number),
+                pool: { totalCount: expect.any(Number), idleCount: expect.any(Number), waitingCount: expect.any(Number),
+                    max: expect.any(Number), pool_timeout: expect.any(Number) } });
+            const packed = phase("db.plugin-availability.inventory.packed-installations");
+            expect(packed).toMatchObject({ attemptId: attempt?.attemptId, spanId: expect.any(Number),
+                rowCount: 1, elapsedMs: expect.any(Number) });
+            const prisma = spans.find(record => record.phase === "db.raw.$queryRaw" && record.parentSpanId === packed?.spanId);
+            expect(prisma).toMatchObject({ parentSpanId: packed?.spanId });
+            expect(phase("db.driver.query")).toBeDefined();
+            expect(spans).toContainEqual(expect.objectContaining({ phase: "db.driver.query",
+                parentSpanId: prisma?.spanId, rowCount: 1, elapsedMs: expect.any(Number) }));
+            for (const phaseName of ["account", "machines", "unpack", "admit"] as const) {
+                expect(phase(`db.plugin-availability.inventory.${phaseName}`)).toMatchObject({
+                    elapsedMs: expect.any(Number), rowCount: 1,
+                });
+            }
+            const captured = JSON.stringify(spans);
+            for (const value of [account.id, machineId, installId, "com.acme.trace-fixture", "SELECT"]) {
+                expect(captured).not.toContain(value);
+            }
+        } finally {
+            for (const spy of spies) spy.mockRestore();
+            logger.level = previousLevel;
+            await db.machine.deleteMany({ where: { accountId: account.id } });
+            await db.account.delete({ where: { id: account.id } });
+        }
+    });
 
     it("binds the admitted Account once per fleet read and transfers only named plugin rows", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
@@ -90,6 +153,22 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Availability ma
                 expect(statements).toHaveLength(1);
                 const event = statements[0]!;
                 accountBindings.push(JSON.parse(event.params).filter((value: unknown) => value === account.id).length);
+                if (profile) {
+                    // This statement came from the fixture's SELECT on a private database.
+                    // Keep the accepted generated SQL and its values out of the evidence.
+                    const [plan] = await queryClient.$queryRawUnsafe<Array<{
+                        "QUERY PLAN": Array<{
+                            Plan: { "Node Type": string; "Actual Rows": number; "Temp Read Blocks": number; "Temp Written Blocks": number };
+                            "Planning Time": number; "Execution Time": number;
+                        }>;
+                    }>>(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON, TIMING OFF) ${event.query}`, ...JSON.parse(event.params));
+                    const result = plan?.["QUERY PLAN"][0];
+                    expect(result).toBeDefined();
+                    console.log("P03_SLOT_EXECUTOR", JSON.stringify({ installations: expected,
+                        outputRows: result?.Plan["Actual Rows"], node: result?.Plan["Node Type"],
+                        tempReadBlocks: result?.Plan["Temp Read Blocks"], tempWrittenBlocks: result?.Plan["Temp Written Blocks"],
+                        planningMs: result?.["Planning Time"], executionMs: result?.["Execution Time"] }));
+                }
             }
             expect(accountBindings).toEqual([1, 1]);
             expect(decodedSets).toEqual([39, 328]);

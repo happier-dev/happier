@@ -56,6 +56,7 @@ import { persistentMachineWhere } from "@/app/machines/machineSelection";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
+import { hasWebLatencyDriverStatements, recordWebLatencyPhase, timeWebLatencyPhase, withWebLatencyDriverStatements } from "@/utils/webLatencyTrace";
 import { storageSql } from "@/app/artifacts/artifactStorageService";
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { warn } from "@/utils/logging/log";
@@ -1195,6 +1196,18 @@ const storedMaterializationRowSelect = {
     observedAt: true,
 } satisfies Record<keyof StoredMaterializationRow, true>;
 
+const INVENTORY_TRANSACTION_CLASS = "plugin-availability.inventory";
+
+function readInventoryStatement<T>(
+    statement: "account" | "machines" | "packed-installations" | "installations" | "releases",
+    read: () => Promise<T>,
+    count: (rows: T) => number,
+): Promise<T> {
+    return hasWebLatencyDriverStatements()
+        ? timeWebLatencyPhase(`db.${INVENTORY_TRANSACTION_CLASS}.${statement}`, read, undefined, undefined, rows => ({ rowCount: count(rows) }))
+        : read();
+}
+
 // Transport identical JSONB slot sets once through the PostgreSQL driver. Every
 // Machine still has its exact scalar row, with the original database ordering.
 async function readPackedPostgresMaterializationRows(
@@ -1206,7 +1219,7 @@ async function readPackedPostgresMaterializationRows(
     const columns = Object.keys(storedMaterializationRowSelect);
     const facts = columns.filter(field => field !== "uiArtifacts" && field !== "observedAt");
     type RowFacts = Omit<StoredMaterializationRow, "uiArtifacts" | "observedAt"> & { ordinal: number; observedAt: string };
-    const groups = await tx.$queryRaw<{ facts: string; uiArtifacts: unknown }[]>(sql.sql`
+    const groups = await readInventoryStatement("packed-installations", () => tx.$queryRaw<{ facts: string; uiArtifacts: unknown }[]>(sql.sql`
         SELECT m."uiArtifacts", json_agg(row_to_json(facts))::text AS facts
         FROM (
             SELECT ${sql.join(columns.map(field => identifier(field)))},
@@ -1219,7 +1232,8 @@ async function readPackedPostgresMaterializationRows(
                 m.ordinal, m."observedAt" AT TIME ZONE 'UTC' AS "observedAt"
         ) AS facts
         GROUP BY m."uiArtifacts"
-    `);
+    `), groups => groups.length);
+    const unpackStarted = hasWebLatencyDriverStatements() ? performance.now() : undefined;
     const rows: StoredMaterializationRow[] = [];
     for (const group of groups) {
         const entries: RowFacts[] = JSON.parse(group.facts);
@@ -1227,6 +1241,8 @@ async function readPackedPostgresMaterializationRows(
             rows[ordinal - 1] = { ...facts, uiArtifacts: group.uiArtifacts, observedAt: new Date(observedAt) };
         }
     }
+    if (unpackStarted !== undefined) recordWebLatencyPhase(`db.${INVENTORY_TRANSACTION_CLASS}.unpack`,
+        performance.now() - unpackStarted, undefined, { rowCount: rows.length });
     return rows;
 }
 
@@ -2050,15 +2066,15 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         const serverIdentityId = await resolveServerIdentityId();
         // The cursor fences the whole UI projection, so it and its inventory
         // must come from one committed snapshot.
-        const { availabilityCursor, machines, releaseRows } = await inReadSnapshot(async (tx) => {
-            const account = await tx.account.findUnique({
+        const { availabilityCursor, machines, releaseRows } = await withWebLatencyDriverStatements(() => inReadSnapshot(async (tx) => {
+            const account = await readInventoryStatement("account", () => tx.account.findUnique({
                 where: { id: params.accountId },
                 select: { seq: true },
-            });
+            }), account => account ? 1 : 0);
             if (!account) {
                 throw new PluginAvailabilityOperationError("plugin_account_not_found");
             }
-            const currentMachines = await tx.machine.findMany({
+            const currentMachines = await readInventoryStatement("machines", () => tx.machine.findMany({
                 // Only machines the claim path would accept (`isClaimableMachineRowV1`).
                 where: {
                     accountId: params.accountId,
@@ -2068,7 +2084,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 },
                 select: { id: true },
                 orderBy: { id: "asc" },
-            });
+            }), machines => machines.length);
             // Every admitted Machine belongs to this Account. Bind it once so
             // PostgreSQL can use the Account/plugin order of the existing index.
             const machineIds = currentMachines.map(machine => machine.id);
@@ -2076,12 +2092,13 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             if (machineIds.length > 0) {
                 materializationRows = !input.pluginIds && getDbProviderFromEnv(process.env, "postgres") === "postgres"
                     ? await readPackedPostgresMaterializationRows(tx, params.accountId, machineIds)
-                    : await tx.pluginMachineMaterialization.findMany({
+                    : await readInventoryStatement("installations", () => tx.pluginMachineMaterialization.findMany({
                         where: { accountId: params.accountId, machineId: { in: machineIds }, ...pluginFilter },
                         select: storedMaterializationRowSelect,
                         orderBy: [{ pluginId: "asc" }, { materializationId: "asc" }],
-                    });
+                    }), rows => rows.length);
             }
+            const groupStarted = hasWebLatencyDriverStatements() ? performance.now() : undefined;
             const materializationsByMachine = new Map<string, StoredMaterializationRow[]>(currentMachines.map(({ id }) => [id, []]));
             for (const row of materializationRows) materializationsByMachine.get(row.machineId)!.push(row);
             const machines = currentMachines.map(({ id }) => ({ id, pluginMaterializations: materializationsByMachine.get(id)! }));
@@ -2089,12 +2106,15 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             const coordinates = new Map(portableRows.map(row => [`${row.pluginId}\0${row.version}`, {
                 pluginId: row.pluginId, version: row.version,
             }]));
-            const releaseRows = coordinates.size === 0 ? [] : await tx.accountPluginRelease.findMany({
+            if (groupStarted !== undefined) recordWebLatencyPhase(`db.${INVENTORY_TRANSACTION_CLASS}.group`,
+                performance.now() - groupStarted, undefined, { rowCount: materializationRows.length });
+            const releaseRows = coordinates.size === 0 ? [] : await readInventoryStatement("releases", () => tx.accountPluginRelease.findMany({
                 where: { accountId: params.accountId, OR: [...coordinates.values()] },
                 select: storedReleaseFactsSelect,
-            });
+            }), releases => releases.length);
             return { availabilityCursor: account.seq, machines, releaseRows };
-        });
+        }, { transactionClass: INVENTORY_TRANSACTION_CLASS }));
+        const admissionStarted = process.env.HAPPIER_WEB_LATENCY_TRACE === '1' ? performance.now() : undefined;
         const unreadableMachines: Array<Readonly<{
             machineId: string;
             materializationCount: number;
@@ -2137,6 +2157,8 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         const releases = releaseRows.map(releaseFactsFromRow).filter(release => materializations.some(
             materialization => isExactPluginMachineMaterializationReleaseCorrespondenceV1(materialization, release),
         ));
+        if (admissionStarted !== undefined) recordWebLatencyPhase(`db.${INVENTORY_TRANSACTION_CLASS}.admit`,
+            performance.now() - admissionStarted, undefined, { rowCount: materializations.length });
         return { availabilityCursor, snapshots, releases, inventoryComplete: unreadableMachines.length === 0 };
     }
 

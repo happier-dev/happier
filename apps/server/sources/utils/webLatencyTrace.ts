@@ -10,7 +10,13 @@ const context = new AsyncLocalStorage<Readonly<{
     spanId?: number;
     parentSpanId?: number;
     attempt?: WebLatencyTransactionAttempt;
+    driverStatements?: true;
 }>>();
+
+type WebLatencyPhaseDetails = Readonly<{
+    rowCount?: number;
+    pool?: Readonly<{ totalCount: number; idleCount: number; waitingCount: number; max?: number; pool_timeout?: number }> | null;
+}>;
 
 /** Mutable capture belongs to one managed attempt; absent phases remain explicit. */
 export interface WebLatencyTransactionAttempt {
@@ -94,6 +100,17 @@ export function readWebLatencyRequestId(): string | undefined {
     return context.getStore()?.requestId;
 }
 
+/** Only explicitly selected owners emit driver detail in an existing request trace. */
+export function withWebLatencyDriverStatements<T>(operation: () => T): T {
+    const current = context.getStore();
+    return process.env.HAPPIER_WEB_LATENCY_TRACE === '1' && current?.requestId && logger.isLevelEnabled('trace')
+        ? context.run({ ...current, driverStatements: true }, operation) : operation();
+}
+
+export function hasWebLatencyDriverStatements(): boolean {
+    return context.getStore()?.driverStatements === true;
+}
+
 /** Only validated trace identities enter SQL; never copy input, Session ids or query values. */
 export function annotateWebLatencyQuery(sql: string): string {
     const current = context.getStore();
@@ -116,7 +133,7 @@ export function withWebLatencyProducerTrace<T>(producer: string, operation: () =
 }
 
 export async function timeWebLatencyPhase<T>(phase: string, operation: () => T | Promise<T>, transactionClass?: string,
-    attempt?: WebLatencyTransactionAttempt): Promise<T> {
+    attempt?: WebLatencyTransactionAttempt, describeResult?: (result: T) => WebLatencyPhaseDetails): Promise<T> {
     if (process.env.HAPPIER_WEB_LATENCY_TRACE !== '1') return await operation();
     const started = performance.now();
     const parent: ReturnType<typeof context.getStore> = context.getStore()
@@ -125,11 +142,13 @@ export async function timeWebLatencyPhase<T>(phase: string, operation: () => T |
         ...(parent.spanId === undefined ? {} : { parentSpanId: parent.spanId }), ...(attempt ? { attempt } : {}) } : undefined;
     let status: 'completed' | 'failed' = 'failed';
     let outcome: { code?: string; sqlState?: string } = {};
+    let details: WebLatencyPhaseDetails | undefined;
     try {
         // Lazy promises (including Prisma queries) start when awaited. Keep that
         // assimilation inside the owning span rather than the caller's context.
         const result = await (span ? context.run(span, async () => await operation()) : operation());
         status = 'completed';
+        try { details = describeResult?.(result); } catch { /* Diagnostic only. */ }
         return result;
     } catch (error) {
         if (span?.attempt && phase.startsWith('db.') && !phase.startsWith('db.transaction.')) span.attempt.failedSqlPhase = phase;
@@ -143,17 +162,18 @@ export async function timeWebLatencyPhase<T>(phase: string, operation: () => T |
         } catch { /* Diagnostics cannot replace the operation's failure. */ }
         throw error;
     } finally {
-        emitWebLatencyPhase(phase, performance.now() - started, transactionClass, status, outcome, span);
+        emitWebLatencyPhase(phase, performance.now() - started, transactionClass, status, outcome, span, details);
     }
 }
 
 /** Lifecycle hooks already own their stopwatch; keep their output and scope identical. */
-export function recordWebLatencyPhase(phase: string, elapsedMs: number, transactionClass?: string): void {
-    emitWebLatencyPhase(phase, elapsedMs, transactionClass);
+export function recordWebLatencyPhase(phase: string, elapsedMs: number, transactionClass?: string, details?: WebLatencyPhaseDetails): void {
+    emitWebLatencyPhase(phase, elapsedMs, transactionClass, undefined, undefined, undefined, details);
 }
 
 function emitWebLatencyPhase(phase: string, elapsedMs: number, transactionClass?: string,
-    status?: 'completed' | 'failed', outcome?: Readonly<{ code?: string; sqlState?: string }>, current = context.getStore()): void {
+    status?: 'completed' | 'failed', outcome?: Readonly<{ code?: string; sqlState?: string }>, current = context.getStore(),
+    details?: WebLatencyPhaseDetails): void {
     if (process.env.HAPPIER_WEB_LATENCY_TRACE !== '1') return;
     // Successful per-query/callback timings dominate long-lived diagnostic logs.
     // Keep request summaries and failed spans at debug; full SQL span detail is trace.
@@ -161,6 +181,7 @@ function emitWebLatencyPhase(phase: string, elapsedMs: number, transactionClass?
     try {
         if (!logger.isLevelEnabled(level)) return;
         log({ level, module: 'web-latency', phase, elapsedMs,
+        ...details,
         ...(transactionClass ? { transactionClass } : {}),
         ...(status ? { status, ...outcome } : {}),
         ...(current ? { requestId: current.requestId, ...(current.sessionId ? { sessionId: current.sessionId } : {}),

@@ -115,6 +115,11 @@ function resolvePostgresTls(url: URL): pg.PoolConfig["ssl"] | undefined {
 export type DriverStatement = Readonly<{ query: string; params: readonly unknown[] }>;
 export type DriverStatementObserver = (statement: DriverStatement) => void;
 
+export type PostgresDriverTrace = Readonly<{
+    checkout: (connect: () => Promise<pg.PoolClient>) => Promise<pg.PoolClient>;
+    query: (run: () => Promise<SqlResultSet>) => Promise<SqlResultSet>;
+}>;
+
 /**
  * A pool client class that reports each statement before sending it. It lives in the pool's
  * options: after `$disconnect()` the adapter builds its next pool from those options, so every
@@ -169,7 +174,7 @@ function deferNetworkDriver(
 
 function createPostgresAdapter(
     databaseUrl: string,
-    { onDriverStatement, postgresApplicationName }: Pick<PrismaDriverAdapterOptions, "onDriverStatement" | "postgresApplicationName">,
+    { onDriverStatement, postgresApplicationName, postgresTrace }: Pick<PrismaDriverAdapterOptions, "onDriverStatement" | "postgresApplicationName" | "postgresTrace">,
 ): PrismaDriverAdapter {
     const url = new URL(databaseUrl);
     const schema = url.searchParams.get("schema") ?? undefined;
@@ -192,6 +197,19 @@ function createPostgresAdapter(
             ...(schema ? { options: `-c search_path=${quotePostgresIdentifier(schema)}` } : {}),
             ...(onDriverStatement ? { Client: createObservedPostgresClient(pg.Client, onDriverStatement) } : {}),
         });
+        if (postgresTrace) {
+            const connect = pool.connect.bind(pool);
+            const traceCheckout = postgresTrace.checkout;
+            type ConnectCallback = Parameters<pg.Pool["connect"]>[0];
+            function connectWithTrace(): Promise<pg.PoolClient>;
+            function connectWithTrace(callback: ConnectCallback): void;
+            function connectWithTrace(callback?: ConnectCallback): Promise<pg.PoolClient> | void {
+                if (callback) return connect(callback);
+                // PrismaPg starts transactions through the promise overload.
+                return traceCheckout(() => connect());
+            }
+            pool.connect = connectWithTrace;
+        }
         return {
             factory: new PrismaPg(pool, { ...(schema ? { schema } : {}), disposeExternalPool: true }),
             poolStats: () => ({ open: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount }),
@@ -239,6 +257,7 @@ type PrismaDriverAdapterOptions = Readonly<{
     sqliteBusyTimeoutMs: number;
     onDriverStatement?: DriverStatementObserver;
     postgresApplicationName?: string;
+    postgresTrace?: PostgresDriverTrace;
 }>;
 
 export function createPrismaDriverAdapter(
@@ -259,9 +278,11 @@ export function createPrismaDriverAdapter(
 /** Times every SQL statement the client sends, for `prisma_datasource_queries_duration_histogram_ms`. */
 export function withStatementTiming(
     factory: SqlDriverAdapterFactory,
-    observeMs: (durationMs: number) => void,
+    observeMs?: (durationMs: number) => void,
+    traceQuery?: PostgresDriverTrace["query"],
 ): SqlDriverAdapterFactory {
     const timed = async <T>(run: () => Promise<T>): Promise<T> => {
+        if (!observeMs) return run();
         const startedAt = performance.now();
         try {
             return await run();
@@ -269,12 +290,14 @@ export function withStatementTiming(
             observeMs(performance.now() - startedAt);
         }
     };
+    const query = (run: () => Promise<SqlResultSet>): Promise<SqlResultSet> =>
+        timed(() => traceQuery ? traceQuery(run) : run());
     // Explicit delegation: driver adapters keep #private state, so their methods must run on themselves.
     const timeTransaction = (transaction: Transaction): Transaction => ({
         provider: transaction.provider,
         adapterName: transaction.adapterName,
         options: transaction.options,
-        queryRaw: (query: SqlQuery): Promise<SqlResultSet> => timed(() => transaction.queryRaw(query)),
+        queryRaw: (statement: SqlQuery): Promise<SqlResultSet> => query(() => transaction.queryRaw(statement)),
         executeRaw: (query: SqlQuery): Promise<number> => timed(() => transaction.executeRaw(query)),
         commit: () => transaction.commit(),
         rollback: () => transaction.rollback(),
@@ -290,7 +313,7 @@ export function withStatementTiming(
             return {
                 provider: adapter.provider,
                 adapterName: adapter.adapterName,
-                queryRaw: (query: SqlQuery): Promise<SqlResultSet> => timed(() => adapter.queryRaw(query)),
+                queryRaw: (statement: SqlQuery): Promise<SqlResultSet> => query(() => adapter.queryRaw(statement)),
                 executeRaw: (query: SqlQuery): Promise<number> => timed(() => adapter.executeRaw(query)),
                 executeScript: (script: string) => adapter.executeScript(script),
                 startTransaction: async (...args: Parameters<SqlDriverAdapter["startTransaction"]>) =>

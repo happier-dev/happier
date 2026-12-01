@@ -27,6 +27,14 @@ export function readDatabasePoolStats(): DatabasePoolStats | null {
     return readPoolStats?.() ?? null;
 }
 
+export function readDatabasePoolLogFields() {
+    const stats = readDatabasePoolStats();
+    return stats ? {
+        totalCount: stats.open, idleCount: stats.idle, waitingCount: stats.waiting,
+        max: stats.max, pool_timeout: stats.poolTimeoutSeconds,
+    } : null;
+}
+
 function poolGauge(name: string, help: string, read: (stats: DatabasePoolStats) => number): Gauge {
     return getOrCreateMetric(name, () => new Gauge({
         name,

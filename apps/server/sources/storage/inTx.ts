@@ -3,7 +3,7 @@ export { TransactionConflictExhaustedError, TransactionAcquisitionUnavailableErr
     isTransactionConflictExhaustedError, isTransactionAcquisitionUnavailableError, isTransactionDeadlineExceededError } from "@/storage/transactionErrors";
 import { readDatabaseTransactionConfigFromEnv, resolveTransactionRetryDelayMs, type DatabaseTransactionConfig } from "@/config/databaseTransactions";
 import { recordDatabaseTransactionRetry } from "@/app/monitoring/metrics/sessionWriteMetrics";
-import { readDatabasePoolStats } from "@/app/monitoring/metrics/databaseDriverMetrics";
+import { readDatabasePoolLogFields } from "@/app/monitoring/metrics/databaseDriverMetrics";
 import { delay } from "@/utils/runtime/delay";
 import { db } from "@/storage/db";
 import { getDbProviderFromEnv, getPooledTransactionAdmission, isPrismaErrorCode, prismaRuntime, withSqliteReadSnapshot, type TransactionClient } from "@/storage/prisma";
@@ -563,16 +563,12 @@ export async function inTx<T>(fn: (tx: Tx) => Promise<T>, options?: InTxOptions)
                     : acquisitionTimeout ? "acquisition-unavailable"
                     : isExpiredTransactionError(e) ? "expired-timeout"
                     : isMissingPrismaTransactionError(e) ? "transaction-not-found" : "unclassified";
-                const pool = postgresAcquisitionTimeout ? readDatabasePoolStats() : null;
                 log({
                     requestId, callSite: readTransactionCallSite(invocation.stack),
                     module: "storage-tx", level: "warn", event: acquisitionTimeout ? "transaction-acquisition" : "transaction-rollback",
                     ...(postgresAcquisitionTimeout ? {
                         phase: !transactionStartSubmitted && isLockAdmissionDeadlineExceededError(e) ? "local-admission" : "transaction-start",
-                        pool: pool ? {
-                            totalCount: pool.open, idleCount: pool.idle, waitingCount: pool.waiting,
-                            max: pool.max, pool_timeout: pool.poolTimeoutSeconds,
-                        } : null,
+                        pool: readDatabasePoolLogFields(),
                     } : {}),
                     transactionClass: options?.transactionClass ?? "unspecified",
                     provider, sqlState, prismaCode, prismaTransactionErrorKind, failedStatementRelation,

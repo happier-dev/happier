@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { DbProvider } from "@/config/databaseProvider";
 import { resolveLightSqliteBusyTimeoutMsFromEnv } from "@/flavors/light/sqliteConnectionConfig";
 
-import { createPrismaDriverAdapter, withStatementTiming, type DriverStatementObserver } from "./prismaDriverAdapters";
+import { createPrismaDriverAdapter, withStatementTiming, type DriverStatementObserver, type PostgresDriverTrace } from "./prismaDriverAdapters";
 
 /**
  * Prisma client construction: the only place a server Prisma client is built (driver adapter,
@@ -68,6 +68,7 @@ export type PrismaClientConstructionOptions = Readonly<{
     onDriverStatement?: DriverStatementObserver;
     postgresApplicationName?: string;
     observeStatementDurationMs?: (durationMs: number) => void;
+    postgresTrace?: PostgresDriverTrace;
 }>;
 
 /**
@@ -79,7 +80,7 @@ export type PrismaClientConstructionOptions = Readonly<{
  * count approaches 1000.
  */
 function createPrismaClientOptions(provider: DbProvider, databaseUrl: string,
-    { onDriverStatement, observeStatementDurationMs, postgresApplicationName }: PrismaClientConstructionOptions): Readonly<{
+    { onDriverStatement, observeStatementDurationMs, postgresApplicationName, postgresTrace }: PrismaClientConstructionOptions): Readonly<{
     errorFormat: "minimal";
     adapter: ReturnType<typeof createPrismaDriverAdapter>["factory"];
     poolStats: ReturnType<typeof createPrismaDriverAdapter>["poolStats"];
@@ -87,9 +88,12 @@ function createPrismaClientOptions(provider: DbProvider, databaseUrl: string,
     const driver = createPrismaDriverAdapter(provider, databaseUrl, {
         sqliteBusyTimeoutMs: resolveLightSqliteBusyTimeoutMsFromEnv(process.env),
         postgresApplicationName,
+        ...(provider === "postgres" && postgresTrace ? { postgresTrace } : {}),
         ...(onDriverStatement ? { onDriverStatement } : {}),
     });
-    const timed = observeStatementDurationMs ? withStatementTiming(driver.factory, observeStatementDurationMs) : driver.factory;
+    const traceQuery = provider === "postgres" ? postgresTrace?.query : undefined;
+    const timed = observeStatementDurationMs || traceQuery
+        ? withStatementTiming(driver.factory, observeStatementDurationMs, traceQuery) : driver.factory;
     // Server diagnostics consume Prisma codes/messages, never source snippets.
     return { errorFormat: "minimal", adapter: timed, poolStats: driver.poolStats };
 }
