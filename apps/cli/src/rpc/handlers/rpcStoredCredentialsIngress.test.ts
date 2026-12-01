@@ -3,15 +3,19 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
+import { configuration } from '@/configuration';
 
 const mocks = vi.hoisted(() => ({
   createExecutor: vi.fn(),
   readCredentials: vi.fn(),
+  readSettings: vi.fn(),
   readStoredCredentials: vi.fn(),
 }));
 
-vi.mock('@/persistence', () => ({
+vi.mock('@/persistence', async importOriginal => ({
+  ...await importOriginal<typeof import('@/persistence')>(),
   readCredentials: mocks.readCredentials,
+  readSettings: mocks.readSettings,
   readStoredCredentials: mocks.readStoredCredentials,
 }));
 
@@ -41,6 +45,7 @@ describe('plain-account RPC action ingress', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.readCredentials.mockResolvedValue(null);
+    mocks.readSettings.mockResolvedValue({ servers: { [configuration.activeServerId]: { serverUrl: 'https://home.example' } } });
     mocks.readStoredCredentials.mockResolvedValue({
       token: 'token-only',
       encryption: null,
@@ -51,6 +56,33 @@ describe('plain-account RPC action ingress', () => {
         result: { actionId },
       }),
     });
+  });
+
+  it.each([
+    { method: RPC_METHODS.APPROVAL_REQUEST_LIST, register: registerApprovalRpcHandlers },
+    { method: RPC_METHODS.SESSIONS_SUBAGENTS_LIST, register: registerSubagentRpcHandlers },
+  ])('reuses the registered Action executor for $method until live custody changes', async ({ method, register }) => {
+    const { handlers, rpcHandlerManager } = createRegistrar();
+    register({ rpcHandlerManager });
+    const invoke = handlers.get(method)!;
+    await invoke({});
+    mocks.readStoredCredentials.mockResolvedValue({ token: 'token-only', encryption: null });
+    await invoke({});
+    expect(mocks.readStoredCredentials).toHaveBeenCalledTimes(2);
+    expect(mocks.createExecutor).toHaveBeenCalledTimes(1);
+    mocks.readStoredCredentials.mockResolvedValue({ token: 'replacement-token', encryption: null });
+    await invoke({});
+    expect(mocks.createExecutor).toHaveBeenCalledTimes(2);
+    mocks.readSettings.mockResolvedValue({ servers: { [configuration.activeServerId]: {
+      serverUrl: 'https://home.example', homeConnectionDescriptor: { serverIdentityId: 'rotated-descriptor' },
+    } } });
+    await invoke({});
+    expect(mocks.createExecutor).toHaveBeenCalledTimes(3);
+    mocks.readStoredCredentials.mockResolvedValue(null);
+    await invoke({});
+    mocks.readStoredCredentials.mockResolvedValue({ token: 'replacement-token', encryption: null });
+    await invoke({});
+    expect(mocks.createExecutor).toHaveBeenCalledTimes(4);
   });
 
   it.each([

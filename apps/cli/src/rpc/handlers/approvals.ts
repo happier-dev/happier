@@ -1,5 +1,5 @@
 import { readStoredCredentials } from '@/persistence';
-import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { createRegisteredStoredAccountActionExecutor } from './storedAccountActionExecutor';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import type { RpcActionExecutor } from './_actionDispatchAdapter';
@@ -29,33 +29,28 @@ type RpcRegistrar = Readonly<{
   ): void;
 }>;
 
-async function resolveProductionActionExecutor(expectedAccountId?: string): Promise<ApprovalRpcActionExecutor> {
-  const credentials = await readStoredCredentials().catch(() => null);
-  if (!credentials && !expectedAccountId) {
-    return {
-      execute: async () => ({
-        ok: false,
-        errorCode: 'not_authenticated',
-        error: 'not_authenticated',
-      }),
-    };
-  }
-  const selection = selectApprovalReplayCredentials(credentials, credentials, expectedAccountId);
-  if (!selection.ok) return {
-    execute: async () => selection,
-    replayApprovedApprovalRequest: async () => selection,
-    continueConfidentialApprovalRequest: async () => selection,
-  };
-  const replayCredentials = selection.credentials;
-  return createCliActionExecutorFromCredentials({
-    credentials: replayCredentials,
-  });
-}
-
 export function registerApprovalRpcHandlers(params: Readonly<{
   rpcHandlerManager: RpcRegistrar;
   actionExecutor?: ApprovalRpcActionExecutor;
 }>): void {
+  const storedExecutor = createRegisteredStoredAccountActionExecutor();
+  const resolveProductionActionExecutor = async (expectedAccountId?: string): Promise<ApprovalRpcActionExecutor> => {
+    const credentials = await readStoredCredentials().catch(() => null);
+    if (!credentials && !expectedAccountId) {
+      storedExecutor.clear();
+      return { execute: async () => ({ ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' }) };
+    }
+    const selection = selectApprovalReplayCredentials(credentials, credentials, expectedAccountId);
+    if (!selection.ok) {
+      storedExecutor.clear();
+      return {
+        execute: async () => selection,
+        replayApprovedApprovalRequest: async () => selection,
+        continueConfidentialApprovalRequest: async () => selection,
+      };
+    }
+    return await storedExecutor.read(selection.credentials);
+  };
   const resolveAccountExecutor = async (context?: RpcHandlerContext): Promise<ApprovalRpcActionExecutor | null> => {
     const requester = context?.callerInputAuthorization?.requesterAccountExecutor;
     if (requester) return requester;
