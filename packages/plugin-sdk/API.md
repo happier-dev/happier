@@ -1502,6 +1502,7 @@
 | `./collections` | `PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1` | value | daemon |
 | `./collections` | `PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1` | value | daemon |
 | `./collections` | `PLUGIN_COLLECTION_REVISION_MAX` | value | daemon |
+| `./collections` | `PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1` | value | daemon |
 | `./collections` | `PluginAccountCollection` | type | daemon |
 | `./collections` | `PluginAccountCollectionContributionV1` | type | daemon |
 | `./collections` | `PluginAccountCollectionDeclaration` | type | daemon |
