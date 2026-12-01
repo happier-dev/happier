@@ -1,4 +1,9 @@
 import * as React from 'react';
+import { readFileSync } from 'node:fs';
+import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { resolveKeyboardCommands } from '@/keyboard/commands';
+import { resolveCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { collectKeyboardPaletteParity } from '../../../../../../scripts/testing/lib/uiActionParity';
 import { renderScreen } from '@/dev/testkit';
 import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import { storage as machineStorage } from '@/sync/domains/state/storageStore';
@@ -30,6 +35,29 @@ import { readSessionComposerModelFavorites, registerSessionComposerPresentationT
 import { readActiveFileViewActionOwner, registerFileViewActionOwner, type FileViewActionOwner } from '@/sync/ops/actions/scopeActionFamily';
 
 const createSessionActionDraftSpy = vi.fn();
+
+it('keeps catalog Actions and default keyboard commands discoverable in the real palette', () => {
+    const commands = buildCommandPaletteCommands({
+        sessionsById: {}, isDev: true, activeSessionId: null,
+        features: { executionRunsEnabled: true, voiceEnabled: true, workflowsEnabled: true },
+        keyboardCommands: { isAvailable: () => true, execute: () => true },
+        compactAppDestinations: resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: true, inbox: true, discussions: true, search: true, workflows: true, friends: true, bots: true, botsRoster: true,
+        } }),
+        onActivateCompactAppDestination: () => {},
+        // Distinct labels let the check observe aliases (e.g. new-session -> session.new)
+        // through the builder's actual shortcut association, rather than a copied alias map.
+        shortcutLabels: Object.fromEntries(resolveKeyboardCommands().map(command => [command.id, command.id])),
+        nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+        actions: { execute: async () => ({ ok: true }) }, alert: () => {},
+    });
+    const violations = collectKeyboardPaletteParity(listActionSpecs(), resolveKeyboardCommands(), [
+        ...commands, ...commands.flatMap(command => command.shortcut ? [{ id: command.shortcut }] : []),
+    ]);
+    if (process.env.KBD_REACH_RECORD) console.log('KBD_PALETTE_VIOLATIONS ' + JSON.stringify(violations));
+    const baseline: { palette: typeof violations } = JSON.parse(readFileSync(new URL('../../../../../../scripts/testing/lib/uiKeyboardReachabilityBaseline.json', import.meta.url), 'utf8'));
+    expect(violations.filter(finding => !baseline.palette.some(known => known.code === finding.code && known.operation === finding.operation))).toEqual([]);
+});
 const pluginActionModalAlert = vi.hoisted(() => vi.fn());
 let mockedState: any = null;
 vi.mock('@/modal', () => ({

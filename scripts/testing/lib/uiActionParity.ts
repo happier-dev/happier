@@ -1,4 +1,5 @@
 import ts from 'typescript';
+export { collectKeyboardPaletteParity, collectUiKeyboardReachability, readMainDestinationFiles } from './uiKeyboardReachability.ts';
 import { SOURCE_PARITY_EXCLUSIONS } from './uiActionParityExclusions.ts';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative, posix, resolve as resolvePath } from 'node:path';

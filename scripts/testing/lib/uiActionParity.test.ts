@@ -10,6 +10,7 @@ import { listActionSpecs } from '../../../packages/protocol/src/actions/actionSp
 import { collectActionDispatchParity, readActionDispatchGraph } from './actionDispatchParity.ts';
 import { collectUiActionParity, readUiActionParitySources } from './uiActionParity.ts';
 import './uiActionParity.settings.test.ts';
+import './uiKeyboardReachability.test.ts';
 
 const specs = [
   { id: 'demo.edit', surfaces: { ui: true, agent: true, mcp: true, cli: false } },

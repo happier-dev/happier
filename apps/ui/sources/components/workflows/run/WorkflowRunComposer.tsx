@@ -1003,6 +1003,7 @@ export function WorkflowRunComposer(
         size={phoneSheet ? 'normal' : 'small'}
         title={startLabel}
         accessibilityLabel={startLabel}
+        shortcutCommandId="workflow.run"
         leading={<Icon name={retained?.unresolved === true ? 'arrow-clockwise' : 'play'}
           size={ICON_SIZE.xs} color={disabled ? theme.colors.text.tertiary : theme.colors.button.primary.tint} />}
         disabled={disabled && props.pending !== true}
