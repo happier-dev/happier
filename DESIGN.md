@@ -336,8 +336,12 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
 - **Spacing runs on one rhythm.** Card insets, header heights, row heights and gaps are steps of the
   same grid. Dense desktop rows are compact; a row's hit area is the whole row, and its drawn height follows
   the design, not a touch-target number. Row heights sit on the 4 px grid (owner, 2026-12-01): a one-line
-  column row is 32 and each detail line adds 20 (52, 72), the same pitch for Sessions, Runs and every work
-  row; a described column row is 48; a catalog row 60. Cards take the radius scale's card step, as sheets do.
+  work row is 32 and each detail line adds 20 (52, 72), the same pitch for every work row; a sidebar's own
+  rows (Sessions, Runs, their folder trees) are 28 with the same pitch (48, 68); a navigation row is 32; a
+  described column row is 48; a catalog row 60. A column groups by
+  proximity, never by rules: a section label stands 16 above its rows and 4 over its first row; a folder's
+  label is one block with its rows (nothing between), 8 after another folder's rows and flush under its
+  section's label; the Bots row ends 16 above the next section. Cards take the radius scale's card step, as sheets do.
 - **Shell grid.** On the desktop, every column's title (a sidebar, a list column) and the page title sit
   on one title row: the centre of the pane band, level with the rail's first icon. The title row is one
   horizontal axis; every element is vertically centred on it. A two-line identity (title + subtitle) is

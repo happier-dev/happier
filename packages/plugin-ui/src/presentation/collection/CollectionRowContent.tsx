@@ -61,6 +61,11 @@ export const HAPPIER_COLLECTION_ROW_METRICS = Object.freeze({
     detailed: 72,
     // The phone's flat row: its title line with a little air, closer than a sheet row (owner 1250 #03: too spread).
     touchCompact: 32,
+    /**
+     * A sidebar's own one-line row (the session list's Sessions and Runs, its folder trees): tighter than a content
+     * list's 32, so a sidebar groups by proximity (owner, 2026-12-01). Its lined rows keep the detail-line pitch.
+     */
+    sidebar: 28,
   }),
   /** The leading identity column and the mark inside it. */
   identity: Object.freeze({
@@ -179,10 +184,12 @@ export function resolveHappierCollectionRowIdentityMetrics(
 export function resolveHappierCollectionRowHeight(
   density: HappierCollectionRowDensity,
   touchCompact = false,
+  sidebar = false,
 ): number {
-  return density === 'compact' && touchCompact
-    ? HAPPIER_COLLECTION_ROW_METRICS.height.touchCompact
-    : HAPPIER_COLLECTION_ROW_METRICS.height[density];
+  const H = HAPPIER_COLLECTION_ROW_METRICS.height;
+  if (density === 'compact' && touchCompact) return H.touchCompact;
+  // A sidebar row is the content row less the one-line difference, so each detail line still adds one pitch.
+  return sidebar && !touchCompact ? H[density] - (H.compact - H.sidebar) : H[density];
 }
 
 /** One detail line of a work row: its text at the start, one compact detail (a count, a pull request) at the end. */
@@ -192,6 +199,8 @@ export type HappierCollectionRowContentProps = Readonly<{
   density: HappierCollectionRowDensity;
   /** A compact row drawn for a finger (a phone): the readable touch height and mark. */
   touchCompact?: boolean;
+  /** A sidebar's own row (the session list, its trees): the sidebar row height (`height.sidebar`). */
+  sidebar?: boolean;
   /** The host's text scale; above 1.1 the row may grow instead of clipping. */
   textScale?: number;
   selected?: boolean;
@@ -454,7 +463,7 @@ export function HappierCollectionRowContent(
 ): ReactElement {
   const touchCompact =
     props.touchCompact === true && props.density === 'compact';
-  const height = resolveHappierCollectionRowHeight(props.density, touchCompact);
+  const height = resolveHappierCollectionRowHeight(props.density, touchCompact, props.sidebar === true);
   const textScale =
     typeof props.textScale === 'number' && Number.isFinite(props.textScale)
       ? Math.max(1, props.textScale)

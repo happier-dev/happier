@@ -1700,6 +1700,8 @@ const SessionItemContent = React.memo(
             <CollectionRowContent
                 density={collectionRowDensity}
                 touchCompact={touchCompactRow}
+                // The session list's rows are the sidebar's own rows (owner, 2026-12-01: 28, grouping by proximity).
+                sidebar
                 textScale={typeof uiFontScale === 'number' ? uiFontScale : undefined}
                 selected={Boolean(selected || rowSelection.isSelected)}
                 hovered={isWeb && isRowHovered && isBeingDragged !== true}

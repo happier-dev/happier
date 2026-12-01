@@ -295,7 +295,7 @@ function ScrollableBotFaces(props: Readonly<{
   children: React.ReactNode;
 }>) {
   const { strip } = props;
-  const mask = useHorizontalScrollEdgeMask({ fadePx: RAIL_FADE_PX, style: props.rail ? styles.railScroller : undefined });
+  const mask = useHorizontalScrollEdgeMask({ fadePx: RAIL_FADE_PX, style: props.facesOnly ? styles.facesScroller : props.rail ? styles.railScroller : undefined });
   const onScroll = useEventCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     mask.onScroll(event);
     strip?.onScroll(event);
@@ -411,6 +411,13 @@ const styles = StyleSheet.create((theme) => ({
   },
   wrappedRail: {
     flexWrap: 'wrap',
+  },
+  // Faces alone, the row ends a section's distance above the first group label (owner, 2026-12-01): its chips' bottom
+  // edge stands the section gap over that label, which itself sits its first-label offset low.
+  facesScroller: {
+    marginHorizontal: HAPPIER_COLLECTION_LIST_METRICS.rowInset,
+    flexGrow: 0,
+    marginBottom: HAPPIER_COLLECTION_LIST_METRICS.groupLabelPaddingTop - theme.space.s4 - HAPPIER_COLLECTION_LIST_METRICS.groupLabelFirstPaddingTop,
   },
   // Faces alone: the first face on the column's text edge (its chip's inset before it), the row one rail step tall
   // with the faces centred in it.

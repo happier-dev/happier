@@ -791,6 +791,8 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
                 testID={headerTestId}
                 title={displayTitle}
                 count={props.memberCount}
+                // A folder is one block with its rows; a person's section heads its rows like every section label.
+                {...(treeIndentPx > 0 ? { level: 'subgroup' as const } : {})}
                 first={props.first}
                 rollup={<WorkStatusRollup rollup={props.item.rollup} testID={`${headerTestId}:rollup`} />}
                 mark={<Icon name={sectionIcon} size={HAPPIER_COLLECTION_LIST_METRICS.groupLabelMarkGlyph} color={theme.colors.text.tertiary} />}

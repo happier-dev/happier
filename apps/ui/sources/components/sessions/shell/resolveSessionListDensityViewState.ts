@@ -113,7 +113,8 @@ function scaleRowHeight(height: number, uiFontScale: number | undefined): number
  */
 function linedRowEstimate(touch: boolean): number {
     const line = HAPPIER_COLLECTION_ROW_METRICS.detailLine;
-    return resolveHappierCollectionRowHeight('compact', touch) + line.minHeight + line.gap;
+    // The list's rows are the sidebar's own rows (`height.sidebar`); a finger keeps the touch row.
+    return resolveHappierCollectionRowHeight('compact', touch, true) + line.minHeight + line.gap;
 }
 
 const SESSION_LIST_DENSITY_VIEW_STATE_DEFAULT: SessionListDensityViewState = Object.freeze({
@@ -141,7 +142,7 @@ const SESSION_LIST_DENSITY_VIEW_STATE_COMPACT_TOUCH: SessionListDensityViewState
 const SESSION_LIST_DENSITY_VIEW_STATE_MINIMAL: SessionListDensityViewState = Object.freeze({
     compact: true,
     compactMinimal: true,
-    rowHeight: resolveHappierCollectionRowHeight('compact'),
+    rowHeight: resolveHappierCollectionRowHeight('compact', false, true),
 });
 
 const SESSION_LIST_DENSITY_VIEW_STATE_MINIMAL_NATIVE_PHONE: SessionListDensityViewState = Object.freeze({

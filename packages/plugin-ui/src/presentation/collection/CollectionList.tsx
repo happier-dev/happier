@@ -324,9 +324,18 @@ export const HAPPIER_COLLECTION_LIST_METRICS = Object.freeze({
   groupGap: 24,
   /** A group label's row: its glyph, title, count, disclosure and hover actions on one line (lab `.ls-h`). */
   groupLabelHeight: COLUMN_GROUP_LABEL_HEIGHT_PX,
-  /** A group label sits this far below the row before it: one rail step, centre to centre. */
-  groupLabelPaddingTop: HAPPIER_SHELL_RAIL_STEP_PX - COLUMN_ROW_MIN_HEIGHT_PX / 2 - COLUMN_GROUP_LABEL_HEIGHT_PX / 2,
-  groupLabelPaddingBottom: 0,
+  /**
+   * A section label (Needs you, Sessions, a named section) stands this far below the row before it and this far above
+   * its own first row, so a section reads as one block by proximity (owner, 2026-12-01; no rules between rows).
+   */
+  groupLabelPaddingTop: HAPPIER_PAGE_METRICS.sectionHeadingGapAbovePx,
+  groupLabelPaddingBottom: HAPPIER_PAGE_METRICS.sectionHeadingGapBelowPx,
+  /**
+   * A folder's label (`level: 'subgroup'`: a Project group, a subfolder) is one block with its rows: nothing between
+   * it and its first row, and this much before it when it follows another folder's rows. Directly under its section's
+   * label (`first`) it adds nothing (owner, 2026-12-01).
+   */
+  subgroupLabelPaddingTop: 8,
   /** Air after the last row, in both static and virtualized navigation columns. */
   endSpacing: 16,
   /** A label directly under the header (after its `headerGap`): one rail step under the title row's centre. */
@@ -666,7 +675,8 @@ const groupLabelRowStyle: ViewStyle = {
 };
 const groupLabelStyle: ViewStyle = {
   ...groupLabelRowStyle,
-  minHeight: M.groupLabelHeight,
+  // The label's own row keeps its height; the gap to its first row comes after it.
+  minHeight: M.groupLabelHeight + M.groupLabelPaddingBottom,
   marginTop: M.groupLabelPaddingTop,
   paddingLeft: M.contentInset,
   // Hover actions end on the gutter, so their glyphs sit on the rows' trailing text edge.
@@ -674,6 +684,8 @@ const groupLabelStyle: ViewStyle = {
   paddingBottom: M.groupLabelPaddingBottom,
 };
 const groupLabelFirstStyle: ViewStyle = { marginTop: M.groupLabelFirstPaddingTop };
+const subgroupLabelStyle: ViewStyle = { marginTop: M.subgroupLabelPaddingTop, paddingBottom: 0, minHeight: M.groupLabelHeight };
+const subgroupLabelFirstStyle: ViewStyle = { marginTop: 0, paddingBottom: 0, minHeight: M.groupLabelHeight };
 const groupLabelMenuStyle: ViewStyle = {
   ...groupLabelRowStyle,
   paddingHorizontal: HAPPIER_MENU_ROW_METRICS.paddingHorizontalPx,
@@ -885,8 +897,9 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
   /** The first group sits closer to the header (a subgroup: closer to its section's label). */
   first?: boolean;
   /**
-   * `subgroup`: a group inside a group (a Project under "Sessions"). Its title is a step quieter than its section's
-   * label; it follows the rows before it by the same group gap as every label (owner 2026-11-11, phone 1250 #03).
+   * `subgroup`: a group inside a group, a folder (a Project under "Sessions", a subfolder). Its title is a step quieter
+   * than its section's label (owner 2026-11-11, phone 1250 #03), and it is one block with its rows: tight to its first
+   * row, `subgroupLabelPaddingTop` after another folder's rows, flush under its section's label (owner, 2026-12-01).
    */
   level?: 'subgroup';
   /** An identity mark before the title (the brand the rows share). */
@@ -958,7 +971,8 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
       }]
     : props.presentation === 'menu'
       ? groupLabelMenuStyle
-      : [groupLabelStyle, props.first ? groupLabelFirstStyle : null,
+      : [groupLabelStyle,
+          props.level === 'subgroup' ? (props.first ? subgroupLabelFirstStyle : subgroupLabelStyle) : props.first ? groupLabelFirstStyle : null,
           props.indentPx ? { paddingLeft: M.contentInset + props.indentPx } : null];
   // The title is the group's name: a long detail (a Machine, "offline") yields its width first.
   const detail = <>

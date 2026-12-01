@@ -278,7 +278,7 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
     const indentSteps = Math.max(Math.trunc(props.treeLevel ?? 0), 0) + depth;
     return <View testID={`workflow-run-sheet:${props.runId}`} style={[bareSectionRow ? sectionRowBleed : styles.row, indentSteps > 0 ? { paddingLeft: indentSteps * resolveHappierCollectionTreeChildIndentPx() } : null]}>
         <View style={depth > 0 ? styles.guide : null}>
-            <CollectionRowContent density={rowDensity} touchCompact={readablePhone} textScale={fontScale}
+            <CollectionRowContent density={rowDensity} touchCompact={readablePhone} sidebar={!pageRow} textScale={fontScale}
                 selected={props.selected} hovered={hovered} style={bareSectionRow ? styles.bareSectionRow : undefined}
                 trailingBeneath={statusBeneath} wraps={narrowRow} onLayout={pageRow && !oneLine ? onRowLayout : undefined}
                 identity={props.kindMark === true ? <Icon name={WORKER_KIND_GLYPHS.workflow_run} size={ICON_SIZE.md} color={theme.colors.text.secondary} /> : undefined}
