@@ -935,17 +935,20 @@ describe('mounted Usage page scope commands', () => {
         'a Session route has no consumer for unfiltered scope choices').toHaveLength(0);
     });
 
-    // Fix 19 (owner 2026-11-29): on a phone a card's source line is held only when the card will name its source there.
-    it('holds no caption line for Session value on a Session page phone, while captioned cards keep theirs', async () => {
-        vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+    it.each([390, 1440])('keeps captions on Models and leaves Session value to name its scope in the body at %i px', async width => {
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 900, scale: 1, fontScale: 1 });
         const sessionId = 'session-usage-phone-band';
+        const read = createDeferred<void>();
         currentRoute.segments = ['(app)', 'session', '[id]', 'usage'];
         currentRoute.params = { id: sessionId };
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-session-phone-band.test', accountId: 'account-a' }],
-            route: request => {
+            route: async request => {
                 if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
                 if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
-                if (request.path === '/v2/usage/query') return Response.json(accounting);
+                if (request.path === '/v2/usage/query') {
+                    await read.promise;
+                    return Response.json(accounting);
+                }
                 return createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
             } });
         const server = home.homes.a!;
@@ -957,23 +960,34 @@ describe('mounted Usage page scope commands', () => {
             <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
                 <UsageWidgetPage sessionId={sessionId} initialFilters={resolveUsagePageInitialFilters(currentRoute.params)} />
             </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
-        </InjectedAuthProvider>, 390);
+        </InjectedAuthProvider>, width);
         const frame = (title: string) => screen.findAllByType(WidgetFrame).find(node => node.props.title === title);
-        const heldLines = (title: string) => frame(title)?.findAll(node => typeof node.props.testID === 'string'
-            && node.props.testID.endsWith('.source.held')).length ?? 0;
+        const frameSlot = (title: string, suffix: string) => {
+            const id = frame(title)?.props.testID;
+            return id ? screen.findHostByTestId(`${id}.${suffix}`) : null;
+        };
         const models = t('usage.board.page.dimensionModel');
         const sessionValue = t('usage.widgets.usage_session_value');
-        // A card that will name its source holds the line from the first paint, so it keeps its height as it settles.
-        await waitForHomeGovernance(() => expect(frame(models)?.props.sourceHeld).toBe(true));
+        try {
+            await waitForHomeGovernance(() => {
+                expect(frame(models)?.props.sourceHeld).toBe(true);
+                expect(frame(sessionValue)).toBeDefined();
+            });
+            expect.soft(frame(sessionValue)?.props.sourceHeld).toBe(false);
+            expect.soft(frameSlot(sessionValue, 'source.held')).toBeNull();
+            if (width === 390) expect(frameSlot(models, 'source.held')).not.toBeNull();
+        } finally {
+            read.resolve();
+        }
         await waitForHomeGovernance(() => {
             expect(frame(models)?.props.source).toBe(t('usage.board.page.thisSession'));
             const summary = frame(sessionValue)?.findAllByType(HappierDataMetric)
                 .find(metric => metric.props.label?.startsWith(t('usage.board.page.thisSession')));
             expect(summary).toBeDefined();
         });
-        expect(frame(models)?.props.sourceHeld).toBe(true);
-        expect(frame(sessionValue)?.props.sourceHeld).toBe(false);
-        expect(heldLines(sessionValue)).toBe(0);
+        expect(frameSlot(models, 'source')).not.toBeNull();
+        expect(frameSlot(sessionValue, 'source')).toBeNull();
+        expect(frameSlot(sessionValue, 'source.held')).toBeNull();
     });
 
     it.each([

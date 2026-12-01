@@ -133,7 +133,7 @@ export type WidgetFrameProps = Readonly<{
      * run long asks for `below` so the source is never pushed out of the header by it.
      */
     sourcePlacement?: 'inline' | 'below';
-    /** The widget declares its body names its source (`widgetDefinitionNamesItsSource`): its line is held until it does. */
+    /** Hold a line for a source the widget declares before its body supplies the text. */
     sourceHeld?: boolean;
     /**
      * The widget is a section of a page (a core page such as Usage): plain, it still heads its section with a title

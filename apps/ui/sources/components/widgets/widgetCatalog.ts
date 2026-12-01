@@ -2,7 +2,7 @@ import type { ConnectedAccountUiProjectionEntryV1} from '@happier-dev/protocol/c
 import type { PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
 import type { PluginJsonSchemaV2} from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import type { PluginProjectedResourceV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { WidgetPublicSnapshotPresentationV1Schema, type SessionBuiltinWidgetIdV1, type WidgetPublicSnapshotPresentationV1 } from '@happier-dev/protocol/widgets';
+import { USAGE_SESSION_WIDGET_AREA, WidgetPublicSnapshotPresentationV1Schema, type SessionBuiltinWidgetIdV1, type WidgetPublicSnapshotPresentationV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import { readWidgetInputTargetV1, WidgetConnectedAccountPurposeBindingV1Schema, WidgetSizeDeclarationV1Schema, type WidgetSizeDeclarationV1, type WidgetConnectedAccountPurposeBindingV1, type WidgetDefinitionAuthorV1, type WidgetDefinitionSummaryV1 } from '@happier-dev/protocol/widgets';
 import { buildQualifiedPluginContributionKey, PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginJsonSchemaV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
@@ -142,11 +142,17 @@ export function selectBuiltinWidgetCandidates(moments: Readonly<Record<string, b
 }
 
 /**
- * Whether the widget's body names what it shows in its frame's source line ("Tokens · last 7 days"), declared by
- * its definition so the frame holds that line before the body has read. Every Usage body names its period or measure.
+ * The definition declares whether its frame should hold a source line before the body mounts.
+ * Session Value names the scope in its body on the Session Usage page, so the frame omits the source entirely.
  */
-export function widgetDefinitionNamesItsSource(definition: WidgetDefinitionRefV1): boolean {
-    return definition.kind === 'builtin' && isUsageBuiltinWidgetId(definition.id);
+export function readWidgetFrameSourcePolicy(
+    definition: WidgetDefinitionRefV1,
+    owner: WidgetSurfaceRefV1['owner'],
+): 'default' | 'bodyCaption' | 'none' {
+    if (definition.kind !== 'builtin' || !isUsageBuiltinWidgetId(definition.id)) return 'default';
+    if (definition.id === 'usage_session_value' && owner.kind === 'corePage' && owner.pageId === 'usage'
+        && owner.area === USAGE_SESSION_WIDGET_AREA) return 'none';
+    return 'bodyCaption';
 }
 
 /** The one decision for a built-in withdrawn by the person's own switch. */
