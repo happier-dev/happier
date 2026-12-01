@@ -10,21 +10,26 @@ import {
     DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
     MACHINE_PLAIN_DATA_KEY_MARKER,
     computeContentPublicKeyFingerprint,
+    computeMachineOwnerEnvelopeFingerprintV1,
     encodePlainArtifactStoredContent,
     encodePlainMachineStoredContent,
     sealEncryptedDataKeyEnvelopeV1,
 } from '@happier-dev/protocol';
+import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import {
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+    EXTERNAL_ACTION_REVIEWED_CHILD_HEADER,
     createDeploymentEnvironmentContentArtifactIdV1,
     projectDeploymentPreparationAdmissionV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import {
     computeExternalActionRequestEnvelopeDigestV1,
     encodeExternalActionResolvedTargetV1,
+    encodeReviewedActionChildHttpProofV1,
     signExternalActionMachineRequestV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -35,6 +40,7 @@ import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
+import { createDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -310,6 +316,190 @@ describe('signed deployment preparation for a Team Project Source', () => {
                         recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(custodian.contentPublicKey!) }] });
                 expect(envelope.statusCode, 'key envelope on this invocation’s bindings candidate').toBe(200);
                 expect((await request('GET', `/v1/artifacts/${unrelated.body.id}/access/recipients`)).statusCode).toBe(401);
+            }
+        }, { authentication: 'real' });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('shares %s catalogApp Environment Create artifacts and post-commit bindings candidate under its root', async encryptionMode => {
+        const actionId = DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1;
+        const account = await db.account.create({ data: { encryptionMode,
+            ...(encryptionMode === 'e2ee' ? createSignedAccountContentBinding() : {}) } });
+        const custodian = await db.account.create({ data: { encryptionMode, ...createSignedAccountContentBinding() } });
+        const team = await db.team.create({ data: { name: 'Catalog Create Team' } });
+        const teamOwner = { kind: 'team' as const, teamId: team.id };
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: account.id, role: 'owner' }, { teamId: team.id, accountId: custodian.id, role: 'member' },
+        ] });
+        const wrapKey = (dataKey: Uint8Array, recipientPublicKey: Uint8Array) => privacyKit.encodeBase64(
+            sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey, randomBytes: nacl.randomBytes }));
+        const installationKey = nacl.sign.keyPair();
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        const machineDataKey = nacl.randomBytes(32);
+        const machineOwnerDek = encryptionMode === 'plain'
+            ? privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)
+            : sealEncryptedDataKeyEnvelopeV1({ dataKey: machineDataKey, recipientPublicKey: custodian.contentPublicKey!, randomBytes: nacl.randomBytes });
+        await db.machine.create({ data: { id: machineId, accountId: custodian.id, installationId,
+            installationPublicKey: new Uint8Array(installationKey.publicKey),
+            metadata: encryptionMode === 'plain'
+                ? encodePlainMachineStoredContent({ host: 'Team carrier', platform: 'linux',
+                    happyCliVersion: 'test', homeDir: '/tmp', happyHomeDir: '/tmp/happier' })
+                : privacyKit.encodeBase64(nacl.randomBytes(48)),
+            dataEncryptionKey: machineOwnerDek } });
+        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin',
+            createdByAccountId: custodian.id }), accessLevel: 'admin', machineId } });
+        if (encryptionMode === 'e2ee') {
+            await db.machineKeyEnvelope.create({ data: {
+                machineId, recipientAccountId: account.id,
+                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: machineDataKey, recipientPublicKey: account.contentPublicKey!, randomBytes: nacl.randomBytes }),
+                machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(machineOwnerDek),
+                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(account.contentPublicKey!),
+            } });
+        }
+        const source = await inTx(tx => createProjectSourceInTx(tx, account.id, { serverId, requestKey: randomUUID(),
+            name: 'Team catalog create destination', owner: teamOwner }));
+        if (!source.ok) throw new Error(source.error);
+        const publication = (id: string, kind = DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 as string) => {
+            const dataKey = nacl.randomBytes(32);
+            const body = ArtifactJsonCreateHttpInputV1Schema.parse({ id, kind,
+                header: encryptionMode === 'plain' ? encodePlainArtifactStoredContent({ kind: kind.slice('v1:other:'.length), title: '' })
+                    : privacyKit.encodeBase64(nacl.randomBytes(48)),
+                body: encryptionMode === 'plain'
+                    ? encodePlainArtifactStoredContent({
+                        body: kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1
+                            ? JSON.stringify(createDeploymentEnvironmentDetailV1().content)
+                            : '{}',
+                    })
+                    : privacyKit.encodeBase64(nacl.randomBytes(48)),
+                dataEncryptionKey: encryptionMode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : wrapKey(dataKey, account.contentPublicKey!) });
+            return { body, dataKey, storedBytes: { header: privacyKit.decodeBase64(body.header), body: privacyKit.decodeBase64(body.body),
+                dataEncryptionKey: privacyKit.decodeBase64(body.dataEncryptionKey) } };
+        };
+
+        const target = { kind: 'machine' as const, machineId };
+        const requestKey = randomUUID();
+        const mint = async (createRequestKey: string) => {
+            const requestId = randomUUID();
+            const input = { mode: 'apply' as const, serverId, projectSourceId: source.source.id, requestKey: createRequestKey,
+                name: 'Team catalog app', protection: 'nonProduction' as const, purpose: 'standard' as const,
+                deployerMode: 'managers' as const, controllerMachineId: machineId,
+                definition: { from: 'catalogApp' as const, templateRef: { sourceId: 'apps', itemId: 'web', version: '1',
+                    ref: { kind: 'content' as const, digest: `sha256:${'c'.repeat(64)}` } } },
+                firstTargetLink: { machines: [{ machineId, installationId }] } };
+            return auth.mintExternalActionExecutionAuthorization({
+                serverIdentityId: serverId, accountId: account.id, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
+                actionId, requestId, target, machineId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input }),
+                deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1(actionId, input),
+            }, { input });
+        };
+        const apply = await mint(requestKey);
+        const another = await mint(randomUUID());
+        const environmentArtifactId = createDeploymentPreparationContentArtifactIdV1(apply.binding, 'environment');
+        const runtimeLinkArtifactId = createDeploymentPreparationContentArtifactIdV1(apply.binding, 'runtimeLink');
+        const bindingsArtifactId = createDeploymentPreparationContentArtifactIdV1(apply.binding, 'bindings');
+        const otherBindingsArtifactId = createDeploymentPreparationContentArtifactIdV1(another.binding, 'bindings');
+        expect(otherBindingsArtifactId).not.toBe(bindingsArtifactId);
+
+        const otherBindings = publication(otherBindingsArtifactId);
+        await db.artifact.create({ data: { ...otherBindings.storedBytes, id: otherBindingsArtifactId, accountId: account.id,
+            kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } });
+
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            type RequestOptions = Readonly<{
+                authorization?: typeof apply;
+                effectActionId?: string;
+                reviewedChild?: Parameters<typeof encodeReviewedActionChildHttpProofV1>[0];
+            }>;
+            const request = (method: 'GET' | 'POST' | 'PUT', path: string, body?: object, options: RequestOptions = {}) => {
+                const authorization = options.authorization ?? apply;
+                const effectActionId = options.effectActionId ?? actionId;
+                const { reviewedChild } = options;
+                return app.inject({ method, url: path, ...(body === undefined ? {} : { payload: body }),
+                    headers: { ...currentAccountStoredContentCompatibilityHeaders,
+                        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+                        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                        ...(reviewedChild ? { [EXTERNAL_ACTION_REVIEWED_CHILD_HEADER]: encodeReviewedActionChildHttpProofV1(reviewedChild) } : {}),
+                        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                            authorizationToken: authorization.token, effectActionId, target,
+                            requestId: authorization.binding.requestId, installationId, method, path, body,
+                            ...(reviewedChild ? { reviewedChild } : {}), privateKey: installationKey.secretKey,
+                        }),
+                    } });
+            };
+            const grant = (artifactId: string, options: RequestOptions = {}) =>
+                request('PUT', `/v1/artifacts/${artifactId}/access/grants`,
+                    { artifactId, principal: teamOwner, accessLevel: 'admin' }, options);
+            const envelope = (artifactId: string, created: ReturnType<typeof publication>, options: RequestOptions = {}) =>
+                request('POST', `/v1/artifacts/${artifactId}/access/key-envelopes`, { artifactId,
+                    expectedDataEncryptionKey: created.body.dataEncryptionKey, recipientKeyEnvelopes: [{ recipientAccountId: custodian.id,
+                        encryptedDataKey: wrapKey(created.dataKey, custodian.contentPublicKey!),
+                        recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(custodian.contentPublicKey!) }] }, options);
+
+            // Before the Environment row exists, root access to the bindings candidate must be refused.
+            expect((await request('GET', `/v1/artifacts/${bindingsArtifactId}`)).statusCode,
+                'bindings candidate before Environment commit').toBe(401);
+
+            for (const [artifactId, kind] of [
+                [environmentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1],
+                [runtimeLinkArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1],
+            ] as const) {
+                const created = publication(artifactId, kind);
+                expect((await request('POST', '/v1/artifacts', created.body)).statusCode).toBe(200);
+                expect((await grant(artifactId)).statusCode).toBe(200);
+                if (encryptionMode === 'e2ee') {
+                    expect((await request('GET', `/v1/artifacts/${artifactId}`)).statusCode).toBe(200);
+                    const census = await request('GET', `/v1/artifacts/${artifactId}/access/recipients`);
+                    expect(census.statusCode).toBe(200);
+                    expect(ArtifactAccessRecipientCensusResponseV1Schema.parse(census.json()).recipients)
+                        .toContainEqual(expect.objectContaining({ recipientAccountId: custodian.id }));
+                    expect((await envelope(artifactId, created)).statusCode).toBe(200);
+                }
+            }
+
+            // Commit the Environment row so the bindings child can publish and share its candidate.
+            const createdEnvironment = await inTx(tx => createDeploymentEnvironmentInTx(tx, account.id, {
+                serverId, projectSourceId: source.source.id, requestKey, protection: 'nonProduction', purpose: 'standard',
+                deployerMode: 'managers', controllerMachineId: machineId,
+                contentArtifactId: environmentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1,
+                firstTargetLink: { contentArtifactId: runtimeLinkArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1,
+                    machines: [{ machineId, installationId }] },
+            }));
+            if (!createdEnvironment.ok) throw new Error(createdEnvironment.error);
+
+            const bindingsCreated = publication(bindingsArtifactId);
+            const reviewedChild = {
+                actionId: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, role: 'template.bindings',
+                inputDigest: computeActionInputApprovalDigestV1(DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, {
+                    serverId, environmentId: createdEnvironment.environmentId,
+                    expectedRevision: createdEnvironment.revision, set: [], remove: [],
+                }),
+            };
+            const bindingsChild = { effectActionId: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, reviewedChild };
+            expect((await request('POST', '/v1/artifacts', bindingsCreated.body, bindingsChild)).statusCode,
+                'bindings child create after Environment commit').toBe(200);
+            expect((await grant(bindingsArtifactId, bindingsChild)).statusCode,
+                'bindings child grant after Environment commit').toBe(200);
+            expect((await grant(bindingsArtifactId, { ...bindingsChild, authorization: another })).statusCode,
+                'another invocation cannot grant this bindings candidate').toBe(401);
+            expect((await request('GET', `/v1/artifacts/${otherBindingsArtifactId}`)).statusCode,
+                'another invocation’s bindings candidate refused under root').toBe(401);
+
+            if (encryptionMode === 'e2ee') {
+                // In E2EE mode, accountArtifactStore reads the bindings artifact and recipient census under the root action.
+                expect((await request('GET', `/v1/artifacts/${bindingsArtifactId}`)).statusCode,
+                    'bindings candidate GET under root after Environment commit').toBe(200);
+                const census = await request('GET', `/v1/artifacts/${bindingsArtifactId}/access/recipients`);
+                expect(census.statusCode, 'bindings candidate recipient census under root after Environment commit').toBe(200);
+                expect(ArtifactAccessRecipientCensusResponseV1Schema.parse(census.json()).recipients)
+                    .toContainEqual(expect.objectContaining({ recipientAccountId: custodian.id }));
+                expect((await request('GET', `/v1/artifacts/${otherBindingsArtifactId}/access/recipients`)).statusCode,
+                    'another invocation’s bindings recipient census refused under root').toBe(401);
+                expect((await envelope(bindingsArtifactId, bindingsCreated, bindingsChild)).statusCode,
+                    'bindings candidate key envelope under bindings child').toBe(200);
+                expect((await envelope(bindingsArtifactId, bindingsCreated, { ...bindingsChild, authorization: another })).statusCode,
+                    'another invocation cannot seal key envelope on this bindings candidate').toBe(401);
             }
         }, { authentication: 'real' });
     });

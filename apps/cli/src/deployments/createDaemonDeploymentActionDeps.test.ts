@@ -151,6 +151,7 @@ import { configuration } from '@/configuration';
 import { addServerProfile, adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
 import { resolveOwnServerDeploymentEnvironmentInstanceIdForHost } from './targets/ownServer/paths';
 import { projectDeploymentPreparationAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentPreparationAdmissionV1';
+import { createDeploymentPreparationContentArtifactIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 
 // Socket.IO is the network boundary; the pending observer and runner stay real.
 const pendingSocket = vi.hoisted(() => {
@@ -6883,4 +6884,201 @@ describe('installed deployment storage and target composition', () => {
         expect(acquisitions).toBe(3);
         expect(writes.mock.calls.filter(([url]) => !String(url).endsWith('/v1/artifacts/batch'))).toEqual([]);
     });
+
+    it.each(['deployments.environments.create', 'deployments.templates.instantiate'] as const)(
+        'publishes deterministic create-only content artifacts and Team grants for signed catalog %s',
+        async actionId => {
+            const serverHttpBaseUrl = 'https://team-catalog-create.test';
+            const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+            const credentials: StoredCredentials = { token, encryption: null };
+            const keys = tweetnacl.sign.keyPair();
+            const target = { kind: 'machine' as const, machineId: 'machine-a' };
+            vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
+                version: 1, installationId: 'installation-a', createdAt: 1,
+                publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+                privateKey: Buffer.from(keys.secretKey).toString('base64url'),
+            });
+            const source: RegistrySourceDescriptorV1 = { id: 'apps', title: 'Apps', format: 'happier-catalog', kinds: ['app'],
+                url: 'https://apps.test/catalog.json', enabled: true, addedAt: 1, origin: { kind: 'user' }, removable: true };
+            const app = DeploymentTemplateV1Schema.parse({ schemaVersion: 1, title: 'App', compose: {
+                document: JSON.stringify({ services: { app: { image: 'nginx:1' } } }), profiles: [], services: ['app'] },
+                variables: [], generatedSecrets: [], domains: [], volumes: [] });
+            const catalog = { schemaVersion: 1, apps: [{ itemId: 'app', app }] };
+            const registry = createRegistryHostV1({ host: 'node', readSources: async () => [source], http: {
+                getJson: async () => ({ ok: true, value: catalog, fetchedAt: 1 }),
+                getText: async () => { throw new Error('No text catalog input'); },
+                getBytes: async () => { throw new Error('No binary catalog input'); },
+            } });
+            const selected = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(await registry.execute('registries.items.read', {
+                sourceId: source.id, kind: 'app', itemId: 'app' })).item;
+            if (selected.payload.kind !== 'app') throw new Error('Expected canonical app selection');
+            const templateRef = { sourceId: source.id, itemId: 'app', version: selected.summary.version!, ref: selected.payload.ref };
+            const { origin: _origin, removable: _removable, ...sourceRow } = source;
+            const rows = PromptLibraryRowsListResponseV1Schema.parse({ status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({
+                key, revision: 1, content: key === 'registry-sources' ? { t: 'plain', v: { key,
+                    value: { v: 2, sources: [sourceRow], disabledSourceIds: [] } } } : null,
+            })) });
+            vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+                expect(String(url)).toBe(source.url);
+                return new Response(JSON.stringify(catalog), { status: 200 });
+            });
+
+            const detail = createDeploymentEnvironmentDetailV1();
+            const link = detail.targetLinks[0]!.targetLink;
+            detail.environment.id = 'created-env';
+            detail.environment.projectSourceId = 'source';
+            detail.environment.owner = { kind: 'team', teamId: 'source-team' };
+            detail.environment.controllerMachineId = target.machineId;
+            detail.environment.runtimeTargetLinkId = link.id;
+            link.members = [{ machineId: target.machineId, installationId: 'installation-a', state: 'active' }];
+
+            const documents = new Map<string, Record<string, unknown>>();
+            const createdArtifactIds: string[] = [];
+            const preCreateArtifactReads: string[] = [];
+            const grants = new Map<string, { principal: unknown; accessLevel: unknown }>();
+            let createdEnvironmentBody: Record<string, unknown> | undefined;
+
+            vi.spyOn(axios, 'request').mockImplementation(async request => {
+                const path = new URL(String(request.url)).pathname;
+                if (request.method === 'GET' && path === '/v1/projects/sources/source') return { status: 200,
+                    data: { ok: true, canManage: true, source: { id: 'source', revision: 6, name: 'Team Project',
+                        owner: { kind: 'team', teamId: 'source-team' }, audience: [], createdByAccountId: 'owner' } } };
+                if (request.method === 'GET' && path === '/v1/projects/source/deployment-defaults') return { status: 200,
+                    data: { ok: true, projectSourceId: 'source', sourceRevision: 6, revision: 0, content: null } };
+                if (request.method === 'POST' && path === '/v1/deployments/environments') {
+                    const body = isRecord(request.data) ? request.data : {};
+                    createdEnvironmentBody = body;
+                    detail.environment.contentArtifactId = String(body.contentArtifactId);
+                    detail.environment.contentHeaderVersion = Number(body.contentHeaderVersion);
+                    detail.environment.contentBodyVersion = Number(body.contentBodyVersion);
+                    if (isRecord(body.firstTargetLink)) {
+                        link.contentArtifactId = String(body.firstTargetLink.contentArtifactId);
+                        link.contentHeaderVersion = Number(body.firstTargetLink.contentHeaderVersion);
+                        link.contentBodyVersion = Number(body.firstTargetLink.contentBodyVersion);
+                    }
+                    return { status: 200, data: { ok: true, environmentId: detail.environment.id, projectSourceId: 'source',
+                        revision: detail.environment.revision } };
+                }
+                if (request.method === 'GET' && path === `/v1/deployments/environments/${detail.environment.id}`) return { status: 200,
+                    data: { ok: true, environment: detail.environment, secretScope: detail.secretScope, targetLinks: [link] } };
+                throw new Error(`Unexpected catalog create transport ${request.method} ${path}`);
+            });
+            vi.spyOn(axios, 'get').mockImplementation(async url => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/profile') return { status: 200, data: { id: 'owner' } };
+                if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+                if (path === '/v1/account/encryption/currentness') return { status: 200,
+                    data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+                if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+                if (path === '/v1/account/entity-rows/prompt-library') return { status: 200, data: rows };
+                if (path.startsWith('/v1/artifacts/')) {
+                    const id = decodeURIComponent(path.slice('/v1/artifacts/'.length));
+                    const row = documents.get(id);
+                    if (!row) {
+                        preCreateArtifactReads.push(id);
+                        return { status: 404, data: { error: 'not_found' } };
+                    }
+                    return { status: 200, data: row };
+                }
+                throw new Error(`Unexpected catalog create GET ${path}`);
+            });
+            vi.spyOn(axios, 'post').mockImplementation(async (url, value) => {
+                const path = new URL(String(url)).pathname;
+                if (path.endsWith('/execution-authorization/verify')) return { status: 200, data: { ok: true } };
+                expect(url).toBe(`${serverHttpBaseUrl}/v1/artifacts`);
+                const mutation = readCarrierMutation(value);
+                const id = String(mutation.id);
+                createdArtifactIds.push(id);
+                documents.set(id, { ...mutation, id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
+                    encryptionMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+                return { status: 200, data: { id, headerVersion: 1, bodyVersion: 1 } };
+            });
+            vi.spyOn(axios, 'put').mockImplementation(async (url, value) => {
+                const mutation = readCarrierMutation(value);
+                const artifactId = String(mutation.artifactId);
+                expect(url).toBe(`${serverHttpBaseUrl}/v1/artifacts/${artifactId}/access/grants`);
+                grants.set(artifactId, { principal: mutation.principal, accessLevel: mutation.accessLevel });
+                return { status: 200, data: { artifactId, ownerAccountId: 'owner', access: 'owner', changed: true,
+                    grants: [{ principal: mutation.principal, accessLevel: mutation.accessLevel, createdByAccountId: 'owner',
+                        createdAt: 1, display: { name: null } }] } };
+            });
+
+            const deps = createDaemonDeploymentActionDeps({ credentials, serverId: 'home', serverHttpBaseUrl,
+                machineId: target.machineId, resolveRequesterIdentity: resolveOwnerRequesterIdentity,
+                runtime: { async acquire() { throw new Error('Catalog create cannot run a workload'); } } });
+            const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps });
+
+            const createInput = actionId === 'deployments.environments.create'
+                ? DeploymentEnvironmentCreateIntentInputV1Schema.parse({
+                    mode: 'apply', serverId: 'home', projectSourceId: 'source', requestKey: 'team-catalog-create', name: 'App',
+                    controllerMachineId: target.machineId, buildMachineId: target.machineId, retainPreviousDeployments: 1,
+                    protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+                    definition: { from: 'catalogApp', templateRef },
+                    firstTargetLink: { machines: [{ machineId: target.machineId, installationId: 'installation-a' }] },
+                })
+                : undefined;
+            const templateInput = actionId === 'deployments.templates.instantiate'
+                ? DeploymentTemplateInstantiateInputV1Schema.parse({
+                    mode: 'apply', serverId: 'home', machineId: target.machineId, projectSourceId: 'source', templateRef,
+                    environment: { kind: 'create', name: 'App', requestKey: 'team-catalog-create', protection: 'nonProduction',
+                        purpose: 'standard', deployerMode: 'managers', controllerMachineId: target.machineId,
+                        buildMachineId: target.machineId, retainPreviousDeployments: 1 },
+                    target: { kind: 'new', installationId: 'installation-a' }, destination: { kind: 'stored' }, bindings: [],
+                })
+                : undefined;
+            const input = createInput ?? templateInput!;
+
+            const requestId = `signed-${actionId}`;
+            const envelope = { v: 1 as const, requestId, target, input };
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'catalog-admitted', binding: {
+                accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, admittedMachineRole: 'manage',
+                custodianAccountId: 'owner', machineId: target.machineId, installationId: 'installation-a',
+                serverIdentityId: 'home', actionId, requestId, target, accountEncryptionMode: 'plain',
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1(actionId, input),
+            } });
+            const expectedEnvironmentArtifactId = createDeploymentPreparationContentArtifactIdV1(authorization.binding, 'environment');
+            const expectedRuntimeLinkArtifactId = createDeploymentPreparationContentArtifactIdV1(authorization.binding, 'runtimeLink');
+
+            const custody = await prepareRequesterAccountActionContext({ authorization, purpose: { kind: 'external_action' },
+                machineId: target.machineId, installationId: 'installation-a', installationPrivateKey: keys.secretKey,
+                serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl, ownCredentials: credentials,
+                isCurrent: async () => true, createExecutor: () => executor });
+            if (!custody) throw new Error('Expected installed Account custody');
+            try {
+                const context: ActionExecutorContext = { ...ownerContext, surface: 'ui', actionCaller: { kind: 'host' },
+                    actionRequestId: requestId, runtimeAccountId: 'owner', serverId: 'home', serverIdentityId: 'home',
+                    externalActionTarget: target, originalActionEnvelope: envelope,
+                    externalActionExecutionAuthorization: custody.authorization };
+                const hostReviewedChild = createHostReviewedChildPortV1({ actionId, input, context, reviewAdmitted: true,
+                    plan: { children: [{ action: 'deployments.bindings.set', role: 'template.bindings' }] },
+                    policies: [{ action: 'deployments.bindings.set', role: 'template.bindings', surface: 'ui' }],
+                    execute: async () => ({ ok: true, result: { ok: true, environmentId: detail.environment.id,
+                        revision: detail.environment.revision + 1 } }) });
+                const result = createInput
+                    ? await deps.deploymentAction('deployments.environments.create', createInput, { ...context, hostReviewedChild })
+                    : await deps.deploymentTemplateInstantiate(templateInput!, { ...context, hostReviewedChild });
+
+                expect(result, JSON.stringify(result)).toMatchObject(actionId === 'deployments.environments.create'
+                    ? { ok: true, environmentId: detail.environment.id, projectSourceId: 'source' }
+                    : { kind: 'applied', environmentId: detail.environment.id });
+                // Both slots must be created via publication: 'create' (no readForUpdate GET before POST)
+                // with exact deterministic preparation artifact IDs bound to the signed invocation.
+                expect(preCreateArtifactReads).toEqual([]);
+                expect(createdArtifactIds).toEqual([expectedEnvironmentArtifactId, expectedRuntimeLinkArtifactId]);
+                expect(grants.size).toBe(2);
+                for (const artifactId of [expectedEnvironmentArtifactId, expectedRuntimeLinkArtifactId]) {
+                    expect(grants.get(artifactId)).toEqual({
+                        principal: { kind: 'team', teamId: 'source-team' }, accessLevel: 'admin',
+                    });
+                }
+                expect(createdEnvironmentBody).toMatchObject({
+                    contentArtifactId: expectedEnvironmentArtifactId,
+                    firstTargetLink: expect.objectContaining({ contentArtifactId: expectedRuntimeLinkArtifactId }),
+                });
+            } finally {
+                await custody.dispose();
+            }
+        },
+    );
 });

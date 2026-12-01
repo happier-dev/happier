@@ -1394,9 +1394,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         readEnvironment: targetHostReaders.readEnvironment,
         readCreationDefaultInputs,
         async createContent(content, kind, context, authority, slot) {
-            // A signed Template Apply root publishes create-only ids bound to its invocation.
+            // A signed Template Apply or Environment Create root publishes create-only ids bound to its invocation.
             const binding = context.externalActionExecutionAuthorization?.binding;
-            const artifactId = binding && deploymentPreparationOperationForActionV1(binding.actionId) === 'template'
+            const operation = binding ? deploymentPreparationOperationForActionV1(binding.actionId) : undefined;
+            const artifactId = binding && (operation === 'template' || operation === 'create')
                 ? createDeploymentPreparationContentArtifactIdV1(binding, slot) : undefined;
             const created = await atHome(() => createDeploymentArtifactForHost({ artifacts, owner: authority.owner,
                 ...(artifactId === undefined ? {} : { publication: 'create' as const }),

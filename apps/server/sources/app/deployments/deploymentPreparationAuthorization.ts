@@ -1810,7 +1810,7 @@ export async function readDeploymentCreateHttpPurposeInTx(tx: Tx, binding: Exter
         id: { not: environmentId! }, contentArtifactId: artifactId,
     }, select: { id: true } })) return null;
     return admit(await allowsTeamOwnerArtifactPreparationInTx(tx, binding, admission,
-        await readPreparationSourceOwnerInTx(tx, admission), artifactRoute, method, proof, childEffect));
+        await readPreparationSourceOwnerInTx(tx, admission), artifactRoute, method, proof, childEffect, environmentId));
 }
 
 function readDeploymentPreparationArtifactRoute(path: string): Readonly<{ artifactId: string; step: string | undefined }> | null {
@@ -1835,6 +1835,8 @@ async function isPreparationOutputArtifactIdInTx(tx: Tx, binding: ExternalAction
     if (admission.operation === 'template') return templateEnvironmentId !== null
         && artifactId === createDeploymentEnvironmentContentArtifactIdV1({ ...binding,
             actionId: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, environmentId: templateEnvironmentId });
+    if (admission.operation === 'create' && admission.catalogApp
+        && artifactId === createDeploymentPreparationContentArtifactIdV1(binding, 'bindings')) return templateEnvironmentId !== null;
     if (admission.operation !== 'create' || !admission.preview) return false;
     const links = await tx.deploymentTargetLink.findMany({ where: { environmentId: admission.preview.templateEnvironmentId },
         select: { id: true } });
