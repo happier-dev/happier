@@ -13,7 +13,7 @@ import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
 import { Icon } from '@/components/ui/icons/Icon';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { StatusDot } from '@/components/ui/status/StatusDot';
-import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_FOCUS_RING_V1, happierFocusRingStyle, isHappierFocusVisible, resolveHappierTabKeySelection, useHappierHitArea, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_FOCUS_RING_V1, happierFocusRingStyle, isHappierFocusVisible, resolveHappierTabKeySelection, useHappierHitArea, useHappierMaterialColorResolver, happierHoverPaintTransitionStyle } from '@happier-dev/plugin-ui/presentation';
 import { HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE, HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import { DETAILS_TAB_STRIP_METRICS as M } from '@/components/appShell/panes/details/header/detailsTabHeaderMetrics';
 import type { EntityDragItemV1, EntityDragKindV1, EntityDragScopeV1, EntityDropAdmissionV1, EntityDropEffectV1, EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
@@ -22,7 +22,7 @@ import { isSecondaryEntityRowControl, useEntityDragDomBinding, useEntityDropDomB
 import { TreeDropIndicatorLine } from '@/components/ui/treeDragDrop/ui/TreeDropIndicatorLine';
 import Animated, { useAnimatedStyle, useSharedValue, withSequence, withTiming } from 'react-native-reanimated';
 import { reanimatedMotionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
-import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { createEntityDragGestureAdapter, ENTITY_DRAG_ACTIVATION_DISTANCE_PX } from '@/components/ui/treeDragDrop/entityDragGestureAdapter';
 import { resolveTreeDropAutoscrollTarget } from '@/components/ui/treeDragDrop/autoscroll/useTreeDropAutoscroll';
@@ -229,16 +229,11 @@ const RAIL_CLOSE_LEADING_REACH_PX = Math.max(0, RAIL_TOUCH_PX - B.trailingSlotPx
  * paints past a tab's box.
  */
 const BAR_SCROLL_BLEED_PX = HAPPIER_FOCUS_RING_V1.widthPx + HAPPIER_FOCUS_RING_V1.gapPx;
-/** Web only: a closed tab's hover fill eases in and out; the open tab's fill applies at once. */
-const BAR_TAB_HOVER_PAINT = Platform.OS === 'web' ? {
-    transitionProperty: 'background-color',
-    transitionDuration: `${motionTokens.durationMs.hover}ms`,
-    transitionTimingFunction: motionTokens.easingCss.standard,
-// react-native-web transition style keys; React Native's ViewStyle does not declare them.
-} as unknown as ViewStyle : null;
 
 // Details lab 2 (`dl-strip`): tabs sit borderless on the strip; the open one takes the selection
-// fill, a preview tab reads in italics, a pinned tab shows its pin and an edited one its dot.
+// fill and primary ink (no weight change, so opening a tab never reflows the strip), a pinned tab
+// shows its pin and an edited one its dot. A preview tab needs no type cue: its hover pin control
+// already says it can be kept, and italics on the open tab read as shouting.
 const stylesheet = StyleSheet.create((theme) => ({
     tabsScroll: {
         flex: 1,
@@ -277,10 +272,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     tabLabelActive: {
         color: theme.colors.text.primary,
-        ...Typography.default('semiBold'),
-    },
-    tabLabelPreview: {
-        fontStyle: 'italic',
     },
     tabCopy: {
         flexShrink: 1,
@@ -767,7 +758,6 @@ function DocumentDetailsTabRow<T extends DocumentTabItem>(props: DocumentTabRowP
                         style={[
                             styles.tabLabel,
                             isActive ? styles.tabLabelActive : null,
-                            tab.isPreview ? styles.tabLabelPreview : null,
                         ]}
                         numberOfLines={1}
                     >
@@ -1302,8 +1292,9 @@ function DocumentBarTabRow<T extends DocumentTabItem>(props: DocumentTabRowProps
                 pinned ? [styles.barTabPinned, { width: props.rail ? RAIL_TOUCH_PX : props.heightPx }] : null,
                 props.active ? styles.barTabOpen : null,
                 hovered && !props.active ? styles.barTabHovered : null,
-                // Hover paints in and out on the hover curve; selecting a tab fills it at once.
-                !props.active ? BAR_TAB_HOVER_PAINT : null,
+                // A closed tab's hover takes the shared hover timing (in at once, out over the fade); selecting
+                // a tab fills it at once.
+                !props.active ? happierHoverPaintTransitionStyle(hovered, readReducedMotionPreference()) as ViewStyle | undefined : null,
                 props.active && !props.rail ? (props.emphasis === 'focused' ? styles.barTabOpenFocused : styles.barTabOpenUnfocused) : null,
                 props.rail ? [styles.railTab, props.active ? styles.railTabOpen : null] : null,
                 happierFocusRingStyle({ visible: focusVisible, color: theme.colors.border.focus }),
@@ -1367,7 +1358,6 @@ function DocumentBarTabRow<T extends DocumentTabItem>(props: DocumentTabRowProps
                             // A pane that is not focused keeps its open tab's name in secondary ink.
                             (props.active && (props.rail || props.emphasis === 'focused')) || hovered ? { color: theme.colors.text.primary } : null,
                             props.active ? styles.tabLabelActive : null,
-                            tab.isPreview ? styles.tabLabelPreview : null,
                             tab.isUnavailable ? styles.tabLabelUnavailable : null,
                             { flexShrink: 1 },
                         ]}

@@ -8,6 +8,7 @@ import {
     useHappierCollection,
     type CollectionAnatomy,
 } from '@happier-dev/plugin-ui';
+import { HappierText } from '@happier-dev/plugin-ui/presentation';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -35,6 +36,11 @@ const BUILTIN_MIN_WIDTH_PX = 320;
 const COMPLETE = { kind: 'complete' as const };
 const passThroughPageScroller = (children: React.ReactNode) => children;
 const builtinTitle = (row: BuiltinRow) => tLoose(row.entry.titleKey);
+const BUILTIN_CARD = {
+    description: (row: BuiltinRow) => (
+        <HappierText variant="body" tone="secondary" numberOfLines={1}>{tLoose(row.entry.descriptionKey)}</HappierText>
+    ),
+};
 
 /**
  * Built-in rows are projections of Protocol's catalog, never Account library records. They take the library's own
@@ -42,7 +48,14 @@ const builtinTitle = (row: BuiltinRow) => tLoose(row.entry.titleKey);
  * then "{n} steps · what it does". Run now and Choose a session… live on the built-in's own page, so a row carries
  * no action; pressing it opens that page.
  */
-export function WorkflowBuiltinsSection(props: Readonly<{ isVisible?: (id: string) => boolean }> = {}): React.ReactElement | null {
+export function WorkflowBuiltinsSection(props: Readonly<{
+    isVisible?: (id: string) => boolean;
+    /**
+     * The page's Table | Cards choice, so the one switch on the Workflows toolbar lays out every list under it: Table
+     * keeps the two-column catalog rows, Cards draws the built-ins as cards at the library's own card width.
+     */
+    cards?: Readonly<{ minCardWidth: number }> | null;
+}> = {}): React.ReactElement | null {
     const router = useRouter();
     const { isVisible } = props;
     // On the library home the built-ins narrow with the Workflow space and search (R8-7); none left, no section.
@@ -68,6 +81,8 @@ export function WorkflowBuiltinsSection(props: Readonly<{ isVisible?: (id: strin
         loadingGlyph: false,
         title: builtinTitle,
         description: (row) => tLoose(row.entry.descriptionKey),
+        // A built-in says what it does in one line in every layout (owner 2026-12-01): its page holds the rest.
+        card: BUILTIN_CARD,
         action: (row) => <RoundButton testID={`workflow-builtins:${row.entry.id}:start`} size="small" display="inverted"
             title={t('workflows.start.start')}
             onPress={() => router.push({ pathname: '/workflows/[id]', params: { id: row.entry.id, intent: 'run' } } as never)} />,
@@ -83,9 +98,10 @@ export function WorkflowBuiltinsSection(props: Readonly<{ isVisible?: (id: strin
         model={model}
         anatomy={anatomy}
         accessibilityLabel={t('workflows.page.blocks.builtin')}
-        presentation="list"
+        presentation={props.cards ? 'grid' : 'list'}
         detail="none"
         scroll="page"
+        {...(props.cards ? { minCardWidth: props.cards.minCardWidth } : {})}
         minListWidth={BUILTIN_MIN_WIDTH_PX}
         minDetailWidth={BUILTIN_MIN_WIDTH_PX}
         preferredListRatio={1}

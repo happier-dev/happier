@@ -10,7 +10,7 @@ import { useOptionalHappierUiAccessibility, useOptionalHappierUiPalette } from '
 import { HappierPressable, type HappierPressableStyleState } from '../presentation/interaction/Pressable.js';
 import {
   happierDiscretePressStyle,
-  happierPressTransitionStyle,
+  happierInteractionTransitionStyle,
 } from '../presentation/interaction/pressFeedback.js';
 import type { HappierPortableStyle } from '../presentation/portableTypes.js';
 import {
@@ -249,7 +249,7 @@ export function useButtonFace(variant: ButtonVariant, size: ButtonSize, disabled
       // The shared press vocabulary: a discrete control scales under the finger
       // (an opacity dip under reduced motion), eased on web.
       ...happierDiscretePressStyle(state.pressed && !state.disabled, reducedMotion),
-      ...happierPressTransitionStyle(state.pressed, ['transform', 'opacity'], reducedMotion),
+      ...happierInteractionTransitionStyle(state, ['transform', 'opacity'], reducedMotion),
     };
   };
   const renderContent = (

@@ -27,7 +27,7 @@ import {
 } from '../presentation/interaction/Menu.js';
 import { HAPPIER_TONE_COLOR_TOKEN, resolveHappierMarkColor, type HappierMarkColor, type HappierTextVariant, type HappierTone } from '../presentation/semantics.js';
 import { HappierStatusDot } from '../presentation/status/StatusDot.js';
-import { HAPPIER_PRESS_FEEDBACK_V1, happierPressTransitionStyle } from '../presentation/interaction/pressFeedback.js';
+import { HAPPIER_PRESS_FEEDBACK_V1, happierInteractionTransitionStyle } from '../presentation/interaction/pressFeedback.js';
 import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, happierFocusRingStyle } from '../presentation/interaction/focusVisible.js';
 import { settleHappierRaisedEdge } from '../presentation/layout/raisedEdge.js';
 import { HAPPIER_ICON_BUTTON_SIZE, HAPPIER_ICON_BUTTON_WELL_SIZE, resolveHappierIconButtonChrome } from '../presentation/interaction/iconButtonChrome.js';
@@ -379,7 +379,7 @@ function PopoverPresentation({
           ...(fieldTrigger ? { alignSelf: 'stretch', alignItems: 'stretch', ...HAPPIER_FOCUS_RING_DELEGATED_STYLE } : {}),
           ...(!fieldTrigger && iconOnly ? iconChrome(state).frame : {}),
           opacity: state.disabled ? 0.45 : state.pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1,
-          ...happierPressTransitionStyle(state.pressed, ['opacity']),
+          ...happierInteractionTransitionStyle(state, ['opacity']),
         })}
       >
         {segmentTrigger ? (

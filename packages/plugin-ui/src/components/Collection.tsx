@@ -88,7 +88,6 @@ import { HappierResizeHandle } from '../presentation/layout/resize/HappierResize
 import { useCollectionRailLabels, useCollectionRailSizing } from './collectionRailSizing.js';
 import { useHappierCollectionViewport, type HappierCollectionModel, type HappierCollectionViewport } from '../presentation/collection/useCollection.js';
 import { HappierPressable } from '../presentation/interaction/Pressable.js';
-import { HAPPIER_ICON_BUTTON_HIT_PAD } from '../presentation/interaction/iconButtonChrome.js';
 import type { HappierLayoutChangeEvent, HappierPortableStyle } from '../presentation/portableTypes.js';
 import { HappierText } from '../presentation/text/Text.js';
 import { useHappierLayoutTextAlign } from '../presentation/text/layoutTextAlign.js';
@@ -2028,12 +2027,13 @@ function ListCells<Item>(props: Readonly<{
           {field.control === true ? field.render(item) : <TableCellValue value={field.render(item)} tabular textStyle={secondLine} />}
         </View>
       ))}
-      {props.rule || props.divided ? (
+      {/* A directory parts its rows by spacing alone (S10): a rule under the text column stopped short of the row's own
+          action and split one row into two pieces. */}
+      {(props.rule || props.divided) && !props.directory ? (
         <CollectionListRowRule
           {...(props.rule ? {} : { followed: true })}
           // The row's text column: its content inset, then its glyph column and gap when it leads with one.
           startPx={(page ? pageRowInsetPx - 1
-            : props.directory ? DIRECTORY_ROW_INSET - 1
             : props.wrapTitle ? (props.ruledInsetPx !== null ? ruledPaddingPx : HAPPIER_PAGE_METRICS.headingOpticalInsetPx - 1)
             : catalog ? CATALOG_SIDE_INSET - 1 - HAPPIER_COLLECTION_LIST_METRICS.rowInset
             : TABLE.insetStart - 1)
@@ -2134,8 +2134,9 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
     <View style={tableSlot === null ? lineStyle : [lineStyle, tableSlot]} {...(geometry === 'table' && actions.accessory !== undefined
       ? { onLayout: (event: HappierLayoutChangeEvent) => { stage.reportAccessoryWidth(event.nativeEvent.layout.width); } } : {})}>
       {listAction === null ? null : <View style={stage.directoryRow !== null
-        // A directory's action: the accessory cell's end and the button's own hit padding make up the row's inset.
-        ? { marginRight: DIRECTORY_ROW_INSET - theme.spacing.medium - HAPPIER_ICON_BUTTON_HIT_PAD }
+        // A directory's action ends on the row's inset (the page text edge). It does not reach a hit pad further:
+        // a text action ("Start") has none, and its last letter was cut by the column's clip.
+        ? { marginRight: DIRECTORY_ROW_INSET - theme.spacing.medium }
         : stage.ruledInsetPx === null ? listActionStyle : { marginRight: stage.ruledInsetPx - theme.spacing.medium }}>{listAction}</View>}
       {beneath === null ? rowAccessory : null}
     </View>

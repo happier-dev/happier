@@ -18,7 +18,7 @@ import { HappierSpinner, iconMatchedSpinnerSize } from '../feedback/Spinner.js';
 import { HAPPIER_BUTTON_DISABLED_OPACITY, resolveHappierButtonChrome, useHappierButtonMaterial } from '../interaction/buttonChrome.js';
 import { HappierSurfaceGradientLayer } from '../layout/SurfaceGradientLayer.js';
 import { HappierPressable, type HappierPressableStyleState } from '../interaction/Pressable.js';
-import { happierDiscretePressStyle, happierPressTransitionStyle } from '../interaction/pressFeedback.js';
+import { happierDiscretePressStyle, happierInteractionTransitionStyle } from '../interaction/pressFeedback.js';
 import type { HappierFocusable, HappierPortableStyle } from '../portableTypes.js';
 import { HappierText } from '../text/Text.js';
 import { useHappierTypeRoleStyle } from '../text/typeRole.js';
@@ -206,7 +206,7 @@ export function HappierInputPickerButton(props: Readonly<{
     alignSelf: 'flex-start',
     opacity: state.disabled && !state.busy ? HAPPIER_BUTTON_DISABLED_OPACITY : 1,
     ...happierDiscretePressStyle(state.pressed && !state.disabled, reducedMotion),
-    ...happierPressTransitionStyle(state.pressed, ['transform', 'opacity'], reducedMotion),
+    ...happierInteractionTransitionStyle(state, ['transform', 'opacity'], reducedMotion),
   });
   return (
     <HappierPressable

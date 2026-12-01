@@ -28,6 +28,7 @@ import { withShortcut } from '@/keyboard/withShortcut';
 import { useActionTooltip, WebActionTooltip } from './ActionTooltip';
 import { HeldKeyboardCommandHint } from '@/components/ui/keyboard/KeyHint';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
+import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 
 const DEFAULT_SIZE = HAPPIER_ICON_BUTTON_SIZE;
 
@@ -239,7 +240,7 @@ export function IconButton(props: Readonly<{
     const chrome = (state: Readonly<{
         selected: boolean; hovered: boolean; pressed: boolean; focused: boolean; disabled: boolean;
     }>) => resolveHappierIconButtonChrome({
-        ...state, size, variant, selectedBackground: props.selectedBackground,
+        ...state, size, variant, selectedBackground: props.selectedBackground, reducedMotion: readReducedMotionPreference(),
         colors: fillColor === null ? {
             background: paintColor(theme.colors.surface.inset),
             border: theme.colors.border.default,

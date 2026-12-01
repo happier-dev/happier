@@ -1,18 +1,17 @@
 import * as React from 'react';
 import { StyleSheet, View, type View as ViewInstance } from 'react-native';
 
-import { AgentIcon } from '@/agents/registry/AgentIcon';
-import { getAgentPickerIconScale } from '@/agents/registry/registryUi';
+import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
 import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeForView';
 import { Text } from '@/components/ui/text/Text';
 import { ICON_LABEL_OPTICAL_NUDGE_STYLE } from '@/components/ui/icons/iconOpticalAlignment';
 import { AgentInputRailChip } from '@/components/sessions/agentInput/definitions/agentInputChipRowReach';
+import { AGENT_INPUT_CHIP_ICON_SIZE_PX } from '@/components/sessions/agentInput/definitions/agentInputChipIconMetrics';
 
-const AGENT_CHIP_LOGO_SLOT_SIZE = 16;
-const AGENT_CHIP_LOGO_SIZE = 16;
+// The mark takes the row's glyph slot, so it centres and sits on the label like the chips' glyphs beside it.
 const AGENT_CHIP_LOGO_SLOT_STYLE = {
-    width: AGENT_CHIP_LOGO_SLOT_SIZE,
-    height: AGENT_CHIP_LOGO_SLOT_SIZE,
+    width: AGENT_INPUT_CHIP_ICON_SIZE_PX,
+    height: AGENT_INPUT_CHIP_ICON_SIZE_PX,
     alignItems: 'center',
     justifyContent: 'center',
 } as const;
@@ -35,7 +34,6 @@ export function createAgentSelectionActionChip(params: Readonly<{
     onPress: () => void;
 }>): React.ReactNode {
     const testID = 'agent-input-agent-chip';
-    const iconScale = getAgentPickerIconScale(params.agentId);
     return (
         <AgentInputRailChip
             shortcutCommandId="session.model.choose"
@@ -48,19 +46,18 @@ export function createAgentSelectionActionChip(params: Readonly<{
             onPress={params.onPress}
             style={(pressed) => [params.chipStyle(pressed), styles.chip]}
         >
-            <View style={AGENT_CHIP_LOGO_SLOT_STYLE}>
-                {normalizeNodeForView(
-                    params.agentIdentityIcon ?? <AgentIcon
-                        agentId={params.agentId}
-                        size={AGENT_CHIP_LOGO_SIZE}
-                        color={params.tint}
-                        // Composed, not replaced: the brand scale is per-agent optical correction,
-                        // the translate is the shared text-baseline nudge every chip glyph gets.
-                        style={{ transform: [{ scale: iconScale }, ...ICON_LABEL_OPTICAL_NUDGE_STYLE.transform] }}
-                        testID="agent-input-agent-chip-logo"
-                    />,
-                )}
-            </View>
+            {params.agentIdentityIcon ? (
+                <View style={[AGENT_CHIP_LOGO_SLOT_STYLE, ICON_LABEL_OPTICAL_NUDGE_STYLE]}>{normalizeNodeForView(params.agentIdentityIcon)}</View>
+            ) : (
+                // The shared text-baseline nudge every chip glyph gets rides on the slot, for either mark.
+                <AgentGlyphSlotMark
+                    agentId={params.agentId}
+                    slotPx={AGENT_INPUT_CHIP_ICON_SIZE_PX}
+                    color={params.tint}
+                    style={ICON_LABEL_OPTICAL_NUDGE_STYLE}
+                    testID="agent-input-agent-chip-logo"
+                />
+            )}
             {params.showLabel ? (
                 <Text numberOfLines={1} style={[params.textStyle, styles.label]}>{params.label}</Text>
             ) : null}

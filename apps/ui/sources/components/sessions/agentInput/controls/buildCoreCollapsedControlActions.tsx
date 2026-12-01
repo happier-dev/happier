@@ -3,8 +3,8 @@ import type { AgentInputFolderChipState } from '../definitions/AgentInputFolderC
 import * as React from 'react';
 
 import { getAgentCore } from '@/agents/catalog/catalog';
-import { AgentIcon } from '@/agents/registry/AgentIcon';
-import { getAgentPickerIconScale } from '@/agents/registry/registryUi';
+import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
+import { AGENT_INPUT_MENU_ICON_SIZE_PX } from '../definitions/agentInputChipIconMetrics';
 import type { ActionListItem } from '@/components/ui/lists/ActionListSection';
 import { hapticsLight } from '@/components/ui/theme/haptics';
 import { t } from '@/text';
@@ -107,11 +107,10 @@ export function buildCoreCollapsedControlActions(opts: Readonly<{
             id: 'agent',
             label: resolvedEngineLabel,
             icon: opts.agentIdentityIcon ?? (
-                <AgentIcon
+                <AgentGlyphSlotMark
                     agentId={opts.agentId}
-                    size={16}
+                    slotPx={AGENT_INPUT_MENU_ICON_SIZE_PX}
                     color={opts.tint}
-                    style={{ transform: [{ scale: getAgentPickerIconScale(opts.agentId) }] }}
                     testID="agent-input-agent-action-logo"
                 />
             ),

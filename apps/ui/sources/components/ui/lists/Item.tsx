@@ -31,7 +31,8 @@ import { useItemDensityInputs, useSectionRowRole } from '@/components/ui/lists/u
 import { SafeIonicons } from '@/components/ui/icons/SafeIonicons';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
 import { RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
-import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, happierPageTextMetrics, resolveHappierFocusRingVisible, resolveHappierRowEndFadeStyle, useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, happierHoverPaintTransitionStyle, happierPageTextMetrics, resolveHappierFocusRingVisible, resolveHappierRowEndFadeStyle, useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
+import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import {
     ITEM_CHEVRON_SIZE,
@@ -2362,6 +2363,8 @@ function ItemRow(props: ItemProps & Readonly<{
         });
 
         return [
+            // The fill's shared hover timing: in at once under the pointer, out over the hover fade.
+            isWeb ? happierHoverPaintTransitionStyle(isHovered || pressed, readReducedMotionPreference()) : null,
             { backgroundColor: paintColor(backgroundColor), opacity: disabled && !explainsDisabled ? isCatalogRow ? HAPPIER_COLLECTION_LIST_METRICS.dimmedOpacity : DISABLED_OPACITY : 1 },
             isWeb && (disabled || loading) ? ({ cursor: 'not-allowed' } as any) : null,
             roundedCornersStyle,

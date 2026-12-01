@@ -11,7 +11,8 @@ import { buildActionRowAccessibilityLabel } from './actionRowAccessibility';
 import { ICON_LABEL_OPTICAL_NUDGE_STYLE } from '@/components/ui/icons/iconOpticalAlignment';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { ITEM_TITLE_MAX_LINES_WITHOUT_SUBTITLE } from './itemTextClamp';
-import { HappierOptionRow, useHappierMaterialColorResolver, type HappierFocusable, type HappierOptionRowControlProps, type HappierStyleProp } from '@happier-dev/plugin-ui/presentation';
+import { HappierOptionRow, happierHoverPaintTransitionStyle, useHappierMaterialColorResolver, type HappierFocusable, type HappierOptionRowControlProps, type HappierStyleProp } from '@happier-dev/plugin-ui/presentation';
+import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { resolveSelectableRowPaint } from './selectableRowPaint';
 
 
@@ -289,6 +290,8 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
         return [
         styles.row,
         rowVariantStyle,
+        // The fill's shared hover timing: in at once under the pointer, out over the hover fade.
+        happierHoverPaintTransitionStyle(isHovered || pressed, readReducedMotionPreference()),
         Platform.OS === 'web' && disabled ? ({ cursor: 'not-allowed' } satisfies React.CSSProperties) : null,
         { backgroundColor: paint.background.source.kind === 'fixed' ? paint.background.color : paintColor(paint.background.color), borderColor: paint.border.color },
         disabled ? styles.rowDisabled : null,

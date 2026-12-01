@@ -129,14 +129,15 @@ import {
     DEFAULT_AGENT_ID,
     type AgentId,
 } from '@/agents/catalog/catalog';
-import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { AgentGlyphSlotMark, AgentIcon } from '@/agents/registry/AgentIcon';
+import { resolveBrandMarkGlyphSlotPx } from '@/components/ui/icons/iconOpticalAlignment';
+import { AGENT_INPUT_CHIP_ICON_SIZE_PX } from './definitions/agentInputChipIconMetrics';
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
 import type { ResolvedAgentCatalogEntry } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 // From the registry rather than the catalog facade: this narrows an id the picker
 // supplied, which is the same check the send control's presentation resolver makes.
 import { isBundledAgentId } from '@/agents/registry/registryCore';
-import { getAgentPickerIconScale } from '@/agents/registry/registryUi';
 import { resolveProfileById } from '@/sync/domains/profiles/profileUtils';
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
@@ -2990,11 +2991,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         || props.agentType === props.agentCatalogIdentity.entry.qualifiedId
                     )
                         ? <AgentCatalogIdentityIcon {...props.agentCatalogIdentity} size={12} />
-                        : <AgentIcon
-                            agentId={props.agentType}
-                            size={12}
-                            style={{ transform: [{ scale: getAgentPickerIconScale(props.agentType) }] }}
-                        />
+                        : <AgentGlyphSlotMark agentId={props.agentType} slotPx={12} />
                 ),
             }
             : null
@@ -3293,10 +3290,10 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         // A named engine with no one Agent behind it (bulk compose's "Mixed") wears the control's own glyph,
         // never a default Agent's mark.
         if ((fixedEngine && !fixedEngineAgentId && !props.agentType) || props.engineUnselected === true) {
-            return <Icon name="sparkle" size={16} color={theme.colors.composer.chipTint} testID="agent-input-agent-chip-logo" />;
+            return <Icon name="sparkle" size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={theme.colors.composer.chipTint} testID="agent-input-agent-chip-logo" />;
         }
         if (engineChipMarkAgentId === null) {
-            return <AgentIcon agentId={null} size={16} color={theme.colors.composer.chipTint} testID="agent-input-agent-chip-logo" />;
+            return <AgentIcon agentId={null} size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={theme.colors.composer.chipTint} testID="agent-input-agent-chip-logo" />;
         }
         const identity = props.agentCatalogIdentity;
         if (identity) {
@@ -3306,7 +3303,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 return (
                     <AgentCatalogIdentityIcon
                         {...identity}
-                        size={16}
+                        size={resolveBrandMarkGlyphSlotPx(AGENT_INPUT_CHIP_ICON_SIZE_PX)}
                         color={theme.colors.composer.chipTint}
                         testID="agent-input-agent-chip-logo"
                     />
@@ -3318,15 +3315,18 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         );
         // A view row (Favorites) is where the popover opens, not what runs: the chip keeps the chosen Agent's mark.
         if (selectedOption?.view) {
-            return <AgentIcon agentId={engineChipMarkAgentId} size={16} color={theme.colors.composer.chipTint} testID="agent-input-agent-chip-logo" />;
+            return <AgentGlyphSlotMark agentId={engineChipMarkAgentId} slotPx={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={theme.colors.composer.chipTint} testID="agent-input-agent-chip-logo" />;
         }
         if (armedComposerTarget && (
             !armedComposerTarget.backendTargetKey
             || selectedOption?.id !== armedComposerTarget.backendTargetKey
         )) return undefined;
         return React.isValidElement<Record<string, unknown>>(selectedOption?.icon)
+            // A picker row's mark redrawn in the chip's glyph slot: `slotPx` for an Agent's own mark, `size` for a
+            // catalog identity mark, both through the one brand-mark sizing rule.
             ? React.cloneElement(selectedOption.icon, {
-                size: 16,
+                slotPx: AGENT_INPUT_CHIP_ICON_SIZE_PX,
+                size: resolveBrandMarkGlyphSlotPx(AGENT_INPUT_CHIP_ICON_SIZE_PX),
                 testID: 'agent-input-agent-chip-logo',
             })
             : undefined;

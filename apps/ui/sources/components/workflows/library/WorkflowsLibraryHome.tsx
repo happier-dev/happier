@@ -104,6 +104,8 @@ const AccountWorkflowRowsContext = React.createContext<AccountWorkflowRows | nul
 const LIBRARY_MIN_WIDTH_PX = 320;
 /** A workflow card holds its whole sentence (scene 8 D4): two cards to a row on a wide page, never three cramped ones. */
 const WORKFLOW_CARD_MIN_WIDTH_PX = 360;
+/** Cards lay out the built-ins too: the toolbar's one Table | Cards switch reaches every list on the page. */
+const BUILTIN_CARDS = { minCardWidth: WORKFLOW_CARD_MIN_WIDTH_PX } as const;
 const WORKFLOWS_COLLECTION_ID = 'workflows.library';
 
 type LibraryRowCommands = Readonly<{
@@ -418,7 +420,8 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                             rows={ownedDefinitions} lifetime={libraryView.lifetime} />
                         <WorkflowLibraryFreshness library={library} hasRows={library.definitions.length > 0} />
                         <AddressedAccountTriggersSlot />
-                        <WorkflowBuiltinsSection isVisible={libraryView.isVisible} />
+                        <WorkflowBuiltinsSection isVisible={libraryView.isVisible}
+                            cards={display.presentation === 'grid' ? BUILTIN_CARDS : null} />
                         {/* Secondary on a returning library: one compact row, the whole catalog one press away. */}
                         <WorkflowExamplesSection presentation="strip" />
                     </PageContentColumn>

@@ -43,6 +43,9 @@ export {
 export { HappierSurfaceStateFit } from './state/InfoState.js';
 // Host-only: custom controls such as the Bots rail share the discrete press feedback of plugin buttons.
 export { happierDiscretePressStyle } from './interaction/pressFeedback.js';
+// Host-only: the hover fill's timing (in at once, out over `hoverMs`) for core rows drawn on React Native's own
+// Pressable, and a control's press timing composed with it.
+export { happierHoverPaintTransitionStyle, happierInteractionTransitionStyle } from './interaction/pressFeedback.js';
 // Host-only: a tab bar shows the pressed tab before its owner builds the new surface (P03-TAB-SWITCH). Core bars and
 // the public Tabs draw through it; not part of the governed public plugin API.
 export { useHappierTabSelection } from './navigation/tabSelection.js';

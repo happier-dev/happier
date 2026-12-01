@@ -62,6 +62,46 @@ export function happierPressTransitionStyle(
   return transition as HappierPortableStyle;
 }
 
+type PressTransitionProperty = 'opacity' | 'transform' | 'background-color';
+
+/**
+ * Web-only: a control's press timing (`happierPressTransitionStyle`) and the shared hover paint timing in one
+ * transition, property by property. CSS keeps one `transition` per element, so a control that eases its press must
+ * list the hover fill beside it or its hover would snap both ways. The fill arrives at once while hovered (or
+ * pressed under the pointer) and fades over `HAPPIER_MOTION_V1.hoverMs` when the pointer leaves; reduced motion
+ * keeps it immediate both ways. A `background-color` the caller names as a press property keeps the press timing.
+ */
+export function happierInteractionTransitionStyle(
+  state: Readonly<{ pressed: boolean; hovered: boolean }>,
+  pressProperties: readonly PressTransitionProperty[],
+  reducedMotion = false,
+): HappierPortableStyle | undefined {
+  if (Platform.OS !== 'web') return undefined;
+  const pressMs = state.pressed ? HAPPIER_PRESS_FEEDBACK_V1.pressMs : HAPPIER_PRESS_FEEDBACK_V1.releaseMs;
+  const press = reducedMotion ? pressProperties.filter((property) => property !== 'transform') : pressProperties;
+  const hoverFade = !reducedMotion && !press.includes('background-color');
+  if (press.length === 0 && !hoverFade) return undefined;
+  const properties = hoverFade ? [...press, 'background-color'] : [...press];
+  const durations = properties.map((property, index) => (hoverFade && index === press.length
+    ? `${state.hovered || state.pressed ? 0 : HAPPIER_MOTION_V1.hoverMs}ms`
+    : `${pressMs}ms`));
+  const transition: WebTransitionStyle = {
+    transitionProperty: properties.join(', '),
+    transitionDuration: durations.join(', '),
+    transitionTimingFunction: HAPPIER_PRESS_FEEDBACK_V1.easingCss,
+  };
+  return transition as HappierPortableStyle;
+}
+
+/**
+ * Web-only: the hover fill's timing for a row or control that eases nothing else (Linear: highlight in at once,
+ * out over .15s). Every stateful `HappierPressable` already applies it; a row drawn on React Native's own
+ * Pressable (core `Item`, menu option rows) applies it beside its fill.
+ */
+export function happierHoverPaintTransitionStyle(hovered: boolean, reducedMotion = false): HappierPortableStyle | undefined {
+  return happierInteractionTransitionStyle({ pressed: false, hovered }, [], reducedMotion);
+}
+
 /**
  * The tactile press for a discrete control (a button): it scales, it does not
  * dim. Reduced motion keeps the acknowledgement as the standard opacity dip.

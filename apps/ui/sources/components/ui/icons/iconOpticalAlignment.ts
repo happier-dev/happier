@@ -26,3 +26,20 @@ export const ICON_LABEL_OPTICAL_NUDGE_PX = 0.7;
 export const ICON_LABEL_OPTICAL_NUDGE_STYLE: { transform: { translateY: number }[] } = {
     transform: [{ translateY: ICON_LABEL_OPTICAL_NUDGE_PX }],
 };
+
+/**
+ * How much of a glyph slot a brand mark (an Agent, provider or service logo) takes beside interface glyphs.
+ *
+ * Interface glyphs (Phosphor) keep their drawing inside a padded live area, so an 18 px chip glyph inks about
+ * 15.5-16.5 px (measured in the composer: shield 15 x 16.5, rocket 16 x 15.5). Brand artwork is trimmed to its box
+ * and mostly solid, so drawn at the slot size it inks the whole 18 px and reads a size larger than the glyphs
+ * beside it. Three quarters of the slot, before the mark's own optical scale (`pickerIconScale`, which only evens
+ * marks against each other), lands a solid mark on the glyphs' visual weight. `resolveBrandMarkGlyphSlotPx` is the
+ * one place that applies it (`AgentGlyphSlotMark` draws an Agent's mark through it).
+ */
+const BRAND_MARK_GLYPH_SLOT_RATIO = 0.75;
+
+/** The drawn size of a brand mark in a glyph slot of `slotPx`; `markScale` is the mark's own optical scale. */
+export function resolveBrandMarkGlyphSlotPx(slotPx: number, markScale = 1): number {
+    return Math.round(slotPx * BRAND_MARK_GLYPH_SLOT_RATIO * markScale);
+}

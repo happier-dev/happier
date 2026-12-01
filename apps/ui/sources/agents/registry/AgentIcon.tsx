@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { StyleProp, ImageStyle } from 'react-native';
+import type { StyleProp, ImageStyle, ViewStyle } from 'react-native';
 import { View } from 'react-native';
 import * as ReactNativeSvg from 'react-native-svg';
 import { useUnistyles } from 'react-native-unistyles';
@@ -8,7 +8,9 @@ import {
     getAgentIconSource,
     getAgentIconSvgXml,
     getAgentIconTintColor,
+    getAgentPickerIconScale,
 } from '@/agents/catalog/catalog';
+import { resolveBrandMarkGlyphSlotPx } from '@/components/ui/icons/iconOpticalAlignment';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SafeExpoImage } from '@/components/ui/media/SafeExpoImage';
 
@@ -114,5 +116,32 @@ export const AgentIcon = React.memo(function AgentIcon(props: AgentIconProps) {
             contentFit="contain"
             testID={testID}
         />
+    );
+});
+
+const GLYPH_SLOT_BOX_STYLE = { alignItems: 'center', justifyContent: 'center' } as const;
+
+/**
+ * An Agent's mark in an interface-glyph slot (a composer chip, a menu row's icon column): the slot keeps the
+ * glyphs' box, so the mark aligns with them, and the mark inks at their visual size rather than filling the box
+ * (`resolveBrandMarkGlyphSlotPx`, with the mark's own optical scale). The one place a mark beside glyphs is sized.
+ */
+export const AgentGlyphSlotMark = React.memo(function AgentGlyphSlotMark(props: Readonly<{
+    /** `null`: no Agent behind the control; the neutral glyph fills the slot like its neighbours. */
+    agentId: string | null;
+    /** The neighbouring glyphs' size: the slot's box. */
+    slotPx: number;
+    color?: string;
+    /** Applied to the slot (an optical nudge onto a label's ink), never to the mark's size. */
+    style?: StyleProp<ViewStyle>;
+    testID?: string;
+}>) {
+    const markPx = props.agentId === null
+        ? props.slotPx
+        : resolveBrandMarkGlyphSlotPx(props.slotPx, getAgentPickerIconScale(props.agentId));
+    return (
+        <View style={[{ width: props.slotPx, height: props.slotPx }, GLYPH_SLOT_BOX_STYLE, props.style]}>
+            <AgentIcon agentId={props.agentId} size={markPx} color={props.color} testID={props.testID} />
+        </View>
     );
 });

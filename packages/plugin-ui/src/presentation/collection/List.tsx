@@ -5,7 +5,6 @@ import { Dimensions, Platform, View, type TextStyle, type ViewStyle } from 'reac
 
 import {
   resolveHappierUiPalette,
-  useOptionalHappierUiAccessibility,
   useOptionalHappierUiPalette,
   useOptionalHappierUiTheme,
   useOptionalHappierUiTypography,
@@ -20,8 +19,7 @@ import { HappierSpinner } from '../feedback/Spinner.js';
 import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, happierFocusRingStyle } from '../interaction/focusVisible.js';
 import { HappierPressable } from '../interaction/Pressable.js';
 import { HappierTextActionEdgeContext } from '../interaction/textActionEdge.js';
-import { HAPPIER_PRESS_FEEDBACK_V1, happierPressTransitionStyle } from '../interaction/pressFeedback.js';
-import { HAPPIER_MOTION_V1 } from '../interaction/motion.js';
+import { HAPPIER_PRESS_FEEDBACK_V1, happierInteractionTransitionStyle } from '../interaction/pressFeedback.js';
 import { HappierDivider } from '../content/Foundation.js';
 import { HAPPIER_PAGE_METRICS, isHappierPageRowAccessoryStacked, isHappierPageRowNarrow } from '../layout/pageMetrics.js';
 import { resolveHappierViewportClass } from '../layout/viewportClass.js';
@@ -399,12 +397,6 @@ export function HappierList({
   );
 }
 
-const COLLECTION_ROW_FILL_TRANSITION = {
-  transitionProperty: 'background-color',
-  transitionDuration: `${HAPPIER_MOTION_V1.fastMs}ms`,
-  transitionTimingFunction: HAPPIER_MOTION_V1.standardEasingCss,
-} as ViewStyle;
-
 /** A catalog row beside a detail: its fill inset from the list's edges, at the catalog row radius (lab m:mcp). */
 const CATALOG_INSET_FILL_STYLE: ViewStyle = {
   // The row gives up its full-bleed width so both ends sit rowInset in.
@@ -751,7 +743,6 @@ export function HappierListItem({
   const cardFillsCell = useContext(HappierCardFillsCellContext);
   const cardCorner = useContext(HappierCardActionsCornerContext);
   const [actionsFocused, setActionsFocused] = useState(false);
-  const reducedMotion = useOptionalHappierUiAccessibility()?.reducedMotion === true;
   // Page and Collection rows with wrapping controls share the existing narrow
   // row measurement: controls move below rather than squeezing the label.
   const measuresPageRow = (pageSection !== null || collectionItem !== null) && accessoryWraps === true
@@ -1180,7 +1171,7 @@ export function HappierListItem({
         opacity: state.disabled && !state.busy
           ? catalogRow ? HAPPIER_COLLECTION_LIST_METRICS.dimmedOpacity : 0.5
           : state.pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle : 1,
-        ...happierPressTransitionStyle(state.pressed, ['opacity']),
+        ...happierInteractionTransitionStyle(state, ['opacity']),
       }) : collectionRow ? ({
         width: '100%',
         minWidth: 0,
@@ -1193,7 +1184,7 @@ export function HappierListItem({
         opacity: state.disabled && !state.busy
           ? catalogRow ? HAPPIER_COLLECTION_LIST_METRICS.dimmedOpacity : 0.5
           : state.pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle : 1,
-        ...happierPressTransitionStyle(state.pressed, ['opacity']),
+        ...happierInteractionTransitionStyle(state, ['opacity']),
       }) : ({
         width: '100%',
         minWidth: 0,
@@ -1212,7 +1203,7 @@ export function HappierListItem({
         opacity: state.disabled && !state.busy
           ? catalogRow ? HAPPIER_COLLECTION_LIST_METRICS.dimmedOpacity : 0.5
           : state.pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle : 1,
-        ...happierPressTransitionStyle(state.pressed, ['opacity']),
+        ...happierInteractionTransitionStyle(state, ['opacity']),
       }))}
     >
       {(state) => layered ? null : renderSemanticContent(state.busy, includeAccessory)}
@@ -1389,8 +1380,6 @@ export function HappierListItem({
         flexWrap: accessoryWraps ? 'wrap' : 'nowrap',
         minWidth: 0,
       } : undefined, collectionRow && resolvedTheme ? {
-        // The pointer's fill eases in at the fast step (web); selection lands at once.
-        ...(reducedMotion ? {} : COLLECTION_ROW_FILL_TRANSITION),
         // A filled surface takes the one radius base, as the group band above the rows does (owner 2026-11-10).
         borderRadius: HAPPIER_COLLECTION_LIST_METRICS.rowRadius,
         ...(collectionItem?.insetFill === true ? CATALOG_INSET_FILL_STYLE : null),

@@ -13,7 +13,7 @@ import { useHappierMaterialColorResolver } from '../layout/Surface.js';
 import type { HappierHitReach } from '../../environment/interactiveTarget.js';
 import {
   HAPPIER_PRESS_FEEDBACK_V1,
-  happierPressTransitionStyle,
+  happierInteractionTransitionStyle,
 } from '../interaction/pressFeedback.js';
 import type { HappierFocusable, HappierStyleProp, HappierGestureResponderEvent } from '../portableTypes.js';
 import { HappierText } from '../text/Text.js';
@@ -331,7 +331,7 @@ export function HappierTreeRow(props: HappierTreeRowProps) {
             : state.pressed
               ? HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle
               : 1,
-          ...happierPressTransitionStyle(state.pressed, ['opacity']),
+          ...happierInteractionTransitionStyle(state, ['opacity']),
         },
         props.style,
       ]}

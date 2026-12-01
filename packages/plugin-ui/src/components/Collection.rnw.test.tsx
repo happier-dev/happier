@@ -5238,6 +5238,8 @@ describe('a page-sized collection (scroll page)', () => {
     expect(lineOf('a')).not.toBeNull();
     expect(lineOf('a')).toBe(lineOf('b'));
     expect(lineOf('a')!.compareDocumentPosition(view.query('row:b')!) & Node.DOCUMENT_POSITION_CONTAINED_BY).toBeTruthy();
+    // A directory parts its rows by spacing: no row rule under a text column that stops short of the row's action.
+    expect(view.queryAll('happier-list-row-rule')).toHaveLength(0);
     const rowA = view.query('row:a')!;
     const rowB = view.query('row:b');
     act(() => { rowA.focus(); });

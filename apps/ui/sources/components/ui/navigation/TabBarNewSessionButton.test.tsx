@@ -148,7 +148,7 @@ describe('TabBarNewSessionButton', () => {
     // Owner 2026-11-11: the desktop sidebar's "+" is the phone's floating create button, not a restyled second
     // control. Only its frame's size differs (a fixed circle with no bar to measure); the glass, its shadow and
     // the glyph are the bar capsule's, and nothing inside the frame re-derives a size.
-    it('draws the desktop sidebar "+" as the bar capsule: same shadow and glyph, sized only on its frame', async () => {
+    it('draws the desktop sidebar "+" as the bar capsule at the compact control size: same glass and shadow, its glyph an icon button\'s of that size', async () => {
         const { TabBarNewSessionButton } = await import('./TabBarNewSessionButton');
         const capsule = async (element: React.ReactElement) => {
             const screen = await renderScreen(element);
@@ -165,8 +165,11 @@ describe('TabBarNewSessionButton', () => {
         const sidebar = await capsule(<TabBarNewSessionButton placement="sidebar" />);
         expect(sidebar.panel.shadowLevel).toBe(bar.panel.shadowLevel);
         expect(sidebar.panel.style).toBe(bar.panel.style);
-        expect(sidebar.glyphSize).toBe(bar.glyphSize);
-        expect(flatten(sidebar.panel.frameStyle)).toMatchObject({ width: 44, height: 44 });
+        const { HAPPIER_PAGE_METRICS } = await import('@happier-dev/plugin-ui/presentation');
+        const { resolveIconButtonGlyphSize } = await import('@/components/ui/icons/iconButtonGlyphSize');
+        const control = HAPPIER_PAGE_METRICS.controlHeightPx;
+        expect(sidebar.glyphSize).toBe(resolveIconButtonGlyphSize(control));
+        expect(flatten(sidebar.panel.frameStyle)).toMatchObject({ width: control, height: control });
     });
 
     // Owner 2026-11-16: on light, a white rim reads as a ring wherever the glass stands on anything but white (the

@@ -1,10 +1,11 @@
 import * as React from 'react';
 import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { GlassPanel } from '@/components/ui/glass/GlassPanel';
 import { Icon } from '@/components/ui/icons/Icon';
+import { resolveIconButtonGlyphSize } from '@/components/ui/icons/iconButtonGlyphSize';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { DeferredAnchoredTooltip } from '@/components/ui/overlays/DeferredAnchoredTooltip';
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
@@ -35,8 +36,13 @@ import { usePageCreateAction } from '@/components/navigation/mobile/chrome/pageC
  * size it by), plus a tooltip naming it and its keyboard shortcut.
  */
 
-/** The sidebar placement's circle: a comfortable pointer target that stays small over the list. */
-const SIDEBAR_DIAMETER_PX = 44;
+/**
+ * The sidebar placement's circle: the page control height, the size of every other compact control in the
+ * column (owner 2026-12-01: the 44 px circle read as a phone control on a desktop list). Its glyph is the one an
+ * icon button of that size draws.
+ */
+const SIDEBAR_DIAMETER_PX = HAPPIER_PAGE_METRICS.controlHeightPx;
+const SIDEBAR_GLYPH_PX = resolveIconButtonGlyphSize(SIDEBAR_DIAMETER_PX);
 /** How far the sidebar's "+" floats in from the list's bottom-right corner. */
 export const SIDEBAR_NEW_SESSION_INSET_PX = 12;
 /** The height the sidebar's "+" occupies at the list's foot; anything docked there rides above it. */
@@ -86,6 +92,8 @@ function FloatingCreateCapsule(props: Readonly<{
     accessibilityLabel: string;
     onPress: (event?: unknown) => void;
     frameStyle: StyleProp<ViewStyle>;
+    /** The glyph size; the bar's capsule takes the tab bar's, the sidebar's circle its own control's. */
+    iconSize?: number;
     onFocusChange?: (focused: boolean) => void;
     preload?: () => void;
 }>) {
@@ -107,7 +115,7 @@ function FloatingCreateCapsule(props: Readonly<{
                     focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
                 ]}
             >
-                <Icon name="plus" size={metrics.iconSize} color={theme.colors.text.primary} />
+                <Icon name="plus" size={props.iconSize ?? metrics.iconSize} color={theme.colors.text.primary} />
             </HappierPressable>
         </GlassPanel>
     );
@@ -144,6 +152,7 @@ export const TabBarNewSessionButton = React.memo(function TabBarNewSessionButton
             onPress={handlePress}
             preload={NewSessionScreenEntry.preload}
             frameStyle={sidebar ? styles.sidebarCapsule : styles.capsule}
+            {...(sidebar ? { iconSize: SIDEBAR_GLYPH_PX } : {})}
             onFocusChange={sidebar ? setFocused : undefined}
         />
     );

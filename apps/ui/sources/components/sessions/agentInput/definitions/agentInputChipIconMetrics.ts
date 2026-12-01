@@ -8,10 +8,10 @@ import { ICON_LABEL_OPTICAL_NUDGE_STYLE } from '@/components/ui/icons/iconOptica
  * Phosphor migration snapped both onto the nearest scale step, which silently shrank the 18s and made
  * the whole row read smaller than it had.
  *
- * 18 is deliberately between {@link ICON_SIZE.sm} and {@link ICON_SIZE.md}: the chip row already has a
- * fixed optical anchor in the agent brand logo, which renders at ~18 in this row (a 16 slot times its
- * per-brand scale). Matching that anchor makes the row uniform, which the shared scale cannot express
- * without adding a step that would reopen 16/18/20 drift everywhere else.
+ * 18 is deliberately between {@link ICON_SIZE.sm} and {@link ICON_SIZE.md}: it keeps the row's established
+ * glyph weight, which the shared scale cannot express without adding a step that would reopen 16/18/20 drift
+ * everywhere else. The Agent's brand mark takes this slot too and inks at the glyphs' visual size
+ * (`AgentGlyphSlotMark`), rather than filling it.
  */
 export const AGENT_INPUT_CHIP_ICON_SIZE_PX = 18;
 

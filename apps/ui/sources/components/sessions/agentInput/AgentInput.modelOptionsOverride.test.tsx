@@ -6,6 +6,8 @@ import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/pane
 import { buildAgentUniverseBackendTargetKey } from '@/agents/catalog/agentUniverse';
 import { installAgentInputCommonModuleMocks } from './agentInputTestHelpers';
 import { settingsDefaults, type Settings } from '@/sync/domains/settings/settings';
+import { resolveBrandMarkGlyphSlotPx } from '@/components/ui/icons/iconOpticalAlignment';
+import { AGENT_INPUT_CHIP_ICON_SIZE_PX } from './definitions/agentInputChipIconMetrics';
 
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -1570,10 +1572,12 @@ describe('AgentInput (modelOptionsOverride)', () => {
         expect(findTestInstanceByTypeContainingText(agentChip, 'Text', 'Session Model')).toBeTruthy();
         expect(findTestInstanceByTypeContainingText(agentChip, 'Text', 'agents.codex')).toBeUndefined();
 
+        // A brand mark inks at the chip glyphs' visual size inside their slot, not across the whole slot.
         const logo = screen.findByTestId('agent-input-agent-chip-logo');
         expect(logo?.type).toBe('SvgXml');
-        expect(logo?.props.width).toBe(16);
-        expect(logo?.props.height).toBe(16);
+        expect(logo?.props.width).toBe(resolveBrandMarkGlyphSlotPx(AGENT_INPUT_CHIP_ICON_SIZE_PX));
+        expect(logo?.props.width).toBeLessThan(AGENT_INPUT_CHIP_ICON_SIZE_PX);
+        expect(logo?.props.height).toBe(logo?.props.width);
     });
 
     it('applies provider picker icon scale to the engine chip logo', async () => {
@@ -1599,9 +1603,9 @@ describe('AgentInput (modelOptionsOverride)', () => {
 
         const logo = screen.findByTestId('agent-input-agent-chip-logo');
         expect(logo?.type).toBe('SvgXml');
-        expect(logo?.props.width).toBe(16);
-        expect(logo?.props.height).toBe(16);
-        expect(logo?.props.style.transform).toContainEqual({ scale: 0.9 });
+        expect(logo?.props.width).toBe(resolveBrandMarkGlyphSlotPx(AGENT_INPUT_CHIP_ICON_SIZE_PX, 0.9));
+        expect(logo?.props.width).toBeLessThan(resolveBrandMarkGlyphSlotPx(AGENT_INPUT_CHIP_ICON_SIZE_PX));
+        expect(logo?.props.height).toBe(logo?.props.width);
     });
 
     it('reuses non-Pi picker-row scaling for the engine chip logo', async () => {
@@ -1627,9 +1631,9 @@ describe('AgentInput (modelOptionsOverride)', () => {
 
         const logo = screen.findByTestId('agent-input-agent-chip-logo');
         expect(logo?.type).toBe('SvgXml');
-        expect(logo?.props.width).toBe(16);
-        expect(logo?.props.height).toBe(16);
-        expect(logo?.props.style.transform).toContainEqual({ scale: 0.9 });
+        expect(logo?.props.width).toBe(resolveBrandMarkGlyphSlotPx(AGENT_INPUT_CHIP_ICON_SIZE_PX, 0.9));
+        expect(logo?.props.width).toBeLessThan(resolveBrandMarkGlyphSlotPx(AGENT_INPUT_CHIP_ICON_SIZE_PX));
+        expect(logo?.props.height).toBe(logo?.props.width);
     });
 
     it('renders an external engine chip through the exact machine-qualified catalog identity', async () => {

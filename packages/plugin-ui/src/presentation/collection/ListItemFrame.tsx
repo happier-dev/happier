@@ -2,6 +2,8 @@ import { createContext, useContext, useState, type ComponentProps, type ReactEle
 import { View } from 'react-native';
 
 import type { HappierStyleProp } from '../portableTypes.js';
+import { useOptionalHappierUiAccessibility } from '../../environment/context.js';
+import { happierHoverPaintTransitionStyle } from '../interaction/pressFeedback.js';
 import { HappierRowActionRevealSlot } from './RowActionRevealSlot.js';
 
 const RowInteractionContext = createContext<Readonly<{ hovered: boolean; actionsRevealed: boolean | null; trailingValueHidden: boolean }>>({
@@ -19,6 +21,7 @@ export function ListItemFrame({ hoverEnabled, hoverFill, restingFill, actionsRev
     overrideStyle?: HappierStyleProp;
   }>): ReactElement {
   const [hovered, setHovered] = useState(false);
+  const reducedMotion = useOptionalHappierUiAccessibility()?.reducedMotion === true;
   return <RowInteractionContext.Provider value={{
     hovered,
     trailingValueHidden: replaceTrailingValue && (actionsRevealed === true || hovered),
@@ -30,6 +33,8 @@ export function ListItemFrame({ hoverEnabled, hoverFill, restingFill, actionsRev
     } : {})} style={[
       props.style,
       restingFill === undefined ? undefined : { backgroundColor: hovered && hoverFill !== undefined ? hoverFill : restingFill },
+      // The pointer's fill: in at once, out over the shared hover fade; selection follows the same timing.
+      restingFill === undefined ? undefined : happierHoverPaintTransitionStyle(hovered, reducedMotion),
       overrideStyle,
     ]} />
   </RowInteractionContext.Provider>;

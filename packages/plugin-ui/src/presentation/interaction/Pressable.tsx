@@ -12,6 +12,8 @@ import {
 import { useOptionalPluginUiPresentationHost } from '../../presentationHost/context.js';
 import type { HappierHitReach } from '../../environment/interactiveTarget.js';
 import { useHappierHitArea } from './hitArea.js';
+import { useOptionalHappierUiAccessibility } from '../../environment/context.js';
+import { happierHoverPaintTransitionStyle } from './pressFeedback.js';
 import { isHappierFocusVisible } from './focusVisible.js';
 import { useHappierFocusableRef } from './focusRef.js';
 import type {
@@ -316,6 +318,7 @@ export function HappierPressable({
   const [pendingPress, setPendingPress] = useState(false);
   const [pressed, setPressed] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const reducedMotion = useOptionalHappierUiAccessibility()?.reducedMotion ?? false;
   const [focused, setFocused] = useState(false);
   // Web: losing focus commits after the focus move has settled. A focus-dependent overlay (a
   // tooltip, its anchor) that unmounted inside the blur event removed nodes while the document's
@@ -515,7 +518,10 @@ export function HappierPressable({
         focused: Platform.OS === 'web' ? focused : web.focused === true || focused,
         pressed: pressState.pressed,
       };
-      return style(styleState);
+      // The hover fill's shared timing (in at once, out over `hoverMs`) comes first, so a control that eases its
+      // press composes both through `happierInteractionTransitionStyle` and its transition wins.
+      const hoverPaint = happierHoverPaintTransitionStyle(styleState.hovered || styleState.pressed, reducedMotion);
+      return hoverPaint === undefined ? style(styleState) : [hoverPaint, style(styleState)];
     }
     // Native Unistyles accepts an omitted static style, but enumerates null.
     // Callers may legitimately have no chrome (for example a delegated ring).

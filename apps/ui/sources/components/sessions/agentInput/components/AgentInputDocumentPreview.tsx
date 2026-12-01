@@ -5,7 +5,7 @@ import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayout
 import { resolveAgentInputActionBarLayout, type AgentInputActionBarLayout } from '@/components/sessions/agentInput/layout/actionBarLogic';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -105,8 +105,8 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
   },
   engineMark: {
-    width: 16,
-    height: 16,
+    width: AGENT_INPUT_CHIP_ICON_SIZE_PX,
+    height: AGENT_INPUT_CHIP_ICON_SIZE_PX,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -306,11 +306,12 @@ export const AgentInputDocumentPreview = React.memo(
           styles.engineChip,
         ]}
       >
-        <View style={styles.engineMark}>
-          {props.engine.icon ?? (
-            <AgentIcon agentId={props.engine.agentId} size={16} color={tint} />
-          )}
-        </View>
+        {props.engine.icon ? (
+          <View style={styles.engineMark}>{props.engine.icon}</View>
+        ) : (
+          <AgentGlyphSlotMark agentId={props.engine.agentId} slotPx={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={tint}
+            style={AGENT_INPUT_CHIP_ICON_STYLE} />
+        )}
         {showLabels ? (
           <Text numberOfLines={1} style={[textStyle, styles.engineLabel]}>
             {props.engine.label}

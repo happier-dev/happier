@@ -21,6 +21,7 @@ import { CollectionSpaceSwipeTitle, CollectionSpaceSwipeZone, useCollectionSpace
 import { useIsTablet } from '@/utils/platform/responsive';
 import { usePhoneTabNavRow } from '@/components/navigation/shell/phoneTabNavRow';
 import { SessionListMainScreenHead } from './SessionListMainScreenHead';
+import { useTabBarNewSessionPress } from '@/components/ui/navigation/TabBarNewSessionButton';
 import { sessionListSubjectCopyKey } from '../sessionListViewEmptyStateModel';
 import type { SessionListViewFilters } from './sessionListViewFilters';
 
@@ -228,6 +229,7 @@ const SessionListColumnChrome = React.memo(function SessionListColumnChrome(
     const handleSpaceSwipe = React.useCallback((direction: -1 | 1) => spaceSwipeCommit?.(direction), [spaceSwipeCommit]);
     const spaceSwipeTrack = useCollectionSpaceSwipeTrack();
     const headerControl = useHeaderControlMetrics(SESSION_LIST_HEADER_CONTROL);
+    const openNewSession = useTabBarNewSessionPress();
     const columnControls = (
         <>
             {props.presentation === 'runs' || !layoutSegmentFits ? null : <View testID="session-list-layout-slot" onLayout={handleLayoutSegmentLayout}>
@@ -251,6 +253,22 @@ const SessionListColumnChrome = React.memo(function SessionListColumnChrome(
                 placement="bottom"
                 serverId={props.organizationServerId}
             />}
+            {props.presentation === 'runs' ? null : (
+                // The column's create control, as every column header ends (Workflows' "+"): the same new-session
+                // entry as the "+" at the list's foot, one press from the top of the list.
+                <IconButton
+                    testID="session-list-new-session"
+                    accessibilityLabel={t('newSession.title')}
+                    tooltip={t('newSession.title')}
+                    shortcutCommandId="session.new"
+                    variant="plain"
+                    size={headerControl.sizePx}
+                    iconSize={headerControl.glyphPx}
+                    interactiveTargetGapPx={SESSION_LIST_COLUMN_METRICS.iconButtonGapPx}
+                    iconName="plus"
+                    onPress={openNewSession}
+                />
+            )}
         </>
     );
     return (

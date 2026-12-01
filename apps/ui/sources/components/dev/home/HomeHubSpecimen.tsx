@@ -263,7 +263,7 @@ function useCreateFixtureBadge(frame: HomeCreateFixtureFrame | null | undefined,
  * chip asks "Run on…" and opens the real picker with no machine groups (Create in the cloud · Use one you have),
  * no folder chip, and no suggestions (Home's `none`: nothing could run yet). Typing stays local to this fixture.
  */
-function FirstRunComposer(props: Readonly<{ create?: HomeCreateFixtureFrame | null; createProvider?: string | null }>) {
+function FirstRunComposer(props: Readonly<{ create?: HomeCreateFixtureFrame | null; createProvider?: string | null; agent?: string | null }>) {
     const [value, setValue] = React.useState(props.create ? CREATE_PROMPT : '');
     const serverId = useResolvedActiveServerSelection().activeServerId;
     // The Home a created machine joins is named by its identity, as the badge's Join stage reads it.
@@ -300,7 +300,7 @@ function FirstRunComposer(props: Readonly<{ create?: HomeCreateFixtureFrame | nu
                     placeholder={t('session.inputPlaceholder')}
                     autocompleteKinds={[]}
                     autocompleteSuggestions={noComposerSuggestions}
-                    agentType="claude"
+                    agentType={props.agent ?? "claude"}
                     onAgentClick={NEVER_OPENS}
                     permissionMode="default"
                     onPermissionModeChange={NEVER_OPENS}
@@ -375,7 +375,7 @@ function ShowcaseCard(props: Readonly<{ id: string; testID: string; size?: Widge
     );
 }
 
-export function HomeHubSpecimen(props: Readonly<{ machines: boolean; firstRun?: boolean; showcase?: boolean; voice?: VoiceSetupFixtureFrame | null; brief?: boolean; create?: HomeCreateFixtureFrame | null; createProvider?: string | null }>) {
+export function HomeHubSpecimen(props: Readonly<{ machines: boolean; firstRun?: boolean; showcase?: boolean; voice?: VoiceSetupFixtureFrame | null; brief?: boolean; create?: HomeCreateFixtureFrame | null; createProvider?: string | null; agent?: string | null }>) {
     const { theme } = useUnistyles();
     const phone = !useIsTablet();
     const service = useJourneyAccountService();
@@ -435,7 +435,7 @@ export function HomeHubSpecimen(props: Readonly<{ machines: boolean; firstRun?: 
                     }
                     switch (section.id) {
                         case 'start':
-                            return <React.Fragment key={section.id}>{firstRunWorld ? <FirstRunComposer create={props.create} createProvider={props.createProvider} /> : <HubComposerSection suggestions="tiles" />}</React.Fragment>;
+                            return <React.Fragment key={section.id}>{firstRunWorld ? <FirstRunComposer create={props.create} createProvider={props.createProvider} agent={props.agent ?? null} /> : <HubComposerSection suggestions="tiles" />}</React.Fragment>;
                         case 'attention':
                             // Nothing needs a person who has nothing running yet: the section draws nothing, as on Home.
                             return firstRunWorld ? null : <React.Fragment key={section.id}><HubAttentionList items={labAttention(theme.colors.text.secondary)} /></React.Fragment>;
