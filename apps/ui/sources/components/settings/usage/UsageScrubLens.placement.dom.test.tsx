@@ -63,7 +63,7 @@ const ROWS = Array.from({ length: 8 }, (_, index) => ({
 }));
 
 describe('the scrub lens placement', () => {
-  it.each(['held', 'passive'] as const)('describes the %s scrub surface with its lens and clears it when scrolling outside the viewport', async mode => {
+  it.each(['held', 'passive', 'held by tapping after hover'] as const)('describes the %s scrub surface with its lens and clears it when scrolling outside the viewport', async mode => {
     const { serveActionHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
     const { installLocalStorageMock } = await import('@/auth/storage/tokenStorage.web.testHelpers');
     const storage = installLocalStorageMock();
@@ -93,6 +93,20 @@ describe('the scrub lens placement', () => {
       });
       await vi.waitFor(() => expect(document.querySelector('[data-testid="scroll-plot-lens"]')).not.toBeNull());
       const trigger = document.querySelector('[data-testid="scroll-plot"]')!;
+      if (mode === 'held by tapping after hover') {
+        // Feed the platform tap callback only if the plot received the real DOM pointer-down.
+        const acceptTap = vi.fn();
+        trigger.addEventListener('pointerdown', acceptTap, { once: true });
+        await act(async () => {
+          trigger.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }));
+          if (acceptTap.mock.calls.length > 0) {
+            gestureBoundary.current!.gestures[1].gestures[1].__handlers.onEnd!({ x: 20 });
+          }
+          gestureBoundary.current!.gestures[0].__handlers.onFinalize!({ x: 20 });
+        });
+        expect(document.querySelector('[data-testid="scroll-plot-lens"]'),
+          'the plot tap holds the bucket after hover finishes').not.toBeNull();
+      }
       const describedBy = trigger.getAttribute('aria-describedby');
       expect(describedBy).toBeTruthy();
       const tooltip = document.getElementById(describedBy!);

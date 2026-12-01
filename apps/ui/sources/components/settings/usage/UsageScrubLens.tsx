@@ -345,6 +345,7 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
   const commandsRef = React.useRef(commands);
   commandsRef.current = commands;
   const gesture = React.useMemo(() => createScrubGesture(layoutRef, lastIndexRef, commandsRef), []);
+  const plotRef = React.useRef<View>(null);
   const anchorX =
     shownIndex !== null ? cellCenter(shownIndex, layout) : 0;
   // The crosshair anchors the lens. Each bucket is a new anchor, so the popover re-places beside it.
@@ -357,6 +358,7 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
     // Web: the page keeps its vertical scroll over the plot; a held horizontal drag is the scrub.
     <GestureDetector gesture={gesture} touchAction="pan-y">
       <View
+        ref={plotRef}
         testID={testID}
         aria-describedby={content ? tooltipId : undefined}
         style={[styles.container, style]}
@@ -384,11 +386,12 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
             <Popover
               open
               anchorRef={crosshairRef}
+              interactionBoundaryRef={plotRef}
               backdrop={false}
               passive={!held}
               dismissWhenAnchorHidden={localSelectionActive}
               onRequestClose={localSelectionActive ? () => { void commands.invoke('dismiss'); } : undefined}
-              // A held lens lets go on Escape or a press anywhere else; that press still lands (a bucket holds anew).
+              // A press outside the plot lets go and still reaches its target.
               {...(held ? { consumeOutsidePointerDown: false } : {})}
               placement={phone ? 'bottom' : 'right'}
               gap={LENS_GAP}
