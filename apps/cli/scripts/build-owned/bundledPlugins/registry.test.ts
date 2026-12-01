@@ -44,6 +44,15 @@ describe('bundled manifest locator publication', () => {
       .find((command) => command.path.length === 1 && command.path[0] === 'list')?.envelopeKind).toBe('session_list');
     expect(assets.some((asset) => asset.relativePath.endsWith('generatedBundledCliHelpFacts.ts'))).toBe(true);
   });
+  it('keeps Action path declarations out of the startup locator projection', () => {
+    const params = { pluginPackages: [] };
+    const locator = renderCliBundledPluginManifestEntriesTs(params);
+    expect(locator).not.toContain('BUNDLED_ACTION_CLI_COMMAND_PATHS');
+    const paths = renderCliBundledActionCliHelpAssets(params)
+      .find((asset) => asset.relativePath.endsWith('generatedBundledActionCliCommandPaths.ts'));
+    expect(paths?.out).toContain('BUNDLED_ACTION_CLI_COMMAND_PATHS');
+  });
+
   it('keeps declarations out of the imported locator module', () => {
     const output = renderCliBundledPluginManifestEntriesTs({ pluginPackages: [{
       pluginId: 'happier.fixture', pluginPackageId: 'fixture', packageName: '@happier-dev/plugins-fixture',
@@ -62,7 +71,11 @@ describe('bundled manifest locator publication', () => {
       manifestRelativePath: 'assets/bundled-plugin-manifests/fixture.json' });
     const commands = listCompiledActionCliCommands();
     expect(commands.some((command) => command.positionalsBeforeLastSegment.length > 0)).toBe(true);
-    expect(exports.BUNDLED_ACTION_CLI_COMMAND_PATHS).toEqual(commands.map((command) => ({
+    const paths = renderCliBundledActionCliHelpAssets({ pluginPackages: [] })
+      .find((asset) => asset.relativePath.endsWith('generatedBundledActionCliCommandPaths.ts'))!;
+    const pathExports: Record<string, unknown> = {};
+    new Function('exports', transpileModule(paths.out, { compilerOptions: { module: ModuleKind.CommonJS } }).outputText)(pathExports);
+    expect(pathExports.BUNDLED_ACTION_CLI_COMMAND_PATHS).toEqual(commands.map((command) => ({
       actionId: command.actionId,
       path: command.path,
       visibility: command.visibility,

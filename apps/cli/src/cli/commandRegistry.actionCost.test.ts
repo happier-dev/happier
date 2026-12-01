@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -156,6 +157,13 @@ describe('Action command admission cost', () => {
       expect.soft(eager.filter(path => path.endsWith(owner)), command).toEqual([]);
     }
   }, 60_000);
+
+  it('keeps the bundled startup manifest below the full Action path table size', async () => {
+    const manifest = await readFile(join(projectPath(),
+      'src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts'));
+    expect(manifest.byteLength).toBeLessThan(150 * 1024);
+    expect(manifest.toString()).not.toContain('BUNDLED_ACTION_CLI_COMMAND_PATHS');
+  });
 
   it('keeps publishedHelp, compileSingleCommand, commandRegistry, and executeCommand static import graphs decoupled from monolithic protocol actionSpecs and runtime executors', async () => {
     const [publishedHelpEager, compileSingleEager, commandRegistryEager, executeCommandEager] = await Promise.all([

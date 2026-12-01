@@ -7,7 +7,7 @@ import { resolvePluginStorePathLayout } from '@/plugins/store/pathLayout';
 import { defaultCanImportFirstPartyPluginSource } from '@/packagedRuntime/firstPartySourceRuntime';
 import { readCurrentBundledPluginPublicationFailures } from '@/plugins/projection/registry/builtIn/publication';
 import {
-  BUNDLED_ACTION_CLI_COMMAND_PATHS,
+  BUNDLED_ACTION_CLI_COMMAND_ROOTS,
   BUNDLED_FIRST_PARTY_PLUGIN_COMMAND_METADATA,
 } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import {
@@ -36,11 +36,8 @@ function projectCommandDeclarations(
   const entries: Record<string, CommandSurfaceDescriptorInput> = Object.fromEntries(
     listStaticCommandSurfaceEntries().map((entry) => [entry.command!, entry]),
   );
-  const actionRoots = new Set<string>();
-  for (const { path } of BUNDLED_ACTION_CLI_COMMAND_PATHS) {
-    const root = path[0];
-    if (!root) continue;
-    actionRoots.add(root);
+  const actionRoots = new Set(Object.keys(BUNDLED_ACTION_CLI_COMMAND_ROOTS));
+  for (const root of actionRoots) {
     if (!staticCommandDescriptors[root]?.handler) entries[root] = projectActionCommandSurface(root);
   }
   const agents = resolveAdmittedAgentCommandMetadata(plugins.flatMap((plugin) => plugin.agents), actionRoots);
