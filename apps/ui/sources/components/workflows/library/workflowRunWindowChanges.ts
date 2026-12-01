@@ -29,13 +29,15 @@ export async function refreshWorkflowRunWindowChanges(
     if (!window) return 'changed';
     const sources = change.sourceArtifactIds;
     const filter = buildWorkflowRunListFilter(windowId);
+    const attentionOnly = filter.attention === 'required' && Object.keys(filter).every(key => key === 'attention');
+    // A server-confirmed non-attention write cannot change membership of an attention-only window.
+    if (attentionOnly && change.attentionUnchanged === true && !sources?.length) return 'current';
     // A materialized origin is the same immutable relation used by the server query.
     // Unrelated Session pushes need neither a membership request nor a window publication.
     if (change.summaryCurrent && !sources?.length && change.runIds?.length) {
         // The materialized summary carries the server's own attention predicate
         // (`attentionRequired`), so an attention-only window changes membership
         // only when that fact flips; a flip still reads the server's ordered answer.
-        const attentionOnly = filter.attention === 'required' && Object.keys(filter).every(key => key === 'attention');
         const current = change.runIds.every(id => {
             const summary = before.workflowRunsById[workflowRunStoreKey(id, lifetime.scope)]?.summary;
             if (!summary) return false;

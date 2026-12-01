@@ -2,7 +2,7 @@ import { readSessionArchivePending, readSessionArchiveOperationsForServers, proj
 import { resolveSessionRpcAvailabilityState } from '../domains/session/sessionRpcAvailability';
 import React from 'react';
 import { retainAutomationCatalogDemand, retainAutomationRunHistoryDemand } from '../domains/automations/automationReadDemand';
-import { consumeDeferredWorkflowRunIds, retainWorkflowRunReadDemand } from '../domains/workflows/workflowRunReadDemand';
+import { readDeferredWorkflowRunIds, retainWorkflowRunReadDemand } from '../domains/workflows/workflowRunReadDemand';
 import { areServerAccountScopesEqual } from '../domains/scope/serverAccountScope';
 import { readMachineField, type MachineFieldContent } from './machineFieldRead';
 import { subscribeMachineField, subscribeMachineFields } from './machineFieldSubscription';
@@ -3964,6 +3964,21 @@ export function useAutomationRuns(automationId: string): AutomationDefinitionRun
   ) as AutomationDefinitionRun[];
 }
 
+const inFlightDeferredWorkflowRuns = new WeakMap<ActiveServerAccountScopeLifetime, Set<string>>();
+
+function catchUpDeferredWorkflowRuns(lifetime: ActiveServerAccountScopeLifetime, runIds: readonly string[]): void {
+  const inFlight = inFlightDeferredWorkflowRuns.get(lifetime);
+  const stale = readDeferredWorkflowRunIds(lifetime, runIds).filter((id) => !inFlight?.has(id));
+  if (stale.length === 0) return;
+  const active = inFlight ?? new Set<string>();
+  inFlightDeferredWorkflowRuns.set(lifetime, active);
+  for (const id of stale) active.add(id);
+  void import('@/sync/engine/workflows/refreshWorkflowRun')
+    .then(({ refreshWorkflowRunsByIds }) => refreshWorkflowRunsByIds(stale, { accountLifetime: lifetime, fence: lifetime }))
+    .catch(() => undefined)
+    .finally(() => { for (const id of stale) active.delete(id); });
+}
+
 /**
  * One exact Run by its own identity. This is the reader an exact route, a deep
  * link or a notification uses: it resolves the same body an Automation list
@@ -3979,12 +3994,7 @@ export function useWorkflowRun(runId: string | null | undefined, options: Readon
     if (!lifetime?.isCurrent()) return;
     if (scope !== undefined && (scope === null || !areServerAccountScopesEqual(lifetime.scope, scope))) return;
     const release = retainWorkflowRunReadDemand(lifetime);
-    const stale = consumeDeferredWorkflowRunIds(lifetime, [activeRunId]);
-    if (stale.length > 0) {
-      void import('@/sync/engine/workflows/refreshWorkflowRun')
-        .then(({ refreshWorkflowRunsByIds }) => refreshWorkflowRunsByIds(stale, { accountLifetime: lifetime, fence: lifetime }))
-        .catch(() => undefined);
-    }
+    catchUpDeferredWorkflowRuns(lifetime, [activeRunId]);
     return release;
   }, [activeRunId, scope?.serverId, scope?.accountId]);
   return getStorage()((state) => (activeRunId ? state.workflowRunsById[workflowRunStoreKey(activeRunId, scope)] ?? null : null));
@@ -4008,14 +4018,7 @@ export function useWorkflowRunRows(runIds: readonly string[], scope?: import('@/
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime?.isCurrent()) return;
     if (scope !== undefined && (scope === null || !areServerAccountScopesEqual(lifetime.scope, scope))) return;
-    const release = retainWorkflowRunReadDemand(lifetime);
-    const stale = consumeDeferredWorkflowRunIds(lifetime, runIdsKey.split('\u0000'));
-    if (stale.length > 0) {
-      void import('@/sync/engine/workflows/refreshWorkflowRun')
-        .then(({ refreshWorkflowRunsByIds }) => refreshWorkflowRunsByIds(stale, { accountLifetime: lifetime, fence: lifetime }))
-        .catch(() => undefined);
-    }
-    return release;
+    catchUpDeferredWorkflowRuns(lifetime, runIdsKey.split('\u0000'));
   }, [runIdsKey, scope?.serverId, scope?.accountId]);
   return getStorage()(
     useShallow((state) => (

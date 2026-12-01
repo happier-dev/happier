@@ -1045,7 +1045,7 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
 
     React.useEffect(() => {
         if (!demanded || !current || lifetime === null) return;
-        const releaseDemand = windowId === 'automationAttention' || windowId === 'automationLatest'
+        const releaseDemand = membershipOnly || windowId === 'automationAttention' || windowId === 'automationLatest'
             ? () => {}
             : retainWorkflowRunReadDemand(lifetime);
         const reader = runWindowReader(windowId, lifetime);

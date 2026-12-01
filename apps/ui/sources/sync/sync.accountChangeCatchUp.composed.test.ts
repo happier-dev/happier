@@ -1282,6 +1282,121 @@ describe('sync AccountChange catch-up projection', () => {
         }
     });
 
+    it('keeps read demand false under the shell attention membership window and issues 0 workflow-storage POSTs on non-attention changes', async () => {
+        const runtime = await prepareAccountChangeWakeSchedulingHarness();
+        const { storage } = await import('./domains/state/storageStore');
+        const { captureActiveServerAccountScopeLifetime } = await import('./domains/scope/activeServerAccountScope');
+        const { readWorkflowRunReadDemand } = await import('./domains/workflows/workflowRunReadDemand');
+        const { createWorkflowDefinitionFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { workflowRunRowFromSummary } = await import('./store/domains/workflowRuns');
+        const { useWorkflowRun, useWorkflowRunRows } = await import('./store/hooks');
+        const { useWorkflowRunWindow } = await import('@/components/workflows/library/workflowLibraryReads');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected restored Account lifetime');
+        const running = createWorkflowRunSummaryFixture({ ownerAccountId: ACCOUNT_ID, origin: { kind: 'direct' } });
+        const succeeded = createWorkflowRunSummaryFixture({ ...running, state: 'succeeded', revision: 7, workflowCustodyState: 'settled' });
+        const definition = createWorkflowDefinitionFixture({
+            blocks: [{ kind: 'wait', id: 'confirm', document: { text: 'Continue', references: [], attachments: [] } }],
+        });
+        const emptyMembershipResponse = { ...await createWorkflowRunListStorageFixture({ runs: [], definition }), projection: 'membership' as const };
+        const succeededResponse = await createWorkflowRunListStorageFixture({ runs: [succeeded], definition });
+        storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(running)], lifetime.scope);
+        let runReads = 0;
+        domainHttp.mockImplementation(async ({ url, init }) => {
+            if (new URL(url).pathname === '/v3/automations/runs/workflow-storage') {
+                runReads++;
+                const input = JSON.parse(String(init?.body));
+                return jsonResponse(input.request?.attention === 'required' ? emptyMembershipResponse : succeededResponse);
+            }
+            return Response.json({}, { status: 404 });
+        });
+        // Mount the exact shell attention membership window + a non-empty useWorkflowRunRows caller (as automationAttention does).
+        const shellHook = await renderHook(() => ({
+            attention: useWorkflowRunWindow('attention', { projection: 'membership' }),
+            automationRows: useWorkflowRunRows([running.id]),
+        }));
+        try {
+            await waitForHomeGovernance(() => expect(shellHook.getCurrent().attention.status).toBe('loaded'));
+            runReads = 0;
+            expect(readWorkflowRunReadDemand(lifetime)).toBe(false);
+            changesResponse.mockImplementationOnce(async () => ({
+                changes: [{
+                    cursor: 1,
+                    changedAt: 1,
+                    kind: 'account',
+                    entityId: `workflow-run:${running.id}`,
+                    hint: { revision: 7, workflowRun: { summary: null, attentionChanged: false, previousCursor: null } },
+                }],
+                nextCursor: 1,
+            }));
+            await act(async () => runtime.handleUpdate(accountChangeWake('shell-idle-non-attention-run-update')));
+            await waitForHomeGovernance(() => expect(changesResponse).toHaveBeenCalledOnce());
+            await act(async () => { await runtime.resumeInFlight; });
+            expect(runReads).toBe(0);
+            // Mounting a full reader promotes demand and catches up the deferred row.
+            const detailHook = await renderHook(() => useWorkflowRun(running.id));
+            try {
+                expect(readWorkflowRunReadDemand(lifetime)).toBe(true);
+                await waitForHomeGovernance(() => expect(detailHook.getCurrent()?.summary).toMatchObject({ state: 'succeeded', revision: 7 }));
+                expect(runReads).toBe(1);
+            } finally {
+                await detailHook.unmount();
+            }
+        } finally {
+            await shellHook.unmount();
+        }
+    });
+
+    it('retains deferred workflow-run ids across a failed catch-up read so a subsequent remount retries and succeeds', async () => {
+        const runtime = await prepareAccountChangeWakeSchedulingHarness();
+        const { storage } = await import('./domains/state/storageStore');
+        const { captureActiveServerAccountScopeLifetime } = await import('./domains/scope/activeServerAccountScope');
+        const { createWorkflowDefinitionFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { workflowRunRowFromSummary } = await import('./store/domains/workflowRuns');
+        const { useWorkflowRun } = await import('./store/hooks');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected restored Account lifetime');
+        const running = createWorkflowRunSummaryFixture({ ownerAccountId: ACCOUNT_ID, origin: { kind: 'direct' } });
+        const succeeded = createWorkflowRunSummaryFixture({ ...running, state: 'succeeded', revision: 7, workflowCustodyState: 'settled' });
+        const response = await createWorkflowRunListStorageFixture({ runs: [succeeded], definition: createWorkflowDefinitionFixture({
+            blocks: [{ kind: 'wait', id: 'confirm', document: { text: 'Continue', references: [], attachments: [] } }],
+        }) });
+        storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(running)], lifetime.scope);
+        let runReads = 0;
+        domainHttp.mockImplementation(async ({ url }) => {
+            if (new URL(url).pathname === '/v3/automations/runs/workflow-storage') {
+                runReads++;
+                if (runReads === 1) return Response.json({ error: 'temporary_unavailable' }, { status: 503 });
+                return jsonResponse(response);
+            }
+            return Response.json({}, { status: 404 });
+        });
+        changesResponse.mockImplementationOnce(async () => ({
+            changes: [{ cursor: 1, changedAt: 1, kind: 'account', entityId: `workflow-run:${running.id}`, hint: { revision: 7 } }],
+            nextCursor: 1,
+        }));
+        await act(async () => runtime.handleUpdate(accountChangeWake('idle-tab-run-update-for-retry')));
+        await waitForHomeGovernance(() => expect(changesResponse).toHaveBeenCalledOnce());
+        await act(async () => { await runtime.resumeInFlight; });
+        expect(runReads).toBe(0);
+        // First mount triggers catch-up which fails with 503.
+        const firstMount = await renderHook(() => useWorkflowRun(running.id));
+        try {
+            await waitForHomeGovernance(() => expect(runReads).toBe(1));
+            expect(firstMount.getCurrent()?.summary).toMatchObject({ state: 'running', revision: 1 });
+        } finally {
+            await firstMount.unmount();
+        }
+        // Subsequent remount must still see the deferred id and catch up cleanly.
+        const secondMount = await renderHook(() => useWorkflowRun(running.id));
+        try {
+            await waitForHomeGovernance(() => expect(secondMount.getCurrent()?.summary).toMatchObject({ state: 'succeeded', revision: 7 }));
+            expect(runReads).toBe(2);
+        } finally {
+            await secondMount.unmount();
+        }
+    });
+
     it.each([false, true])('reads 400 listed Session changes as one set (connected identity: %s)', async connectedSocket => {
         const ids = Array.from({ length: 400 }, (_, index) => `currentness-pass-${index}`);
         let currentnessReads = 0;

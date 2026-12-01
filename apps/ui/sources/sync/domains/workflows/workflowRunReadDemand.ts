@@ -1,22 +1,28 @@
 import type { ServerAccountScopeLifetime } from '../scope/serverAccountScope';
 
-type DemandToken = Readonly<{ kind: 'workflow_run_read' }>;
 // Presentation demand shares the incumbent Account lifetime; retained rows never create demand.
-const consumers = new WeakMap<ServerAccountScopeLifetime, Set<DemandToken>>();
+const consumerCounts = new WeakMap<ServerAccountScopeLifetime, number>();
 const deferredRunIds = new WeakMap<ServerAccountScopeLifetime, Set<string>>();
 
 export function retainWorkflowRunReadDemand(lifetime: ServerAccountScopeLifetime | null): () => void {
     if (!lifetime?.isCurrent()) return () => {};
-    const demands = consumers.get(lifetime) ?? new Set<DemandToken>();
-    consumers.set(lifetime, demands);
-    const token: DemandToken = { kind: 'workflow_run_read' };
-    demands.add(token);
-    const retirement = lifetime.onRetire(() => { demands.delete(token); });
-    return () => { retirement.dispose(); demands.delete(token); };
+    consumerCounts.set(lifetime, (consumerCounts.get(lifetime) ?? 0) + 1);
+    let released = false;
+    let retirement: { dispose(): void } | null = null;
+    const release = () => {
+        if (released) return;
+        released = true;
+        retirement?.dispose();
+        const next = (consumerCounts.get(lifetime) ?? 0) - 1;
+        if (next > 0) consumerCounts.set(lifetime, next);
+        else consumerCounts.delete(lifetime);
+    };
+    retirement = lifetime.onRetire(release);
+    return release;
 }
 
 export function readWorkflowRunReadDemand(lifetime: ServerAccountScopeLifetime | null): boolean {
-    return !!lifetime?.isCurrent() && (consumers.get(lifetime)?.size ?? 0) > 0;
+    return !!lifetime?.isCurrent() && (consumerCounts.get(lifetime) ?? 0) > 0;
 }
 
 export function markWorkflowRunIdsDeferred(
@@ -29,7 +35,7 @@ export function markWorkflowRunIdsDeferred(
     for (const runId of runIds) deferred.add(runId);
 }
 
-export function consumeDeferredWorkflowRunIds(
+export function readDeferredWorkflowRunIds(
     lifetime: ServerAccountScopeLifetime | null,
     runIds: readonly string[],
 ): string[] {
@@ -37,8 +43,12 @@ export function consumeDeferredWorkflowRunIds(
     const deferred = deferredRunIds.get(lifetime);
     if (!deferred || deferred.size === 0) return [];
     const stale: string[] = [];
+    const seen = new Set<string>();
     for (const runId of runIds) {
-        if (deferred.delete(runId)) stale.push(runId);
+        if (!seen.has(runId) && deferred.has(runId)) {
+            seen.add(runId);
+            stale.push(runId);
+        }
     }
     return stale;
 }
