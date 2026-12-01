@@ -93,22 +93,24 @@ describe.skipIf(!binaries)('PostgreSQL stats against a real engine', () => {
             if (result.ok && result.operation === 'stats.read') expect(result.observation.observedAtMs).toBeGreaterThan(0);
         }
     });
-    it('resumes the original typed stats request using only the returned offset and finishes at the page boundary', () => {
-        psql('CREATE SCHEMA paged; CREATE TABLE paged.alpha(id integer); CREATE TABLE paged.beta(id integer); CREATE TABLE paged.gamma(id integer);');
+    it('pages by total estimated bytes with stable names for ties using only the returned offset', () => {
+        psql(`CREATE SCHEMA paged; CREATE TABLE paged.alpha(id integer); CREATE TABLE paged.beta(id integer);
+            CREATE TABLE paged.gamma(id integer); INSERT INTO paged.gamma SELECT generate_series(1,10000);
+            ANALYZE paged.gamma;`);
         const request = { kind: 'stats.read', group: 'tables', selection: { schema: 'paged', page: { rows: 1 } } } as const satisfies DatabaseStatsReadV1;
         const first = execute(compilePostgresqlStatsV1(request));
-        expect(first).toMatchObject({ status: 'available', group: 'tables', data: [{ relation: { schema: 'paged', name: 'alpha' } }] });
+        expect(first).toMatchObject({ status: 'available', group: 'tables', data: [{ relation: { schema: 'paged', name: 'gamma' } }] });
         const minimal = DatabaseContinuationV1Schema.parse({ kind: 'stats', offset: 1 });
         expect(first.status === 'available' && first.completeness).toEqual({ complete: false, reason: 'page', continuation: minimal });
         if (minimal.kind !== 'stats') throw new Error('Expected stats continuation');
         const second = execute(compilePostgresqlStatsV1({ ...request, selection: { ...request.selection, page: { ...request.selection.page, offset: minimal.offset } } }));
         if (second.status !== 'available' || second.group !== 'tables' || second.completeness.complete) throw new Error('Expected a second stats page');
-        expect(second.data.map(row => row.relation)).toEqual([{ schema: 'paged', name: 'beta' }]);
+        expect(second.data.map(row => row.relation)).toEqual([{ schema: 'paged', name: 'alpha' }]);
         const continuation = second.completeness.continuation;
         if (continuation?.kind !== 'stats') throw new Error('Expected another stats continuation');
         const last = execute(compilePostgresqlStatsV1({ ...request, selection: { ...request.selection, page: { ...request.selection.page, offset: continuation.offset } } }));
         if (last.status !== 'available' || last.group !== 'tables') throw new Error('Expected the terminal stats page');
-        expect(last.data.map(row => row.relation)).toEqual([{ schema: 'paged', name: 'gamma' }]);
+        expect(last.data.map(row => row.relation)).toEqual([{ schema: 'paged', name: 'beta' }]);
         expect(last.completeness).toEqual({ complete: true });
     });
     it('returns only demanded schema tables and their ordered indexes with relation size', () => {

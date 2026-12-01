@@ -88,6 +88,7 @@ it('releases a pending connection demand on runtimes without DOMException', asyn
   const outcome = pending.catch((error: unknown) => error);
   vi.stubGlobal('DOMException', undefined);
   try {
+    if (!client.releaseReadDemand) throw new Error('Expected the mounted host to support releasing read demand');
     client.releaseReadDemand(target);
     await expect(outcome).resolves.toMatchObject({ name: 'AbortError' });
     await vi.waitFor(() => expect(disposeWatch).toHaveBeenCalledOnce());

@@ -12,15 +12,26 @@ function compiled(plan: DatabaseStatsSqlPlanV1) {
     if (plan.status !== 'compiled') throw new Error(plan.reason);
     return plan;
 }
-function executeSqlite(plan: DatabaseStatsSqlPlanV1) {
+function executeSqlite(plan: DatabaseStatsSqlPlanV1, setup = 'CREATE TABLE selected(first TEXT, second TEXT); CREATE INDEX selected_reverse ON selected(second,first); CREATE TABLE neighbor(private TEXT);') {
     const operation = compiled(plan);
     const statement = operation.statements[0]!;
     const bindings = statement.parameters.flatMap((value, index) => ['-cmd', `.parameter set ?${index + 1} '${String(value).replaceAll("'", "''")}'`]);
-    const setup = 'CREATE TABLE selected(first TEXT, second TEXT); CREATE INDEX selected_reverse ON selected(second,first); CREATE TABLE neighbor(private TEXT);';
     const rows = JSON.parse(execFileSync('sqlite3', [...bindings, ':memory:', '-json', `${setup} ${statement.sql}`], { encoding: 'utf8' })) as DatabaseStatsNativeRowV1[];
     return operation.decode([rows], context);
 }
 describe('shared stats dialects', () => {
+    it('pages SQLite tables by numeric allocation with dbstat and by name without it', () => {
+        const setup = `CREATE TABLE alpha(payload BLOB); CREATE TABLE beta(payload BLOB);
+            CREATE TABLE zeta(payload BLOB); INSERT INTO zeta VALUES (zeroblob(16000));`;
+        const read = (offset: number, dbstat: boolean) => executeSqlite(compileSqliteStatsV1({
+            kind: 'stats.read', group: 'tables', selection: { schema: 'main', page: { rows: 1, offset } },
+        }, { dbstat }), setup);
+        for (const [offset, name] of ['zeta', 'alpha', 'beta'].entries()) {
+            expect(read(offset, true)).toMatchObject({ status: 'available', data: [{ relation: { name } }] });
+        }
+        expect(read(0, false)).toMatchObject({ status: 'available', coverage: { status: 'partial' },
+            data: [{ relation: { name: 'alpha' } }] });
+    });
     it('retains PostgreSQL automatic maintenance timestamps independently from manual maintenance', () => {
         const plan = compiled(compilePostgresqlStatsV1({ kind: 'stats.read', group: 'tables', selection: { relation: { schema: 'public', name: 'items' } } }));
         const result = plan.decode([[{ key: '1', schema_name: 'public', relation_name: 'items', size_bytes: '0',

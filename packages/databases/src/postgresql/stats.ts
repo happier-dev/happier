@@ -3,7 +3,7 @@ import type { DatabaseStatsSqlPlanV1 } from '../stats.js';
 import { statsSqlPlan, statsText, statsCounter, statsNumber, statsBoolean, statsOptional, statsShape, statsRelation, statsSize, statsJsonArray, statsJsonObject } from '../stats.js';
 import { normalizePostgresqlStatement } from './statement.js';
 import { quotePostgresqlIdentifier } from './identifiers.js';
-import { postgresqlEstimatedBytes, postgresqlRelationSizeColumns, postgresqlRelationSizeJoin } from './relationSize.js';
+import { postgresqlEstimatedBytes, postgresqlRelationSizeColumns, postgresqlRelationSizeJoin, postgresqlRelationTotalPages } from './relationSize.js';
 import { POSTGRESQL_WORKBENCH_APPLICATION_NAME, POSTGRESQL_WORKBENCH_READ_PREFIX, postgresqlWorkbenchReadSql } from './workbenchIdentity.js';
 
 function diagnosticShape(sql: string | undefined): string | undefined {
@@ -99,11 +99,9 @@ export function compilePostgresqlStatsV1(
             s.last_vacuum::text AS last_vacuum, s.last_analyze::text AS last_analyze,
             s.last_autovacuum::text AS last_autovacuum, s.last_autoanalyze::text AS last_autoanalyze,
             ${postgresqlRelationSizeColumns}, ${metadata}
-            FROM (
-                SELECT s.* FROM pg_catalog.pg_stat_user_tables s
-                WHERE ${predicate} ORDER BY s.schemaname,s.relname${pagination}
-            ) s JOIN pg_catalog.pg_class c ON c.oid = s.relid
-            ${postgresqlRelationSizeJoin} ORDER BY s.schemaname,s.relname`), parameters }, rows => rows.map(row => ({
+            FROM pg_catalog.pg_stat_user_tables s JOIN pg_catalog.pg_class c ON c.oid = s.relid
+            ${postgresqlRelationSizeJoin} WHERE ${predicate}
+            ORDER BY ${postgresqlRelationTotalPages} DESC,s.schemaname,s.relname${pagination}`), parameters }, rows => rows.map(row => ({
             relation: statsRelation(row), ...statsOptional('estimatedRows', statsCounter(row, 'estimated_rows')),
             ...statsOptional('liveRows', statsCounter(row, 'live_rows')), ...statsOptional('deadRows', statsCounter(row, 'dead_rows')),
             ...statsOptional('sequentialScans', statsCounter(row, 'sequential_scans')), ...statsOptional('indexScans', statsCounter(row, 'index_scans')),

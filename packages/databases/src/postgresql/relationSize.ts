@@ -4,7 +4,7 @@ export function postgresqlEstimatedBytes(pages: string): string {
     return `((${pages})::bigint * pg_catalog.current_setting('block_size')::bigint)::text`;
 }
 
-// The relation page supplies c. Aggregate only its indexes and its TOAST indexes.
+// The caller supplies c. Aggregate only its indexes and its TOAST indexes.
 export const postgresqlRelationSizeJoin = `
     LEFT JOIN pg_catalog.pg_class toast ON toast.oid = c.reltoastrelid
     LEFT JOIN LATERAL (
@@ -20,8 +20,10 @@ export const postgresqlRelationSizeJoin = `
     ) pages
 `;
 
+export const postgresqlRelationTotalPages = 'pages.table_pages + pages.index_pages';
+
 export const postgresqlRelationSizeColumns = `
     ${postgresqlEstimatedBytes('pages.relation_pages')} AS relation_bytes,
     ${postgresqlEstimatedBytes('pages.table_pages')} AS table_bytes,
     ${postgresqlEstimatedBytes('pages.index_pages')} AS index_bytes,
-    ${postgresqlEstimatedBytes('pages.table_pages + pages.index_pages')} AS size_bytes`;
+    ${postgresqlEstimatedBytes(postgresqlRelationTotalPages)} AS size_bytes`;

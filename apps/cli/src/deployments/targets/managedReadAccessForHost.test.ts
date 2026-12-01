@@ -81,7 +81,7 @@ describe('managed read-access setup', () => {
         await expect(access.create({ mode: 'apply', role: plan.role, statements: plan.statements }))
             .resolves.toEqual({ ok: true, status: 'configured' });
         expect(connection.setupReadRole).toHaveBeenCalledWith(plan, ports.signal);
-        expect(ports.saveSecret).toHaveBeenCalledWith('postgresql://happier_ro_example:fixture-generated@db.example.test/app');
+        expect(ports.saveSecret).toHaveBeenCalledWith('postgresql://happier_ro_example:fixture-generated@db.example.test/app', plan.role);
         expect(ports.setBinding).toHaveBeenCalledWith(secretRef);
     });
 

@@ -294,10 +294,11 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                     return refuse('secret_missing');
                 }
             },
-            saveSecret(value) {
+            saveSecret(value, role) {
                 if (!author) return refuse('admission_unavailable');
+                const suffix = ` read-only login · ${role}`;
                 return runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => createSharedSavedSecretForOperation({
-                    name: `${target.database} read-only login`, value, audience: {}, signal,
+                    name: target.database.slice(0, 100 - suffix.length) + suffix, value, audience: {}, signal,
                     expectedScopeKey: resolveAccountSettingsScopeKeyForToken(author.credentials.token),
                     operationContext: author.operation, readCredentials: async () => author.credentials,
                     assertCurrent: () => {

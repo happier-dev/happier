@@ -2,9 +2,11 @@ import type { DatabaseStatsReadV1 } from '@happier-dev/plugin-sdk/database';
 import { compileMysqlActivityStatsV1 } from './activity.js';
 import type { DatabaseStatsNativeRowV1, DatabaseStatsSqlPlanV1 } from '../stats.js';
 import { statsSqlPlan, statsText, statsCounter, statsNumber, statsBoolean, statsOptional, statsShape, statsRelation, statsSize, statsJsonObject } from '../stats.js';
+const mysqlTableTotalBytes = 't.DATA_LENGTH+t.INDEX_LENGTH';
+
 // These INFORMATION_SCHEMA columns may acquire metadata locks on a cache miss.
 export const mysqlTableEstimateColumns = `CAST(t.TABLE_ROWS AS CHAR) AS estimated_rows,
-    CAST(t.DATA_LENGTH+t.INDEX_LENGTH AS CHAR) AS size_bytes,
+    CAST(${mysqlTableTotalBytes} AS CHAR) AS size_bytes,
     CAST(t.DATA_LENGTH AS CHAR) AS table_bytes,CAST(t.INDEX_LENGTH AS CHAR) AS index_bytes`;
 
 // MySQL's minimum metadata-lock wait, scoped to the selected statement.
@@ -67,7 +69,7 @@ export function compileMysqlStatsV1(operation: DatabaseStatsReadV1): DatabaseSta
             CAST(io.COUNT_UPDATE AS CHAR) AS updated,CAST(io.COUNT_DELETE AS CHAR) AS deleted
             FROM information_schema.tables t LEFT JOIN performance_schema.table_io_waits_summary_by_table io
             ON io.OBJECT_SCHEMA=t.TABLE_SCHEMA AND io.OBJECT_NAME=t.TABLE_NAME WHERE ${predicate}
-            ORDER BY t.TABLE_SCHEMA,t.TABLE_NAME${pagination}`,parameters},rows=>rows.map(row=>({
+            ORDER BY COALESCE(${mysqlTableTotalBytes},0) DESC,CAST(t.TABLE_SCHEMA AS BINARY),CAST(t.TABLE_NAME AS BINARY)${pagination}`,parameters},rows=>rows.map(row=>({
             relation:statsRelation(row),...decodeMysqlTableEstimates(row),
             ...statsOptional('rowsRead',statsCounter(row,'rows_read')),...statsOptional('inserted',statsCounter(row,'inserted')),
             ...statsOptional('updated',statsCounter(row,'updated')),...statsOptional('deleted',statsCounter(row,'deleted')),

@@ -82,6 +82,16 @@ it.skipIf(!image)('uses container-local MySQL authority with lossless native fra
             expect(await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: {
                 sql: 'SELECT * FROM performance_schema.threads', parameters: [],
             } })).toMatchObject({ ok: false, code: 'database_engine_error', cause: { code: 'ER_TABLEACCESS_DENIED_ERROR' } });
+            await sql(`GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'happier_ro'@'127.0.0.1';
+                CREATE TABLE native_fixture.paging_a(id INT PRIMARY KEY);
+                CREATE TABLE native_fixture.paging_b(id INT PRIMARY KEY);
+                CREATE TABLE native_fixture.paging_z(id INT PRIMARY KEY, extra INT, INDEX(extra));`);
+            for (const [offset, name] of ['paging_z', 'paging_a', 'paging_b'].entries()) {
+                expect(await connection.execute({ operation: 'stats.read', target, request: {
+                    kind: 'stats.read', group: 'tables',
+                    selection: { schema: 'native_fixture', search: 'paging_', page: { rows: 1, offset } },
+                } })).toMatchObject({ ok: true, observation: { status: 'available', data: [{ relation: { name } }] } });
+            }
             await sql("GRANT SELECT (THREAD_ID) ON performance_schema.threads TO 'happier_ro'@'127.0.0.1'; GRANT SELECT ON performance_schema.events_statements_current TO 'happier_ro'@'127.0.0.1'; GRANT SELECT ON performance_schema.data_lock_waits TO 'happier_ro'@'127.0.0.1'");
             expect(await connection.execute({ operation: 'stats.read', target,
                 request: { kind: 'stats.read', group: 'activity', selection: { page: { rows: 10 } } },

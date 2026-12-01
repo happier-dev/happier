@@ -27,7 +27,7 @@ type Ports = Readonly<{
     readEndpoint(): Promise<DeploymentDatabaseEndpointV1>;
     prepareBinding(role: Role): (() => Promise<string | undefined>) | undefined;
     readSavedSecret(secret: Secret): Promise<string>;
-    saveSecret(value: string): Promise<Secret>;
+    saveSecret(value: string, role: string): Promise<Secret>;
     setBinding(secret: Secret): Promise<void>;
     open(engine: Engine, privateUrl: string, tls: DatabaseTls, signal: AbortSignal, access: 'read' | 'write'): Promise<Connection>;
 }>;
@@ -147,7 +147,7 @@ export function createManagedReadAccessForHost(ports: Ports) {
             }
             let saved: Secret | undefined;
             try {
-                saved = await ports.saveSecret(withDatabaseConnectionLogin(selected.connectionString, role, password));
+                saved = await ports.saveSecret(withDatabaseConnectionLogin(selected.connectionString, role, password), role);
                 await ports.setBinding(saved);
             } catch (error) {
                 ports.signal.throwIfAborted();

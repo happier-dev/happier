@@ -249,7 +249,7 @@ describe('managed database attachment at the deployment owner', () => {
         const target: DatabaseManagedDeploymentTargetV1 = { kind: 'managed_deployment', environment,
             targetLinkId: selected.targetLink.id, contribution: { pluginId, contributionId: definition.id },
             platformProjectId: selected.content!.providerIdentity!.providerResourceId,
-            branchId: selected.content!.providerIdentity!.providerEnvironment, database: 'selected-database' };
+            branchId: selected.content!.providerIdentity!.providerEnvironment, database: 'selected-database'.padEnd(64, 'x') };
         const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(47));
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1,
             installationId: stored.host.installationId, publicKey: encodeBase64(keys.publicKey, 'base64url'),
@@ -259,6 +259,7 @@ describe('managed database attachment at the deployment owner', () => {
             source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: 1 } }];
         let writeUrl = `mysql://writer:fixture@selected/${target.database}`;
         let savedReaderId: string | undefined;
+        const savedReaderNames: string[] = [];
         vi.spyOn(axios, 'get').mockImplementation(async url => {
             expect(url).toBe('https://home.test/v1/account/encryption/currentness');
             return { status: 200, data: { mode: 'plain', version: 1, updatedAt: 1,
@@ -267,7 +268,9 @@ describe('managed database attachment at the deployment owner', () => {
         vi.spyOn(axios, 'request').mockImplementation(async request => {
             if (request.url === 'https://home.test/v1/account/saved-secrets/resources') {
                 expect(request.method).toBe('POST');
-                savedReaderId = SharedSavedSecretCreateInputV1Schema.parse(request.data).resourceId;
+                const { resourceId, displayName } = SharedSavedSecretCreateInputV1Schema.parse(request.data);
+                savedReaderId = resourceId;
+                savedReaderNames.push(displayName);
                 expect(savedReaderId).toEqual(expect.any(String));
                 return { status: 200, data: { resourceId: savedReaderId, revision: 1 } };
             }
@@ -439,17 +442,20 @@ describe('managed database attachment at the deployment owner', () => {
                     expect.stringContaining('ACCOUNT UNLOCK')] });
             expect(JSON.stringify(preview)).not.toContain('writer:fixture');
             if (preview.status !== 'review') throw new Error('Expected reviewed read-only login SQL');
-            const apply = { target, mode: 'apply', role: preview.role, statements: preview.statements } as const;
             const action = { pluginId: 'happier.database', localId: databaseActionLocalIdV1(DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1) };
             const context: ActionExecutorContext = { ...stored.request.context, authority: 'present_user', surface: 'cli' };
             const refusedChild = { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied',
                 failureCause: { phase: 'deployment.reviewed_child', errorClass: 'Error', errorCode: 'child_mismatch', httpStatus: null } } satisfies ActionExecuteFailure;
             const executeChild = vi.fn<NonNullable<ActionExecutorContext['executeHostReviewedChildAction']>>(async () => refusedChild);
-            const reviewed = createService({ ...context, executeHostReviewedChildAction: executeChild,
-                hostReviewedChild: createHostReviewedChildPortV1({ actionId: 'action.invoke', input: { action, input: apply },
-                    context, reviewAdmitted: true }),
-            });
-            const failure = await reviewed.createReadAccess!(apply).catch((error: unknown) => error);
+            const applyReview = (review: typeof preview) => {
+                const apply = { target, mode: 'apply', role: review.role, statements: review.statements } as const;
+                const reviewed = createService({ ...context, executeHostReviewedChildAction: executeChild,
+                    hostReviewedChild: createHostReviewedChildPortV1({ actionId: 'action.invoke', input: { action, input: apply },
+                        context, reviewAdmitted: true }),
+                });
+                return reviewed.createReadAccess!(apply).catch((error: unknown) => error);
+            };
+            const failure = await applyReview(preview);
             expect(createdReader).toBe(preview.role);
             expect(savedReaderId).toEqual(expect.any(String));
             expect(executeChild).toHaveBeenCalledTimes(1);
@@ -458,6 +464,14 @@ describe('managed database attachment at the deployment owner', () => {
                 failureCause: refusedChild.failureCause,
             } });
             expect(JSON.stringify(failure)).not.toContain('generated-fixture-password');
+            const nextPreview = await service.createReadAccess!({ target, mode: 'preview' });
+            if (nextPreview.status !== 'review') throw new Error('Expected another read-only login review');
+            expect(await applyReview(nextPreview)).toMatchObject({ code: 'database_read_role_binding_failed', data: {
+                details: { role: nextPreview.role, savedSecretRef: formatSharedSavedSecretRefV1(savedReaderId!), resourceRevision: 1 },
+            } });
+            expect(new Set(savedReaderNames).size).toBe(2);
+            expect(savedReaderNames[0]).toContain(preview.role);
+            expect(savedReaderNames[1]).toContain(nextPreview.role);
 
             const savedSecretRef = formatSharedSavedSecretRefV1('unlisted-fixture-reference');
             const requesterAccount = createInvocationSavedSecretOperationContextV1({
@@ -486,7 +500,7 @@ describe('managed database attachment at the deployment owner', () => {
                 await expect(attachService.attachReadAccess!(attach)).rejects.toMatchObject({ code: 'secret_missing' });
                 expect(catalogReads).toBe(1);
                 expect(createConnection).toHaveBeenCalledTimes(opening);
-                expect(executeChild).toHaveBeenCalledTimes(1);
+                expect(executeChild).toHaveBeenCalledTimes(2);
                 expect(diagnostic).toHaveBeenCalledWith('[Deployment] Saved Secret attachment refused', {
                     phase: 'deployment.database.read_access.saved_secret', reason: 'reference_forbidden',
                 });

@@ -273,9 +273,7 @@ function SchemaHealth(props: Readonly<{ targetKey: string; schema: string; onOpe
   const tableRows =
     tableObservation?.status === 'available' &&
     tableObservation.group === 'tables'
-      ? [...tableObservation.data].sort(
-          (a, b) => Number(b.size?.bytes ?? 0) - Number(a.size?.bytes ?? 0),
-        )
+      ? tableObservation.data
       : NO_ROWS;
   const indexObservation = indexes.observation;
   const indexRows =

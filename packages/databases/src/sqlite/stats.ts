@@ -27,10 +27,11 @@ export function compileSqliteStatsV1(operation: DatabaseStatsReadV1, capabilitie
     if(operation.group==='tables') {
         const where=predicate();
         const sizes=capabilities.dbstat?`,CAST((SELECT COALESCE(SUM(pgsize),0) FROM ${qualified}.dbstat WHERE name=t.name) AS TEXT) AS size_bytes`:'';
+        const order=capabilities.dbstat?'CAST(size_bytes AS INTEGER) DESC,t.name':'t.name';
         const pagination=page();
         return statsSqlPlan('sqlite',operation,{sql:`SELECT t.name AS key,${bind(schema)} AS schema_name,t.name AS relation_name${sizes}
             FROM ${qualified}.sqlite_schema t WHERE t.type='table' AND t.name NOT LIKE 'sqlite_%' AND ${where}
-            ORDER BY t.name${pagination}`,parameters},rows=>rows.map(row=>({relation:statsRelation(row),
+            ORDER BY ${order}${pagination}`,parameters},rows=>rows.map(row=>({relation:statsRelation(row),
             ...(row.size_bytes===undefined?{}:{size:statsSize(row,'page_allocation')})})),capabilities.dbstat?[]:['dbstat_unavailable']);
     }
     const where=predicate();
