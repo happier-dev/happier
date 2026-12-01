@@ -47,17 +47,25 @@ describe('collector token assignments', () => {
         expect((await send(tokenA)).status).toBe(200);
         expect((await send(tokenB)).status).toBe(200);
         expect(admitted).toEqual([
-            { environmentId: 'A', partition: 'environment:A', capabilities: { metrics: true, exceptions: false } },
-            { environmentId: 'B', partition: 'environment:B' },
+            { environmentId: 'A', partition: 'environment:A', capabilities: { metrics: true, exceptions: false }, isAssigned: expect.any(Function) },
+            { environmentId: 'B', partition: 'environment:B', isAssigned: expect.any(Function) },
         ]);
+        expect(admitted.map(context => context.isAssigned())).toEqual([true, true]);
         // Deploy settle replaces A's hash; a setup-time rotation has not touched this snapshot.
         assignments.replace([{ environmentId: 'A', tokenHash: digest('new-A') }]);
+        expect(admitted.map(context => context.isAssigned())).toEqual([true, false]);
         expect((await send(tokenA)).status).toBe(401);
         expect((await send(tokenB)).status).toBe(401);
         expect((await send('new-A')).status).toBe(200);
         expect((await fetch(url)).status).toBe(401);
         expect((await fetch(url, { headers: { authorization: `Basic ${tokenA}` } })).status).toBe(401);
         expect((await send(`${'new-A'} extra`)).status).toBe(401);
+        assignments.replace([
+            { environmentId: 'A', tokenHash: digest('new-A') },
+            { environmentId: 'B', tokenHash: digest(tokenB) },
+        ]);
+        expect((await send(tokenB)).status).toBe(200);
+        expect(admitted.map(context => context.isAssigned())).toEqual([true, false, true, true]);
     });
 
     it('uses the shared HTTP receiver and token partition despite forged resource attributes', async () => {
@@ -65,7 +73,7 @@ describe('collector token assignments', () => {
         assignments.replace([{ environmentId: 'A', tokenHash: digest(tokenA) }]);
         const contexts: TelemetryContext[] = [];
         const handler = createOtlpRequestHandler<TelemetryContext>({
-            context: { environmentId: 'unused', partition: 'unused' },
+            context: { environmentId: 'unused', partition: 'unused', isAssigned: () => false },
             admit: request => assignments.admit(request),
             normalizeStatement: () => { throw new Error('No SQL in transport fixture'); },
             onBatch: (_batch, context) => { contexts.push(context); return { accepted: true }; },
@@ -85,7 +93,8 @@ describe('collector token assignments', () => {
             method: 'POST', body, headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
         });
         expect((await send(tokenA)).status).toBe(200);
-        expect(contexts).toEqual([{ environmentId: 'A', partition: 'environment:A' }]);
+        expect(contexts.map(({ environmentId, partition }) => ({ environmentId, partition })))
+            .toEqual([{ environmentId: 'A', partition: 'environment:A' }]);
         expect((await send()).status).toBe(401);
         expect((await send(tokenB)).status).toBe(401);
         // A sender that has transmitted only headers must receive its refusal without
