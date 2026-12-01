@@ -998,6 +998,7 @@ async function mountShell(
             backLocation: string | undefined;
             signal: AbortSignal;
         }>) => string | Promise<string>;
+        onHarness?: (harness: ReturnType<typeof createHarness>) => void;
     }> = {},
 ): Promise<PluginUiTestkit> {
     const harness = createHarness({
@@ -1027,6 +1028,7 @@ async function mountShell(
         ...(options.revokedEntryIds === undefined ? {} : { revokedEntryIds: options.revokedEntryIds }),
     });
     currentHarness = harness;
+    options.onHarness?.(harness);
     let hostSubPath = options.subPath ?? '';
     if (options.pinnedEntryIds) await harness.seedPins(options.pinnedEntryIds);
     if (options.noScannedEntries) harness.observes.current = false;
@@ -3990,20 +3992,30 @@ describe('opening a row into the source detail', () => {
     });
 
     it.each([
-        { placement: 'beside', hostedDetail: true, scansWhileOpen: [], closeLabel: 'Close details' },
-        { placement: 'pushed', hostedDetail: false, scansWhileOpen: [], closeLabel: 'PRs & Issues' },
-    ])('defers the parent list scan during cold direct detail open and reads it on close ($placement)', async ({ hostedDetail, scansWhileOpen, closeLabel }) => {
+        { placement: 'beside', hostedDetail: true, scansAfterDetail: [INSTANCE], closeLabel: 'Close details' },
+        { placement: 'pushed', hostedDetail: false, scansAfterDetail: [], closeLabel: 'PRs & Issues' },
+    ])('defers the parent list scan while a cold direct detail loads, then populates a visible beside list once the detail arrives ($placement)', async ({ hostedDetail, scansAfterDetail, closeLabel }) => {
         const subPath = buildTriageRouteSubPathV1({
             ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
             selection: { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' },
         });
+        let releaseDetail!: () => void;
         const shell = await mountShell({ subPath, activeSurface: true, automaticDemandOnly: true,
-            accountData: true, deferLinkedEntry: true, hostedDetail });
+            accountData: true, deferLinkedEntry: true, hostedDetail,
+            onHarness: (harness) => { releaseDetail = harness.blockNextReobservation('17'); } });
+        // While the cold direct detail is still in flight (detailRow === null), 0 competing list scans fire in either placement.
+        await vi.waitFor(() => expect(currentHarness?.exactReads).toHaveLength(1));
+        expect(currentHarness?.initialScanInstanceIds).toEqual([]);
+
+        // Once the direct detail arrives, desktop `beside` immediately runs 1 clean list pass to populate the visible
+        // side list (R5), while narrow `pushed` keeps list scans deferred until detail dismissal.
+        await act(async () => { releaseDetail(); });
         await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
         const expectPopulatedList = () => expect(
             document.querySelector('[data-testid="triage-shell-list-region"]')?.textContent,
         ).toContain('Earlier change');
-        expect(currentHarness?.initialScanInstanceIds).toEqual(scansWhileOpen);
+        if (hostedDetail) await vi.waitFor(expectPopulatedList);
+        expect(currentHarness?.initialScanInstanceIds).toEqual(scansAfterDetail);
         expect(currentHarness?.exactReads).toHaveLength(1);
 
         await act(async () => { await shell.press(await shell.getByRole('button', { name: closeLabel })); });

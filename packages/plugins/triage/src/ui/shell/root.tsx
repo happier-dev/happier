@@ -692,15 +692,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const eligibilityNowMs = useTriageRefreshEligibilityNowV1(window.snapshot.refreshBlocked, undefined, surfaceActivity.active);
   const refreshState = resolveTriageListRefreshV1(window.snapshot, eligibilityNowMs);
 
-  // Keep view demand attached to the shell so the same window and activity
-  // survive toolbar moves and pushed detail open/close transitions. Cold direct
-  // detail routes stay demand-silent until dismissed.
-  useTriageListWindowViewDemand(
-    surfaceActivity.active && !coldDetailCanQualifyWithoutWindow,
-    window.refresh,
-    window.readiness,
-    window.readOwner,
-  );
   const pinHandlers = React.useMemo(() => ({
     busyKey: marks.busyKey,
     unavailableReason: marks.unavailableReason,
@@ -2632,6 +2623,22 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
    * tells it when the host already supplies the identity band and Close.
    */
   const detailRow = selectedRow ?? lastKnown?.row ?? null;
+  // Keep view demand attached to the shell so the same window and activity survive
+  // toolbar moves and pushed detail open/close transitions. On a cold direct detail
+  // route, defer parent list acquisition while the detail entry is still loading
+  // (`detailRow === null`) so the exact read runs uncontested; once the detail
+  // settles, populate a visible desktop `beside` side list immediately (`listVisible`)
+  // while keeping narrow `pushed` routes demand-silent until dismissal.
+  const coldDetailWaitingForEntry = coldDetailCanQualifyWithoutWindow
+    && detailRow === null
+    && !readFailed
+    && absentRoute === null;
+  useTriageListWindowViewDemand(
+    surfaceActivity.active && (!coldDetailCanQualifyWithoutWindow || (listVisible && !coldDetailWaitingForEntry)),
+    window.refresh,
+    window.readiness,
+    window.readOwner,
+  );
   const routedIdentity = openEntry === null || detailRow !== null ? null
     : readTriageDetailRouteIdentityV1(openEntry, readSourceDescriptor(openEntry.source), text);
   const routeDetailHeader = (entryRef: TriageEntryRefV1) => {

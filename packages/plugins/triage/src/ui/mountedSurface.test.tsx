@@ -1594,7 +1594,7 @@ describe('the mounted PRs & Issues surface', () => {
         await act(async () => {
             await shell.updateSurface({ ...resolving, machineConnectionPending: false, machineExecutionReady: true });
         });
-        await vi.waitFor(() => expect(harness.scanCalls.count).toBe(3));
+        await vi.waitFor(() => expect(harness.scanCalls.count).toBe(2));
         await visibleTexts(shell, ['Replace the duplicated normalizer']);
         expect(list()).toBe(region);
         expect.soft(region?.textContent).toContain('Reading your sources…');
