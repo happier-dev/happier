@@ -285,3 +285,5 @@ export type { PluginCaptureFrameV1, PluginCaptureReceiptV1, PluginCaptureCodecId
 
 export { DeploymentDomainDnsRecordInputV1ProtocolSchema, DeploymentDomainDnsRecordResultV1ProtocolSchema,
     type DeploymentDomainDnsRecordInputV1, type DeploymentDomainDnsRecordResultV1 } from './deploymentTargets.js';
+
+export { readCanonicalPaddedBase64DecodedLength } from './identity.js';

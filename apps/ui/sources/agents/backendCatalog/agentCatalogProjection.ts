@@ -17,12 +17,11 @@ import { getAgentSessionModeDescriptor, normalizeBundledAgentRoutingId, type Age
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import { getAgentLocalAuthPlugin } from '@/agents/catalog/localAuth/agentLocalAuthCatalog';
 import { createProjectedAgentLocalAuthPlugin } from '@/agents/catalog/localAuth/createProjectedAgentLocalAuthPlugin';
-import type { BundledAgentUiBehaviorDescriptor } from '@/agents/registry/generatedBundledPluginEntries.uiBehaviorOverrides';
 import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import {
     resolveBundledAgentUiBehaviorProjection,
-    type AgentUiBehavior,
-} from '@/agents/registry/registryUiBehavior';
+    type BundledAgentUiBehaviorProjection,
+} from '@/agents/registry/agentUiBehaviorProjection';
 import type {
     MergedBackendProjectionEntry,
     MergedProviderProjectionEntry,
@@ -65,8 +64,8 @@ export type ResolvedAgentCatalogEntry = Readonly<{
      * Bundled presentation behavior projected only through an explicit
      * built-in backing Agent. `agentId` remains the external Agent identity.
      */
-    descriptor: BundledAgentUiBehaviorDescriptor | null;
-    behavior: AgentUiBehavior | null;
+    descriptor: BundledAgentUiBehaviorProjection['descriptor'] | null;
+    behavior: BundledAgentUiBehaviorProjection['behavior'] | null;
     authPlugin: AgentLocalAuthPlugin | null;
     /** Exact public CLI declaration; bundled facts do not grant execution. */
     cli?: PluginAgentCliMetadata | null;

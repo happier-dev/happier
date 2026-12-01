@@ -3,7 +3,7 @@ import Fastify from 'fastify';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialStoredV1,
   TeamCredentialDirectMaterialMineResponseV1Schema, TeamCredentialDirectMaterialOpenRequestV1Schema,
-  TeamCredentialDirectMaterialPayloadV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+  TeamCredentialDirectMaterialPayloadV1Schema, TeamCredentialSourceMemberV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { openDaemonSessionTeamCredentialProviderBinding } from '@/daemon/providers/sessionTeamCredentialProviderBindingComposition';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
@@ -165,7 +165,9 @@ describe('Session Team runtime catalog', () => {
     const source = resolveProviderSourceFacts(worker.record);
     const endpoint = source.endpointTemplates[0];
     if (!endpoint) throw new Error('Expected the real fixture Provider endpoint');
-    const sourceMember = { kind: 'provider_credential_slot', connectionId: 'pc_source', credentialSlotId: 'apiKey' } as const;
+    const sourceMember = TeamCredentialSourceMemberV1Schema.parse({
+      kind: 'provider_credential_slot', connectionId: 'pc_source', credentialSlotId: 'apiKey',
+    });
     const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
     const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
       id: 'resource', teamId: 'team', displayName: resourceDisplayName, resourceRevision: 1,

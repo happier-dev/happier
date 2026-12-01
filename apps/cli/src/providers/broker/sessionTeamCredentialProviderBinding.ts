@@ -33,6 +33,11 @@ import type { ExposeManagedProviderConsumerEndpoint } from './managedProviderCon
 import { assertTeamCredentialModelAdmission, type TeamCredentialModelCompatibilityInput } from './teamCredentialModelCompatibility';
 import { resolveTeamCredentialModelCompatibility } from './teamCredentialModelCompatibility';
 import { ProviderErrorCodeV1Schema, type ProviderErrorCodeV1 } from '@happier-dev/protocol/providers/errors';
+import {
+  PROVIDER_BROKER_TEAM_POLICY_REFUSAL_PHASE,
+  ProviderBrokerTeamPolicyRefusalV1Schema,
+} from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { readTeamCredentialLaunchReadinessRefusal } from '@/session/services/sessionTeamCredentialReadiness';
 
@@ -170,6 +175,15 @@ function resolveProviderBrokerConsumer(input: Readonly<{
   return { kind: 'session', sessionId };
 }
 
+function brokerOpenFailure(opened: Extract<ProviderBrokerOpenResponseV1, { ok: false }>): Error {
+  if (opened.reasonCode === 'resource_forbidden'
+    && opened.failureCause?.phase === PROVIDER_BROKER_TEAM_POLICY_REFUSAL_PHASE) {
+    const policy = ProviderBrokerTeamPolicyRefusalV1Schema.safeParse(opened.failureCause.errorCode);
+    if (policy.success) return new SessionTeamCredentialBindingRejectedError(policy.data);
+  }
+  return new SessionTeamCredentialLaunchUnavailableError(opened.reasonCode, 'binding', opened.failureCause ? opened : undefined);
+}
+
 function assertExactSelectionIsCoherent(input: Readonly<{
   selection: BrokeredSessionTeamCredentialProviderSelection;
   agentId: string;
@@ -244,7 +258,7 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
     application: selection.application,
   } as const;
   const opened = await input.openBroker(brokerOpenRequest, input.signal);
-  if (!opened.ok) throw new SessionTeamCredentialLaunchUnavailableError(opened.reasonCode, 'binding', opened.failureCause ? opened : undefined);
+  if (!opened.ok) throw brokerOpenFailure(opened);
   const authority = opened.authority.payload;
   if (
     authority.target.machineId !== opened.target.brokerMachineId

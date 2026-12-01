@@ -8,8 +8,8 @@ import type {
   AgentSessionRuntimeEvent,
   AgentSessionRuntime,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/plugin-sdk/sessions';
+import type { ProviderErrorV1 } from '@happier-dev/plugin-sdk/providers';
 import type { JsonRpcApplicationRejectionDetails } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type { sanitizeCodexAppServerRuntimeAuthClassification } from './turns/failure.js';
 

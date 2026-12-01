@@ -1,4 +1,4 @@
-import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import type { NativePermissionChoicesV1 } from '@happier-dev/plugin-sdk/sessions';
 
 type NativeCommandDecision = 'accept' | 'acceptForSession' | 'decline' | 'cancel'
   | { acceptWithExecpolicyAmendment: { execpolicy_amendment: string[] } };

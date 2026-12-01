@@ -65,9 +65,9 @@ import {
   type CodexActiveProviderAccount,
 } from '../../auth/services/runtime/auth/accountId.js';
 import { readCodexAuthTokensFromNativeHome } from '../../cli/auth/environment.js';
-import type { SessionTaskSnapshotEntry } from '@happier-dev/plugin-sdk/sessions/work-state';
 import { readAgentStartupFailureDetails } from '@happier-dev/plugin-sdk/sessions';
-import { ConnectedServiceLimitCategoryV1Schema } from '@happier-dev/protocol/connect/connectedServiceLimitCategory';
+import type { SessionTaskSnapshotEntry } from '@happier-dev/plugin-sdk/sessions/work-state';
+import { ConnectedServiceLimitCategoryV1Schema } from '@happier-dev/plugin-sdk/connected-accounts';
 import { readCodexRuntimeRateLimitsSnapshot } from '../../auth/services/quota/runtimeRateLimits.js';
 import { readCodexSessionCatalog, type CodexSessionCatalogReader } from './catalog/index.js';
 import { createCodexGoalControl, createCodexUsageLimitRecoveryControl, setCodexGoal } from '../controls.js';

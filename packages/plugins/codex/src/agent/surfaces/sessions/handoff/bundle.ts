@@ -1,4 +1,4 @@
-import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
+import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/plugin-sdk';
 import type {
   AgentTerminalSessionStateUpdate,
   HandoffImportResultV1,

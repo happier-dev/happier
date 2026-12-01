@@ -409,18 +409,19 @@ describe('OpenAI Codex Connected Account', () => {
     expect(authorizationUrl.searchParams.get('state')).toBe('state-1');
     expect(authorizationUrl.searchParams.get('code_challenge')).toBe('challenge-1');
 
-    await expect(mode.complete({
+    const completion = await mode.complete({
       code: 'authorization-code',
       callbackUrl: 'http://127.0.0.1:1455/callback',
       state: 'state-1',
       pkceVerifier: 'verifier-1',
-    }, context)).resolves.toMatchObject({
+    }, context);
+    expect(completion).toMatchObject({
       status: 'connected',
-      accountId,
       providerIdentity: { accountId, email: 'ada@example.com' },
       displayName: 'Ada Example',
       scopes: ['openid', 'profile', 'email', 'offline_access'],
     });
+    expect(completion).not.toHaveProperty('accountId');
     expect(request).toHaveBeenCalledWith(expect.objectContaining({
       url: 'https://auth.openai.com/oauth/token',
       method: 'POST',

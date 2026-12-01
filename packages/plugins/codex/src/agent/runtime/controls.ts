@@ -12,7 +12,7 @@ import {
   projectSessionGoalControlDiagnosticDetails,
   type ActionFailureCauseV1,
   type SessionGoalControlDiagnosticStage,
-} from '@happier-dev/protocol/actions/actionExecutionResult';
+} from '@happier-dev/plugin-sdk/errors';
 
 import {
   readCodexSessionCatalog,

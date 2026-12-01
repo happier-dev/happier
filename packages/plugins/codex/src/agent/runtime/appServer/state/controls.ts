@@ -1,7 +1,7 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { AgentSessionModel } from '@happier-dev/plugin-sdk/agents/runtime';
 import { resolveModelDisplayName } from '@happier-dev/plugin-sdk/agents';
-import { formatReasoningEffortTierLabel } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { formatReasoningEffortTierLabel } from '@happier-dev/plugin-sdk/providers';
 import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import { SPAWN_SESSION_ERROR_CODES, type SessionRuntimeFailureCauseV1Schema } from '@happier-dev/plugin-sdk/sessions';
 

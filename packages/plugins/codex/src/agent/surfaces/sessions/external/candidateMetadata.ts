@@ -1,5 +1,5 @@
 import { isRecord } from '@happier-dev/plugin-sdk';
-import { projectExternalSessionCandidateTitle } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+import { projectExternalSessionCandidateTitle } from '@happier-dev/plugin-sdk/sessions/external';
 import { expandHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { readSessionInputPromptUserTextV1, type AgentExternalSessionCandidate,
   type AgentExternalSessionsInvocation } from '@happier-dev/plugin-sdk/sessions/external';

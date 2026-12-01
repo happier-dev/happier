@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { ConnectedAccountAuthCompletionResult, ConnectedAccountFailureRetryEvidence } from '@happier-dev/cli-common/connectedAccounts';
+import { OPENAI_CODEX_OAUTH_PROFILE } from '@happier-dev/protocol/agents/codex/oauth-profile';
 
 import * as connectedAccounts from './connected-accounts/index.public.js';
 import * as connectedAccountsRuntime from './connected-accounts/index.js';
@@ -11,7 +12,6 @@ const FIRST_PARTY_FACT_EXPORTS = Object.freeze([
   'CLAUDE_SUBSCRIPTION_OAUTH_PROFILE',
   'CODEX_NATIVE_HOME',
   'CODEX_CONNECTED_SERVICE_HOME_DIRECTORY_NAME',
-  'OPENAI_CODEX_OAUTH_PROFILE',
 ] as const);
 
 const FIRST_PARTY_FACT_TYPE_EXPORTS = Object.freeze([
@@ -39,7 +39,12 @@ describe('Connected Accounts public entrypoint policy boundary', () => {
     expect(packageJson.exports).not.toHaveProperty('./first-party/connected-accounts');
   });
 
-  it('keeps vendor OAuth registrations and native homes off the generic entrypoint', () => {
+  it('publishes the canonical Codex OAuth registration through the Connected Accounts entrypoint', () => {
+    expect(connectedAccounts.OPENAI_CODEX_OAUTH_PROFILE).toBe(OPENAI_CODEX_OAUTH_PROFILE);
+    expect(connectedAccountsRuntime.OPENAI_CODEX_OAUTH_PROFILE).toBe(OPENAI_CODEX_OAUTH_PROFILE);
+  });
+
+  it('keeps the Claude OAuth registration and Codex native home details private', () => {
     for (const exportName of FIRST_PARTY_FACT_EXPORTS) {
       expect(Reflect.has(connectedAccounts, exportName)).toBe(false);
       expect(Reflect.has(connectedAccountsRuntime, exportName)).toBe(false);

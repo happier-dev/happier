@@ -69,3 +69,5 @@ export type PluginInvocationContributionIdentity = Readonly<{
     id: string;
     qualifiedId: string;
 }>;
+
+export { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';

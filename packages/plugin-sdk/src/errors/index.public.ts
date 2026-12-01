@@ -4,3 +4,6 @@ export { isPluginErrorData } from '../errors.js';
 export { projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1, ActionFailureCauseV1Schema, ActionFailureCauseV1ProtocolSchema, isActionOutcomeUnknownErrorCodeV1, isActionApprovalDeclinedErrorCode } from '../errors.js';
 export type { ActionFailureCauseV1 } from '../errors.js';
 export { withActionFailureDiagnostic, readActionOutputDiagnostic } from '../errors.js';
+
+export { projectSessionGoalControlDiagnosticDetails } from '../errors.js';
+export type { SessionGoalControlDiagnosticStage } from '../errors.js';

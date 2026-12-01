@@ -2,6 +2,7 @@ import { createBrokerProviderRegistry } from './providerBroker.testkit';
 import { resolveProviderConnectionBrokerDownstreamUrl } from './providerConnectionBrokerApplication';
 import { createProviderBrokerEndpointDiscovery } from './providerBrokerEndpointDiscovery';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
@@ -18,7 +19,7 @@ import { resolveTeamCredentialModelCompatibility } from './teamCredentialModelCo
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
-import { ProviderBrokerOpenResponseV1Schema, ProviderBrokerAdmissionFailureCodeV1Schema, createProviderBrokerRouteGrantSigningInputV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { PROVIDER_BROKER_TEAM_POLICY_REFUSAL_PHASE, ProviderBrokerOpenResponseV1Schema, ProviderBrokerAdmissionFailureCodeV1Schema, createProviderBrokerRouteGrantSigningInputV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { createProviderBrokerMachineCarrierTunnelOpen } from '@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen';
 import type { DaemonMachineIrohRuntime } from '@/daemon/peer/iroh/daemonMachineIrohRuntime';
 import { MachineCarrierError } from '@/daemon/peer/iroh/machineCarrier';
@@ -295,6 +296,36 @@ describe('Session Team credential Provider binding', () => {
     expect(refused).toMatchObject({ code, failureCause: { code, phase: 'authentication',
       actionCause: { errorClass: 'TypeError', errorCode: 'ECONNREFUSED' } } });
     expect(JSON.stringify(refused)).not.toContain('private-fixture');
+  });
+
+  it('preserves the Team policy refusal in the terminal projection of a standalone detached Run', async () => {
+    const consumer = { kind: 'execution_run', executionRunId: 'standalone-run' } as const;
+    // The Home checked this Run's authority and found no admitted Team Session origin.
+    const openBroker = vi.fn<ExactOpenBroker>(async () => ProviderBrokerOpenResponseV1Schema.parse({
+      ok: false,
+      reasonCode: 'resource_forbidden',
+      failureCause: {
+        phase: PROVIDER_BROKER_TEAM_POLICY_REFUSAL_PHASE,
+        errorClass: 'Error',
+        errorCode: 'team_context_required',
+        httpStatus: null,
+      },
+    }));
+    const open = openExactSessionTeamCredentialProviderBinding({
+      consumer, machineId: 'worker-1', agentId: 'codex',
+      selection: { ...row.selection, descriptor: row.descriptor, application: row.application,
+        sourceRevision: row.sourceRevision, sourceFacts: row.sourceFacts, brokerMachineId: 'broker-1' },
+      lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeEmptySpawnEnv }),
+      materializationBaseDir: '/tmp/happier-team-broker-refusal', signal: new AbortController().signal,
+      openBroker,
+      openTunnel: async () => { throw new Error('Refused broker must not open tunnel'); },
+    });
+
+    await expect(open.then(() => null, error => projectExecutionRunError(error))).resolves.toMatchObject({
+      code: 'session_team_credential_binding_rejected',
+      details: { reason: 'team_context_required' },
+    });
+    expect(openBroker.mock.calls[0]?.[0].consumer).toEqual(consumer);
   });
 
   it('launches experimental Team models without consent and recomputes hard compatibility with the worker adapter', async () => {

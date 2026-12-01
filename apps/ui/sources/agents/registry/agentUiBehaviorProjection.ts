@@ -1,3 +1,5 @@
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+
 import type { AgentUiBehavior } from './registryUiBehavior';
 import { createAgentUiBehaviorFromDescriptor } from './agentUiBehaviorDescriptors';
 import { isRecord, type UiProjectionDiagnostic } from './uiDescriptorDiagnostics';
@@ -12,6 +14,165 @@ import {
     resolvePluginUiTranslationText,
 } from '@/sync/domains/plugins/ui/i18n';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+
+import {
+    CANONICAL_AGENT_IDS,
+    getAgentCore,
+    isBundledAgentId,
+    type AgentCoreConfig,
+    type BundledAgentId,
+    type CanonicalAgentId,
+} from './registryCore';
+import {
+    BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS,
+    type BundledAgentUiBehaviorDescriptor,
+} from './generatedBundledPluginEntries.uiBehaviorOverrides';
+
+function mergeMessageBehavior(
+    a: AgentUiBehavior['message'] | undefined,
+    b: AgentUiBehavior['message'] | undefined,
+): AgentUiBehavior['message'] | undefined {
+    if (!a && !b) return undefined;
+    if (!a?.buildOverrides || !b?.buildOverrides) {
+        return { ...(a ?? {}), ...(b ?? {}) };
+    }
+    return {
+        ...a,
+        ...b,
+        buildOverrides: (ctx) => {
+            const first = a.buildOverrides?.(ctx) ?? ctx.metaOverrides;
+            return b.buildOverrides?.({
+                ...ctx,
+                metaOverrides: first,
+            }) ?? first;
+        },
+    };
+}
+
+export function mergeAgentUiBehavior(a: AgentUiBehavior, b: AgentUiBehavior): AgentUiBehavior {
+    const message = mergeMessageBehavior(a.message, b.message);
+    return {
+        ...(a.accountingSourcePresentation || b.accountingSourcePresentation
+            ? { accountingSourcePresentation: b.accountingSourcePresentation ?? a.accountingSourcePresentation } : {}),
+        ...(a.connectedServices || b.connectedServices ? { connectedServices: b.connectedServices ?? a.connectedServices } : {}),
+        ...(b.agentId ? { agentId: b.agentId } : a.agentId ? { agentId: a.agentId } : {}),
+        ...(a.pendingDelivery || b.pendingDelivery
+            ? { pendingDelivery: { ...(a.pendingDelivery ?? {}), ...(b.pendingDelivery ?? {}) } }
+            : {}),
+        ...(a.attachedSessionTerminal || b.attachedSessionTerminal
+            ? {
+                attachedSessionTerminal: {
+                    ...(a.attachedSessionTerminal ?? {}),
+                    ...(b.attachedSessionTerminal ?? {}),
+                },
+            }
+            : {}),
+        ...(a.guidance || b.guidance ? { guidance: { ...(a.guidance ?? {}), ...(b.guidance ?? {}) } } : {}),
+        ...(b.askUserQuestion
+            ? { askUserQuestion: b.askUserQuestion }
+            : a.askUserQuestion
+                ? { askUserQuestion: a.askUserQuestion }
+                : {}),
+        ...(a.resume || b.resume ? { resume: { ...(a.resume ?? {}), ...(b.resume ?? {}) } } : {}),
+        ...(a.workState || b.workState ? { workState: { ...(a.workState ?? {}), ...(b.workState ?? {}) } } : {}),
+        ...(a.sessionComposer || b.sessionComposer
+            ? { sessionComposer: { ...(a.sessionComposer ?? {}), ...(b.sessionComposer ?? {}) } }
+            : {}),
+        ...(a.contextWindow || b.contextWindow
+            ? { contextWindow: { ...(a.contextWindow ?? {}), ...(b.contextWindow ?? {}) } }
+            : {}),
+        ...(message ? { message } : {}),
+        ...(a.newSession || b.newSession ? { newSession: { ...(a.newSession ?? {}), ...(b.newSession ?? {}) } } : {}),
+        ...(a.externalSessions || b.externalSessions
+            ? {
+                externalSessions: {
+                    ...(a.externalSessions ?? {}),
+                    ...(b.externalSessions ?? {}),
+                    ...(a.externalSessions?.browse || b.externalSessions?.browse
+                        ? { browse: { ...(a.externalSessions?.browse ?? {}), ...(b.externalSessions?.browse ?? {}) } }
+                        : {}),
+                },
+            }
+            : {}),
+        ...(a.sessionHandoff || b.sessionHandoff
+            ? { sessionHandoff: { ...(a.sessionHandoff ?? {}), ...(b.sessionHandoff ?? {}) } }
+            : {}),
+        ...(a.payload || b.payload ? { payload: { ...(a.payload ?? {}), ...(b.payload ?? {}) } } : {}),
+        ...(a.sessionSubagents || b.sessionSubagents
+            ? { sessionSubagents: { ...(a.sessionSubagents ?? {}), ...(b.sessionSubagents ?? {}) } }
+            : {}),
+    };
+}
+
+function buildDefaultAgentUiBehaviorFromCore(core: Pick<AgentCoreConfig, 'sessionStorage'>): AgentUiBehavior {
+    return {
+        newSession: {
+            transcriptStorageSettingKeys: [],
+            supportsTranscriptStorageMode: ({ storageMode }) => core.sessionStorage[storageMode] === true,
+        },
+    };
+}
+
+function buildDefaultAgentUiBehavior(agentId: BundledAgentId): AgentUiBehavior {
+    const core = getAgentCore(agentId);
+    return core ? buildDefaultAgentUiBehaviorFromCore(core) : {};
+}
+
+function resolveGeneratedAgentUiBehavior(agentId: CanonicalAgentId): AgentUiBehavior {
+    const generatedDescriptor = BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS[agentId]?.descriptor;
+    const generatedBehavior = generatedDescriptor
+        ? createAgentUiBehaviorFromDescriptor({
+            kind: 'plugin.ui.v1',
+            version: 1,
+            agentId,
+            pluginId: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId].pluginId,
+            behavior: generatedDescriptor,
+        }, agentId).behavior
+        : {};
+    return generatedBehavior;
+}
+
+export const CANONICAL_AGENTS_UI_BEHAVIOR: Readonly<Record<CanonicalAgentId, AgentUiBehavior>> = Object.freeze(
+    Object.defineProperties({}, Object.fromEntries(
+        CANONICAL_AGENT_IDS.map((id: CanonicalAgentId) => {
+            // Descriptor renderers reach UI and the session store, which imports this registry.
+            // Resolve after module initialization and retain the same behavior for every reader.
+            let behavior: AgentUiBehavior | undefined;
+            return [
+                id,
+                {
+                    enumerable: true,
+                    get: () => behavior ??= mergeAgentUiBehavior({
+                        agentId: id,
+                        ...buildDefaultAgentUiBehavior(id),
+                    }, resolveGeneratedAgentUiBehavior(id)),
+                },
+            ] as const;
+        }),
+    )) as Record<CanonicalAgentId, AgentUiBehavior>,
+);
+
+export type BundledAgentUiBehaviorProjection = Readonly<{
+    descriptor: BundledAgentUiBehaviorDescriptor;
+    behavior: AgentUiBehavior;
+}>;
+
+/**
+ * Resolves behavior only for an explicitly declared bundled backing Agent.
+ * Callers retain their own Agent identity: this is presentation projection,
+ * never an alias for session/runtime/handoff ownership.
+ */
+export function resolveBundledAgentUiBehaviorProjection(
+    agentId: string | null | undefined,
+): BundledAgentUiBehaviorProjection | null {
+    if (!isBundledAgentId(agentId)) return null;
+    const descriptor = BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS[agentId];
+    if (!descriptor) return null;
+    return {
+        descriptor,
+        behavior: CANONICAL_AGENTS_UI_BEHAVIOR[agentId],
+    };
+}
 
 /**
  * The runtime input to agent UI behavior: the `plugin.ui.v1` behavior

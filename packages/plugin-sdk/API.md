@@ -397,6 +397,7 @@
 | `.` | `parseTimestampMs` | value | any |
 | `.` | `projectDeploymentTargetHttpFailureV1` | value | any |
 | `.` | `projectPluginFailureText` | value | any |
+| `.` | `readCanonicalPaddedBase64DecodedLength` | value | any |
 | `.` | `readPluginErrorRequestIdV1` | value | any |
 | `.` | `readString` | value | any |
 | `.` | `readTrimmedString` | value | any |
@@ -1639,6 +1640,7 @@
 | `./connected-accounts` | `MUSE_ACCOUNT_SERVICE` | value | any |
 | `./connected-accounts` | `MUSE_CODE_CREDENTIAL_ENV_KEY` | value | any |
 | `./connected-accounts` | `OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE` | value | any |
+| `./connected-accounts` | `OPENAI_CODEX_OAUTH_PROFILE` | value | any |
 | `./connected-accounts` | `OPENAI_CONNECTED_ACCOUNT_SERVICE` | value | any |
 | `./connected-accounts` | `OPENAI_SELECTED_API_KEY_ENV` | value | any |
 | `./connected-accounts` | `OauthAuthEntry` | type | any |
@@ -2067,11 +2069,13 @@
 | `./errors` | `ActionFailureCauseV1ProtocolSchema` | value | any |
 | `./errors` | `ActionFailureCauseV1Schema` | value | any |
 | `./errors` | `PluginError` | value | any |
+| `./errors` | `SessionGoalControlDiagnosticStage` | type | any |
 | `./errors` | `isActionApprovalDeclinedErrorCode` | value | any |
 | `./errors` | `isActionOutcomeUnknownErrorCodeV1` | value | any |
 | `./errors` | `isPluginError` | value | any |
 | `./errors` | `isPluginErrorData` | value | any |
 | `./errors` | `projectActionFailureCauseV1` | value | any |
+| `./errors` | `projectSessionGoalControlDiagnosticDetails` | value | any |
 | `./errors` | `readActionOutputDiagnostic` | value | any |
 | `./errors` | `readUnexpectedActionErrorDiagnosticV1` | value | any |
 | `./errors` | `withActionFailureDiagnostic` | value | any |

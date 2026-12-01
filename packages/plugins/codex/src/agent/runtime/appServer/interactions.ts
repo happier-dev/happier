@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type {
   JsonValue,
 } from '@happier-dev/plugin-sdk';
-import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import type { NativePermissionChoicesV1 } from '@happier-dev/plugin-sdk/sessions';
 import {
   AgentRuntimeJsonValueSchema,
   type AgentSessionRuntimeContext,
