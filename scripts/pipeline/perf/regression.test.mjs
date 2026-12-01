@@ -148,7 +148,12 @@ test('boot weight counts the entry, its styles and the async Home route chunks, 
     ['modules before Home', 1],
     ['JS/CSS bytes before Home', candidate.bytes - boot.bytes],
     ['brotli transfer bytes before Home', 0],
+    ['requests before Home', 0],
   ]);
+  // The request count is observed, never a budget: more, smaller requests can be the improvement.
+  const moreRequests = regression.assessBundleBudget({ bytes: 1, boot }, { bytes: 1, boot: { ...boot, requests: boot.requests + 3 } });
+  assert.equal(moreRequests.status, 'PASS');
+  assert.equal(moreRequests.boot.at(-1).delta, 3);
   assert.match(regression.renderPerfComparison({ status: size.status, bundleSize: size }), /modules before Home \| 6 \| 7 \| 1 /);
 
   await writeWebExport(temp.path('plain'), { precompressed: false });
@@ -166,6 +171,8 @@ test('boot weight counts the shared common chunk that Home route chunks require 
     '_expo/static/js/web/__common-e.js', '_expo/static/js/web/_layout-a.js', '_expo/static/js/web/_layout-b.js', '_expo/static/js/web/index-c.js'];
   assert.deepEqual(boot.files.map(row => row.file), beforeHome);
   assert.equal(boot.files.find(row => row.file.includes('__common')).kind, 'shared');
+  // One request per file before Home: shared chunks trade bytes for requests, so both stay visible.
+  assert.equal(boot.requests, beforeHome.length);
   assert.equal(boot.modules, 6 + 4);
   assert.equal(boot.bytes, beforeHome.reduce((sum, file) => sum + Buffer.byteLength(files[file]), 0));
 });

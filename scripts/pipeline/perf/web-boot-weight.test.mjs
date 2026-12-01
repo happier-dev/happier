@@ -19,7 +19,7 @@ test('a missing base or a base measured under another definition shows this comm
   for (const baseline of [null, measurement('a'.repeat(40), 10, { version: WEB_BOOT_WEIGHT_VERSION + 1 })]) {
     const result = compareWebBootWeight(measurement('b'.repeat(40), 11), baseline);
     assert.equal(result.status, 'UNAVAILABLE');
-    assert.deepEqual(result.boot.map(row => row.delta), [null, null, null]);
+    assert.deepEqual(result.boot.map(row => row.delta), [null, null, null, null]);
     assert.match(result.markdown, /modules before Home \| unavailable \| 11 \| unavailable /);
   }
 });

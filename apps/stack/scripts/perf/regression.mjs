@@ -276,19 +276,25 @@ export async function readWebBootWeight(root) {
     routes[key] = { files: own, shared, bytes: sum('bytes'), brotliBytes: precompressed ? sum('brotliBytes') : null, modules: sum('modules') };
   }
   const sum = key => files.reduce((total, row) => total + row[key], 0);
-  return { files, modules: sum('modules'), bytes: sum('bytes'), brotliBytes: precompressed ? sum('brotliBytes') : null, routes };
+  // One request per file before Home: shared chunks trade bytes for requests, so both stay visible.
+  return { files, requests: files.length, modules: sum('modules'), bytes: sum('bytes'),
+    brotliBytes: precompressed ? sum('brotliBytes') : null, routes };
 }
 
 const BOOT_METRICS = [['modules', 'modules before Home'], ['bytes', 'JS/CSS bytes before Home'], ['brotliBytes', 'brotli transfer bytes before Home']];
+/** Observed beside the budget, never a budget: more, smaller requests can be the improvement. */
+const BOOT_OBSERVED_METRICS = [['requests', 'requests before Home']];
 
 export function assessBundleBudget(baseline, candidate) {
   const available = finite(baseline?.bytes) && finite(candidate?.bytes);
-  const boot = candidate?.boot || baseline?.boot ? BOOT_METRICS.map(([key, metric]) => {
+  const bootRow = ([key, metric]) => {
     const before = baseline?.boot?.[key], after = candidate?.boot?.[key];
     const paired = finite(before) && finite(after);
     return { metric, before: finite(before) ? before : null, after: finite(after) ? after : null, delta: paired ? after - before : null };
-  }) : [];
-  const grew = (available && candidate.bytes > baseline.bytes) || boot.some(row => row.delta > 0);
+  };
+  const budgeted = candidate?.boot || baseline?.boot ? BOOT_METRICS.map(bootRow) : [];
+  const boot = candidate?.boot || baseline?.boot ? [...budgeted, ...BOOT_OBSERVED_METRICS.map(bootRow)] : [];
+  const grew = (available && candidate.bytes > baseline.bytes) || budgeted.some(row => row.delta > 0);
   return { status: !available ? 'UNAVAILABLE' : grew ? 'FAIL' : 'PASS', baseline, candidate,
     deltaBytes: available ? candidate.bytes - baseline.bytes : null, changedNotably: available && candidate.bytes !== baseline.bytes, gating: false,
     boot,
