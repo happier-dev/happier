@@ -1192,12 +1192,14 @@ describe('Environment Telemetry tabs', () => {
     try {
       await settle();
       await reportCollectionLayout(screen, 'telemetry.capture.endpoints');
-      const row = screen.find(node => Array.isArray(node.props?.secondaryActions)
-        && typeof node.props?.onSecondaryAction === 'function');
-      expect(row.props.secondaryActions).toEqual(expect.arrayContaining([
-        expect.objectContaining({ id: 'add-check', label: 'Add a check…' }),
-      ]));
-      await act(async () => row.props.onSecondaryAction('add-check'));
+      const pressNamedControl = async (label: string) => {
+        const control = screen.find(node => typeof node.type === 'string'
+          && (node.props.accessibilityLabel ?? node.props['aria-label']) === label
+          && typeof node.props.onPress === 'function');
+        await act(async () => control.props.onPress({}));
+      };
+      await pressNamedControl('Actions for POST /checkout');
+      await pressNamedControl('Add a check…');
       if (waitsForOwnedMachine) {
         const refusal = 'project-deployments.telemetry.add-check.collector-refused';
         await waitForHomeGovernance(() => {
