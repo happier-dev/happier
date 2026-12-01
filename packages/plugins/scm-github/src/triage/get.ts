@@ -548,6 +548,14 @@ export async function readGithubPullRequest(
   const facts = readGithubPullRequestFacts(record, view.nativeRevision, number);
   const overview = projectGithubPullRequestOverview(record);
   const branches = readGithubPullRequestBranches(overview);
+  // The same exact members the issue read carries: the Triage detail leads a PR with them, as it leads an issue.
+  const labels = readGithubNamedMembers(record.labels, 'name', 'exact');
+  const assignees = readGithubNamedMembers(record.assignees, 'login', 'exact');
+  const taskFields = {
+    ...(facts.body === null ? {} : { body: facts.body }),
+    ...(labels === null ? {} : { labelIds: [...labels] }),
+    ...(assignees === null ? {} : { assigneeIds: [...assignees] }),
+  };
   return Object.freeze({
     observation: Object.freeze({
       kind: 'present' as const,
@@ -562,7 +570,7 @@ export async function readGithubPullRequest(
           ...(branches?.truncated === true ? { projectionTruncated: true } : {}),
         }),
       viewer: Object.freeze({ involvement: Object.freeze([]) }),
-      ...(facts.body === null ? {} : { taskFields: Object.freeze({ body: facts.body }) }),
+      ...(Object.keys(taskFields).length === 0 ? {} : { taskFields: Object.freeze(taskFields) }),
     }),
     facts,
     overview,

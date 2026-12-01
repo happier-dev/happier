@@ -42,7 +42,7 @@ afterEach(async () => { for (const fixture of mounted.splice(0)) await fixture.d
 function targetedTaskSource(source: TriageEntryRefV1['source'], kindId: string, role: 'create' | 'edit', readOnly = false,
   fields: readonly TriageTaskFieldV1[] = ['title', 'body'],
   transitions: NonNullable<TriageTaskCapabilitiesV1['transitions']> = [],
-  initialStatuses?: TriageTaskCapabilitiesV1['initialStatuses'], fieldChoices?: true, tabbed?: true): PluginUiTargetedContributionsV1 {
+  initialStatuses?: TriageTaskCapabilitiesV1['initialStatuses'], fieldChoices?: true, tabbed?: true, notTask?: true): PluginUiTargetedContributionsV1 {
   const protocol = { id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 };
   const contributor = { pluginId: source.pluginId, contributionId: source.localId,
     occurrenceId: source.pluginId === 'happier.triage' ? 'triage-one' : 'source-one',
@@ -53,7 +53,9 @@ function targetedTaskSource(source: TriageEntryRefV1['source'], kindId: string, 
     points: [{ pointId: TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, protocols: [{ protocol, contributions: [{
       contributor, protocol,
       descriptor: TriageSourceDescriptorV1Schema.parse({ ...createTriageSourceV1Fixture().descriptor,
-        kinds: [{ id: kindId, task: true, workflowSubject: 'issue', displayName: 'Issue',
+        kinds: [notTask ? { id: kindId, workflowSubject: 'pullRequest', displayName: 'Pull request',
+          ...(tabbed === undefined ? {} : { detailTabs: [{ kind: 'shared', id: 'overview' }] }) }
+        : { id: kindId, task: true, workflowSubject: 'issue', displayName: 'Issue',
           ...(tabbed === undefined ? {} : { detailTabs: [{ kind: 'shared', id: 'overview' }] }),
           taskCapabilities: { [role === 'create' ? 'createFields' : 'editFields']: fields,
             ...(initialStatuses === undefined ? {} : { initialStatuses }),
@@ -769,6 +771,8 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
   storyPlacement?: true;
   /** The detail's read is still out: its story has not mounted (the tabs stand over reading lines). */
   reading?: true;
+  /** The kind is not a task (a pull request): the source declares no task fields for it. */
+  notTask?: true;
   labelColors?: readonly Readonly<{ name: string; colorToken: string }>[] }> = {}) {
   const sourceFixture = createTriageSourceV1Fixture();
   const source = { ...sourceFixture, configuredInstance: { ...sourceFixture.configuredInstance,
@@ -786,7 +790,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
     configuredSourcesStatus: 'complete', activeSourceInstanceIds: [observation.sourceInstanceId],
     lens: TRIAGE_LIST_DEFAULT_LENS_V1, assembledAtMs: 1_000 }).rows[0]!;
   const targeted = targetedTaskSource(entryRef.source, entryRef.kindId, 'edit', options.readOnly, options.fields, options.transitions,
-    undefined, undefined, options.storyPlacement);
+    undefined, undefined, options.storyPlacement, options.notTask);
   const saved: ReturnType<typeof TriageEditTaskActionInputV1Schema.parse>[] = [];
   const transitioned: unknown[] = [];
   const opened: string[] = [];
@@ -1097,10 +1101,11 @@ async function typeAndSave(fixture: PluginUiTestkit, control: string, value: str
 it('shows each declared field as its own typed property and commits only that field per change', async () => {
   const blocker = otherTaskRow('41', 'Add the webhook replay tool');
   const parentRow = otherTaskRow('42', 'Server-side rounding');
+  const oldParent = otherTaskRow('40', 'Old parent');
   const values: TriageTaskFieldsV1 = { title: 'Exact title', body: 'Exact notes\n', labelIds: ['docs'], assigneeIds: [],
-    dueDate: null, estimate: 2, parent: null, blockedBy: [] };
+    dueDate: null, estimate: 2, parent: oldParent.entryRef, blockedBy: [] };
   const fields = Object.keys(values) as TriageTaskFieldV1[];
-  const { fixture, saved, reads } = await mountEditor({ fields, values, relationRows: [blocker, parentRow] });
+  const { fixture, saved, reads } = await mountEditor({ fields, values, relationRows: [blocker, parentRow, oldParent] });
   // The exact values are read once when the task opens: no Edit press, no JSON document.
   expect(reads()).toBe(1);
   expect(document.querySelector('[role="form"]')).toBeNull();
@@ -1126,7 +1131,7 @@ it('shows each declared field as its own typed property and commits only that fi
   expect(saved.at(-1)?.fields).toEqual({ dueDate: '2026-11-03' });
 
   // The parent is chosen from the entries the window holds and written as their complete reference.
-  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Parent, None' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Parent, #40 Old parent' })); });
   const parentChoice = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitem"]')]
     .find(node => node.textContent?.includes('Server-side rounding'));
   await act(async () => { parentChoice!.click(); });
@@ -1140,6 +1145,15 @@ it('shows each declared field as its own typed property and commits only that fi
   expect(saved.at(-1)?.fields).toEqual({ blockedBy: [blocker.entryRef] });
   expect(saved.every(input => Object.keys(input.fields).length === 1)).toBe(true);
   expect(fixture.rawTaskWrites).toEqual([]);
+});
+
+// Delta check 30 R2a: an unset Parent waits behind the pills' ⋯ in the detail as in the draft (polish-1130 follow-up c),
+// so the row keeps the lab's few pills beside the verbs.
+it('keeps an unset Parent behind the detail\'s pill ⋯ and draws it as a pill once set', async () => {
+  const { fixture } = await mountEditor({ fields: ['labelIds', 'parent'], values: { labelIds: [], parent: null } });
+  await expect(fixture.getByRole('button', { name: 'Labels, None' })).resolves.toBeDefined();
+  await expect(fixture.queryByRole('button', { name: 'Parent, None' })).resolves.toBeUndefined();
+  await expect(fixture.getByRole('button', { name: 'More properties' })).resolves.toBeDefined();
 });
 
 it('removes an existing blocker through its host control', async () => {
@@ -1282,16 +1296,16 @@ it('checks the task\'s current status in its workflow menu, and choosing it agai
   expect(transitioned).toHaveLength(0);
 });
 
-// Delta check 29 (cut 68): PRs & Issues details wear the same property pills on the action row as Tasks.
-it('leads a PRs & Issues issue with its work: properties as the action row\'s pills, the status change last in ⋯', async () => {
+// Delta check 30 (cut 69c), lab polish-1130 §2 (owner-approved 11-30, (5)): a PRs & Issues issue wears the same row as a
+// Task: its state leads the pills, then its properties, the verbs at the far end. The state is said once, never also in ⋯.
+it('leads a PRs & Issues issue\'s action row with its state, then its properties as pills, and keeps the change out of ⋯', async () => {
   const transitions = [
     { id: 'reopen', label: 'Open', state: { presentation: 'active', nativeLabel: 'Open' } },
     { id: 'close', label: 'Closed', state: { presentation: 'resolved', nativeLabel: 'Closed', completionReason: 'completed' } },
   ] satisfies NonNullable<TriageTaskCapabilitiesV1['transitions']>;
   const { fixture, transitioned, saved } = await mountEditor({ storyPlacement: true, nativeLabel: 'Open', transitions,
     fields: ['assigneeIds', 'labelIds'], values: { assigneeIds: [], labelIds: ['docs'] } });
-  // No status control before the work: the row's own control is gone, its change is a row of ⋯.
-  await expect(fixture.queryByRole('button', { name: 'Change status, Open' })).resolves.toBeUndefined();
+  const status = await fixture.getByRole('button', { name: 'Change status, Open' });
   // The properties are the action row's pills, drawn once, before the work, and still edited in place.
   const properties = document.querySelectorAll('[data-testid="triage-task-properties"]');
   expect(properties).toHaveLength(1);
@@ -1299,10 +1313,42 @@ it('leads a PRs & Issues issue with its work: properties as the action row\'s pi
   expect(report!.compareDocumentPosition(properties[0]!) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
   expect(document.querySelector('[data-testid="triage-task-properties.labelIds"]'), 'pills, not label rows').toBeNull();
   await expect(fixture.getByRole('button', { name: 'Labels, docs' })).resolves.toBeDefined();
-  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'More actions' })); });
+  // The state is the row's first control, on the row with the verbs.
+  const statusNode = document.querySelector<HTMLElement>('[aria-label="Change status, Open"]')!;
+  expect(statusNode.compareDocumentPosition(properties[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const verbs = document.querySelector('[data-testid="triage-action-row-verbs"]');
+  expect(verbs?.parentElement?.contains(statusNode)).toBe(true);
+  // ⋯ no longer repeats the status change.
+  const more = await fixture.queryByRole('button', { name: 'More actions' });
+  if (more !== undefined) await act(async () => { await fixture.press(more); });
+  expect([...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].some(node => node.textContent?.includes('Closed'))).toBe(false);
+  await act(async () => { await fixture.press(status); });
   const closed = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(node => node.textContent?.includes('Closed'));
   await act(async () => { closed!.click(); });
   expect(transitioned).toEqual([expect.objectContaining({ transitionId: 'close' })]);
+  expect(saved).toEqual([]);
+});
+
+// Delta check 30 R2a: a pull request is not a task, yet its detail leads with the same pills (lab polish-1130 §2 frame
+// `detail:reason`: Open · You · bug). They come from the one property owner, read-only where the source offers no edit.
+it('leads a pull request\'s action row with its state, assignee and labels from the same owner, read-only', async () => {
+  const { fixture, saved } = await mountEditor({ storyPlacement: true, notTask: true, nativeLabel: 'Open', assigneeLabel: null,
+    values: { labelIds: ['bug', 'mentions'] } });
+  const properties = await vi.waitFor(() => {
+    const found = document.querySelector<HTMLElement>(`[data-testid="${TRIAGE_TASK_PROPERTIES_TEST_ID_V1}"]`);
+    expect(found).not.toBeNull();
+    return found!;
+  });
+  const words = properties.textContent ?? '';
+  expect(words.indexOf('Open')).toBeGreaterThanOrEqual(0);
+  expect(words.indexOf('Nobody')).toBeGreaterThan(words.indexOf('Open'));
+  expect(words.indexOf('bug')).toBeGreaterThan(words.indexOf('Nobody'));
+  // On the row with the verbs.
+  const verbs = document.querySelector('[data-testid="triage-action-row-verbs"]');
+  expect(verbs?.parentElement?.contains(properties)).toBe(true);
+  // Read-only: nothing here opens a picker or writes.
+  expect(properties.querySelector('[role="button"], button, [role="combobox"]')).toBeNull();
+  await expect(fixture.queryByRole('button', { name: 'Change status, Open' })).resolves.toBeUndefined();
   expect(saved).toEqual([]);
 });
 

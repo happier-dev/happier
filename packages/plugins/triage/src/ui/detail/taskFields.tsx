@@ -32,7 +32,6 @@ import { TriageTaskDraftCrumbSlotContext } from './taskDraftCrumb.js';
 import { taskWriteMessage, taskSourceLinkLabel } from '../taskWriteMessage.js';
 import { TaskWriteFailureDetails, TaskWriteNotice } from './TaskWriteNotice.js';
 import { TriageStoryFactsProvider, type TriageStoryFactsV1 } from '@happier-dev/triage-sources/ui';
-import { TriageEntryStatusMenuContext, type TriageEntryStatusMenuV1 } from '../header/entryActionControls.js';
 import { triageDetailKindHasTabsV1 } from './tabs.js';
 import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
 import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
@@ -105,8 +104,6 @@ const TASK_CATEGORY_WORDS = { backlog: 'Backlog', unstarted: 'To do', started: '
 
 const TASK_STATUS_GROUP_ID = 'status';
 const TASK_PLACE_GROUP_ID = 'place';
-/** The draft's rarer relations wait behind ⋯ until set (polish-1130 §4). */
-const TASK_DRAFT_PROPERTIES_BEHIND_MORE: ReadonlySet<string> = new Set(['parent', 'blockedBy']);
 /** The draft's destination crumb. */
 export const TRIAGE_TASK_DRAFT_DESTINATION_TEST_ID_V1 = 'triage-task-draft-destination';
 /**
@@ -666,10 +663,8 @@ export function TriageCreateTaskFields(props: Readonly<{
   );
   crumb.current = destinationInBand ? destination : null;
   // Status, Assignee, Labels and Due date are pills on one row, the same pills a task's detail wears; Parent and
-  // Blocked by wait behind ⋯ and join the row once one is set or chosen there.
-  // Parent and Blocked by wait behind the pills' ⋯ until set, chosen there in one step (polish-1130 follow-up c).
-  const pills = (blockers === null ? properties : [...properties, blockers.property])
-    .map(item => TASK_DRAFT_PROPERTIES_BEHIND_MORE.has(item.id) ? { ...item, behindMore: true } : item);
+  // Blocked by wait behind the pills' ⋯ until set (the property owner marks them), chosen there in one step.
+  const pills = blockers === null ? properties : [...properties, blockers.property];
   // The draft is the task's detail before it exists (lab `create-*`, polish-1130): the title, the notes written in
   // place as the document they become, then the place's own properties. Create is pinned at the foot.
   return <Stack gap="none" style={TASK_DRAFT_FILL_STYLE}>
@@ -744,7 +739,8 @@ export type TriageEditTaskPlacementV1 = Readonly<{
   status: React.ReactElement | null;
   /**
    * The task's properties as pills after its Status on the one action row (polish-1130 §2: Assignee, Labels…), each
-   * opening its own picker; `null` where the story carries them (the `story` placement) or there are none.
+   * opening its own picker; for an entry that is not a task, its state and what its source read, read-only. `null`
+   * when there are none.
    */
   properties: React.ReactElement | null;
   /** A transition's fields and the last write's outcome (and, in the `story` placement, the properties), under the action row. */
@@ -765,10 +761,10 @@ export type TriageEditTaskPlacementV1 = Readonly<{
 const NO_TASK_RELATIONS: TriageEditTaskPlacementV1['relations'] = Object.freeze({ blockedBy: null, subTasks: null });
 
 /**
- * Where a task's own controls sit in its detail. `header` (Tasks, lab t1): its Status leads the action row and its
- * properties sit above the story. `story` (PRs & Issues, lab merged-detail-issue): the work leads, the properties are
- * facts in the story's first step and the status change waits in the action row's ⋯. The list page that opens the
- * detail decides it; every other host keeps the Tasks placement.
+ * Where a task's own controls sit in its detail. Both placements lead the action row with the Status and the property
+ * pills (polish-1130 §2). `header` (Tasks, lab t1): a transition's fields and the write's outcome sit above the story.
+ * `story` (PRs & Issues, lab merged-detail-issue): they are facts in the story's first step. The list page that opens
+ * the detail decides it; every other host keeps the Tasks placement.
  */
 export const TriageTaskControlsPlacementContext = React.createContext<'header' | 'story'>('header');
 
@@ -895,13 +891,24 @@ export function TriageEditTaskScope(props: Readonly<{
   const canEdit = kind?.task === true && fields.length > 0
     && resolveTriageSourceTaskOperationV1(context.targetedContributions, props.row.entryRef.source, 'edit') !== undefined;
   // The same provider tree on every path, so a read that lands never remounts the detail under it.
-  const place = (placement: TriageEditTaskPlacementV1, facts: TriageStoryFactsV1 | null, statusMenu: TriageEntryStatusMenuV1 | null) => (
-    <TriageStoryFactsProvider value={facts}>
-      <TriageEntryStatusMenuContext.Provider value={statusMenu}>{props.children(placement)}</TriageEntryStatusMenuContext.Provider>
-    </TriageStoryFactsProvider>
+  const place = (placement: TriageEditTaskPlacementV1, facts: TriageStoryFactsV1 | null) => (
+    <TriageStoryFactsProvider value={facts}>{props.children(placement)}</TriageStoryFactsProvider>
   );
   if (kind?.task !== true || selected === null || snapshot === undefined) {
-    return place({ status: null, properties: null, controls: null, relations: NO_TASK_RELATIONS, edit: null, form: null }, null, null);
+    // An entry that is not a task (a pull request) still leads its action row with what it is: its state, then the
+    // assignee and labels its source read, in the same pills, read-only (lab polish-1130 §2, delta check 30 R2a).
+    const known = kind === undefined || kind.task === true || snapshot === undefined ? [] : [
+      ...(snapshot.state.nativeLabel === undefined ? [] : [{ id: 'state', label: text('plugins.triage.tasks.column.status', 'Status'),
+        value: snapshot.state.nativeLabel }]),
+      ...projectTriageTaskPropertiesV1({ fields: [], values: props.taskFields ?? {}, candidates, text, locale: context.locale,
+        assigneeLabels: withAssigneeNames(assigneeLabels, assigneeDirectory), assigneeFace: renderTriageTaskAssigneeFace,
+        ...(snapshot.assigneeLabel === undefined ? {} : { assigneeLabel: snapshot.assigneeLabel }),
+        // No field is editable here, so nothing commits.
+        commit: () => undefined }),
+    ];
+    const lead = known.length === 0 ? null : <PropertyList items={known} presentation="pills"
+      accessibilityLabel={text('plugins.triage.tasks.properties', 'Task properties')} testID={TRIAGE_TASK_PROPERTIES_TEST_ID_V1} />;
+    return place({ status: null, properties: lead, controls: null, relations: NO_TASK_RELATIONS, edit: null, form: null }, null);
   }
   const transitions = resolveTriageSourceTaskOperationV1(context.targetedContributions, props.row.entryRef.source, 'transition') === undefined
     ? [] : capabilities?.transitions ?? [];
@@ -1025,11 +1032,11 @@ export function TriageEditTaskScope(props: Readonly<{
   const complete = completeTransition === undefined ? null
     : { label: completeTransition.label, action: TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1,
       controller: workflow.control(completeTransition), disabled: statusDisabled };
-  if (!storyPlacement) return place({ status, properties: propertyPills, controls, relations, edit, form, complete }, null, null);
-  const statusInMore = transitions.length === 0 ? null : { label: transitionLabel, items: statusMenu.items,
-    radioGroups: statusMenu.radioGroups, disabled: statusDisabled, onSelect: selectStatus };
-  return place({ status: null, properties: propertyPills, controls: factsClaimed || props.reading === true ? null : controls, relations, edit, form, complete },
-    { facts: controls, claim: claimFacts }, statusInMore);
+  if (!storyPlacement) return place({ status, properties: propertyPills, controls, relations, edit, form, complete }, null);
+  // The story placement keeps the same row (polish-1130 §2, owner-approved 11-30 (5)): the state leads the pills on
+  // both routes; only the transition's fields and the write's outcome move into the story's first step.
+  return place({ status, properties: propertyPills, controls: factsClaimed || props.reading === true ? null : controls, relations, edit, form, complete },
+    { facts: controls, claim: claimFacts });
 }
 
 /**

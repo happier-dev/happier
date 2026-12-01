@@ -612,12 +612,14 @@ describe('the PRs & Issues placement of a task issue\'s controls', () => {
     it.each([
         ['in the host details pane', { available: true }, DESKTOP_WIDTH],
         ['in the pushed page', { available: false }, PHONE_WIDTH],
-    ] as const)('leads with the work %s: no status control before it', async (_where, detailsPane, width) => {
+    // Lab polish-1130 §2 (owner-approved 11-30 (5); delta check 30 R2a): the issue's state leads its action row on
+    // PRs & Issues as on Tasks, before the work, in the pane and pushed alike.
+    ] as const)('leads the action row with the issue\'s state %s, before the work', async (_where, detailsPane, width) => {
         const shell = await mountShell({ detailsPane, targetedContributions: tabbedTaskSource() });
         await measureFillRegion(width);
         await openTheRow(shell);
         const detail = detailsPane.available ? detailsPaneNode() : document.body;
         expect(detail?.textContent).toContain(ENTRY_TITLE);
-        expect(detail?.querySelector('[aria-label="Change status, Open"]') ?? null).toBeNull();
+        expect(detail?.querySelectorAll('[aria-label="Change status, Open"]')).toHaveLength(1);
     });
 });

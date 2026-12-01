@@ -96,6 +96,21 @@ describe('GitHub triage get', () => {
     expect(transport.requests.some(request => /\/(?:comments|files|events)(?:\?|$)/u.test(request.url))).toBe(false);
   });
 
+  // Delta check 30 R2a: the Triage detail leads a PR with its labels and assignees, as it does an issue, from the
+  // same exact read (no further request).
+  it('carries the PR\'s exact labels and assignees on the authoritative get, as the issue read does', async () => {
+    const { observation, transport } = await runGet({ localRef: PULL_REQUEST_REF, respond: request => {
+      if (request.url.endsWith('/pulls/1284')) return { status: 200, body: { ...GITHUB_PULL_REQUEST_RESPONSE,
+        labels: [{ id: 11, name: 'performance' }, { id: 12, name: 'mentions' }], assignees: [{ login: 'mara' }] } };
+      if (request.url.endsWith('/graphql')) return githubChecksBatchResponse(request);
+      return undefined;
+    } });
+    if (observation.kind !== 'present') throw new Error('Native PR did not resolve');
+    const result = TriageGetResultV1Schema.parse(toTriageGetResult(observation, createTriageSourceV1Fixture().configuredInstance));
+    expect(result).toMatchObject({ kind: 'present', taskFields: { labelIds: ['performance', 'mentions'], assigneeIds: ['mara'] } });
+    expect(transport.requests.filter(request => request.url.endsWith('/pulls/1284'))).toHaveLength(1);
+  });
+
   it.each(['failing', 'running', 'passing', 'empty', 'partial', 'unavailable', 'superseded'] as const)('exposes %s checks through the exact detail result with one counts read', async (state) => {
     const { observation, transport } = await runGet({ localRef: PULL_REQUEST_REF, respond: request => {
       if (request.url.endsWith('/pulls/1284')) return { status: 200, body: {

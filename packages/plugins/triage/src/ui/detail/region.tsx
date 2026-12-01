@@ -1614,5 +1614,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
 
 /** What the entry is, leading its one action row: its state control, then its properties as pills (polish-1130 §2). */
 function TriageDetailRowLead(props: Readonly<{ task: TriageEditTaskPlacementV1 }>): React.ReactElement {
-  return <>{props.task.status}{props.task.properties}</>;
+  // One line with the pills: they wrap among themselves beside the state, so the state never stands alone on a line
+  // of its own (lab polish-1130 §2 phone: "Open · Nobody · Labels" on line 1).
+  return <Row gap="small" align="flex-start" style={DETAIL_ROW_LEAD_STYLE_V1}>{props.task.status}{props.task.properties}</Row>;
 }
+
+const DETAIL_ROW_LEAD_STYLE_V1 = Object.freeze({ flexGrow: 1, flexShrink: 1, minWidth: 0 });

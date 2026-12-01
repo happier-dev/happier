@@ -176,22 +176,6 @@ export type TriageEntryActionControlsPropsV1 = Readonly<{
  */
 type TriageActionIntentV1 = 'review' | 'fix' | 'ask' | 'other';
 
-/**
- * The entry's own status change, when it is not a control of its own in the row (an issue on PRs & Issues, lab
- * merged-detail-issue: the work leads, Close and Reopen wait in ⋯ as its last rows). The task's edit owner supplies
- * the source's own transitions and their writes; this row only lists them.
- */
-export type TriageEntryStatusMenuV1 = Readonly<{
-  label: string;
-  items: NonNullable<React.ComponentProps<typeof Menu>['items']>;
-  radioGroups: NonNullable<React.ComponentProps<typeof Menu>['radioGroups']>;
-  disabled: boolean;
-  onSelect(id: string): void;
-}>;
-
-export const TriageEntryStatusMenuContext = React.createContext<TriageEntryStatusMenuV1 | null>(null);
-
-const STATUS_ITEM_PREFIX = 'triage-status:';
 
 /** Source support and the selected entry's readiness are separate facts. */
 export function resolveTriageReviewPreparationV1(input: Readonly<{
@@ -462,7 +446,6 @@ export function TriageEntryActionControls(
     fitBand(bandRoom ?? 0, bandControlsWidth.current);
   };
   const extraItems = props.overflowItems ?? [];
-  const statusMenu = React.useContext(TriageEntryStatusMenuContext);
   // Make task is a rarer action than Ask, so it is always a row of ⋯. On a phone the source's write is one too; a
   // write with several methods keeps them as one group.
   const write = compact ? props.sourceWrite : undefined;
@@ -471,7 +454,7 @@ export function TriageEntryActionControls(
   const writeMethods = write?.methods !== undefined && write.methods.length > 1 && !writeBlocked ? write.methods : null;
   const writeShown = write !== undefined && !triageSourceWriteReplacedByNativeStateV1(write);
   const hasOverflow = overflowActions.length > 0 || extraItems.length > 0 || mergeChoices !== null
-    || props.taskDraft !== undefined || writeShown || statusMenu !== null;
+    || props.taskDraft !== undefined || writeShown;
   // The reason a control cannot start sits with that control: under the row when a blocked action is in sight,
   // as the subtitle of its own menu row when it waits behind More, so the row never says "cannot" beside an action
   // that can.
@@ -585,14 +568,7 @@ export function TriageEntryActionControls(
       ...(item.disabled === true ? { disabled: true } : {}),
     })),
     ...(mergeChoices === null ? [] : mergeChoices.items),
-    // A state change is the last thing ⋯ offers (DESIGN "destructive and state changes last").
-    ...(statusMenu === null ? [] : statusMenu.items.map((item) => ({ ...item, id: `${STATUS_ITEM_PREFIX}${item.id}`,
-      ...('radioGroupId' in item && item.radioGroupId !== undefined ? { radioGroupId: `${STATUS_ITEM_PREFIX}${item.radioGroupId}` } : {}),
-      ...(statusMenu.disabled ? { disabled: true } : {}) }))),
   ];
-  const statusGroups = statusMenu === null ? [] : statusMenu.radioGroups.map((group) => ({ ...group,
-    id: `${STATUS_ITEM_PREFIX}${group.id}`,
-    selectedId: group.selectedId == null ? group.selectedId : `${STATUS_ITEM_PREFIX}${group.selectedId}` }));
   // The source's merge alternatives follow the entry's own actions in the same ⋯; a merge method choice keeps its group.
   const menuGroups = [
     ...(writeMethods === null || write === undefined ? [] : [{
@@ -606,7 +582,6 @@ export function TriageEntryActionControls(
     setMoreOpen(false);
     // A row of ⋯ is its own press: no button in the row says it is starting.
     setPressedActionId(null);
-    if (id.startsWith(STATUS_ITEM_PREFIX)) { statusMenu?.onSelect(id.slice(STATUS_ITEM_PREFIX.length)); return; }
     if (id === MAKE_TASK_ITEM_ID) { void makeTask.run(); return; }
     if (id === `${SOURCE_WRITE_ITEM_PREFIX}retry`) { void write?.retry?.(); return; }
     if (write !== undefined && id.startsWith(SOURCE_WRITE_ITEM_PREFIX)) {
@@ -659,7 +634,6 @@ export function TriageEntryActionControls(
           triggerAccessibilityLabel={moreLabel}
           items={menuItems}
           {...(menuGroups.length === 0 ? {} : { groups: [...menuGroups], showGroupLabels: true })}
-          {...(statusGroups.length === 0 ? {} : { radioGroups: statusGroups })}
           {...(mergeChoices?.explanation == null ? {} : { sheet: { title: moreLabel, footer: mergeChoices.explanation } })}
           onSelect={selectMenuItem}
         />
@@ -685,7 +659,13 @@ export function TriageEntryActionControls(
   return (
     <Stack gap="small">
       <Row gap="small" align="center" wrap={!compact}>
-        {props.leading ?? null}
+        {props.leading == null ? null : compact ? props.leading : (
+          // The entry's state and properties take the room the verbs leave and wrap among themselves, so the verbs
+          // keep the first line's far end however many pills there are (lab polish-1130 §2; delta check 30 R2a).
+          <Row gap="small" align="flex-start" style={LEADING_STYLE_V1} testID={TRIAGE_ACTION_ROW_LEADING_TEST_ID_V1}>
+            {props.leading}
+          </Row>
+        )}
         {compact ? (
           <Row grow gap="small" align="center" onLayout={onBandRoom} testID={TRIAGE_ACTION_BAND_ROOM_TEST_ID_V1}>
             <Row gap="small" align="center" onLayout={onBandControls} testID={TRIAGE_ACTION_BAND_CONTROLS_TEST_ID_V1}
@@ -757,7 +737,11 @@ export const TRIAGE_ACTION_BAND_ROOM_TEST_ID_V1 = 'triage-action-band-room';
 export const TRIAGE_ACTION_BAND_CONTROLS_TEST_ID_V1 = 'triage-action-band-controls';
 
 /** The verbs stand at the far end of the action row, after the entry's state and properties. */
-const VERBS_STYLE_V1 = Object.freeze({ marginLeft: 'auto' as const, justifyContent: 'flex-end' as const });
+const VERBS_STYLE_V1 = Object.freeze({ marginLeft: 'auto' as const, justifyContent: 'flex-end' as const, flexShrink: 0,
+  alignSelf: 'flex-start' as const });
+/** The state and properties: whatever the verbs leave, never pushing them to a line of their own. */
+const LEADING_STYLE_V1 = Object.freeze({ flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 });
+export const TRIAGE_ACTION_ROW_LEADING_TEST_ID_V1 = 'triage-action-row-leading';
 /** The action row's verbs (Ask, the primary, "…"), apart from the entry's state and properties that lead the row. */
 export const TRIAGE_ACTION_ROW_VERBS_TEST_ID_V1 = 'triage-action-row-verbs';
 

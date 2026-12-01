@@ -220,10 +220,14 @@ export function projectTriageTaskPropertiesV1(
   const nobody = () => text('plugins.triage.tasks.unassigned', 'Nobody');
   for (const field of TRIAGE_TASK_PROPERTY_FIELDS_V1) {
     if (!input.fields.includes(field) || !Object.hasOwn(values, field)) {
+      // What the source says but offers no edit for here (a view-only task, a pull request): read-only, in the same
+      // pill as the editable one.
       if (field === 'assigneeIds' && input.assigneeLabel !== undefined) {
         items.push({ id: field, label: label(field), value: input.assigneeLabel, clearLabel: nobody(), icon: 'assigned',
           ...(input.assigneeLabel !== null && input.assigneeFace !== undefined
             ? { valueLeading: input.assigneeFace(input.assigneeLabel) } : {}) });
+      } else if (field === 'labelIds' && values.labelIds !== undefined) {
+        items.push({ id: field, label: label(field), value: values.labelIds.length === 0 ? null : values.labelIds.join(', '), icon: 'tag' });
       }
       continue;
     }
@@ -390,6 +394,9 @@ export function projectTriageTaskPropertiesV1(
             : current.designation === undefined
               ? current.title
               : `${current.designation} ${current.title}`,
+        // A rarer property: unset, it waits behind the pills' ⋯ in the draft and the detail alike (polish-1130
+        // follow-up c), so the row keeps the lab's few pills beside the verbs.
+        behindMore: true,
         ...busy,
         editor: {
           kind: 'choice',
@@ -476,6 +483,8 @@ export function projectTriageTaskBlockersV1(
     property: {
       id: 'blockedBy',
       label: triageTaskFieldTitleV1(input.text, 'blockedBy'),
+      // A rarer property: unset, it waits behind the pills' ⋯ (polish-1130 follow-up c).
+      behindMore: true,
       value: current.length === 0 ? null : current.map((candidate) => candidate.title).join(', '),
       ...(!mutable ? {} : { editor: {
         kind: 'choices' as const,

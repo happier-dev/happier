@@ -129,6 +129,78 @@ describe(
       expect(pin.bottom).toBeLessThanOrEqual(mark.top);
     });
 
+    // Delta check 30 R2d (cut 69c): where the route's own band draws the way back ("← PRs & Issues"), the facts still
+    // run from the mark's edge (ruling: every detail page, every width), and the item's actions still sit above the
+    // title on its far edge (lab polish-1130 phone push bar), never between the title and its facts.
+    it("runs a pushed detail's facts from the mark edge when the navigation draws its way back (390)", async () => {
+      const { IconButton, Icon } = await import('@happier-dev/plugin-ui/components');
+      const { PushedDetailHeader } = await import('../../../../../../packages/plugin-ui/src/components/DetailsPane');
+      const { HappierCollectionNavigationBackClosesDetailContext } =
+        await import('../../../../../../packages/plugin-ui/src/presentation/collection/collectionLayout');
+      const TITLE = 'forge-qa-failing: base branch rules are unavailable for this repository';
+      const actions = <IconButton testID="pin" icon={<Icon name="pin" />} accessibilityLabel="Pin" onPress={() => {}} />;
+      const layout = await mount(
+        <HappierCollectionNavigationBackClosesDetailContext.Provider value>
+          <PushedDetailHeader placement="backOnly" title={TITLE} actions={actions} onClose={() => {}} testID="pushed" />
+          <PushedDetailHeader placement="story" title={TITLE}
+            subtitle={['happier-dev/triage-qa-sandbox#54', 'happier-bot opened last month']}
+            subtitleLeading={<View testID="source" style={{ width: 14, height: 14 }} />}
+            leading={<View testID="mark" style={{ width: 18, height: 18 }} />}
+            actions={actions} onClose={() => {}} testID="story" />
+        </HappierCollectionNavigationBackClosesDetailContext.Provider>,
+        390,
+        ['happier-dev/triage-qa-sandbox#54', TITLE.split(' ')[0]!],
+      );
+      const mark = layout.rect('mark');
+      const source = layout.rect('source');
+      const pin = layout.rect('pin');
+      const column = layout.rect('column');
+      // No local Back: the route's band has it.
+      expect(host!.querySelector('[data-testid="pushed:back"], [data-testid="story:back"]')).toBeNull();
+      // The facts line starts at the mark's left edge, under it.
+      expect(Math.abs(source.left - mark.left)).toBeLessThanOrEqual(1);
+      expect(source.top).toBeGreaterThan(mark.bottom);
+      // The item's actions are drawn once, above the title's line, on the column's far edge.
+      expect(host!.querySelectorAll('[data-testid="pin"]')).toHaveLength(1);
+      expect(pin.bottom).toBeLessThanOrEqual(mark.top);
+      expect(column.right - pin.right).toBeLessThanOrEqual(24);
+    });
+
+    // Delta check 30 R2a (Tasks route, 1440 beside the list): five pills filled the line and the verbs dropped to a
+    // row of their own. The lab keeps the verbs at the first line's far end; the pills wrap among themselves.
+    it("keeps a detail's verbs on the action row's first line however many pills lead it (717)", async () => {
+      const { TriageEntryActionControls } =
+        await import('../../../../../../packages/plugins/triage/src/ui/header/entryActionControls');
+      const { testkitEntryRef } =
+        await import('../../../../../../packages/plugins/triage/src/corpus/testkit/observations.test-support');
+      const { PropertyList } = await import('@happier-dev/plugin-ui/components');
+      // The detail's real lead: its state, then the property pills (read-only values draw the same pill row).
+      const pills = <>
+        <View testID="pill-state" style={{ width: 90, height: 28 }} />
+        <PropertyList presentation="pills" testID="pills" items={['Nobody assigned yet', 'documentation, triage',
+          'Due on the first of December', 'Parent: the release checklist'].map((value, index) => ({
+          id: `p${index}`, label: `Property ${index}`, value }))} />
+      </>;
+      const layout = await mount(
+        <TriageEntryActionControls target={{ kind: 'entry', sectionId: 'open', entryRef: testkitEntryRef(),
+          sourceInstanceId: 'source-one' }} actions={[]} workflowSubject="issue" viewerIsAuthor={false}
+          reviewPreparation="unsupported" leading={pills} onAction={() => undefined}
+          overflowItems={[{ id: 'copy', label: 'Copy link', onPress: () => {} }]} />,
+        717,
+        [],
+      );
+      const first = layout.rect('pill-state');
+      const last = layout.rect('pills.p3.value');
+      const verbs = layout.rect('triage-action-row-verbs');
+      const column = layout.rect('column');
+      // The pills wrap among themselves (five do not fit beside the verbs)…
+      expect(last.top).toBeGreaterThan(first.top);
+      // …while the verbs stay on the first line at its far end.
+      expect(Math.abs((verbs.top + verbs.bottom) / 2 - (first.top + first.bottom) / 2)).toBeLessThanOrEqual(2);
+      expect(Math.abs(column.right - verbs.right)).toBeLessThanOrEqual(1);
+      expect(verbs.left).toBeGreaterThanOrEqual(first.right);
+    });
+
   it('names a pushed New task by its page title alone: no crumb leading on the phone band', async () => {
     const { PushedDetailHeader } = await import('../../../../../../packages/plugin-ui/src/components/DetailsPane');
     await mount(

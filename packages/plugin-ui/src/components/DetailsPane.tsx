@@ -361,15 +361,18 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
     return () => publishBack(null);
   }, [backLabel, publishBack]);
   const backTestID = props.testID === undefined ? {} : { testID: `${props.testID}:back` };
-  const backInBand = hostBack || publishBack !== undefined;
+  // The story's title publishes nothing, but its band does whenever the navigation takes a published way back.
+  const backInBand = hostBack || (placement === 'story' && !collectionBack ? chrome?.publishBack !== undefined : publishBack !== undefined);
   // A phone's local Back row takes the actions from the same host that lends them to the list toolbar.
   // When the route draws Back instead, the route already has the actions.
   const localBackActions = !backInBand && placement !== 'story' && chrome?.largeTitle === true
     ? chrome.renderNavigationActions?.(null, 'page') : null;
-  // Where this header draws its own way back, the item's quiet controls (pin, open at the source) share that row
-  // (lab polish-1130 phone push bar): the title row keeps only the mark and the name, and the facts run from the
-  // mark's edge under both. Where the navigation draws the way back, they stay on the title's line.
+  // The item's quiet controls (pin, open at the source) stand above the title, on its far edge (lab polish-1130 phone
+  // push bar): on this header's own Back row where it draws one, else on a row of their own where the navigation's
+  // band has the way back. The title row keeps only the mark and the name, and the facts run from the mark's edge
+  // under both, on every pushed detail (delta checks 29 and 30).
   const actionsInBackRow = !backInBand && props.actions != null;
+  const actionsAboveTitle = backInBand && props.actions != null && placement !== 'backOnly';
   const backRowActions = actionsInBackRow || localBackActions != null;
   const back = (style?: HappierStyleProp, textEdge: 'start' | null = null) => <View style={[style, !backRowActions ? null : {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexGrow: 1,
@@ -401,6 +404,8 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
   }
   return (
     <HappierPageHeadingBindingContext.Provider value={headingRef}>
+      {actionsAboveTitle ? <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end',
+        gap: HAPPIER_PAGE_METRICS.rowLeadingGapPx, marginBottom: HAPPIER_PAGE_METRICS.pageHeaderLineGapPx }}>{props.actions}</View> : null}
       <HappierPageHeader
         title={props.title}
         // A line led by a mark is the item's facts line (the header's meta), its mark before the words.
@@ -413,10 +418,9 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
               index === 0 ? { key: 'subtitle', text, icon: props.subtitleLeading } : { key: `subtitle:${index}`, text })),
           ] })}
         // A crumb title leads with a control only beside the list (the pane's band); the pushed page names itself.
-        {...(props.leading === undefined || props.titlePresentation === 'crumb' ? {} : { leading: props.leading, ...(actionsInBackRow ? { markSpan: 'title' as const } : {}) })}
-        {...(actionsInBackRow ? {} : { actions: props.actions })}
-        // A detail's actions are its item's own quiet controls (pin, open at the source): they hang from the title's
-        // first line, as in the details pane's band, instead of wrapping onto a row of their own on a phone.
+        {...(props.leading === undefined || props.titlePresentation === 'crumb' ? {} : { leading: props.leading, markSpan: 'title' as const })}
+        {...(actionsInBackRow || actionsAboveTitle ? {} : { actions: props.actions })}
+        // The mark hangs from the title's first line; the item's actions stand above the title (see above).
         actionsLayout="hang"
         renderBack={backInBand || placement === 'story' ? null : back}
       />
