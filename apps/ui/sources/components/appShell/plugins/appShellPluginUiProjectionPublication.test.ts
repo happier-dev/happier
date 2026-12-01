@@ -74,12 +74,24 @@ describe('AppShell projection source publication', () => {
             expect(new Set(installations.map(row =>
                 row.uiModel.installedPackagesById['acme.replicas']?.source?.locator)).size).toBe(machines.length);
             expect(declarationVectors).toBe(1);
+            const firstPublicationResult = indexPreparation.mock.results.length;
             owner.publishSources({ accountLifetime: null, availabilityInputs, hostBundledUiEnabled: false,
                 activeServerId: scope.serverId, serverProfilesGeneration: 0, activeInventoryLoaded: true,
                 onlineMachineIds: machines, selectableMachineIds: machines });
             expect(owner.getSnapshot().pluginUiProjection?.registrySourcesById['acme.replicas/skills']?.pluginId)
                 .toBe('acme.replicas');
             expect(indexPreparation.mock.calls.filter(([model, previous]) => replicaModels.has(model) && !previous)).toHaveLength(0);
+            const publishedDeclarations = indexPreparation.mock.results.slice(firstPublicationResult).flatMap(result => {
+                if (result.type !== 'return') return [];
+                const slice = result.value.slices['acme.replicas'];
+                if (!slice) return [];
+                const declaration = installations[0]?.uiModel.registrySourcesById['acme.replicas/skills'];
+                if (slice.model.registrySourcesById['acme.replicas/skills'] !== declaration) return [];
+                const locator = slice.model.installedPackagesById['acme.replicas']?.source?.locator;
+                return locator?.startsWith('replica-') ? [{ locator, entries: slice.entries }] : [];
+            });
+            expect(new Set(publishedDeclarations.map(value => value.locator)).size).toBe(machines.length);
+            expect(new Set(publishedDeclarations.map(value => value.entries)).size).toBe(1);
         } finally {
             countValues.mockRestore();
             indexPreparation.mockRestore(); owner.dispose(); store.clear();

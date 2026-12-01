@@ -1,7 +1,7 @@
 import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiProjectionModel } from './projection';
 
 export const DECLARATION_MAP_KEYS = ['translationsByPluginId', 'sessionHeaderActionsById', 'searchProvidersById',
-    'hostedWebById', 'reactNativeBundlesById', 'surfacePlacementsById', 'settingsGroupsById', 'settingsPagesById',
+    'hostedWebById', 'reactNativeBundlesById', 'surfacePlacementsById', 'openableContentViewersById', 'settingsGroupsById', 'settingsPagesById',
     'actionsById', 'voiceProvidersById', 'dragSourcesById', 'workItemsById', 'dropTargetsById',
     'atmospherePicturesById', 'themesById', 'soundsById', 'registrySourcesById', 'subjectKindsById', 'storeKindsById', 'backupDestinationsById', 'machineRecipesById', 'machineSetupPresetsById', 'notificationCategoriesById', 'skillsById', 'listExtensionsById', 'unknownEntriesById', 'inputTypesById',
     'composerControlsById', 'composerRegionsById', 'composerReferencesById'] as const;
@@ -13,19 +13,36 @@ const EMPTY_UNION_FAMILY: Readonly<Record<string, never>> = Object.freeze({});
 type PublishedPluginSlice = Readonly<{ model: PluginUiProjectionModel; entries: readonly unknown[] }>;
 export type PublishedProjectionPluginIndex = Readonly<{ slices: Readonly<Record<string, PublishedPluginSlice>> }>;
 const publishedProjectionPluginIndex = Symbol('pluginUiPublishedPluginIndex');
+type ProjectionIndexProof = Readonly<{
+    owner: PluginUiProjectionModel;
+    index: PublishedProjectionPluginIndex;
+    installedDeclaration?: PluginUiProjectionModel;
+}>;
 
-export function readPublishedProjectionPluginIndex(model: PluginUiProjectionModel | null): PublishedProjectionPluginIndex | null {
+function readProjectionIndexProof(model: PluginUiProjectionModel | null): ProjectionIndexProof | null {
     const proof: unknown = model ? Object.getOwnPropertyDescriptor(model, publishedProjectionPluginIndex)?.value : null;
     // Only this publication owner creates the private immutable index. Copying
     // its descriptor to another snapshot must not turn that snapshot into proof.
     return proof && typeof proof === 'object' && !Array.isArray(proof) && 'owner' in proof && proof.owner === model && 'index' in proof
-        ? proof.index as PublishedProjectionPluginIndex : null;
+        ? proof as ProjectionIndexProof : null;
 }
 
-export function publishProjectionPluginIndex(model: PluginUiProjectionModel, index: PublishedProjectionPluginIndex): PluginUiProjectionModel {
-    if (readPublishedProjectionPluginIndex(model) === index) return model;
+export function readPublishedProjectionPluginIndex(model: PluginUiProjectionModel | null): PublishedProjectionPluginIndex | null {
+    return readProjectionIndexProof(model)?.index ?? null;
+}
+
+export function readPublishedInstalledProjectionDeclaration(model: PluginUiProjectionModel): PluginUiProjectionModel | undefined {
+    return readProjectionIndexProof(model)?.installedDeclaration;
+}
+
+export function publishProjectionPluginIndex(model: PluginUiProjectionModel, index: PublishedProjectionPluginIndex,
+    installedDeclaration?: PluginUiProjectionModel): PluginUiProjectionModel {
+    const previous = readProjectionIndexProof(model);
+    if (previous?.index === index && previous.installedDeclaration === installedDeclaration) return model;
     const owned = { ...model };
-    Object.defineProperty(owned, publishedProjectionPluginIndex, { value: Object.freeze({ owner: owned, index }) });
+    const proof: ProjectionIndexProof = Object.freeze({ owner: owned, index,
+        ...(installedDeclaration ? { installedDeclaration } : {}) });
+    Object.defineProperty(owned, publishedProjectionPluginIndex, { value: proof });
     return Object.freeze(owned);
 }
 

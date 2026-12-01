@@ -10,6 +10,7 @@ import { retainPluginUiProjectionValue } from '@/sync/domains/plugins/ui/project
 import { selectPresentedPluginUiProjection } from '@/sync/domains/plugins/ui/presentedPluginUiProjection';
 import { selectPluginDestinationSurfacePlacements } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import {
+    createInstalledPluginUiProjectionDeclarationBatch,
     createInstalledPluginUiProjectionPublication,
     createPluginUiExecutionOriginCandidatePublication,
     createPluginUiProjectionUnionPublication,
@@ -32,6 +33,7 @@ import {
     type ConnectedAccountDescriptorMachineProjection,
     type ConnectedAccountDescriptorProjectionResolution,
 } from '@/sync/domains/connectedServices/connectedAccountDescriptorProjection';
+import { compareCodeUnits } from '@/utils/strings/compareCodeUnits';
 
 export type AppShellPluginProjectionTarget = Readonly<{ machineId: string; serverId: string | null }>;
 export type AppShellAccountScopedPluginExecutionOriginReport = Readonly<{
@@ -62,7 +64,7 @@ export function resolveAppShellPluginProjectionTargets(params: Readonly<{
         if (machineId) machineIds.add(machineId);
     }
     return Object.freeze([...machineIds].map(machineId => Object.freeze({ machineId, serverId }))
-        .sort((left, right) => left.machineId.localeCompare(right.machineId)));
+        .sort((left, right) => compareCodeUnits(left.machineId, right.machineId)));
 }
 
 function isCurrent(lifetime: ActiveServerAccountScopeLifetime | null): boolean {
@@ -217,7 +219,7 @@ export type AppShellPluginUiProjectionPublication = Readonly<{
 }>;
 
 function retainPluginIds(previous: readonly string[], declared: readonly string[], reported: ReadonlyMap<string, number>): readonly string[] {
-    const ids = [...new Set([...declared, ...reported.keys()])].sort((left, right) => left.localeCompare(right));
+    const ids = [...new Set([...declared, ...reported.keys()])].sort(compareCodeUnits);
     return previous.length === ids.length && previous.every((id, index) => id === ids[index]) ? previous : Object.freeze(ids);
 }
 
@@ -668,7 +670,7 @@ export function createAppShellPluginUiProjectionPublication(): AppShellPluginUiP
             const next = new Map(selectableByMachine);
             for (const [machineId, byPlugin] of changedMachines) {
                 if (byPlugin.size === 0) { next.delete(machineId); continue; }
-                const origins = Object.freeze([...byPlugin].sort(([left], [right]) => left.localeCompare(right)).flatMap(([, origins]) => origins));
+                const origins = Object.freeze([...byPlugin].sort(([left], [right]) => compareCodeUnits(left, right)).flatMap(([, origins]) => origins));
                 const previous = selectableByMachine.get(machineId);
                 next.set(machineId, { byPlugin, origins: previous?.origins.length === origins.length
                     && origins.every((origin, index) => origin === previous.origins[index]) ? previous.origins : origins });
@@ -676,6 +678,7 @@ export function createAppShellPluginUiProjectionPublication(): AppShellPluginUiP
             selectableByMachine = next;
             groupedOriginReports = originReports;
         }
+        const prepareColdDeclarations = targets.length > 1 ? createInstalledPluginUiProjectionDeclarationBatch() : undefined;
         const nextMembers = targets.map(target => {
             const old = membersByMachineId.get(target.machineId);
             const current = currentness.get(target.machineId);
@@ -715,7 +718,7 @@ export function createAppShellPluginUiProjectionPublication(): AppShellPluginUiP
                 materializationsByPluginId: declaration?.materializationsByPluginId,
                 selectableExecutionOrigins,
                 projection: merge.publish(declaration?.models ?? NO_MODELS, themesAdmitted,
-                    declaration?.materializationsByPluginId, undefined, declaration?.completeUiPluginIds),
+                    declaration?.materializationsByPluginId, undefined, declaration?.completeUiPluginIds, prepareColdDeclarations),
                 ...(presentedPluginIds ? { currentPluginIds: presentedPluginIds } : {}),
                 ...(current?.phase === 'establishing' && current.mountedPresentationPluginIds
                     ? { mountedPresentationPluginIds: current.mountedPresentationPluginIds } : {}),

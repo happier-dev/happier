@@ -15,6 +15,7 @@ import {
     type PluginUiSessionHeaderActionProjection,
     type PluginUiSearchProviderProjection,
     type PluginUiPhysicalSurfacePlacementProjection,
+    type PluginUiOpenableContentViewerProjection,
     type PluginUiTranslationsProjection,
     type PluginVoiceProviderProjection,
     type PluginUiDragSourceProjection,
@@ -50,7 +51,7 @@ import { collectPluginUnionChanges, unionMemberKey } from './projectionUnionChan
 import { derivePluginUiExecutionOriginCandidateFacts, type PluginUiExecutionOriginCandidateFacts } from './projectionUnionCandidates';
 export type { PluginUiExecutionOriginCandidateFacts } from './projectionUnionCandidates';
 import { DECLARATION_MAP_KEYS, UNION_MAP_KEYS, pluginSliceKeys, prepareProjectionPluginIndex,
-    publishProjectionPluginIndex, readPublishedProjectionPluginIndex,
+    publishProjectionPluginIndex, readPublishedInstalledProjectionDeclaration, readPublishedProjectionPluginIndex,
     type PublishedProjectionPluginIndex, type UnionMapKey } from './projectionUnionIndex';
 import {
     hasCurrentPluginUiProjectionOccurrence as entryHasCurrentOccurrence,
@@ -309,7 +310,7 @@ function deriveInstalledPluginUiProjection(
     const projection = Object.freeze({
         ...(runtime ?? EMPTY_PLUGIN_UI_PROJECTION),
         generation: runtime?.generation ?? null,
-        installedPackagesById: Object.freeze(Object.assign({}, ...installed.map(model => model.installedPackagesById), runtime?.installedPackagesById)),
+        installedPackagesById: mergeInstalledPackageProjections(installed, runtime),
         // Account availability owns portable and client Actions. Only daemon
         // execution needs the selected Machine's declaration and occurrence.
         actionsById: Object.freeze(Object.assign({}, runtime?.actionsById,
@@ -359,6 +360,42 @@ function deriveInstalledPluginUiProjection(
         unknownEntriesById: merge(model => model.unknownEntriesById, { uiCensus: true }),
     });
     return projection;
+}
+
+function mergeInstalledPackageProjections(installed: readonly PluginUiProjectionModel[], runtime: PluginUiProjectionModel | null) {
+    return Object.freeze(Object.assign({}, ...installed.map(model => model.installedPackagesById), runtime?.installedPackagesById));
+}
+
+/** Reuse cold presentation within one AppShell publication. Order matters when declarations overlap. */
+export function createInstalledPluginUiProjectionDeclarationBatch() {
+    const declarationIds = new Map<PluginUiProjectionModel, number>();
+    const prepared = new Map<string, { model: PluginUiProjectionModel; index: PublishedProjectionPluginIndex }>();
+    return (installed: readonly PluginUiProjectionModel[]): PluginUiProjectionModel | null => {
+        const ids: number[] = [];
+        for (const installation of installed) {
+            const declaration = readPublishedInstalledProjectionDeclaration(installation);
+            if (!declaration) return null;
+            let id = declarationIds.get(declaration);
+            if (id === undefined) {
+                id = declarationIds.size;
+                declarationIds.set(declaration, id);
+            }
+            ids.push(id);
+        }
+        const key = ids.join(',');
+        const held = prepared.get(key);
+        if (held) {
+            // Only package facts differ. Currentness and supply continue to
+            // bind to this Machine's exact installation and its own report.
+            const model = Object.freeze({ ...held.model, installedPackagesById: mergeInstalledPackageProjections(installed, null) });
+            return publishProjectionPluginIndex(model, prepareProjectionPluginIndex(model, held.index, held.model));
+        }
+        const model = deriveInstalledPluginUiProjection(installed, null, undefined, undefined, createDeclarationComparisons());
+        if (!model) return null;
+        const index = prepareProjectionPluginIndex(model);
+        prepared.set(key, { model, index });
+        return publishProjectionPluginIndex(model, index);
+    };
 }
 
 /**
@@ -571,7 +608,8 @@ export function createInstalledPluginUiProjectionPublication() {
         publish(installed: readonly PluginUiProjectionModel[], runtime: PluginUiProjectionModel | null,
             materializations?: Readonly<Record<string, PluginMachineMaterializationV1>>,
             selections?: PluginUiProjectionUnionOriginSelections,
-            completeUiPluginIds?: ReadonlySet<string>): PluginUiProjectionModel | null {
+            completeUiPluginIds?: ReadonlySet<string>,
+            prepareColdDeclarations?: ReturnType<typeof createInstalledPluginUiProjectionDeclarationBatch>): PluginUiProjectionModel | null {
             if (publishedInputs && publishedInputs.installed === installed && publishedInputs.runtime === runtime
                 && publishedInputs.materializations === materializations && publishedInputs.selections === selections
                 && publishedInputs.completeUiPluginIds === completeUiPluginIds) return snapshot;
@@ -636,9 +674,13 @@ export function createInstalledPluginUiProjectionPublication() {
                 snapshot = publishInstalledPluginChanges(snapshot, installed, installedIndexes, runtime ?? EMPTY_PLUGIN_UI_PROJECTION,
                     runtime ? nextRuntimeIndex! : NO_PLUGIN_SLICES, previousIndex, materializations, selections, changed, comparisons, completeUiPluginIds);
             } else {
-                snapshot = retainPluginUiProjectionValue(snapshot,
-                    deriveInstalledPluginUiProjection(installed, runtime, materializations, selections, comparisons, completeUiPluginIds)) as PluginUiProjectionModel | null;
-                if (snapshot) snapshot = publishProjectionPluginIndex(snapshot, prepareProjectionPluginIndex(snapshot, previousIndex));
+                const cold = snapshot === null && runtime === null ? prepareColdDeclarations?.(installed) : null;
+                if (cold) snapshot = cold;
+                else {
+                    snapshot = retainPluginUiProjectionValue(snapshot,
+                        deriveInstalledPluginUiProjection(installed, runtime, materializations, selections, comparisons, completeUiPluginIds)) as PluginUiProjectionModel | null;
+                    if (snapshot) snapshot = publishProjectionPluginIndex(snapshot, prepareProjectionPluginIndex(snapshot, previousIndex));
+                }
                 const nextInstalled = new Map<PluginUiProjectionModel, PublishedProjectionPluginIndex>();
                 for (const model of installed) nextInstalled.set(model, installedIndexes.get(model)
                     ?? readPublishedProjectionPluginIndex(model) ?? prepareProjectionPluginIndex(model));
@@ -1915,6 +1957,7 @@ function derivePluginUiProjectionUnion(
     const hostedWebById: Record<string, PluginUiHostedWebProjection> = {};
     const reactNativeBundlesById: Record<string, PluginUiReactNativeBundleProjection> = {};
     const surfacePlacementsById: Record<string, PluginUiPhysicalSurfacePlacementProjection> = {};
+    const openableContentViewersById: Record<string, PluginUiOpenableContentViewerProjection> = {};
     const settingsGroupsById: Record<string, PluginUiSettingsGroupProjection> = {};
     const settingsPagesById: Record<string, PluginUiSettingsPageProjection> = {};
     const actionsById: Record<string, PluginUiActionProjection> = {};
@@ -2008,6 +2051,10 @@ function derivePluginUiProjectionUnion(
         for (const [id, entry] of families.surfacePlacementsById) {
             const origin = originFor(entry, 'surfacePlacementsById');
             if (origin) publishFirstAdmitted(member, surfacePlacementsById, id, entry, origin);
+        }
+        for (const [id, entry] of families.openableContentViewersById) {
+            const origin = originFor(entry, 'openableContentViewersById');
+            if (origin) publishFirstAdmitted(member, openableContentViewersById, id, entry, origin);
         }
         for (const [id, entry] of families.settingsGroupsById) {
             const origin = originFor(entry, 'settingsGroupsById');
@@ -2185,7 +2232,7 @@ function derivePluginUiProjectionUnion(
     // A selected source can settle absence only for fields it has answered.
     // Other rows retain their declaration and supplies while that source establishes.
     const publishedMaps: readonly Record<string, unknown>[] = [translationsByPluginId, sessionHeaderActionsById, searchProvidersById,
-        hostedWebById, reactNativeBundlesById, surfacePlacementsById, settingsGroupsById, settingsPagesById, actionsById,
+        hostedWebById, reactNativeBundlesById, surfacePlacementsById, openableContentViewersById, settingsGroupsById, settingsPagesById, actionsById,
         voiceProvidersById, dragSourcesById, workItemsById, dropTargetsById, atmospherePicturesById, themesById, soundsById, registrySourcesById, subjectKindsById, storeKindsById, backupDestinationsById, machineRecipesById, machineSetupPresetsById, notificationCategoriesById, skillsById, listExtensionsById, unknownEntriesById, inputTypesById,
         composerControlsById, composerRegionsById, composerReferencesById, resourcesById];
     const publishedFields = [...DECLARATION_MAP_KEYS, 'resourcesById'] as const;
@@ -2213,6 +2260,7 @@ function derivePluginUiProjectionUnion(
         + Object.keys(hostedWebById).length
         + Object.keys(reactNativeBundlesById).length
         + Object.keys(surfacePlacementsById).length
+        + Object.keys(openableContentViewersById).length
         + Object.keys(settingsGroupsById).length
         + Object.keys(settingsPagesById).length
         + Object.keys(actionsById).length
@@ -2296,10 +2344,7 @@ function derivePluginUiProjectionUnion(
         notificationCategoriesById: Object.freeze(notificationCategoriesById),
         skillsById: Object.freeze(skillsById),
         listExtensionsById: Object.freeze(listExtensionsById),
-        // Openable viewers are scoped to a session/project details host. There is
-        // no app-union consumer, so do not make app scope a second projection
-        // owner for them.
-        openableContentViewersById: Object.freeze({}),
+        openableContentViewersById: Object.freeze(openableContentViewersById),
         unknownEntriesById: Object.freeze(unknownEntriesById),
         transcriptActivitiesById: Object.freeze({}),
         sessionInfoSectionsById: Object.freeze({}),

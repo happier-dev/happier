@@ -1161,7 +1161,7 @@ function readInstalledPluginRows(state: AvailabilityProjectionState, scope: Serv
             if (uiModel === installationModel) {
                 // Only the installed-package dictionary differs from the shared declarations.
                 uiModel = publishProjectionPluginIndex(installationModel,
-                    prepareProjectionPluginIndex(installationModel, declarations.index, declarations.model));
+                    prepareProjectionPluginIndex(installationModel, declarations.index, declarations.model), declarations.model);
             }
         }
         // Portable declarations can arrive from the immutable release reader.
