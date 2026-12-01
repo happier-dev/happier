@@ -108,6 +108,17 @@ describe('Triage row anatomy subscription locality', () => {
       const hint2 = observed?.accessibilityHint?.(itemWithActivity);
       expect(hint1).toBeDefined();
       expect(hint2).toBe(hint1);
+
+      // wrapItem must return stable DragSource reference and DropTarget input objects for the same item
+      // so returning from detail to list does not churn DragSource/DropTarget props on all 60 rows.
+      const itemWithLocator: TriageListItemV1 = {
+        ...ITEM,
+        locator: { webUrl: 'https://github.com/example/repository/pull/17', displayPath: 'example/repository#17' },
+      };
+      const wrapped1 = observed?.wrapItem?.(itemWithLocator, <span />) as React.ReactElement<{ reference: unknown; children: React.ReactElement<{ input: unknown }> }>;
+      const wrapped2 = observed?.wrapItem?.(itemWithLocator, <span />) as React.ReactElement<{ reference: unknown; children: React.ReactElement<{ input: unknown }> }>;
+      expect(wrapped1.props.reference).toBe(wrapped2.props.reference);
+      expect(wrapped1.props.children.props.input).toBe(wrapped2.props.children.props.input);
     } finally {
       stringifySpy.mockRestore();
     }

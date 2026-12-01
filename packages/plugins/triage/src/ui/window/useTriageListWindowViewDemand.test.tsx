@@ -213,4 +213,38 @@ describe('the mounted Triage list view-demand producer', () => {
       lease.release();
     }
   });
+
+  it('does not trigger a duplicate scan when readiness settles from undefined to true after initial pass', async () => {
+    const scope = createTriageEphemeralSharedScopeFixture();
+    const initialReadiness = Object.freeze({ pending: false, revision: 0 });
+    const result: TriageListEntriesResultV1 = {
+      v: 1, configuredSources: [], configuredSourcesStatus: 'complete',
+      window: { v: 1, rows: [], lanes: [], coverage: 'complete', assembledAtMs: 1 },
+    };
+    let listCalls = 0;
+    const host: TriageListWindowHostV1 = {
+      async executeAction() {
+        listCalls += 1;
+        return result;
+      },
+    };
+    const lease = acquireTriageListWindow(host, scope, initialReadiness);
+    const owner = readTriageListWindowReadOwner(host, scope);
+    let lastRefresh = Promise.resolve();
+    const demand = (trigger: TriageRefreshTriggerV1) => {
+      lastRefresh = refreshTriageListWindow(trigger, host, scope);
+      return lastRefresh;
+    };
+    try {
+      const harness = render({ active: true, demand, readiness: initialReadiness, readOwner: owner });
+      await lastRefresh;
+      expect(listCalls).toBe(1);
+      // Host confirms ready: true (undefined -> true) after initial pass already ran under unspecified readiness.
+      await harness.update({ active: true, demand, readiness: { pending: false, ready: true, revision: 1 }, readOwner: owner });
+      await lastRefresh;
+      expect(listCalls).toBe(1);
+    } finally {
+      lease.release();
+    }
+  });
 });

@@ -594,7 +594,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     [listedWindow],
   );
   const sourceInstanceIds = useTriageListSessionActivitySourcesV1(listedWindow);
-  const refresh = React.useCallback(() => window.refresh('manual'), [window]);
+  const refresh = React.useCallback(() => window.refresh('manual'), [window.refresh]);
   const [listVisible, setListVisible] = React.useState(false);
   const routeRef = React.useRef<{
     observed: string | undefined;
@@ -610,9 +610,23 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const detailSubPath = route.observed === props.subPath ? route.intent.subPath : props.subPath;
   const routedEntry = React.useMemo(() => parseTriageRouteSubPathV1(detailSubPath).selection, [detailSubPath]);
   const openEntry = surface.selection?.entryRef ?? routedEntry;
-  // When detail is pushed full-screen (list unmounted), pause list-level session-link
-  // and session-state hydration so detail navigation does not race against 60 hidden rows.
-  const listActive = surfaceActivity.active && (openEntry === null || listVisible);
+  const selectedKey = surface.selection === null ? null : triageEntryRowKey(surface.selection.entryRef);
+  const adoptedLaunchRef = React.useRef<TriageEntryDetailLaunchInputV1 | undefined>(undefined);
+  if (props.launch !== undefined && surface.selection !== null
+    && sameTriageEntryRefV1(surface.selection.entryRef, props.launch.entryRef)
+    && surface.selection.sourceInstanceId === props.launch.sourceInstance.sourceInstanceId) {
+    adoptedLaunchRef.current = props.launch;
+  }
+  const hasPendingLaunch = props.launch !== undefined && adoptedLaunchRef.current !== props.launch;
+  // A direct route qualifies its connection from the Account roster without pulling
+  // the parent list window or list-level session links while the cold detail is open.
+  const coldDetailCanQualifyWithoutWindow = window.snapshot.window === undefined && (
+    surface.selection !== null
+    || hasPendingLaunch
+    || (routedEntry !== null && (dataClient !== null || configuredSources.loaded))
+  );
+  // Pause list-level demand/hydration on cold direct detail open or when pushed detail hides the list.
+  const listActive = surfaceActivity.active && !coldDetailCanQualifyWithoutWindow && (openEntry === null || listVisible);
   const sessionActivity = useTriageListSessionActivityV1({
     entryRefs: listedEntryRefs,
     sourceInstanceIds,
@@ -621,6 +635,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     // One link read per pass that read, and only then: a paced-away demand and an unchanged window read nothing.
     acquisition: window.snapshot.passes,
     active: listActive,
+    // Pause new list-level session-link reads while an entry detail is open so detail open
+    // does not compete against 60 list rows; already-loaded links stay displayed.
+    pauseLinkReads: openEntry !== null,
     withSessionTitle: surface.filters.tasks === 'agents',
     // Keep exact terminal events observed within this page when switching to a readiness filter.
     observeClaimRelease: true,
@@ -675,22 +692,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const eligibilityNowMs = useTriageRefreshEligibilityNowV1(window.snapshot.refreshBlocked, undefined, surfaceActivity.active);
   const refreshState = resolveTriageListRefreshV1(window.snapshot, eligibilityNowMs);
 
-  const selectedKey = surface.selection === null ? null : triageEntryRowKey(surface.selection.entryRef);
-  const adoptedLaunchRef = React.useRef<TriageEntryDetailLaunchInputV1 | undefined>(undefined);
-  if (props.launch !== undefined && surface.selection !== null
-    && sameTriageEntryRefV1(surface.selection.entryRef, props.launch.entryRef)
-    && surface.selection.sourceInstanceId === props.launch.sourceInstance.sourceInstanceId) {
-    adoptedLaunchRef.current = props.launch;
-  }
-  const hasPendingLaunch = props.launch !== undefined && adoptedLaunchRef.current !== props.launch;
-  // A direct route can qualify its connection from the Account roster before the parent window answers.
-  const coldDetailCanQualifyWithoutWindow = window.snapshot.window === undefined && (
-    surface.selection !== null
-    || hasPendingLaunch
-    || (routedEntry !== null && (dataClient !== null || configuredSources.loaded))
-  );
   // Keep view demand attached to the shell so the same window and activity
-  // survive toolbar moves. Collection reports list visibility via header mount.
+  // survive toolbar moves. Cold direct detail routes stay demand-silent until dismissed.
   useTriageListWindowViewDemand(
     listActive || (surfaceActivity.active && window.snapshot.window === undefined && !coldDetailCanQualifyWithoutWindow),
     window.refresh,
@@ -2179,12 +2182,19 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const routeLens = React.useMemo(() => readTriageRouteLensV1({ ...surface, selection: null }), [
     surface.order, surface.sort, surface.smartPolicy, surface.filters, surface.search.query, surface.selectedViewId,
   ]);
-  const anatomy = React.useMemo(() => ({ ...itemAnatomy,
-    destination: (item: TriageListItemV1) => {
-      const location = preflightTriageRouteLensV1({ ...routeLens, selection: item.row.entryRef });
-      return location.kind === 'refused' ? null : { destination: TRIAGE_ENTRY_DETAIL_DESTINATION_V1, subPath: location.subPath };
-    },
-  }), [itemAnatomy, routeLens]);
+  const anatomy = React.useMemo(() => {
+    const destinationCache = new WeakMap<TriageListItemV1, Readonly<{ destination: typeof TRIAGE_ENTRY_DETAIL_DESTINATION_V1; subPath: string }> | null>();
+    return {
+      ...itemAnatomy,
+      destination: (item: TriageListItemV1) => {
+        if (destinationCache.has(item)) return destinationCache.get(item) ?? null;
+        const location = preflightTriageRouteLensV1({ ...routeLens, selection: item.row.entryRef });
+        const resolved = location.kind === 'refused' ? null : { destination: TRIAGE_ENTRY_DETAIL_DESTINATION_V1, subPath: location.subPath };
+        destinationCache.set(item, resolved);
+        return resolved;
+      },
+    };
+  }, [itemAnatomy, routeLens]);
 
   useTriageSavedViewBinding({
     saved: savedViews.saved,
@@ -2842,6 +2852,15 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const failureSlot = primaryNext === undefined ? failureLine
     : <Stack gap="small" align="flex-start">{failureLine}{primaryNext}</Stack>;
 
+  const collectionSort = React.useMemo(() => nothingToArrange ? undefined : {
+    key: readTriageOrderSelectionV1(surface.order, surface.sort),
+    direction: surface.sort === undefined ? (surface.order === 'oldest' ? 'ascending' as const : 'descending' as const)
+      : surface.sort.direction === 'asc' ? 'ascending' as const : 'descending' as const,
+    orders: orderOptions,
+    orderColumns,
+    onChange: changeCollectionOrder,
+  }, [changeCollectionOrder, nothingToArrange, orderColumns, orderOptions, surface.order, surface.sort]);
+
   return (
     <Screen safeArea style={TRIAGE_FILL_STYLE_V1}>
       <Stack gap="small" style={TRIAGE_FILL_STYLE_V1}>
@@ -2888,14 +2907,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           // The first run is a page to read, not a list to scan: it scrolls with the page, toolbar included, so the
           // lower sources and the steps stay reachable on a phone. A populated list keeps its one scroller.
           {...(state.kind === 'configureSources' || empty?.kind === 'taskFirstRun' ? { scroll: 'page' as const } : {})}
-          {...(nothingToArrange ? {} : { sort: {
-            key: readTriageOrderSelectionV1(surface.order, surface.sort),
-            direction: surface.sort === undefined ? (surface.order === 'oldest' ? 'ascending' as const : 'descending' as const)
-              : surface.sort.direction === 'asc' ? 'ascending' as const : 'descending' as const,
-            orders: orderOptions,
-            orderColumns,
-            onChange: changeCollectionOrder,
-          } })}
+          {...(collectionSort === undefined ? {} : { sort: collectionSort })}
           detail="auto"
           renderDetail={renderDetail}
           detailHeader={detailHeader}

@@ -591,6 +591,47 @@ export function useTriageListAnatomyV1(input: Readonly<{
     };
     const ageCache = new WeakMap<TriageListItemV1, Readonly<{ minute: number; value: string | null }>>();
     const hintCache = new WeakMap<TriageListItemV1, Readonly<{ minute: number; value: string | undefined }>>();
+    const wrapDataCache = new WeakMap<TriageListItemV1, Readonly<{
+      sessionDropInput: Readonly<{
+        entryRef: TriageListItemV1['row']['entryRef'];
+        display: Readonly<{ locator: NonNullable<TriageListItemV1['locator']>; scopeLabel: string }>;
+        preview: Readonly<{ verb: string; target: string; consequence: string }>;
+      }>;
+      dragReference: Readonly<{
+        entryRef: TriageListItemV1['row']['entryRef'];
+        sourceInstance: Readonly<{ source: TriageListItemV1['row']['entryRef']['source']; sourceInstanceId: string }>;
+        lastKnownLocator: NonNullable<TriageListItemV1['locator']>;
+        title: string;
+        subtitle: string;
+      }>;
+    }>>();
+    const readWrapData = (item: TriageListItemV1, sourceInstanceId: string, locator: NonNullable<TriageListItemV1['locator']>) => {
+      let cached = wrapDataCache.get(item);
+      if (cached === undefined) {
+        const { row } = item;
+        const context = readTriageEntryRowContextV1(row, descriptorOf(item), row.entryRef.source);
+        cached = {
+          sessionDropInput: {
+            entryRef: row.entryRef,
+            display: { locator, scopeLabel: row.scopeLabel },
+            preview: {
+              verb: linkSessionVerb,
+              target: row.title,
+              consequence: linkReassurance,
+            },
+          },
+          dragReference: {
+            entryRef: row.entryRef,
+            sourceInstance: { source: row.entryRef.source, sourceInstanceId },
+            lastKnownLocator: locator,
+            title: row.title,
+            subtitle: context.label,
+          },
+        };
+        wrapDataCache.set(item, cached);
+      }
+      return cached;
+    };
     const glyph = (item: TriageListItemV1) => {
       const category = item.task?.category ?? null;
       if (category !== null) return <TaskStatusGlyph category={category} />;
@@ -617,25 +658,17 @@ export function useTriageListAnatomyV1(input: Readonly<{
         const { row, locator } = item;
         if (!row.materialized || row.sourceInstanceId === null || locator == null) return children;
         const encodedKey = encodedKeyOf(item);
-        const context = readTriageEntryRowContextV1(row, descriptorOf(item), row.entryRef.source);
+        const { sessionDropInput, dragReference } = readWrapData(item, row.sourceInstanceId, locator);
         const sessionTarget = <DropTarget
           targetId={TRIAGE_ENTRY_SESSION_DROP_TARGET_ID_V1}
-          input={{ entryRef: row.entryRef, display: { locator, scopeLabel: row.scopeLabel }, preview: {
-            verb: linkSessionVerb, target: row.title,
-            consequence: linkReassurance,
-          } }} testID={`triage-entry-session-drop:${encodedKey}`}>{children}</DropTarget>;
+          input={sessionDropInput}
+          testID={`triage-entry-session-drop:${encodedKey}`}>{children}</DropTarget>;
         if (!tasks) {
           return (
             <DragSource
               sourceId={TRIAGE_ENTRY_DRAG_SOURCE_ID_V1}
               organizing={organizing}
-              reference={{
-                entryRef: row.entryRef,
-                sourceInstance: { source: row.entryRef.source, sourceInstanceId: row.sourceInstanceId },
-                lastKnownLocator: locator,
-                title: row.title,
-                subtitle: context.label,
-              }}
+              reference={dragReference}
               testID={`triage-entry-drag:${encodedKey}`}
             >
               {sessionTarget}
@@ -651,13 +684,7 @@ export function useTriageListAnatomyV1(input: Readonly<{
             sourceId={TRIAGE_ENTRY_DRAG_SOURCE_ID_V1}
             organizing={organizing}
             onDropOutcome={() => { if (personal) onTaskOrderOutcome?.(); else void onTaskApplied(); }}
-            reference={{
-              entryRef: row.entryRef,
-              sourceInstance: { source: row.entryRef.source, sourceInstanceId: row.sourceInstanceId },
-              lastKnownLocator: locator,
-              title: row.title,
-              subtitle: context.label,
-            }}
+            reference={dragReference}
             testID={`triage-entry-drag:${encodedKey}`}
           >
             <DropTarget targetId={TRIAGE_PERSONAL_TASK_ORDER_TARGET_ID_V1}

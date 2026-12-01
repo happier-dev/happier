@@ -52,12 +52,22 @@ export function useTriageListWindowViewDemand(
     // Hand the declared read's readiness edge to the same window/coalescing owner.
     if (!active || readiness.pending || readiness.ready === false || (!mountOrScopeChanged && !regainedActivity && !reacquire)) return;
 
-    // A revision tick while an already-ready mount's pass is still in flight
-    // joins that pass (`view`) instead of queueing a duplicate `manual` rescan.
-    const ownerPending = (readOwner as Readonly<{ getSnapshot?: () => Readonly<{ pending?: string }> }> | null)
-      ?.getSnapshot?.().pending;
-    const trigger: TriageRefreshTriggerV1 = reacquire
-      && (recoveredFromUnready || ownerPending === undefined || ownerPending === 'idle')
+    const ownerSnapshot = (readOwner as Readonly<{ getSnapshot?: () => Readonly<{ pending?: string }> }> | null)
+      ?.getSnapshot?.();
+    // Confirming ready: true after an initial pass already ran under unspecified readiness
+    // (undefined -> true, never pending or ready: false) is not an outage recovery.
+    const confirmedFromUnspecified = preceding !== null
+      && !preceding.readiness.pending
+      && preceding.readiness.ready === undefined
+      && readiness.ready === true;
+    if (confirmedFromUnspecified && !mountOrScopeChanged && !regainedActivity && !recoveredFromUnready && ownerSnapshot !== undefined) {
+      return;
+    }
+
+    // Any readiness edge while a pass is already in flight joins that pass (`view`)
+    // instead of queueing a duplicate `manual` rescan.
+    const ownerInFlight = ownerSnapshot?.pending !== undefined && ownerSnapshot.pending !== 'idle';
+    const trigger: TriageRefreshTriggerV1 = reacquire && !ownerInFlight
       ? 'manual'
       : 'view';
     void refresh(trigger);

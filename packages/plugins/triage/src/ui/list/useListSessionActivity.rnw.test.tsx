@@ -389,4 +389,62 @@ describe('the list relationship join', () => {
         await act(async () => { await Promise.resolve(); });
         expect(calls).toBe(2);
     });
+
+    it('pauses list-level session-link reads while detail is open (pauseLinkReads) while retaining loaded links', async () => {
+        const entryRef = testkitEntryRef();
+        let calls = 0;
+        let setPauseLinkReads!: (paused: boolean) => void;
+        let bumpAcquisition!: () => void;
+        const surface = defineUiSurface(() => {
+            const [pauseLinkReads, setPaused] = React.useState(false);
+            const [acquisition, setAcquisition] = React.useState(1);
+            setPauseLinkReads = setPaused;
+            bumpAcquisition = () => setAcquisition(v => v + 1);
+            const activity = useTriageListSessionActivityV1({
+                entryRefs: [entryRef],
+                acquisition,
+                active: true,
+                pauseLinkReads,
+            });
+            return <Text value={`links:${(activity.linkedSessions.get(triageEntryRowKey(entryRef)) ?? []).join(',')}`} />;
+        });
+        let fixture!: PluginUiTestkit;
+        await act(async () => {
+            fixture = await createPluginUiTestkit({
+                identity: { instanceId: 'pause-links-list', mountNonce: 'pause-links-list-1' },
+                authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+                surface,
+                surfaceContext: createSurfaceContextFixture(),
+                adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+                handlers: {
+                    executeAction: async () => {
+                        calls += 1;
+                        return {
+                            kind: 'entries',
+                            entries: [{
+                                entryRef,
+                                result: {
+                                    kind: 'complete',
+                                    links: [{ entryRef, sessionId: 'sess-54', linkedAtMs: 1, displayPath: 'PR #54' }],
+                                    lanes: completeCoverage(entryRef),
+                                },
+                            }],
+                        };
+                    },
+                },
+            });
+        });
+        mounted.push(fixture);
+        await act(async () => { await Promise.resolve(); });
+        expect(calls).toBe(1);
+        await expect(fixture.getByText('links:sess-54')).resolves.toBeDefined();
+
+        // Clicking an entry opens detail (pauseLinkReads = true): advancing acquisition must NOT fire list link reads,
+        // and already-loaded links must stay visible.
+        await act(async () => { setPauseLinkReads(true); });
+        await act(async () => { bumpAcquisition(); });
+        await act(async () => { await Promise.resolve(); });
+        expect(calls).toBe(1);
+        await expect(fixture.getByText('links:sess-54')).resolves.toBeDefined();
+    });
 });

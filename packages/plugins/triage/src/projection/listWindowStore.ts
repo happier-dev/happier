@@ -366,6 +366,7 @@ export function createTriageListWindowStore(deps: Readonly<{
     let pending: TriageListWindowSnapshotV1['pending'] = 'idle';
     let pendingTrigger: TriageRefreshTriggerV1 = 'view';
     let pendingSourceRefresh: Set<string> | undefined;
+    let deferredMachineRecoveryPending = false;
     /**
      * How many bounded windows this mount holds.
      *
@@ -1352,6 +1353,7 @@ export function createTriageListWindowStore(deps: Readonly<{
     function scheduleMachineDeferredRoster(): void {
         if (rosterReadWhileResolving && !sourceMachineReadiness?.pending && sourceMachineReadiness?.ready !== false
             && hasUnavailableMachineSources()) {
+            deferredMachineRecoveryPending = true;
             scheduler.trigger();
         }
     }
@@ -1365,6 +1367,9 @@ export function createTriageListWindowStore(deps: Readonly<{
         const trigger = pendingTrigger;
         const sourceRefresh = pendingSourceRefresh;
         pendingSourceRefresh = undefined;
+        const isDeferredMachineRecovery = deferredMachineRecoveryPending
+            && !pagingResetPending && sourceRefresh === undefined && !cycleWasAppend;
+        deferredMachineRecoveryPending = false;
         // Each cycle consumes the demand that produced it. Demand arriving
         // while it runs is retained by the same coalesced scheduler.
         pendingTrigger = 'view';
@@ -1376,6 +1381,7 @@ export function createTriageListWindowStore(deps: Readonly<{
         const censusLens = lens;
         const taskScope = censusLens.tasks !== undefined;
         const isCurrentRoster = () => isCurrent() && taskScope === (lens.tasks !== undefined);
+        let previouslyAvailableForDeferredRecovery: ReadonlySet<string> | undefined;
         try {
             // Enumerating configured instances is a Collection read; it reaches no
             // provider, which is what lets a cold mount and the Composer picker
@@ -1383,6 +1389,13 @@ export function createTriageListWindowStore(deps: Readonly<{
             const reusesRoster = sourceRefresh !== undefined && configuredSourceTaskScope === taskScope;
             if (!reusesRoster) {
                 const resolving = sourceMachineReadiness?.pending === true || sourceMachineReadiness?.ready === false;
+                if (isDeferredMachineRecovery) {
+                    previouslyAvailableForDeferredRecovery = new Set(
+                        configuredSources
+                            .filter((summary) => summary.available)
+                            .map((summary) => summary.sourceInstanceId),
+                    );
+                }
                 const enumeration = await enumerateConfiguredSources(censusLens);
                 if (!isCurrentRoster()) return;
                 rosterReadWhileResolving = resolving;
@@ -1397,6 +1410,7 @@ export function createTriageListWindowStore(deps: Readonly<{
                     cycleWasAppend = false;
                     activeCycleIsAppend = false;
                     activeCycleReplacesGeneration = true;
+                    previouslyAvailableForDeferredRecovery = undefined;
                 }
                 // An Account roster may settle after the Machine edge that
                 // would have woken its deferred sources.
@@ -1431,8 +1445,17 @@ export function createTriageListWindowStore(deps: Readonly<{
         }
 
         const availableSourceInstanceIds = acquisitionSources()
-            .filter((summary) => summary.available && (!sourceRefresh || lens.sort !== undefined || sourceRefresh.has(summary.sourceInstanceId)))
+            .filter((summary) => summary.available
+                && (previouslyAvailableForDeferredRecovery === undefined
+                    || !previouslyAvailableForDeferredRecovery.has(summary.sourceInstanceId))
+                && (!sourceRefresh || lens.sort !== undefined || sourceRefresh.has(summary.sourceInstanceId)))
             .map((summary) => summary.sourceInstanceId);
+        if (previouslyAvailableForDeferredRecovery !== undefined && availableSourceInstanceIds.length === 0) {
+            // Deferred machine recovery found no newly-available sources; keep already-scanned sources untouched.
+            pending = 'idle';
+            publish();
+            return;
+        }
         const firstUnvisitedSourceIndex = (windowsRequested - 1) * MAX_TRIAGE_LIST_WINDOW_ROWS_V1;
         const appendSourceInstanceIds = cycleWasAppend
             ? lens.sort !== undefined
@@ -1601,6 +1624,7 @@ export function createTriageListWindowStore(deps: Readonly<{
         },
         refresh(trigger) {
             pendingSourceRefresh = undefined;
+            deferredMachineRecoveryPending = false;
             if (!isCurrent()) return Promise.resolve();
             // Concurrent view consumers need the same read. Join before changing
             // reset/trigger intent; manual Refresh still queues a fresh cycle.
@@ -1621,6 +1645,7 @@ export function createTriageListWindowStore(deps: Readonly<{
         },
         loadMore() {
             pendingSourceRefresh = undefined;
+            deferredMachineRecoveryPending = false;
             if (!isCurrent()) return Promise.resolve();
             // Nothing to append to. A mount with no window has not read a
             // connection yet, and the first read is `refresh`'s to make.
@@ -1652,6 +1677,7 @@ export function createTriageListWindowStore(deps: Readonly<{
         },
         replaceReadTransport() {
             if (!isCurrent()) return;
+            deferredMachineRecoveryPending = false;
             resetPagingGeneration({ replacesGeneration: true });
             // A cycle already in flight may still settle its append bookkeeping
             // after this synchronous reset. Keep one reset intent queued so the

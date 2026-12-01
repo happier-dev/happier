@@ -681,6 +681,27 @@ describe('the mounted PRs & Issues window store', () => {
             await vi.waitFor(() => expect(store.getSnapshot().pending).toBe('idle'));
             expect(store.getSnapshot().sourceAdmissionPending).toBeUndefined();
             expect(store.getSnapshot().window?.rows.some(row => row.entryRef.source.pluginId === SOURCE_A.pluginId)).toBe(true);
+            // Already-available SOURCE_B must NOT be rescanned a second time when SOURCE_A becomes available
+            // (1 scan for SOURCE_B in pass 1 + 1 scan for newly-available SOURCE_A in pass 2 = 2 total, not 3).
+            expect(harness.scanCalls.count).toBe(2);
+        } finally { store.dispose(); }
+    });
+
+    it('does not rescan already-available sources when machine readiness settles and deferred sources stay unavailable', async () => {
+        const harness = createHarness();
+        harness.state.sourceAContributionAvailable = false;
+        const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
+        try {
+            store.setSourceMachineReadiness({ pending: true, ready: false });
+            await store.refresh('view');
+            const passesBefore = store.getSnapshot().passes;
+            expect(harness.scanCalls.count).toBe(1);
+
+            store.setSourceMachineReadiness({ pending: false, ready: true });
+            await vi.waitFor(() => expect(store.getSnapshot().pending).toBe('idle'));
+            await Promise.resolve();
+            expect(harness.scanCalls.count).toBe(1);
+            expect(store.getSnapshot().passes).toBe(passesBefore);
         } finally { store.dispose(); }
     });
 

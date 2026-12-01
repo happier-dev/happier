@@ -88,6 +88,8 @@ export function useTriageListSessionActivityV1(input: Readonly<{
   /** Moves once per list pass that read (`TriageListWindowSnapshotV1.passes`); each move re-reads the links once. */
   acquisition: unknown;
   active: boolean;
+  /** Pause new list-level session-link reads while a detail view is open, retaining already-loaded links. */
+  pauseLinkReads?: boolean;
   /** The list says what each Session is about (the Agents lens). */
   withSessionTitle?: boolean;
   /** A readiness filter can use claim facts even for Tasks outside the displayed window. */
@@ -151,7 +153,7 @@ export function useTriageListSessionActivityV1(input: Readonly<{
   const [demand, setDemand] = useState(0);
 
   useEffect(() => {
-    if (!input.active) return;
+    if (!input.active || input.pauseLinkReads === true) return;
     if (keys.length === 0) {
       setRead((previous) => (previous.owner === owner && previous.status === 'ready' && previous.links.size === 0
         ? previous
@@ -270,7 +272,7 @@ export function useTriageListSessionActivityV1(input: Readonly<{
     };
     // readKey encodes the exact acquisition pass, window membership, selected source instances,
     // and relevant task-projection entries; unrelated render/projection churn does not re-read.
-  }, [owner, demand, host, input.active, readKey]);
+  }, [owner, demand, host, input.active, input.pauseLinkReads, readKey]);
 
   const currentRead = read.owner === owner ? read : { owner, links: new Map<string, readonly string[]>(),
     status: 'reading' as const, linkedReadFailed: false };

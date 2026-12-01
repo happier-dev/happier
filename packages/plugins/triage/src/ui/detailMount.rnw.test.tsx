@@ -3990,9 +3990,9 @@ describe('opening a row into the source detail', () => {
     });
 
     it.each([
-        { placement: 'beside', hostedDetail: true, scansWhileOpen: [INSTANCE], closeLabel: 'Close details' },
+        { placement: 'beside', hostedDetail: true, scansWhileOpen: [], closeLabel: 'Close details' },
         { placement: 'pushed', hostedDetail: false, scansWhileOpen: [], closeLabel: 'PRs & Issues' },
-    ])('reads the parent list when a cold routed detail leaves it visible ($placement)', async ({ hostedDetail, scansWhileOpen, closeLabel }) => {
+    ])('defers the parent list scan during cold direct detail open and reads it on close ($placement)', async ({ hostedDetail, scansWhileOpen, closeLabel }) => {
         const subPath = buildTriageRouteSubPathV1({
             ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
             selection: { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' },
@@ -4003,7 +4003,6 @@ describe('opening a row into the source detail', () => {
         const expectPopulatedList = () => expect(
             document.querySelector('[data-testid="triage-shell-list-region"]')?.textContent,
         ).toContain('Earlier change');
-        if (hostedDetail) await vi.waitFor(expectPopulatedList);
         expect(currentHarness?.initialScanInstanceIds).toEqual(scansWhileOpen);
         expect(currentHarness?.exactReads).toHaveLength(1);
 
