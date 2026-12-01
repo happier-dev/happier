@@ -125,7 +125,6 @@ export async function captureActionAccountTransport(expectedScope: AccountSettin
 async function captureActionAccountPorts(serverIdRaw: string, signal: AbortSignal | undefined,
     requestAuthorization: ActionAccountRequestAuthorization | undefined, expectedScope: AccountSettingsScope | null | undefined,
     kind: 'full' | 'transport') {
-    if (isDemoRuntimeInstalled()) throw demoUnavailableError('Account context');
     if (expectedScope === null) throw new HappyError('Action Account scope changed', false, { code: 'action_account_scope_changed' });
     const captured = await createLazyActionAccountContext(serverIdRaw, signal, requestAuthorization, kind);
     const { context } = captured;
