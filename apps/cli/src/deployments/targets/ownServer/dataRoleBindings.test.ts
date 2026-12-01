@@ -96,7 +96,7 @@ describe('read-role binding producer', () => {
                         async nativeDocker() { return { engineId: 'fixture-docker', async run(args, _signal, bytes) {
                             expect(args).toEqual(['exec', '-i', 'exact-database-container', 'sh', '-s']);
                             const script = Buffer.from(bytes ?? []).toString(); scripts.push(script);
-                            return { exitCode: 0, stdout: script.includes('CREATE ROLE') ? '' : '1\n', stdoutTruncated: false };
+                            return { exitCode: 0, stdout: '1\n', stdoutTruncated: false };
                         } }; },
                     } } } });
                 const receipt = createDeploymentReceiptDetailV1();
@@ -119,9 +119,9 @@ describe('read-role binding producer', () => {
                     async sendChild() { throw new Error('Local runtime must execute locally'); } });
                 const prepared = await owner.prepare({ ...request, content });
                 await prepared.complete([grant]);
-                expect(scripts).toHaveLength(2);
+                expect(scripts).toHaveLength(1);
                 expect(scripts[0]).toContain('CREATE ROLE happier_ro');
-                expect(scripts[1]).toContain('--username=happier_ro');
+                expect(scripts[0]).toContain('--username=happier_ro');
             } finally { await fixture.dispose(); }
         });
     });

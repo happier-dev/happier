@@ -54,8 +54,7 @@ export async function bootstrapOwnServerReadOnlyDataRoleForHost(input: Readonly<
     assertOwnServerDataQuerySupportedEngine(engine);
     const passwordBase64 = Buffer.from(input.password).toString('base64');
     const run = async (sql: string) => {
-        const result = engine === 'postgresql' ? await runOwnServerPostgresqlAdmin(input, sql, native)
-            : await native.run({ argv: ['sh', '-c',
+        const result = await native.run({ argv: ['sh', '-c',
                 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-${MARIADB_ROOT_PASSWORD:-}}" exec mysql --user=root --host=127.0.0.1 --database="$1" --port="$2" --batch --raw --skip-column-names',
                 'happier-data-role', input.database, String(input.port ?? 3306)], stdin: Buffer.from(sql), env: {}, signal: input.signal });
         if (result.stdoutTruncated) return refuse('read_role_unavailable');
@@ -63,7 +62,7 @@ export async function bootstrapOwnServerReadOnlyDataRoleForHost(input: Readonly<
         return result.stdout.trim();
     };
     if (engine === 'postgresql') {
-        await run(`BEGIN;
+        const setup = `BEGIN;
 SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='happier_ro') AS role_exists \\gset
 \\if :role_exists
 SET LOCAL ROLE happier_ro;
@@ -81,7 +80,27 @@ ALTER ROLE happier_ro SET default_transaction_read_only = on;
 SELECT convert_from(decode('${passwordBase64}','base64'),'UTF8') AS role_password \\gset
 ALTER ROLE happier_ro PASSWORD :'role_password';
 COMMIT;
-`);
+`;
+        const proof = `BEGIN READ ONLY;
+${ownServerReadOnlyRoleGuardSql('postgresql')}
+SELECT 1;
+ROLLBACK;
+`;
+        const database = `dbname='${input.database.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`;
+        // Both clients stay inside one Docker exec. The reader must still prove a new TCP login after COMMIT.
+        const ready = await native.run({
+            argv: ['sh', '-s', '--', database, String(input.port ?? 5432)],
+            stdin: Buffer.from(`PGPASSWORD="\${POSTGRES_PASSWORD:-}" psql -X -q -v ON_ERROR_STOP=1 --username="\${POSTGRES_USER:-postgres}" --dbname="$1" --port="$2" -At -f - <<'HAPPIER_SETUP' || exit $?
+${setup}HAPPIER_SETUP
+PGHOSTADDR='' PGCLIENTENCODING=UTF8 PGOPTIONS='-c default_transaction_read_only=on -c standard_conforming_strings=on' LC_ALL=C \\
+  exec psql -X -q -At --no-password --host=127.0.0.1 --username=happier_ro --dbname="$1" --port="$2" -v ON_ERROR_STOP=1 -f - <<'HAPPIER_PROOF'
+${proof}HAPPIER_PROOF
+`),
+            env: { PGPASSWORD: input.password },
+            signal: input.signal,
+        });
+        if (ready.exitCode === 127) return refuse('unsupported_action');
+        if (ready.exitCode !== 0 || ready.stdoutTruncated || ready.stdout.trim() !== '1') return refuse('read_role_unavailable');
     } else {
         const account = "'happier_ro'@'127.0.0.1'";
         const exists = await run(`SELECT IF(EXISTS(SELECT 1 FROM mysql.user WHERE User='happier_ro' AND Host='127.0.0.1'),'exists','absent');`);
@@ -106,25 +125,16 @@ ${exists === 'absent' ? `GRANT SELECT, SHOW VIEW ON ${mysqlIdentifier(input.data
             await verifyRole();
             await run(`ALTER USER ${account} ACCOUNT UNLOCK;`);
         }
-    }
-    // This fixed readiness statement is bootstrap's login proof, not a public
-    // query transport. Keep its output independent of legacy result mappers.
-    const postgres = engine === 'postgresql';
-    const ready = await native.run({
-        argv: postgres ? ['psql', '-X', '-q', '-At', '--no-password', '--host=127.0.0.1', '--username=happier_ro',
-            `--dbname=dbname='${input.database.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`,
-            '--port', String(input.port ?? 5432), '-v', 'ON_ERROR_STOP=1', '-f', '-']
-            : ['mysql', '--no-defaults', '--binary-mode', '--batch', '--raw', '--skip-column-names',
+        const ready = await native.run({
+            argv: ['mysql', '--no-defaults', '--binary-mode', '--batch', '--raw', '--skip-column-names',
                 '--protocol=TCP', '--host=127.0.0.1', '--user=happier_ro', `--database=${input.database}`,
                 `--port=${input.port ?? 3306}`],
-        stdin: Buffer.from(postgres ? `BEGIN READ ONLY;\n${ownServerReadOnlyRoleGuardSql('postgresql')}\nSELECT 1;\nROLLBACK;\n`
-            : 'START TRANSACTION READ ONLY;\nSELECT 1;\nROLLBACK;\n'),
-        env: postgres ? { PGPASSWORD: input.password, PGHOSTADDR: '', PGCLIENTENCODING: 'UTF8',
-            PGOPTIONS: '-c default_transaction_read_only=on -c standard_conforming_strings=on', LC_ALL: 'C' }
-            : { MYSQL_PWD: input.password, LC_ALL: 'C' },
-        signal: input.signal,
-    });
-    if (ready.exitCode !== 0 || ready.stdoutTruncated || ready.stdout.trim() !== '1') return refuse('read_role_unavailable');
+            stdin: Buffer.from('START TRANSACTION READ ONLY;\nSELECT 1;\nROLLBACK;\n'),
+            env: { MYSQL_PWD: input.password, LC_ALL: 'C' },
+            signal: input.signal,
+        });
+        if (ready.exitCode !== 0 || ready.stdoutTruncated || ready.stdout.trim() !== '1') return refuse('read_role_unavailable');
+    }
 }
 
 /** The bounded write login `happier_rw` (P3 R14), called only from the reviewed bindings
