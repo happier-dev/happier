@@ -8829,10 +8829,6 @@ class Sync {
                           reason: 'transport-withdrawal',
                       });
                   }
-                  if (reason === 'socket-reconnect') {
-                      await this.refreshProjectAccountRows();
-                      if (!shouldContinue()) return;
-                  }
                   const sessionSystemRecordRefreshScope = getActiveServerAccountScope();
                   for (const repository of this.sessionSystemRecordRepositories.values()) {
                       repository.refreshObserved(
@@ -8911,6 +8907,7 @@ class Sync {
                   // changes on reconnect. Only manual recovery asks again without one.
                   if (reason === 'manual') {
                       this.invalidateTeamEnvelopeRepairs();
+                      if (!refreshedByCatchUp.projectAccountRows) await this.refreshProjectAccountRows(signal);
                   }
 
                   if (!shouldContinue()) {
@@ -9221,6 +9218,11 @@ class Sync {
                   () => invalidateBounded(this.sessionsSync, this.syncTuning.invalidateSyncAwaitTimeoutMs),
                   () => invalidateBounded(this.machinesSync, this.syncTuning.invalidateSyncAwaitTimeoutMs),
                   () => invalidateBounded(this.pluginAvailabilitySync, this.syncTuning.invalidateSyncAwaitTimeoutMs),
+                  async () => {
+                      if (!isCurrent()) return { status: 'stopped' } as const;
+                      await this.refreshProjectAccountRows(opts.signal);
+                      return { status: 'completed' } as const;
+                  },
               ],
               concurrencyLimit
           );
@@ -10865,9 +10867,10 @@ class Sync {
     };
 
     /** Complete Project census for explicit recovery and refresh. */
-    public refreshProjectAccountRows = async (): Promise<
+    public refreshProjectAccountRows = async (signal?: AbortSignal): Promise<
         Readonly<{ status: 'ready' }> | Readonly<{ status: 'unavailable'; reason: 'project_account_home_unavailable' }>
     > => {
+        signal?.throwIfAborted();
         const scope = this.pendingSettingsScope;
         const needsInitialCensus = this.projectAccountRowsRuntime === null;
         let runtime: Promise<ReturnType<typeof createProjectAccountRowsSync>>;
@@ -10886,7 +10889,7 @@ class Sync {
             // Retain admitted display rows while withholding fresh mutation authority.
             storage.getState().setProjectAccountRowsStatusForScope(scope, 'loading');
         }
-        await owner.refresh();
+        await owner.refresh(signal);
         return { status: 'ready' };
     };
 
@@ -13907,7 +13910,7 @@ class Sync {
           );
           let aborted = false;
           // Only a *completed* refresh counts: a failed one must still be retried by the resume tail.
-          const refreshedByCatchUp = { sessions: false, machines: false };
+          const refreshedByCatchUp = { sessions: false, machines: false, projectAccountRows: false };
           const finish = (status: ResumeViaChangesOutcome['status']): ResumeViaChangesOutcome => ({
               status,
               refreshedByCatchUp: { ...refreshedByCatchUp },
@@ -14038,6 +14041,7 @@ class Sync {
                         refreshedByCatchUp.sessions = true;
                         refreshedByCatchUp.machines = !embedScope;
                         if (embedScope) return snapshot;
+                        refreshedByCatchUp.projectAccountRows = true;
 	                    this.invalidateTeamEnvelopeRepairs();
 	                    resetCollectionWatches();
 	                    resetSettingsWatches();

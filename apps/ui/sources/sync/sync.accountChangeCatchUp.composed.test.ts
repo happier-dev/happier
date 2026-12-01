@@ -913,11 +913,11 @@ describe('sync AccountChange catch-up projection', () => {
         expect(exactReads).toBe(16);
     });
 
-    it('reads one complete Project census on initial load and a genuine reconnect, keeping ordinary wakes quiet', async () => {
+    it('reads one complete Project census on initial load and catches up only the changed Project row on reconnect', async () => {
         let listReads = 0;
         let exactReads = 0;
         let census = createPlainProjectAccountRowListFixture();
-        await restoreTestAccount({ physicalRequest: (url) => {
+        await restoreTestAccount({ physicalRequest: (url, init) => {
             const path = new URL(url).pathname;
             if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
                 listReads++;
