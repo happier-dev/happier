@@ -1323,8 +1323,9 @@ async function measureReceiverWork<T>(operation: () => Promise<T>) {
             if (!line.startsWith('{') || !line.includes('captureSummaries') && !line.includes('captureDetails')) continue;
             let message: unknown;
             try { message = JSON.parse(line); } catch { continue; }
-            if (message && typeof message === 'object' && 'kind' in message && message.kind === 'run'
-                && 'sql' in message && typeof message.sql === 'string' && /^INSERT INTO capture(?:Summaries|Details)\b/u.test(message.sql)) storeStatements++;
+            // Count writes by their SQL. An upsert with RETURNING travels as a row-producing worker request.
+            if (message && typeof message === 'object' && 'sql' in message && typeof message.sql === 'string'
+                && /^INSERT INTO capture(?:Summaries|Details)\b/u.test(message.sql)) storeStatements++;
         }
         return { result, work: { sampledCpuMicros, sampledAllocationBytes: allocationBytes(allocations.head), storeStatements } };
     } finally {
