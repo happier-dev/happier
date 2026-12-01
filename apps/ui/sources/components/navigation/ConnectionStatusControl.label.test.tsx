@@ -76,7 +76,8 @@ vi.mock('@/components/ui/status/StatusDot', () => ({
 }));
 
 vi.mock('@/components/ui/popover', () => ({
-    Popover: () => null,
+    // Overlay positioning is a platform boundary; an open menu leaves this marker.
+    Popover: () => React.createElement('Popover'),
     PopoverScope: ({ children }: any) => React.createElement(React.Fragment, null, children),
 }));
 
@@ -184,6 +185,24 @@ describe('ConnectionStatusControl (label)', () => {
                 }),
             ]),
         );
+    });
+
+    it('shows the status as the logo colour with no text, and opens the same menu from the logo', async () => {
+        const { ConnectionStatusControl } = await import('./ConnectionStatusControl');
+        const { act } = await import('react-test-renderer');
+
+        const screen = await renderScreen(React.createElement(ConnectionStatusControl, { variant: 'logo' }));
+
+        expect(screen.getTextContent()).not.toContain('Happier Cloud');
+        expect(screen.findAllByType('StatusDot' as any)).toHaveLength(0);
+        const tints = screen.tree.root.findAll((node) => typeof node.props.tintColor === 'string')
+            .map((node) => node.props.tintColor);
+        expect(tints).toContain('#ff9900');
+        const logo = screen.findByProps({ testID: 'connection-status-logo' });
+        expect(logo.props.accessibilityLabel).toContain('Happier Cloud');
+        expect(screen.findAllByType('Popover' as any)).toHaveLength(0);
+        act(() => { logo.props.onPress(); });
+        expect(screen.findAllByType('Popover' as any)).toHaveLength(1);
     });
 
     it('uses the action-required status color when the server is connected but no machines are available', async () => {

@@ -48,7 +48,10 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { IconAction } from '@/components/ui/buttons/IconAction';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 
-type Variant = 'sidebar' | 'header';
+import { ConnectionStatusLogo } from './connectionStatus/ConnectionStatusLogo';
+
+/** `logo`: the header logo itself shows the status and opens this menu, with no text. */
+type Variant = 'sidebar' | 'header' | 'logo';
 const RELAY_SETTINGS_ROUTE = '/settings/server';
 const RELAY_DROPDOWN_TARGET_THRESHOLD = 2;
 const POPOVER_MAX_WIDTH = 420;
@@ -85,6 +88,13 @@ const stylesheet = StyleSheet.create((theme) => ({
         minWidth: 0,
         maxWidth: '100%',
         overflow: 'visible',
+    },
+    // Same box as the plain header logo, so switching the option does not move the header.
+    logoAnchor: {
+        width: 32,
+        height: 32,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
     statusText: {
         lineHeight: 16,
@@ -465,6 +475,21 @@ export const ConnectionStatusControl = React.memo(function ConnectionStatusContr
                 ref={anchorRef}
                 collapsable={false}
             >
+                {props.variant === 'logo' ? (
+                    <Pressable
+                        testID="connection-status-logo"
+                        style={styles.logoAnchor}
+                        onPress={() => setOpen((currentOpen) => !currentOpen)}
+                        hitSlop={8}
+                        accessibilityRole="button"
+                        accessibilityState={{ expanded: open }}
+                        accessibilityLabel={connectionHealth.statusLabelKey
+                            ? `${activeServerLabel}, ${t(connectionHealth.statusLabelKey)}`
+                            : activeServerLabel}
+                    >
+                        <ConnectionStatusLogo tone={connectionHealth.tone} />
+                    </Pressable>
+                ) : (
                 <Pressable
                     style={styles.statusContainer}
                     onPress={() => setOpen((currentOpen) => !currentOpen)}
@@ -490,6 +515,7 @@ export const ConnectionStatusControl = React.memo(function ConnectionStatusContr
                         style={styles.statusChevron}
                     />
                 </Pressable>
+                )}
                 {open ? (
                     <Popover
                         open={true}

@@ -284,6 +284,13 @@ export const LOCAL_SETTING_DEFINITIONS = defineSettingDefinitions({
         storageScope: 'local',
         analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'boolean', privacy: 'safe', identityScope: 'device_user' },
     },
+    headerLogoConnectionStatus: {
+        schema: z.boolean(),
+        default: false,
+        description: 'Colour the phone header logo by connection status and open the connection menu from it, instead of the title and status text',
+        storageScope: 'local',
+        analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'boolean', privacy: 'safe', identityScope: 'device_user' },
+    },
     detailsPaneTabsBehavior: {
         schema: z.enum(['preview', 'persistent']),
         default: 'preview',

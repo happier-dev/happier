@@ -11,6 +11,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { Switch } from '@/components/ui/forms/Switch';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ThemeSelectionDropdown, type ThemeSelectionOption } from '@/components/settings/appearance/themeProfiles/ThemeSelectionDropdown';
+import { normalizeUpdatedSessionAnimation } from '@/components/sessions/shell/row/updatedSessionAnimation';
 import { t, getLanguageNativeName, SUPPORTED_LANGUAGES } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useWindowFoldMetrics } from '@/utils/platform/useWindowFoldMetrics';
@@ -31,7 +32,6 @@ import {
 import type { ThemeProfileMode } from '@/theme/profiles/themeProfileTypes';
 import type { LocalSettings } from '@/sync/domains/settings/localSettings';
 import { Icon } from '@/components/ui/icons/Icon';
-import { resolveAppIconHost } from '@/components/settings/appearance/appIcon/appIconHost';
 import { isNativeBlurAvailable } from '@/components/ui/glass/blurMaterial';
 import {
     LOADING_INDICATOR_STYLE_LABEL_KEYS,
@@ -91,9 +91,6 @@ function AvatarStylePreviewIcon(props: Readonly<{ styleId: AvatarStyleId }>) {
 export default React.memo(function AppearanceSettingsScreen() {
     const { theme } = useUnistyles();
     const router = useRouter();
-    // Shown only where this device can change its icon: iOS and Android binaries with the native
-    // module (an older binary on a JS update has none), and the desktop app. Not on the web.
-    const appIconAvailable = React.useMemo(() => resolveAppIconHost() !== null, []);
     const deviceType = useDeviceType();
     const foldMetrics = useWindowFoldMetrics();
     const [systemTabBarEnabled, setSystemTabBarEnabled] = useLocalSettingMutable('systemTabBarEnabled');
@@ -101,6 +98,7 @@ export default React.memo(function AppearanceSettingsScreen() {
     const panelsSupported = Platform.OS === 'web' || deviceType === 'tablet';
     const [avatarStyle, setAvatarStyle] = useSettingMutable('avatarStyle');
     const [showFlavorIcons, setShowFlavorIcons] = useSettingMutable('showFlavorIcons');
+    const [coloredUsageRings, setColoredUsageRings] = useSettingMutable('coloredUsageRings');
     const [showChatCodeBlockWrapControls, setShowChatCodeBlockWrapControls] = useSettingMutable('showChatCodeBlockWrapControls');
     const [wrapChatCodeBlocks, setWrapChatCodeBlocks] = useSettingMutable('wrapChatCodeBlocks');
     const [themePreference, setThemePreference] = useLocalSettingMutable('themePreference');
@@ -114,6 +112,8 @@ export default React.memo(function AppearanceSettingsScreen() {
     const [uiMultiPanePanelsEnabled, setUiMultiPanePanelsEnabled] = useLocalSettingMutable('uiMultiPanePanelsEnabled');
     const [uiBackdropBlurEnabled, setUiBackdropBlurEnabled] = useLocalSettingMutable('uiBackdropBlurEnabled');
     const [hapticsEnabled, setHapticsEnabled] = useLocalSettingMutable('hapticsEnabled');
+    const [headerLogoConnectionStatus, setHeaderLogoConnectionStatus] = useLocalSettingMutable('headerLogoConnectionStatus');
+    const [sessionListUpdatedSessionAnimation, setSessionListUpdatedSessionAnimation] = useSettingMutable('sessionListUpdatedSessionAnimation');
     const [detailsPaneTabsBehavior, setDetailsPaneTabsBehavior] = useLocalSettingMutable('detailsPaneTabsBehavior');
     const [tabBarGitBadgeMode, setTabBarGitBadgeMode] = useSettingMutable('tabBarGitBadgeMode');
     const [tabBarFriendsBadgeEnabled, setTabBarFriendsBadgeEnabled] = useSettingMutable('tabBarFriendsBadgeEnabled');
@@ -129,6 +129,7 @@ export default React.memo(function AppearanceSettingsScreen() {
     const [openLightThemeMenu, setOpenLightThemeMenu] = React.useState(false);
     const [openDarkThemeMenu, setOpenDarkThemeMenu] = React.useState(false);
     const [openItemDensityMenu, setOpenItemDensityMenu] = React.useState(false);
+    const [openUpdatedSessionAnimationMenu, setOpenUpdatedSessionAnimationMenu] = React.useState(false);
     const [openContentWidthMenu, setOpenContentWidthMenu] = React.useState(false);
     const [openDetailsTabsMenu, setOpenDetailsTabsMenu] = React.useState(false);
     const [openAvatarStyleMenu, setOpenAvatarStyleMenu] = React.useState(false);
@@ -219,6 +220,13 @@ export default React.memo(function AppearanceSettingsScreen() {
             { id: 'strong', title: t('settingsAppearance.glass.intensityStrong') },
         ];
     }, []);
+
+    const updatedSessionAnimationMenuItems = React.useMemo(() => [
+        { id: 'none', title: t('settingsAppearance.updatedSessionAnimationNone') },
+        { id: 'fade', title: t('settingsAppearance.updatedSessionAnimationFade') },
+        { id: 'glow', title: t('settingsAppearance.updatedSessionAnimationGlow') },
+        { id: 'sweep', title: t('settingsAppearance.updatedSessionAnimationSweep') },
+    ], []);
 
     const itemDensityMenuItems = React.useMemo(() => {
         return [
@@ -367,18 +375,6 @@ export default React.memo(function AppearanceSettingsScreen() {
                 />
             </ItemGroup>
 
-            {appIconAvailable ? (
-                <ItemGroup>
-                    <Item
-                        testID="settings-appearance-appIcon"
-                        title={t('settingsAppearance.appIcon.title')}
-                        subtitle={t('settingsAppearance.appIcon.rowSubtitle')}
-                        icon={<Icon name="smiley" size={29} color={theme.colors.accent.indigo} />}
-                        onPress={() => router.push('/settings/appearance/app-icon')}
-                    />
-                </ItemGroup>
-            ) : null}
-
             {/* Language Settings */}
             <ItemGroup title={t('settingsLanguage.title')} footer={t('settingsLanguage.description')}>
                 <Item
@@ -514,6 +510,25 @@ export default React.memo(function AppearanceSettingsScreen() {
                     showChevron={false}
                 />
                 <DropdownMenu
+                    open={openUpdatedSessionAnimationMenu}
+                    onOpenChange={setOpenUpdatedSessionAnimationMenu}
+                    variant="selectable"
+                    search={false}
+                    selectedId={normalizeUpdatedSessionAnimation(sessionListUpdatedSessionAnimation)}
+                    showCategoryTitles={false}
+                    matchTriggerWidth={true}
+                    connectToTrigger={true}
+                    rowKind="item"
+                    itemTrigger={{
+                        title: t('settingsAppearance.updatedSessionAnimation'),
+                        subtitle: t('settingsAppearance.updatedSessionAnimationDescription'),
+                        icon: <Icon name="warning-circle" size={29} color={theme.colors.state.warning.foreground} />,
+                        showSelectedSubtitle: false,
+                    }}
+                    items={updatedSessionAnimationMenuItems}
+                    onSelect={(itemId) => setSessionListUpdatedSessionAnimation(normalizeUpdatedSessionAnimation(itemId))}
+                />
+                <DropdownMenu
                     open={openDetailsTabsMenu}
                     onOpenChange={setOpenDetailsTabsMenu}
                     variant="selectable"
@@ -593,6 +608,29 @@ export default React.memo(function AppearanceSettingsScreen() {
                         />
                     }
                 />
+                <Item
+                    title={t('settingsAppearance.coloredUsageRings')}
+                    subtitle={t('settingsAppearance.coloredUsageRingsDescription')}
+                    icon={<Icon name="circle-half" size={29} color={theme.colors.accent.green} />}
+                    rightElement={
+                        <Switch
+                            value={coloredUsageRings}
+                            onValueChange={setColoredUsageRings}
+                        />
+                    }
+                />
+                <Item
+                    title={t('settingsAppearance.headerLogoConnectionStatus')}
+                    subtitle={t('settingsAppearance.headerLogoConnectionStatusDescription')}
+                    icon={<Icon name="pulse" size={29} color={theme.colors.accent.green} />}
+                    rightElement={
+                        <Switch
+                            value={headerLogoConnectionStatus}
+                            onValueChange={setHeaderLogoConnectionStatus}
+                        />
+                    }
+                />
+
             </ItemGroup>
 
             {/* Loading indicator */}
