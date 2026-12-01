@@ -258,29 +258,36 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
           targetPath: input.canonicalRoot, workspaceTransfer: resolveWorkspaceSyncSeedTransfer(input.contentPolicy, input.exclusionCandidates), registry: registry.registry });
       },
       materializeRemoteSeed: async input => {
-        const prepared = await network.prepareSourceSeed({ operationId: input.operationId, sourceMachineId: input.sourceMachineId,
-          sourceWorkspaceRefId: input.sourceWorkspaceRefId, contentPolicy: input.contentPolicy,
-          ...(input.exclusionCandidates ? { exclusionCandidates: input.exclusionCandidates } : {}), signal: input.signal });
+        let prepared: Awaited<ReturnType<PrivateProjectSyncNetwork['prepareSourceSeed']>> | undefined;
         try {
-          if (configuration.localManagedTarget && !prepared.resolvePayloadSource) {
-            throw Object.assign(new Error('Native workspace seed byte source is unavailable'), { code: 'target_bootstrap_offline' });
-          }
           return await materializeWorkspaceSyncSeedExport({ operationId: input.operationId, targetPath: input.canonicalRoot,
             materializationReceiptPath: input.materializationReceiptPath, originalTargetExists: input.originalTargetExists,
             targetFence: input.targetFence, signal: input.signal,
             requestPayload: async request => {
-              if (prepared.resolvePayloadSource) {
-                const source = await prepared.resolvePayloadSource({ transferId: request.transferId });
-                await writeTransferPayloadSourceToFile({ source: { kind: 'native', sizeBytes: source.sizeBytes,
-                  manifestHash: source.manifestHash, readChunk: async chunk => Buffer.from(await source.readChunk(chunk)) },
-                destinationPath: request.destinationPath });
-                return;
+              // The envelope is requested once before any blob. Its signal also
+              // stops controller-side reads and carrier staging for this seed.
+              const seed = prepared ??= await network.prepareSourceSeed({ operationId: input.operationId, sourceMachineId: input.sourceMachineId,
+                sourceWorkspaceRefId: input.sourceWorkspaceRefId, contentPolicy: input.contentPolicy,
+                ...(input.exclusionCandidates ? { exclusionCandidates: input.exclusionCandidates } : {}), signal: request.signal });
+              const payloadRequest = request.transferId === input.operationId
+                ? { ...request, expectedSizeBytes: seed.sizeBytes, expectedManifestHash: seed.manifestHash }
+                : request;
+              if (seed.resolvePayloadSource) {
+                const source = await seed.resolvePayloadSource({ transferId: request.transferId });
+                return await writeTransferPayloadSourceToFile({ ...payloadRequest,
+                  source: { kind: 'native', sizeBytes: source.sizeBytes, manifestHash: source.manifestHash,
+                    readChunk: async chunk => Buffer.from(await source.readChunk(chunk)) },
+                });
               }
-              const payload = await prepared.openPayload({ transferId: request.transferId, signal: input.signal });
+              if (configuration.localManagedTarget) {
+                throw Object.assign(new Error('Native workspace seed byte source is unavailable'), { code: 'target_bootstrap_offline' });
+              }
+              const payload = await seed.openPayload({ transferId: request.transferId, signal: request.signal });
               try {
-                await requestDirectPeerTransferToFile({ ...request, endpointCandidates: payload.endpointCandidates, signal: input.signal,
-                  ...(request.transferId === input.operationId ? { expectedSizeBytes: prepared.sizeBytes, expectedManifestHash: prepared.manifestHash } : {}) });
-              } finally { await payload.dispose(); }
+                return await requestDirectPeerTransferToFile({ ...payloadRequest, endpointCandidates: payload.endpointCandidates });
+              } finally {
+                await payload.dispose().catch(() => logger.warnLocalFile('[Workspace Sync] Seed payload cleanup failed'));
+              }
             },
             materializeWorkspaceExportArtifacts: request => materializeWorkspaceExportArtifactsWithScmWorkspace({ ...request, registry: registry.registry,
               ...(configuration.localManagedTarget && network.reconcileNativeWorkspaceIntegration ? {
@@ -289,7 +296,9 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
               } : {}),
             }),
           });
-        } finally { await prepared.dispose(); }
+        } finally {
+          await prepared?.dispose().catch(() => logger.warnLocalFile('[Workspace Sync] Seed export cleanup failed'));
+        }
       },
     },
     openRootedAgent: async input => {
@@ -395,10 +404,11 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
         requestPayload: async payload => {
           const source = await request.resolvePayloadSource({ transferId: payload.transferId });
           try {
-            await writeTransferPayloadSourceToFile({ source: { kind: 'native', sizeBytes: source.sizeBytes,
-              manifestHash: source.manifestHash, readChunk: async chunk => Buffer.from(await source.readChunk(chunk)) },
-            destinationPath: payload.destinationPath });
-          } finally { await source.dispose(); }
+            return await writeTransferPayloadSourceToFile({ ...payload, source: { kind: 'native', sizeBytes: source.sizeBytes,
+              manifestHash: source.manifestHash, readChunk: async chunk => Buffer.from(await source.readChunk(chunk)) } });
+          } finally {
+            await source.dispose().catch(() => logger.warnLocalFile('[Workspace Sync] Captured seed payload cleanup failed'));
+          }
         },
         materializeWorkspaceExportArtifacts: payload => materializeWorkspaceExportArtifactsWithScmWorkspace({ ...payload, registry: registry.registry }),
       });

@@ -17,6 +17,8 @@ import { readWorkspaceTransferUnsupportedPath } from '@/scm/workspace/workspaceT
 import { isAdministrativeWorkspacePathWithScmWorkspace } from '@/scm/workspace/workspacePortability';
 import { scanWorkspaceManifest } from '@/scm/workspace/workspaceExportPackaging/scanWorkspaceManifest';
 import { compareWorkspaceManifests } from '@/scm/workspace/workspaceExportPackaging/compareWorkspaceManifests';
+import { logger } from '@/ui/logger';
+import { disposeTransferPayloadSource } from '@/machines/transfer/transferPayloadSource';
 import { writeTransferPayloadSourceToFile } from '@/machines/transfer/transferPayloadFileSink';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -246,21 +248,26 @@ export async function captureManagedWorkspaceReturnStage(input: Readonly<{
   return runWithScmBackendRegistryLease(input.registry, async registry => {
     const operationId = randomUUID();
     let materialized: Readonly<{ dispose(): Promise<void> }> | undefined;
+    let exported: Awaited<ReturnType<typeof createWorkspaceSyncSeedExport>> | undefined;
     try {
-      const exported = await runWithWorkspaceSource(placement.source, () => createWorkspaceSyncSeedExport({ operationId,
+      const seed = await runWithWorkspaceSource(placement.source, () => createWorkspaceSyncSeedExport({ operationId,
         sourcePath: placement.workspace.targetRoot, activeServerDir: posix.join(placement.workspace.targetRoot, '.git', 'happier-exports'),
         workspaceTransfer: { includeIgnoredMode: 'exclude', ignoredIncludeGlobs: [], contentOnly: true,
           ...(placement.baseline ? { exclusionCandidates: placement.baseline.entries.filter(entry => entry.kind !== 'directory')
             .map(entry => entry.relativePath) } : {}) }, registry }));
-      if (input.materializeStage) materialized = await input.materializeStage({ operationId, exported });
+      exported = seed;
+      if (input.materializeStage) materialized = await input.materializeStage({ operationId, exported: seed });
       else await runWithWorkspaceSource(localWorkspaceSource, async () => {
         await mkdir(dirname(input.stageRoot), { recursive: true, mode: 0o700 });
         const custody = await materializeWorkspaceSyncSeedExport({ operationId, targetPath: input.stageRoot, signal: input.signal,
           requestPayload: async request => {
-            const source = request.transferId === operationId ? exported.payloadSource
-              : await exported.onDemandScope.resolvePayloadSourceOnOpen({ transferId: request.transferId, requestBody: {} });
-            try { await writeTransferPayloadSourceToFile({ source, destinationPath: request.destinationPath }); }
-            finally { await source.dispose?.(); }
+            const source = request.transferId === operationId ? seed.payloadSource
+              : await seed.onDemandScope.resolvePayloadSourceOnOpen({ transferId: request.transferId, requestBody: {} });
+            try { return await writeTransferPayloadSourceToFile({ ...request, source }); }
+            finally {
+              if (source !== seed.payloadSource) await disposeTransferPayloadSource(source)
+                .catch(() => logger.warnLocalFile('[Workspace Sync] Return seed payload cleanup failed'));
+            }
           },
           materializeWorkspaceExportArtifacts: request => materializeWorkspaceExportArtifactsWithScmWorkspace({ ...request, registry }),
         });
@@ -272,9 +279,13 @@ export async function captureManagedWorkspaceReturnStage(input: Readonly<{
         ...(exported.excludedPaths ? { excludedPaths: exported.excludedPaths } : {}),
         dispose: materialized.dispose };
     } catch (error) {
-      if (materialized) await materialized.dispose();
-      else if (!input.materializeStage) await rm(input.stageRoot, { recursive: true, force: true });
+      await (materialized ? materialized.dispose()
+        : input.materializeStage ? undefined : rm(input.stageRoot, { recursive: true, force: true }))
+        ?.catch(() => logger.warnLocalFile('[Workspace Sync] Return seed staging cleanup failed'));
       throw error;
+    } finally {
+      if (exported) await disposeTransferPayloadSource(exported.payloadSource)
+        .catch(() => logger.warnLocalFile('[Workspace Sync] Return seed export cleanup failed'));
     }
   });
 }

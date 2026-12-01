@@ -703,12 +703,14 @@ async function requestServerRoutedTransfer<TPayload>(params: Readonly<{
   machineTransferChannel: MachineTransferChannel;
   openBody?: unknown;
   timeoutMs?: number;
+  signal?: AbortSignal;
   maxInMemoryPayloadBytes?: number;
   maxTotalBytes?: number | null;
   onChunk: (chunk: Buffer, info: Readonly<{ sequence: number }>) => Promise<void> | void;
   onFinish: (manifestHash: string) => Promise<TPayload>;
   onAbort?: () => Promise<void> | void;
 }>): Promise<TPayload> {
+  params.signal?.throwIfAborted();
   const timeoutMs = clampTransferTimeoutMs(typeof params.timeoutMs === 'number' ? params.timeoutMs : readTransferTimeoutMs());
   const recipientKeyPair = createTransferRecipientKeyPair();
   if (params.transferId.length === 0 || params.transferId.length > TRANSFER_ID_HARD_MAX_CHARS) {
@@ -737,6 +739,17 @@ async function requestServerRoutedTransfer<TPayload>(params: Readonly<{
     let receivedBytes = 0;
     let envelopeQueue = Promise.resolve();
 
+    const sendAbort = (reason: string) => {
+      try {
+        params.machineTransferChannel.sendEnvelope({
+          targetMachineId: params.sourceMachineId,
+          envelope: { transferId: params.transferId, kind: 'abort', reason },
+        });
+      } catch {
+        // A closing channel cannot prevent local sink cleanup.
+      }
+    };
+
     const armTimeout = () => {
       if (settled) return;
       timeoutNonce += 1;
@@ -753,14 +766,7 @@ async function requestServerRoutedTransfer<TPayload>(params: Readonly<{
         // Ensure file sinks and other resources are reliably torn down on timeout.
         // Without this, file-backed requests can leak open FileHandles and `.part` files until GC.
         cleanup();
-        params.machineTransferChannel.sendEnvelope({
-          targetMachineId: params.sourceMachineId,
-          envelope: {
-            transferId: params.transferId,
-            kind: 'abort',
-            reason: 'timeout',
-          },
-        });
+        sendAbort('timeout');
         void Promise.resolve(params.onAbort?.()).finally(() => {
           reject(new Error(`Timed out waiting for machine transfer ${params.transferId}`));
         });
@@ -775,6 +781,17 @@ async function requestServerRoutedTransfer<TPayload>(params: Readonly<{
         timeout = null;
       }
       unsubscribe?.();
+      params.signal?.removeEventListener('abort', abort);
+    };
+
+    const abort = () => {
+      if (settled) return;
+      cleanup();
+      sendAbort('recipient_error');
+      void envelopeQueue.then(async () => {
+        try { await params.onAbort?.(); }
+        finally { reject(params.signal?.reason); }
+      }).catch(() => undefined);
     };
 
     unsubscribe = params.machineTransferChannel.onEnvelope((payload) => {
@@ -856,6 +873,7 @@ async function requestServerRoutedTransfer<TPayload>(params: Readonly<{
             await params.onChunk(decrypted, {
               sequence: chunkEnvelope.sequence,
             });
+            if (settled) return;
             receivedBytes += decrypted.length;
             nextExpectedSequence = chunkEnvelope.sequence + 1;
             params.machineTransferChannel.sendEnvelope({
@@ -881,6 +899,9 @@ async function requestServerRoutedTransfer<TPayload>(params: Readonly<{
             if (manifestHash.length === 0 || manifestHash.length > TRANSFER_MANIFEST_HASH_HARD_MAX_CHARS) {
               throw new Error('Invalid transfer manifest hash');
             }
+            // Once the sink is committing the completed file, let it settle.
+            // The caller can still discard it at its enclosing operation boundary.
+            params.signal?.removeEventListener('abort', abort);
             const result = await params.onFinish(payload.envelope.manifestHash);
             cleanup();
             resolve(result);
@@ -893,18 +914,7 @@ async function requestServerRoutedTransfer<TPayload>(params: Readonly<{
           // Best-effort abort back to the source so responders can drop `activeTransfers` state even
           // when the recipient fails locally (disk error, policy mismatch, malformed envelope, etc).
           // This prevents leaked responder state waiting forever on an ack that will never arrive.
-          try {
-            params.machineTransferChannel.sendEnvelope({
-              targetMachineId: params.sourceMachineId,
-              envelope: {
-                transferId: params.transferId,
-                kind: 'abort',
-                reason: 'recipient_error',
-              },
-            });
-          } catch {
-            // Ignore send errors; we'll still tear down local resources and reject.
-          }
+          sendAbort('recipient_error');
           cleanup();
           void Promise.resolve(params.onAbort?.()).catch(() => undefined).finally(() => {
             reject(error instanceof Error ? error : new Error(`Machine transfer failed for ${params.transferId}`));
@@ -912,6 +922,11 @@ async function requestServerRoutedTransfer<TPayload>(params: Readonly<{
         });
     });
 
+    if (params.signal?.aborted) {
+      abort();
+      return;
+    }
+    params.signal?.addEventListener('abort', abort, { once: true });
     armTimeout();
 
     params.machineTransferChannel.sendEnvelope({
@@ -933,8 +948,10 @@ export async function requestServerRoutedTransferToFile(params: Readonly<{
   destinationPath: string;
   openBody?: unknown;
   timeoutMs?: number;
+  signal?: AbortSignal;
   onProgress?: (receivedBytes: number) => Promise<void> | void;
 }>): Promise<TransferPayloadFileResult> {
+  params.signal?.throwIfAborted();
   const maxBytes = resolveServerRoutedTransferMaxBytes();
   const sink = await createTransferPayloadFileSink({
     destinationPath: params.destinationPath,

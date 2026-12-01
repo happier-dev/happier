@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import type { WorkspaceManifest } from '@happier-dev/protocol';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -94,9 +95,10 @@ describe('workspace sync seed transfer', () => {
           const payload = request.transferId === 'worktree-seed' ? exported.payloadSource
             : await exported.onDemandScope.resolvePayloadSourceOnOpen({ transferId: request.transferId, requestBody: {} });
           try { await writeTransferPayloadSourceToFile({ source: payload, destinationPath: request.destinationPath }); }
-          finally { await payload.dispose?.(); }
+          finally { if (payload !== exported.payloadSource) await payload.dispose?.(); }
         }, materializeWorkspaceExportArtifacts: input => materializeWorkspaceExportArtifactsWithScmWorkspace({ ...input, registry }),
       });
+      await exported.payloadSource.dispose?.();
       await custody.commit();
       expect(runScmExecutable(targetPath, 'git', ['rev-parse', 'HEAD'])).toBe(repository.headCommit);
       expect(await readFile(join(targetPath, 'tracked.txt'), 'utf8')).toBe('local changes');
@@ -136,9 +138,10 @@ describe('workspace sync seed transfer', () => {
             const payload = request.transferId === operationId ? exported.payloadSource
               : await exported.onDemandScope.resolvePayloadSourceOnOpen({ transferId: request.transferId, requestBody: {} });
             try { await writeTransferPayloadSourceToFile({ source: payload, destinationPath: request.destinationPath }); }
-            finally { await payload.dispose?.(); }
+            finally { if (payload !== exported.payloadSource) await payload.dispose?.(); }
           }, materializeWorkspaceExportArtifacts: input => materializeWorkspaceExportArtifactsWithScmWorkspace({ ...input, registry }),
         });
+        await exported.payloadSource.dispose?.();
         await custody.commit();
       }
       for (const path of ['user.txt', 'include.env']) {
@@ -303,7 +306,7 @@ describe('workspace sync seed transfer', () => {
 
   it('materializes the received SCM artifact envelope through the canonical target owner', async () => {
     const target = await mkdtemp(join(tmpdir(), 'happier-sync-seed-target-'));
-    const digest = 'sha256:seed';
+    const digest = `sha256:${createHash('sha256').update('hello seed').digest('hex')}`;
     const envelope = Buffer.from(JSON.stringify({
       v: 1,
       workspaceExportArtifacts: {
@@ -343,56 +346,129 @@ describe('workspace sync seed transfer', () => {
     await custody.commit();
   });
 
-  it('stops a cancelled remote seed before downloading another blob or promoting the target', async () => {
-    const target = await mkdtemp(join(tmpdir(), 'happier-sync-seed-cancelled-'));
-    const firstDigest = 'sha256:first';
-    const secondDigest = 'sha256:second';
-    const envelope = Buffer.from(JSON.stringify({
-      v: 1,
-      workspaceExportArtifacts: {
-        manifest: {
-          entries: [
-            { relativePath: 'first.txt', kind: 'file', digest: firstDigest, sizeBytes: 5, executable: false },
-            { relativePath: 'second.txt', kind: 'file', digest: secondDigest, sizeBytes: 6, executable: false },
-          ],
-        },
-      },
-      blobTransferIds: {
-        [firstDigest]: `copy-cancelled:blob:${createHash('sha256').update(firstDigest).digest('hex')}`,
-        [secondDigest]: `copy-cancelled:blob:${createHash('sha256').update(secondDigest).digest('hex')}`,
-      },
-    }), 'utf8');
-    const cancellation = new AbortController();
-    const requestedTransferIds: string[] = [];
-    const materialize = vi.fn(async () => {
-      throw new Error('cancelled seed must not promote the target');
-    });
-
-    try {
-      await expect(materializeWorkspaceSyncSeedExport({
-        operationId: 'copy-cancelled',
-        targetPath: target,
-        signal: cancellation.signal,
-        requestPayload: async ({ transferId, destinationPath }) => {
-          requestedTransferIds.push(transferId);
-          await writeFile(destinationPath, transferId === 'copy-cancelled' ? envelope : Buffer.from('first'));
-          if (transferId !== 'copy-cancelled') cancellation.abort();
-        },
-        materializeWorkspaceExportArtifacts: materialize,
-      })).rejects.toMatchObject({ name: 'AbortError' });
-      expect(requestedTransferIds).toEqual([
-        'copy-cancelled',
-        `copy-cancelled:blob:${createHash('sha256').update(firstDigest).digest('hex')}`,
+  it.each(['success', 'wrong_hash', 'wrong_size', 'transfer_error', 'cancelled'] as const)(
+    'pipelines verified unique blobs and joins all staging work (%s)', async mode => {
+      const fixture = await mkdtemp(join(tmpdir(), 'happier-sync-seed-pipeline-'));
+      const sourcePath = join(fixture, 'source');
+      const targetPath = join(fixture, 'target');
+      const operationId = 'copy-pipeline';
+      const registry = createScmBackendRegistry([]);
+      const expected = new Map([
+        ['a.txt', 'first'], ['a-copy.txt', 'first'], ['b.txt', 'second'], ['c.txt', 'third'],
       ]);
-      expect(materialize).not.toHaveBeenCalled();
-    } finally {
-      await rm(target, { recursive: true, force: true });
-    }
-  });
+      await mkdir(sourcePath);
+      await Promise.all([...expected].map(([name, value]) => writeFile(join(sourcePath, name), value)));
+      const exported = await createWorkspaceSyncSeedExport({
+        operationId, activeServerDir: fixture, sourcePath, registry,
+        workspaceTransfer: { includeIgnoredMode: 'exclude', ignoredIncludeGlobs: [] },
+      });
+      let envelope = exported.payloadSource.payload;
+      if (mode === 'wrong_size') {
+        const parsed = JSON.parse(envelope.toString('utf8')) as {
+          workspaceExportArtifacts: { manifest: WorkspaceManifest };
+          blobTransferIds: Record<string, string>;
+        };
+        const wrongSizeDigest = Object.keys(parsed.blobTransferIds)[1];
+        const manifest = parsed.workspaceExportArtifacts.manifest;
+        parsed.workspaceExportArtifacts.manifest = {
+          ...manifest,
+          entries: manifest.entries.map(entry => entry.kind === 'file' && entry.digest === wrongSizeDigest
+            ? { ...entry, sizeBytes: entry.sizeBytes + 1 }
+            : entry),
+        };
+        envelope = Buffer.from(JSON.stringify(parsed));
+      }
+      const firstDone = Promise.withResolvers<void>();
+      const siblingCancellation = Promise.withResolvers<void>();
+      const firstStarted = Promise.withResolvers<void>();
+      const cancellation = new AbortController();
+      const transferError = new Error('test carrier refused the payload');
+      const requested = new Set<string>();
+      let stagingDirectory = '';
+      let inFlight = 0;
+      let maxInFlight = 0;
+      let siblingAborted = false;
+      const settled = vi.fn();
+      let transfer: ReturnType<typeof materializeWorkspaceSyncSeedExport> | undefined;
+      try {
+        transfer = materializeWorkspaceSyncSeedExport({
+          operationId, targetPath, signal: cancellation.signal,
+          requestPayload: async request => {
+            stagingDirectory = dirname(request.destinationPath);
+            if (request.transferId === operationId) {
+              await writeFile(request.destinationPath, envelope);
+              return;
+            }
+            const position = requested.size;
+            expect(requested.has(request.transferId)).toBe(false);
+            requested.add(request.transferId);
+            const source = await exported.onDemandScope.resolvePayloadSourceOnOpen({
+              transferId: request.transferId, requestBody: {},
+            });
+            inFlight++;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            try {
+              if (position === 0) {
+                request.signal.addEventListener('abort', () => siblingCancellation.resolve(), { once: true });
+                firstStarted.resolve();
+                // Model an in-flight receive that takes time to settle after cancellation.
+                await firstDone.promise;
+                siblingAborted = request.signal.aborted;
+              }
+              if (position === 1) {
+                if (mode === 'cancelled') {
+                  cancellation.abort(transferError);
+                  throw transferError;
+                }
+                if (mode === 'transfer_error') throw transferError;
+                if (mode === 'wrong_hash') {
+                  await writeFile(request.destinationPath, Buffer.alloc(request.expectedSizeBytes!));
+                  return;
+                }
+              }
+              return await writeTransferPayloadSourceToFile({ source, destinationPath: request.destinationPath });
+            } finally {
+              inFlight--;
+              await source.dispose?.();
+            }
+          },
+          materializeWorkspaceExportArtifacts: request => materializeWorkspaceExportArtifactsWithScmWorkspace({ ...request, registry }),
+        });
+        void transfer.then(settled, settled);
+        await firstStarted.promise;
+        expect(maxInFlight).toBe(2);
+
+        if (mode !== 'success') {
+          await siblingCancellation.promise;
+          await expect(readFile(join(targetPath, 'a.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+          expect(settled).not.toHaveBeenCalled();
+          await expect(readFile(join(stagingDirectory, 'manifest.json'))).resolves.toBeDefined();
+          firstDone.resolve();
+          if (mode === 'transfer_error' || mode === 'cancelled') await expect(transfer).rejects.toBe(transferError);
+          else await expect(transfer).rejects.toThrow(/workspace sync seed blob integrity mismatch/i);
+          expect(siblingAborted).toBe(true);
+          expect(requested.size).toBe(2);
+          await expect(readFile(join(targetPath, 'a.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+        } else {
+          firstDone.resolve();
+          const custody = await transfer;
+          await custody.commit();
+          expect(requested.size).toBe(3);
+          for (const [name, value] of expected) await expect(readFile(join(targetPath, name), 'utf8')).resolves.toBe(value);
+        }
+        await expect(readFile(join(stagingDirectory, 'manifest.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        firstDone.resolve();
+        await transfer?.catch(() => undefined);
+        await exported.payloadSource.dispose?.();
+        await rm(fixture, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('threads cancellation into the canonical materialization checkpoints', async () => {
     const target = await mkdtemp(join(tmpdir(), 'happier-sync-seed-materialize-cancelled-'));
-    const digest = 'sha256:seed';
+    const digest = `sha256:${createHash('sha256').update('hello seed').digest('hex')}`;
     const envelope = Buffer.from(JSON.stringify({
       v: 1,
       workspaceExportArtifacts: {

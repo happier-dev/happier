@@ -1126,6 +1126,44 @@ describe('server routed machine transfer', () => {
     }
   });
 
+  it('cancels a relayed file after joining the in-flight write and releases its staging file', async () => {
+    const { source, target, sentEnvelopes } = createLoopbackChannels();
+    const directory = await mkdtemp(join(tmpdir(), 'happier-server-routed-transfer-cancelled-'));
+    const { registerServerRoutedTransferResponder, requestServerRoutedTransferToFile } = await import('./serverRoutedTransport');
+    const { createBufferTransferPayloadSource } = await import('./transferPayloadSource');
+    const unregister = registerServerRoutedTransferResponder({
+      machineTransferChannel: source, chunkBytes: 64,
+      loadTransferPayloadSource: () => createBufferTransferPayloadSource(Buffer.from('relay seed')),
+    });
+    const abort = new AbortController();
+    const reason = new Error('other seed receive failed');
+    const writing = Promise.withResolvers<void>();
+    const finishWrite = Promise.withResolvers<void>();
+    const request = {
+      transferId: 'cancelled_seed', sourceMachineId: 'machine_source', machineTransferChannel: target,
+      destinationPath: join(directory, 'seed'), signal: abort.signal,
+      onProgress: async () => { writing.resolve(); await finishWrite.promise; },
+    };
+    const transfer = requestServerRoutedTransferToFile(request);
+    const settled = vi.fn();
+    void transfer.then(settled, settled);
+    try {
+      await writing.promise;
+      abort.abort(reason);
+      expect(sentEnvelopes.at(-1)?.envelope).toMatchObject({ kind: 'abort', transferId: request.transferId });
+      expect(settled).not.toHaveBeenCalled();
+      expect(await readdir(directory)).toHaveLength(1);
+      finishWrite.resolve();
+      await expect(transfer).rejects.toBe(reason);
+      expect(await readdir(directory)).toEqual([]);
+    } finally {
+      finishWrite.resolve();
+      await transfer.catch(() => undefined);
+      unregister();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('hard-clamps oversized timeout env overrides and still cleans up responder state on timeout', async () => {
     const scheduledTimeouts: Array<Readonly<{
       delay: number;

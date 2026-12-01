@@ -25,21 +25,31 @@ export type TransferPayloadFileSink = Readonly<{
 
 /** Materialize callback-backed bytes through the incumbent hash/commit sink. */
 export async function writeTransferPayloadSourceToFile(input: Readonly<{
-  source: TransferPayloadSource; destinationPath: string;
+  source: TransferPayloadSource; destinationPath: string; signal?: AbortSignal;
+  expectedSizeBytes?: number; expectedManifestHash?: string;
 }>): Promise<TransferPayloadFileResult> {
+  input.signal?.throwIfAborted();
   const sizeBytes = await resolveTransferPayloadSizeBytes(input.source);
   const manifestHash = await resolveTransferPayloadManifestHash(input.source);
+  if ((input.expectedSizeBytes !== undefined && sizeBytes !== input.expectedSizeBytes)
+    || (input.expectedManifestHash !== undefined && manifestHash !== input.expectedManifestHash)) {
+    throw new Error('Transfer source does not match the admitted payload');
+  }
+  input.signal?.throwIfAborted();
   const sink = await createTransferPayloadFileSink({ destinationPath: input.destinationPath });
   try {
     let offset = 0;
     const chunkSizeBytes = resolveDirectPeerTransferChunkBytes();
     while (offset < sizeBytes) {
+      input.signal?.throwIfAborted();
       const bytes = await readTransferPayloadChunk({ source: input.source, offset,
         length: Math.min(chunkSizeBytes, sizeBytes - offset) });
       if (bytes.length === 0) throw new Error('Transfer source ended before its admitted size');
       await sink.appendChunk(bytes);
       offset += bytes.length;
     }
+    input.signal?.throwIfAborted();
+    if (offset !== sizeBytes) throw new Error('Transfer source exceeds its admitted size');
     return await sink.finalize(manifestHash);
   } catch (error) { await sink.abort(); throw error; }
 }

@@ -131,7 +131,7 @@ import { areWorkspaceSyncRelationshipDefinitionsEqual, areWorkspaceSyncWorkerCop
 import { prepareWorkspaceSyncBetween, resolveWorkspaceSyncRelationshipDependencyMachines } from '@/workspaces/sync/workspaceSyncPreparation';
 import { createMemberWorkspaceSyncSeedExport, createWorkspaceSyncSeedExport, materializeLocalWorkspaceSyncSeed, materializeWorkspaceSyncSeedExport, resolveWorkspaceSyncSeedTransfer as resolveSeedWorkspaceTransfer } from '@/workspaces/sync/workspaceSyncSeedTransfer';
 import { materializeWorkspaceExportArtifactsWithScmWorkspace } from '@/scm/workspace/workspaceExportMaterialization';
-import { writeTransferPayloadSourceToFile } from '@/machines/transfer/transferPayloadFileSink';
+import { writeTransferPayloadSourceToFile, type TransferPayloadFileResult } from '@/machines/transfer/transferPayloadFileSink';
 import {
   createTempDirPayloadSourceResolver,
   fetchDirectTransferPayloadViaCarrier,
@@ -595,7 +595,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       expectedManifestHash?: string;
       fetchFn?: typeof fetch;
       signal?: AbortSignal;
-    }>) => Promise<unknown>;
+    }>) => Promise<TransferPayloadFileResult | void>;
     onReadinessPublished?: (readiness: WorkspaceSyncRuntimeReadinessV1) => void;
     onStatusPublished?: (status: WorkspaceSyncStatusV1) => void;
   }>,
@@ -946,11 +946,12 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
                 readBlob: chunk => reader.readSourceSeedBlob({ operationId: request.operationId, ...chunk }) });
               try {
                 return await factories.materializeSeedExport({ ...request, targetPath: request.canonicalRoot,
-                  requestPayload: async ({ transferId, destinationPath }) => {
-                    request.signal?.throwIfAborted();
+                  requestPayload: async (payload) => {
+                    const { transferId, signal } = payload;
+                    signal.throwIfAborted();
                     const source = transferId === request.operationId ? exported.payloadSource
                       : await exported.onDemandScope.resolvePayloadSourceOnOpen({ transferId, requestBody: undefined });
-                    await writeTransferPayloadSourceToFile({ source, destinationPath });
+                    return await writeTransferPayloadSourceToFile({ ...payload, source });
                   },
                   materializeWorkspaceExportArtifacts: materializeWorkspaceExportArtifactsWithScmWorkspace });
               } finally {
@@ -1012,23 +1013,18 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
               createInvalidCommitmentError: message => compositionError('target_bootstrap_offline', message),
               localMachineId: input.localMachineId, sourceMachineId: request.sourceMachineId,
               ...(issuedTunnel ? { issuedTunnel } : { openCarrier: input.openMachineCarrierTunnel! }),
-              ...(request.signal ? { signal: request.signal } : {}),
-              fetchPayloadFile: async req => { await input.requestDirectTransferPayloadFile!(req); },
+              fetchPayloadFile: input.requestDirectTransferPayloadFile!,
             }),
             materializeWorkspaceExportArtifacts: materializeWorkspaceExportArtifactsWithScmWorkspace,
           });
         } finally {
-          if (issuedTunnel) {
-            await issuedTunnel.close();
-          } else {
-            await factories.callMachineRpc({
-              credentials: input.credentials,
-              machineId: request.sourceMachineId,
-              method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE,
-              request: { transferId: request.operationId },
-              timeoutMs: null,
-            }).catch(() => undefined);
-          }
+          await (issuedTunnel ? issuedTunnel.close() : factories.callMachineRpc({
+            credentials: input.credentials,
+            machineId: request.sourceMachineId,
+            method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE,
+            request: { transferId: request.operationId },
+            timeoutMs: null,
+          })).catch(() => logger.warnLocalFile('[Workspace Sync] Seed carrier cleanup failed'));
         }
       },
     },
@@ -1318,7 +1314,9 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
                   await input.requestDirectTransferPayloadFile!({ transferId, destinationPath, endpointCandidates: payload.endpointCandidates,
                     ...(transferId === prepared.transferId ? { expectedSizeBytes: prepared.sizeBytes, expectedManifestHash: prepared.manifestHash } : {}),
                     ...(seed.signal ? { signal: seed.signal } : {}) });
-                } finally { await payload.dispose(); }
+                } finally {
+                  await payload.dispose().catch(() => logger.warnLocalFile('[Workspace Sync] Seed payload cleanup failed'));
+                }
               },
               releaseUnderlying: prepared.dispose,
             });
@@ -3527,7 +3525,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
               : await exported.onDemandScope.resolvePayloadSourceOnOpen({ transferId: id, requestBody: {} });
             return { sizeBytes: await resolveTransferPayloadSizeBytes(source), manifestHash: await resolveTransferPayloadManifestHash(source),
               readChunk: async chunk => new Uint8Array(await readTransferPayloadChunk({ source, ...chunk })),
-              dispose: async () => { await source.dispose?.(); } };
+              dispose: async () => { if (source !== exported.payloadSource) await source.dispose?.(); } };
           } }) } : {}) });
       const publication = await mutate(rows => ({ ...rows, workspaceRefs: [...rows.workspaceRefs, workspace] }), lifetime.signal);
       if (publication.status !== 'applied' && publication.status !== 'unchanged') {

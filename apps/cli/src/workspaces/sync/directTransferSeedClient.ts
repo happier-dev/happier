@@ -1,3 +1,4 @@
+import { logger } from '@/ui/logger';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,14 +26,14 @@ export type ParsedDirectTransferExport = Readonly<{
   sourceCandidate: TransferEndpointCandidate;
 }>;
 
-export type DirectTransferPayloadFileFetcher = (input: Readonly<{
+type DirectTransferPayloadFileFetcher<T> = (input: Readonly<{
   transferId: string;
   endpointCandidates: readonly TransferEndpointCandidate[];
   destinationPath: string;
   expectedSizeBytes?: number;
   expectedManifestHash?: string;
   signal?: AbortSignal;
-}>) => Promise<void>;
+}>) => Promise<T>;
 
 /**
  * Canonical sizeBytes invariant across all Workspace Sync direct-transfer exports:
@@ -102,7 +103,7 @@ export async function openDirectTransferPayloadEndpoint(input: Readonly<{
   };
 }
 
-export async function fetchDirectTransferPayloadViaCarrier(input: Readonly<{
+export async function fetchDirectTransferPayloadViaCarrier<T>(input: Readonly<{
   prepared: ParsedDirectTransferExport;
   transferId: string;
   destinationPath: string;
@@ -114,9 +115,9 @@ export async function fetchDirectTransferPayloadViaCarrier(input: Readonly<{
   sourceMachineId: string;
   issuedTunnel?: WorkspaceSyncMachineTunnel | FiniteTransferMachineTunnel;
   openCarrier?: WorkspaceSyncMachineTunnelOpen;
-  fetchPayloadFile: DirectTransferPayloadFileFetcher;
+  fetchPayloadFile: DirectTransferPayloadFileFetcher<T>;
   signal?: AbortSignal;
-}>): Promise<void> {
+}>): Promise<T> {
   const isRootPayload = input.transferId === input.prepared.transferId;
   const sizeBytes = isRootPayload ? input.prepared.sizeBytes : input.expectedSizeBytes;
   const manifestHash = isRootPayload ? input.prepared.manifestHash : input.expectedManifestHash;
@@ -132,14 +133,14 @@ export async function fetchDirectTransferPayloadViaCarrier(input: Readonly<{
     ...(input.signal ? { signal: input.signal } : {}),
   });
   try {
-    await input.fetchPayloadFile({
+    return await input.fetchPayloadFile({
       transferId: input.transferId, endpointCandidates: opened.endpointCandidates, destinationPath: input.destinationPath,
       ...(sizeBytes === undefined ? {} : { expectedSizeBytes: sizeBytes }),
       ...(manifestHash === undefined ? {} : { expectedManifestHash: manifestHash }),
       ...(input.signal ? { signal: input.signal } : {}),
     });
   } finally {
-    await opened.dispose();
+    await opened.dispose().catch(() => logger.warnLocalFile('[Workspace Sync] Transfer endpoint cleanup failed'));
   }
 }
 

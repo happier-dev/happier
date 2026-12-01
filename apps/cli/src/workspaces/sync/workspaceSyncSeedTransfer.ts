@@ -34,8 +34,17 @@ import type { DirectPeerOnDemandTransferScope } from '@/machines/transfer/direct
 import {
   createBufferTransferPayloadSource,
   createFileTransferPayloadSource,
+  resolveTransferPayloadManifestHash,
+  resolveTransferPayloadSizeBytes,
   type TransferPayloadSource,
 } from '@/machines/transfer/transferPayloadSource';
+import type { TransferPayloadFileResult } from '@/machines/transfer/transferPayloadFileSink';
+import { logger } from '@/ui/logger';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
+
+// One receive plus one lookahead. Each keeps at most one chunk request and
+// staging sink active, independent of the number of files on the control channel.
+const SEED_BLOB_PIPELINE_WIDTH = 2;
 
 type WorkspaceSyncSeedEnvelopeV1 = Readonly<{
   v: 1;
@@ -317,12 +326,11 @@ function parseEnvelope(raw: Buffer, operationId: string): WorkspaceSyncSeedEnvel
   const allowedDigests = new Set(manifest.entries.flatMap((entry) => entry.kind === 'file' ? [entry.digest] : []));
   const ids = record.blobTransferIds as Record<string, unknown>;
   if (Object.keys(ids).length !== allowedDigests.size) throw new Error('Workspace sync seed blob index is incomplete');
-  const parsedIds: Record<string, string> = {};
-  for (const digest of allowedDigests) {
+  const parsedIds = Object.fromEntries(Array.from(allowedDigests, digest => {
     const transferId = ids[digest];
     if (transferId !== blobTransferId(operationId, digest)) throw new Error('Workspace sync seed blob index is malformed');
-    parsedIds[digest] = transferId;
-  }
+    return [digest, transferId];
+  }));
   return {
     v: 1,
     workspaceExportArtifacts: {
@@ -346,7 +354,8 @@ export async function materializeWorkspaceSyncSeedExport(input: Readonly<{
     destinationPath: string;
     expectedSizeBytes?: number;
     expectedManifestHash?: string;
-  }>): Promise<void>;
+    signal: AbortSignal;
+  }>): Promise<void | Pick<TransferPayloadFileResult, 'sizeBytes' | 'manifestHash'>>;
   materializeWorkspaceExportArtifacts(request: Readonly<{
     workspaceExportArtifacts: ScmWorkspaceIntegrationWorkspaceExportArtifacts;
     targetPath: string;
@@ -359,29 +368,51 @@ export async function materializeWorkspaceSyncSeedExport(input: Readonly<{
     assertCanContinue?: () => Promise<void>;
   }>): Promise<Readonly<{ targetPath: string; custody: WorkspaceExportMaterializationCustody }>>;
 }>): Promise<WorkspaceExportMaterializationCustody & Readonly<{ manifest: WorkspaceManifest; excludedPaths?: readonly string[] }>> {
-  input.signal?.throwIfAborted();
+  const failure = new AbortController();
+  const signal = input.signal ? AbortSignal.any([input.signal, failure.signal]) : failure.signal;
+  signal.throwIfAborted();
   const operationDirectory = await mkdtemp(join(tmpdir(), 'happier-workspace-sync-seed-'));
   try {
     const manifestPath = join(operationDirectory, 'manifest.json');
-    await input.requestPayload({ transferId: input.operationId, destinationPath: manifestPath });
-    input.signal?.throwIfAborted();
-    const envelope = parseEnvelope(await readFile(manifestPath), input.operationId);
-    const blobPaths = new Map<string, string>();
-    const sizeByDigest = new Map(envelope.workspaceExportArtifacts.manifest.entries.flatMap((entry) => (
-      entry.kind === 'file' ? [[entry.digest, entry.sizeBytes] as const] : []
-    )));
-    for (const [digest, transferId] of Object.entries(envelope.blobTransferIds)) {
-      const destinationPath = join(operationDirectory, createHash('sha256').update(digest).digest('hex'));
-      await input.requestPayload({
-        transferId,
-        destinationPath,
-        expectedSizeBytes: sizeByDigest.get(digest)!,
-        expectedManifestHash: digest,
-      });
-      input.signal?.throwIfAborted();
-      blobPaths.set(digest, destinationPath);
+    signal.throwIfAborted();
+    await input.requestPayload({ transferId: input.operationId, destinationPath: manifestPath, signal });
+    signal.throwIfAborted();
+    const envelope = parseEnvelope(await readFile(manifestPath, { signal }), input.operationId);
+    const sizeByDigest = new Map<string, number>();
+    for (const entry of envelope.workspaceExportArtifacts.manifest.entries) {
+      if (entry.kind !== 'file') continue;
+      const previousSize = sizeByDigest.get(entry.digest);
+      if (previousSize !== undefined && previousSize !== entry.sizeBytes) {
+        throw new Error('Workspace sync seed blob integrity mismatch');
+      }
+      sizeByDigest.set(entry.digest, entry.sizeBytes);
     }
-    input.signal?.throwIfAborted();
+    const blobPaths = new Map(await mapWithConcurrency(Object.entries(envelope.blobTransferIds), SEED_BLOB_PIPELINE_WIDTH,
+      async ([digest, transferId]) => {
+        try {
+          const destinationPath = join(operationDirectory, createHash('sha256').update(digest).digest('hex'));
+          const expectedSizeBytes = sizeByDigest.get(digest)!;
+          const written = await input.requestPayload({
+            transferId, destinationPath, expectedSizeBytes, expectedManifestHash: digest, signal,
+          });
+          signal.throwIfAborted();
+          // A verified sink already hashed the bytes. File-only receivers supply
+          // their commitment from the private staged file before it can be used.
+          const file = createFileTransferPayloadSource({ filePath: destinationPath });
+          const sizeBytes = written?.sizeBytes ?? await resolveTransferPayloadSizeBytes(file);
+          if (sizeBytes !== expectedSizeBytes
+            || (written?.manifestHash ?? await resolveTransferPayloadManifestHash(file)) !== digest) {
+            throw new Error('Workspace sync seed blob integrity mismatch');
+          }
+          return [digest, destinationPath] as const;
+        } catch (error) {
+          // Stop the sibling now. The concurrency owner joins it before cleanup.
+          failure.abort(error);
+          signal.throwIfAborted();
+          throw error;
+        }
+      }, { signal }));
+    signal.throwIfAborted();
     const materialized = await input.materializeWorkspaceExportArtifacts({
       workspaceExportArtifacts: envelope.workspaceExportArtifacts,
       targetPath: input.targetPath,
@@ -391,14 +422,17 @@ export async function materializeWorkspaceSyncSeedExport(input: Readonly<{
       ...(input.materializationReceiptPath ? { materializationReceiptPath: input.materializationReceiptPath } : {}),
       ...(input.originalTargetExists === undefined ? {} : { originalTargetExists: input.originalTargetExists }),
       ...(input.targetFence ? { targetFence: input.targetFence } : {}),
-      ...(input.signal
-        ? { assertCanContinue: async () => input.signal?.throwIfAborted() }
-        : {}),
+      ...(input.signal ? { assertCanContinue: async () => signal.throwIfAborted() } : {}),
     });
     return { ...materialized.custody, get receipt() { return materialized.custody.receipt; },
       manifest: envelope.workspaceExportArtifacts.manifest,
       ...(envelope.workspaceExportArtifacts.excludedPaths ? { excludedPaths: envelope.workspaceExportArtifacts.excludedPaths } : {}) };
+  } catch (error) {
+    failure.abort(error);
+    throw error;
   } finally {
-    await rm(operationDirectory, { recursive: true, force: true }).catch(() => undefined);
+    await rm(operationDirectory, { recursive: true, force: true }).catch(() => {
+      logger.warnLocalFile('[Workspace Sync] Seed staging cleanup failed');
+    });
   }
 }

@@ -9,6 +9,7 @@ import { materializeWorkspaceExportArtifactsWithScmWorkspace } from '@/scm/works
 import { ensureProtectedLocalStateDirectory } from '@/utils/fs/protectedLocalState';
 import type { SessionHandoffSourceExportRecord } from '@/session/handoff/state/sessionHandoffSourceExportStore';
 import { logger } from '@/ui/logger';
+import type { TransferPayloadFileResult } from '@/machines/transfer/transferPayloadFileSink';
 import { MACHINE_CARRIER_UNAVAILABLE_CODE } from '@/daemon/peer/iroh/machineCarrier';
 import type { FiniteTransferMachineTunnel, WorkspaceSyncMachineTunnelOpenInput } from '@/workspaces/sync/workspaceSyncMachineCarrierStream';
 import { fetchDirectTransferPayloadViaCarrier, parsePreparedDirectTransferExport } from '@/workspaces/sync/directTransferSeedClient';
@@ -33,11 +34,12 @@ type HandoffPayloadRequest = Readonly<{
   expectedSizeBytes?: number;
   expectedManifestHash?: string;
   onProgress?: (receivedBytes: number) => Promise<void> | void;
+  signal?: AbortSignal;
 }>;
 
 export type HandoffPayloadTransport = Readonly<{
   strategy: SessionHandoffPrepareTargetRequest['negotiatedTransportStrategy'];
-  requestPayload(request: HandoffPayloadRequest): Promise<void>;
+  requestPayload(request: HandoffPayloadRequest): Promise<TransferPayloadFileResult | void>;
   release(): Promise<void>;
 }>;
 
@@ -81,20 +83,21 @@ export async function acquireHandoffPayloadTransport(input: Readonly<{
     }
     return {
       strategy: 'direct_peer',
-      requestPayload: async ({ onProgress, ...payload }) => {
+      requestPayload: async ({ onProgress, signal: payloadSignal, ...payload }) => {
+        const transferSignal = signal && payloadSignal ? AbortSignal.any([signal, payloadSignal]) : signal ?? payloadSignal;
         try {
-          await fetchDirectTransferPayloadViaCarrier({
+          return await fetchDirectTransferPayloadViaCarrier({
             ...payload, prepared: exportPublication, issuedTunnel: tunnel,
             localMachineId: request.targetMachineId, sourceMachineId: request.sourceMachineId,
             requireCommitment: true, createInvalidCommitmentError: invalidExport,
-            ...(signal ? { signal } : {}),
-            fetchPayloadFile: async request => { await requestDirectPeerTransferToFile({ ...request,
+            ...(transferSignal ? { signal: transferSignal } : {}),
+            fetchPayloadFile: request => requestDirectPeerTransferToFile({ ...request,
               ...(transferTimeoutMs === undefined ? {} : { timeoutMs: transferTimeoutMs }),
               ...(onProgress ? { onProgress } : {}),
-            }); },
+            }),
           });
         } catch (error) {
-          signal?.throwIfAborted();
+          transferSignal?.throwIfAborted();
           const failure = await tunnel.readFailureDiagnostic?.().catch(() => undefined);
           if (failure?.closingStage === 'transport' || failure?.closingStage === 'stream_decision') {
             throw handoffTransportUnavailable();
@@ -114,11 +117,11 @@ export async function acquireHandoffPayloadTransport(input: Readonly<{
     }
     return {
       strategy: 'server_routed_stream',
-      requestPayload: async payload => { await requestServerRoutedTransferToFile({
+      requestPayload: payload => requestServerRoutedTransferToFile({
         ...payload, sourceMachineId: request.sourceMachineId, machineTransferChannel,
         ...(transferTimeoutMs === undefined ? {} : { timeoutMs: transferTimeoutMs,
           openBody: { t: 'session_handoff_prepare_v1', timeoutMs: transferTimeoutMs } }),
-      }); },
+      }),
       release: async () => {},
     };
   }
@@ -140,25 +143,29 @@ export async function materializePrepareManagedWorkspaceSeed(params: Readonly<{
   const targetPath = pinnedTargetParent ? join(pinnedTargetParent.path, basename(params.targetPath)) : params.targetPath;
   const custody = await materializeWorkspaceSyncSeedExport({ operationId: transferId, targetPath,
     requestPayload: async (request) => {
+      request.signal.throwIfAborted();
       await params.assertCanContinue();
       const expectedSizeBytes = request.transferId === transferId ? publication.sizeBytes : request.expectedSizeBytes;
       const expectedManifestHash = request.transferId === transferId ? publication.manifestHash : request.expectedManifestHash;
       const files = params.localSourceExport?.workspaceSeed?.files;
       const local = files && Object.hasOwn(files, request.transferId) ? files[request.transferId] : undefined;
+      let written: TransferPayloadFileResult | void = undefined;
       if (local) {
         await copyFile(local.filePath, request.destinationPath);
       } else {
         if (!params.payloadTransport) throw handoffTransportUnavailable();
-        await params.payloadTransport.requestPayload({
-          transferId: request.transferId, destinationPath: request.destinationPath, expectedSizeBytes, expectedManifestHash,
+        written = await params.payloadTransport.requestPayload({
+          transferId: request.transferId, destinationPath: request.destinationPath, expectedSizeBytes, expectedManifestHash, signal: request.signal,
         });
       }
       const received = createFileTransferPayloadSource({ filePath: request.destinationPath });
-      if (expectedSizeBytes !== undefined && await resolveTransferPayloadSizeBytes(received) !== expectedSizeBytes
-        || expectedManifestHash !== undefined && await resolveTransferPayloadManifestHash(received) !== expectedManifestHash) {
+      const sizeBytes = written?.sizeBytes ?? await resolveTransferPayloadSizeBytes(received);
+      const manifestHash = written?.manifestHash ?? await resolveTransferPayloadManifestHash(received);
+      if (request.transferId === transferId && (sizeBytes !== expectedSizeBytes || manifestHash !== expectedManifestHash)) {
         throw new Error('Managed handoff workspace seed integrity mismatch');
       }
       await params.assertCanContinue();
+      return { sizeBytes, manifestHash };
     },
     materializeWorkspaceExportArtifacts: async (request) => await materializeWorkspaceExportArtifactsWithScmWorkspace({
       ...request, assertCanContinue: params.assertCanContinue, prepareEntryAccess: params.prepareEntryAccess, pinnedTargetParent,
