@@ -166,21 +166,19 @@ function ShareBar(props: Readonly<{ view: StatementView }>) {
 const SPAN_CELL = { alignSelf: 'stretch' } as const;
 
 /**
- * Total time, then its share of the time shown: the bar across the column with the share beside it, so a table row
- * reads where the time goes at rest (lab dbInsights/statements), as a list row's bar under its statement does.
+ * Total time, then its share of the time shown, on the table row's one line: the value, the bar across the rest of
+ * the column and the share at its end, so a table row reads where the time goes at rest (lab dbInsights/statements),
+ * as a list row's bar under its statement does. A table row has one exact height, so the cell never takes a second
+ * line, whatever the reader's text size.
  */
 function TotalTime(props: Readonly<{ view: StatementView }>) {
   return (
-    // The cell aligns its value to the end; this column spans the cell so the bar has the column's width to fill.
-    <Stack gap="xsmall" align="stretch" style={SPAN_CELL}>
-      <Row justify="flex-end">
-        <Text variant="body" value={formatDuration(props.view.row.totalTimeMs) ?? ''} />
-      </Row>
-      <Row gap="small" align="center">
-        <Stack grow><ShareBar view={props.view} /></Stack>
-        <Text variant="meta" tone="secondary" value={formatPercent(props.view.share) ?? ''} />
-      </Row>
-    </Stack>
+    // This row spans the cell so the bar has the column's width to fill.
+    <Row gap="small" align="center" style={SPAN_CELL}>
+      <Text variant="body" numberOfLines={1} value={formatDuration(props.view.row.totalTimeMs) ?? ''} />
+      <Stack grow><ShareBar view={props.view} /></Stack>
+      <Text variant="meta" tone="secondary" numberOfLines={1} value={formatPercent(props.view.share) ?? ''} />
+    </Row>
   );
 }
 
@@ -242,11 +240,12 @@ export function StatementsView(
       {
         key: 'mean',
         title: translate('plugins.database.insights.mean', 'Mean'),
-        minWidth: 84,
+        // A whole duration ("14 min 58 s") on one line.
+        minWidth: 100,
         priority: 1,
         align: 'end',
         render: (view) => (
-          <Text variant="body" value={formatDuration(view.meanMs) ?? '—'} />
+          <Text variant="body" numberOfLines={1} value={formatDuration(view.meanMs) ?? '—'} />
         ),
       },
       {
@@ -260,7 +259,8 @@ export function StatementsView(
       {
         key: 'total',
         title: translate('plugins.database.insights.totalTime', 'Total time'),
-        minWidth: 136,
+        // The value, a bar and the share on one line.
+        minWidth: 200,
         priority: 3,
         align: 'end',
         render: (view) => <TotalTime view={view} />,

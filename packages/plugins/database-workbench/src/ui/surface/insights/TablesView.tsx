@@ -89,7 +89,12 @@ function vacuumText(row: TableRow, translate: PluginTranslate): string {
 }
 
 function TablesCollection(
-  props: Readonly<{ rows: readonly TableRow[]; loading: boolean; onOpenTable?: (relation: DatabaseRelationV1) => void }>,
+  props: Readonly<{
+    rows: readonly TableRow[];
+    loading: boolean;
+    footer?: React.ReactNode;
+    onOpenTable?: (relation: DatabaseRelationV1) => void;
+  }>,
 ) {
   const translate = usePluginTranslation();
   const model = useHappierCollection({
@@ -104,6 +109,18 @@ function TablesCollection(
   });
   const anatomy = React.useMemo<CollectionAnatomy<TableRow>>(() => {
     const fields: CollectionField<TableRow>[] = [
+      {
+        // A table names its size in rows first (lab dbInsights-health "1.2M rows"); a phone says it in the byline.
+        key: 'rows',
+        title: translate('plugins.database.insights.rows', 'Rows'),
+        minWidth: 90,
+        priority: 4,
+        align: 'end',
+        render: (row) => {
+          const estimate = row.liveRows ?? row.estimatedRows;
+          return <Text variant="body" value={estimate === undefined ? '—' : `~${formatCount(estimate) ?? estimate}`} />;
+        },
+      },
       {
         key: 'size',
         title: translate('plugins.database.insights.size', 'Size'),
@@ -159,6 +176,21 @@ function TablesCollection(
         'Tables',
       )}
       title={translate('plugins.database.insights.tables', 'Tables')}
+      titleKind="section"
+      // The section leads with its name, then what its order and its Dead rows mean (lab dbInsights-health).
+      header={(slots) => (
+        <Stack gap="xsmall">
+          {slots.title}
+          <Text
+            tone="secondary"
+            value={translate(
+              'plugins.database.insights.tablesDescription',
+              'Biggest first. Dead rows are space a vacuum hasn’t reclaimed yet.',
+            )}
+          />
+        </Stack>
+      )}
+      footer={props.footer}
       model={model}
       anatomy={anatomy}
       presentation="table"
@@ -291,8 +323,8 @@ function SchemaHealth(props: Readonly<{ targetKey: string; schema: string; onOpe
           onRetry={tables.refresh}
           retryLabel={translate('plugins.database.retry', 'Try again')}
         /> : <TablesCollection rows={tableRows} loading={tables.status === 'loading'}
+          footer={<CataloguePagination kind="tables" previousPage={tables.previousPage} nextPage={tables.nextPage} />}
           {...(props.onOpenTable ? { onOpenTable: props.onOpenTable } : {})} />}
-      <CataloguePagination kind="tables" previousPage={tables.previousPage} nextPage={tables.nextPage} />
       {tableObservation?.status !== 'unavailable' && tables.status !== 'unavailable' ? <UnusedIndexes rows={indexRows} /> : null}
     </Stack>
   );

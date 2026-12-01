@@ -455,6 +455,9 @@ export function ActivityView(props: Readonly<{
           'Running now',
         )}
         title={translate('plugins.database.activity.runningNow', 'Running now')}
+        titleKind="section"
+        // The sessions stand under their section's name, as Tables does (lab dbInsights-activity "Running now").
+        header={(slots) => slots.title}
         model={model}
         anatomy={anatomy}
         presentation="table"
