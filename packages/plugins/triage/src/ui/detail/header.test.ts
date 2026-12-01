@@ -315,9 +315,12 @@ describe('the change request cells', () => {
         expect(readTriageDetailAttentionReasonV1(project({ entryRef: review, attention: decision }))?.reasonLabel).toBe('Needs your decision');
     });
 
-    it('leads with the source\'s own speaking status when no reason does (lab p7Issues/issue "Regressed")', () => {
+    it('leads with the source\'s own speaking status in amber when no reason does (polish-1130 reason slot ruling)', () => {
         const regressed = { id: 'regressed', importance: 'primary', value: { kind: 'status', value: 'Regressed', tone: 'danger' } } as const;
-        expect(readTriageDetailLeadV1(project({ kindId: 'issue', facts: [regressed] }))).toEqual({ text: 'Regressed', tone: 'danger' });
+        expect(readTriageDetailLeadV1(project({ kindId: 'issue', facts: [regressed] }))).toEqual({ text: 'Regressed', tone: 'attention' });
+        // A PR's failing checks signal keeps its text in the amber reason slot; check status stays in the Checks fact.
+        const failingChecks = { id: 'checks', label: 'Checks', importance: 'primary', value: { kind: 'status', value: '2 failing', tone: 'danger' } } as const;
+        expect(readTriageDetailLeadV1(project({ kindId: 'pullRequest', facts: [failingChecks] }))).toEqual({ text: '2 failing', tone: 'attention' });
         // A reason that adds information still leads; a quiet status stays in the facts.
         expect(readTriageDetailLeadV1(project({ kindId: 'issue', facts: [regressed], attention: REVIEW_REQUESTED }))?.text).toBe('Review requested');
         const quiet = { ...regressed, value: { ...regressed.value, value: 'Open', tone: 'neutral' } } as const;

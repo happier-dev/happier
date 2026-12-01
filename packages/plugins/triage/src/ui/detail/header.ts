@@ -328,6 +328,9 @@ export function readTriageDetailAttentionReasonV1(header: TriageDetailHeaderV1):
 /**
  * The one word with its dot that leads the meta line: a reason that adds information, else the source's own status
  * when it speaks (lab p7Issues/issue "Regressed"). A quiet status stays with the entry's facts.
+ *
+ * The detail meta-line reason slot stays amber (`attention`) for speaking source signals (such as PR check status
+ * "2 failing"), per the polish-1130 lab ruling; check/failure status keeps its own tone in the Checks fact and Signal column.
  */
 export function readTriageDetailLeadV1(
   header: TriageDetailHeaderV1,
@@ -336,7 +339,7 @@ export function readTriageDetailLeadV1(
   if (reason !== null) return { text: reason.reasonLabel, tone: reason.danger ? 'danger' : 'attention' };
   const signal = header.sourceSignal;
   if (signal === null || (signal.tone !== 'danger' && signal.tone !== 'warning')) return null;
-  return { text: signal.label, tone: signal.tone === 'danger' ? 'danger' : 'attention' };
+  return { text: signal.label, tone: 'attention' };
 }
 
 /**
