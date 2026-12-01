@@ -55,7 +55,7 @@ import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGua
 import { persistentMachineWhere } from "@/app/machines/machineSelection";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
-import { getActivePrismaRuntime } from "@/storage/prisma";
+import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
 import { storageSql } from "@/app/artifacts/artifactStorageService";
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { warn } from "@/utils/logging/log";
@@ -1180,6 +1180,56 @@ type StoredMaterializationRow = Readonly<{
     observedAt: Date;
 }>;
 
+const storedMaterializationRowSelect = {
+    serverIdentityId: true,
+    machineId: true,
+    materializationId: true,
+    pluginId: true,
+    version: true,
+    sourceClass: true,
+    portableRelease: true,
+    archiveDigestSha256: true,
+    uiArtifacts: true,
+    enabled: true,
+    trustState: true,
+    observedAt: true,
+} satisfies Record<keyof StoredMaterializationRow, true>;
+
+// Transport identical JSONB slot sets once through the PostgreSQL driver. Every
+// Machine still has its exact scalar row, with the original database ordering.
+async function readPackedPostgresMaterializationRows(
+    tx: Tx,
+    accountId: string,
+    machineIds: readonly string[],
+): Promise<StoredMaterializationRow[]> {
+    const { sql, identifier } = storageSql();
+    const columns = Object.keys(storedMaterializationRowSelect);
+    const facts = columns.filter(field => field !== "uiArtifacts" && field !== "observedAt");
+    type RowFacts = Omit<StoredMaterializationRow, "uiArtifacts" | "observedAt"> & { ordinal: number; observedAt: string };
+    const groups = await tx.$queryRaw<{ facts: string; uiArtifacts: unknown }[]>(sql.sql`
+        SELECT m."uiArtifacts", json_agg(row_to_json(facts))::text AS facts
+        FROM (
+            SELECT ${sql.join(columns.map(field => identifier(field)))},
+                row_number() OVER (ORDER BY "pluginId", "materializationId") AS ordinal
+            FROM "PluginMachineMaterialization"
+            WHERE "accountId" = ${accountId} AND "machineId" = ANY(${machineIds})
+        ) AS m
+        CROSS JOIN LATERAL (
+            SELECT ${sql.join(facts.map(field => sql.sql`m.${identifier(field)}`))},
+                m.ordinal, m."observedAt" AT TIME ZONE 'UTC' AS "observedAt"
+        ) AS facts
+        GROUP BY m."uiArtifacts"
+    `);
+    const rows: StoredMaterializationRow[] = [];
+    for (const group of groups) {
+        const entries: RowFacts[] = JSON.parse(group.facts);
+        for (const { ordinal, observedAt, ...facts } of entries) {
+            rows[ordinal - 1] = { ...facts, uiArtifacts: group.uiArtifacts, observedAt: new Date(observedAt) };
+        }
+    }
+    return rows;
+}
+
 function materializationInputFromRow(row: StoredMaterializationRow) {
     return {
         serverIdentityId: row.serverIdentityId,
@@ -2021,24 +2071,17 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             });
             // Every admitted Machine belongs to this Account. Bind it once so
             // PostgreSQL can use the Account/plugin order of the existing index.
-            const materializationRows = currentMachines.length === 0 ? [] : await tx.pluginMachineMaterialization.findMany({
-                where: { accountId: params.accountId, machineId: { in: currentMachines.map(machine => machine.id) }, ...pluginFilter },
-                select: {
-                    serverIdentityId: true,
-                    machineId: true,
-                    materializationId: true,
-                    pluginId: true,
-                    version: true,
-                    sourceClass: true,
-                    portableRelease: true,
-                    archiveDigestSha256: true,
-                    uiArtifacts: true,
-                    enabled: true,
-                    trustState: true,
-                    observedAt: true,
-                },
-                orderBy: [{ pluginId: "asc" }, { materializationId: "asc" }],
-            });
+            const machineIds = currentMachines.map(machine => machine.id);
+            let materializationRows: readonly StoredMaterializationRow[] = [];
+            if (machineIds.length > 0) {
+                materializationRows = !input.pluginIds && getDbProviderFromEnv(process.env, "postgres") === "postgres"
+                    ? await readPackedPostgresMaterializationRows(tx, params.accountId, machineIds)
+                    : await tx.pluginMachineMaterialization.findMany({
+                        where: { accountId: params.accountId, machineId: { in: machineIds }, ...pluginFilter },
+                        select: storedMaterializationRowSelect,
+                        orderBy: [{ pluginId: "asc" }, { materializationId: "asc" }],
+                    });
+            }
             const materializationsByMachine = new Map<string, StoredMaterializationRow[]>(currentMachines.map(({ id }) => [id, []]));
             for (const row of materializationRows) materializationsByMachine.get(row.machineId)!.push(row);
             const machines = currentMachines.map(({ id }) => ({ id, pluginMaterializations: materializationsByMachine.get(id)! }));
