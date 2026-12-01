@@ -65,17 +65,18 @@ export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidget
   inUse: ReadonlySet<string>;
   refresh: UsageWidgetBodyModel['refresh'];
   nowMs: number;
+  projectionNowMs: number;
 }> {
   const nowMs = Date.now();
   const quota = slice.quota;
   // A fresh `now` per render would rebuild the projection on every parent render; minute precision
   // is what the reset/stale wording shows.
-  const minute = Math.floor(nowMs / 60_000);
+  const projectionNowMs = Math.floor(nowMs / 60_000) * 60_000;
   const accountIdentities = useConnectedServiceAccountIdentities();
   const registry = useProjectedConnectedServicesRegistry();
   const baseProjection = React.useMemo(
-    () => projectUsagePlans(quota, minute * 60_000, slice.pools, slice.sources),
-    [quota, minute, slice.pools, slice.sources],
+    () => projectUsagePlans(quota, projectionNowMs, slice.pools, slice.sources),
+    [quota, projectionNowMs, slice.pools, slice.sources],
   );
   const localizePluginText = useProjectedPluginLocalizedTextResolver();
   const scope = useActiveServerAccountScope();
@@ -167,6 +168,7 @@ export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidget
     inUse,
     refresh,
     nowMs,
+    projectionNowMs,
   };
 }
 

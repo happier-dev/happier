@@ -164,19 +164,19 @@ export function UsageProjectionsWidget(props: UsageBodyProps) {
   // band its burn-up, quota history and past cycles ran ~880 px of near-empty charts (acceptance 11-13 #1), and its
   // focus headline disagreed with Limits; a view of its own (Large, Tall) keeps the chart.
   const list = presentation?.size === 'medium' || presentation?.size === 'wide' || presentation?.size === 'full';
-  const { projection, nameOf, nowMs } = useUsagePlans(props.slice, props.model.refresh);
+  const { projection, nameOf, projectionNowMs } = useUsagePlans(props.slice, props.model.refresh);
   useWidgetFrameBodyCaption(t('usage.board.plans.projectionsCaption'));
   // The viewer's pick, kept by window identity; a window that stops having a pace falls back to the default.
   const [pickedKey, setPickedKey] = React.useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = React.useState(false);
   const [expanded, setExpanded] = React.useState(false);
-  return <ProjectionsBody {...props} plans={{ projection, nameOf, nowMs }}
+  return <ProjectionsBody {...props} plans={{ projection, nameOf, projectionNowMs }}
     width={width} tile={tile} list={list} pickedKey={pickedKey} setPickedKey={setPickedKey}
     pickerOpen={pickerOpen} setPickerOpen={setPickerOpen} expanded={expanded} setExpanded={setExpanded} />;
 }
 
 function ProjectionsBody(props: UsageBodyProps & Readonly<{
-  plans: Pick<ReturnType<typeof useUsagePlans>, 'projection' | 'nameOf' | 'nowMs'>;
+  plans: Pick<ReturnType<typeof useUsagePlans>, 'projection' | 'nameOf' | 'projectionNowMs'>;
   width: number | null;
   tile: boolean;
   list: boolean;
@@ -191,8 +191,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
   const chartTheme = useUsagePluginTheme();
   const text = usePlanText();
   const { width, tile, list, pickedKey, setPickedKey, pickerOpen, setPickerOpen, expanded, setExpanded } = props;
-  const { projection, nameOf, nowMs: renderedAtMs } = props.plans;
-  const nowMs = Date.now();
+  const { projection, nameOf, projectionNowMs } = props.plans;
 
   // Derive deadlines from the accounts this body presents. A reading that only
   // contributes to the folded used-up tally still has a visible expiry.
@@ -210,12 +209,13 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
     return next;
   }, [agingReaders]);
   const expiryNowMs = useSessionListRuntimeDeadlineNowMs(readNextExpiry, agingReaders.length > 0);
+  const freshnessNowMs = Math.max(projectionNowMs, expiryNowMs);
   const accounts = React.useMemo(() => {
     const expired = new Map(agingReaders
-      .filter(({ at }) => isQuotaReadingExpired(at, Math.max(renderedAtMs, expiryNowMs)))
+      .filter(({ at }) => isQuotaReadingExpired(at, freshnessNowMs))
       .map(({ account, expired }) => [account, expired]));
     return expired.size > 0 ? projection.accounts.map(account => expired.get(account) ?? account) : projection.accounts;
-  }, [agingReaders, projection.accounts, expiryNowMs, renderedAtMs]);
+  }, [agingReaders, projection.accounts, freshnessNowMs]);
   // The tightest headline can only be the chart's default while it still has a pace.
   const tightest = projection.tightest && accounts.includes(projection.tightest.account) ? projection.tightest : null;
   // Settled once every first read has answered; a re-read keeps the last reading (and its pace) in place, so a refresh
@@ -243,7 +243,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
       focusWindow && !list
         ? buildBurnUp(
             focusWindow,
-            Date.now(),
+            projectionNowMs,
             {
               observed: t('usage.board.plans.burnObserved'),
               projected: t('usage.board.plans.burnProjected'),
@@ -254,23 +254,22 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
             earlier?.status === 'available' && !tile ? { curves: earlier.curves, color: ghostColor } : undefined,
           )
         : [],
-    [focusWindow, renderedAtMs, accent, rangeColor, earlier, tile, ghostColor, list],
+    [focusWindow, projectionNowMs, accent, rangeColor, earlier, tile, ghostColor, list],
   );
   // Ghost points join the plot after the current ones, so the axis names the plot's real first and last moment.
   const axisTicks = React.useMemo(() => {
     if (!series.some((entry) => entry.id.startsWith('earlier:'))) return null;
     const xs = series.flatMap((entry) => entry.points.map((point) => Number(point.x)));
-    const now = Date.now();
-    return [formatMoment(Math.min(...xs), now), formatMoment(Math.max(...xs), now)];
-  }, [series, renderedAtMs]);
+    return [formatMoment(Math.min(...xs), projectionNowMs), formatMoment(Math.max(...xs), projectionNowMs)];
+  }, [series, projectionNowMs]);
   const pickerItems = React.useMemo(
     () =>
       paced.map((entry) => ({
         id: entry.window.key,
         title: `${nameOf(entry.account).title} · ${entry.window.label}`,
-        subtitle: planWindowStatement(entry.window, nowMs).text,
+        subtitle: planWindowStatement(entry.window, projectionNowMs).text,
       })),
-    [paced, nameOf, nowMs],
+    [paced, nameOf, projectionNowMs],
   );
   const selectWindow = React.useCallback((key: string): boolean => {
     if (!paced.some(entry => entry.window.key === key)) return false;
@@ -337,7 +336,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
     max: formatHappierDataExactShare(pace.empiricalRange.max, getPreferredLanguage()), count: pace.sampleCount,
   }) : null;
   const rangeInk = range ? <Text testID={`${props.testID}.range`} accessibilityLabel={range} style={[styles.quiet, text.detail]}>{range}</Text> : null;
-  const depletingStatement = depleting ? planWindowStatement(depleting.window, nowMs) : null;
+  const depletingStatement = depleting ? planWindowStatement(depleting.window, projectionNowMs) : null;
   const depletingNote = depleting && depletingStatement ? (
     <NoticeLine
       testID={`${props.testID}.ahead`}
@@ -355,7 +354,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
     // return are Limits' and Resets', so here it is one count (acceptance 11-18 #7).
     // An older reading that is used up keeps its row, so the freshness owner's age stays beside it (J-B57); only
     // current used-up windows fold into the count.
-    const live = rows.map(row => ({ ...row, statement: planWindowStatement(row.window, nowMs) }))
+    const live = rows.map(row => ({ ...row, statement: planWindowStatement(row.window, projectionNowMs) }))
       .filter(row => row.statement.kind !== 'used_up' || row.window.paceUnavailable === 'stale');
     const spent = rows.length - live.length;
     const lead = leadingUsageRows(live, expanded);
@@ -381,7 +380,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
                 accountName={row.name.title}
                 window={row.window}
                 observedAtMs={row.account.observedAtMs}
-                renderedAtMs={renderedAtMs}
+                renderedAtMs={projectionNowMs}
                 stacked={rowsStacked}
                 resetOnly={!!quietReason && row.statement.kind === 'unavailable' && row.statement.text === quietReason}
                 testID={`${props.testID}.window.${row.account.accountId}.${row.window.meterId}`}
@@ -459,7 +458,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
           )}
           <ProjectionHeadline
             window={focus.window}
-            nowMs={nowMs}
+            nowMs={projectionNowMs}
             testID={`${props.testID}.headline`}
           />
           <BurnUpChart
@@ -484,7 +483,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
                 formatValue: value => `${formatHappierDataValue(value, getPreferredLanguage())}%`,
               }) }}><View style={{ height: '100%' }}>{visual}</View></ChartDatum>}
             // The range is said once, by its own line under the chart.
-            summary={planWindowStatement(focus.window, nowMs).text}
+            summary={planWindowStatement(focus.window, projectionNowMs).text}
             showAxis={!tile}
             showScaleValues={!tile}
             showLegend={!tile}
@@ -527,7 +526,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
               window={entry.window}
               accountName={nameOf(entry.account).title}
               selected={entry.window.key === focus.window.key}
-              renderedAtMs={renderedAtMs}
+              renderedAtMs={projectionNowMs}
               color={accent}
               basis={stacked ? '47%' : '31%'}
               onPick={chooseWindow}
@@ -544,7 +543,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
               accountName={row.name.title}
               window={row.window}
               observedAtMs={row.account.observedAtMs}
-              renderedAtMs={renderedAtMs}
+              renderedAtMs={projectionNowMs}
               stacked={rowsStacked}
               testID={`${props.testID}.window.${row.account.accountId}.${row.window.meterId}`}
             />
@@ -556,7 +555,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
         title={t('usage.board.plans.unreportedWindows', { count: unreported.length })}>
         <UsageMeterStack testID={`${props.testID}.unreported.windows`}>
           {unreported.map(row => <ProjectionRow key={row.window.key} accountName={row.name.title}
-            window={row.window} observedAtMs={row.account.observedAtMs} renderedAtMs={renderedAtMs} stacked={rowsStacked}
+            window={row.window} observedAtMs={row.account.observedAtMs} renderedAtMs={projectionNowMs} stacked={rowsStacked}
             testID={`${props.testID}.window.${row.account.accountId}.${row.window.meterId}`} />)}
         </UsageMeterStack>
       </UsagePlanDisclosure> : null}
@@ -566,7 +565,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
           title={t('usage.board.plans.pastCyclesTitle')}
           meta={focusTitle}
         >
-          <PastCycles account={focus.account} window={focus.window} nowMs={nowMs} testID={`${props.testID}.pastCycles`} />
+          <PastCycles account={focus.account} window={focus.window} nowMs={projectionNowMs} testID={`${props.testID}.pastCycles`} />
         </UsagePlanDisclosure>
       ) : null}
       {depletingNote}

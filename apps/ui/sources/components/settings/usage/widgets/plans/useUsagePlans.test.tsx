@@ -1,5 +1,5 @@
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import * as React from 'react';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createDeferred, renderHook, renderScreen, standardCleanup, flushHookEffects } from '@/dev/testkit';
@@ -128,6 +128,20 @@ it('does no Plans render work for quota-cache publications when its displayed sl
     await flushHookEffects({ cycles: 20 });
     expect(hook.getCurrent().projection.accounts).toHaveLength(8);
     expect(home.requests.filter(request => request.path.includes('/quotas'))).toHaveLength(0);
+    const minute = Math.floor(Date.now() / 60_000) * 60_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(minute + 1_000);
+    try {
+      await hook.rerender();
+      const first = hook.getCurrent();
+      clock.mockReturnValue(minute + 2_000);
+      await hook.rerender();
+      expect(hook.getCurrent().projection).toBe(first.projection);
+      expect(hook.getCurrent().nowMs - first.nowMs).toBe(1_000);
+      expect(hook.getCurrent().projectionNowMs).toBe(first.projectionNowMs);
+      clock.mockReturnValue(minute + 61_000);
+      await hook.rerender();
+      expect(hook.getCurrent().projectionNowMs - first.projectionNowMs).toBe(60_000);
+    } finally { clock.mockRestore(); }
     const before = renders;
     const basis = getActiveServerSnapshot();
     for (const ref of refs) {
