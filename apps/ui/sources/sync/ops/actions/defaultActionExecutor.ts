@@ -451,7 +451,7 @@ import { projectProjectListV1 } from '@happier-dev/protocol/workspaces';
 import { projectUsageOptionFacts } from '@happier-dev/protocol/usage/usageFilterOptions';
 import { listProjectsForActions } from './listProjects';
 import { createUiProjectPagesList } from './projectPagesAction';
-import { PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
+import { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { createProjectSourceActionDeps, type ListedProjectSourceRequirements } from '@/sync/api/projects/projectSourceActions';
 import { createUiProjectSourceRecipientDelivery } from '@/sync/api/deployments/deploymentContentRecipients';
 import { createUiProjectSessionDefaultsActionDeps, createUiManagedSessionDefaultsContextLoader } from '@/sync/api/projects/projectSessionDefaultsActions';
@@ -525,7 +525,7 @@ import { canRollbackConversation } from '@/sync/domains/sessionRollback/rollback
 import type { CurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { completeSessionForkNavigation } from '@/sync/domains/sessionFork/completeSessionForkNavigation';
 import { readMachineControlTargetForSession, readMachineControlTargetForSessionAuthority } from '@/sync/ops/sessionMachineTarget';
-import { createUiTriggerSessionResolver, createUiWorkflowAction } from './workflowActionDeps';
+import { createUiTriggerSessionResolver, createUiWorkflowAction, deferUiWorkflowActionAutomationChecks } from './workflowActionDeps';
 import { normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { getAutomationDefinition } from '@/sync/api/automations/apiAutomations';
 import {
@@ -768,6 +768,12 @@ type VoiceActionExecutorBinding = Readonly<{
   /** Host-owned Voice Run admission; never read from Action input or remote context. */
   readInvocation?: () => import('@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1').ExternalActionRequesterInvocationBaseV1 | undefined;
 }>;
+
+/** Ports share the invocation's captured Account and open on first use. */
+function deferActionPort<T>(create: () => T): () => T {
+  let port: T | undefined;
+  return () => port ??= create();
+}
 
   function buildDefaultActionExecutor(opts?: Readonly<{
   admittedVoiceBinding?: VoiceActionExecutorBinding;
@@ -1084,6 +1090,7 @@ type VoiceActionExecutorBinding = Readonly<{
     if (accountContext) {
       accountContext.assertCurrent();
       if (accountContext.serverId !== serverId) return { type: 'error' as const, code: 'permission_denied' as const, retryable: false as const };
+      const machineAccessAction = scopedController ? undefined : readMachineAccessAction();
       if (!scopedController && !machineAccessAction) return { type: 'error' as const, code: 'target_unavailable' as const, retryable: true as const };
       const disposition = scopedController ? null : await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId,
         machineId: input.executionTarget.machineId, publishedAccess: machine?.access,
@@ -1165,6 +1172,7 @@ type VoiceActionExecutorBinding = Readonly<{
     onDeploymentCandidateAuthorized?: (token: string) => void;
   }>) => {
     if (isDeploymentAccountMachineTransportActionIdV1(args.actionId)) {
+      const deploymentActionDeps = readDeploymentActionDeps?.();
       if (!deploymentActionDeps?.deploymentAction) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
       const input = DeploymentActionInputSchemasV1[args.actionId].safeParse(args.input);
       if (!input.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
@@ -1175,6 +1183,7 @@ type VoiceActionExecutorBinding = Readonly<{
       return await deploymentActionDeps.deploymentAction(args.actionId, input.data, context);
     }
     if (args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1) {
+      const workflowAction = readWorkflowAction();
       if (!workflowAction) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
       // The Workflow relay owns placement and uncertain admission outcomes.
       // Return its carried review to the Machine confirmation path, without
@@ -1182,7 +1191,7 @@ type VoiceActionExecutorBinding = Readonly<{
       const start = { actionId: args.actionId, input: WorkflowRunStartRequestV1Schema.parse(args.input), context: args.context,
         ...(args.context.signal ? { signal: args.context.signal } : {}) } as const;
       if (!args.confirmInFlow) return workflowAction(start);
-      if (ownedWorkflowAction) return ownedWorkflowAction(start, { reviewDigest: args.reviewDigest });
+      if (!opts?.workflowAction && readOwnedWorkflowAction) return readOwnedWorkflowAction()(start, { reviewDigest: args.reviewDigest });
       return workflowAction({ ...start, context: bindPresentUserActionConfirmation(args.actionId, start.input, args.context, args.reviewDigest) });
     }
     const recovery = args.responseRecovery;
@@ -1248,6 +1257,7 @@ type VoiceActionExecutorBinding = Readonly<{
     if (readAdmittedActionId(args.actionId, args.input) === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) {
       const input = DeploymentActionInputSchemasV1[DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1].safeParse(pluginInput);
       if (!input.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+      const deploymentActionDeps = readDeploymentActionDeps?.();
       if (!deploymentActionDeps) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
       const selected = await deploymentActionDeps.readEnvironmentCreateController(input.data, args.context);
       if (!selected.ok) return selected;
@@ -1256,7 +1266,7 @@ type VoiceActionExecutorBinding = Readonly<{
     if (readAdmittedActionId(args.actionId, args.input) === DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1) {
       const input = DeploymentTemplateInstantiateInputV1Schema.safeParse(pluginInput);
       if (!input.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-      const readEnvironment = deploymentActionDeps?.deploymentAction;
+      const readEnvironment = readDeploymentActionDeps?.()?.deploymentAction;
       if (!readEnvironment) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
       const selected = await resolveDeploymentTemplateExecutionMachineIdV1(input.data, async selector => {
         const loaded = await readEnvironment('deployments.environments.get', selector, args.context);
@@ -1281,6 +1291,7 @@ type VoiceActionExecutorBinding = Readonly<{
         pluginInput, args.context.actionCaller, args.context.surface ?? 'ui'))) {
       const input = DeploymentActionInputSchemasV1[environmentControllerAction].safeParse(pluginInput);
       if (!input.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+      const deploymentActionDeps = readDeploymentActionDeps?.();
       if (!deploymentActionDeps) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
       const selected = await resolveDeploymentEnvironmentExecutionMachineIdV1(environmentControllerAction, input.data, {
         readEnvironmentController: address => deploymentActionDeps.readEnvironmentController(address, args.context),
@@ -1502,7 +1513,12 @@ type VoiceActionExecutorBinding = Readonly<{
   };
   const onPublicLinkIssued = opts?.onPublicLinkIssued
     ?? (accountContext ? createUiArtifactPublicLinkDelivery(accountContext) : undefined);
-  const deploymentActionDeps = accountContext ? createUiDeploymentActionDeps(accountContext) : null;
+  const readDeploymentActionDeps = accountContext
+    ? deferActionPort(() => createUiDeploymentActionDeps(accountContext)) : undefined;
+  const readProjectSourceRecipients = deferActionPort(() => {
+    const deploymentAction = readDeploymentActionDeps?.()?.deploymentAction;
+    return accountContext && deploymentAction ? createUiProjectSourceRecipientDelivery(accountContext, deploymentAction) : undefined;
+  });
   const privateLabelPrepare = accountContext ? createPrivateLabelActionPreparer(accountContext) : undefined;
   const prepareApiTokenAuthoringHost = async (deployment: AccountApiTokenDeploymentInputV1 | null | undefined,
     grantDeployApproval: 'automatic' | undefined, context: ActionExecutorContext): Promise<ApiTokenDeploymentAuthoringHost> => {
@@ -1511,6 +1527,7 @@ type VoiceActionExecutorBinding = Readonly<{
     }
     let initialDeployApproval: 'automatic' | 'ask' | undefined;
     if (deployment && deployment.deployApproval === undefined && grantDeployApproval === undefined) {
+      const deploymentActionDeps = readDeploymentActionDeps?.();
       if (!deploymentActionDeps?.deploymentAction) throw Object.assign(new Error('client_required'), { code: 'client_required' });
       const { resolveInitialDeploymentApprovalV1 } = await import('@happier-dev/protocol/actions/executor/workflowRunActions');
       const initial = await resolveInitialDeploymentApprovalV1({ serverId: deployment.serverId, environmentId: deployment.environmentId,
@@ -1566,18 +1583,24 @@ type VoiceActionExecutorBinding = Readonly<{
     opts.onBlockingApprovalPending({ artifactId, scope,
       ...(signal ? { signal } : {}), ...(voiceApprovalGuidance ? { voiceApprovalGuidance } : {}) });
   };
-  const capturedFamilyPorts = accountContext ? createCapturedScopeFamilyPorts(accountContext, opts?.discussionAttachmentSources, onPublicLinkIssued, opts) : null;
-  const machineAccessAction = opts?.machineAccessAction ?? capturedFamilyPorts?.machineAccessAction;
-  const ownedWorkflowAction = !opts?.workflowAction && accountContext ? createUiWorkflowAction({ account: accountContext,
+  const readCapturedFamilyPorts = accountContext ? deferActionPort(() =>
+    createCapturedScopeFamilyPorts(accountContext, opts?.discussionAttachmentSources, onPublicLinkIssued, opts)) : undefined;
+  const readMachineAccessAction = () => opts?.machineAccessAction ?? readCapturedFamilyPorts?.()?.machineAccessAction;
+  const readOwnedWorkflowAction = accountContext ? deferActionPort(() => createUiWorkflowAction({ account: accountContext,
     readAdmittedSettings: readAccountSettingsSnapshot,
     listContributedActionDefinitions: opts?.listContributedActionDefinitions ?? listCurrentUiContextContributedActionDefinitions,
-  }) : undefined;
-  const workflowAction = opts?.workflowAction ?? ownedWorkflowAction;
-  const projectSourceTeamMove = accountContext && deploymentActionDeps?.deploymentAction && machineAccessAction && workflowAction
-    ? createProjectSourceTeamMoveDeps(accountContext, { deploymentAction: deploymentActionDeps.deploymentAction, machineAccessAction, workflowAction })
-    : null;
+  })) : undefined;
+  const readWorkflowAction = () => opts?.workflowAction ?? readOwnedWorkflowAction?.();
+  const readProjectSourceTeamMove = deferActionPort(() => {
+    const machineAccessAction = readMachineAccessAction();
+    const workflowAction = readWorkflowAction();
+    const deploymentActionDeps = readDeploymentActionDeps?.();
+    return accountContext && deploymentActionDeps?.deploymentAction && machineAccessAction && workflowAction
+      ? createProjectSourceTeamMoveDeps(accountContext, { deploymentAction: deploymentActionDeps.deploymentAction, machineAccessAction, workflowAction })
+      : undefined;
+  });
   const settingsHost = resolveSettingsHost();
-  const accountRoleAction = accountContext ? createAccountRoleActionExecutorV1({
+  const readAccountRoleAction = deferActionPort(() => accountContext ? createAccountRoleActionExecutorV1({
     accountId: accountContext.accountId,
     readRawAccountSettings: accountContext.readRawSettings,
     mutateRawAccountSettings: async (mutate, signal) => { await accountContext.mutateRawSettings(mutate, { signal }); },
@@ -1585,9 +1608,14 @@ type VoiceActionExecutorBinding = Readonly<{
     generateId: randomUUID,
     artifactStore: createRoleArtifactStoreV1(accountContext.workflowArtifacts),
     readPluginRoles: signal => readUiPluginRoleSources(accountContext, signal),
-  }) : null;
+  }) : null);
 
-  const connectedServiceAction = accountContext ? createUiConnectedServiceAction(accountContext, opts?.connectedServiceQuotaReadOptions) : undefined;
+  const readConfirmationPresenter = deferActionPort(() => accountContext
+    ? createActionConfirmationPresenter(accountContext, {
+      presentUserActionConfirmation: opts?.presentUserActionConfirmation, accountRoleAction: readAccountRoleAction(),
+    }) : undefined);
+  const readConnectedServiceAction = deferActionPort(() => accountContext
+    ? createUiConnectedServiceAction(accountContext, opts?.connectedServiceQuotaReadOptions) : undefined);
   const approvalArtifacts = createApprovalArtifactAccess({
     read: artifactId => accountContext ? accountContext.fetchArtifact(artifactId, { fresh: true, prepareRecipientKeys: false })
       : sync.fetchArtifactWithBody(artifactId, { fresh: true, prepareRecipientKeys: false }),
@@ -1651,27 +1679,113 @@ type VoiceActionExecutorBinding = Readonly<{
       return written;
     } finally { settlement?.dispose(); }
   };
-  const usageActions = accountContext ? { ...createUiUsageActionPorts(accountContext, opts?.usageRecapRender),
-    ...(opts?.usageQueryRead ? { query: opts.usageQueryRead } : {}) } : undefined;
+  const readUsageActions = deferActionPort(() => accountContext ? { ...createUiUsageActionPorts(accountContext, opts?.usageRecapRender),
+    ...(opts?.usageQueryRead ? { query: opts.usageQueryRead } : {}) } : undefined);
+  const readPublicProfileActions = deferActionPort<ActionExecutorDeps['publicProfileActions']>(() => {
+    const home = readRawHomeDomainAction();
+    const usage = readUsageActions();
+    return accountContext && home && usage
+      ? createUiPublicProfileActionPorts(accountContext, home, usage,
+        (actionId, input, context) => executor.execute(actionId, input, context)) : undefined;
+  });
   const scmActionExecute = opts?.scmActionExecute ?? createUiScmAction(accountContext, { onDispatched: opts?.onScmDispatched });
-  const publicProfileHome = opts?.homeDomainAction ?? capturedFamilyPorts?.homeDomainAction;
-  const reviewHumanAction = accountContext ? createReviewHumanHttpActionExecutor(accountContext) : undefined;
-  const homeDomainAction = opts?.homeDomainAction ?? capturedFamilyPorts?.homeDomainAction
+  const readRawHomeDomainAction = () => opts?.homeDomainAction ?? readCapturedFamilyPorts?.()?.homeDomainAction;
+  const readReviewHumanAction = deferActionPort(() => accountContext ? createReviewHumanHttpActionExecutor(accountContext) : undefined);
+  const homeDomainAction = opts?.homeDomainAction || readCapturedFamilyPorts
     ? ((args: Parameters<NonNullable<ActionExecutorDeps['homeDomainAction']>>[0]) => {
-      if (reviewHumanAction && isReviewHumanActionIdV1(args.actionId)) {
-        return reviewHumanAction({ ...args, actionId: args.actionId });
+      if (isReviewHumanActionIdV1(args.actionId)) {
+        const reviewHumanAction = readReviewHumanAction();
+        if (reviewHumanAction) return reviewHumanAction({ ...args, actionId: args.actionId });
       }
       // Section intents need the opened Account organization owner even when a mounted
       // surface supplies the ordinary Home HTTP transport for the other families.
       const owner = isSessionOrganizationResourceAction(args.actionId)
-        ? capturedFamilyPorts?.homeDomainAction : undefined;
-      return (owner ?? opts?.homeDomainAction ?? capturedFamilyPorts!.homeDomainAction)(args);
+        ? readCapturedFamilyPorts?.()?.homeDomainAction : undefined;
+      return (owner ?? readRawHomeDomainAction()!)(args);
     })
     : undefined;
-  const providerActionExecute = accountContext
+  const readProviderAction = deferActionPort(() => accountContext
     ? createUiProviderActionExecuteV1(accountContext, { onRpcDispatched: opts?.onProviderRpcDispatched })
-    : undefined;
-  let deps: ActionExecutorDeps = {
+    : undefined);
+  const readArtifactAction = deferActionPort(() => accountContext
+    ? createUiArtifactAction(accountContext, { onPublicLinkIssued,
+      consumeArtifactSignedInLinkSecret: opts?.consumeArtifactSignedInLinkSecret,
+      onArtifactSignedInLinkOpened: opts?.onArtifactSignedInLinkOpened, artifactView: opts?.artifactView })
+    : undefined);
+  const readThemeAction = deferActionPort(() => accountContext ? createThemeActionExecute({
+    runtime: {
+      preview: getThemeTryOnOwner(),
+      coverage: document => prepareThemeProfileCss(document.profile).coverage,
+      detailedCoverage: document => prepareThemeProfileCss(document.profile).detailedCoverage,
+      surfaceMap: (document, mode) => projectThemeSurfacePaintMap(document, mode, {
+        composerSurfaceStyle: storage.getState().settings.composerSurfaceStyle,
+      }),
+    },
+    withRegistryLifecycle: (operation, context) => operation(bindThemeRegistryLifecycle({
+      expectedScope: accountContext.accountLifetime.scope, signal: context.signal,
+    })),
+    withLibrary: (operation, signal) => sync.withThemeProfileLibrary(operation,
+      { expectedScope: accountContext.accountLifetime.scope, signal }),
+    clientId: () => apiSocket.getSocketId(),
+    readSelection: () => readThemeProfileReferenceSelection(storage.getState().localSettings.themeProfileSelection),
+    dispatchClientAction: async request => {
+      const machineId = resolveUiAccountActionFallbackMachineId(accountContext);
+      if (!machineId) return clientActionUnavailable(request.actionId);
+      const input = { ...request.input, includeDevices: false };
+      try {
+        const response = await apiSocket.callClientAction({ machineId,
+          request: buildUiActionDispatchRequestV1({ ...request, input }),
+          answeringClient: { clientId: apiSocket.getSocketId(), requireSingle: true, includeCandidates: true },
+          signal: request.context.signal,
+        });
+        const execution = parseClientActionDispatchResult(request.actionId, response.result);
+        if (!execution) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+        if (!execution.ok) return execution;
+        // The shared dispatch parser validated this exact Action's output at the network boundary.
+        const result = execution.result as ThemeActionOutput;
+        return { ...result, devices: response.answeringClients ?? [] };
+      } catch (error) {
+        if (readRpcFailureCode(error) === RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE) {
+          return clientActionUnavailable(request.actionId);
+        }
+        throw error;
+      }
+    },
+  }) : undefined);
+  const readProfileAction = deferActionPort(() => accountContext
+    ? createUiProfileActionExecuteV1(accountContext, { onRpcDispatched: opts?.onProviderRpcDispatched }) : undefined);
+  const readRegistryAction = deferActionPort(() => accountContext && promptLibraryStore?.organization
+    ? createUiRegistryActionExecuteV1(accountContext, promptLibraryStore.organization) : undefined);
+  const readPersonalSavedSecretAction = deferActionPort(() => {
+    const home = readRawHomeDomainAction();
+    return accountContext && home ? createUiPersonalSavedSecretActionExecute(accountContext, home) : undefined;
+  });
+  const readMcpServerAction = deferActionPort(() => accountContext ? createUiMcpServerActionExecuteV1(accountContext, readConnectedServiceAction(), {
+    registryActionExecute: readRegistryAction(),
+    personalSavedSecretActionExecute: readPersonalSavedSecretAction(),
+  }) : undefined);
+  const readProjectsContextUpdate = deferActionPort(() => createUiProjectContextAction(accountContext));
+  const readHomeRuntimeActionExecute = deferActionPort(() => createUiHomeRuntimeActionExecute(accountContext, opts?.homeRuntimeRunner));
+  const readSessionWaitIdle = deferActionPort(() => createUiSessionWaitIdleActionDep(accountContext));
+  const readUiPetChooseAction = deferActionPort(() => createUiPetChooseAction(accountContext ?? null, opts?.openRoute));
+  const readPreparePetImport = deferActionPort(() => createUiPetImportPrepare(accountContext ?? null));
+  const readRemoteHostAction = deferActionPort(() => accountContext
+    ? createUiRemoteHostActionExecuteV1(accountContext, opts?.openRoute, opts?.homeRuntimeRunner) : undefined);
+  const readPetAction = deferActionPort(() => createUiPetActionExecute(accountContext ?? null, async context => {
+    if (!accountContext || !promptLibraryStore?.organization) throw new Error('registry_catalog_unavailable');
+    return createUiRegistryHostV1(accountContext, promptLibraryStore.organization, context);
+  }));
+  const readSessionCapabilities = deferActionPort(() => createUiSessionCapabilityActionDeps(accountContext));
+  const readSessionHandoffRecovery = deferActionPort(() => createUiSessionHandoffRecoveryActionDeps(actionMachineRpc, accountContext ?? null));
+  const readSessionCatalog = deferActionPort(() => createUiSessionCatalogActionDeps(accountContext, actionSessionRpc));
+  const readBotTemplateAction = accountContext ? deferActionPort(() => createUiBotTemplateAction(
+    accountContext, opts?.openBotTemplate ?? (async input => {
+      const { router } = await import('expo-router');
+      const { buildBotTemplateEditorRoute } = await import('@/components/sessions/bots/templates/botTemplateEditorDestination');
+      router.push(buildBotTemplateEditorRoute(input));
+    }), promptLibraryStore?.organization, () => deps, { onPublicLinkIssued },
+  )) : undefined;
+  const deps: ActionExecutorDeps = {
     browserProfileLoginsImport: ({ input, context }) => importBrowserProfileLoginsInContext(accountContext ?? null, input,
       call => actionMachineRpc({ serverId: accountContext?.serverId, accountId: accountContext?.accountId,
         machineId: call.machineId, method: call.method, payload: call.input,
@@ -1705,14 +1819,18 @@ type VoiceActionExecutorBinding = Readonly<{
           return ownedAccount && execute ? { ...wake, executeAdmittedAction: (execution: Parameters<typeof execute>[0]) =>
             ownedAccount.runPrepared(() => execute(execution), getActionSpec(request.actionId).sideEffectClass) } : wake;
         }
-        return await projectSourceTeamMove?.prepareHostReviewedChildren?.(request) ?? null;
+        return request.actionId === PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1
+          ? await readProjectSourceTeamMove()?.prepareHostReviewedChildren?.(request) ?? null : null;
       } finally {
         ownedAccount?.dispose();
       }
     },
     buildApprovalPreview: async ({ actionId, input, context, defaultPreview }) => {
-      if (actionId === 'projects.sources.moveToTeam' && projectSourceTeamMove)
-        return projectSourceTeamMove.buildApprovalPreview(input, context, defaultPreview);
+      if (actionId === PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1) {
+        const projectSourceTeamMove = readProjectSourceTeamMove();
+        if (projectSourceTeamMove) return projectSourceTeamMove.buildApprovalPreview(input, context, defaultPreview);
+      }
+      const machineAccessAction = readMachineAccessAction();
       if (!accountContext || !machineAccessAction) return defaultPreview;
       if (!isSessionSpawnNewActionIdV1(actionId)) {
         try {
@@ -1835,7 +1953,6 @@ type VoiceActionExecutorBinding = Readonly<{
         ].join('\n\n') };
     },
     ...(promptLibraryStore?.organization ? { artifactFolders: promptLibraryStore.organization, promptStacks: promptLibraryStore.organization,
-      ...(accountContext ? { registryActionExecute: createUiRegistryActionExecuteV1(accountContext, promptLibraryStore.organization) } : {}),
       ...(accountContext ? { skillRules: { ...promptLibraryStore.organization,
         // A rule intent is applied to the current row. A retained UI projection can
         // miss another device's revision; CAS still refuses a race after this read.
@@ -1926,6 +2043,7 @@ type VoiceActionExecutorBinding = Readonly<{
       return result;
     },
     roleActionExecute: async (args) => {
+      const accountRoleAction = readAccountRoleAction();
       if (!accountContext || !accountRoleAction) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       accountContext.assertCurrent();
       const input = RoleActionInputSchemasV1[args.actionId].parse(args.input);
@@ -1976,11 +2094,9 @@ type VoiceActionExecutorBinding = Readonly<{
         context, request: accountContext.request, assertCurrent: accountContext.assertCurrent,
       });
     },
-    connectedServiceAction,
-    usageActions,
-    publicProfileActions: accountContext && publicProfileHome && usageActions
-      ? createUiPublicProfileActionPorts(accountContext, publicProfileHome, usageActions,
-        (actionId, input, context) => executor.execute(actionId, input, context)) : undefined,
+    get connectedServiceAction() { return readConnectedServiceAction(); },
+    get usageActions() { return readUsageActions(); },
+    get publicProfileActions() { return readPublicProfileActions(); },
     usageSourceAction: accountContext ? createUiUsageSourceActionPort(accountContext) : undefined,
     scmActionExecute,
     appShellAction: createAppShellAction(accountContext),
@@ -2282,76 +2398,23 @@ type VoiceActionExecutorBinding = Readonly<{
     automationConversationAction: async (args) => args.context
       ? await executeMachineOwnedAction({ actionId: args.actionId, input: args.input, context: args.context })
       : { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' },
-    ...(accountContext ? { artifactAction: createUiArtifactAction(accountContext, { onPublicLinkIssued,
-      consumeArtifactSignedInLinkSecret: opts?.consumeArtifactSignedInLinkSecret,
-      onArtifactSignedInLinkOpened: opts?.onArtifactSignedInLinkOpened, artifactView: opts?.artifactView }) } : {}),
-    ...(accountContext ? (() => {
-      const botTemplateAction = createUiBotTemplateAction(accountContext, opts?.openBotTemplate ?? (async input => {
-        const { router } = await import('expo-router');
-        const { buildBotTemplateEditorRoute } = await import('@/components/sessions/bots/templates/botTemplateEditorDestination');
-        router.push(buildBotTemplateEditorRoute(input));
-      }), promptLibraryStore?.organization, () => deps, { onPublicLinkIssued });
-      return { botTemplateAction, prepareBotTemplateInstantiation: request => botTemplateAction.prepareInstantiation(request),
-        prepareBotTemplateUpdate: request => botTemplateAction.prepareUpdate(request),
-        prepareBotTemplateRelease: request => botTemplateAction.prepareRelease(request) } satisfies Pick<ActionExecutorDeps, 'botTemplateAction' | 'prepareBotTemplateInstantiation' | 'prepareBotTemplateUpdate' | 'prepareBotTemplateRelease'>;
-    })() : {}),
-    ...(accountContext ? {
-      themeAction: createThemeActionExecute({
-        runtime: {
-          preview: getThemeTryOnOwner(),
-          coverage: document => prepareThemeProfileCss(document.profile).coverage,
-          detailedCoverage: document => prepareThemeProfileCss(document.profile).detailedCoverage,
-          surfaceMap: (document, mode) => projectThemeSurfacePaintMap(document, mode, {
-            composerSurfaceStyle: storage.getState().settings.composerSurfaceStyle,
-          }),
-        },
-        withRegistryLifecycle: (operation, context) => operation(bindThemeRegistryLifecycle({
-          expectedScope: accountContext.accountLifetime.scope, signal: context.signal,
-        })),
-        withLibrary: (operation, signal) => sync.withThemeProfileLibrary(operation,
-          { expectedScope: accountContext.accountLifetime.scope, signal }),
-        clientId: () => apiSocket.getSocketId(),
-        readSelection: () => readThemeProfileReferenceSelection(storage.getState().localSettings.themeProfileSelection),
-        dispatchClientAction: async request => {
-          const machineId = resolveUiAccountActionFallbackMachineId(accountContext);
-          if (!machineId) return clientActionUnavailable(request.actionId);
-          const input = { ...request.input, includeDevices: false };
-          try {
-            const response = await apiSocket.callClientAction({ machineId,
-              request: buildUiActionDispatchRequestV1({ ...request, input }),
-              answeringClient: { clientId: apiSocket.getSocketId(), requireSingle: true, includeCandidates: true },
-              signal: request.context.signal,
-            });
-            const execution = parseClientActionDispatchResult(request.actionId, response.result);
-            if (!execution) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
-            if (!execution.ok) return execution;
-            // The shared dispatch parser validated this exact Action's output at the network boundary.
-            const result = execution.result as ThemeActionOutput;
-            return { ...result, devices: response.answeringClients ?? [] };
-          } catch (error) {
-            if (readRpcFailureCode(error) === RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE) {
-              return clientActionUnavailable(request.actionId);
-            }
-            throw error;
-          }
-        },
-      }),
-      profileActionExecute: createUiProfileActionExecuteV1(accountContext, { onRpcDispatched: opts?.onProviderRpcDispatched }),
-      mcpServerAction: createUiMcpServerActionExecuteV1(accountContext, connectedServiceAction, {
-        ...(promptLibraryStore?.organization ? { registryActionExecute: createUiRegistryActionExecuteV1(accountContext, promptLibraryStore.organization) } : {}),
-        ...((opts?.homeDomainAction ?? capturedFamilyPorts?.homeDomainAction) ? {
-          personalSavedSecretActionExecute: createUiPersonalSavedSecretActionExecute(accountContext, (opts?.homeDomainAction ?? capturedFamilyPorts!.homeDomainAction)!),
-        } : {}),
-      }),
-      providerActionExecute,
-    } : {}),
-    ...(accountContext ? { remoteHostActionExecute: createUiRemoteHostActionExecuteV1(accountContext, opts?.openRoute, opts?.homeRuntimeRunner) } : {}),
+    get artifactAction() { return readArtifactAction(); },
+    get botTemplateAction() { return readBotTemplateAction?.(); },
+    get prepareBotTemplateInstantiation() { const action = readBotTemplateAction?.(); return action && (request => action.prepareInstantiation(request)); },
+    get prepareBotTemplateUpdate() { const action = readBotTemplateAction?.(); return action && (request => action.prepareUpdate(request)); },
+    get prepareBotTemplateRelease() { const action = readBotTemplateAction?.(); return action && (request => action.prepareRelease(request)); },
+    get themeAction() { return readThemeAction(); },
+    get profileActionExecute() { return readProfileAction(); },
+    get registryActionExecute() { return readRegistryAction(); },
+    get mcpServerAction() { return readMcpServerAction(); },
+    get providerActionExecute() { return readProviderAction(); },
+    get remoteHostActionExecute() { return readRemoteHostAction(); },
     ...(accountContext ? { artifactAccessAction: createArtifactAccessActionsV1({
       read: (artifactId, options) => accountContext.readArtifactPublicLinkResource(artifactId, options?.signal),
       transport: accountContext.artifactAccessGrants,
       prepareSharing: (resource, signal) => prepareWidgetAreaSharingV1(accountContext, resource, signal),
     }) } : {}),
-    ...(workflowAction ? { workflowAction } : {}),
+    get workflowAction() { return readWorkflowAction(); },
     ...(accountContext ? {
       readAdmittedInputTypeOptions: async ({ input, context }) => {
         const { consumer } = getActionSpec('action.options.resolve').inputSchema.parse(input) as PublicActionInputById['action.options.resolve'];
@@ -2530,9 +2593,7 @@ type VoiceActionExecutorBinding = Readonly<{
     readAgentHtmlNetworkPolicy: async () => {
       if (!accountContext) return 'ask';
       accountContext.assertCurrent();
-      const settings = await accountContext.readSettings();
-      accountContext.assertCurrent();
-      return settings.agentHtmlNetworkPolicy;
+      return readAccountSettingsSnapshot().agentHtmlNetworkPolicy;
     },
     sessionBoardPrepareItem: prepareSessionBoardItemForUi,
     sessionBoardAction: async (args) => {
@@ -2678,12 +2739,9 @@ type VoiceActionExecutorBinding = Readonly<{
       return await runtimeActionExecute(args);
     },
     uiCommandPaletteAction: executeCommandPaletteAction,
-    uiPetChooseAction: createUiPetChooseAction(accountContext ?? null, opts?.openRoute),
-    preparePetImport: createUiPetImportPrepare(accountContext ?? null),
-    petAction: createUiPetActionExecute(accountContext ?? null, async context => {
-      if (!accountContext || !promptLibraryStore?.organization) throw new Error('registry_catalog_unavailable');
-      return createUiRegistryHostV1(accountContext, promptLibraryStore.organization, context);
-    }),
+    get uiPetChooseAction() { return readUiPetChooseAction(); },
+    get preparePetImport() { return readPreparePetImport(); },
+    get petAction() { return readPetAction(); },
     voiceConversationAction: async ({ actionId, input, context }) => {
       throwIfAborted(context.signal);
       if (!accountContext?.readLiveSettings()) return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
@@ -3602,7 +3660,8 @@ type VoiceActionExecutorBinding = Readonly<{
       return { v: 1 as const, relationshipId: input.relationshipId, status };
     },
 
-    ...createUiSessionHandoffRecoveryActionDeps(actionMachineRpc, accountContext ?? null),
+    get sessionHandoffStatusGet() { return readSessionHandoffRecovery().sessionHandoffStatusGet; },
+    get sessionHandoffPrepareTargetResume() { return readSessionHandoffRecovery().sessionHandoffPrepareTargetResume; },
     sessionHandoffStart: async ({
       sessionId,
       targetMachineId,
@@ -3703,9 +3762,7 @@ type VoiceActionExecutorBinding = Readonly<{
       return forwardSessionSpawnNew(projectSessionSpawnNewActionInputV2({ ...admittedInput, creationKey }), context ?? {});
     },
 
-    presentUserActionConfirmation: accountContext
-      ? createActionConfirmationPresenter(accountContext, { presentUserActionConfirmation: opts?.presentUserActionConfirmation, accountRoleAction })
-      : undefined,
+    get presentUserActionConfirmation() { return readConfirmationPresenter(); },
 
     admitOpenApprovalDecision: ({ request }) => {
       if (!accountContext) return null;
@@ -3864,7 +3921,7 @@ type VoiceActionExecutorBinding = Readonly<{
     pathsListRecent: async ({ machineId, limit }) => await listRecentPathsForVoiceTool({ machineId, limit }),
     projectDefinitionAction: createUiProjectDefinitionAction(accountContext),
     projectAction: createUiProjectAction(accountContext),
-    projectsContextUpdate: createUiProjectContextAction(accountContext),
+    get projectsContextUpdate() { return readProjectsContextUpdate(); },
     projectsWorkspaceUpdate: async (input, context) => {
       if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       return createUiProjectAccountRowsClient(accountContext).updateWorkspace({ ...input, signal: context?.signal }, context);
@@ -3991,13 +4048,21 @@ type VoiceActionExecutorBinding = Readonly<{
     },
     ...(accountContext ? createProjectSourceActionDeps(accountContext, {
       listedRequirements: opts?.listedProjectSourceRequirements,
-      ...(deploymentActionDeps?.deploymentAction
-        ? { prepareDeploymentRecipients: createUiProjectSourceRecipientDelivery(accountContext, deploymentActionDeps.deploymentAction) } : {}),
+      prepareDeploymentRecipients: (input, context) => readProjectSourceRecipients()?.(input, context) ?? Promise.resolve(),
     }) : {}),
     ...(accountContext && homeDomainAction
       ? createUiProjectSessionDefaultsActionDeps(accountContext, homeDomainAction) : {}),
-    ...(projectSourceTeamMove ? { projectSourcesMoveToTeam: projectSourceTeamMove.projectSourcesMoveToTeam } : {}),
-    ...deploymentActionDeps,
+    get projectSourcesMoveToTeam() { return readProjectSourceTeamMove()?.projectSourcesMoveToTeam; },
+    get deploymentAction() { return readDeploymentActionDeps?.()?.deploymentAction; },
+    get deploymentTargetCheck() { return readDeploymentActionDeps?.()?.deploymentTargetCheck; },
+    get deploymentSuggestionTargets() { return readDeploymentActionDeps?.()?.deploymentSuggestionTargets; },
+    get deploymentSuggestionForges() { return readDeploymentActionDeps?.()?.deploymentSuggestionForges; },
+    get resolveEnvironmentApprovalScope() { return readDeploymentActionDeps?.()?.resolveEnvironmentApprovalScope; },
+    get prepareDeploymentEnvironmentCreate() { return readDeploymentActionDeps?.()?.prepareDeploymentEnvironmentCreate; },
+    get deploymentPrepare() { return readDeploymentActionDeps?.()?.deploymentPrepare; },
+    get deploymentTemplateInstantiate() { return readDeploymentActionDeps?.()?.deploymentTemplateInstantiate; },
+    get prepareDeploymentTemplateInstantiation() { return readDeploymentActionDeps?.()?.prepareDeploymentTemplateInstantiation; },
+    get deploymentMoveToRepository() { return readDeploymentActionDeps?.()?.deploymentMoveToRepository; },
     promptInvocationsList: async (args) => {
       if (!accountContext) return listPromptInvocationsForActions(args);
       const projection = await readPromptLibraryCatalogProjectionInContext(accountContext);
@@ -4131,76 +4196,40 @@ type VoiceActionExecutorBinding = Readonly<{
     // an approval replay has matched to its immutable origin before any effect
     // (`isApprovalExecutionOriginCurrent` above) — so Approval Detail, the Prompt
     // Card and the Inbox reach the same family owner as the originating surface.
-    ...(opts?.sessionAccessAction ?? capturedFamilyPorts?.sessionAccessAction
-      ? { sessionAccessAction: opts?.sessionAccessAction ?? capturedFamilyPorts!.sessionAccessAction }
-      : {}),
-    ...(opts?.machineWorkSummaryGet ?? capturedFamilyPorts?.machineWorkSummaryGet
-      ? { machineWorkSummaryGet: opts?.machineWorkSummaryGet ?? capturedFamilyPorts!.machineWorkSummaryGet }
-      : {}),
-    ...(opts?.machineVitalsAction ?? capturedFamilyPorts?.machineVitalsAction
-      ? { machineVitalsAction: opts?.machineVitalsAction ?? capturedFamilyPorts!.machineVitalsAction }
-      : {}),
-    ...(opts?.machineStorageAction ?? capturedFamilyPorts?.machineStorageAction
-      ? { machineStorageAction: opts?.machineStorageAction ?? capturedFamilyPorts!.machineStorageAction }
-      : {}),
-    ...(opts?.machineGuardAction ?? capturedFamilyPorts?.machineGuardAction
-      ? { machineGuardAction: opts?.machineGuardAction ?? capturedFamilyPorts!.machineGuardAction }
-      : {}),
-    ...(opts?.machineScheduledAction ?? capturedFamilyPorts?.machineScheduledAction
-      ? { machineScheduledAction: opts?.machineScheduledAction ?? capturedFamilyPorts!.machineScheduledAction }
-      : {}),
-    ...(opts?.machineProcessesAction ?? capturedFamilyPorts?.machineProcessesAction
-      ? { machineProcessesAction: opts?.machineProcessesAction ?? capturedFamilyPorts!.machineProcessesAction }
-      : {}),
-    ...(opts?.machineServiceAction ?? capturedFamilyPorts?.machineServiceAction
-      ? { machineServiceAction: opts?.machineServiceAction ?? capturedFamilyPorts!.machineServiceAction }
-      : {}),
-    ...(opts?.machineServiceControl ?? capturedFamilyPorts?.machineServiceControl
-      ? { machineServiceControl: opts?.machineServiceControl ?? capturedFamilyPorts!.machineServiceControl }
-      : {}),
-    ...(opts?.machineServiceLogsRead ?? capturedFamilyPorts?.machineServiceLogsRead
-      ? { machineServiceLogsRead: opts?.machineServiceLogsRead ?? capturedFamilyPorts!.machineServiceLogsRead }
-      : {}),
-    ...(opts?.machineResourcesPolicyAction ?? capturedFamilyPorts?.machineResourcesPolicyAction
-      ? { machineResourcesPolicyAction: opts?.machineResourcesPolicyAction ?? capturedFamilyPorts!.machineResourcesPolicyAction }
-      : {}),
-    ...(opts?.machineRolesAction ?? capturedFamilyPorts?.machineRolesAction
-      ? { machineRolesAction: opts?.machineRolesAction ?? ((args: Parameters<NonNullable<ActionExecutorDeps['machineRolesAction']>>[0]) => args.context.invocationServices?.managedContinuation
-        ? executeMachineOwnedAction(args) : capturedFamilyPorts!.machineRolesAction(args)) }
-      : {}),
-    ...(opts?.machineIsolationAction ?? capturedFamilyPorts?.machineIsolationAction
-      ? { machineIsolationAction: opts?.machineIsolationAction ?? capturedFamilyPorts!.machineIsolationAction }
-      : {}),
-    ...(opts?.machineAdminAccessAction ?? capturedFamilyPorts?.machineAdminAccessAction
-      ? { machineAdminAccessAction: opts?.machineAdminAccessAction ?? capturedFamilyPorts!.machineAdminAccessAction }
-      : {}),
-    ...(opts?.machineAgentIsolationAction ?? capturedFamilyPorts?.machineAgentIsolationAction
-      ? { machineAgentIsolationAction: opts?.machineAgentIsolationAction ?? capturedFamilyPorts!.machineAgentIsolationAction }
-      : {}),
-    ...(opts?.machineReboot ?? capturedFamilyPorts?.machineReboot
-      ? { machineReboot: opts?.machineReboot ?? capturedFamilyPorts!.machineReboot }
-      : {}),
-    ...(capturedFamilyPorts ? { skillMachineActionExecute: capturedFamilyPorts.skillMachineActionExecute } : {}),
-    ...(machineAccessAction
-      ? { machineAccessAction }
-      : {}),
-    ...(opts?.discussionAction ?? capturedFamilyPorts?.discussionAction
-      ? { discussionAction: opts?.discussionAction ?? capturedFamilyPorts!.discussionAction }
-      : {}),
+    get sessionAccessAction() { return opts?.sessionAccessAction ?? readCapturedFamilyPorts?.()?.sessionAccessAction; },
+    get machineWorkSummaryGet() { return opts?.machineWorkSummaryGet ?? readCapturedFamilyPorts?.()?.machineWorkSummaryGet; },
+    get machineVitalsAction() { return opts?.machineVitalsAction ?? readCapturedFamilyPorts?.()?.machineVitalsAction; },
+    get machineStorageAction() { return opts?.machineStorageAction ?? readCapturedFamilyPorts?.()?.machineStorageAction; },
+    get machineGuardAction() { return opts?.machineGuardAction ?? readCapturedFamilyPorts?.()?.machineGuardAction; },
+    get machineScheduledAction() { return opts?.machineScheduledAction ?? readCapturedFamilyPorts?.()?.machineScheduledAction; },
+    get machineProcessesAction() { return opts?.machineProcessesAction ?? readCapturedFamilyPorts?.()?.machineProcessesAction; },
+    get machineServiceAction() { return opts?.machineServiceAction ?? readCapturedFamilyPorts?.()?.machineServiceAction; },
+    get machineServiceControl() { return opts?.machineServiceControl ?? readCapturedFamilyPorts?.()?.machineServiceControl; },
+    get machineServiceLogsRead() { return opts?.machineServiceLogsRead ?? readCapturedFamilyPorts?.()?.machineServiceLogsRead; },
+    get machineResourcesPolicyAction() { return opts?.machineResourcesPolicyAction ?? readCapturedFamilyPorts?.()?.machineResourcesPolicyAction; },
+    get machineIsolationAction() { return opts?.machineIsolationAction ?? readCapturedFamilyPorts?.()?.machineIsolationAction; },
+    get machineAdminAccessAction() { return opts?.machineAdminAccessAction ?? readCapturedFamilyPorts?.()?.machineAdminAccessAction; },
+    get machineAgentIsolationAction() { return opts?.machineAgentIsolationAction ?? readCapturedFamilyPorts?.()?.machineAgentIsolationAction; },
+    get machineReboot() { return opts?.machineReboot ?? readCapturedFamilyPorts?.()?.machineReboot; },
+    get discussionAction() { return opts?.discussionAction ?? readCapturedFamilyPorts?.()?.discussionAction; },
+    get machineRolesAction() {
+      if (opts?.machineRolesAction) return opts.machineRolesAction;
+      const owner = readCapturedFamilyPorts?.()?.machineRolesAction;
+      return owner && (args => args.context.invocationServices?.managedContinuation ? executeMachineOwnedAction(args) : owner(args));
+    },
+    get skillMachineActionExecute() { return readCapturedFamilyPorts?.()?.skillMachineActionExecute; },
+    get machineAccessAction() { return readMachineAccessAction(); },
     ...(homeDomainAction ? { homeDomainAction } : {}),
     ...(accountContext ? { privateLabelOpen: createPrivateLabelActionOpener(accountContext),
       privateLabelPrepare } : {}),
     ...(accountContext && homeDomainAction ? {
       teamCredentialUsageExport: createUiTeamCredentialUsageExportAction(accountContext, homeDomainAction),
     } : {}),
-    ...(accountContext && (opts?.homeDomainAction ?? capturedFamilyPorts?.homeDomainAction)
-      ? { personalSavedSecretActionExecute: createUiPersonalSavedSecretActionExecute(accountContext,
-        (opts?.homeDomainAction ?? capturedFamilyPorts?.homeDomainAction)!) } : {}),
-    ...(opts?.teamMembershipHistoryAction ?? capturedFamilyPorts?.teamMembershipHistoryAction
-      ? { teamMembershipHistoryAction: opts?.teamMembershipHistoryAction ?? capturedFamilyPorts!.teamMembershipHistoryAction } : {}),
+    get personalSavedSecretActionExecute() { return readPersonalSavedSecretAction(); },
+    get teamMembershipHistoryAction() { return opts?.teamMembershipHistoryAction ?? readCapturedFamilyPorts?.()?.teamMembershipHistoryAction; },
     ...(opts?.savedSecretRevealAction ? { savedSecretRevealAction: opts.savedSecretRevealAction } : {}),
-    ...(capturedFamilyPorts ? { savedSecretRepairAction: capturedFamilyPorts.savedSecretRepairAction,
-      savedSecretReadAction: capturedFamilyPorts.savedSecretReadAction } : {}),
+    get savedSecretRepairAction() { return readCapturedFamilyPorts?.()?.savedSecretRepairAction; },
+    get savedSecretReadAction() { return readCapturedFamilyPorts?.()?.savedSecretReadAction; },
     homeRuntimeTaskRpc: async ({ machineId, method, request, context }) => {
       if (!accountContext) throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
       accountContext.assertCurrent();
@@ -4217,7 +4246,7 @@ type VoiceActionExecutorBinding = Readonly<{
         throw error;
       }
     },
-    homeRuntimeActionExecute: createUiHomeRuntimeActionExecute(accountContext, opts?.homeRuntimeRunner),
+    get homeRuntimeActionExecute() { return readHomeRuntimeActionExecute(); },
     ...(accountContext ? { readAccountErasureReview: createUiAccountErasureReviewReader(accountContext), accountLifecycleAction: (args: Parameters<NonNullable<ActionExecutorDeps['accountLifecycleAction']>>[0]) =>
       settleAccountSecurityAction(() => createUiAccountLifecycleAction(accountContext, async path => {
         if (opts?.openRoute) await opts.openRoute(path);
@@ -4820,7 +4849,9 @@ type VoiceActionExecutorBinding = Readonly<{
       machineId, serverId, method: RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_CHOICES, payload: { sessionId },
       authorization: { kind: 'session.read', sessionId }, signal: context.signal,
     }),
-    ...createUiSessionCapabilityActionDeps(accountContext ?? undefined),
+    get sessionCapabilities() { return readSessionCapabilities().sessionCapabilities; },
+    get sessionCapabilitiesGet() { return readSessionCapabilities().sessionCapabilitiesGet; },
+    get spawnCapabilitiesPreview() { return readSessionCapabilities().spawnCapabilitiesPreview; },
     sessionConnectedServicesAuthSet: setSessionConnectedServiceAuthBinding,
     sessionConnectedServicesAuthOptions: readSessionConnectedServiceAuthOptions,
     sessionModelUnarm: async ({ sessionId, serverId, context }) => {
@@ -5155,8 +5186,9 @@ type VoiceActionExecutorBinding = Readonly<{
       return projectSpawnMcpServersPreviewInventory(result, input.limit);
     },
     sessionStatusGet: readUiSessionStatus.bind(undefined, accountContext),
-    sessionWaitIdle: createUiSessionWaitIdleActionDep(accountContext),
-    ...createUiSessionCatalogActionDeps(accountContext, actionSessionRpc),
+    get sessionWaitIdle() { return readSessionWaitIdle(); },
+    get sessionSkillCatalogList() { return readSessionCatalog().sessionSkillCatalogList; },
+    get sessionVendorPluginCatalogList() { return readSessionCatalog().sessionVendorPluginCatalogList; },
     sessionWorkStateGet: ({ sessionId, serverId }) => actionSessionRpc({
       sessionId, serverId, method: SESSION_RPC_METHODS.SESSION_WORK_STATE_GET, payload: {},
     }, accountContext?.accountLifetime.scope),
@@ -5583,11 +5615,26 @@ type VoiceActionExecutorBinding = Readonly<{
     },
 
     ...(opts?.resolveServerIdForSessionId ? { resolveServerIdForSessionId: opts.resolveServerIdForSessionId } : {}),
+
+    get skillActionExecute() { return readSkillAction(); },
+    get actionAutomations() {
+      return accountContext
+        ? (actionAutomations ??= createUiActionAutomationPortV1(accountContext,
+          !opts?.workflowAction && readOwnedWorkflowAction
+            ? deferUiWorkflowActionAutomationChecks(() => readOwnedWorkflowAction().actionAutomationChecks) : undefined))
+        : undefined;
+    },
+    resolveServerProfileScopeId: resolveServerProfileScopeIdForIdentifier,
+    get projectWorkerAction() {
+      return opts?.projectWorkerAction ?? (accountContext
+        ? (projectWorkerAction ??= createUiProjectWorkerActionV1(accountContext)) : undefined);
+    },
   };
 
-  if (accountContext && promptLibraryStore && deps.skillRules && deps.sessionCapabilities) {
+  const readSkillAction = deferActionPort(() => {
+    if (!accountContext || !promptLibraryStore || !deps.skillRules || !deps.sessionCapabilities) return undefined;
     const sessionCapabilities = deps.sessionCapabilities;
-    deps = { ...deps, skillActionExecute: createUiSkillActionExecuteV1(accountContext, promptLibraryStore, deps.skillRules,
+    return createUiSkillActionExecuteV1(accountContext, promptLibraryStore, deps.skillRules,
       async (sessionId, skillId, signal) => {
         accountContext.assertCurrent(); throwIfAborted(signal);
         const result = await setSessionCapabilityV1({ port: sessionCapabilities, request: { sessionId, kind: 'skill', id: skillId, state: 'on' },
@@ -5605,23 +5652,28 @@ type VoiceActionExecutorBinding = Readonly<{
         accountContext.assertCurrent(); throwIfAborted(signal);
         if (source && !source.isCurrent()) throw Object.assign(new Error('machine_target_mismatch'), { code: 'machine_target_mismatch' });
         return result;
-      }) };
-  }
+      });
+  });
 
   const buildWidgetActionDeps = () => {
     const companion = accountContext ? createWidgetCompanionActionDepsV1(accountContext) : undefined;
     const area = createWidgetAreaActionDepsV1(accountContext, opts?.resolveWidgetAreaPresets, opts?.widgetAreaIsCurrent);
-    const surfaces = { ...deps, ...area,
-      widgetSurfaceActions: { ...deps.widgetSurfaceActions, ...companion?.widgetSurfaceActions, ...area.widgetSurfaceActions } };
-    const definitions = { ...surfaces, ...createWidgetDefinitionActionDepsV1(accountContext, surfaces) };
-    const catalog = { ...definitions, ...createWidgetCatalogActionDepsV1(accountContext, definitions) };
-    const inputs = { ...catalog, ...createWidgetInputActionDepsV1(accountContext, catalog) };
-    return { ...inputs, ...createWidgetRefreshActionDepsV1(accountContext, inputs) };
+    // Widget options can invoke another Action. Keep all scoped ports visible
+    // without forcing unrelated accessors when composing Widget-specific ports.
+    const surfaces: ActionExecutorDeps = Object.setPrototypeOf({
+      ...area,
+      widgetSurfaceActions: { ...companion?.widgetSurfaceActions, ...area.widgetSurfaceActions },
+    }, deps);
+    const definitions: ActionExecutorDeps = Object.setPrototypeOf(createWidgetDefinitionActionDepsV1(accountContext, surfaces), surfaces);
+    const catalog: ActionExecutorDeps = Object.setPrototypeOf(createWidgetCatalogActionDepsV1(accountContext, definitions), definitions);
+    const inputs = Object.setPrototypeOf(createWidgetInputActionDepsV1(accountContext, catalog), catalog);
+    return Object.setPrototypeOf({ ...inputs, ...createWidgetRefreshActionDepsV1(accountContext, inputs) }, catalog);
   };
   let widgetActionDeps: ReturnType<typeof buildWidgetActionDeps> | undefined;
   const readWidgetActionDeps = () => widgetActionDeps ??= buildWidgetActionDeps();
+  let actionAutomations: ActionExecutorDeps['actionAutomations'];
   let projectWorkerAction: ActionExecutorDeps['projectWorkerAction'];
-  const executor = createActionExecutor({ ...deps,
+  const executionDeps: ActionExecutorDeps = Object.setPrototypeOf({
     get widgetSurfaceActions() { return readWidgetActionDeps().widgetSurfaceActions; },
     get widgetAreaLayouts() { return readWidgetActionDeps().widgetAreaLayouts; },
     get widgetAreaLayoutSelect() { return readWidgetActionDeps().widgetAreaLayoutSelect; },
@@ -5634,13 +5686,8 @@ type VoiceActionExecutorBinding = Readonly<{
     get widgetInputs() { return readWidgetActionDeps().widgetInputs; },
     get widgetConnectedAccountOptions() { return readWidgetActionDeps().widgetConnectedAccountOptions; },
     get widgetRefresh() { return readWidgetActionDeps().widgetRefresh; },
-    ...(accountContext ? { actionAutomations: createUiActionAutomationPortV1(accountContext, ownedWorkflowAction?.actionAutomationChecks) } : {}),
-    resolveServerProfileScopeId: resolveServerProfileScopeIdForIdentifier,
-    get projectWorkerAction() {
-      return opts?.projectWorkerAction ?? (accountContext
-        ? (projectWorkerAction ??= createUiProjectWorkerActionV1(accountContext)) : undefined);
-    },
-  }, { ...(opts?.artifactView ? { artifactGetAudience: 'addressed' } : {}), requireExplicitApprovalRequestId: true });
+  } satisfies ActionExecutorDeps, deps);
+  const executor = createActionExecutor(executionDeps, { ...(opts?.artifactView ? { artifactGetAudience: 'addressed' } : {}), requireExplicitApprovalRequestId: true });
 
   // Surface attribution is owned by the host that constructs the executor, mirroring
   // `apps/cli/src/session/actions/createCliActionExecutor.ts` (`?? 'cli'`). This factory is the

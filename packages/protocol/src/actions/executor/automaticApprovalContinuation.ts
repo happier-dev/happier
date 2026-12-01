@@ -294,7 +294,7 @@ export function createAutomaticApprovalContinuation(deps: Pick<ActionExecutorDep
     artifactId: string, request: StoredApprovalRequestV2, serverId: string, context: ActionExecutorContext,
   ) => Promise<ActionExecuteFailure | null>): ApprovalAutomaticContinuationV1<StoredApprovalRequestV2, ApprovalRequestV2> {
   return createApprovalAutomaticContinuationV1<StoredApprovalRequestV2, ApprovalRequestV2>({
-    actionAutomations: deps.actionAutomations,
+    get actionAutomations() { return deps.actionAutomations; },
     parse: input => ApprovalRequestV2Schema.parse(input),
     invocation: request => {
       const admitted = resolveApprovalRequestExecutionInput({ ...request, decision: request.automaticChecks?.humanDecision });

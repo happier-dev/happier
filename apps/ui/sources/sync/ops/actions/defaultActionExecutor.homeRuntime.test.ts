@@ -5,6 +5,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import { AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionOccurrenceV1';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { SystemTaskResultSchema } from '@happier-dev/protocol/system/tasks/spec';
@@ -19,7 +20,7 @@ const requests = installSessionActionRpcBoundary((request, context) => {
 });
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
-const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+const { createDefaultActionExecutor, executeDefaultActionInCapturedAccount } = await import('./defaultActionExecutor');
 
 describe('UI connected Machine Home restart Action', () => {
   beforeEach(async () => {
@@ -43,6 +44,68 @@ describe('UI connected Machine Home restart Action', () => {
     expect(await createDefaultActionExecutor().execute('home.runtime.get', { force: true }, {
       surface: 'ui', serverId, expectedAccountId: 'alice',
     })).toMatchObject({ ok: true, result: { status: 'ready', searchReadiness } });
+  });
+
+  it('does not open unrelated Action ports on the scoped execute or prepare paths', async () => {
+    const serverId = await harness.addHome({ name: 'Action Ports', serverUrl: 'https://action-ports.test', accountId: 'alice' });
+    const theme = vi.spyOn(await import('@/theme/profiles/themeTryOnRuntime'), 'getThemeTryOnOwner');
+    const workflow = vi.spyOn(await import('./workflowActionDeps'), 'createUiWorkflowAction');
+    onTestFinished(() => { theme.mockRestore(); workflow.mockRestore(); });
+    const context = { surface: 'ui' as const, serverId, expectedAccountId: 'alice' };
+    const executor = createDefaultActionExecutor();
+    const input = { anchor: 'appearance.glassTint' };
+    expect(await executor.execute('settings.get', input, context)).toMatchObject({ ok: true });
+    const prepared = await executor.prepare('settings.get', input, context);
+    expect(prepared.kind).toBe('ready');
+    if (prepared.kind === 'ready') expect(await prepared.invocation.run()).toMatchObject({ ok: true });
+    const { captureLazyActionAccountContext } = await import('./actionAccountContext');
+    const account = await captureLazyActionAccountContext(serverId);
+    onTestFinished(account.dispose);
+    expect(await executeDefaultActionInCapturedAccount(account, 'settings.get', input, context)).toMatchObject({ ok: true });
+    expect({ theme: theme.mock.calls.length, workflow: workflow.mock.calls.length }).toEqual({ theme: 0, workflow: 0 });
+  });
+
+  it('reuses one Account request transport across Action index refreshes after the first borrower leaves', async () => {
+    const serverId = await harness.addHome({ name: 'Index Transport', serverUrl: 'https://index-transport.test', accountId: 'alice' });
+    const features = createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } });
+    harness.answer(serverId, '/v1/features', { body: features });
+    harness.answer(serverId, '/v1/features/authenticated', { body: features });
+    harness.answer(serverId, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) });
+    const transport = await import('./actionAccountContext');
+    const { createUiActionAutomationPortV1 } = await import('./actionAutomations');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const borrower = new AbortController();
+    const account = await transport.captureLazyActionAccountContext(serverId, borrower.signal);
+    onTestFinished(account.dispose);
+    const capture = vi.spyOn(transport, 'captureActionAccountTransport');
+    onTestFinished(() => capture.mockRestore());
+    const port = createUiActionAutomationPortV1(account);
+    const selection = { actionId: 'account.name.set', input: { name: 'Next' },
+      context: { surface: 'ui' as const, authority: 'present_user' as const, serverId, runtimeAccountId: 'alice' } };
+    expect(await port.select(selection)).toMatchObject({ status: 'ready' });
+    borrower.abort();
+    account.dispose();
+    for (let refresh = 0; refresh < 2; refresh++) {
+      publishHomeAccountChange(serverId, undefined, { source: 'snapshot' });
+      expect(await port.select(selection)).toMatchObject({ status: 'ready' });
+    }
+    const reads = harness.requestsFor(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1);
+    expect(reads.map(read => parseToken(read.token ?? ''))).toEqual(['alice', 'alice', 'alice']);
+    expect(capture).toHaveBeenCalledTimes(1);
+
+    await harness.switchAccount(serverId, 'bob');
+    await expect(port.admitOccurrence!({ evidence: { v: 1, kind: 'action', actionId: 'account.name.set',
+      requestId: 'retired-account', phase: 'before', occurredAt: 1, subjects: [] }, triggers: [] }, selection.context))
+      .rejects.toMatchObject({ code: 'action_account_scope_changed' });
+    expect(harness.requestsFor(AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1)).toHaveLength(0);
+    const nextAccount = await transport.captureLazyActionAccountContext(serverId);
+    onTestFinished(nextAccount.dispose);
+    const nextPort = createUiActionAutomationPortV1(nextAccount);
+    expect(await nextPort.select({ ...selection, context: { ...selection.context, runtimeAccountId: 'bob' } }))
+      .toMatchObject({ status: 'ready' });
+    expect(harness.requestsFor(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1).map(read => parseToken(read.token ?? '')))
+      .toEqual(['alice', 'alice', 'alice', 'bob']);
+    expect(capture).toHaveBeenCalledTimes(2);
   });
 
   it('seeds the structural automation index without constructing private Artifact ports', async () => {

@@ -73,7 +73,8 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
         return resolveWidgetConnectedAccountOptionsV1({ descriptor, resources: Object.values(runtime.projection?.resourcesById ?? {}),
             profile, path: fieldPath, now: Date.now() }) ?? unavailable;
     };
-    const executor = createActionExecutor({ ...deps, widgetConnectedAccountOptions });
+    const optionsDeps: ActionExecutorDeps = Object.setPrototypeOf({ widgetConnectedAccountOptions }, deps);
+    const executor = createActionExecutor(optionsDeps);
     type Request = Parameters<WidgetActionInputResolverV1['resolve']>[0];
     const descriptors = new WeakMap<Request, WidgetCandidate>();
     // Group context and descriptor resolution consume the executor's admitted

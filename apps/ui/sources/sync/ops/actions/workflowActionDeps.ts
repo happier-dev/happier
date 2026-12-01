@@ -202,6 +202,18 @@ type UiWorkflowActionInput = Readonly<{
     listContributedActionDefinitions?: ActionExecutorDeps['listContributedActionDefinitions'];
 }>;
 
+export function deferUiWorkflowActionAutomationChecks(
+    read: () => UiWorkflowAction['actionAutomationChecks'],
+): UiWorkflowAction['actionAutomationChecks'] {
+    return {
+        prepareMatching: (...args) => read().prepareMatching(...args),
+        resolveConsent: (...args) => read().resolveConsent(...args),
+        allowConsent: args => read().allowConsent(args),
+        wait: args => read().wait(args),
+        cancel: args => read().cancel(args),
+    };
+}
+
 export function createUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction {
     // An ordinary Action may never select a Workflow or an automatic check.
     // Prepare their shared owner on first demand using this invocation's Account.
@@ -209,13 +221,7 @@ export function createUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflo
     const read = () => bound ??= buildUiWorkflowAction(params);
     const execute = (args: WorkflowActionExecuteArgs, confirmation?: WorkflowStartConfirmation) =>
         confirmation ? read()(args, confirmation) : read()(args);
-    const actionAutomationChecks: UiWorkflowAction['actionAutomationChecks'] = {
-        prepareMatching: (...args) => read().actionAutomationChecks.prepareMatching(...args),
-        resolveConsent: (...args) => read().actionAutomationChecks.resolveConsent(...args),
-        allowConsent: args => read().actionAutomationChecks.allowConsent(args),
-        wait: args => read().actionAutomationChecks.wait(args),
-        cancel: args => read().actionAutomationChecks.cancel(args),
-    };
+    const actionAutomationChecks = deferUiWorkflowActionAutomationChecks(() => read().actionAutomationChecks);
     const prepareTriggerMutation: UiWorkflowAction['prepareTriggerMutation'] = args => read().prepareTriggerMutation(args);
     const checkRetryApproval: UiWorkflowAction['checkRetryApproval'] = args => read().checkRetryApproval(args);
     return Object.assign(execute, { actionAutomationChecks, prepareTriggerMutation, checkRetryApproval });

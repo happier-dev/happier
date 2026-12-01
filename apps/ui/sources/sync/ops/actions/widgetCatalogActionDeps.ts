@@ -150,7 +150,7 @@ export function createWidgetCatalogActionDepsV1(account: LazyActionAccountContex
         return { serverId: account.serverId, accountId: account.accountId,
             isSameServerId: serverId => areServerProfileIdentifiersEquivalent(serverId, account.serverId) };
     };
-    const catalogDeps = { ...deps, widgetAccountScope };
+    const catalogDeps: ActionExecutorDeps = Object.setPrototypeOf({ widgetAccountScope }, deps);
     return {
         widgetAccountScope,
         widgetCatalog: { describeSurface: async (surface, _context, signal) => {
