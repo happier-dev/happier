@@ -26,7 +26,7 @@ Six FIX-B commits and the F4 follow-up landed. The E2EE scan reads page-sized is
 
 ## Matched mounted replay
 
-Cut 72b `3538d50c0ebf33146d4c720ba27c2ae310380de5` carries all seven source commits. Systemic proved it on nl1 at 21:07Z. At 21:45Z the owned nl3 stack replayed that exact revision with server `40a1003a875470e3`, daemon `1830d4fad92ac0b6` and web `index-a486c3d005a795c4da2b6fecc2c06b81.js`. The official nl3 Session-open proof was pending at measurement time. The exact captures and matching selected/loaded identities are in `/tmp/dbw-perf-r4-reads-qa-cut72b-info.json`.
+Cut 72b `3538d50c0ebf33146d4c720ba27c2ae310380de5` carries all seven source commits. Systemic proved it on nl1 at 21:07Z. At 21:45Z the owned nl3 stack replayed that exact revision with server `40a1003a875470e3`, daemon `1830d4fad92ac0b6` and web `index-a486c3d005a795c4da2b6fecc2c06b81.js`. At 21:50Z Systemic recorded the independent nl3 Session-open proof and made this revision the first fully PROVEN carrying cut. The exact captures and matching selected/loaded identities are in `/tmp/dbw-perf-r4-reads-qa-cut72b-info.json`.
 
 | Mounted observation | Cut 71 → Cut 72b |
 |---|---|
