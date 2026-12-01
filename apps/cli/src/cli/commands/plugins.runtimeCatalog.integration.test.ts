@@ -96,8 +96,12 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => ({
   requestDaemonPluginChange: daemonBoundary.requestChange,
   decideDaemonPluginChange: daemonBoundary.decideChange,
   readDaemonPluginChangeStatus: daemonBoundary.readChangeStatus,
-  readDaemonPluginCatalog: daemonBoundary.readCatalog,
   controlDaemonPluginDevelopment: daemonBoundary.controlDevelopment,
+}));
+
+vi.mock('@/plugins/daemon/controlClient', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/plugins/daemon/controlClient')>(),
+  readDaemonPluginCatalog: daemonBoundary.readCatalog,
 }));
 vi.mock('@/terminal/prompts/promptConfirmYesNo', () => ({
   promptConfirmYesNo: promptBoundary.confirm,

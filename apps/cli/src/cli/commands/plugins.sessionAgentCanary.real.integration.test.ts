@@ -80,6 +80,10 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => ({
   decideDaemonPluginChange: daemonBoundary.decideChange,
   readDaemonPluginChangeStatus: daemonBoundary.readStatus,
   controlDaemonPluginDevelopment: daemonBoundary.controlDevelopment,
+}));
+
+vi.mock('@/plugins/daemon/controlClient', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/plugins/daemon/controlClient')>(),
   readDaemonPluginCatalog: daemonBoundary.readCatalog,
 }));
 

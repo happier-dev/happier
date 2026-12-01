@@ -1,7 +1,7 @@
 import { createOutputBuilder, dim, errorFrame, fail, neutral, ok, sectionTitle } from '@happier-dev/cli-common/output';
 
 import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
-import { listDaemonPluginChanges, readDaemonPluginCatalog } from '@/daemon/controlClient';
+import { listDaemonPluginChanges, readDaemonPluginCatalog } from '@/plugins/daemon/controlClient';
 import type { PluginPendingChangeEntry } from '@/plugins/daemon/changeContract';
 import {
   projectPluginCatalogEntrySnapshot,

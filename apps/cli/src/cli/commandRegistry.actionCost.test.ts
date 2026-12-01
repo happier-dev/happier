@@ -149,6 +149,7 @@ describe('Action command admission cost', () => {
     const cases = [
       ['src/cli/commands/plugins.ts', '/plugins/authoring/packedTest.ts'],
       ['src/cli/commands/plugins.ts', '/cli/commands/pluginsManagementCommands.ts'],
+      ['src/cli/commands/pluginsCatalogCommands.ts', 'src/daemon/controlClient.ts'],
       ['src/cli/commands/attach.ts', '/settings/accountSettings/bootstrapAccountSettingsContext.ts'],
       ['src/daemon/statusSnapshot.ts', '/daemon/service/installer.ts'],
       ['src/daemon/statusSnapshot.ts', '/daemon/controlClient.ts'],

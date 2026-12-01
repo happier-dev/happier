@@ -29,6 +29,10 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => ({
   requestDaemonPluginChange: daemon.requestChange,
   decideDaemonPluginChange: daemon.decideChange,
   readDaemonPluginChangeStatus: daemon.readStatus,
+}));
+
+vi.mock('@/plugins/daemon/controlClient', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/plugins/daemon/controlClient')>(),
   readDaemonPluginCatalog: daemon.readCatalog,
   listDaemonPluginChanges: daemon.listChanges,
 }));
