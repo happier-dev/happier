@@ -89,6 +89,8 @@ export function useTemporaryComputerAvailability(input: Readonly<{
     accountScope: ServerAccountScope | null;
     profile: ServerProfile | null;
     interactive: boolean;
+    /** A retained, hidden composer has no destination picker to populate. */
+    enabled?: boolean;
 }>): TemporaryComputerAvailability {
     const decision = useFeatureDecision('sessions.ephemeralRunner', {
         scopeKind: 'spawn',
@@ -117,7 +119,7 @@ export function useTemporaryComputerAvailability(input: Readonly<{
     }> | null>(null);
 
     React.useEffect(() => {
-        if (eligibility !== 'eligible' || !input.serverId || !input.profile || !input.accountScope) return;
+        if (input.enabled === false || eligibility !== 'eligible' || !input.serverId || !input.profile || !input.accountScope) return;
         // A superseded Home or an unmounted picker cancels its safe projection
         // read at the transport: a canceled read is not a typed unavailability.
         const abortController = new AbortController();
@@ -147,7 +149,7 @@ export function useTemporaryComputerAvailability(input: Readonly<{
         return () => {
             abortController.abort(new Error('runner_artifact_projection_read_superseded'));
         };
-    }, [eligibility, input.accountScope?.accountId, input.accountScope?.serverId, input.profile, input.serverId, projectionContextKey, retry]);
+    }, [eligibility, input.accountScope?.accountId, input.accountScope?.serverId, input.enabled, input.profile, input.serverId, projectionContextKey, retry]);
 
     if (eligibility === 'loading') return { status: 'loading', retry };
     if (eligibility !== 'eligible') return { status: 'unavailable', reason: eligibility, retry };

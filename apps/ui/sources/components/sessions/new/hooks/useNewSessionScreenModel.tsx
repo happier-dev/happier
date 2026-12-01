@@ -1863,19 +1863,19 @@ export function useNewSessionScreenModel(input?: Readonly<{
         ),
         [providerSettingsForProfileIntent.modelVisibilityByRef, providersFeatureEnabled],
     );
+    const [checkoutPickerOpen, setCheckoutPickerOpen] = React.useState(false);
     const repoScmSnapshot = useNewSessionRepoScmSnapshot({
         serverId: targetServerId,
         machineId: backgroundDetailsReady ? selectedMachineId : null,
         path: selectedPath,
         machineHomeDir: selectedMachineHomeDir,
         machinePlatform: selectedMachine?.metadata?.platform ?? null,
-        enabled: backgroundDetailsDemanded,
+        enabled: backgroundDetailsDemanded && !isCreating,
+        enrichWorktrees: checkoutPickerOpen,
     });
     const {
         checkoutCreationDraft,
         setCheckoutCreationDraft,
-        checkoutPickerOpen,
-        setCheckoutPickerOpen,
         pendingGitWorktreeBaseRefRef,
         pendingGitWorktreeSourceKindRef,
         shouldReconcileInitialHydratedCheckoutCreationDraftRef,
@@ -1891,6 +1891,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         machineHomeDir: selectedMachineHomeDir,
         machinePlatform: selectedMachine?.metadata?.platform ?? null,
         repoScmSnapshot,
+        setCheckoutPickerOpen,
         autoOpenWorktreePickerKey: effectiveWorktreeRouteMode === 'new'
             ? `route:new:${selectedMachineId ?? ''}:${selectedPath}`
             : null,
@@ -2298,6 +2299,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         serverId: targetServerId,
         accountScope: temporaryComputerTargetScope,
         profile: targetServerProfile,
+        enabled: !docked || requestedHostDemanded,
         interactive: !automationRequestedByRoute,
     });
     // Destination eligibility (above) answers "can this Home offer a temporary

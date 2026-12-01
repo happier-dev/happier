@@ -192,7 +192,7 @@ describe('useNewSessionRepoScmSnapshot', () => {
         await hook.unmount();
     });
 
-    it('schedules the background enrichment after the light snapshot arrives and merges the result into the snapshot', async () => {
+    it('enriches the already loaded checkout list only when the picker asks for it', async () => {
         const lightSnapshot = makeSnapshot({
             fetchedAt: 1,
             repo: {
@@ -214,15 +214,20 @@ describe('useNewSessionRepoScmSnapshot', () => {
             { path: '/repo/.worktrees/feature', changeCount: 0, lastActivityAt: 1_699_000_000_000 },
         ]);
 
-        const hook = await renderHook(() => useNewSessionRepoScmSnapshot({
+        fetchSnapshotForMachinePathMock.mockClear();
+        fetchWorktreesEnrichmentMock.mockClear();
+        const hook = await renderHook(({ enrichWorktrees }: { enrichWorktrees: boolean }) => useNewSessionRepoScmSnapshot({
             machineId: 'machine-a',
             path: '/repo',
-        }));
+            enrichWorktrees,
+        }), { initialProps: { enrichWorktrees: false } });
 
-        await act(async () => {
-            focusEffectRunnerState.callback?.();
-        });
         await flushHookEffects();
+        expect(hook.getCurrent()?.repo.worktrees).toHaveLength(2);
+        expect(fetchWorktreesEnrichmentMock).not.toHaveBeenCalled();
+        await hook.rerender({ enrichWorktrees: true });
+        await flushHookEffects();
+        expect(fetchSnapshotForMachinePathMock).toHaveBeenCalledTimes(1);
 
         expect(fetchWorktreesEnrichmentMock).toHaveBeenCalledWith({
             machineId: 'machine-a',

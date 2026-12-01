@@ -16,8 +16,8 @@ import { pathBelongsToRepo } from '@/components/sessions/new/modules/worktreePat
  *    `detail: 'facts'`: ref queries only, no working-copy scan and no changed-file list).
  *    This returns the repo + branch + worktree-list quickly; the chip becomes
  *    visible as soon as this completes.
- * 2. **Background enrichment** (`fetchWorktreesEnrichment`). Once the light
- *    snapshot is in, we kick off the per-worktree `changeCount` +
+ * 2. **Background enrichment** (`fetchWorktreesEnrichment`). When the picker
+ *    needs its accessories, we start the per-worktree `changeCount` +
  *    `lastActivityAt` fetch and merge it into the snapshot when it arrives.
  *    The merge produces a new snapshot reference so consumers re-render with
  *    the augmented data without losing the light-snapshot rows.
@@ -38,51 +38,45 @@ export function useNewSessionRepoScmSnapshot(input: Readonly<{
      * (Home) passes `false` until the person shows intent to use it.
      */
     enabled?: boolean;
+    /** Only the open checkout picker consumes these details. */
+    enrichWorktrees?: boolean;
 }>): ScmWorkingSnapshot | null {
     const fetchEnabled = input.enabled !== false;
-    const [snapshot, setSnapshot] = React.useState<ScmWorkingSnapshot | null>(() => {
+    const target = React.useMemo(() => {
         const machineId = input.machineId?.trim() ?? '';
         const path = input.path.trim();
-        if (!machineId || !path) return null;
-        const light = scmRepositoryService.readCachedSnapshotForMachinePath({
+        return machineId && path ? {
             ...(input.serverId !== undefined ? { serverId: input.serverId } : {}),
             machineId,
             path,
             ...(input.machineHomeDir !== undefined ? { homeDir: input.machineHomeDir } : {}),
-            detail: 'facts',
-        });
+        } : null;
+    }, [input.machineHomeDir, input.machineId, input.path, input.serverId]);
+    const [enrichmentSource, setEnrichmentSource] = React.useState<{
+        target: NonNullable<typeof target>;
+        snapshot: ScmWorkingSnapshot;
+    } | null>(null);
+    const [enriched, setEnriched] = React.useState<{
+        source: ScmWorkingSnapshot;
+        snapshot: ScmWorkingSnapshot;
+    } | null>(null);
+    const [snapshot, setSnapshot] = React.useState<ScmWorkingSnapshot | null>(() => {
+        if (!target) return null;
+        const light = scmRepositoryService.readCachedSnapshotForMachinePath({ ...target, detail: 'facts' });
         if (!light) return null;
-        const enrichment = scmRepositoryService.readCachedWorktreesEnrichment({
-            ...(input.serverId !== undefined ? { serverId: input.serverId } : {}),
-            machineId,
-            path,
-            ...(input.machineHomeDir !== undefined ? { homeDir: input.machineHomeDir } : {}),
-        });
+        const enrichment = scmRepositoryService.readCachedWorktreesEnrichment(target);
         return enrichment ? mergeWorktreesEnrichmentIntoSnapshot(light, enrichment) : light;
     });
 
     const refreshSnapshot = React.useCallback(() => {
-        const machineId = input.machineId?.trim() ?? '';
-        const path = input.path.trim();
-        if (!machineId || !path) {
+        if (!target) {
             setSnapshot(null);
             return () => {};
         }
 
         let cancelled = false;
-        const cachedLight = scmRepositoryService.readCachedSnapshotForMachinePath({
-            ...(input.serverId !== undefined ? { serverId: input.serverId } : {}),
-            machineId,
-            path,
-            ...(input.machineHomeDir !== undefined ? { homeDir: input.machineHomeDir } : {}),
-            detail: 'facts',
-        });
-        const cachedEnrichment = scmRepositoryService.readCachedWorktreesEnrichment({
-            ...(input.serverId !== undefined ? { serverId: input.serverId } : {}),
-            machineId,
-            path,
-            ...(input.machineHomeDir !== undefined ? { homeDir: input.machineHomeDir } : {}),
-        });
+        const cachedLight = scmRepositoryService.readCachedSnapshotForMachinePath({ ...target, detail: 'facts' });
+        const cachedEnrichment = scmRepositoryService.readCachedWorktreesEnrichment(target);
         const seededFromCache = cachedLight && cachedEnrichment
             ? mergeWorktreesEnrichmentIntoSnapshot(cachedLight, cachedEnrichment)
             : cachedLight;
@@ -98,7 +92,7 @@ export function useNewSessionRepoScmSnapshot(input: Readonly<{
             setSnapshot((previous) => {
                 if (seededFromCache) return seededFromCache;
                 if (previous && pathBelongsToRepo({
-                    candidatePath: path,
+                    candidatePath: target.path,
                     repoRootPath: previous.repo.rootPath,
                     worktreePaths: (previous.repo.worktrees ?? []).map((worktree) => worktree.path),
                     machineHomeDir: input.machineHomeDir ?? null,
@@ -118,34 +112,13 @@ export function useNewSessionRepoScmSnapshot(input: Readonly<{
             try {
                 // STAGE 1: Light fetch (fast).
                 // The checkout chip and picker read repository facts only, never the changed files.
-                const lightSnapshot = await scmRepositoryService.fetchSnapshotForMachinePath({
-                    ...(input.serverId !== undefined ? { serverId: input.serverId } : {}),
-                    machineId,
-                    path,
-                    ...(input.machineHomeDir !== undefined ? { homeDir: input.machineHomeDir } : {}),
-                    detail: 'facts',
-                });
+                const lightSnapshot = await scmRepositoryService.fetchSnapshotForMachinePath({ ...target, detail: 'facts' });
                 if (cancelled) return;
-                // Apply any cached enrichment immediately so the chip doesn't
-                // lose its accessories while the background refresh runs.
-                const lightWithCachedEnrichment = lightSnapshot && cachedEnrichment
+                const visibleSnapshot = lightSnapshot && cachedEnrichment
                     ? mergeWorktreesEnrichmentIntoSnapshot(lightSnapshot, cachedEnrichment)
                     : lightSnapshot;
-                setSnapshot(lightWithCachedEnrichment);
-
-                // STAGE 2: Background enrichment for the freshly listed worktrees.
-                const worktreePaths = lightSnapshot?.repo.worktrees?.map((w) => w.path) ?? [];
-                if (worktreePaths.length === 0) return;
-
-                const enrichment = await scmRepositoryService.fetchWorktreesEnrichment({
-                    ...(input.serverId !== undefined ? { serverId: input.serverId } : {}),
-                    machineId,
-                    path,
-                    ...(input.machineHomeDir !== undefined ? { homeDir: input.machineHomeDir } : {}),
-                    worktreePaths,
-                });
-                if (cancelled || !enrichment || !lightSnapshot) return;
-                setSnapshot(mergeWorktreesEnrichmentIntoSnapshot(lightSnapshot, enrichment));
+                setSnapshot(visibleSnapshot);
+                setEnrichmentSource(visibleSnapshot ? { target, snapshot: visibleSnapshot } : null);
             } catch (_error) {
                 if (!cancelled) {
                     applySeed();
@@ -156,7 +129,7 @@ export function useNewSessionRepoScmSnapshot(input: Readonly<{
         return () => {
             cancelled = true;
         };
-    }, [fetchEnabled, input.machineHomeDir, input.machineId, input.machinePlatform, input.path, input.serverId]);
+    }, [fetchEnabled, input.machineHomeDir, input.machinePlatform, target]);
 
     React.useEffect(() => {
         return refreshSnapshot();
@@ -164,5 +137,20 @@ export function useNewSessionRepoScmSnapshot(input: Readonly<{
 
     useFocusEffect(refreshSnapshot);
 
-    return snapshot;
+    React.useEffect(() => {
+        if (!fetchEnabled || input.enrichWorktrees === false || !enrichmentSource || enrichmentSource.target !== target) return;
+        const worktreePaths = enrichmentSource.snapshot.repo.worktrees?.map(worktree => worktree.path) ?? [];
+        if (worktreePaths.length === 0) return;
+        let cancelled = false;
+        void scmRepositoryService.fetchWorktreesEnrichment({ ...enrichmentSource.target, worktreePaths }).then(entries => {
+            if (cancelled || !entries) return;
+            setEnriched({
+                source: enrichmentSource.snapshot,
+                snapshot: mergeWorktreesEnrichmentIntoSnapshot(enrichmentSource.snapshot, entries),
+            });
+        });
+        return () => { cancelled = true; };
+    }, [enrichmentSource, fetchEnabled, input.enrichWorktrees, target]);
+
+    return enriched?.source === snapshot ? enriched.snapshot : snapshot;
 }

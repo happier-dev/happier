@@ -142,6 +142,29 @@ describe('Temporary computer eligibility', () => {
         await hook.unmount();
     });
 
+    it('loads artifacts only while the docked composer needs this projection', async () => {
+        const listArtifacts = vi.fn(async () => ({ artifacts: [] }));
+        boundary.listArtifactsByEndpoint.set(profile.serverUrl, listArtifacts);
+        const hook = await renderHook(({ enabled }: { enabled: boolean }) => useTemporaryComputerAvailability({
+            serverId: profile.id,
+            accountScope: { serverId: profile.id, accountId: 'account-a' },
+            profile,
+            interactive: true,
+            enabled,
+        }), { initialProps: { enabled: false } });
+        try {
+            expect(listArtifacts).not.toHaveBeenCalled();
+            await hook.rerender({ enabled: true });
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({
+                status: 'unavailable', reason: 'artifact_unavailable',
+            }));
+            await hook.rerender({ enabled: false });
+            expect(listArtifacts).toHaveBeenCalledTimes(1);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('fails closed without reading artifacts when the Account scope belongs to another Home', async () => {
         boundary.observedScopes.length = 0;
         const listArtifacts = vi.fn(async () => ({ artifacts: [] }));
