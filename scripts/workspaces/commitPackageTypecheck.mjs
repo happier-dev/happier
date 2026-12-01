@@ -53,6 +53,7 @@ import { COMMIT_GATE_EXIT } from './commitGate.mjs';
 import { collectPackageBuildOutputTargets } from '../../packages/cli-common/packageBuildOutputTargets.mjs';
 
 const EXACT_DECLARATION_DIRS = new Set(['packages/protocol', 'packages/plugin-sdk']);
+const TYPECHECK_INCOMPLETE_EXIT = 2;
 const BROAD_REPLAY_PATH = /^(?:(?:apps|packages|scripts)\/.*\.(?:[cm]?[jt]sx?|json)$|pnpm-(?:lock|workspace)\.yaml$|package\.json$|patches\/)/u;
 const COMPILER_INPUT = /\.(?:[cm]?[jt]sx?|json)$/u;
 /** App workspaces the rolling HEAD typecheck follows, one scope each. */
@@ -2105,12 +2106,12 @@ export async function runRollingVerdictRound({ scopes, head, recorded, run, log,
       // Recover a temporary refusal once after the other scopes have had their turn.
       // A newer HEAD gets its own fresh pass. A persistent failure leaves the last
       // judgment intact and relies on the next commit kick, without a retry loop.
-      if (status === COMMIT_GATE_EXIT.unavailable && !recovery) {
+      if ((status === COMMIT_GATE_EXIT.unavailable || status === TYPECHECK_INCOMPLETE_EXIT) && !recovery) {
         deferred.set(scope, current);
         log(`[rolling-head-typecheck] ${scope} pass exit=${status} recorded nothing; deferring to a recovery pass`);
         continue;
       }
-      log(`[rolling-head-typecheck] ${scope} pass exit=${status} recorded nothing; waiting for the next HEAD move`);
+      log(`[rolling-head-typecheck] ${scope} incomplete at ${current} (exit=${status}); last judged verdict remains ${before || 'unset'}`);
       stalled.add(`${scope}@${current}`);
       onStalled?.({ scope, head: current, status });
     }
@@ -2183,8 +2184,10 @@ async function rolling(repo) {
         }
         const stalled = await runRollingVerdictRound({
           scopes, head, recorded, log: console.error, drainExact: () => drainCommitGateReports({ repo }),
-          onStalled: ({ scope, head: current, status }) => postRollingStall(repo, current,
-            `Rolling ${scope} verdict stalled`, rollingStallDetail(state, scope, current, status)),
+          onStalled: ({ scope, head: current, status }) => {
+            appendFileSync(join(state, 'verdicts.log'), `${new Date().toISOString()} ROLLING-STALLED scope=${scope} head=${current} status=${status}\n`);
+            postRollingStall(repo, current, `Rolling ${scope} verdict stalled`, rollingStallDetail(state, scope, current, status));
+          },
           run: async (scope, before, current) => {
             if (scope === BROAD_SCOPE) return rollingBroadReport({ repo, recorded: before, head: current });
             ensureWorktree(repo, worktree);
@@ -2272,7 +2275,7 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
       ? await attributeRollingRange(options) : await rollingHeadTypecheckPass({ ...options, attribute: false });
     if (!result) return 0;
     console.log(`[rolling-head-typecheck] ${result.scope} ${result.base.slice(0, 11)}..${result.head.slice(0, 11)} packages=${result.packages.length} attributions=${result.attributions.map(entry => `${entry.commit.slice(0, 11)}:${entry.rows.length}`).join(',') || 'none'}`);
-    return result.failures.length ? 2 : 0;
+    return result.failures.length ? TYPECHECK_INCOMPLETE_EXIT : 0;
   }
   const admitted = argv.includes('--compiler-admitted') && process.env.HAPPIER_COMMIT_TYPECHECK_REQUEST;
   if (admitted) {

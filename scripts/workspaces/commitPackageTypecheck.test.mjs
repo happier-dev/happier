@@ -666,6 +666,25 @@ test('a temporary broad refusal retries after other pending scopes without movin
   assert.deepEqual(stalled, []);
 });
 
+test('an incomplete packages pass retries the same HEAD when the worker recovers', async () => {
+  let checkpoint = 'base';
+  const attempts = [];
+  const stalls = [];
+  await runRollingVerdictRound({
+    scopes: ['packages'], head: () => 'target', recorded: () => checkpoint,
+    log: () => {}, onStalled: stall => stalls.push(stall),
+    run: async (scope, base, current) => {
+      attempts.push([scope, base, current]);
+      if (attempts.length === 1) return 2;
+      checkpoint = current;
+      return 0;
+    },
+  });
+  assert.deepEqual(attempts, [['packages', 'base', 'target'], ['packages', 'base', 'target']]);
+  assert.equal(checkpoint, 'target');
+  assert.deepEqual(stalls, []);
+});
+
 test('a persistent broad refusal preserves the last verdict and yields after recovery', async () => {
   const calls = [];
   const stalled = [];
