@@ -111,6 +111,7 @@ export function createProviderRuntimeStateStore(input: Readonly<{
   const path = resolveProviderRuntimeStatePath(input.happyHomeDir);
   const writeJsonAtomic = input.writeJsonAtomic ?? canonicalWriteJsonAtomic;
   let memory: ProviderRuntimeStateFileV1 | undefined;
+  let durableVersion: string | undefined;
   let tail: Promise<void> = Promise.resolve();
 
   function enqueue<T>(operation: () => Promise<T>): Promise<T> {
@@ -124,8 +125,8 @@ export function createProviderRuntimeStateStore(input: Readonly<{
    * file, so in-process serialization alone would let a whole-file write
    * overwrite records the other process persisted. Mutations run under the
    * canonical owner-file lock and re-read the file inside it, so every
-   * transform or read sees the other writer's committed records instead of
-   * this store's private memory, preserving only its transient activity.
+   * transform sees the other writer's committed records instead of this
+   * store's private memory, preserving only its transient activity.
    */
   async function mutateLocked<T>(mutation: () => Promise<T>): Promise<T> {
     await ensurePrivateParent(path);
@@ -136,11 +137,26 @@ export function createProviderRuntimeStateStore(input: Readonly<{
       errorCode: 'provider_runtime_state_lock_timeout',
     }, async () => {
       const live = memory;
+      const version = await readDurableVersion();
       memory = undefined;
       const durable = await loadUnlocked();
       memory = live ? withLiveEndpointActivity(durable, live) : durable;
+      durableVersion = version;
       return await mutation();
     });
+  }
+
+  async function readDurableVersion(): Promise<string | undefined> {
+    try {
+      const file = await lstat(path, { bigint: true });
+      if (!file.isFile()) return undefined;
+      // Canonical writers replace the file atomically. Timestamps also
+      // invalidate the snapshot when an operator edits the file in place.
+      return `${file.dev}:${file.ino}:${file.mtimeNs}:${file.ctimeNs}:${file.size}`;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing';
+      throw error;
+    }
   }
 
   function diagnostic(reason: ProviderRuntimeStateParseFailureReasonV1): void {
@@ -193,12 +209,27 @@ export function createProviderRuntimeStateStore(input: Readonly<{
     await writeJsonAtomic(path, durable);
     if (process.platform !== 'win32') await chmod(path, 0o600).catch(() => {});
     memory = parsed;
+    // The durable write already succeeded. An unavailable stat leaves the
+    // next read on the ordinary refresh path.
+    durableVersion = await readDurableVersion().catch(() => undefined);
     return memory;
   }
 
   return {
     path,
-    read: () => enqueue(async () => await mutateLocked(async () => cloneState(await loadUnlocked()))),
+    read: () => enqueue(async () => {
+      if (memory && durableVersion !== undefined) {
+        const parent = await lstat(dirname(path)).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return undefined;
+          throw error;
+        });
+        if (parent?.isDirectory() && (process.platform === 'win32' || (parent.mode & 0o777) === 0o700)
+          && await readDurableVersion() === durableVersion) {
+          return cloneState(memory);
+        }
+      }
+      return await mutateLocked(async () => cloneState(await loadUnlocked()));
+    }),
     updateTransientEndpointHealth: (transform, options = {}) => enqueue(async () => {
       const apply = async (): Promise<void> => {
         const current = await loadUnlocked();
@@ -206,6 +237,9 @@ export function createProviderRuntimeStateStore(input: Readonly<{
           await transform(structuredClone(current.endpointHealth)),
         );
         memory = { ...current, endpointHealth };
+        // A transient transform may also change the probe's local bookkeeping.
+        // Rebuild the read projection from durable facts and checking activity.
+        durableVersion = undefined;
       };
       if (options.refreshDurable) {
         await mutateLocked(apply);

@@ -17,6 +17,11 @@ import {
   resolveProviderRuntimeStatePath,
 } from './store';
 
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, readFile: vi.fn(actual.readFile) };
+});
+
 const tempDirs: string[] = [];
 
 async function tempHome(): Promise<string> {
@@ -66,6 +71,11 @@ describe('provider runtime-state store', () => {
     await reader.read();
     await writer.update(() => fileWithEndpoint());
     await expect(reader.read()).resolves.toEqual(fileWithEndpoint());
+    const settledReadStart = vi.mocked(readFile).mock.calls.length;
+    await expect(reader.read()).resolves.toEqual(fileWithEndpoint());
+    await expect(reader.read()).resolves.toEqual(fileWithEndpoint());
+    expect(vi.mocked(readFile).mock.calls.slice(settledReadStart)
+      .filter(([path]) => path === reader.path)).toHaveLength(0);
     await reader.updateTransientEndpointHealth((records) => records.map((record) => ({
       ...record, state: { ...record.state, activity: 'checking' as const },
     })));
