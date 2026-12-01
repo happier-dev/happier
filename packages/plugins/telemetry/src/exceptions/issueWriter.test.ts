@@ -385,6 +385,8 @@ describe('native exception issue writer on the collector', () => {
         regressed: true,
         count: 4,
         lastServiceVersion: 'build-2',
+        // The resolution it came back from stays, so the issue can say "came back after it was resolved in build-2".
+        resolution: { version: 'build-2', priorVersions: ['build-1'] },
       });
       expect(f.published.at(-1)).toMatchObject({
         phase: 'open',

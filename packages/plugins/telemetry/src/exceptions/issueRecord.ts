@@ -176,12 +176,9 @@ export function regressExceptionIssue(
   group: CaptureExceptionGroup,
   now: number,
 ): ExceptionIssueRecord {
-  const { resolution: _resolution, ...rest } = refreshExceptionIssue(
-    record,
-    group,
-    now,
-  );
-  return { ...rest, status: 'open', regressed: true };
+  // The resolution it came back from stays on the reopened issue: it is what "came back after it was resolved in
+  // v1.42" and the Resolved in tile say. A later Resolve replaces it; Reopen and Ignore clear it.
+  return { ...refreshExceptionIssue(record, group, now), status: 'open', regressed: true };
 }
 
 export function transitionExceptionIssue(
