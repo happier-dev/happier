@@ -248,6 +248,29 @@ describe('PRs & Issues table columns', () => {
     await expect(fixture.getByText('Working')).resolves.toBeDefined();
     await expect(fixture.getByText('· Writing a regression test')).resolves.toBeDefined();
   });
+  it('ends a PRs & Issues list row with its Signal when nothing louder needs the reader (lab p7Issues/inboxp)', async () => {
+    const row = {
+      key: 'happier.telemetry/exceptions|exception|personal|e1',
+      entryRef: { source: { pluginId: 'happier.telemetry', sourceId: 'exceptions' }, kindId: 'exception', collisionScope: 'personal', entryId: 'e1' },
+      title: 'TypeError: Cannot read properties of undefined', scopeLabel: 'billing-api',
+      detail: null, tone: 'neutral', detailKind: null, authorLabel: null, designation: null,
+      lifecyclePresentation: 'active', activityAtMs: null, pinned: false, materialized: true, sourceInstanceId: null,
+      kindId: 'exception', lifecycleLabel: 'Regressed', observedAtMs: 1_000, stale: false,
+    } as unknown as TriageListDisplayRowV1;
+    const item: TriageListItemV1 = { key: row.key, row, group: 'everythingElse', statusGroup: 'everythingElse', summary: null,
+      signal: { label: 'Regressed', tone: 'danger' }, agent: null };
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+      fixture = await createPluginUiTestkit({ identity: { instanceId: 'pr-signal', mountNonce: 'pr-signal' },
+        authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+        surface: defineUiSurface(() => <>{useTriageListAnatomyV1({}).listFact?.(item)}</>),
+        surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(), handlers: {},
+      });
+    });
+    mounted.push(fixture);
+    await expect(fixture.getByText('Regressed')).resolves.toBeDefined();
+  });
+
   it('declares PRs & Issues fact slots even before any row fills them', async () => {
     const anatomy = await readAnatomy({});
     expect(anatomy.agent).toBeDefined();

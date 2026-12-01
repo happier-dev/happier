@@ -168,15 +168,12 @@ function LinkedWorkbenchPage({ context, target, display, place, root }: Readonly
   if (linked.status === 'loading') return <LoadingState layout="line" rows={1} />;
   if (linked.status === 'unavailable') {
     if (stopped && target.kind === 'worktree' && target.source.kind === 'service') {
-      // The database lives only while its dev server runs: say so once, and offer that service's own Start.
+      // The database lives only while its dev server runs: say so once, and offer that service's own Start. A
+      // worktree target's address carries no display name, so the state names the dev server by its role.
       const source = target.source;
       return <SurfaceState kind="unavailable" icon="database" size="page"
-        title={display?.origin
-          ? t('plugins.database.serviceStopped.title', '{service} is stopped', { service: display.origin })
-          : t('plugins.database.serviceStopped.titleUnnamed', 'The dev server for this database is stopped')}
-        description={display?.label && display.origin
-          ? t('plugins.database.serviceStopped.body', '{name} opens here again as soon as {service} runs.', { name: display.label, service: display.origin })
-          : t('plugins.database.serviceStopped.bodyUnnamed', 'The database opens here again as soon as its dev server runs.')}
+        title={t('plugins.database.serviceStopped.titleUnnamed', 'The dev server for this database is stopped')}
+        description={t('plugins.database.serviceStopped.bodyUnnamed', 'The database opens here again as soon as its dev server runs.')}
         body={host?.renderWorktreeServiceStart
           ? <Stack align="center">{host.renderWorktreeServiceStart({ ...target, source })}</Stack>
           : undefined} />;

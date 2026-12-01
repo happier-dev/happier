@@ -15,7 +15,7 @@ import {
 import { REVIEW_TRIAGE_SOURCE_V1, reviewTriageLocalRefV1, type TriagePullRequestStatusV1 } from '@happier-dev/triage-protocol/v1';
 
 import type { TriageListLaneV1, TriageListRowV1 } from '../../projection/listWindow.js';
-import { projectTriageDetailHeaderV1, readTriageDetailAttentionReasonV1, readTriageDetailContextLineV1 } from './header.js';
+import { projectTriageDetailHeaderV1, readTriageDetailAttentionReasonV1, readTriageDetailContextLineV1, readTriageDetailLeadV1 } from './header.js';
 
 /**
  * The common header's own boundary.
@@ -264,11 +264,11 @@ describe('the change request cells', () => {
 
     const project = (input: Readonly<{ kindId?: string; pullRequestStatus?: TriagePullRequestStatusV1 | null;
         presentation?: 'active' | 'resolved' | 'closed'; attention?: TriageListRowV1['attention']; reading?: boolean;
-        entryRef?: TriageListRowV1['entryRef'] }>) => {
+        entryRef?: TriageListRowV1['entryRef']; facts?: NonNullable<Parameters<typeof testkitSnapshot>[0]>['facts'] }>) => {
         const base = row();
         const outcome = testkitPresentOutcome({
             locator: testkitLocator(),
-            snapshot: testkitSnapshot({ title: 'Fix the parser',
+            snapshot: testkitSnapshot({ title: 'Fix the parser', ...(input.facts === undefined ? {} : { facts: input.facts }),
                 state: { presentation: input.presentation ?? 'active', nativeLabel: input.presentation === 'resolved' ? 'Merged' : 'Open' } }),
             viewer: testkitViewer(),
         });
@@ -313,6 +313,15 @@ describe('the change request cells', () => {
         const review = { source: REVIEW_TRIAGE_SOURCE_V1, ...reviewTriageLocalRefV1('review-1') };
         const decision = { level: 'required', fromSourceInstanceId: INSTANCE, reasonId: 'review_needs_you', reasonLabel: 'Needs your decision' } as const;
         expect(readTriageDetailAttentionReasonV1(project({ entryRef: review, attention: decision }))?.reasonLabel).toBe('Needs your decision');
+    });
+
+    it('leads with the source\'s own speaking status when no reason does (lab p7Issues/issue "Regressed")', () => {
+        const regressed = { id: 'regressed', importance: 'primary', value: { kind: 'status', value: 'Regressed', tone: 'danger' } } as const;
+        expect(readTriageDetailLeadV1(project({ kindId: 'issue', facts: [regressed] }))).toEqual({ text: 'Regressed', tone: 'danger' });
+        // A reason that adds information still leads; a quiet status stays in the facts.
+        expect(readTriageDetailLeadV1(project({ kindId: 'issue', facts: [regressed], attention: REVIEW_REQUESTED }))?.text).toBe('Review requested');
+        const quiet = { ...regressed, value: { ...regressed.value, value: 'Open', tone: 'neutral' } } as const;
+        expect(readTriageDetailLeadV1(project({ kindId: 'issue', facts: [quiet] }))).toBeNull();
     });
 
     it('stays silent for a reason the header already says or the list alone carries', () => {

@@ -158,8 +158,9 @@ function observation(
         : {}),
       // Counts cover the collector's retained window, so they are approximate totals.
       facts: [
+        // A failure that came back after it was resolved: the row's Signal and the detail's lead, in the failure tone.
         ...(record.regressed ? [{ id: 'regressed', importance: 'primary' as const,
-          value: { kind: 'status' as const, value: 'Regressed', tone: 'warning' as const } }] : []),
+          value: { kind: 'status' as const, value: 'Regressed', tone: 'danger' as const } }] : []),
         ...(record.topFrame ? [{ id: 'culprit', importance: 'primary' as const, value: { kind: 'text' as const, value: record.topFrame } }] : []),
         { id: 'events', importance: 'secondary' as const,
           value: { kind: 'number' as const, value: record.count, format: 'compact' as const, approximate: true as const } },

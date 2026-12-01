@@ -185,8 +185,9 @@ const DetailsPaneSlotBodyView = React.memo(function DetailsPaneSlotBodyView(prop
                     // facts line (lab c7 detail), the same title its pushed form shows on a phone. A companion
                     // names a tool beside the page (Logs, Session), so it keeps the pane's own header size.
                     {...(props.frame.companion ? {} : { size: 'large' as const })}
-                    // The name wraps rather than cuts off the words that tell two entries apart (lab c7).
-                    titleNumberOfLines={2}
+                    // The name wraps rather than cuts off the words that tell two entries apart (lab c7). Beside a
+                    // list it keeps two lines; a phone sheet is the whole page, so it wraps whole (lab p7Issues/issuep).
+                    titleNumberOfLines={phone ? null : 2}
                     title={props.frame.title}
                     {...(props.frame.titlePresentation === 'crumb' ? { titleTextStyle: styles.crumbTitle } : {})}
                     {...(body?.subtitleLeading === undefined && typeof props.frame.subtitle !== 'object' && props.frame.subtitleAttention === undefined

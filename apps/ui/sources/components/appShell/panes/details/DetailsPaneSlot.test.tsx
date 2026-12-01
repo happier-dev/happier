@@ -195,6 +195,10 @@ describe('DetailsPaneSlotHost (the page details pane a plugin DetailsPane render
         expect(header!.findAll(node => node.props.testID === 'execution-origin').length).toBeGreaterThan(0);
         expect(header!.findAll(node => node.props.testID === 'entry-pane.header.close').length).toBeGreaterThan(0);
         expect(screen.findByTestId('app-stack-header-actions')).toBeNull();
+        // The sheet is the whole page: the name wraps whole instead of cutting off what tells two entries apart.
+        const titles = header!.findAll(node => node.props.children === 'Entry #2481');
+        expect(titles.length).toBeGreaterThan(0);
+        expect(titles.every(node => node.props.numberOfLines === undefined)).toBe(true);
 
         setDetailOpen(false);
         expect(screen.findByTestId('entry-pane.header')).toBeNull();

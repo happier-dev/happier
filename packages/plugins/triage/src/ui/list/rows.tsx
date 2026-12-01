@@ -642,6 +642,11 @@ export function useTriageListAnatomyV1(input: Readonly<{
       );
       return <Icon name={mark.name} size="small" tone={mark.tone} />;
     };
+    const signalStatus = (item: TriageListItemV1) => {
+      const mark = item.signal === null ? null : readTriageSignalCellMarkV1(item.signal.tone);
+      return mark === null || item.signal === null ? null
+        : <Status presentation="inline" tone={mark.tone} indicator={mark.marked} pulsing={mark.live} label={item.signal.label} />;
+    };
     const agent = (item: TriageListItemV1) => {
       if (item.agent === null) return null;
       const mark = readTriageAgentCellMarkV1(item.agent);
@@ -776,10 +781,11 @@ export function useTriageListAnatomyV1(input: Readonly<{
           tone="warning" value={row.detail} numberOfLines={1} />;
       } } : {}),
       ...(withSignal ? {
+        // The list row has no Signal column: it ends its line with the same status (lab p7Issues/inboxp
+        // "Regressed"), unless the row's reason already speaks there.
+        listFact: signalStatus,
         signal: (item: TriageListItemV1) => {
-          const mark = item.signal === null ? null : readTriageSignalCellMarkV1(item.signal.tone);
-          const signal = mark === null || item.signal === null ? null
-            : <Status presentation="inline" tone={mark.tone} indicator={mark.marked} pulsing={mark.live} label={item.signal.label} />;
+          const signal = signalStatus(item);
           return item.row.preview === undefined ? signal : (
             <Stack gap="xsmall">
               {signal}

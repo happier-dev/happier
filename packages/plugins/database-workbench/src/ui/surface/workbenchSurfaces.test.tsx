@@ -574,7 +574,8 @@ describe('Database workbench surfaces', () => {
           } }}>
         {renderPage(context)}
       </PluginUiHostPresentationScope>,
-      subPath: encodeWorkbenchRootSubPath(target, { engine: 'postgresql', label: 'capture · DATABASE_URL', origin: 'capture' }),
+      // A worktree target's address carries no display facts (`encodeWorkbenchPageSubPath`).
+      subPath: encodeWorkbenchRootSubPath(target),
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
         pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
@@ -582,7 +583,7 @@ describe('Database workbench surfaces', () => {
     });
     try {
       await fixture.findByRole('button', { name: 'Start' });
-      expect(await fixture.getByText('capture is stopped')).toBeTruthy();
+      expect(await fixture.getByText('The dev server for this database is stopped')).toBeTruthy();
       expect(document.body.textContent).not.toContain('database_service_stopped');
       expect(document.body.textContent).not.toContain('Something went wrong');
       await fixture.press(await fixture.findByRole('button', { name: 'Start' }));

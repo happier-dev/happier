@@ -98,7 +98,7 @@ import { TriagePullRequestReviewChooser } from '../header/PullRequestReviewChoos
 import type { TriageActionTargetV1 } from '../state/actionTarget.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import { presentInternalTaskReadFailure } from '../../internalTasks/readFailure.js';
-import { projectTriageDetailHeaderV1, readTriageDetailReadingLineV1, readTriageDetailAttentionReasonV1, readTriageDetailContextSegmentsV1, type TriageDetailHeaderV1 } from './header.js';
+import { projectTriageDetailHeaderV1, readTriageDetailReadingLineV1, readTriageDetailLeadV1, readTriageDetailContextSegmentsV1, type TriageDetailHeaderV1 } from './header.js';
 import { TriageDetailHeaderFacts } from './headerFacts.js';
 import {
   readTriageSourceDetailContributionV1,
@@ -763,13 +763,14 @@ export function renderTriageDetailHeaderV1(input: Readonly<{
 }>): CollectionDetailHeader {
   // Separate facts, so the host header wraps between them and never inside an address or a branch name.
   const subtitle = readTriageDetailContextSegmentsV1(input.header, input.text, input);
-  // A reason that adds information leads the line as one word with its dot (owner decision 4, polish-1130).
-  const reason = readTriageDetailAttentionReasonV1(input.header);
+  // A reason that adds information, else the source's speaking status, leads the line as one word with its dot
+  // (owner decision 4, polish-1130; lab p7Issues/issue).
+  const lead = readTriageDetailLeadV1(input.header);
   return {
     title: input.header.title,
     ...(input.header.breadcrumb === null ? {} : { breadcrumb: input.header.breadcrumb }),
     leading: <TriageDetailKindMark header={input.header} />,
-    ...(reason === null ? {} : { subtitleAttention: { text: reason.reasonLabel, tone: reason.danger ? 'danger' as const : 'attention' as const } }),
+    ...(lead === null ? {} : { subtitleAttention: lead }),
     ...(subtitle.length === 0 ? {} : {
       subtitle,
       subtitleLeading: <TriageSourceMark source={{ pluginId: input.header.sourcePluginId }} />,

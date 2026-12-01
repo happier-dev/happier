@@ -147,13 +147,22 @@ export function readTriageListGroupV1(input: Readonly<{
 
 const NO_AGENT_STATES: readonly TriageAgentStateV1[] = Object.freeze([]);
 
-function readSignal(row: TriageListRowV1 | null, locale: string): TriageListRowSignalV1 | null {
-  const facts = row?.content?.outcome.snapshot.facts ?? [];
-  for (const fact of facts) {
+type TriageSnapshotFactsV1 = NonNullable<TriageListRowV1['content']>['outcome']['snapshot']['facts'];
+
+/** The source's own primary status fact ("Regressed"): the list's Signal and the detail's lead read it here. */
+export function readTriageSourceStatusSignalV1(facts: TriageSnapshotFactsV1 | undefined): TriageListRowSignalV1 | null {
+  for (const fact of facts ?? []) {
     if (fact.importance === 'primary' && fact.value.kind === 'status') {
       return { label: fact.value.value, tone: fact.value.tone };
     }
   }
+  return null;
+}
+
+function readSignal(row: TriageListRowV1 | null, locale: string): TriageListRowSignalV1 | null {
+  const facts = row?.content?.outcome.snapshot.facts ?? [];
+  const status = readTriageSourceStatusSignalV1(facts);
+  if (status !== null) return status;
   // Identity text (entry number, repository) already has its own columns. Source-declared impact and
   // supplementary text (such as labels) carry the remaining useful signal without parsing source ids.
   const fields = projectTriageDetailFieldsV1(facts);

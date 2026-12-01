@@ -685,10 +685,13 @@ function ExceptionWrites({
   data,
   issueId,
   serverId,
+  header = false,
 }: Readonly<{
   data: ExceptionDetailDataV1;
   issueId: string;
   serverId: string;
+  /** Offer the lifecycle's next write (Resolve, Reopen, Stop ignoring) to the entry header (lab p7Issues/issue). */
+  header?: boolean;
 }>): React.ReactElement {
   const writes = React.useMemo((): readonly TriageSourceWriteV1[] => {
     const write = (
@@ -720,7 +723,8 @@ function ExceptionWrites({
       return [write('reopen', 'Reopen', 'Reopened')];
     return [write('unignore', 'Stop ignoring', 'No longer ignored')];
   }, [data.environmentId, data.status, issueId, serverId]);
-  return <TriageSourceWrites writes={writes} sourceName="Happier" />;
+  return <TriageSourceWrites writes={writes} sourceName="Happier"
+    {...(header ? { headerWrite: writes[0]!.id } : {})} />;
 }
 
 /* -------------------------------------------------------------- detail body */
@@ -793,11 +797,16 @@ function ExceptionDetailBody({
       ),
   };
 
+  const panel = input.panel ?? 'overview';
   return (
     <Screen safeArea>
+      {/* The header's own write: Resolve beside Investigate, one press. The actions panel keeps every write. */}
+      {panel === 'actions' || address === null ? null : (
+        <ExceptionWrites data={data} issueId={input.observation.entryRef.entryId} serverId={address.serverId} header />
+      )}
       <TriageDetailPanel
         scrollOwner={input.panelScrollOwner}
-        panel={input.panel ?? 'overview'}
+        panel={panel}
         retention={PANEL_RETENTION}
         ariaLabel={text(
           'plugins.telemetry.exceptions.tabsLabel',

@@ -12,6 +12,7 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import { PluginUiHostPresentationScope, type PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import { TriageDetailSurfaceInputV1Schema } from '@happier-dev/triage-protocol/v1';
+import { TriageEvidenceDisclosureProvider, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -238,6 +239,31 @@ const collectorRead = (input: Record<string, unknown>, localId: string): Promise
 };
 
 describe('the Happier exception detail', () => {
+  it('offers Resolve to the entry header from every panel but the actions panel, which keeps all writes (lab p7Issues/issue)', async () => {
+    const offered: (TriageDetailPrimaryWriteV1 | null)[] = [];
+    const disclosure = { available: false, disclose: async () => ({ kind: 'inert' as const }),
+      primaryWrite: { offer: (write: TriageDetailPrimaryWriteV1 | null) => { offered.push(write); } } };
+    const framed = (context: Parameters<typeof renderSurface>[0]) => (
+      <TriageEvidenceDisclosureProvider disclosure={disclosure}>{renderSurface(context) as ReactNode}</TriageEvidenceDisclosureProvider>
+    );
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+      fixture = await createPluginUiTestkit({
+        identity: { instanceId: 'telemetry-exception-header', mountNonce: 'mount-h' },
+        authorPlugin: { id: 'happier.telemetry', version: '0.0.0' },
+        surface: framed,
+        surfaceContext: createSurfaceContextFixture({ locale: 'en-GB', accountScope: { serverId: 'home-1', accountId: 'account-1' } }),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        launchInput: await detailInput(false) as unknown as JsonValue,
+        handlers: { executeAction: async ({ input }) => await okRead(input as Record<string, unknown>) },
+      });
+    });
+    mounted.push(fixture);
+    const last = offered.at(-1);
+    expect(last?.title).toBe('Resolve');
+    expect(last?.actionRef).toBeDefined();
+  });
+
   it('states the spread from the exact read and reads the trend and Requests affected once from the collector', async () => {
     const { page, calls } = await mount(
       (await detailInput(false, 'overview')) as unknown as JsonValue,

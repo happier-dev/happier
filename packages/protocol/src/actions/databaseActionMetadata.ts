@@ -204,10 +204,15 @@ const databaseActionDeclarations = {
     [database.TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1]: { ...read, title: 'Compare retained deployment windows' },
     [database.TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1]: { ...read, title: 'Read regression check time' },
     [database.TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1]: { ...read, title: 'Read exception occurrences' },
-    // Native issue lifecycle edits go to the collector's single issue writer.
+    // Native issue lifecycle edits go to the collector's single issue writer. A person's press of the labelled
+    // Resolve, Reopen or Ignore is the decision and each one undoes another, so only other callers confirm.
     [database.TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1]: {
-        ...write, title: 'Change an exception issue', placementBindings: ['secondary'],
-        confirmation: { title: 'Change this issue’s status?' },
+        ...write, title: 'Resolve, reopen or ignore an exception', placementBindings: ['secondary'],
+        confirmationWhen: { presentUserUi: false },
+        confirmation: {
+            title: 'Change this exception’s status?',
+            body: 'A resolved exception reopens when it comes back in a later release. An ignored one stays out of the inbox until someone stops ignoring it.',
+        },
     },
     [database.TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1]: {
         ...write, title: 'Refresh exception issues', placementBindings: [],

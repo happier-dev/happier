@@ -135,6 +135,9 @@ describe('built-in Happier exceptions Triage source', () => {
       ['c', 'closed', 'Ignored'],
       ['a', 'resolved', 'Resolved'],
     ]);
+    // The regression is the row's Signal, in the failure tone the lab draws (p7Issues/inbox "Regressed").
+    const regressed = rows[0]?.kind === 'present' ? rows[0].snapshot.facts?.find((fact) => fact.id === 'regressed') : undefined;
+    expect(regressed).toMatchObject({ importance: 'primary', value: { kind: 'status', value: 'Regressed', tone: 'danger' } });
   });
 
   it('adds Team-shared records with their owner-relative refs and reads one exactly; a revoked grant reads as absent', async () => {

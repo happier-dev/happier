@@ -29,6 +29,7 @@ import {
   type TriageSourceFailureV1,
 } from '@happier-dev/triage-protocol/v1';
 
+import { useTriageEvidenceDisclosure, type TriageDetailPrimaryWriteV1 } from './evidenceDisclosure.js';
 import { useTriagePostMutationCompletion } from './postMutation.js';
 import { TriageSourceReadFailureDetails } from './readFailure.js';
 
@@ -169,6 +170,7 @@ export function TriageSourceWrites({
   onSettled,
   children,
   renderControls = true,
+  headerWrite,
 }: Readonly<{
   writes: readonly TriageSourceWriteV1[];
   /** The provider's name, as the outcome line names it ("Sentry"). */
@@ -185,6 +187,12 @@ export function TriageSourceWrites({
     settle: (id: string, execution: SourceWriteExecution) => TriageSourceWriteSettlementV1 | null;
   }>) => React.ReactNode;
   renderControls?: boolean;
+  /**
+   * The id of the one write the entry header draws beside its actions (lab p7Issues/issue: Resolve beside
+   * Investigate). The group then offers it to the mounted detail header with its outcome line, and draws nothing in
+   * place; the source's own actions panel keeps a group without it.
+   */
+  headerWrite?: string;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const host = usePluginHostApi();
@@ -233,103 +241,138 @@ export function TriageSourceWrites({
     // A controller is per write id; its input is read at preparation, never captured.
   }, [writes.map((write) => write.id).join('\u001f'), settle]);
 
-  const values = { source: sourceName };
-  let notice: React.ReactNode = null;
   const settlement = last?.settlement;
   const transportFailure = settlement && 'transportFailure' in settlement ? settlement.transportFailure : undefined;
   const lastWrite =
     last === null ? undefined : writes.find((write) => write.id === last.id);
-  if (settlement?.kind === 'applied') {
-    notice = (
-      <Banner
-        tone="info"
-        title={
-          lastWrite?.appliedTitle === undefined
-            ? text(
-                'plugins.triage.sourceWrite.applied',
-                '{source} confirmed the change.',
-                values,
-              )
-            : lastWrite.appliedTitleKey === undefined
-              ? lastWrite.appliedTitle
-              : text(lastWrite.appliedTitleKey, lastWrite.appliedTitle)
-        }
-      />
-    );
-  } else if (settlement?.kind === 'approval') {
-    notice = (
-      <Banner
-        tone="neutral"
-        title={text(
-          'plugins.triage.sourceWrite.approval',
-          'Waiting for approval',
-        )}
-      />
-    );
-  } else if (settlement?.kind === 'refused') {
-    notice = (
-      <Banner
-        tone="warning"
-        title={text(
-          'plugins.triage.sourceWrite.refused',
-          '{source} did not accept this change.',
-          values,
-        )}
-      />
-    );
-  } else if (settlement?.kind === 'failed') {
-    const fallback = text(
-      'plugins.triage.sourceWrite.failed',
-      '{source} could not make this change.',
-      values,
-    );
-    notice = (
-      <Banner
-        tone="danger"
-        title={
-          settlement.failure === undefined
-            ? fallback
-            : describeTriageSourceFailureV1(settlement.failure, fallback, text)
-        }
-        {...(settlement.message === undefined
-          ? {}
-          : { description: settlement.message })}
-      />
-    );
-  } else if (settlement?.kind === 'uncertain') {
-    notice = (
-      <Banner
-        tone="warning"
-        title={text(
-          'plugins.triage.sourceWrite.uncertain',
-          '{source} may already have made this change.',
-          values,
-        )}
-        description={text(
-          'plugins.triage.sourceWrite.uncertain.description',
-          'Check it there before trying again.',
-        )}
-        {...(sourceUrl === undefined
-          ? {}
-          : {
-              action: (
-                <Button
-                  variant="secondary"
-                  size="small"
-                  title={text(
-                    'plugins.triage.sourceWrite.open',
-                    'Open in {source}',
-                    values,
-                  )}
-                  onPress={() => {
-                    void host.openExternalLink(sourceUrl);
-                  }}
-                />
-              ),
-            })}
-      />
-    );
-  }
+  // One element per outcome, so the header offer that carries it changes only when the outcome does.
+  const notice = React.useMemo((): React.ReactNode => {
+    const values = { source: sourceName };
+    let notice: React.ReactNode = null;
+    if (settlement?.kind === 'applied') {
+      notice = (
+        <Banner
+          tone="info"
+          title={
+            lastWrite?.appliedTitle === undefined
+              ? text(
+                  'plugins.triage.sourceWrite.applied',
+                  '{source} confirmed the change.',
+                  values,
+                )
+              : lastWrite.appliedTitleKey === undefined
+                ? lastWrite.appliedTitle
+                : text(lastWrite.appliedTitleKey, lastWrite.appliedTitle)
+          }
+        />
+      );
+    } else if (settlement?.kind === 'approval') {
+      notice = (
+        <Banner
+          tone="neutral"
+          title={text(
+            'plugins.triage.sourceWrite.approval',
+            'Waiting for approval',
+          )}
+        />
+      );
+    } else if (settlement?.kind === 'refused') {
+      notice = (
+        <Banner
+          tone="warning"
+          title={text(
+            'plugins.triage.sourceWrite.refused',
+            '{source} did not accept this change.',
+            values,
+          )}
+        />
+      );
+    } else if (settlement?.kind === 'failed') {
+      const fallback = text(
+        'plugins.triage.sourceWrite.failed',
+        '{source} could not make this change.',
+        values,
+      );
+      notice = (
+        <Banner
+          tone="danger"
+          title={
+            settlement.failure === undefined
+              ? fallback
+              : describeTriageSourceFailureV1(settlement.failure, fallback, text)
+          }
+          {...(settlement.message === undefined
+            ? {}
+            : { description: settlement.message })}
+        />
+      );
+    } else if (settlement?.kind === 'uncertain') {
+      notice = (
+        <Banner
+          tone="warning"
+          title={text(
+            'plugins.triage.sourceWrite.uncertain',
+            '{source} may already have made this change.',
+            values,
+          )}
+          description={text(
+            'plugins.triage.sourceWrite.uncertain.description',
+            'Check it there before trying again.',
+          )}
+          {...(sourceUrl === undefined
+            ? {}
+            : {
+                action: (
+                  <Button
+                    variant="secondary"
+                    size="small"
+                    title={text(
+                      'plugins.triage.sourceWrite.open',
+                      'Open in {source}',
+                      values,
+                    )}
+                    onPress={() => {
+                      void host.openExternalLink(sourceUrl);
+                    }}
+                  />
+                ),
+              })}
+        />
+      );
+    }
+    return notice;
+  }, [host, lastWrite, settlement, sourceName, sourceUrl, text]);
+
+  const offer = useTriageEvidenceDisclosure().primaryWrite?.offer;
+  const offered = headerWrite === undefined ? undefined : writes.find((write) => write.id === headerWrite);
+  const feedback = React.useMemo(() => notice === null && transportFailure === undefined ? undefined : (
+    <>
+      {notice}
+      {transportFailure === undefined ? null : <TriageSourceReadFailureDetails failures={[transportFailure]} />}
+    </>
+  ), [notice, transportFailure]);
+  const heldReason = held ? text('plugins.triage.sourceWrite.uncertain.description', 'Check it there before trying again.') : null;
+  const headerOffer = React.useMemo((): TriageDetailPrimaryWriteV1 | null => {
+    // The header is another plugin's mount, so only a fully named Action can travel there.
+    if (offered === undefined || typeof offered.action === 'string') return null;
+    const controller = controllers.get(offered.id);
+    return {
+      id: offered.id,
+      title: offered.titleKey === undefined ? offered.title : text(offered.titleKey, offered.title),
+      disabledReason: heldReason,
+      pending: false,
+      actionRef: offered.action,
+      ...(controller === undefined ? {} : { controllerFor: () => controller }),
+      ...(feedback === undefined ? {} : { feedback }),
+      execute: async () => {},
+    };
+  }, [controllers, feedback, heldReason, offered, text]);
+  React.useLayoutEffect(() => {
+    if (offer === undefined || headerWrite === undefined) return undefined;
+    offer(headerOffer);
+    return () => { offer(null); };
+  }, [headerOffer, headerWrite, offer]);
+  if (headerWrite !== undefined && offer !== undefined) return <>{children?.({ held, settle, controls: null })}</>;
 
   // The writes are operations beside the entry, side by side (lab c4 Resolve), never bars across the pane.
   const controls = writes.length === 0 ? null : (

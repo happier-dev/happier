@@ -15,6 +15,7 @@ import { projectPullRequestStatusFactsV1, type PullRequestStatusFactsV1 } from '
 
 import type { ProjectedObservationV1 } from '../../corpus/fold/projectedObservation.js';
 import type { TriageListLaneV1, TriageListRowV1 } from '../../projection/listWindow.js';
+import { readTriageSourceStatusSignalV1, type TriageListRowSignalV1 } from '../list/sections.js';
 import { projectTriageEntryDisplay, type TriageEntryDisplayTextV1, type TriageEntryDisplayV1 } from '../window/entryDisplay.js';
 
 /**
@@ -122,6 +123,8 @@ export type TriageDetailHeaderV1 = Readonly<{
    */
   pullRequestFacts: PullRequestStatusFactsV1 | null;
   sourceStatus?: TriageDetailSourceStatusV1;
+  /** The source's own primary status fact, the list's Signal ("Regressed"). */
+  sourceSignal: TriageListRowSignalV1 | null;
   /** The entry is a Review: its body is the shared Review summary, whose verdict sentence says what waits on the reader. */
   review: boolean;
 }>;
@@ -278,6 +281,7 @@ export function projectTriageDetailHeaderV1(
       : projectPullRequestStatusFactsV1(input.pullRequestStatus ?? null, readPullRequestLinkState(present?.snapshot.state.presentation),
         { reading: input.pullRequestStatusReading === true }),
     ...(input.sourceStatus === undefined ? {} : { sourceStatus: input.sourceStatus }),
+    sourceSignal: readTriageSourceStatusSignalV1(present?.snapshot.facts),
     review: isReviewTriageEntryRefV1(row.entryRef),
   });
 }
@@ -319,6 +323,20 @@ export function readTriageDetailContextSegmentsV1(
  */
 export function readTriageDetailAttentionReasonV1(header: TriageDetailHeaderV1): TriageDetailHeaderV1['attention'] {
   return header.attention?.slot === 'none' ? header.attention : null;
+}
+
+/**
+ * The one word with its dot that leads the meta line: a reason that adds information, else the source's own status
+ * when it speaks (lab p7Issues/issue "Regressed"). A quiet status stays with the entry's facts.
+ */
+export function readTriageDetailLeadV1(
+  header: TriageDetailHeaderV1,
+): Readonly<{ text: string; tone: 'danger' | 'attention' }> | null {
+  const reason = readTriageDetailAttentionReasonV1(header);
+  if (reason !== null) return { text: reason.reasonLabel, tone: reason.danger ? 'danger' : 'attention' };
+  const signal = header.sourceSignal;
+  if (signal === null || (signal.tone !== 'danger' && signal.tone !== 'warning')) return null;
+  return { text: signal.label, tone: signal.tone === 'danger' ? 'danger' : 'attention' };
 }
 
 /**
