@@ -3,7 +3,7 @@ import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionE
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { readPluginActionError, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
-import { DeploymentImageResolutionFailureV1Schema } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { DeploymentImageResolutionFailureV1Schema, type DeploymentNativeComposeFailureV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentImageV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBuildSupportV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
@@ -52,11 +52,12 @@ export type NativeComposeBuildDescription = Readonly<{
         toolVersion: string; physicalProjectName: string }>;
 }>;
 
-/** The native process boundary retains only a closed cause, never Bake's private output. */
+/** The native process boundary retains a closed cause and redacted failure excerpt, never unredacted output. */
 export class NativeComposeBakeFailure extends Error {
     readonly observedCause: Extract<DeploymentBuildSupportV1, { status: 'failed' }>['cause'];
     readonly diagnosticCode: string;
-    constructor(readonly exitCode: number, output: string, readonly effectAttempted?: true) {
+    constructor(readonly exitCode: number, output: string, readonly effectAttempted?: true,
+        readonly nativeCompose?: DeploymentNativeComposeFailureV1) {
         super('Native image build failed');
         const code = classifyNativeComposeFailure(output);
         this.diagnosticCode = code ?? 'native_build_failed';
@@ -274,9 +275,10 @@ export function createNativeComposeImagePreparation(input: Readonly<{
             const code = error.observedCause === 'runtime_platform_unsupported' ? 'build_platform_unsupported' : 'native_build_failed';
             const failureCause: ActionFailureCauseV1 = { phase: `deployment.native.build.${error.observedCause}`, errorClass: 'Error',
                 errorCode: error.diagnosticCode, httpStatus: null };
+            const details = { buildSupport, ...(error.nativeCompose ? { nativeCompose: error.nativeCompose } : {}) };
             throw new PluginError({ code, message: 'The native image build failed',
-                details: { buildSupport }, failureCause }, { cause: { ok: false, errorCode: code, error: code,
-                details: { buildSupport }, failureCause, ...(error.effectAttempted ? { effectAttempted: true } : {}) } });
+                details, failureCause }, { cause: { ok: false, errorCode: code, error: code,
+                details, failureCause, ...(error.effectAttempted ? { effectAttempted: true } : {}) } });
         }
     };
     return {

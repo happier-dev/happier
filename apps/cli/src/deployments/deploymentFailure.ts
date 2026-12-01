@@ -12,8 +12,9 @@ import { MachineNativeEffectAdmissionError } from '@/daemon/local/services/launc
 import { readPluginActionError, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { DeploymentSourceAdmissionFailureV1Schema, DeploymentReceiptFailureV1Schema,
     type DeploymentReceiptFailureV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
-import { DeploymentFailureRecoveryV1Schema, DeploymentImageResolutionFailureV1Schema, describeDeploymentImageResolutionFailureV1,
-    DEPLOYMENT_PULL_REQUEST_SOURCE_ACQUISITION_PHASE_V1, projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { DeploymentFailureRecoveryV1Schema, DeploymentImageResolutionFailureV1Schema, DeploymentNativeComposeFailureV1Schema,
+    describeDeploymentImageResolutionFailureV1, DEPLOYMENT_PULL_REQUEST_SOURCE_ACQUISITION_PHASE_V1,
+    projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { readDeploymentBackupMaintenanceFailureEvidenceV1 } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentBuildSupportV1Schema, DeploymentMissingRequiredSecretsV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
@@ -66,9 +67,12 @@ export function projectDeploymentReceiptFailure(result: ActionExecuteFailure,
     const sourceAdmission = DeploymentSourceAdmissionFailureV1Schema.safeParse(authorDetails);
     const validation = readDeploymentOutputValidation(result);
     const recovery = DeploymentFailureRecoveryV1Schema.safeParse(result.details).data;
+    const nativeCompose = recovery?.nativeCompose
+        ?? (isRecord(result.details) ? DeploymentNativeComposeFailureV1Schema.safeParse(result.details.nativeCompose).data : undefined);
     return DeploymentReceiptFailureV1Schema.parse(projectDeploymentFailureRecoveryV1({ code: result.errorCode,
         phase: phase.success ? phase.data : fallbackPhase,
         ...recovery,
+        ...(nativeCompose ? { nativeCompose } : {}),
         ...(validation ? { validation } : {}),
         ...(sourceAdmission.success ? { sourceAdmission: sourceAdmission.data } : {}),
         failureCause: result.failureCause ?? normalizeActionExecutorThrownError(result, `deployment.${fallbackPhase}`).failureCause,
@@ -168,8 +172,12 @@ function readAuthoredDeploymentFailure(errorCode: string, error: unknown, phase:
         ? DeploymentFailureRecoveryV1Schema.shape.statefulService.safeParse(reason.service).data : undefined;
     const buildSupport = (errorCode === 'build_platform_unsupported' || errorCode === 'native_build_failed')
         && isRecord(reason) ? DeploymentBuildSupportV1Schema.safeParse(reason.buildSupport).data : undefined;
+    const buildNativeCompose = (errorCode === 'build_platform_unsupported' || errorCode === 'native_build_failed')
+        && isRecord(reason) ? DeploymentNativeComposeFailureV1Schema.safeParse(reason.nativeCompose).data : undefined;
     const retainedDetails = commandRecovery
-        ?? (buildSupport?.status === 'failed' ? { buildSupport } : undefined)
+        ?? (buildSupport?.status === 'failed'
+            ? { buildSupport, ...(buildNativeCompose ? { nativeCompose: buildNativeCompose } : {}) }
+            : buildNativeCompose ? { nativeCompose: buildNativeCompose } : undefined)
         ?? (statefulService ? projectDeploymentFailureRecoveryV1({ statefulService }, errorCode) : undefined)
         ?? readDeploymentBackupMaintenanceFailureEvidenceV1(error)
         ?? (error instanceof MachineNativeEffectAdmissionError && error.code === errorCode ? error.details : undefined)

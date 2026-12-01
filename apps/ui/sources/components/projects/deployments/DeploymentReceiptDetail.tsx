@@ -362,11 +362,17 @@ export const DeploymentReceiptDetail = React.memo(
     const failureCode = failureCause?.errorCode ?? facts.failure?.code;
     const homeStorageUnavailable = deployment.state === 'failed'
       && failureCause?.errorCode === 'database_connection_unavailable' && failureCause.httpStatus === 503;
+    const nativeComposeCause = deployment.state === 'failed'
+      && facts.failure?.nativeCompose
+      && (facts.failure.code === 'native_build_failed' || Boolean(facts.failure.nativeCompose.stderrTail))
+      ? readNativeComposeFailureCauseLine(facts.failure.nativeCompose, facts.failure.code)
+      : null;
     const recordedCause = deployment.state !== 'failed' ? null
       : homeStorageUnavailable ? t('projects.deployments.receipt.homeStorageUnavailable')
-      : recovery && (facts.failure?.nativeActivation || recovery.nextAction.destination === 'registryCredentials') ? recovery.remedy
+      : nativeComposeCause
+      ?? (recovery && (facts.failure?.nativeActivation || recovery.nextAction.destination === 'registryCredentials') ? recovery.remedy
       : facts.failure ? resolveActionExecutionErrorMessage(facts.failure, recovery ? '' : (failureCode ?? ''))
-      : t('workflows.recovery.causeNotRecorded');
+      : t('workflows.recovery.causeNotRecorded'));
     const { deploy, teardown, promote, environmentId } = props;
     const mayDeploy = environmentValue?.environment.capabilities.deploy === true;
     const providerEnvironment = content.platform?.providerEnvironment.selection.kind;
@@ -1129,6 +1135,38 @@ function restorationLabel(
   if (restoration === 'outcome_unknown')
     return t('projects.deployments.stateUnknown');
   return null;
+}
+
+function readNativeComposeFailureCauseLine(
+  nativeCompose: NonNullable<NonNullable<DeploymentReceiptFactsV1['failure']>['nativeCompose']>,
+  code: string,
+): string | null {
+  const raw = nativeCompose.stderrTail?.trim() ?? '';
+  if (!raw) {
+    return code === 'native_build_failed' ? `Build exited with code ${nativeCompose.exitStatus}.` : null;
+  }
+  const lines = raw.split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
+  if (!lines.length) {
+    return code === 'native_build_failed' ? `Build exited with code ${nativeCompose.exitStatus}.` : null;
+  }
+  const isBoilerplate = (line: string) =>
+    /^-{3,}$/u.test(line)
+    || /^\d+\s*\|\s*/u.test(line)
+    || /^Dockerfile(?:\.[^:\s]*)?:\d+$/u.test(line)
+    || /^>\s*\[/u.test(line);
+  const stepOutput = [...lines].reverse().find(line => /^(?:#\d+\s+)?\d+(?:\.\d+)?\s+\S/u.test(line));
+  const errorLine = [...lines].reverse().find(line => /^(?:#\d+\s+)?ERROR:\s*\S/iu.test(line));
+  const fallbackLine = [...lines].reverse().find(line => !isBoilerplate(line)) ?? lines.at(-1)!;
+  const chosen = (stepOutput ?? errorLine ?? fallbackLine)
+    .replace(/^(?:#\d+\s+)?\d+(?:\.\d+)?\s+/u, '')
+    .trim();
+  if (!chosen) {
+    return code === 'native_build_failed' ? `Build exited with code ${nativeCompose.exitStatus}.` : null;
+  }
+  const concise = chosen.length > 240 ? `${chosen.slice(0, 239)}…` : chosen;
+  return /\bexit\s+(?:code|status)\b/iu.test(concise)
+    ? concise
+    : `${concise} (exit code ${nativeCompose.exitStatus})`;
 }
 
 const NO_IMAGES: readonly never[] = Object.freeze([]);

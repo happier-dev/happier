@@ -1009,13 +1009,13 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
             const nativeCompose = readNativeComposeCommandFailure(args, output.exitCode, stderr,
                 launch.secretRedactionLease?.redact);
             if (socketFailure) {
-                throw createActionExecuteFailureError(nativeCompose
+                throw createActionExecuteFailureError(nativeCompose && args[0] === 'compose'
                     ? { ...socketFailure, details: { ...socketFailure.details, nativeCompose } }
                     : socketFailure);
             }
             const nativeOutput = output.stdout + '\n' + stderr;
             if (isBuildCommand(args)) {
-                throw new NativeComposeBakeFailure(output.exitCode, nativeOutput, authority ? true : undefined);
+                throw new NativeComposeBakeFailure(output.exitCode, nativeOutput, authority ? true : undefined, nativeCompose);
             }
             const registryReference = registryInspect || args[0] === 'pull' ? args.at(-1) : undefined;
             const registryCause = registryReference ? readNativeComposeRegistryRateLimit(registryReference, nativeOutput) : undefined;

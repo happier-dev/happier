@@ -295,7 +295,7 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
                 const reason = options.bakeFailure === 'unsupportedPlatform'
                     ? 'no support for running processes with linux/arm64 platform, supported: linux/amd64'
                     : options.bakeFailure === 'execFormat' ? 'exec user process caused: exec format error' : 'process did not complete successfully: exit code: 2';
-                return { exitCode: 1, stdout: '', stderr: `${reason}\nprivate-registry-sentinel` };
+                return { exitCode: 1, stdout: '', stderr: `${reason}\nhttps://fixture-user:private-registry-sentinel@registry.example.test/check` };
             }
             if (options?.failureOutput && (options.failureOutput.command === 'bake'
                 ? request.args[0] === 'buildx' && request.args[1] === 'bake' && !request.args.includes('--print')

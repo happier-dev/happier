@@ -28,14 +28,20 @@ export function readNativeDockerSocketAccessFailure(
 /** Args contain the admitted Docker invocation, without the executable prefix. */
 export function readNativeComposeCommandFailure(args: readonly string[], exitStatus: number,
     stderr: string, redact?: (value: string) => string): DeploymentNativeComposeFailureV1 | undefined {
-    if (args[0] !== 'compose') return undefined;
-    // Our Compose global options precede the subcommand and each takes one argv element.
-    let index = 1;
-    while (args[index]?.startsWith('--')) index += 2;
-    const subcommand = args[index];
+    let subcommand: string | undefined;
+    if (args[0] === 'compose') {
+        // Our Compose global options precede the subcommand and each takes one argv element.
+        let index = 1;
+        while (args[index]?.startsWith('--')) index += 2;
+        subcommand = args[index];
+    } else if (args[0] === 'buildx' && (args[1] === 'build' || args[1] === 'bake')) {
+        subcommand = args[1];
+    } else {
+        return undefined;
+    }
     if (!subcommand || !/^[a-z][a-z-]*$/u.test(subcommand)) return undefined;
     // The version probe has no deployment inputs, so it can use the normal diagnostic redactor alone.
-    const output = redact || args[1] === 'version' ? stripVTControlCharacters(stderr) : '';
+    const output = redact || (args[0] === 'compose' && args[1] === 'version') ? stripVTControlCharacters(stderr) : '';
     const stderrTail = trimBugReportTextToMaxBytes(redactBugReportSensitiveText(redact?.(output) ?? output).trim(),
         MAX_BUFFERED_PLUGIN_PROCESS_OUTPUT_BYTES);
     return { subcommand, exitStatus, ...(stderrTail ? { stderrTail } : {}) };

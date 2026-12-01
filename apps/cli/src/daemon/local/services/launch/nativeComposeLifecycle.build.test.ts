@@ -1,8 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
-import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { projectDeploymentFailureRecoveryV1, readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { DeploymentReceiptFailureSummaryV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { nativeBuildFixtureDigest as digest, withNativeComposeBuildFixture as withBuilder,
     withNativeComposeBuildAdmission as admitted } from './nativeComposeBuild.testkit';
+import { readNativeComposeCommandFailure } from './nativeComposeFailure';
 import { machineNativeEffectAdmission } from './machineNativeEffectAdmission';
 import { readDeploymentSystemToolFailure } from '@/deployments/deploymentSystemToolFailure';
 import { readDeploymentChildResult } from '@/deployments/deploymentChild';
@@ -158,6 +160,64 @@ describe('phase-correct native platform image production', () => {
             expect(JSON.stringify(failure)).not.toContain('private-registry-sentinel');
             expect(requests.some(request => request.args.includes('up') || request.args.includes('load'))).toBe(false);
         }, { bakeFailure, bakeFailurePlatform: 'linux/arm64' });
+    });
+
+    it('carries redacted buildx bake and build failure stderr into private receipt nativeCompose while keeping failureSummary structural', async () => {
+        const stderr = [
+            '#6 1.134 QA70C_MISSING_BUILD_VALUE must be set',
+            'https://fixture-user:fixture-password@registry.example.test/check',
+            'native hint buildkit-only-fixture-secret',
+            'ERROR: process "/bin/sh -c exit 42" did not complete successfully: exit code: 42',
+        ].join('\n');
+        await withBuilder(async ({ project }) => {
+            const error: unknown = await admitted(project, context => project.prepareImages({ context,
+                platforms: ['linux/amd64'], build: { noCacheServices: [], secretVariableNames: ['BUILD_SECRET'] } }))
+                .catch((failure: unknown) => failure);
+            const failure = projectDeploymentFailure('native_build_failed', error);
+            const expectedNativeCompose = {
+                subcommand: 'bake',
+                exitStatus: 42,
+                stderrTail: expect.stringContaining('QA70C_MISSING_BUILD_VALUE must be set'),
+            };
+            expect(failure).toMatchObject({ ok: false, errorCode: 'native_build_failed', details: { nativeCompose: expectedNativeCompose } });
+            const child = readDeploymentChildResult(JSON.parse(JSON.stringify(failure)));
+            const receipt = projectDeploymentReceiptFailure(
+                projectDeploymentFailure('native_build_failed', new Error('native_build_failed', { cause: child })),
+                'build',
+            );
+            expect(receipt).toMatchObject({
+                code: 'native_build_failed',
+                phase: 'build',
+                effectAttempted: true,
+                nativeCompose: expectedNativeCompose,
+            });
+            expect(receipt.nativeCompose?.stderrTail).toContain('exit code: 42');
+            expect(JSON.stringify({ failure, child, receipt })).not.toContain('fixture-password');
+            expect(JSON.stringify({ failure, child, receipt })).not.toContain('buildkit-only-fixture-secret');
+            const summary = DeploymentReceiptFailureSummaryV1Schema.parse({
+                phase: receipt.phase,
+                code: receipt.code,
+                requiredFact: receipt.requiredFact,
+                remedy: projectDeploymentFailureRecoveryV1(receipt, receipt.code).remedy,
+            });
+            expect(summary.remedy).toContain('The image build failed.');
+            expect(JSON.stringify(summary)).not.toContain('QA70C_MISSING_BUILD_VALUE');
+            expect(JSON.stringify(summary)).not.toContain('exit code: 42');
+        }, { failureOutput: { command: 'bake', exitCode: 42, stderr } });
+
+        const buildFailure = readNativeComposeCommandFailure(
+            ['buildx', 'build', '--progress=plain', '.'],
+            42,
+            stderr,
+            value => value.replaceAll('buildkit-only-fixture-secret', '[REDACTED]'),
+        );
+        expect(buildFailure).toMatchObject({
+            subcommand: 'build',
+            exitStatus: 42,
+            stderrTail: expect.stringContaining('QA70C_MISSING_BUILD_VALUE must be set'),
+        });
+        expect(buildFailure?.stderrTail).not.toContain('fixture-password');
+        expect(buildFailure?.stderrTail).not.toContain('buildkit-only-fixture-secret');
     });
     it.each(['image inspection', 'source build'] as const)('retains the missing Buildx remedy for %s without native output', async phase => {
         await withBuilder(async ({ project, requests }) => {
