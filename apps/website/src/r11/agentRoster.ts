@@ -1,6 +1,6 @@
 /**
  * The coding Agents this site presents, in one list: the Agents menu, the /agents wall and directory, and the home
- * headline's "Run <Agent>." phrases all read this module, so no surface can drop or rename one.
+ * headline's "<verb> <Agent>." phrases all read this module, so no surface can drop or rename one.
  *
  * The product owns the facts. Each id is a bundled Agent contribution id from
  * apps/cli/assets/bundled-plugin-manifests/*.json (contributes.agents[].id, primary "sessions"); `name` is the
@@ -37,7 +37,7 @@ export type RosterAgent = {
   page?: string;
   /** Card facts for an Agent without a detail page. */
   card?: DirectoryCard;
-  /** The name in the home headline ("Run <headline>."); omitted when the Agent is not a headline phrase. */
+  /** The name in the home headline ("<verb> <headline>."); omitted when the Agent is not a headline phrase. */
   headline?: string;
 };
 

@@ -327,7 +327,7 @@ const AGENTS = HH.AGENTS.map(([name]) => name), AGENT_IDS = Object.fromEntries(H
 { const slugs = Object.keys(FEATURE_PAGES).filter((k) => !FEATURE_PAGES[k].href), missing = slugs.filter((k) => !HH.FEATURES[k]); if (missing.length) console.warn('headline.js: no phrase for', missing); }
 const HEADS = {
   range: { phrases: HH.order, sr: HH.sr('range') },
-  agents: { phrases: AGENTS.map((n) => ({ lead: 'Run', vary: n, mark: AGENT_IDS[n] })), sr: HH.sr('agents') },
+  agents: { phrases: HH.agentOrder, sr: HH.sr('agents') },
   era: { phrases: [{ lead: HH.ERA[0], vary: HH.ERA[1], mark: null }], sr: HH.sr('era'), still: true },
 };
 const HEAD_KEYS = Object.keys(HEADS);
@@ -337,15 +337,23 @@ const ruler = document.createElement('span'); ruler.setAttribute('aria-hidden', 
 const measure = (t) => { ruler.textContent = t; return ruler.getBoundingClientRect().width; };
 const phrase = () => HEADS[headMode].phrases[ai];
 let hlWidths = null;
-// Phones stack the line (the CSS owns the choice, `--hl-stack` on .hl): the lead on its own line, the varying words centred
-// under it, so the headline can be the hero's size instead of shrinking to fit "Orchestrate teams of agents." on one line.
-let hlStacked = false;
-function placeName(ph) {
+// Phones may stack the line (the CSS owns the choice, `--hl-stack` on .hl), so the headline can be the hero's size instead
+// of shrinking every phrase to fit "Orchestrate teams of agents." on one line. A pair that fits the column stays on one line;
+// only a pair that cannot fit stacks, the lead over the varying words. When any phrase of this visit stacks, the line keeps
+// two rows for every phrase and a one-line pair sits on the lower row, against "Everywhere you go.": the headline's height
+// never changes between phrases and the pair always reads with its second line; the spare row is calm space under the eyebrow.
+let hlStacked = false, hlAvail = 0, hlRows = 1;
+const pairWidths = (ph) => {
   hlWidths ??= new Map();
   const wOf = (t) => { if (!hlWidths.has(t)) hlWidths.set(t, measure(t)); return hlWidths.get(t); };
-  const lead = wOf(ph.lead), gap = wOf(ph.lead + ' ') - lead, w = wOf(ph.vary), x = -(lead + gap + w) / 2;
-  const xRun = hlStacked ? -lead / 2 : x, xName = hlStacked ? -w / 2 : x + lead + gap;
-  hlRun.style.transform = `translate3d(${xRun.toFixed(2)}px, 0, 0)`; hlName.style.transform = `translate3d(${xName.toFixed(2)}px, 0, 0)`;
+  const lead = wOf(ph.lead), gap = wOf(ph.lead + ' ') - lead, w = wOf(ph.vary);
+  return { lead, gap, w, fits: !hlStacked || lead + gap + w <= hlAvail };
+};
+function placeName(ph) {
+  const { lead, gap, w, fits } = pairWidths(ph), x = -(lead + gap + w) / 2, lh = hl.clientHeight / hlRows;
+  const yPair = hlRows === 2 ? lh : 0; // a one-line pair sits on the lower row
+  const [xRun, yRun, xName, yName] = fits ? [x, yPair, x + lead + gap, yPair] : [-lead / 2, 0, -w / 2, lh];
+  hlRun.style.transform = `translate3d(${xRun.toFixed(2)}px, ${yRun.toFixed(2)}px, 0)`; hlName.style.transform = `translate3d(${xName.toFixed(2)}px, ${yName.toFixed(2)}px, 0)`;
   leadEl.style.width = (lead + 1).toFixed(2) + 'px'; agentEl.style.width = (w + 1).toFixed(2) + 'px';
 }
 // One size for the whole headline, from the widest line this mode can show (never the current phrase), so a swap never resizes.
@@ -353,9 +361,12 @@ function fitHeadline() {
   h1.style.fontSize = ''; const base = parseFloat(getComputedStyle(h1).fontSize); hlWidths = null;
   hlStacked = headMode !== 'era' && getComputedStyle(hl).getPropertyValue('--hl-stack').trim() === '1';
   const copyCs = getComputedStyle(heroCopy), avail = heroCopy.clientWidth - parseFloat(copyCs.paddingLeft) - parseFloat(copyCs.paddingRight);
-  const lines = headMode === 'era' ? HH.ERA : HEADS[headMode].phrases.flatMap((p) => (hlStacked ? [p.lead, p.vary] : [`${p.lead} ${p.vary}`]));
-  const widest = Math.max(measure('Everywhere you go.'), ...lines.map(measure)), k = Math.min(1, (avail - 4) / widest);
+  hlAvail = avail - 4;
+  const phrases = headMode === 'era' ? [] : HEADS[headMode].phrases, split = phrases.map((p) => !pairWidths(p).fits);
+  const lines = headMode === 'era' ? HH.ERA : phrases.flatMap((p, i) => (split[i] ? [p.lead, p.vary] : [`${p.lead} ${p.vary}`]));
+  const widest = Math.max(measure('Everywhere you go.'), ...lines.map(measure)), k = Math.min(1, hlAvail / widest);
   if (k < 1) h1.style.fontSize = (base * k).toFixed(2) + 'px';
+  hlRows = split.some(Boolean) ? 2 : 1; hl.dataset.rows = String(hlRows); // the CSS reserves the rows (a phone only)
   hlWidths = null;
 }
 function renderHead() {
