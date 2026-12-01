@@ -214,23 +214,39 @@ export async function saveConnections(input: Input & SaveIntent & { endpointId: 
     || previous.secretId !== input.id || JSON.stringify(previous.audience) !== JSON.stringify(input.audience))) {
     throw new PluginError({ code: 'deployment_conflict' });
   }
-  const refs = { ...previous?.connections };
-  for (const name of ['DATABASE_URL', 'DIRECT_URL'] as const) {
-    if (refs[name]) continue;
+  const previousRefs = previous?.connections;
+  const pendingNames = (['DATABASE_URL', 'DIRECT_URL'] as const).filter(name => !previousRefs?.[name]);
+  const settled = await Promise.allSettled(pendingNames.map(async name => {
+    const query = new URLSearchParams({ branch_id: resource.branchId, endpoint_id: resource.endpointId,
+      database_name: resource.database, role_name: resource.role, pooled: String(name === 'DATABASE_URL') });
+    const body = await request(context, `${projectPath(resource.providerProjectId)}/connection_uri?${query}`);
+    const bytes = new TextEncoder().encode(uri(body.uri));
     try {
-      const query = new URLSearchParams({ branch_id: resource.branchId, endpoint_id: resource.endpointId,
-        database_name: resource.database, role_name: resource.role, pooled: String(name === 'DATABASE_URL') });
-      const body = await request(context, `${projectPath(resource.providerProjectId)}/connection_uri?${query}`);
-      const bytes = new TextEncoder().encode(uri(body.uri));
-      try {
-        context.signal.throwIfAborted();
-        refs[name] = await secrets(context).saveShared(input.id, { label: input.labels[name], bytes, audience: sharedAudience(input.audience) }, { signal: context.signal });
-      }
-      finally { bytes.fill(0); }
-    } catch (error) {
-      if (!refs.DATABASE_URL && !refs.DIRECT_URL) throw error;
-      return savedResult(resource, input, refs, context.signal.aborted ? 'cancelled' : isPluginError(error) ? error.code : 'plugin_secret_custody_unavailable');
+      context.signal.throwIfAborted();
+      return await secrets(context).saveShared(input.id, { label: input.labels[name], bytes, audience: sharedAudience(input.audience) }, { signal: context.signal });
     }
+    finally { bytes.fill(0); }
+  }));
+  const refs: ConnectionResult['connections'] = {};
+  const settledByName = new Map(pendingNames.map((name, index) => [name, settled[index]!] as const));
+  let firstError: unknown;
+  let hasError = false;
+  for (const name of ['DATABASE_URL', 'DIRECT_URL'] as const) {
+    if (previousRefs?.[name]) {
+      refs[name] = previousRefs[name];
+      continue;
+    }
+    const outcome = settledByName.get(name);
+    if (!outcome) continue;
+    if (outcome.status === 'fulfilled') refs[name] = outcome.value;
+    else if (!hasError) {
+      hasError = true;
+      firstError = outcome.reason;
+    }
+  }
+  if (hasError) {
+    if (!refs.DATABASE_URL && !refs.DIRECT_URL) throw firstError;
+    return savedResult(resource, input, refs, context.signal.aborted ? 'cancelled' : isPluginError(firstError) ? firstError.code : 'plugin_secret_custody_unavailable');
   }
   return savedResult(resource, input, refs);
 }
@@ -415,10 +431,17 @@ export async function deleteProject(input: Input, context: Context) {
 }
 async function recoverProject(input: Input & { name: string; requestKey: string; cursor?: string }, context: Context) {
   const page = await projects({ ...input, search: input.name }, context);
+  context.signal.throwIfAborted();
+  const branchBodies = await Promise.all(page.projects.map(async candidate => {
+    context.signal.throwIfAborted();
+    return await request(context, `${projectPath(candidate.providerProjectId)}/branches`);
+  }));
+  context.signal.throwIfAborted();
   const matchesFound: { projectId: string; branch: RecordValue }[] = [];
   let incomplete = Boolean(input.cursor || page.nextCursor);
-  for (const candidate of page.projects) {
-    const body = await request(context, `${projectPath(candidate.providerProjectId)}/branches`);
+  for (let index = 0; index < page.projects.length; index += 1) {
+    const candidate = page.projects[index]!;
+    const body = branchBodies[index]!;
     incomplete ||= Boolean(next(body, 'branches').nextCursor);
     const annotations = record(body.annotations ?? {});
     for (const item of list(body.branches).map(record)) {

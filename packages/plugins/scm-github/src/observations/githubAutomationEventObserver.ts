@@ -555,27 +555,36 @@ async function reconcileCheckpointRows(input: Readonly<{
       if (retirementKeys.some((key) => !candidatesByKey.has(key))) {
         return Object.freeze({ complete: false });
       }
-      for (const key of retirementKeys) {
-        if (!(await input.isCurrent())) return { complete: false };
-        const candidate = candidatesByKey.get(key);
-        if (candidate === undefined) return Object.freeze({ complete: false });
-        try {
-          await collection.delete(candidate.row.rowId, {
-            expectedRevision: candidate.row.revision,
-            signal: input.context.signal,
-          });
-        } catch (error) {
-          input.context.signal.throwIfAborted();
-          // A source attempt or another observer may have won this row. Its
-          // next ordinary source scan will decide whether any successor remains
-          // stale; this path never turns CAS loss into deletion authority.
-          if (isCollectionCurrentnessConflict(error)) {
-            complete = false;
-            continue;
-          }
-          throw error;
-        }
+      if (retirementKeys.length > 0) {
         input.context.signal.throwIfAborted();
+        if (!(await input.isCurrent())) return { complete: false };
+        const deleteOutcomes = await Promise.allSettled(retirementKeys.map(async (key) => {
+          input.context.signal.throwIfAborted();
+          const candidate = candidatesByKey.get(key);
+          if (candidate === undefined) return 'missing' as const;
+          try {
+            await collection.delete(candidate.row.rowId, {
+              expectedRevision: candidate.row.revision,
+              signal: input.context.signal,
+            });
+            return 'deleted' as const;
+          } catch (error) {
+            input.context.signal.throwIfAborted();
+            // A source attempt or another observer may have won this row. Its
+            // next ordinary source scan will decide whether any successor remains
+            // stale; this path never turns CAS loss into deletion authority.
+            if (isCollectionCurrentnessConflict(error)) {
+              return 'conflict' as const;
+            }
+            throw error;
+          }
+        }));
+        input.context.signal.throwIfAborted();
+        for (const outcome of deleteOutcomes) {
+          if (outcome.status === 'rejected') throw outcome.reason;
+          if (outcome.value === 'missing') return Object.freeze({ complete: false });
+          if (outcome.value === 'conflict') complete = false;
+        }
       }
     }
     if (page.nextCursor === undefined) return Object.freeze({ complete });
@@ -1696,28 +1705,42 @@ export function createGithubAutomationEventCheckpointedPullObserver(
     const actionContext = { ...context, signal: AbortSignal.any([context.signal, attempt.signal]) };
     const deliveredRunId = input.deliveredRunId === undefined ? undefined : readGithubPositiveDecimal(input.deliveredRunId, 'run ID');
     if (deliveredRunId !== undefined) {
-      let verifiedWake = false;
       for (const member of members) {
         if (!member.deploymentReview || member.deploymentReview.deliveryMode === 'polling') {
           throw new GithubRepositoryEventsSourceContractError('Deployment webhook route is unavailable');
         }
-        if (member.definition.observationTransport.kind === 'durablePush'
-          && await hasVerifiedDeploymentWebhookRoute(member, actionContext)) verifiedWake = true;
+      }
+      actionContext.signal.throwIfAborted();
+      const wakeChecks = await Promise.allSettled(members.map(member =>
+        member.definition.observationTransport.kind === 'durablePush'
+          ? hasVerifiedDeploymentWebhookRoute(member, actionContext)
+          : Promise.resolve(false)));
+      actionContext.signal.throwIfAborted();
+      let verifiedWake = false;
+      for (const check of wakeChecks) {
+        if (check.status === 'rejected') throw check.reason;
+        if (check.value) verifiedWake = true;
       }
       if (!verifiedWake) throw new GithubRepositoryEventsSourceContractError('Deployment webhook route is unavailable');
     }
-    const observing: GithubAutomationObservedSourceV1[] = [];
-    for (const member of members) {
+    const memberOutcomes = await Promise.allSettled(members.map(async member => {
+      actionContext.signal.throwIfAborted();
       if (deliveredRunId === undefined && member.deploymentReview) {
         const mode = member.deploymentReview.deliveryMode ?? 'automatic';
         const webhookReady = mode !== 'polling' && await hasVerifiedDeploymentWebhookRoute(member, actionContext);
         if (webhookReady || mode === 'webhook') {
           await reportSourceStatus({ context: actionContext, source: member, state: webhookReady ? 'observing' : 'attention',
             code: webhookReady ? 'none' : 'sourceContractIncompatible', lastObservedAt: null });
-          continue;
+          return null;
         }
       }
-      observing.push(member);
+      return member;
+    }));
+    actionContext.signal.throwIfAborted();
+    const observing: GithubAutomationObservedSourceV1[] = [];
+    for (const outcome of memberOutcomes) {
+      if (outcome.status === 'rejected') throw outcome.reason;
+      if (outcome.value !== null) observing.push(outcome.value);
     }
     actionContext.signal.throwIfAborted();
     if (!(await attempt.isCurrent())) throw new GithubRepositoryEventsSourceContractError('GitHub source group is no longer current');

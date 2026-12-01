@@ -4977,4 +4977,126 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       value: { payload: { continuity: expect.objectContaining({ historyGap: true }) } },
     });
   });
+
+  it('overlaps per-member deployment webhook correspondence checks and status reports across a multi-member group', async () => {
+    const createDeferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>(res => { resolve = res; });
+      return { promise, resolve };
+    };
+
+    const sourceA = durableDeploymentDefinition('webhook-deployments-a', 'automatic');
+    const sourceB = durableDeploymentDefinition('webhook-deployments-b', 'automatic');
+    const checkpoints = createCheckpointCollection([]);
+    const http = { request: vi.fn() };
+    const checkGates = [createDeferred<unknown>(), createDeferred<unknown>()];
+    const statusGates = [createDeferred<unknown>(), createDeferred<unknown>()];
+    let checkIndex = 0;
+    let statusIndex = 0;
+    const statusReportedFor: string[] = [];
+
+    const actions = {
+      execute: vi.fn(async (action: string, input: unknown) => {
+        if (action === 'automation.event.sources.list') return sourceListResult(input, '7', [sourceA, sourceB]);
+        if (action === 'plugin.webhook.endpoint.checkCorrespondence') {
+          const gate = checkGates[checkIndex++]!;
+          return gate.promise;
+        }
+        if (action === 'automation.event.source.status.report') {
+          const report = input as AutomationEventSourceStatusReport;
+          if (report.kind !== 'source') return {};
+          statusReportedFor.push(report.automationId);
+          const gate = statusGates[statusIndex++]!;
+          return gate.promise;
+        }
+        throw new Error(`Unexpected Action ${action}`);
+      }),
+    };
+
+    const observer = createGithubAutomationEventCheckpointedPullObserver({ manifest: PLUGIN_MANIFEST });
+    const context = sourceAttemptContext(observer, observerBackgroundContext({ actions, collection: checkpoints.collection, http }));
+    const cyclePromise = observer.runCycle(context);
+
+    await vi.waitFor(() => expect(checkIndex).toBe(2), { timeout: 500 });
+    const readyResult = {
+      kind: 'ready', webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw', revision: 1, readiness: 'ready',
+      contribution: { pluginId: GITHUB_PLUGIN_ID, localId: 'github-events' },
+      targetMaterialization: watcherMaterializationRef, sourceInstanceId: sourceA.sourceInstanceId,
+    };
+    checkGates[1]!.resolve(readyResult);
+    checkGates[0]!.resolve(readyResult);
+
+    await vi.waitFor(() => expect(statusIndex).toBe(2), { timeout: 500 });
+    expect(statusReportedFor).toHaveLength(2);
+    statusGates[1]!.resolve({});
+    statusGates[0]!.resolve({});
+
+    await cyclePromise;
+    expect(http.request).not.toHaveBeenCalled();
+  });
+
+  it('overlaps retired checkpoint deletes across retirementKeys while preserving conflict handling', async () => {
+    const createDeferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+      return { promise, resolve, reject };
+    };
+
+    const retiredA = checkpointRow({
+      automationId: 'automation-retired-a', sourceSelectorId: sourceSelectorA, sourceInstanceId: 'github:repository:71',
+    });
+    const retiredB = checkpointRow({
+      automationId: 'automation-retired-b', sourceSelectorId: sourceSelectorB, sourceInstanceId: 'github:repository:72',
+    });
+    const rowIdA = retiredA.id;
+    const rowIdB = retiredB.id;
+    const checkpoints = createCheckpointCollection([retiredA, retiredB]);
+    const deleteGates = new Map<string, ReturnType<typeof createDeferred<void>>>([
+      [rowIdA, createDeferred<void>()],
+      [rowIdB, createDeferred<void>()],
+    ]);
+    const startedDeletes: string[] = [];
+    const baseDelete = checkpoints.collection.delete;
+    checkpoints.collection.delete = vi.fn(async (rowId: string, options?: unknown) => {
+      startedDeletes.push(rowId);
+      await deleteGates.get(rowId)!.promise;
+      return baseDelete(rowId, options as never);
+    });
+
+    const retired = [retiredA, retiredB].map(checkpointRetirementCandidate);
+    const actions = {
+      execute: vi.fn(async (actionId: string, input: unknown) => {
+        if (actionId === 'automation.event.sources.list') {
+          const request = input as PluginActionInputById['automation.event.sources.list'];
+          if (request.checkpointRetirementCandidates !== undefined) {
+            return {
+              kind: 'unchanged', revision: '7', checkpointRetirements: retired,
+            } satisfies PluginActionResultById['automation.event.sources.list'];
+          }
+          return sourceListResult(input, '7', []);
+        }
+        throw new Error(`unexpected Action ${actionId}`);
+      }),
+    };
+
+    const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => 2_000 });
+    const context = observerBackgroundContext({
+      actions,
+      collection: checkpoints.collection,
+      http: { request: vi.fn() },
+    });
+
+    const cyclePromise = observer.runCycle(sourceAttemptContext(observer, context));
+    await vi.waitFor(() => expect(startedDeletes).toHaveLength(2), { timeout: 500 });
+    expect(startedDeletes).toEqual([rowIdA, rowIdB]);
+
+    // Simulate CAS conflict on rowIdA while rowIdB succeeds
+    deleteGates.get(rowIdA)!.reject(new PluginError({ code: 'plugin_collection_conflict' }));
+    deleteGates.get(rowIdB)!.resolve();
+
+    await cyclePromise;
+    expect(checkpoints.read(rowIdA)).not.toBeNull();
+    expect(checkpoints.read(rowIdB)).toBeNull();
+  });
 });

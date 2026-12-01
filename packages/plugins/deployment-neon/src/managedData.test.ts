@@ -717,4 +717,112 @@ describe('activated Neon managed data target', () => {
       expect(h.requests).toHaveLength(2);
     } finally { await h.kit.dispose(); }
   });
+
+  it('overlaps DATABASE_URL and DIRECT_URL connection fetches with deterministic order and partial-failure preservation', async () => {
+    const createDeferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+      return { promise, resolve, reject };
+    };
+    const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+    // 1. Both succeed, settling out of order (DIRECT_URL first, DATABASE_URL second)
+    const gates = {
+      true: createDeferred<{ uri: string }>(),
+      false: createDeferred<{ uri: string }>(),
+    };
+    const started: string[] = [];
+    const h = await host(request => {
+      const pooled = new URL(request.url).searchParams.get('pooled') as 'true' | 'false';
+      started.push(pooled);
+      return gates[pooled].promise;
+    });
+    try {
+      const pending = h.kit.invokeAction('connections-save', { ...linked, ...pair });
+      await flush();
+      expect(started).toEqual(['true', 'false']);
+      gates.false.resolve({ uri: 'postgresql://owner:private-direct@example/neondb' });
+      gates.true.resolve({ uri: 'postgresql://owner:private-pool@example-pooler/neondb' });
+      const result = await pending as { status: string; connections: Record<string, { ref: string }> };
+      expect(result.status).toBe('complete');
+      expect(Object.keys(result.connections)).toEqual(['DATABASE_URL', 'DIRECT_URL']);
+    } finally { await h.kit.dispose(); }
+
+    // 2. DATABASE_URL fails while DIRECT_URL succeeds concurrently -> partial result preserved
+    const partialGates = {
+      true: createDeferred<{ uri: string }>(),
+      false: createDeferred<{ uri: string }>(),
+    };
+    const partialStarted: string[] = [];
+    const hPartial = await host(request => {
+      const pooled = new URL(request.url).searchParams.get('pooled') as 'true' | 'false';
+      partialStarted.push(pooled);
+      return partialGates[pooled].promise;
+    });
+    try {
+      const pending = hPartial.kit.invokeAction('connections-save', { ...linked, ...pair });
+      await flush();
+      expect(partialStarted).toEqual(['true', 'false']);
+      partialGates.true.reject(new PluginError({ code: 'provider_request_failed' }));
+      partialGates.false.resolve({ uri: 'postgresql://owner:private-direct@example/neondb' });
+      const result = await pending;
+      expect(result).toMatchObject({
+        status: 'partial',
+        connections: { DIRECT_URL: { ref: 'saved:1', resourceRevision: 1 } },
+        incomplete: ['DATABASE_URL'],
+        code: 'provider_request_failed',
+      });
+    } finally { await hPartial.kit.dispose(); }
+
+    // 3. Both fail -> exact error propagated
+    const failBoth = await host(() => { throw new PluginError({ code: 'provider_request_failed' }); });
+    try {
+      await expect(failBoth.kit.invokeAction('connections-save', { ...linked, ...pair }))
+        .rejects.toMatchObject({ code: 'provider_request_failed' });
+    } finally { await failBoth.kit.dispose(); }
+  });
+
+  it('overlaps candidate project branch fetches during recoverProject while preserving deterministic match order', async () => {
+    const createDeferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>(res => { resolve = res; });
+      return { promise, resolve };
+    };
+    const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+    const projectA = { ...project, id: 'project-a' };
+    const projectB = { ...project, id: 'project-b' };
+    const branchA = { ...mainBranch, id: 'br-a', project_id: projectA.id };
+    const branchB = { ...mainBranch, id: 'br-b', project_id: projectB.id };
+    const gates: Record<string, ReturnType<typeof createDeferred<unknown>>> = {
+      'project-a': createDeferred(),
+      'project-b': createDeferred(),
+    };
+    const started: string[] = [];
+    const h = await host(request => {
+      if (request.url.includes('/projects?')) return { projects: [projectA, projectB], unavailable_project_ids: [], pagination: {} };
+      const match = /\/projects\/([^/]+)\/branches$/u.exec(request.url);
+      if (match) {
+        const id = match[1]!;
+        started.push(id);
+        return gates[id]!.promise;
+      }
+      return {};
+    });
+    try {
+      const pending = h.kit.invokeAction('projects-provision', { ...base, ...createPair,
+        name: 'Example', regionId: project.region_id, requestKey: 'reviewed-request', recover: true });
+      await flush();
+      expect(started).toEqual(['project-a', 'project-b']);
+      // Settle project-b first (non-matching), then project-a (matching)
+      gates['project-b']!.resolve({ branches: [branchB], pagination: {}, annotations: {} });
+      gates['project-a']!.resolve({
+        branches: [branchA],
+        pagination: {},
+        annotations: { [branchA.id]: { object: { type: 'branch', id: branchA.id }, value: { 'happier.environment': 'environment', 'happier.operation': 'reviewed-request' } } },
+      });
+      expect(await pending).toMatchObject({ status: 'provisioned', providerProjectId: 'project-a', branchId: 'br-a', recovered: true });
+    } finally { await h.kit.dispose(); }
+  });
 });
