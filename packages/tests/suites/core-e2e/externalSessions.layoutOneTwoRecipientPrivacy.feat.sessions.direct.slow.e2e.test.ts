@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm } from 'node:fs/promises';
+import { get } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -33,11 +34,8 @@ import {
   readExternalSessionOperationRecord,
   writeExternalSessionOperationRecord,
 } from '../../../../apps/cli/src/session/actions/externalSessions/operationRecordStore';
-import {
-  buildPreAttestedExternalSessionLiveEnv,
-  createTwoIsolatedExternalSessionLiveAccounts,
-  type IsolatedExternalSessionLiveAccount,
-} from '../../src/testkit/externalSessionLiveLifecycleFixture';
+import { buildPreAttestedExternalSessionLiveEnv } from '../../src/testkit/externalSessionLiveLifecycleFixture';
+import { createTestAuth, type TestSigningAuth } from '../../src/testkit/auth';
 import { fetchJson } from '../../src/testkit/http';
 import { decryptDataKeyBase64, encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
 import {
@@ -67,14 +65,31 @@ type ScenarioPrivacySentinels = Readonly<{
 
 type LayoutOneScenario = Readonly<{
   mode: AccountMode;
-  owner: IsolatedExternalSessionLiveAccount;
-  recipient: IsolatedExternalSessionLiveAccount;
+  owner: TestSigningAuth;
+  recipient: TestSigningAuth;
   dataKey: Uint8Array | null;
   sessionId: string;
   recipientId: string;
-  publicToken: string;
+  publicLookupId: string;
+  publicViewerHost: string;
   sentinels: ScenarioPrivacySentinels;
 }>;
+
+// The fixture connects to the loopback server and addresses the isolated viewer by Host.
+function readPublicViewerContent(url: string, host: string): Promise<{ status: number; data: { content?: unknown } }> {
+  return new Promise((resolve, reject) => {
+    const request = get(url, { headers: { ...CURRENT_HEADERS, host }, signal: AbortSignal.timeout(20_000) }, async (response) => {
+      try {
+        const chunks: Buffer[] = [];
+        for await (const chunk of response) chunks.push(Buffer.from(chunk));
+        resolve({ status: response.statusCode ?? 0, data: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
+      } catch (error) {
+        reject(error);
+      }
+    });
+    request.once('error', reject);
+  });
+}
 
 const suiteDbProvider = resolveTestDbProvider(process.env, {
   fallbackProvider: 'sqlite',
@@ -130,7 +145,7 @@ function createTerminalOperationRecord(input: Readonly<{
         },
         linkGeneration: `link-${input.operationId}`,
         sourceGeneration: `source-${input.operationId}`,
-        contributionGeneration: `contribution-${input.operationId}`,
+        sourceCustody: { kind: 'development', registeredRootId: `contribution-${input.operationId}` },
       },
       plan: 'materialize',
       targetStorageMode: 'external-linked',
@@ -259,7 +274,7 @@ function openOwnerMetadata(
     accountMode: scenario.mode,
     envelope: carrier.ownerMetadata,
     material: scenario.mode === 'e2ee'
-      ? { type: 'dataKey', machineKey: scenario.owner.machineKey }
+      ? { type: 'dataKey', machineKey: requireAccountMachineKey(scenario.owner) }
       : undefined,
   });
   if (!opened.ok) {
@@ -360,51 +375,48 @@ function findPresentationSocketUpdate(params: Readonly<{
   return null;
 }
 
-async function setPlainAccountMode(baseUrl: string, token: string): Promise<void> {
-  const response = await fetchJson<{ mode?: unknown }>(
-    `${baseUrl}/v1/account/encryption`,
-    {
-      method: 'PATCH',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ mode: 'plain' }),
-      timeoutMs: 20_000,
-    },
-  );
-  expect(response.status).toBe(200);
-  expect(response.data?.mode).toBe('plain');
+function requireAccountMachineKey(auth: TestSigningAuth): Uint8Array {
+  if (!('accountMachineKey' in auth) || !(auth.accountMachineKey instanceof Uint8Array)) {
+    throw new Error('Expected an E2EE test Account with an Account Machine key');
+  }
+  return auth.accountMachineKey;
 }
 
 async function createScenario(params: Readonly<{
   server: StartedServer;
   mode: AccountMode;
 }>): Promise<LayoutOneScenario> {
-  const { accountA: owner, accountB: recipient } =
-    await createTwoIsolatedExternalSessionLiveAccounts(params.server.baseUrl);
-  if (params.mode === 'plain') {
-    await setPlainAccountMode(params.server.baseUrl, owner.auth.token);
+  const [owner, recipient] = await Promise.all(
+    params.mode === 'plain'
+      ? [createTestAuth(params.server.baseUrl, { allowPlain: true }), createTestAuth(params.server.baseUrl, { allowPlain: true })]
+      : [createTestAuth(params.server.baseUrl), createTestAuth(params.server.baseUrl)],
+  );
+  for (const account of [owner, recipient]) {
+    const encryption = await fetchJson<{ mode: AccountMode }>(`${params.server.baseUrl}/v1/account/encryption`, {
+      headers: { Authorization: `Bearer ${account.token}` },
+    });
+    expect(encryption.status).toBe(200);
+    expect(encryption.data?.mode).toBe(params.mode);
   }
 
   const suffix = randomUUID().replaceAll('-', '');
-  const ownerId = await fetchAccountId(params.server.baseUrl, owner.auth.token);
+  const ownerId = await fetchAccountId(params.server.baseUrl, owner.token);
   const recipientId = await fetchAccountId(
     params.server.baseUrl,
-    recipient.auth.token,
+    recipient.token,
   );
   await setUsername(
     params.server.baseUrl,
-    owner.auth.token,
+    owner.token,
     `es_owner_${suffix.slice(0, 12)}`,
   );
   await setUsername(
     params.server.baseUrl,
-    recipient.auth.token,
+    recipient.token,
     `es_recipient_${suffix.slice(0, 12)}`,
   );
-  await addFriend(params.server.baseUrl, owner.auth.token, recipientId);
-  await addFriend(params.server.baseUrl, recipient.auth.token, ownerId);
+  await addFriend(params.server.baseUrl, owner.token, recipientId);
+  await addFriend(params.server.baseUrl, recipient.token, ownerId);
 
   const sentinels: ScenarioPrivacySentinels = {
     claim: `private-claim-${suffix}`,
@@ -419,6 +431,7 @@ async function createScenario(params: Readonly<{
     host: `private-host-${suffix}`,
     sessionLogPath: sentinels.log,
     codexSessionId: sentinels.providerNative,
+    runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { providerSessionId: sentinels.providerNative } },
     claudeTranscriptPath: sentinels.transcript,
   };
   const ownerProjection = createSessionOwnerMetadataV1({
@@ -439,7 +452,7 @@ async function createScenario(params: Readonly<{
   const ownerEnvelope = params.mode === 'plain'
     ? createPlainSessionOwnerMetadataEnvelopeV1(ownerProjection.ownerMetadata)
     : sealSessionOwnerMetadataEnvelopeV1({
-        material: { type: 'dataKey', machineKey: owner.machineKey },
+        material: { type: 'dataKey', machineKey: requireAccountMachineKey(owner) },
         ownerMetadata: ownerProjection.ownerMetadata,
         randomBytes: (length) => Uint8Array.from(randomBytes(length)),
       });
@@ -450,7 +463,7 @@ async function createScenario(params: Readonly<{
   const sealedOwnerDataKey = dataKey
     ? sealEncryptedDataKeyEnvelopeV1({
         dataKey,
-        recipientPublicKey: deriveBoxPublicKeyFromSeed(owner.machineKey),
+        recipientPublicKey: deriveBoxPublicKeyFromSeed(requireAccountMachineKey(owner)),
         randomBytes: (length) => Uint8Array.from(randomBytes(length)),
       })
     : null;
@@ -461,7 +474,7 @@ async function createScenario(params: Readonly<{
   }>(`${params.server.baseUrl}/v1/sessions`, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${owner.auth.token}`,
+      Authorization: `Bearer ${owner.token}`,
       'Content-Type': 'application/json',
       ...CURRENT_HEADERS,
     },
@@ -489,7 +502,7 @@ async function createScenario(params: Readonly<{
   const recipientDataKey = dataKey
     ? Buffer.from(sealEncryptedDataKeyEnvelopeV1({
         dataKey,
-        recipientPublicKey: deriveBoxPublicKeyFromSeed(recipient.machineKey),
+        recipientPublicKey: deriveBoxPublicKeyFromSeed(requireAccountMachineKey(recipient)),
         randomBytes: (length) => Uint8Array.from(randomBytes(length)),
       })).toString('base64')
     : undefined;
@@ -498,7 +511,7 @@ async function createScenario(params: Readonly<{
     {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${owner.auth.token}`,
+        Authorization: `Bearer ${owner.token}`,
         'Content-Type': 'application/json',
         ...CURRENT_HEADERS,
       },
@@ -515,18 +528,19 @@ async function createScenario(params: Readonly<{
   expect(share.status).toBe(200);
   expect(share.data?.changed).toBe(true);
 
-  const publicToken = `es_public_${params.mode}_${suffix}`;
-  const publicShare = await fetchJson<{ publicShare?: unknown }>(
+  const publicLookupId = `es_public_${params.mode}_${suffix}`;
+  const publicShare = await fetchJson<{ viewerOrigin?: string }>(
     `${params.server.baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/public-share`,
     {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${owner.auth.token}`,
+        Authorization: `Bearer ${owner.token}`,
         'Content-Type': 'application/json',
         ...CURRENT_HEADERS,
       },
       body: JSON.stringify({
-        token: publicToken,
+        lookupId: publicLookupId,
+        keyDerivation: 'fragment_v1',
         isConsentRequired: false,
         ...(params.mode === 'e2ee'
           ? { encryptedDataKey: CURRENT_RELEASED_PUBLIC_SHARE_DATA_KEY_ENVELOPE }
@@ -536,6 +550,7 @@ async function createScenario(params: Readonly<{
     },
   );
   expect(publicShare.status).toBe(200);
+  const publicViewerHost = new URL(requireString(publicShare.data?.viewerOrigin, 'public viewer origin')).host;
 
   return {
     mode: params.mode,
@@ -544,7 +559,8 @@ async function createScenario(params: Readonly<{
     dataKey,
     sessionId,
     recipientId,
-    publicToken,
+    publicLookupId,
+    publicViewerHost,
     sentinels,
   };
 }
@@ -557,7 +573,7 @@ async function publishOperationTuple(params: Readonly<{
 }>): Promise<void> {
   const current = await fetchSessionDetailRaw({
     baseUrl: params.baseUrl,
-    token: params.scenario.owner.auth.token,
+    token: params.scenario.owner.token,
     sessionId: params.scenario.sessionId,
   });
   const currentShared = readSharedMetadata(
@@ -595,16 +611,20 @@ async function publishOperationTuple(params: Readonly<{
     params.scenario.dataKey,
     `${params.scenario.mode} owner Agent state`,
   );
+  const nextAgentState = {
+    ...asRecord(currentAgentState, 'pre-publication Agent state'),
+    fixtureRevision: params.progress.revision,
+  };
   const nextShared = projectSessionSharedMetadataV1({
     metadata: nextMetadata,
-    agentState: currentAgentState,
+    agentState: nextAgentState,
   });
   const nextOwnerEnvelope = params.scenario.mode === 'plain'
     ? createPlainSessionOwnerMetadataEnvelopeV1(nextOwner.ownerMetadata)
     : sealSessionOwnerMetadataEnvelopeV1({
         material: {
           type: 'dataKey',
-          machineKey: params.scenario.owner.machineKey,
+          machineKey: requireAccountMachineKey(params.scenario.owner),
         },
         ownerMetadata: nextOwner.ownerMetadata,
         randomBytes: (length) => Uint8Array.from(randomBytes(length)),
@@ -614,7 +634,7 @@ async function publishOperationTuple(params: Readonly<{
     {
       method: 'PATCH',
       headers: {
-        Authorization: `Bearer ${params.scenario.owner.auth.token}`,
+        Authorization: `Bearer ${params.scenario.owner.token}`,
         'Content-Type': 'application/json',
         ...CURRENT_HEADERS,
       },
@@ -632,7 +652,7 @@ async function publishOperationTuple(params: Readonly<{
         },
         ownerMetadata: nextOwnerEnvelope,
         agentState: {
-          ciphertext: current.agentState,
+          ciphertext: encodeSessionValue(params.scenario.mode, nextAgentState, params.scenario.dataKey),
           expectedVersion: current.agentStateVersion,
         },
       }),
@@ -697,7 +717,7 @@ describe('core e2e: External Sessions layout-1 two-recipient privacy', () => {
     }
   });
 
-  it('keeps complete progress and private source facts owner-only for real plain and E2EE rows across sharing, sockets, and export', async () => {
+  it.each(['plain', 'e2ee'] as const)('keeps %s operation progress and source facts owner-only across sharing, sockets, and export', async (mode) => {
     testDir = await (async () => {
       const prefix = resolve(join(tmpdir(), 'happier-es-layout-one-privacy-'));
       await mkdir(prefix, { recursive: true });
@@ -708,399 +728,395 @@ describe('core e2e: External Sessions layout-1 two-recipient privacy', () => {
       testDir,
       dbProvider: suiteDbProvider,
       extraEnv: buildPreAttestedExternalSessionLiveEnv({
-        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
-        HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
+        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: mode === 'plain' ? 'plaintext_only' : 'required_e2ee',
+        HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test',
+        HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.example.test',
+        HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER: '1',
         HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED: '1',
         HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: '1',
       }),
     });
 
-    for (const mode of ['plain', 'e2ee'] as const) {
-      const scenario = await createScenario({ server, mode });
-      const modeDir = resolve(join(testDir, mode));
-      const activeServerDir = resolve(join(modeDir, 'private-operation-store'));
-      await mkdir(activeServerDir, { recursive: true });
+    const scenario = await createScenario({ server, mode });
+    const modeDir = resolve(join(testDir, mode));
+    const activeServerDir = resolve(join(modeDir, 'private-operation-store'));
+    await mkdir(activeServerDir, { recursive: true });
 
-      // Reading before publication makes the shared recipient interested in the
-      // Session before the real Server tuple PATCH emits its socket update. The
-      // plaintext plan owns fresh-create and canonical CLI publisher evidence;
-      // this composed row consumes those producers and attacks recipient egress.
-      const initialRecipientDetail = await fetchSessionDetailRaw({
-        baseUrl: server.baseUrl,
-        token: scenario.recipient.auth.token,
+    // Reading before publication makes the shared recipient interested in the
+    // Session before the real Server tuple PATCH emits its socket update. The
+    // plaintext plan owns fresh-create and canonical CLI publisher evidence;
+    // this composed row consumes those producers and attacks recipient egress.
+    const initialRecipientDetail = await fetchSessionDetailRaw({
+      baseUrl: server.baseUrl,
+      token: scenario.recipient.token,
+      sessionId: scenario.sessionId,
+    });
+    expect(initialRecipientDetail).not.toHaveProperty('ownerMetadata');
+
+    const ownerSocket = createUserScopedSocketCollector(
+      server.baseUrl,
+      scenario.owner.token,
+      { declareCurrentAccountStoredContentCompatibility: true },
+    );
+    const recipientSocket = createUserScopedSocketCollector(
+      server.baseUrl,
+      scenario.recipient.token,
+      { declareCurrentAccountStoredContentCompatibility: true },
+    );
+    sockets.add(ownerSocket);
+    sockets.add(recipientSocket);
+    ownerSocket.connect();
+    recipientSocket.connect();
+    await waitFor(
+      () => {
+        if (ownerSocket.isConnected() && recipientSocket.isConnected()) {
+          return true;
+        }
+        const ownerConnectivity = ownerSocket.getConnectivityState();
+        const recipientConnectivity = recipientSocket.getConnectivityState();
+        if (
+          ownerConnectivity.lastConnectError
+          || recipientConnectivity.lastConnectError
+        ) {
+          throw new Error(JSON.stringify({
+            ownerConnectivity,
+            recipientConnectivity,
+          }));
+        }
+        return false;
+      },
+      { timeoutMs: 30_000, context: `${mode} recipient socket pair` },
+    );
+
+    const operation = createTerminalOperationRecord({
+      operationId: `operation-${mode}-${randomUUID()}`,
+      sessionId: scenario.sessionId,
+      sentinels: scenario.sentinels,
+    });
+    await writeExternalSessionOperationRecord(activeServerDir, operation);
+    expect(
+      await readExternalSessionOperationRecord(activeServerDir, operation.operationId),
+    ).toEqual(operation);
+
+    const expectedProgress = projectExternalSessionOperationProgressV1(operation);
+    const expectedPresentation =
+      projectExternalSessionOperationSharedPresentationV1(expectedProgress);
+    await publishOperationTuple({
+      baseUrl: server.baseUrl,
+      scenario,
+      progress: expectedProgress,
+      presentation: expectedPresentation,
+    });
+    let ownerDetail: JsonRecord | null = null;
+    await waitFor(async () => {
+      ownerDetail = await fetchSessionDetailRaw({
+        baseUrl: server!.baseUrl,
+        token: scenario.owner.token,
         sessionId: scenario.sessionId,
       });
-      expect(initialRecipientDetail).not.toHaveProperty('ownerMetadata');
-
-      const ownerSocket = createUserScopedSocketCollector(
-        server.baseUrl,
-        scenario.owner.auth.token,
-        { declareCurrentAccountStoredContentCompatibility: true },
-      );
-      const recipientSocket = createUserScopedSocketCollector(
-        server.baseUrl,
-        scenario.recipient.auth.token,
-        { declareCurrentAccountStoredContentCompatibility: true },
-      );
-      sockets.add(ownerSocket);
-      sockets.add(recipientSocket);
-      ownerSocket.connect();
-      recipientSocket.connect();
-      await waitFor(
-        () => {
-          if (ownerSocket.isConnected() && recipientSocket.isConnected()) {
-            return true;
-          }
-          const ownerConnectivity = ownerSocket.getConnectivityState();
-          const recipientConnectivity = recipientSocket.getConnectivityState();
-          if (
-            ownerConnectivity.lastConnectError
-            || recipientConnectivity.lastConnectError
-          ) {
-            throw new Error(JSON.stringify({
-              ownerConnectivity,
-              recipientConnectivity,
-            }));
-          }
-          return false;
-        },
-        { timeoutMs: 30_000, context: `${mode} recipient socket pair` },
-      );
-
-      const operation = createTerminalOperationRecord({
-        operationId: `operation-${mode}-${randomUUID()}`,
-        sessionId: scenario.sessionId,
-        sentinels: scenario.sentinels,
-      });
-      await writeExternalSessionOperationRecord(activeServerDir, operation);
-      expect(
-        await readExternalSessionOperationRecord(activeServerDir, operation.operationId),
-      ).toEqual(operation);
-
-      const expectedProgress = projectExternalSessionOperationProgressV1(operation);
-      const expectedPresentation =
-        projectExternalSessionOperationSharedPresentationV1(expectedProgress);
-      await publishOperationTuple({
-        baseUrl: server.baseUrl,
-        scenario,
-        progress: expectedProgress,
-        presentation: expectedPresentation,
-      });
-      let ownerDetail: JsonRecord | null = null;
-      await waitFor(async () => {
-        ownerDetail = await fetchSessionDetailRaw({
-          baseUrl: server!.baseUrl,
-          token: scenario.owner.auth.token,
-          sessionId: scenario.sessionId,
-        });
-        const shared = readSharedMetadata(
-          scenario,
-          ownerDetail,
-          `${mode} owner detail`,
-        );
-        return JSON.stringify(
-          shared[EXTERNAL_SESSION_OPERATION_PRESENTATION_METADATA_KEY],
-        ) === JSON.stringify(expectedPresentation);
-      }, {
-        timeoutMs: 30_000,
-        context: `${mode} operation tuple publication`,
-      });
-      if (!ownerDetail) throw new Error('Expected converged owner detail');
-
-      const ownerShared = assertExactSharedPresentation({
-        scenario,
-        carrier: ownerDetail,
-        expected: expectedPresentation,
-        context: `${mode} owner detail`,
-      });
-      const ownerMetadata = openOwnerMetadata(
+      const shared = readSharedMetadata(
         scenario,
         ownerDetail,
         `${mode} owner detail`,
       );
-      const ownerOperation = ExternalSessionOperationStateV1Schema.parse(
-        ownerMetadata.runtime?.externalSessionOperationV1,
-      );
-      expect(ownerOperation).toEqual({ v: 1, progress: expectedProgress });
-      expect(JSON.stringify(ownerOperation)).not.toContain(
-        scenario.sentinels.claim,
-      );
-      expect(JSON.stringify(ownerOperation)).not.toContain(
-        scenario.sentinels.staging,
-      );
-      expect(ownerMetadata.workspace?.path).toBe(scenario.sentinels.workspace);
-      expect(ownerMetadata.runtime?.sessionLogPath).toBe(scenario.sentinels.log);
-      expect(ownerMetadata.nativeSession?.codexSessionId).toBe(
-        scenario.sentinels.providerNative,
-      );
-      expect(ownerMetadata.nativeSession?.claudeTranscriptPath).toBe(
-        scenario.sentinels.transcript,
-      );
+      return JSON.stringify(
+        shared[EXTERNAL_SESSION_OPERATION_PRESENTATION_METADATA_KEY],
+      ) === JSON.stringify(expectedPresentation);
+    }, {
+      timeoutMs: 30_000,
+      context: `${mode} operation tuple publication`,
+    });
+    if (!ownerDetail) throw new Error('Expected converged owner detail');
 
-      expect(operation.bindings).toMatchObject({
-        operationClaimId: scenario.sentinels.claim,
-        privateStagingId: scenario.sentinels.staging,
+    const ownerShared = assertExactSharedPresentation({
+      scenario,
+      carrier: ownerDetail,
+      expected: expectedPresentation,
+      context: `${mode} owner detail`,
+    });
+    const ownerMetadata = openOwnerMetadata(
+      scenario,
+      ownerDetail,
+      `${mode} owner detail`,
+    );
+    const ownerOperation = ExternalSessionOperationStateV1Schema.parse(
+      ownerMetadata.runtime?.externalSessionOperationV1,
+    );
+    expect(ownerOperation).toEqual({ v: 1, progress: expectedProgress });
+    expect(JSON.stringify(ownerOperation)).not.toContain(
+      scenario.sentinels.claim,
+    );
+    expect(JSON.stringify(ownerOperation)).not.toContain(
+      scenario.sentinels.staging,
+    );
+    expect(ownerMetadata.workspace?.path).toBe(scenario.sentinels.workspace);
+    expect(ownerMetadata.runtime?.sessionLogPath).toBe(scenario.sentinels.log);
+    expect(ownerMetadata.nativeSession?.codexSessionId).toBe(
+      scenario.sentinels.providerNative,
+    );
+    expect(ownerMetadata.nativeSession?.claudeTranscriptPath).toBe(
+      scenario.sentinels.transcript,
+    );
+
+    expect(operation.bindings).toMatchObject({
+      operationClaimId: scenario.sentinels.claim,
+      privateStagingId: scenario.sentinels.staging,
+    });
+    expect(operation.request.source).toMatchObject({
+      machineId: scenario.sentinels.providerNative,
+      remoteSessionId: scenario.sentinels.transcript,
+    });
+
+    const ownerListRow = findSessionRow(
+      await fetchSessionListRaw({
+        baseUrl: server.baseUrl,
+        token: scenario.owner.token,
+      }),
+      scenario.sessionId,
+    );
+    expect(ownerListRow).toMatchObject({
+      documents: 'omitted',
+      metadataAudience: 'owner',
+      agentStateDocument: 'omitted',
+      metadataLayoutVersion: 1,
+      metadataVersion: ownerDetail.metadataVersion,
+    });
+    expect(ownerListRow).not.toHaveProperty('metadata');
+    expect(ownerListRow).not.toHaveProperty('ownerMetadata');
+    expect(ownerListRow).not.toHaveProperty('agentState');
+
+    for (const accessLevel of ['view', 'edit', 'admin'] as const) {
+      if (accessLevel !== 'view') {
+        await updateShareAccess({
+          baseUrl: server.baseUrl,
+          ownerToken: scenario.owner.token,
+          sessionId: scenario.sessionId,
+          recipientId: scenario.recipientId,
+          accessLevel,
+        });
+      }
+      const recipientDetail = await fetchSessionDetailRaw({
+        baseUrl: server.baseUrl,
+        token: scenario.recipient.token,
+        sessionId: scenario.sessionId,
       });
-      expect(operation.request.source).toMatchObject({
-        machineId: scenario.sentinels.providerNative,
-        remoteSessionId: scenario.sentinels.transcript,
+      expect(recipientDetail).not.toHaveProperty('ownerMetadata');
+      expect(recipientDetail.agentState).toBeNull();
+      assertExactSharedPresentation({
+        scenario,
+        carrier: recipientDetail,
+        expected: expectedPresentation,
+        context: `${mode} ${accessLevel} detail`,
       });
 
-      const ownerListRow = findSessionRow(
+      const recipientListRow = findSessionRow(
         await fetchSessionListRaw({
           baseUrl: server.baseUrl,
-          token: scenario.owner.auth.token,
+          token: scenario.recipient.token,
         }),
         scenario.sessionId,
       );
-      assertExactSharedPresentation({
-        scenario,
-        carrier: ownerListRow,
-        expected: expectedPresentation,
-        context: `${mode} owner list`,
+      expect(recipientListRow).toMatchObject({
+        documents: 'omitted',
+        metadataAudience: 'shared',
+        agentStateDocument: 'redacted',
+        metadataLayoutVersion: 1,
+        metadataVersion: ownerDetail.metadataVersion,
+        share: { accessLevel },
       });
-      expect(
-        ExternalSessionOperationStateV1Schema.parse(
-          openOwnerMetadata(
-            scenario,
-            ownerListRow,
-            `${mode} owner list`,
-          ).runtime?.externalSessionOperationV1,
-        ),
-      ).toEqual({ v: 1, progress: expectedProgress });
-
-      for (const accessLevel of ['view', 'edit', 'admin'] as const) {
-        if (accessLevel !== 'view') {
-          await updateShareAccess({
-            baseUrl: server.baseUrl,
-            ownerToken: scenario.owner.auth.token,
-            sessionId: scenario.sessionId,
-            recipientId: scenario.recipientId,
-            accessLevel,
-          });
-        }
-        const recipientDetail = await fetchSessionDetailRaw({
-          baseUrl: server.baseUrl,
-          token: scenario.recipient.auth.token,
-          sessionId: scenario.sessionId,
-        });
-        expect(recipientDetail).not.toHaveProperty('ownerMetadata');
-        expect(recipientDetail.agentState).toBeNull();
-        assertExactSharedPresentation({
-          scenario,
-          carrier: recipientDetail,
-          expected: expectedPresentation,
-          context: `${mode} ${accessLevel} detail`,
-        });
-
-        const recipientListRow = findSessionRow(
-          await fetchSessionListRaw({
-            baseUrl: server.baseUrl,
-            token: scenario.recipient.auth.token,
-          }),
-          scenario.sessionId,
-        );
-        expect(recipientListRow).not.toHaveProperty('ownerMetadata');
-        expect(recipientListRow.agentState).toBeNull();
-        expect(asRecord(recipientListRow.share, 'recipient share').accessLevel)
-          .toBe(accessLevel);
-        assertExactSharedPresentation({
-          scenario,
-          carrier: recipientListRow,
-          expected: expectedPresentation,
-          context: `${mode} ${accessLevel} list`,
-        });
-      }
-
-      const publicResponse = await fetchJson<{ session?: unknown }>(
-        `${server.baseUrl}/v1/public-share/${encodeURIComponent(scenario.publicToken)}`,
-        { headers: CURRENT_HEADERS, timeoutMs: 20_000 },
-      );
-      expect(publicResponse.status).toBe(200);
-      const publicSession = asRecord(
-        publicResponse.data?.session,
-        `${mode} public Session`,
-      );
-      expect(publicSession).not.toHaveProperty('ownerMetadata');
-      expect(publicSession.agentState).toBeNull();
-      assertExactSharedPresentation({
-        scenario,
-        carrier: publicSession,
-        expected: expectedPresentation,
-        context: `${mode} public Session`,
-      });
-
-      const socketUpdates: {
-        owner: JsonRecord | null;
-        recipient: JsonRecord | null;
-      } = { owner: null, recipient: null };
-      await waitFor(() => {
-        socketUpdates.owner = findPresentationSocketUpdate({
-          events: ownerSocket.getEvents(),
-          scenario,
-          expected: expectedPresentation,
-        });
-        socketUpdates.recipient = findPresentationSocketUpdate({
-          events: recipientSocket.getEvents(),
-          scenario,
-          expected: expectedPresentation,
-        });
-        return socketUpdates.owner !== null && socketUpdates.recipient !== null;
-      }, { timeoutMs: 30_000 });
-      const ownerSocketUpdate = socketUpdates.owner;
-      const recipientSocketUpdate = socketUpdates.recipient;
-      if (!ownerSocketUpdate || !recipientSocketUpdate) {
-        throw new Error('Expected owner and recipient presentation socket updates');
-      }
-      expect(ownerSocketUpdate.metadataLayoutVersion).toBe(1);
-      expect(ownerSocketUpdate).toHaveProperty('ownerMetadata');
-      expect(ownerSocketUpdate).toHaveProperty('agentState');
-      const ownerSocketEnvelope = asRecord(
-        ownerSocketUpdate.ownerMetadata,
-        'owner socket ownerMetadata',
-      ).value;
-      const ownerSocketMetadata = openOwnerMetadata(
-        scenario,
-        {
-          ...ownerSocketUpdate,
-          ownerMetadata: ownerSocketEnvelope,
-        },
-        `${mode} owner socket`,
-      );
-      expect(
-        ExternalSessionOperationStateV1Schema.parse(
-          ownerSocketMetadata.runtime?.externalSessionOperationV1,
-        ),
-      ).toEqual({ v: 1, progress: expectedProgress });
-      const ownerSocketAgentState = asRecord(
-        ownerSocketUpdate.agentState,
-        'owner socket Agent state',
-      ).value;
-      expect(decodeSessionValue(
-        scenario.mode,
-        ownerSocketAgentState,
-        scenario.dataKey,
-        `${mode} owner socket Agent state`,
-      )).toEqual({
-        privateProviderNativeState: scenario.sentinels.providerNative,
-        privateTranscriptDetail: scenario.sentinels.transcript,
-      });
-      expect(recipientSocketUpdate.metadataLayoutVersion).toBe(1);
-      expect(recipientSocketUpdate).not.toHaveProperty('ownerMetadata');
-      expect(asRecord(recipientSocketUpdate.agentState, 'recipient socket Agent state').value)
-        .toBeNull();
-      const recipientSocketSerialized = JSON.stringify(recipientSocketUpdate);
+      expect(recipientListRow).not.toHaveProperty('metadata');
+      expect(recipientListRow).not.toHaveProperty('ownerMetadata');
+      expect(recipientListRow).not.toHaveProperty('agentState');
       for (const sentinel of Object.values(scenario.sentinels)) {
-        expect(recipientSocketSerialized).not.toContain(sentinel);
+        expect(JSON.stringify(recipientListRow)).not.toContain(sentinel);
       }
-
-      const ownerCompatibilityView = projectSessionOwnerCompatibilityViewV1({
-        sharedMetadata: ownerShared,
-        ownerMetadata,
-      });
-      expect(
-        ownerCompatibilityView[
-          EXTERNAL_SESSION_OPERATION_PRESENTATION_METADATA_KEY
-        ],
-      ).toEqual(expectedPresentation);
-      expect(
-        ExternalSessionOperationStateV1Schema.parse(
-          ownerCompatibilityView[EXTERNAL_SESSION_OPERATION_METADATA_KEY],
-        ),
-      ).toEqual({ v: 1, progress: expectedProgress });
-      const agentHandoffMetadata = projectSessionMetadataForAgentHandoff(
-        ownerCompatibilityView,
-      );
-      expect(agentHandoffMetadata).not.toHaveProperty(
-        EXTERNAL_SESSION_OPERATION_METADATA_KEY,
-      );
-      expect(agentHandoffMetadata).not.toHaveProperty(
-        EXTERNAL_SESSION_OPERATION_PRESENTATION_METADATA_KEY,
-      );
-      expect(agentHandoffMetadata.path).toBe(scenario.sentinels.workspace);
-      expect(agentHandoffMetadata.runtimeDescriptorV1?.agent.providerSessionId).toBe(
-        scenario.sentinels.providerNative,
-      );
-      const agentHandoffSerialized = JSON.stringify(agentHandoffMetadata);
-      for (const sentinel of [
-        scenario.sentinels.claim,
-        scenario.sentinels.staging,
-        scenario.sentinels.log,
-        scenario.sentinels.transcript,
-      ]) {
-        expect(agentHandoffSerialized).not.toContain(sentinel);
-      }
-
-      const runtimeLogs = await Promise.all([
-        readFile(server.proc.stdoutPath, 'utf8').catch(() => ''),
-        readFile(server.proc.stderrPath, 'utf8').catch(() => ''),
-      ]).then((parts) => parts.join('\n'));
-      for (const sentinel of [
-        scenario.sentinels.claim,
-        scenario.sentinels.staging,
-        scenario.sentinels.log,
-        scenario.sentinels.workspace,
-        scenario.sentinels.providerNative,
-        scenario.sentinels.transcript,
-      ]) {
-        expect(runtimeLogs).not.toContain(sentinel);
-      }
-
-      const deletePublicShare = await fetchJson(
-        `${server.baseUrl}/v1/sessions/${encodeURIComponent(scenario.sessionId)}/public-share`,
-        {
-          method: 'DELETE',
-          headers: {
-            Authorization: `Bearer ${scenario.owner.auth.token}`,
-            ...CURRENT_HEADERS,
-          },
-          timeoutMs: 20_000,
-        },
-      );
-      expect(deletePublicShare.status).toBe(200);
-      const removedPublicShare = await fetchJson(
-        `${server.baseUrl}/v1/public-share/${encodeURIComponent(scenario.publicToken)}`,
-        { headers: CURRENT_HEADERS, timeoutMs: 20_000 },
-      );
-      expect(removedPublicShare.status).toBe(404);
-      const deleteDirectShare = await fetchJson(
-        `${server.baseUrl}/v2/sessions/access-grants/remove`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${scenario.owner.auth.token}`,
-            'Content-Type': 'application/json',
-            ...CURRENT_HEADERS,
-          },
-          body: JSON.stringify({
-            sessionId: scenario.sessionId,
-            subject: { kind: 'account', accountId: scenario.recipientId },
-          }),
-          timeoutMs: 20_000,
-        },
-      );
-      expect(deleteDirectShare.status).toBe(200);
-      const removedRecipientDetail = await fetchJson(
-        `${server.baseUrl}/v2/sessions/${encodeURIComponent(scenario.sessionId)}`,
-        {
-          headers: {
-            Authorization: `Bearer ${scenario.recipient.auth.token}`,
-            ...CURRENT_HEADERS,
-          },
-          timeoutMs: 20_000,
-        },
-      );
-      expect(removedRecipientDetail.status).toBe(404);
-      expect(
-        (await fetchSessionListRaw({
-          baseUrl: server.baseUrl,
-          token: scenario.recipient.auth.token,
-        })).some((row) => row.id === scenario.sessionId),
-      ).toBe(false);
-      ownerSocket.close();
-      recipientSocket.close();
-      sockets.delete(ownerSocket);
-      sockets.delete(recipientSocket);
     }
+
+    const publicContentUrl = `${server.baseUrl}/v1/public-shares/${encodeURIComponent(scenario.publicLookupId)}/content`;
+    const publicResponse = await readPublicViewerContent(publicContentUrl, scenario.publicViewerHost);
+    expect(publicResponse.status).toBe(200);
+    const publicSession = asRecord(
+      publicResponse.data?.content,
+      `${mode} public Session`,
+    );
+    expect(publicSession.kind).toBe('session');
+    expect(publicSession).not.toHaveProperty('ownerMetadata');
+    expect(publicSession.agentState).toBeNull();
+    assertExactSharedPresentation({
+      scenario,
+      carrier: publicSession,
+      expected: expectedPresentation,
+      context: `${mode} public Session`,
+    });
+
+    const socketUpdates: {
+      owner: JsonRecord | null;
+      recipient: JsonRecord | null;
+    } = { owner: null, recipient: null };
+    await waitFor(() => {
+      socketUpdates.owner = findPresentationSocketUpdate({
+        events: ownerSocket.getEvents(),
+        scenario,
+        expected: expectedPresentation,
+      });
+      socketUpdates.recipient = findPresentationSocketUpdate({
+        events: recipientSocket.getEvents(),
+        scenario,
+        expected: expectedPresentation,
+      });
+      return socketUpdates.owner !== null && socketUpdates.recipient !== null;
+    }, { timeoutMs: 30_000 });
+    const ownerSocketUpdate = socketUpdates.owner;
+    const recipientSocketUpdate = socketUpdates.recipient;
+    if (!ownerSocketUpdate || !recipientSocketUpdate) {
+      throw new Error('Expected owner and recipient presentation socket updates');
+    }
+    expect(ownerSocketUpdate.metadataLayoutVersion).toBe(1);
+    expect(ownerSocketUpdate).toHaveProperty('ownerMetadata');
+    expect(ownerSocketUpdate).toHaveProperty('agentState');
+    const ownerSocketEnvelope = asRecord(
+      ownerSocketUpdate.ownerMetadata,
+      'owner socket ownerMetadata',
+    ).value;
+    const ownerSocketMetadata = openOwnerMetadata(
+      scenario,
+      {
+        ...ownerSocketUpdate,
+        ownerMetadata: ownerSocketEnvelope,
+      },
+      `${mode} owner socket`,
+    );
+    expect(
+      ExternalSessionOperationStateV1Schema.parse(
+        ownerSocketMetadata.runtime?.externalSessionOperationV1,
+      ),
+    ).toEqual({ v: 1, progress: expectedProgress });
+    const ownerSocketAgentState = asRecord(
+      ownerSocketUpdate.agentState,
+      'owner socket Agent state',
+    ).value;
+    expect(decodeSessionValue(
+      scenario.mode,
+      ownerSocketAgentState,
+      scenario.dataKey,
+      `${mode} owner socket Agent state`,
+    )).toEqual({
+      privateProviderNativeState: scenario.sentinels.providerNative,
+      privateTranscriptDetail: scenario.sentinels.transcript,
+      fixtureRevision: expectedProgress.revision,
+    });
+    expect(recipientSocketUpdate.metadataLayoutVersion).toBe(1);
+    expect(recipientSocketUpdate).not.toHaveProperty('ownerMetadata');
+    expect(asRecord(recipientSocketUpdate.agentState, 'recipient socket Agent state').value)
+      .toBeNull();
+    const recipientSocketSerialized = JSON.stringify(recipientSocketUpdate);
+    for (const sentinel of Object.values(scenario.sentinels)) {
+      expect(recipientSocketSerialized).not.toContain(sentinel);
+    }
+
+    const ownerCompatibilityView = projectSessionOwnerCompatibilityViewV1({
+      sharedMetadata: ownerShared,
+      ownerMetadata,
+    });
+    expect(
+      ownerCompatibilityView[
+        EXTERNAL_SESSION_OPERATION_PRESENTATION_METADATA_KEY
+      ],
+    ).toEqual(expectedPresentation);
+    expect(
+      ExternalSessionOperationStateV1Schema.parse(
+        ownerCompatibilityView[EXTERNAL_SESSION_OPERATION_METADATA_KEY],
+      ),
+    ).toEqual({ v: 1, progress: expectedProgress });
+    const agentHandoffMetadata = projectSessionMetadataForAgentHandoff(
+      ownerCompatibilityView,
+    );
+    expect(agentHandoffMetadata).not.toHaveProperty(
+      EXTERNAL_SESSION_OPERATION_METADATA_KEY,
+    );
+    expect(agentHandoffMetadata).not.toHaveProperty(
+      EXTERNAL_SESSION_OPERATION_PRESENTATION_METADATA_KEY,
+    );
+    expect(agentHandoffMetadata.path).toBe(scenario.sentinels.workspace);
+    expect(agentHandoffMetadata.runtimeDescriptorV1?.agent.providerSessionId).toBe(
+      scenario.sentinels.providerNative,
+    );
+    const agentHandoffSerialized = JSON.stringify(agentHandoffMetadata);
+    for (const sentinel of [
+      scenario.sentinels.claim,
+      scenario.sentinels.staging,
+      scenario.sentinels.log,
+      scenario.sentinels.transcript,
+    ]) {
+      expect(agentHandoffSerialized).not.toContain(sentinel);
+    }
+
+    const runtimeLogs = await Promise.all([
+      readFile(server.proc.stdoutPath, 'utf8').catch(() => ''),
+      readFile(server.proc.stderrPath, 'utf8').catch(() => ''),
+    ]).then((parts) => parts.join('\n'));
+    for (const sentinel of [
+      scenario.sentinels.claim,
+      scenario.sentinels.staging,
+      scenario.sentinels.log,
+      scenario.sentinels.workspace,
+      scenario.sentinels.providerNative,
+      scenario.sentinels.transcript,
+    ]) {
+      expect(runtimeLogs).not.toContain(sentinel);
+    }
+
+    const deletePublicShare = await fetchJson(
+      `${server.baseUrl}/v1/sessions/${encodeURIComponent(scenario.sessionId)}/public-share`,
+      {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${scenario.owner.token}`,
+          ...CURRENT_HEADERS,
+        },
+        timeoutMs: 20_000,
+      },
+    );
+    expect(deletePublicShare.status).toBe(200);
+    const removedPublicShare = await readPublicViewerContent(publicContentUrl, scenario.publicViewerHost);
+    expect(removedPublicShare.status).toBe(404);
+    const deleteDirectShare = await fetchJson(
+      `${server.baseUrl}/v2/sessions/access-grants/remove`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${scenario.owner.token}`,
+          'Content-Type': 'application/json',
+          ...CURRENT_HEADERS,
+        },
+        body: JSON.stringify({
+          sessionId: scenario.sessionId,
+          subject: { kind: 'account', accountId: scenario.recipientId },
+        }),
+        timeoutMs: 20_000,
+      },
+    );
+    expect(deleteDirectShare.status).toBe(200);
+    const removedRecipientDetail = await fetchJson(
+      `${server.baseUrl}/v2/sessions/${encodeURIComponent(scenario.sessionId)}`,
+      {
+        headers: {
+          Authorization: `Bearer ${scenario.recipient.token}`,
+          ...CURRENT_HEADERS,
+        },
+        timeoutMs: 20_000,
+      },
+    );
+    expect(removedRecipientDetail.status).toBe(404);
+    expect(
+      (await fetchSessionListRaw({
+        baseUrl: server.baseUrl,
+        token: scenario.recipient.token,
+      })).some((row) => row.id === scenario.sessionId),
+    ).toBe(false);
+    ownerSocket.close();
+    recipientSocket.close();
+    sockets.delete(ownerSocket);
+    sockets.delete(recipientSocket);
   }, 420_000);
 });

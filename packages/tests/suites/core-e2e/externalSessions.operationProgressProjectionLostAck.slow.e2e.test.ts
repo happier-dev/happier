@@ -11,12 +11,15 @@ import {
   openSessionOwnerMetadataEnvelopeV1,
   projectExternalSessionOperationProgressV1,
   projectExternalSessionOperationSharedPresentationV1,
+  SessionMetadataTuplePatchV1Schema,
 } from '@happier-dev/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   readExternalSessionOperationRecord,
   readExternalSessionOperationStoredEntry,
+  resolveExternalSessionOperationAccountScope,
+  resolveExternalSessionOperationRecordsDirectory,
   writeExternalSessionOperationRecord,
 } from '../../../../apps/cli/src/session/actions/externalSessions/operationRecordStore';
 import { createTestAuth } from '../../src/testkit/auth';
@@ -79,7 +82,7 @@ function createTerminalOperationRecord(input: Readonly<{
         },
         linkGeneration: 'link-generation-lost-ack',
         sourceGeneration: 'source-generation-lost-ack',
-        contributionGeneration: 'contribution-generation-lost-ack',
+        sourceCustody: { kind: 'development', registeredRootId: 'contribution-generation-lost-ack' },
       },
       plan: 'materialize',
       targetStorageMode: 'external-linked',
@@ -179,6 +182,28 @@ describe('core e2e: External Sessions operation projection lost acknowledgement'
     });
     const sessionId = created.sessionId;
 
+    const initialRecord = createTerminalOperationRecord({
+      operationId: `operation-${randomUUID()}`,
+      sessionId,
+    });
+    const expectedProgress = projectExternalSessionOperationProgressV1(initialRecord);
+    const expectedPresentation = projectExternalSessionOperationSharedPresentationV1(expectedProgress);
+    // Startup can upgrade the Session layout before publishing this operation.
+    // Withhold the response only for the PATCH carrying the operation revision.
+    const isOperationPresentationPatch = (request: RecordedHttpProxyRequest): boolean => {
+      if (!isExactSessionMetadataPatch(request, sessionId) || !request.body?.complete) return false;
+      const tuple = SessionMetadataTuplePatchV1Schema.safeParse(JSON.parse(request.body.text));
+      if (!tuple.success || !tuple.data.sharedMetadata) return false;
+      const metadata = decryptLegacyBase64(tuple.data.sharedMetadata.ciphertext, secret);
+      if (!metadata || typeof metadata !== 'object') return false;
+      const presentation = ExternalSessionOperationSharedPresentationV1Schema.safeParse(
+        (metadata as Record<string, unknown>)[EXTERNAL_SESSION_OPERATION_PRESENTATION_METADATA_KEY],
+      );
+      return presentation.success
+        && presentation.data.operationId === expectedPresentation.operationId
+        && presentation.data.revision === expectedPresentation.revision;
+    };
+
     let committedPatchCount = 0;
     let observeCommittedPatch: (() => void) | null = null;
     const committedPatchObserved = new Promise<void>((resolveObserved) => {
@@ -189,10 +214,11 @@ describe('core e2e: External Sessions operation projection lost acknowledgement'
     });
     proxy = await startHttpRequestRecordingProxy({
       targetBaseUrl: server.baseUrl,
+      captureRequestBody: (request) => isExactSessionMetadataPatch(request, sessionId),
       beforeForwardResponse: async (request) => {
         if (
           committedPatchCount !== 0
-          || !isExactSessionMetadataPatch(request, sessionId)
+          || !isOperationPresentationPatch(request)
         ) {
           return;
         }
@@ -209,25 +235,25 @@ describe('core e2e: External Sessions operation projection lost acknowledgement'
       auth,
       mode: 'legacy',
     });
-    const activeServerDir = join(
-      daemonHomeDir,
-      'servers',
-      seeded.serverId,
+    const activeServerRoot = join(daemonHomeDir, 'servers', seeded.serverId);
+    const accountScope = resolveExternalSessionOperationAccountScope(
+      activeServerRoot,
+      seeded.token,
     );
-    const initialRecord = createTerminalOperationRecord({
-      operationId: `operation-${randomUUID()}`,
-      sessionId,
-    });
-    await writeExternalSessionOperationRecord(
-      activeServerDir,
-      initialRecord,
+    if (!accountScope) throw new Error('Expected the daemon fixture to resolve its operation Account');
+    const recordsDirectory = await resolveExternalSessionOperationRecordsDirectory(
+      activeServerRoot,
+      initialRecord.operationId,
+      accountScope,
     );
+    await writeExternalSessionOperationRecord(recordsDirectory, initialRecord);
 
     const daemonEnv = {
       ...process.env,
       ...buildPreAttestedExternalSessionLiveEnv(),
       CI: '1',
-      HAPPIER_CLI_TEST_SKIP_BUILD: '1',
+      HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
+      HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: undefined,
       HAPPIER_HOME_DIR: daemonHomeDir,
       HAPPIER_SERVER_URL: proxy.baseUrl,
     };
@@ -244,7 +270,7 @@ describe('core e2e: External Sessions operation projection lost acknowledgement'
       label: 'operation presentation PATCH to commit upstream',
     });
     const recordBeforeCrash = await readExternalSessionOperationRecord(
-      activeServerDir,
+      recordsDirectory,
       initialRecord.operationId,
     );
     expect(recordBeforeCrash).toEqual(initialRecord);
@@ -266,11 +292,7 @@ describe('core e2e: External Sessions operation projection lost acknowledgement'
           EXTERNAL_SESSION_OPERATION_PRESENTATION_METADATA_KEY
         ],
       );
-    expect(committedPresentation).toEqual(
-      projectExternalSessionOperationSharedPresentationV1(
-        projectExternalSessionOperationProgressV1(initialRecord),
-      ),
-    );
+    expect(committedPresentation).toEqual(expectedPresentation);
     const committedOwnerMetadata = openSessionOwnerMetadataEnvelopeV1({
       accountMode: 'e2ee',
       envelope: committedSession.ownerMetadata,
@@ -286,7 +308,7 @@ describe('core e2e: External Sessions operation projection lost acknowledgement'
       ),
     ).toEqual({
       v: 1,
-      progress: projectExternalSessionOperationProgressV1(initialRecord),
+      progress: expectedProgress,
     });
 
     const originalDaemonPid = daemon.state.pid;
@@ -315,7 +337,7 @@ describe('core e2e: External Sessions operation projection lost acknowledgement'
 
     await waitFor(async () => {
       const current = await readExternalSessionOperationStoredEntry(
-        activeServerDir,
+        recordsDirectory,
         initialRecord.operationId,
       );
       return current?.kind === 'terminal_receipt'
@@ -326,7 +348,7 @@ describe('core e2e: External Sessions operation projection lost acknowledgement'
     });
 
     const repairedEntry = await readExternalSessionOperationStoredEntry(
-      activeServerDir,
+      recordsDirectory,
       initialRecord.operationId,
     );
     expect(repairedEntry).toMatchObject({
@@ -337,14 +359,11 @@ describe('core e2e: External Sessions operation projection lost acknowledgement'
           operationId: initialRecord.operationId,
           revision: initialRecord.revision,
         },
-        presentation:
-          projectExternalSessionOperationSharedPresentationV1(
-            projectExternalSessionOperationProgressV1(initialRecord),
-          ),
+        presentation: expectedPresentation,
       },
     });
     await expect(readExternalSessionOperationRecord(
-      activeServerDir,
+      recordsDirectory,
       initialRecord.operationId,
     )).resolves.toBeNull();
     const sessionAfterRepair = await fetchSessionV2(
@@ -356,7 +375,6 @@ describe('core e2e: External Sessions operation projection lost acknowledgement'
       committedSession.metadataVersion,
     );
     expect(sessionAfterRepair.metadata).toBe(committedSession.metadata);
-    expect(proxy.entries().filter((request) =>
-      isExactSessionMetadataPatch(request, sessionId))).toHaveLength(1);
+    expect(proxy.entries().filter(isOperationPresentationPatch)).toHaveLength(1);
   }, 180_000);
 });
