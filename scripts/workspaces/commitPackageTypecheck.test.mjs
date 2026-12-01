@@ -21,9 +21,12 @@ test('the exact-tree worker archive can load its verifier and preparation toolin
   t.after(() => rm(runner, { recursive: true, force: true }));
   const bytes = execFileSync('git', ['archive', 'HEAD', '--', ...GIT_WORKER_TOOL_PATHS], { cwd: root, maxBuffer: 32 * 1024 * 1024 });
   execFileSync('tar', ['-xf', '-'], { cwd: runner, input: bytes });
+  // Workers resolve npm packages from the judged tree; only the repository's own modules ship in the archive.
+  await symlink(join(root, 'node_modules'), join(runner, 'node_modules'));
 
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
     await import('./scripts/workspaces/commitPackageTypecheck.mjs');
+    await import('./scripts/workspaces/commitImportCycles.mjs');
     await import('./apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
     await import('./apps/stack/scripts/utils/proc/dependency_refresh.mjs');
   `], { cwd: runner, encoding: 'utf8' });

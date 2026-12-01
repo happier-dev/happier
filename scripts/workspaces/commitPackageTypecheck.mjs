@@ -1501,6 +1501,7 @@ export const GIT_WORKER_TOOL_PATHS = [
   'apps/stack/bin', 'apps/stack/scripts', 'scripts/workspaces',
   'scripts/testing', 'scripts/board/postBoardEntry.mjs', 'packages/cli-common',
   'apps/cli/scripts/buildPublication.mjs', 'apps/cli/scripts/vitestPreparation.mjs', 'apps/ui/scripts/sourceUiAssetPaths.mjs',
+  'apps/cli/scripts/importCycleEvaluation.mjs', 'apps/cli/scripts/importCycleGuard.mjs',
   'packages/tests/src/testkit/process/providerSourcePreparation.mjs',
 ];
 
