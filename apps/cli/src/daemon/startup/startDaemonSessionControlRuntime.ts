@@ -6966,6 +6966,7 @@ export async function startDaemonSessionControlRuntime(
               });
               if (custody) return { kind: 'ordinarySession', custody, origin: host.origin };
             }
+            return undefined;
           };
           const activateSessionPurposeBindings = requester
             ? requester.activateSessionPurposeBindings

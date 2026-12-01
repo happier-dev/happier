@@ -7,6 +7,7 @@ it.each([true, false])('reads native sandbox support=%s from the admitted Agent 
     definition: { id: 'native', title: 'Native Agent', runtime: { kind: 'custom' }, primary: 'sessions',
       capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true },
         ...(supported ? { nativeSandbox: { off: true } } : {}) } } });
+  if (!agent.identity) throw new Error('Expected the projected Agent identity');
   expect(resolveSessionCreationAgentTarget({ kind: 'agent', identity: agent.identity }, {
     agentDefinitionsById: new Map([[agent.id, agent]]), pluginEnablementById: {},
   })).toMatchObject({ nativeSandboxAvailable: supported });

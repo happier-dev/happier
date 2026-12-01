@@ -505,6 +505,7 @@ createInterface({ input: process.stdin }).once('line', () => {
                 resolvePath: async () => directory, prepareAgentNativeLaunch: async () => undefined });
             const terminal = createTerminalRuntimeProcessService({ verifyExecutableGrant: () => true,
                 readNativeLaunchAuthority: () => captureAgentNativeLaunchAuthorityForHost(exec, 'terminal') });
+            if (!terminal.launch) throw new Error('Expected the terminal launch capability');
             const handle = await terminal.launch({ executable: { path: process.execPath,
                 hostGrant: { kind: 'agent-cli', grantId: 'fixture' } }, cwd: directory,
                 args: ['-e', 'process.stderr.write(JSON.stringify({cwd:process.cwd(),home:process.env.HAPPIER_TEST_AGENT_HOME??null}))'] });
@@ -558,7 +559,7 @@ createInterface({ input: process.stdin }).once('line', () => {
             machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine',
                 installationId: 'installation', role: 'manage', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true };
         let run: (request: { argv?: string[]; command?: string; cwd?: string; timeout: number }) => Promise<unknown> = async () => { throw new Error('Bash not registered'); };
-        registerBashHandler({ registerHandler(_method, handler) { run = request => handler(request as Parameters<typeof handler>[0], context); } },
+        registerBashHandler({ registerHandler(_method, handler) { run = async request => handler(request as Parameters<typeof handler>[0], context); } },
             directory, { resolveHostHomeServerIdentityId: async () => 'home' });
         try {
             expect(await run({ argv: [process.execPath, '-e', 'process.stdout.write(process.cwd())'], timeout: 0 }))

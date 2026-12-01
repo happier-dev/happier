@@ -180,7 +180,7 @@ export function createManagedSessionDirectories(input: Readonly<{
     }
     return result;
   };
-  const assertContained = async (target: ManagedSessionDirectoryAllocation, placement?: ManagedSessionDirectoryPayloadPlacement): Promise<void> => {
+  const assertContained = async (target: ManagedSessionDirectoryAllocation, placement?: ManagedSessionDirectoryPayloadPlacement): Promise<boolean> => {
     recordPath(target.allocationId);
     await lstat(root);
     await ensureProtectedLocalStateDirectory(root, { ...protection, createIfMissing: false });

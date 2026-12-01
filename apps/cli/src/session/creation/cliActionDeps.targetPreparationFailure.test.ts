@@ -88,7 +88,7 @@ describe('session creation target preparation transport failures', () => {
 it('keeps a typed catalog cause when the selected Agent contribution is absent', async () => {
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'missing-agent-test' })).toString('base64url')}.signature`;
   const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '',
-    serverId: 'missing-agent-home', mode: 'plain', ctx: null,
+    serverId: 'missing-agent-home', serverIdentityId: 'missing-agent-home', serverHttpBaseUrl: 'https://missing-agent.test', mode: 'plain', ctx: null,
     actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
     sessionSpawnDirectTargetTransport: { machineId: 'missing-agent-machine',
       prepare: async () => ({ ok: true, directory: '/tmp', directoryKind: 'path', directoryCreationRequired: false, checkout: null }),
@@ -101,7 +101,8 @@ it('keeps a typed catalog cause when the selected Agent contribution is absent',
     agentTarget: { kind: 'agent', identity: { pluginId: 'missing.agent.plugin', localId: 'missing-agent' } },
     connectedServices: { v: 2, bindingsByServiceId: {} },
   });
-  const result = await deps.sessionSpawnNew!({ ...input, actionCaller: { kind: 'host' }, callerSurface: 'cli',
+  if (!input.creationKey) throw new Error('Expected the fixture creation key');
+  const result = await deps.sessionSpawnNew!({ ...input, creationKey: input.creationKey, actionCaller: { kind: 'host' }, callerSurface: 'cli',
     sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: input.creationKey }),
   });
   expect(SessionSpawnNewResultV1Schema.parse(result)).toMatchObject({ type: 'error', code: 'target_unavailable', retryable: false,
@@ -114,15 +115,17 @@ it('retains a typed failure when the target capability read fails before launch'
   httpGet.mockReset().mockRejectedValue(Object.assign(new Error('private capability response'), { code: 'ECONNRESET' }));
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'capability-test' })).toString('base64url')}.signature`;
   const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '',
-    serverId: 'capability-home', mode: 'plain', ctx: null,
+    serverId: 'capability-home', serverIdentityId: 'capability-home', serverHttpBaseUrl: 'https://capability.test', mode: 'plain', ctx: null,
     actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }) });
   const input = SessionSpawnNewInputV2Schema.parse({ creationKey: 'capability-failure',
     executionTarget: { serverId: 'capability-home', machineId: 'capability-machine' },
     directory: { kind: 'path', path: '/tmp' },
     agentTarget: { kind: 'agent', identity: { pluginId: 'missing.agent.plugin', localId: 'missing-agent' } },
     connectedServices: { v: 2, bindingsByServiceId: {} } });
-  const result = await deps.sessionSpawnNew!({ ...input, actionCaller: { kind: 'host' }, callerSurface: 'cli',
-    sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: input.creationKey }) });
+  if (!input.creationKey) throw new Error('Expected the fixture creation key');
+  const result = await deps.sessionSpawnNew!({ ...input, creationKey: input.creationKey, actionCaller: { kind: 'host' }, callerSurface: 'cli',
+    sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: input.creationKey }),
+  });
   expect(SessionSpawnNewResultV1Schema.parse(result)).toMatchObject({ type: 'error', code: 'machine_offline',
     failureCause: { phase: 'session.target_capabilities', errorCode: 'ECONNRESET', errorClass: 'Error' } });
   expect(JSON.stringify(result)).not.toContain('private');

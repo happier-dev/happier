@@ -97,6 +97,7 @@ describe('prepareSessionCreationTarget', () => {
   it('records SCM-owned checkout output as the immutable final directory', async () => {
     const createCheckout = vi.fn(async () => ({
       success: true as const,
+      reused: false,
       worktreePath: '/repo/.dev/worktree/feature-session',
       branchName: 'feature-session',
     }));
@@ -138,6 +139,7 @@ describe('prepareSessionCreationTarget', () => {
   it('rebases a nested source directory into the worktree and retains the known-created receipt', async () => {
     const createCheckout = vi.fn(async () => ({
       success: true as const,
+      reused: false,
       worktreePath: '/repo/.dev/worktree/feature-session',
       branchName: 'feature-session',
       sourceRootPath: '/repo',
@@ -175,6 +177,7 @@ describe('prepareSessionCreationTarget', () => {
   it('rebases Windows source subpaths case-insensitively and contains sibling-prefix mismatches', async () => {
     const createCheckout = vi.fn(async () => ({
       success: true as const,
+      reused: false,
       worktreePath: 'C:\\Repo\\.dev\\worktree\\feature-session',
       branchName: 'feature-session',
       sourceRootPath: 'c:\\repo',
@@ -202,6 +205,7 @@ describe('prepareSessionCreationTarget', () => {
 
     createCheckout.mockResolvedValueOnce({
       success: true as const,
+      reused: false,
       worktreePath: 'C:\\Repo\\.dev\\worktree\\feature-session',
       branchName: 'feature-session',
       sourceRootPath: 'C:\\Repo',
@@ -223,6 +227,7 @@ describe('prepareSessionCreationTarget', () => {
   it('replays the same SCM request and final path for a same-key preparation retry', async () => {
     const createCheckout = vi.fn(async () => ({
       success: true as const,
+      reused: false,
       worktreePath: '/repo/.dev/worktree/stable',
       branchName: 'stable',
     }));

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/testkit/async/deferred';
 import axios from 'axios';
 
 import { encodeBase64, encryptLegacy } from '@/api/encryption';
@@ -102,8 +103,8 @@ describe('listSessions', () => {
     const requesting = { token: 'list-requester', encryption: null };
     const focused = { token: 'foreground-list-settings', encryption: null };
     const cancellation = new AbortController();
-    const readStarted = Promise.withResolvers<{ url: string; signal?: Pick<AbortSignal, 'aborted'> }>();
-    const response = Promise.withResolvers<{ status: number; data: unknown }>();
+    const readStarted = createDeferred<{ url: string; signal?: Pick<AbortSignal, 'aborted'> }>();
+    const response = createDeferred<{ status: number; data: unknown }>();
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       readStarted.resolve({ url: String(url), signal: config?.signal });
       return response.promise;

@@ -70,7 +70,7 @@ export async function prepareDaemonSpawnLifecycle(input: Readonly<{
     setPendingSessionAttachCleanup: (cleanup: (() => Promise<void>) | null) => void;
     getSpawnResourceCleanupOnExit: () => SpawnResourceCleanup | null;
     onSpawnResourceCleanupArmed: () => void;
-    onTrackedSessionRegistered?: (trackedSession: Readonly<Pick<TrackedSession, 'pid' | 'childProcess' | 'hostedSession'>>) => void;
+    onTrackedSessionRegistered?: (trackedSession: TrackedSession) => void;
     /** The registry this spawn holds, read by the Session's post-report authority reconciliation. */
     readSpawnPluginRuntimeRegistry?: TrackedSession['readSpawnPluginRuntimeRegistry'];
     deviceLocalSecretStorage?: DeviceLocalSecretStorage;

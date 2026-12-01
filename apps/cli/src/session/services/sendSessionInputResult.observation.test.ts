@@ -17,7 +17,7 @@ import { classifyWorkflowSessionInputResult } from '@/daemon/workflows/stepExecu
 import { applyWorkflowInvocationFactV1, WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createWorkflowInvocationRecoveryObserver } from '@/daemon/workflows/invocationRecoveryObserver';
-import type { SessionMessageReplyOutcomeV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { SessionMessageReplyOutcomeV1Schema, type SessionMessageReplyOutcomeV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { createWorkflowSessionStepExecutor } from '@/daemon/workflows/sessionStepExecutor';
 import { createWorkflowCoordinator, WorkflowRuntimeInterruption } from '@/daemon/workflows/coordinator';
 import { DurableWorkflowCoordinatorStore } from '@/daemon/workflows/production';
@@ -430,7 +430,7 @@ it('rejoins only the original completed Workflow turn when retained reply anchor
   await expect(observe()).resolves.toMatchObject({ ok: true, result: { kind: 'pending' } });
   inputBody.meta.happierInputAuthorityV1 = authority;
   for (const kind of ['pass', 'declined', 'cancelled', 'failed', 'terminal_no_result'] as const) {
-    outcome = { kind };
+    outcome = SessionMessageReplyOutcomeV1Schema.parse({ kind });
     await expect(observe()).resolves.toMatchObject({ ok: true, result: { kind: 'fulfilled', outcome: { kind } } });
   }
 });

@@ -54,7 +54,7 @@ describe('Session Team runtime catalog', () => {
 
   it.each([false, true])('launches the exact offered Team model without directory discovery (experimental=%s)', async experimental => {
     const worker = await createManagedRunLaunchFixture({ experimental, acceptedCredentialFormats: ['raw', 'bearer'],
-      supportsReasoningEffort: true, reasoningEffortValues: PROVIDER_REASONING_EFFORT_LEVELS_V1,
+      supportsReasoningEffort: true, reasoningEffortValues: [...PROVIDER_REASONING_EFFORT_LEVELS_V1],
       catalogModels: [{ id: 'gpt-5.6-luna', name: 'GPT-5.6 Luna' }] });
     try {
       const source = resolveProviderSourceFacts(worker.record);
@@ -112,7 +112,7 @@ describe('Session Team runtime catalog', () => {
 
   it.each([1, 2])('prepares an installed native Session from its accepted private model (selection v%s)', async version => {
     const worker = await createManagedRunLaunchFixture({ supportsReasoningEffort: true,
-      reasoningEffortValues: PROVIDER_REASONING_EFFORT_LEVELS_V1 });
+      reasoningEffortValues: [...PROVIDER_REASONING_EFFORT_LEVELS_V1] });
     const source = resolveProviderSourceFacts(worker.record);
     const endpoint = source.endpointTemplates[0]!;
     const nativeDelivery = { managedId: 'managed', controllerInstallationId: 'controller-installation',
