@@ -829,7 +829,7 @@ describe('recap export through the real captured UI Account Action', () => {
         expect(answer.howYouWork).toEqual(pageSlice().howYouWork);
       }
       if (preferences === 'held failure') {
-        const failure = expect.objectContaining({ source: 'how_you_work:coach', status: 'error', errorCode: 'http_error' });
+        const failure = expect.objectContaining({ source: 'how_you_work:coach', status: 'error', errorCode: 'account_kv_unavailable' });
         expect(pageSlice().sources).toContainEqual(failure);
         await screen!.update(widget());
         const coverage = screen!.findAllByType(SurfaceFreshnessLine)

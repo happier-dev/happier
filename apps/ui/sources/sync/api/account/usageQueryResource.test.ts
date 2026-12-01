@@ -4396,7 +4396,7 @@ describe('usage query captured Resource adapter', () => {
       const acquired = await exact.refresh();
       const suppressionPhase = (slice: ReturnType<typeof current>) =>
         slice.sources.filter(source => source.source === 'how_you_work:coach');
-      const suppressionFailure = [{ source: 'how_you_work:coach', status: 'error', errorCode: 'http_error' }];
+      const suppressionFailure = [{ source: 'how_you_work:coach', status: 'error', errorCode: 'account_kv_unavailable' }];
       const pendingSuppressionFailure = suppressionFailure.map(source => ({ ...source, status: 'pending' }));
       if (scenario === 'cold malformed suppression' || unopenableSuppression) {
         expect(acquired.error).toBeUndefined();
@@ -4439,7 +4439,7 @@ describe('usage query captured Resource adapter', () => {
           finishSuppression.resolve();
           expect((await retry).error).toBeUndefined();
           expect(notices.length).toBeGreaterThan(0);
-          expect(notices).toEqual(notices.map(() => ['http_error']));
+          expect(notices).toEqual(notices.map(() => ['account_kv_unavailable']));
           expect(suppressionPhase(current(exact))).toEqual(suppressionFailure);
         } finally { stopObserving(); }
         return;
@@ -4508,8 +4508,8 @@ describe('usage query captured Resource adapter', () => {
       expect(slice.coach?.findings.find(row => row.evidenceKey === dismissed.evidenceKey)?.state.dismissed).toBe(true);
       if (scenario === 'catalog failure' || scenario === 'session failure') expect(finding?.remedy).toBeNull();
       if (scenario === 'suppression failure') {
-        expect(slice.sources.filter(source => source.errorCode === 'http_error'))
-          .toEqual([{ source: 'how_you_work:coach', status: 'error', errorCode: 'http_error' }]);
+        expect(suppressionPhase(slice))
+          .toEqual(suppressionFailure);
         const { readUsagePageFailure } = await import('@/components/settings/usage/widgets/usageBodyKit');
         expect(readUsagePageFailure([slice])).toMatchObject({ retryable: true, quiet: false });
       }
@@ -5653,7 +5653,7 @@ describe('usage query captured Resource adapter', () => {
     const { readPlanAccountsStatement, readPendingPlanAccountCount } = await import('@/components/settings/usage/widgets/plans/UsagePlanParts');
     const { useUsagePlans } = await import('@/components/settings/usage/widgets/plans/useUsagePlans');
     const { UsageCapacityWidget } = await import('@/components/settings/usage/widgets/UsageCapacityWidget');
-    const { installConnectedAccountDescriptorProjection } = await import('@/sync/domains/connectedServices/connectedServiceRegistry');
+    const { installConnectedAccountDescriptorProjection, retireConnectedAccountDescriptorProjection } = await import('@/sync/domains/connectedServices/connectedServiceRegistry');
     const now = Date.now();
     const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
     const refs = ['work', 'personal', 'unread'].map(accountId => ({ service, accountId }));
@@ -5721,6 +5721,10 @@ describe('usage query captured Resource adapter', () => {
         credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [] })) }) });
     await getServerFeaturesSnapshot({ serverId: captured.accountLifetime.scope.serverId, force: true });
     const query = normalizeUsageQuery({ period: { startMs: now - 86_400_000, endMs: now }, includeSessionEvidence: false, includeWorkEvidence: false });
+    installConnectedAccountDescriptorProjection({ scopeKey: 'timeline', status: 'ready', conflicts: [], errorReason: null,
+      descriptors: [{ id: 'email', serviceId: 'email', pluginId: 'acme.email', title: 'Email IMAP + SMTP', provenance: 'external',
+        sourceKind: 'installed', authentication: { defaultModeId: 'manual', modes: [{ id: 'manual', kind: 'manual',
+          outcomeReconciliation: 'none', fields: [] }] }, capabilities: [], availability: { state: 'available', reason: 'resolved' }, diagnostics: [] }] }, captured.accountLifetime);
     const store = getUsageQueryResourceStore(captured);
     const homeEntry = store.getEntry({ hostRead: 'usage.query', input: projectNativeJsonValueForTransport({ queries: [query] }) });
     const releaseHome = homeEntry.subscribe(() => {}, false);
@@ -5807,11 +5811,6 @@ describe('usage query captured Resource adapter', () => {
       });
       expect.soft(readPlanAccountsStatement(settled.accounts, plans.getCurrent().nameOf)?.kind).toBe('partial');
       expect.soft(usageCoverageSummary(sliceOf(homeEntry), ['quota'])).toBe('Partial history');
-      installConnectedAccountDescriptorProjection({ scopeKey: 'timeline', status: 'ready', conflicts: [], errorReason: null,
-        descriptors: [{ id: 'email', serviceId: 'email', pluginId: 'acme.email', title: 'Email IMAP + SMTP', provenance: 'external',
-          sourceKind: 'installed', authentication: { defaultModeId: 'manual', modes: [{ id: 'manual', kind: 'manual',
-            outcomeReconciliation: 'none', fields: [] }] }, capabilities: [], availability: { state: 'available', reason: 'resolved' }, diagnostics: [] }] }, captured.accountLifetime);
-      await plans.rerender();
       expect.soft(plans.getCurrent().projection.accounts.map(account => account.accountId)).toEqual(['work', 'personal', 'unread']);
       expect.soft(plans.getCurrent().projection.readAccountCount).toBe(2);
       expect.soft(plans.getCurrent().projection.unreadAccounts.map(account => account.accountId)).toEqual(['unread']);
@@ -5893,7 +5892,12 @@ describe('usage query captured Resource adapter', () => {
           expect.soft(nextPlans.accounts[0]?.observedAtMs).toBe(now);
         } finally { releaseNextHome(); holdHistory = false; historyGate.resolve(); }
       } finally { releasePhone(); }
-    } finally { gates.forEach(gate => gate.resolve()); historyGate.resolve(); releaseHome(); }
+    } finally {
+      gates.forEach(gate => gate.resolve());
+      historyGate.resolve();
+      releaseHome();
+      retireConnectedAccountDescriptorProjection(captured.accountLifetime);
+    }
   });
   it('exports selected calendar facts while the displayed Resource has accounting ready and quota pending', async () => {
     const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'calendar-work' };

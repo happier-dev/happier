@@ -90,6 +90,7 @@ import { createUsageQuerySessionInputs, getUsageQuerySessionInputDemand, usageSe
 import { UsageQueryEvidencePhase } from './usageQueryEvidencePhase';
 import { SessionPartsHttpError, SessionPartsInvalidResponseError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority';
 import { OperationUpdateRequiredV1Schema } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
+import { AccountKvReadUnavailableError } from '@happier-dev/protocol/crypto/accountKvCipher';
 import { UsageCoachSuppressionInvalidResponse } from '@happier-dev/protocol/usage/coach/coachActions';
 import { createUiCoachSuppressionPort } from './usageCoachSuppressions';
 import type { UsageHistoryReadState } from '@happier-dev/protocol/usage/usageSessionEvidence';
@@ -1817,6 +1818,7 @@ export async function readUiUsageQueryBatch(
                 requireCurrent(context, signal);
                 const failure = readUsageHistoryFailure(error);
                 if (failure.errorCode !== 'account_kv_content_unreadable'
+                    && !(error instanceof AccountKvReadUnavailableError)
                     && !(error instanceof UsageCoachSuppressionInvalidResponse) && !isTransientConnectivityError(error)) throw error;
                 errorCode = failure.errorCode;
             }

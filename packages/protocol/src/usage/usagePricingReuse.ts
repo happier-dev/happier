@@ -17,6 +17,11 @@ function captureCatalogDigest(catalog: UsageModelPriceCatalog): () => string {
         const serialized = JSON.stringify(catalog);
         return () => computeSha256HexDigest(canonicalPriceInput(serialized));
     }
+    return captureRetainedCatalogDigest(catalog);
+}
+
+// Keep the decoded-catalog reader's closure free of the catalog object.
+function captureRetainedCatalogDigest(catalog: UsageModelPriceCatalog): () => string {
     return () => {
         let digest = retainedCatalogDigests.get(catalog);
         if (typeof digest !== 'string') {
