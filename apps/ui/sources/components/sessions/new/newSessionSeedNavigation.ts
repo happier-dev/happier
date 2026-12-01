@@ -12,12 +12,13 @@ export type SessionAuthoringPresentation = Pick<Parameters<typeof import('./newS
 
 type NewSessionSeedNavigationInput = Parameters<SessionAuthoringPresentation['navigateToNewSession']>[0];
 
-function buildNewSessionSeedRoute(input: NewSessionSeedNavigationInput, scope: ServerAccountScope) {
+function buildNewSessionSeedRoute(input: NewSessionSeedNavigationInput, scope: ServerAccountScope, afterSend?: 'open') {
     const { dataId, draftId, worktree, spawnServerId, machineId, directory } = input;
     return {
         pathname: '/new',
         params: {
             draftId,
+            ...(afterSend ? { draftAfterSend: afterSend } : {}),
             draftServerId: scope.serverId,
             draftAccountId: scope.accountId,
             ...(dataId === null ? {} : { dataId }),
@@ -49,6 +50,7 @@ export async function openOrdinaryNewSessionSeed(params: Readonly<{
     teamModelSeed?: NewSessionTeamModelSeed;
     sourceContextHandoff?: Parameters<typeof import('./newSessionSeedComposer').seedAndOpenNewSession>[0]['sourceContextHandoff'];
     presentation?: SessionAuthoringPresentation;
+    afterSend?: 'open';
     /** Host-owned prepared media; never part of the public seed. */
     media?: ComposerDraftAppendContent;
     pluginId?: string;
@@ -83,7 +85,7 @@ export async function openOrdinaryNewSessionSeed(params: Readonly<{
                     params.presentation.navigateToNewSession({ dataId, draftId, worktree, spawnServerId, machineId, directory });
                     return;
                 }
-                const href = buildNewSessionSeedRoute({ dataId, draftId, worktree, spawnServerId, machineId, directory }, params.scope);
+                const href = buildNewSessionSeedRoute({ dataId, draftId, worktree, spawnServerId, machineId, directory }, params.scope, params.afterSend);
                 if (!interceptNewSessionEntry(href, params.origin)) router.push(href);
             },
         });

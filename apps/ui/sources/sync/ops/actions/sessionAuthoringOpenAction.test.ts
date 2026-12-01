@@ -31,6 +31,22 @@ afterEach(async () => {
 });
 
 describe('source Session authoring Action', () => {
+    it('opens the destination by default for an investigation seeded at an exact workspace', async () => {
+        const opened = await openSessionAuthoringDraft({
+            input: { seed: {
+                prompt: 'Investigate the query plan',
+                placement: { kind: 'exactTarget', serverId: scope.serverId, machineId: 'worktree-machine', directory: '/repo/worktree' },
+                forgeEvidence: { v: 1, items: [{ source: { kind: 'databaseFinding', label: 'Query plan' },
+                    author: { kind: 'process' }, text: 'Sequential scan on the test fixture.' }] },
+            } },
+            context: { surface: 'ui', serverId: scope.serverId, runtimeAccountId: scope.accountId },
+        });
+        expect(opened).toMatchObject({ kind: 'opened' });
+        expect(navigation.push).toHaveBeenCalledWith({ pathname: '/new', params: expect.objectContaining({
+            draftAfterSend: 'open', draftServerId: scope.serverId, draftAccountId: scope.accountId,
+        }) });
+    });
+
     it.each(['owner', 'view', 'admin', 'missing'] as const)(
         'copies only an owned approval-profile ID from an accepted source (%s)', async access => {
             const approvalProfileId = 'source-approval-profile';

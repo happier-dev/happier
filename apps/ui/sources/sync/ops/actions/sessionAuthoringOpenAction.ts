@@ -103,8 +103,11 @@ export async function openSessionAuthoringDraft(args: AuthoringOpenArgs,
         return { kind: 'stale', reason: 'host_retired' };
     }
     const pluginId = context.actionCaller?.kind === 'plugin' ? context.actionCaller.pluginId : undefined;
+    const opensInvestigationSession = input.seed.forgeEvidence
+        && input.seed.placement?.kind === 'exactTarget' && input.seed.placement.directory;
     const outcome = await openOrdinaryNewSessionSeed({
         seed: input.seed,
+        ...(opensInvestigationSession ? { afterSend: 'open' as const } : {}),
         ...(presentation ? { presentation } : {}),
         ...(pluginId ? { pluginId } : {}),
         scope: lifetime.scope,

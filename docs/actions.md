@@ -2473,7 +2473,8 @@ finding. The build reads the selection once and takes its initial baseline
 from that observation. Callers that already hold an earlier baseline can
 pass it to preserve the before numbers. The brief carries the baseline
 and the verification operands into the Composer, where you can edit the brief
-before sending.
+before sending. A submitted investigation anchored to an exact Worktree opens
+the committed Session while its first turn settles.
 
 In 0.3 development source, `action_interception_rejected` is presented as
 a refusal. `readActionFailurePresentationV1` owns that classification and reads

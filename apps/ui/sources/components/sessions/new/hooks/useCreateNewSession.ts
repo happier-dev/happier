@@ -95,7 +95,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { moveSessionApprovalConsentsOnContinue } from '@/sync/ops/actions/moveSessionApprovalConsentsOnContinue';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
-import { useNewSessionEmbeddedHost, useNewSessionHostCreationProfile, useNewSessionHostSpawnExecutor } from '@/components/sessions/new/navigation/newSessionHost';
+import { useNewSessionEmbeddedHost, useNewSessionHostCreationProfile, useNewSessionHostParams, useNewSessionHostSpawnExecutor } from '@/components/sessions/new/navigation/newSessionHost';
 import { isHostBoundNewSessionMachine } from '@/components/sessions/new/modules/canCreateNewSession';
 import { createNewSessionActionOperationOrigin } from '@/components/sessions/new/navigation/newSessionActionOperationOrigin';
 import { createSubmittedDraftLaunchPublication } from '@/components/sessions/new/modules/newSessionLaunchPublication';
@@ -575,6 +575,7 @@ export function useCreateNewSession(params: Readonly<{
     // The embedding host's creation executor (the embed's new chat), read at Send through the ref.
     const hostSpawnExecutor = useNewSessionHostSpawnExecutor();
     const embeddedHost = useNewSessionEmbeddedHost();
+    const draftAfterSend = useNewSessionHostParams().draftAfterSend === 'open' ? 'open' : undefined;
     const presentsInPlaceRef = React.useRef(false);
     presentsInPlaceRef.current = embeddedHost?.createdSessionPresentation === 'inPlace';
     const hostSpawnExecutorRef = React.useRef(hostSpawnExecutor);
@@ -1289,7 +1290,7 @@ export function useCreateNewSession(params: Readonly<{
         backgroundableLaunchInFlightRef.current = isNewSessionLaunchBackgroundable(current, embeddedHost, hostSpawnExecutorRef.current);
         const afterSend = resolveNewSessionAfterSend({
             configured: storage.getState().settings.newSessionAfterSendV1,
-            requested: opts?.afterSend,
+            requested: opts?.afterSend ?? draftAfterSend,
             docked: embeddedHost?.kind === 'docked',
             backgroundable: backgroundableLaunchInFlightRef.current,
         });
@@ -2827,7 +2828,7 @@ export function useCreateNewSession(params: Readonly<{
             createInFlightRef.current = false;
             launchAbortIntentRef.current = null;
         }
-    }, [embeddedHost, handOffLaunchToBackground, applyAuthoringMemory, expectedSettingsScope, mountedRef, publishLaunchAttempt, managedApproval.requestApproval, openExecutionRunDraft, launchFailure]);
+    }, [embeddedHost, draftAfterSend, handOffLaunchToBackground, applyAuthoringMemory, expectedSettingsScope, mountedRef, publishLaunchAttempt, managedApproval.requestApproval, openExecutionRunDraft, launchFailure]);
 
     const visibleLaunchFailure = readCurrentLaunchFailure(launchFailure, params);
     React.useEffect(() => {
@@ -2894,6 +2895,7 @@ export function useCreateNewSession(params: Readonly<{
     const newSessionAfterSendBackgroundable = isNewSessionLaunchBackgroundable(params, embeddedHost, hostSpawnExecutor);
     const newSessionAfterSendMode = newSessionAfterSendBackgroundable ? resolveNewSessionAfterSend({
         configured: configuredNewSessionAfterSend,
+        requested: draftAfterSend,
         docked: embeddedHost?.kind === 'docked',
         backgroundable: true,
     }) : undefined;

@@ -2275,7 +2275,11 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     }
   });
 
-  it.each(['accepted', 'refused'] as const)('presents the committed Session at commit with a launch-owned first message, then settles it %s on the destination', async outcome => {
+  it.each([
+    { outcome: 'accepted', surface: 'page' },
+    { outcome: 'refused', surface: 'page' },
+    { outcome: 'accepted', surface: 'docked handoff' },
+  ] as const)('opens the committed Session in the $surface while its first turn settles as $outcome', async ({ outcome, surface }) => {
     const context = await setupTaskHarness();
     const { storage } = await import('@/sync/domains/state/storageStore');
     const { writeNewSessionDraft, getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
@@ -2300,13 +2304,19 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       : { type: 'error', code: 'machine_offline', retryable: true });
     const machine = createMachineFixture({ id: 'm1',
       operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1, 2, 3] } }, operationProtocolCapabilitiesRevision: 1 });
+    const { NewSessionEmbeddedHostProvider } = await import('@/components/sessions/new/navigation/newSessionHost');
+    const onStartAnother = vi.fn();
+    const host = { kind: 'docked' as const, params: { draftId, draftAfterSend: 'open' }, demanded: true,
+      createdSessionPresentation: 'inPlace' as const, setParams: () => {}, openDraft: () => {}, onHandedOff: () => {} };
     const router = { push: vi.fn(), replace: vi.fn() };
     const setIsCreating = vi.fn();
     const hook = await renderHook(() => context.useCreateNewSession(createRetryParams(context.storageState.settings, {
       draftScope: context.scope, targetAccountScope: context.scope, targetServerId: context.scope.serverId, setIsCreating,
       allowedTargetServerIds: [context.scope.serverId], draftId, launchUserAttemptId: 'spawnui-attempt', selectedMachine: machine,
-      promptStore: createNewSessionPromptStore(prompt), router,
-    })));
+      promptStore: createNewSessionPromptStore(prompt), router, onStartAnother,
+    })), surface === 'docked handoff' ? {
+      wrapper: ({ children }) => React.createElement(NewSessionEmbeddedHostProvider, { host, children }),
+    } : undefined);
     const firstMessage = () => storage.getState().sessionPending[sessionId]?.messages.find(message => message.text === prompt);
     const httpSeen: string[] = [];
     context.additionalBoundary.http = async (url, init) => { httpSeen.push(`${init?.method ?? 'GET'} ${url.pathname}`); return null; };
@@ -2321,9 +2331,13 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         await flushHookEffects({ cycles: 8, turns: 4 });
       });
       // Presented at commit, while the launch is still held on its one exact-operation read.
-      await vi.waitFor(() => expect(router.replace).toHaveBeenCalledTimes(1), { timeout: 20_000 });
       await vi.waitFor(() => expect(heldGets).toBe(1), { timeout: 20_000 });
+      expect(router.replace).toHaveBeenCalledTimes(1);
       expect(router.replace).toHaveBeenCalledWith(expect.stringContaining(`/session/${sessionId}`), expect.anything());
+      if (surface === 'docked handoff') {
+        expect(onStartAnother).not.toHaveBeenCalled();
+        expect(router.replace).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ opensDestination: true }));
+      }
       expect(firstMessage()).toMatchObject({ source: 'local_outbound', pendingLaunch: { state: 'starting' } });
       expect(firstMessage()?.deliveryStatus).toBeUndefined();
       expect(storage.getState().markSessionOptimisticThinking).not.toHaveBeenCalled();

@@ -48,6 +48,7 @@ const NEW_SESSION_PARAM_KEYS = new Set([
     'dataId',
     'directory',
     'directoryKind',
+    'draftAfterSend',
     'draftId',
     'draftOrigin',
     'machineId',
