@@ -9,6 +9,7 @@ import type { App } from 'electron';
 import { DesktopEventBus } from '../ipc/eventBus';
 import { createLoginItemWriter } from '../loginItem';
 import { DesktopQuitLifecycle } from '../quitLifecycle';
+import { HttpTransportState } from './httpTransport';
 import { createCommandRegistry } from './registry';
 import type { CommandContext } from './types';
 
@@ -62,12 +63,14 @@ export function createHarness(options: Readonly<{
             exit: (code: number) => { exitCodes.push(code); },
         }) as unknown as Pick<App, 'on' | 'quit' | 'exit'>,
         eventBus,
+        releaseHttpRequests: () => {},
         ensureMainWindow: async () => {},
         showMainWindow: () => { shown.push(1); },
         shutdownForProcessExit: async () => {},
     });
     const registry = createCommandRegistry({
         eventBus,
+        httpTransport: new HttpTransportState(),
         getAppVersion: () => options.appVersion ?? '0.3.electron-wrapper',
         quitLifecycle,
         showMainWindow: () => {

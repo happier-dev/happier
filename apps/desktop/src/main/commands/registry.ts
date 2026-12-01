@@ -4,7 +4,7 @@ import type { DesktopQuitLifecycle } from '../quitLifecycle';
 import { readDesktopWindowState } from '../windowState';
 import type { DesktopWindowChrome } from '../windowChrome';
 import { readStackBootCredentials } from './bootCredentials';
-import { HttpTransportState, registerHttpTransportCommands } from './httpTransport';
+import { type HttpTransportState, registerHttpTransportCommands } from './httpTransport';
 import { EVENT_PLUGIN_COMMANDS, isKnownTauriDesktopCommand } from './inventory';
 import type { CommandArgs, CommandContext, CommandHandler, CommandRegistry } from './types';
 
@@ -42,6 +42,7 @@ function readStorageKey(args: CommandArgs): string | null {
 
 export type RegistryDependencies = Readonly<{
     eventBus: DesktopEventBus;
+    httpTransport: HttpTransportState;
     /** Installed wrapper version from Electron's app boundary, independent of renderer assets. */
     getAppVersion: () => string;
     quitLifecycle: Pick<DesktopQuitLifecycle, 'finishShutdown' | 'rendererListening'>;
@@ -92,7 +93,7 @@ export function createCommandRegistry(dependencies: RegistryDependencies): Comma
 
     // Every http(s) request the app makes on desktop goes through this transport, so it is part of
     // the boot path rather than an optional capability.
-    registerHttpTransportCommands(registry, new HttpTransportState());
+    registerHttpTransportCommands(registry, dependencies.httpTransport);
 
     registry.set(EVENT_PLUGIN_COMMANDS.listen, (args, context) => {
         const eventName = readString(args, 'event');

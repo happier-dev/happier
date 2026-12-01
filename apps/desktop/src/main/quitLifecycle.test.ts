@@ -23,10 +23,12 @@ function createHarness(options: Readonly<{
     const window = new EventEmitter();
     let windowDestroyed = false;
     const messages: unknown[] = [];
-    const sender = {
+    const senderEvents = new EventEmitter();
+    const sender = Object.assign(senderEvents, {
+        id: 1,
         isDestroyed: () => options.senderDestroyed === true,
         send: (_channel: string, message: unknown) => messages.push(message),
-    } as unknown as WebContents;
+    }) as unknown as WebContents;
     const electronWindow = Object.defineProperty(window, 'webContents', {
         get: () => {
             if (windowDestroyed) throw new TypeError('Object has been destroyed');
@@ -38,9 +40,11 @@ function createHarness(options: Readonly<{
     let openCount = 0;
     let showCount = 0;
     let shutdownCount = 0;
+    const releasedSenders: number[] = [];
     const lifecycle = new DesktopQuitLifecycle({
         app: electronApp,
         eventBus,
+        releaseHttpRequests: senderId => { releasedSenders.push(senderId); },
         ensureMainWindow: async () => { openCount += 1; },
         showMainWindow: () => { showCount += 1; },
         shutdownForProcessExit: async () => {
@@ -56,7 +60,7 @@ function createHarness(options: Readonly<{
         return prevented;
     };
     return {
-        app, window, sender, eventBus, lifecycle, messages, emit,
+        app, window, sender, senderEvents, eventBus, lifecycle, messages, emit, releasedSenders,
         readState: () => ({ quitCalls, exitCodes, openCount, showCount, shutdownCount }),
     };
 }
@@ -121,6 +125,7 @@ test('an accepted exit releases close/quit interception and settles Iroh before 
     assert.equal(host.emit(host.window, 'close'), false);
     assert.doesNotThrow(() => host.emit(host.window, 'closed'));
     assert.equal(host.eventBus.listenerCount('desktop_app_exit_requested'), 0);
+    assert.deepEqual(host.releasedSenders, [1]);
     assert.equal(host.emit(host.app, 'will-quit'), true);
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.equal(host.readState().shutdownCount, 1);
@@ -161,4 +166,21 @@ test('repeated Quit cannot bypass an in-flight final Iroh shutdown', async () =>
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.deepEqual(host.readState().exitCodes, [0]);
     assert.equal(host.readState().quitCalls, 1);
+});
+
+test('a replaced renderer document releases its subscriptions and HTTP requests', () => {
+    const host = createHarness();
+    host.senderEvents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true });
+    host.senderEvents.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false });
+    assert.equal(host.eventBus.listenerCount('desktop_app_exit_requested'), 1);
+    assert.deepEqual(host.releasedSenders, []);
+
+    host.senderEvents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    assert.equal(host.eventBus.listenerCount('desktop_app_exit_requested'), 0);
+    assert.deepEqual(host.releasedSenders, [1]);
+
+    host.eventBus.listen('desktop_app_exit_requested', 11, host.sender);
+    host.senderEvents.emit('render-process-gone');
+    assert.equal(host.eventBus.listenerCount('desktop_app_exit_requested'), 0);
+    assert.deepEqual(host.releasedSenders, [1, 1]);
 });

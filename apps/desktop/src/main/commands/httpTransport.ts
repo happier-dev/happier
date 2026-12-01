@@ -10,9 +10,8 @@ import type { CommandArgs, CommandContext, CommandHandler } from './types';
  * what exempts them from the renderer's same-origin rules, as Rust does for Tauri.
  *
  *   `desktop_http_fetch`     -> takes one raw request frame and answers one frame, both
- *                               `[u32 LE head length][head JSON][body]`. A body the server declared
- *                               no larger than {@link INLINE_BODY_LIMIT} is in the frame; any other
- *                               body is held and the head says `streamed: true`.
+ *                               `[u32 LE head length][head JSON][body]`. Small finite bodies fit in the frame. Larger bodies
+ *                               and streams are held and the head says `streamed: true`.
  *   `desktop_http_read_body` -> streams a held body into a channel: chunks end with a 0 byte, `[1]`
  *                               ends the body.
  *   `desktop_http_cancel`    -> ends a request in whichever phase it is.
@@ -24,11 +23,9 @@ export const DESKTOP_HTTP_COMMANDS = {
     cancel: 'desktop_http_cancel',
 } as const;
 
-/** Same split as the Tauri host (`desktop_http.rs`): larger or undeclared bodies stream. */
+/** Maximum decoded response body carried in the fetch reply. */
 export const INLINE_BODY_LIMIT = 1024 * 1024;
 
-// https://fetch.spec.whatwg.org/#null-body-status
-const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 103, 204, 205, 304]);
 const REQUEST_CANCELLED = 'Request cancelled';
 const CHUNK_MORE = 0;
 const CHUNK_END = 1;
@@ -106,24 +103,36 @@ export function decodeRequestFrame(value: unknown): Readonly<{ requestId: number
     return { requestId, config: { ...config, data: body.byteLength === 0 ? null : body } };
 }
 
-function encodeFrame(head: Readonly<Record<string, unknown>>, body: Uint8Array): Uint8Array {
+function encodeFrame(head: Readonly<Record<string, unknown>>, chunks: readonly Uint8Array[], length: number): Uint8Array {
     const encodedHead = Buffer.from(JSON.stringify(head), 'utf8');
-    const frame = new Uint8Array(4 + encodedHead.byteLength + body.byteLength);
+    const frame = new Uint8Array(4 + encodedHead.byteLength + length);
     new DataView(frame.buffer).setUint32(0, encodedHead.byteLength, true);
     frame.set(encodedHead, 4);
-    frame.set(body, 4 + encodedHead.byteLength);
+    let offset = 4 + encodedHead.byteLength;
+    for (const chunk of chunks) {
+        frame.set(chunk, offset);
+        offset += chunk.byteLength;
+    }
     return frame;
 }
 
-function bodyIsInline(method: string, status: number, contentLength: string | null): boolean {
-    if (method.toUpperCase() === 'HEAD' || NULL_BODY_STATUSES.has(status)) return true;
-    if (contentLength === null || !/^\d+$/.test(contentLength.trim())) return false;
-    return Number(contentLength) <= INLINE_BODY_LIMIT;
+function canBufferBody(headers: Headers): boolean {
+    const contentLength = headers.get('content-length');
+    if (contentLength !== null && /^\d+$/.test(contentLength.trim())) return Number(contentLength) <= INLINE_BODY_LIMIT;
+    // Keep headers-first delivery for open-ended bodies such as NDJSON and SSE.
+    const contentType = headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+    return contentType === 'application/json' || contentType?.endsWith('+json') === true;
 }
 
+type PendingBody = Readonly<{
+    reader: ReadableStreamDefaultReader<Uint8Array>;
+    prefix: Uint8Array[];
+}>;
+
 type InFlight = {
+    senderId: number;
     controller: AbortController;
-    pendingBody: ReadableStream<Uint8Array> | null;
+    pendingBody: PendingBody | null;
 };
 
 export class HttpTransportState {
@@ -135,7 +144,7 @@ export class HttpTransportState {
 
     async fetch(requestId: number, config: ClientConfig, context: CommandContext): Promise<Uint8Array> {
         const key = HttpTransportState.key(context, requestId);
-        const entry: InFlight = { controller: new AbortController(), pendingBody: null };
+        const entry: InFlight = { senderId: context.sender.id, controller: new AbortController(), pendingBody: null };
         this.requests.set(key, entry);
         try {
             const body = config.data;
@@ -146,24 +155,40 @@ export class HttpTransportState {
                 signal: entry.controller.signal,
                 redirect: config.maxRedirections === 0 ? 'manual' : 'follow',
             });
-            const streamed = response.body !== null
-                && !bodyIsInline(config.method, response.status, response.headers.get('content-length'));
             const head = {
                 status: response.status,
                 statusText: response.statusText,
                 url: response.url || config.url,
                 headers: [...response.headers.entries()],
-                streamed,
             };
-            if (streamed) {
-                entry.pendingBody = response.body;
-                return encodeFrame(head, new Uint8Array());
+            const bodyReader = response.body?.getReader();
+            if (!bodyReader) {
+                this.requests.delete(key);
+                return encodeFrame({ ...head, streamed: false }, [], 0);
             }
-            const frame = encodeFrame(head, new Uint8Array(await response.arrayBuffer()));
-            this.requests.delete(key);
-            return frame;
+            const prefix: Uint8Array[] = [];
+            // Keep the same reader and its buffered prefix if the decoded body
+            // exceeds the inline budget (including compressed responses).
+            entry.pendingBody = { reader: bodyReader, prefix };
+            let length = 0;
+            if (canBufferBody(response.headers)) {
+                for (;;) {
+                    const { done, value } = await bodyReader.read();
+                    entry.controller.signal.throwIfAborted();
+                    if (done) {
+                        bodyReader.releaseLock();
+                        this.requests.delete(key);
+                        return encodeFrame({ ...head, streamed: false }, prefix, length);
+                    }
+                    prefix.push(value);
+                    length += value.byteLength;
+                    if (length > INLINE_BODY_LIMIT) break;
+                }
+            }
+            return encodeFrame({ ...head, streamed: true }, [], 0);
         } catch (error) {
-            this.requests.delete(key);
+            if (this.requests.get(key) === entry) this.requests.delete(key);
+            entry.pendingBody?.reader.releaseLock();
             if (entry.controller.signal.aborted) throw new Error(REQUEST_CANCELLED);
             throw error;
         }
@@ -174,7 +199,6 @@ export class HttpTransportState {
         const entry = this.requests.get(key);
         const body = entry?.pendingBody ?? null;
         if (!entry || body === null) {
-            this.requests.delete(key);
             throw new Error(`${DESKTOP_HTTP_COMMANDS.readBody}: no streamed body for request ${requestId}`);
         }
         entry.pendingBody = null;
@@ -184,15 +208,21 @@ export class HttpTransportState {
             context.sendCallback(channelId, { index, message });
             index += 1;
         };
+        const sendChunk = (chunk: Uint8Array) => {
+            const message = new Uint8Array(chunk.byteLength + 1);
+            message.set(chunk);
+            message[chunk.byteLength] = CHUNK_MORE;
+            send(message);
+        };
+        const { reader, prefix } = body;
         try {
-            const reader = body.getReader();
+            for (const chunk of prefix) sendChunk(chunk);
+            prefix.length = 0;
             for (;;) {
                 const chunk = await reader.read();
+                entry.controller.signal.throwIfAborted();
                 if (chunk.done) break;
-                const message = new Uint8Array(chunk.value.byteLength + 1);
-                message.set(chunk.value);
-                message[chunk.value.byteLength] = CHUNK_MORE;
-                send(message);
+                sendChunk(chunk.value);
             }
             send(Uint8Array.of(CHUNK_END));
             context.sendCallback(channelId, { index, end: true });
@@ -201,15 +231,26 @@ export class HttpTransportState {
             if (entry.controller.signal.aborted) throw new Error(REQUEST_CANCELLED);
             throw error;
         } finally {
-            this.requests.delete(key);
+            reader.releaseLock();
+            if (this.requests.get(key) === entry) this.requests.delete(key);
         }
     }
 
     cancel(requestId: number, context: CommandContext): null {
         const key = HttpTransportState.key(context, requestId);
+        this.abort(key);
+        return null;
+    }
+
+    releaseSender(senderId: number): void {
+        for (const [key, request] of this.requests) {
+            if (request.senderId === senderId) this.abort(key);
+        }
+    }
+
+    private abort(key: string): void {
         this.requests.get(key)?.controller.abort();
         this.requests.delete(key);
-        return null;
     }
 
     /** Requests between their fetch and the end of their body. */

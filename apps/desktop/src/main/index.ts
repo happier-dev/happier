@@ -7,6 +7,7 @@ import {
     type BridgeInvokeRequest,
 } from '../shared/bridge';
 import { ElectronDesktopFiles } from './commands/desktopFiles';
+import { HttpTransportState } from './commands/httpTransport';
 import { resolveHsetupPath } from './commands/hsetupPath';
 import { ElectronIrohTunnelService } from './commands/irohTunnel';
 import { createCommandRegistry, describeNotImplemented, runCommand, type WindowMode } from './commands/registry';
@@ -38,6 +39,7 @@ function isDevMode(): boolean {
 const rendererUrl = resolveRendererUrl();
 
 const eventBus = new DesktopEventBus();
+const httpTransport = new HttpTransportState();
 const windowChrome = new DesktopWindowChrome({ userDataPath: () => app.getPath('userData') });
 
 let mainWindow: BrowserWindow | null = null;
@@ -82,6 +84,7 @@ const desktopFiles = new ElectronDesktopFiles({
 
 const registry = createCommandRegistry({
     eventBus,
+    httpTransport,
     getAppVersion: () => app.getVersion(),
     windowChrome,
     quitLifecycle: {
@@ -193,6 +196,7 @@ if (!app.requestSingleInstanceLock()) {
     quitLifecycle = new DesktopQuitLifecycle({
         app,
         eventBus,
+        releaseHttpRequests: senderId => httpTransport.releaseSender(senderId),
         ensureMainWindow: async () => {
             await app.whenReady();
             if (!mainWindow || mainWindow.isDestroyed()) await openMainWindow();

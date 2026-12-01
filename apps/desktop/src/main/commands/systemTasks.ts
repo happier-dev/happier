@@ -38,7 +38,7 @@ type TaskRecord = {
 };
 
 export type ElectronSystemTasksDependencies = Readonly<{
-    resolveHsetupPath: () => string;
+    resolveHsetupPath: () => string | Promise<string>;
     emitEvent: (eventName: string, payload: unknown) => void;
 }>;
 
@@ -70,6 +70,7 @@ function sanitizeStderrPreview(bytes: Buffer): string {
 
 /** Electron host adapter for the same bundled hsetup task owner used by Tauri. */
 export class ElectronSystemTasks {
+    private hsetupPath: Promise<string> | null = null;
     private nextTaskId = 1;
     private readonly tasks = new Map<string, TaskRecord>();
     private readonly completedTaskIds: string[] = [];
@@ -94,9 +95,13 @@ export class ElectronSystemTasks {
             throw new Error('Invalid system task specification JSON.');
         }
 
+        const hsetupPath = await (this.hsetupPath ??= Promise.resolve(this.dependencies.resolveHsetupPath()).catch(error => {
+            this.hsetupPath = null;
+            throw error;
+        }));
         const taskId = `system_task_${this.nextTaskId}`;
         this.nextTaskId += 1;
-        const child = spawn(this.dependencies.resolveHsetupPath(), ['system-tasks', 'run'], {
+        const child = spawn(hsetupPath, ['system-tasks', 'run'], {
             stdio: ['pipe', 'pipe', 'pipe'],
             windowsHide: true,
         });
@@ -228,7 +233,7 @@ export class ElectronSystemTasks {
 
     private async loadProtocolSchemas(): Promise<NonNullable<ElectronSystemTasks['protocolSchemas']>> {
         if (this.protocolSchemas !== null) return this.protocolSchemas;
-        const protocol = await import('@happier-dev/protocol');
+        const protocol = await import('@happier-dev/protocol/system/tasks/spec');
         this.protocolSchemas = {
             spec: protocol.SystemTaskSpecSchema as SafeSchema<unknown>,
             event: protocol.SystemTaskEventSchema as SafeSchema<SystemTaskEvent>,

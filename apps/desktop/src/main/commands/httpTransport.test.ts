@@ -119,6 +119,26 @@ test('a declared small body comes back with status and headers in the one fetch 
     assert.equal(state.inFlightCount, 0);
 });
 
+test('a small chunked JSON body is returned in a single IPC response', async () => {
+    const { registry, state, delivered, context } = setup();
+    await withServer(
+        (response) => {
+            response.writeHead(200, { 'Content-Type': 'application/json' });
+            response.write('{"ok":');
+            response.end('true}');
+        },
+        async (origin) => {
+            const frame = decodeFrame(await registry.get('desktop_http_fetch')!(
+                requestFrame({ requestId: 12, method: 'GET', url: origin, headers: [] }), context,
+            ));
+            assert.equal(frame.head.streamed, false);
+            assert.equal(frame.body, '{"ok":true}');
+        },
+    );
+    assert.equal(state.inFlightCount, 0);
+    assert.deepEqual(delivered, []);
+});
+
 test('an undeclared body streams into the channel in order and ends with the end byte', async () => {
     const { registry, state, delivered, context } = setup();
     await withServer(

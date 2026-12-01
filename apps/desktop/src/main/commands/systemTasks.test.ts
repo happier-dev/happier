@@ -26,8 +26,12 @@ printf '{"protocolVersion":1,"taskId":"child","ok":true,"data":{"spec":%s,"answe
     const resultPromise = new Promise<unknown>((resolve) => {
         resolveResult = resolve;
     });
+    let resolutions = 0;
     const tasks = new ElectronSystemTasks({
-        resolveHsetupPath: () => executable,
+        resolveHsetupPath: () => {
+            resolutions++;
+            return executable;
+        },
         emitEvent: (name, payload) => {
             emitted.push([name, payload]);
             if (name.endsWith('/result')) resolveResult?.(payload);
@@ -71,7 +75,9 @@ printf '{"protocolVersion":1,"taskId":"child","ok":true,"data":{"spec":%s,"answe
         }],
         result,
     });
-
+    const next = await tasks.start(specJson);
+    t.after(() => tasks.cancel(next.taskId));
+    assert.equal(resolutions, 1);
 });
 
 test('rejects malformed task specifications before starting hsetup', async () => {

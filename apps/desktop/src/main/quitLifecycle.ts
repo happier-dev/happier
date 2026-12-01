@@ -11,6 +11,7 @@ export class DesktopQuitLifecycle {
     constructor(private readonly dependencies: Readonly<{
         app: Pick<App, 'on' | 'quit' | 'exit'>;
         eventBus: DesktopEventBus;
+        releaseHttpRequests: (senderId: number) => void;
         ensureMainWindow: () => Promise<void>;
         showMainWindow: () => void;
         shutdownForProcessExit: () => Promise<void>;
@@ -41,12 +42,22 @@ export class DesktopQuitLifecycle {
 
     attachWindow(window: BrowserWindow): void {
         const sender = window.webContents;
+        const senderId = sender.id;
+        const releaseRenderer = () => {
+            this.dependencies.eventBus.releaseSender(sender);
+            this.dependencies.releaseHttpRequests(senderId);
+            this.dispatched = false;
+        };
+        sender.on('render-process-gone', releaseRenderer);
+        sender.on('did-start-navigation', (details) => {
+            if (details.isMainFrame && !details.isSameDocument) releaseRenderer();
+        });
         window.on('close', (event) => {
             if (this.exiting) return;
             event.preventDefault();
             this.requestQuit();
         });
-        window.on('closed', () => this.dependencies.eventBus.releaseSender(sender));
+        window.on('closed', releaseRenderer);
     }
 
     /** Called after the event bridge registers the shared renderer's quit listener. */
