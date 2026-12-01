@@ -234,7 +234,7 @@ describe('Bitbucket canonical review publication', () => {
     const writes = requests.filter((candidate) => candidate.method !== 'GET');
     expect(writes).toHaveLength(1);
     expect(writes[0]?.body).toMatchObject({ content: { raw: `Review summary\n\n<!-- happier-review-verdict:v1:${'V'.repeat(43)} -->` } });
-    expect(requests.filter((candidate) => candidate.method === 'GET' && candidate.url.startsWith(commentsUrl))).toHaveLength(count + 1);
+    expect(requests.filter((candidate) => candidate.method === 'GET' && candidate.url.startsWith(commentsUrl))).toHaveLength(1);
   });
 
   it.each(['claim', 'settlement'] as const)('retains typed %s failure identity beside publication truth', async (phase) => {
@@ -938,5 +938,56 @@ describe('Bitbucket canonical review publication', () => {
       kind: 'settled',
       publication: { entries: [{ outcome: { kind: 'published', externalRef: '702' } }] },
     });
+  });
+
+  it('walks PR comments once across 10 inline comments + approve verdict and eliminates the duplicate final PR observe', async () => {
+    const entries = Array.from({ length: 10 }, (_, index) => entry(`comment-${index + 1}`, 10 + index));
+    const publicationPlan = plan({
+      entries,
+      verdict: { kind: 'approve', body: 'Looks good.' },
+    });
+    const commentsUrl = `${PULL_REQUEST_URL}/comments`;
+    const pageTwoUrl = `${commentsUrl}?page=2&pagelen=100`;
+    const approveUrl = `${PULL_REQUEST_URL}/approve`;
+    let approved = false;
+    let nextCommentId = 300;
+    const { http, requests } = createHttpStub((url, requestInfo) => {
+      if (url.endsWith('/2.0/user')) return { body: { uuid: VIEWER_UUID } };
+      if (url === PULL_REQUEST_URL) return { body: pullRequest(approved ? 'approved' : null) };
+      if (url === pageTwoUrl && requestInfo?.method === 'GET') {
+        return { body: { values: [{ id: 20, content: { raw: 'Existing page 2 comment' } }] } };
+      }
+      if (url.startsWith(commentsUrl) && requestInfo?.method === 'GET') {
+        return { body: { values: [{ id: 10, content: { raw: 'Existing page 1 comment' } }], next: pageTwoUrl } };
+      }
+      if (url === commentsUrl && requestInfo?.method === 'POST') {
+        nextCommentId += 1;
+        return { status: 201, body: { id: nextCommentId } };
+      }
+      if (url === approveUrl && requestInfo?.method === 'POST') {
+        approved = true;
+        return { status: 200, body: pullRequest('approved').participants[0] };
+      }
+      return undefined;
+    });
+    const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
+    const context = withClaim(createInvocationContext(connectedAccounts, http), publicationPlan);
+
+    const result = await publishBitbucketPullRequestReviewAction(request(publicationPlan), context);
+
+    expect(result).toMatchObject({
+      kind: 'settled',
+      publication: {
+        entries: entries.map((_entry, index) => ({ outcome: { kind: 'published', externalRef: String(301 + index) } })),
+        verdict: { outcome: { kind: 'published', externalRef: '311' } },
+      },
+      observation: { kind: 'present' },
+    });
+    const commentGets = requests.filter((candidate) => candidate.method === 'GET' && candidate.url.startsWith(commentsUrl));
+    const prGets = requests.filter((candidate) => candidate.method === 'GET' && candidate.url === PULL_REQUEST_URL);
+    const nonUserRequests = requests.filter((candidate) => !candidate.url.endsWith('/2.0/user'));
+    expect(commentGets).toHaveLength(2);
+    expect(prGets).toHaveLength(3);
+    expect(nonUserRequests).toHaveLength(17);
   });
 });

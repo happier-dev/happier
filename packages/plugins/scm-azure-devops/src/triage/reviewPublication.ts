@@ -400,35 +400,6 @@ function revisionsMatch(
     && (plan.headRevision === null || current.row.lastMergeSourceCommitId === plan.headRevision);
 }
 
-async function admitPublicationEffect(
-  mutation: AzureMutationContext,
-  plan: ReviewCommentPublicationPlanV1,
-): Promise<
-  | Readonly<{ ok: true }>
-  | Readonly<{ ok: false; outcome: ReviewCommentPublicationEntryResultV1['outcome']; failure?: TriageSourceFailureV1 }>
-> {
-  const observed = await observeAzureMutation(mutation);
-  if (observed.row === null) {
-    return observed.observation.kind === 'unresolved'
-      ? { ok: false, outcome: { kind: 'uncertain' }, failure: observed.observation.failure }
-      : { ok: false, outcome: { kind: 'failed', code: 'azure-devops/review-target-unavailable' } };
-  }
-  if (observed.row.status !== 'active' || !revisionsMatch(plan, observed)) {
-    return {
-      ok: false,
-      outcome: {
-        kind: 'failed',
-        code: observed.row.status !== 'active'
-          ? 'azure-devops/review-target-state-changed'
-          : observed.row.lastMergeTargetCommitId !== plan.baseRevision
-            ? 'azure-devops/review-base-advanced'
-            : 'azure-devops/review-head-advanced',
-      },
-    };
-  }
-  return { ok: true };
-}
-
 /**
  * The provider-owned markerless verdict seam. It deliberately does not reread the vote: an
  * identical current vote cannot prove which actor or frozen publication produced it. Only the
@@ -484,12 +455,14 @@ async function executePublication(input: Readonly<{
 
   let contexts: readonly (PublicationContext | null)[] = [];
   let projectionFailure: AzureDevOpsFailure | undefined;
+  let ranMultiPageReads = false;
   if (input.mode.kind !== 'reply') {
     const needsInline = input.plan.entries.some((entry) => (
       entry.anchor.kind === 'file' || entry.anchor.kind === 'line' || entry.anchor.kind === 'range'
     ));
     let changed: Awaited<ReturnType<typeof readCurrentChangedFiles>> | null = null;
     if (needsInline && current.row.supportsIterations === true) {
+      ranMultiPageReads = true;
       changed = await readCurrentChangedFiles(input.mutation);
       if (!changed.ok) {
         projectionFailure = changed.failure;
@@ -510,23 +483,27 @@ async function executePublication(input: Readonly<{
     contexts = resolved;
   }
 
-  const initialInventory = await readThreadInventory(input.mutation);
-  if (!initialInventory.ok) {
-    return Object.freeze({
-      kind: 'rejected', reason: 'admission-failed', observation: current.observation,
-      failure: initialInventory.failure,
-    });
-  }
+  type InventoryRead = Awaited<ReturnType<typeof readThreadInventory>>;
+  let replyInitialInventory: InventoryRead | undefined;
   if (input.mode.kind === 'reply') {
-    const parents = initialInventory.value.parentCommentIdsByThread.get(input.mode.threadId);
+    ranMultiPageReads = true;
+    const preflightInventory = await readThreadInventory(input.mutation);
+    if (!preflightInventory.ok) {
+      return Object.freeze({
+        kind: 'rejected', reason: 'admission-failed', observation: current.observation,
+        failure: preflightInventory.failure,
+      });
+    }
+    const parents = preflightInventory.value.parentCommentIdsByThread.get(input.mode.threadId);
     if (parents === undefined || !parents.has(input.mode.parentCommentId)) {
       return Object.freeze({ kind: 'rejected', reason: 'thread-not-found', observation: current.observation });
     }
+    replyInitialInventory = preflightInventory;
   }
 
   // Anchor/inventory reads may span several native pages. Recheck the exact target after those
   // reads and before consuming the durable claim.
-  const preclaim = await observeAzureMutation(input.mutation);
+  const preclaim = ranMultiPageReads ? await observeAzureMutation(input.mutation) : current;
   if (!revisionsMatch(input.plan, preclaim) || preclaim.row?.status !== 'active') {
     const reason = preclaim.row === null || preclaim.row.status !== 'active'
       ? 'state-changed'
@@ -544,6 +521,14 @@ async function executePublication(input: Readonly<{
     return Object.freeze({ kind: 'rejected', reason: 'dispatch-claim-failed', observation: preclaim.observation });
   }
 
+  let cachedInventoryPromise: Promise<InventoryRead> | undefined = replyInitialInventory !== undefined
+    ? Promise.resolve(replyInitialInventory)
+    : undefined;
+  const getInitialInventory = (): Promise<InventoryRead> => {
+    cachedInventoryPromise ??= readThreadInventory(input.mutation);
+    return cachedInventoryPromise;
+  };
+
   const settle = async (
     entries: readonly ReviewCommentPublicationEntryResultV1[],
     verdict: ReviewCommentPublicationResultV1['verdict'],
@@ -558,19 +543,23 @@ async function executePublication(input: Readonly<{
     // already observed, so a settlement call that cannot reach the canonical Reviews owner must
     // not delete them or skip the mandatory post-mutation reread (§3.9.3). The claim stays
     // outstanding server-side and a later rejoin reconciles it; nothing is replayed here.
-    let settlementFailure: TriageSourceFailureV1 | undefined;
-    try {
-      await input.context.services.actions.execute(
-        'reviews.comments.claimPublicationDispatch',
-        createReviewCommentPublicationSettlementRequestV1(input.plan, claim, publication),
-        { signal: input.mutation.signal },
-      );
-    } catch (error) {
-      settlementFailure = isPluginError(error)
-        ? projectTriageSourceInvocationFailureV1(error, SETTLEMENT_UNCONFIRMED_FAILURE.code)
-        : SETTLEMENT_UNCONFIRMED_FAILURE;
-    }
-    const exact = await finalObservation(input.mutation);
+    const [settlementFailure, exact] = await Promise.all([
+      (async (): Promise<TriageSourceFailureV1 | undefined> => {
+        try {
+          await input.context.services.actions.execute(
+            'reviews.comments.claimPublicationDispatch',
+            createReviewCommentPublicationSettlementRequestV1(input.plan, claim, publication),
+            { signal: input.mutation.signal },
+          );
+          return undefined;
+        } catch (error) {
+          return isPluginError(error)
+            ? projectTriageSourceInvocationFailureV1(error, SETTLEMENT_UNCONFIRMED_FAILURE.code)
+            : SETTLEMENT_UNCONFIRMED_FAILURE;
+        }
+      })(),
+      finalObservation(input.mutation),
+    ]);
     // The settlement failure outranks a provider failure the entry outcomes already state: it is
     // the reason this otherwise complete publication may still be reported as outstanding.
     const reported = settlementFailure ?? failure;
@@ -581,7 +570,7 @@ async function executePublication(input: Readonly<{
   };
 
   if (claim.disposition === 'reconcile') {
-    const inventory = await readThreadInventory(input.mutation);
+    const inventory = await getInitialInventory();
     const complete = inventory.ok ? inventory.value : null;
     const entries = input.plan.entries.map((entry, index) => {
       const instruction = claim.instructions.entries[index];
@@ -633,8 +622,11 @@ async function executePublication(input: Readonly<{
       continue;
     }
     if (instruction === 'reconcile') {
+      const reconciledInventory = await getInitialInventory();
+      if (!reconciledInventory.ok) firstFailure ??= reconciledInventory.failure;
       entryResults[index] = reconcileEntry(
-        entry, correlation.publicationCorrelationId, initialInventory.value,
+        entry, correlation.publicationCorrelationId,
+        reconciledInventory.ok ? reconciledInventory.value : null,
         input.mode.kind === 'reply' ? input.mode.threadId : undefined,
       );
       continue;
@@ -661,7 +653,7 @@ async function executePublication(input: Readonly<{
     }
     if (summaryEntryIndexes.includes(index)) continue;
     const exactMarker = formatReviewCommentPublicationMarkerV1('entry', correlation.publicationCorrelationId);
-    const before = await readThreadInventory(input.mutation);
+    const before = await getInitialInventory();
     if (!before.ok) {
       entryResults[index] = Object.freeze({
         happierCommentId: entry.happierCommentId,
@@ -694,17 +686,6 @@ async function executePublication(input: Readonly<{
       });
       continue;
     }
-    const effectAdmission = await admitPublicationEffect(input.mutation, input.plan);
-    if (!effectAdmission.ok) {
-      entryResults[index] = Object.freeze({
-        happierCommentId: entry.happierCommentId,
-        publicationCorrelationId: correlation.publicationCorrelationId,
-        outcome: effectAdmission.outcome,
-      });
-      firstFailure ??= effectAdmission.failure;
-      stopped = true;
-      continue;
-    }
     const content = `${entry.body}\n\n${exactMarker}`;
     const written = input.mode.kind === 'reply'
       ? normalizeCommentWrite(await createAzurePullRequestThreadReply({
@@ -716,19 +697,24 @@ async function executePublication(input: Readonly<{
         client: input.mutation.client, address: input.mutation.address,
         body: threadBody(content, contexts[index]!), signal: input.mutation.signal,
       }));
-    const after = await readThreadInventory(input.mutation);
-    if (!after.ok) firstFailure ??= after.failure;
-    const confirmation = after.ok
-      ? lookupMarker(after.value, exactMarker, input.mode.kind === 'reply' ? input.mode.threadId : undefined)
-      : null;
-    const outcome = confirmation?.kind === 'unique'
-      ? { kind: 'published' as const, externalRef: confirmation.comment.externalRef }
-      : confirmation?.kind === 'duplicate'
-        ? { kind: 'uncertain' as const }
-        : written.kind === 'failed'
-        ? failureOutcome(written.failure)
-        : { kind: 'uncertain' as const };
-    if (written.kind !== 'accepted') firstFailure ??= projectAzureSourceFailure(written.failure);
+    let outcome: ReviewCommentPublicationEntryResultV1['outcome'];
+    if (written.kind === 'accepted' && written.externalRef !== undefined) {
+      outcome = { kind: 'published' as const, externalRef: written.externalRef };
+    } else {
+      const after = await readThreadInventory(input.mutation);
+      if (!after.ok) firstFailure ??= after.failure;
+      const confirmation = after.ok
+        ? lookupMarker(after.value, exactMarker, input.mode.kind === 'reply' ? input.mode.threadId : undefined)
+        : null;
+      outcome = confirmation?.kind === 'unique'
+        ? { kind: 'published' as const, externalRef: confirmation.comment.externalRef }
+        : confirmation?.kind === 'duplicate'
+          ? { kind: 'uncertain' as const }
+          : written.kind === 'failed'
+            ? failureOutcome(written.failure)
+            : { kind: 'uncertain' as const };
+      if (written.kind !== 'accepted') firstFailure ??= projectAzureSourceFailure(written.failure);
+    }
     entryResults[index] = Object.freeze({
       happierCommentId: entry.happierCommentId,
       publicationCorrelationId: correlation.publicationCorrelationId,
@@ -765,7 +751,7 @@ async function executePublication(input: Readonly<{
     // carry it, so it is a normal unanchored marked thread after the ordered entry prefix. For
     // approve/requestChanges the markerless vote follows only after the summary is confirmed.
     const exactMarker = formatReviewCommentPublicationMarkerV1('verdict', claim.verdict.publicationCorrelationId);
-    const before = await readThreadInventory(input.mutation);
+    const before = await getInitialInventory();
     const markerState = before.ok ? lookupMarker(before.value, exactMarker) : null;
     const existing = markerState?.kind === 'unique' ? markerState.comment : undefined;
     let summaryOutcome: Exclude<ReviewCommentPublicationResultV1['verdict'], { kind: 'notRequested' }>['outcome'];
@@ -774,26 +760,24 @@ async function executePublication(input: Readonly<{
     } else if (existing !== undefined) {
       summaryOutcome = { kind: 'published', externalRef: existing.externalRef };
     } else {
-      const summaryAdmission = await admitPublicationEffect(input.mutation, input.plan);
-      if (!summaryAdmission.ok) {
-        summaryOutcome = summaryAdmission.outcome;
-        firstFailure ??= summaryAdmission.failure;
+      const summaryParts = [
+        ...summaryEntryIndexes.flatMap((index) => {
+          if (claim.instructions.entries[index] !== 'dispatch') return [];
+          const entry = input.plan.entries[index]!;
+          return [entry.body, formatReviewCommentPublicationMarkerV1('entry', claim.entries[index]!.publicationCorrelationId)];
+        }),
+        input.plan.verdict.body,
+        exactMarker,
+      ];
+      const written = normalizeCommentWrite(await createAzurePullRequestThread({
+        client: input.mutation.client,
+        address: input.mutation.address,
+        body: threadBody(summaryParts.join('\n\n'), Object.freeze({})),
+        signal: input.mutation.signal,
+      }));
+      if (written.kind === 'accepted' && written.externalRef !== undefined) {
+        summaryOutcome = { kind: 'published', externalRef: written.externalRef };
       } else {
-        const summaryParts = [
-          ...summaryEntryIndexes.flatMap((index) => {
-            if (claim.instructions.entries[index] !== 'dispatch') return [];
-            const entry = input.plan.entries[index]!;
-            return [entry.body, formatReviewCommentPublicationMarkerV1('entry', claim.entries[index]!.publicationCorrelationId)];
-          }),
-          input.plan.verdict.body,
-          exactMarker,
-        ];
-        const written = normalizeCommentWrite(await createAzurePullRequestThread({
-          client: input.mutation.client,
-          address: input.mutation.address,
-          body: threadBody(summaryParts.join('\n\n'), Object.freeze({})),
-          signal: input.mutation.signal,
-        }));
         const after = await readThreadInventory(input.mutation);
         if (!after.ok) firstFailure ??= after.failure;
         const confirmation = after.ok ? lookupMarker(after.value, exactMarker) : null;
@@ -824,25 +808,16 @@ async function executePublication(input: Readonly<{
     }
     let outcome = summaryOutcome;
     if (summaryOutcome.kind === 'published' && input.plan.verdict.kind !== 'comment') {
-      const voteAdmission = await admitPublicationEffect(input.mutation, input.plan);
-      if (!voteAdmission.ok) {
-        outcome = {
-          ...voteAdmission.outcome,
-          ...(summaryOutcome.externalRef === undefined ? {} : { externalRef: summaryOutcome.externalRef }),
-        };
-        firstFailure ??= voteAdmission.failure;
-      } else {
-        const written = await publishAzureMarkerlessVote({
-          mutation: input.mutation,
-          verdict: input.plan.verdict.kind,
-        });
-        outcome = written.kind === 'accepted'
-          ? summaryOutcome
-          : written.kind === 'failed'
-            ? { ...failureOutcome(written.failure), ...(summaryOutcome.externalRef === undefined ? {} : { externalRef: summaryOutcome.externalRef }) }
-            : { kind: 'uncertain', ...(summaryOutcome.externalRef === undefined ? {} : { externalRef: summaryOutcome.externalRef }) };
-        if (written.kind !== 'accepted') firstFailure ??= projectAzureSourceFailure(written.failure);
-      }
+      const written = await publishAzureMarkerlessVote({
+        mutation: input.mutation,
+        verdict: input.plan.verdict.kind,
+      });
+      outcome = written.kind === 'accepted'
+        ? summaryOutcome
+        : written.kind === 'failed'
+          ? { ...failureOutcome(written.failure), ...(summaryOutcome.externalRef === undefined ? {} : { externalRef: summaryOutcome.externalRef }) }
+          : { kind: 'uncertain', ...(summaryOutcome.externalRef === undefined ? {} : { externalRef: summaryOutcome.externalRef }) };
+      if (written.kind !== 'accepted') firstFailure ??= projectAzureSourceFailure(written.failure);
     }
     verdict = Object.freeze({
       publicationCorrelationId: claim.verdict.publicationCorrelationId,

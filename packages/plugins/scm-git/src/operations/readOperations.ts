@@ -122,12 +122,6 @@ export async function gitBlameFile(input: {
         if (bytes.includes(0)) return { success: false, errorCode: 'unsupported_path', error: 'Binary files have no line blame' };
         try { new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
         catch { return { success: false, errorCode: 'unsupported_path', error: 'Blame requires UTF-8 text' }; }
-        const tracked = await runScmCommand({ bin: 'git', cwd: root, args: ['ls-files', '--error-unmatch', '--', normalized.pathspec], signal });
-        if (signal?.aborted) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_CANCELLED };
-        if (!tracked.success) {
-            if (tracked.exitCode === 1 && !tracked.timedOut && !tracked.outputLimitExceeded) return { success: false, errorCode: 'untracked' };
-            return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: tracked.stderr || 'Failed to check blame path' };
-        }
         const reader = createGitBlameReader();
         // Unlike diff, blame takes one literal filename, not a Git pathspec.
         const result = await runScmCommand({ bin: 'git', cwd: root, args: ['blame', '--incremental', '--', normalized.relativePath], signal, stdoutConsumer: reader.consume });
@@ -136,7 +130,14 @@ export async function gitBlameFile(input: {
             if (result.outputLimitExceeded || result.timedOut) return { success: false,
                 errorCode: result.outputLimitExceeded ? SCM_OPERATION_ERROR_CODES.COMMAND_OUTPUT_LIMIT_EXCEEDED : SCM_OPERATION_ERROR_CODES.COMMAND_TIMEOUT,
                 error: result.stderr || 'Failed to read blame' };
+            const tracked = await runScmCommand({ bin: 'git', cwd: root, args: ['ls-files', '--error-unmatch', '--', normalized.pathspec], signal });
+            if (signal?.aborted) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_CANCELLED };
+            if (!tracked.success) {
+                if (tracked.exitCode === 1 && !tracked.timedOut && !tracked.outputLimitExceeded) return { success: false, errorCode: 'untracked' };
+                return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: tracked.stderr || 'Failed to check blame path' };
+            }
             const head = await runScmCommand({ bin: 'git', cwd: root, args: ['rev-parse', '--verify', '--quiet', 'HEAD'], signal });
+            if (signal?.aborted) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_CANCELLED };
             if (head.exitCode === 1 && !head.timedOut && !head.outputLimitExceeded) return { success: false, errorCode: 'untracked' };
             return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: result.stderr || 'Failed to read blame' };
         }

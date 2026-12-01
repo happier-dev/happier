@@ -99,13 +99,13 @@ function rawComment(raw: unknown): Readonly<{ externalRef: string; body: string 
     : record.deleted === true ? { externalRef: ref, body: '' } : null;
 }
 
-async function readMarkers(
+type CommentCollectionRead =
+  | Readonly<{ ok: true; items: readonly Readonly<{ externalRef: string; body: string }>[] }>
+  | Readonly<{ ok: false; failure: BitbucketTriageFailure }>;
+
+async function readCommentCollection(
   dependencies: PublicationDependencies,
-  markers: readonly string[],
-): Promise<
-  | Readonly<{ ok: true; refs: ReadonlyMap<string, string> }>
-  | Readonly<{ ok: false; failure: BitbucketTriageFailure }>
-> {
+): Promise<CommentCollectionRead> {
   const walked = await walkBitbucketCollection({
     client: dependencies.client,
     url: commentsUrl(dependencies.route),
@@ -122,9 +122,19 @@ async function readMarkers(
       },
     };
   }
+  return { ok: true, items: walked.items };
+}
+
+function matchMarkersInCollection(
+  read: CommentCollectionRead,
+  markers: readonly string[],
+):
+  | Readonly<{ ok: true; refs: ReadonlyMap<string, string> }>
+  | Readonly<{ ok: false; failure: BitbucketTriageFailure }> {
+  if (!read.ok) return read;
   const refs = new Map<string, string>();
   for (const marker of markers) {
-    const match = matchReviewCommentPublicationMarkerV1(walked.items, marker);
+    const match = matchReviewCommentPublicationMarkerV1(read.items, marker);
     if (match.kind === 'duplicate') {
       return {
         ok: false,
@@ -134,6 +144,18 @@ async function readMarkers(
     if (match.kind === 'unique') refs.set(marker, match.externalRef);
   }
   return { ok: true, refs };
+}
+
+async function readMarkers(
+  dependencies: PublicationDependencies,
+  markers: readonly string[],
+  prefetched?: CommentCollectionRead,
+): Promise<
+  | Readonly<{ ok: true; refs: ReadonlyMap<string, string> }>
+  | Readonly<{ ok: false; failure: BitbucketTriageFailure }>
+> {
+  const collection = prefetched ?? await readCommentCollection(dependencies);
+  return matchMarkersInCollection(collection, markers);
 }
 
 function inlineForEntry(
@@ -240,10 +262,11 @@ async function writeComment(
 async function reconcileOne(
   dependencies: PublicationDependencies,
   marker: string,
+  prefetched?: CommentCollectionRead,
 ): Promise<Readonly<{ kind: 'found'; externalRef: string }> | Readonly<{ kind: 'missing' }> | Readonly<{
   kind: 'failed'; failure: BitbucketTriageFailure;
 }>> {
-  const read = await readMarkers(dependencies, [marker]);
+  const read = await readMarkers(dependencies, [marker], prefetched);
   if (!read.ok) return { kind: 'failed', failure: read.failure };
   const ref = read.refs.get(marker);
   return ref === undefined ? { kind: 'missing' } : { kind: 'found', externalRef: ref };
@@ -252,10 +275,11 @@ async function reconcileOne(
 async function reconcileSummary(
   dependencies: PublicationDependencies,
   markers: readonly string[],
+  prefetched?: CommentCollectionRead,
 ): Promise<Readonly<{ kind: 'found'; externalRef: string }> | Readonly<{ kind: 'missing' }> | Readonly<{
   kind: 'failed'; failure: BitbucketTriageFailure;
 }>> {
-  const read = await readMarkers(dependencies, markers);
+  const read = await readMarkers(dependencies, markers, prefetched);
   if (!read.ok) return { kind: 'failed', failure: read.failure };
   const refs = markers.map((marker) => read.refs.get(marker));
   if (refs.every((ref) => ref === undefined)) return { kind: 'missing' };
@@ -346,38 +370,40 @@ export async function publishBitbucketReviewComment(
     return { kind: 'rejected', reason: 'dispatch_claim_failed', observation: initial.observation };
   }
   const marker = formatReviewCommentPublicationMarkerV1('entry', correlation.publicationCorrelationId);
-  const before = await reconcileOne(dependencies, marker);
   let outcome: ProviderEffect;
   let failure: TriageSourceFailureV1 | undefined;
   const instruction = claim.instructions.entries[0];
   const prior = claim.priorResult?.entries[0]?.outcome;
   if ((instruction === 'confirmed' || instruction === 'held') && prior !== undefined) {
     outcome = prior;
-  } else if (before.kind === 'found') {
-    outcome = { kind: 'published', externalRef: before.externalRef };
-  } else if (before.kind === 'failed' || instruction === 'reconcile') {
-    outcome = { kind: 'uncertain' };
-    if (before.kind === 'failed') failure = dependencies.toTriageFailure(before.failure);
-  } else if (inline === null) {
-    outcome = { kind: 'failed', code: 'anchor_unresolvable' };
   } else {
-    const written = await writeComment(
-      dependencies,
-      `${entry.body}\n\n${marker}`,
-      inline,
-      input.mode.kind === 'reply' ? input.mode.parentCommentId : undefined,
-    );
-    if (written.ok) {
-      outcome = { kind: 'published', externalRef: written.externalRef };
-    } else if (isBitbucketPossiblyAppliedFailure(written.failure)) {
-      const after = await reconcileOne(dependencies, marker);
-      outcome = after.kind === 'found'
-        ? { kind: 'published', externalRef: after.externalRef }
-        : { kind: 'uncertain' };
-      if (after.kind !== 'found') failure = dependencies.toTriageFailure(written.failure);
+    const before = await reconcileOne(dependencies, marker);
+    if (before.kind === 'found') {
+      outcome = { kind: 'published', externalRef: before.externalRef };
+    } else if (before.kind === 'failed' || instruction === 'reconcile') {
+      outcome = { kind: 'uncertain' };
+      if (before.kind === 'failed') failure = dependencies.toTriageFailure(before.failure);
+    } else if (inline === null) {
+      outcome = { kind: 'failed', code: 'anchor_unresolvable' };
     } else {
-      outcome = failedOutcome(written.failure);
-      failure = dependencies.toTriageFailure(written.failure);
+      const written = await writeComment(
+        dependencies,
+        `${entry.body}\n\n${marker}`,
+        inline,
+        input.mode.kind === 'reply' ? input.mode.parentCommentId : undefined,
+      );
+      if (written.ok) {
+        outcome = { kind: 'published', externalRef: written.externalRef };
+      } else if (isBitbucketPossiblyAppliedFailure(written.failure)) {
+        const after = await reconcileOne(dependencies, marker);
+        outcome = after.kind === 'found'
+          ? { kind: 'published', externalRef: after.externalRef }
+          : { kind: 'uncertain' };
+        if (after.kind !== 'found') failure = dependencies.toTriageFailure(written.failure);
+      } else {
+        outcome = failedOutcome(written.failure);
+        failure = dependencies.toTriageFailure(written.failure);
+      }
     }
   }
 
@@ -390,10 +416,12 @@ export async function publishBitbucketReviewComment(
     }],
     verdict: { kind: 'notRequested' },
   });
-  const unrecorded = await recordSettlement(input.settle, claim, publication);
   // The final observation is owed after every potentially effective outcome, and it runs under
   // this invocation's existing signal: an already-cancelled lifetime simply answers unresolved.
-  const latest = await dependencies.observe();
+  const [unrecorded, latest] = await Promise.all([
+    recordSettlement(input.settle, claim, publication),
+    dependencies.observe(),
+  ]);
   const reported = failure
     ?? (unrecorded === null ? undefined : dependencies.toTriageFailure(unrecorded))
     ?? (latest.observation.kind === 'unresolved' ? latest.observation.failure : undefined);
@@ -471,6 +499,11 @@ export async function publishBitbucketReview(
       outcome,
     };
   };
+  let initialCommentsPromise: Promise<CommentCollectionRead> | undefined;
+  const readInitialComments = (): Promise<CommentCollectionRead> => {
+    initialCommentsPromise ??= readCommentCollection(dependencies);
+    return initialCommentsPromise;
+  };
   let stopped = false;
   let firstFailure: TriageSourceFailureV1 | undefined;
   for (let index = 0; index < input.plan.entries.length; index += 1) {
@@ -485,7 +518,7 @@ export async function publishBitbucketReview(
     }
     if (instruction === 'reconcile') {
       const marker = formatReviewCommentPublicationMarkerV1('entry', correlation.publicationCorrelationId);
-      const reconciled = await reconcileOne(dependencies, marker);
+      const reconciled = await reconcileOne(dependencies, marker, await readInitialComments());
       settleEntry(index, reconciled.kind === 'found'
         ? { kind: 'published', externalRef: reconciled.externalRef }
         : { kind: 'uncertain' });
@@ -503,7 +536,7 @@ export async function publishBitbucketReview(
       continue;
     }
     const marker = formatReviewCommentPublicationMarkerV1('entry', correlation.publicationCorrelationId);
-    const before = await reconcileOne(dependencies, marker);
+    const before = await reconcileOne(dependencies, marker, await readInitialComments());
     if (before.kind === 'failed') {
       firstFailure ??= dependencies.toTriageFailure(before.failure);
       settleEntry(index, { kind: 'uncertain' });
@@ -544,6 +577,7 @@ export async function publishBitbucketReview(
     }
   }
 
+  let confirmedObservation: BitbucketEntryObservationV1 | undefined;
   let verdict: ReviewCommentPublicationResultV1['verdict'];
   if (requestedVerdict === null || input.plan.verdict === null || claim.verdict === null) {
     verdict = { kind: 'notRequested' };
@@ -567,7 +601,7 @@ export async function publishBitbucketReview(
         }]
     ));
     const summaryMarkers = [...foldedEntries.map((folded) => folded.marker), marker];
-    const before = await reconcileSummary(dependencies, summaryMarkers);
+    const before = await reconcileSummary(dependencies, summaryMarkers, await readInitialComments());
     let summaryRef = before.kind === 'found' ? before.externalRef : null;
     const summaryReconciliationFailed = before.kind === 'failed';
     let summaryFailure: BitbucketTriageFailure | undefined = before.kind === 'failed'
@@ -655,6 +689,7 @@ export async function publishBitbucketReview(
           };
         } else {
           const confirmed = await dependencies.observe();
+          confirmedObservation = confirmed;
           verdict = {
             publicationCorrelationId: claim.verdict.publicationCorrelationId,
             outcome: confirmed.observation.kind === 'present'
@@ -676,10 +711,15 @@ export async function publishBitbucketReview(
     entries: entries as ReviewCommentPublicationResultV1['entries'],
     verdict,
   });
-  const unrecorded = await recordSettlement(input.settle, claim, publication);
   // The final observation is owed after every potentially effective outcome, and it runs under
   // this invocation's existing signal: an already-cancelled lifetime simply answers unresolved.
-  const latest = await dependencies.observe();
+  // When the verdict write already ran the post-mutation observe immediately above, reuse it.
+  const [unrecorded, latest] = await Promise.all([
+    recordSettlement(input.settle, claim, publication),
+    confirmedObservation !== undefined
+      ? Promise.resolve(confirmedObservation)
+      : dependencies.observe(),
+  ]);
   const reported = firstFailure
     ?? (unrecorded === null ? undefined : dependencies.toTriageFailure(unrecorded))
     ?? (latest.observation.kind === 'unresolved' ? latest.observation.failure : undefined);

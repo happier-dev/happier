@@ -217,16 +217,42 @@ describe('gitlab/merge-request/submit-review', () => {
     // requests have different observable in-flight counts without a timing gate.
     const http = transport.context.services.http;
     const requestHttp = http.request.bind(http);
+    const actions = transport.context.services.actions;
+    const executeAction = actions.execute.bind(actions);
     let activeCreates = 0;
     let peakCreates = 0;
+    let activePublishes = 0;
+    let peakPublishes = 0;
+    let activeFinalize = 0;
+    let peakFinalize = 0;
+    let putCount = 0;
+    Object.assign(actions, { async execute(...args: Parameters<typeof executeAction>) {
+      const settling = typeof args[1] === 'object' && args[1] !== null && 'settlement' in args[1];
+      if (settling) peakFinalize = Math.max(peakFinalize, ++activeFinalize);
+      try {
+        if (settling) await Promise.resolve();
+        return await executeAction(...args);
+      } finally {
+        if (settling) activeFinalize -= 1;
+      }
+    } });
     Object.assign(http, { async request(...args: Parameters<typeof requestHttp>) {
       const creating = args[0].method === 'POST' && args[0].url === DRAFTS_URL;
+      const publishing = args[0].method === 'PUT' && args[0].url.startsWith(`${DRAFTS_URL}/`);
+      const finalObserve = args[0].method === 'GET' && args[0].url === ITEM_URL && putCount === 10;
       if (creating) peakCreates = Math.max(peakCreates, ++activeCreates);
+      if (publishing) {
+        putCount += 1;
+        peakPublishes = Math.max(peakPublishes, ++activePublishes);
+      }
+      if (finalObserve) peakFinalize = Math.max(peakFinalize, ++activeFinalize);
       try {
         await Promise.resolve();
         return await requestHttp(...args);
       } finally {
         if (creating) activeCreates -= 1;
+        if (publishing) activePublishes -= 1;
+        if (finalObserve) activeFinalize -= 1;
       }
     } });
 
@@ -238,6 +264,8 @@ describe('gitlab/merge-request/submit-review', () => {
     expect(transport.requests.filter((request) => request.url.startsWith(DISCUSSIONS_LIST_URL))).toHaveLength(3);
     expect(transport.requests).toHaveLength(26);
     expect(peakCreates).toBe(2);
+    expect(peakPublishes).toBe(2);
+    expect(peakFinalize).toBe(2);
     expect(transport.requests.findIndex((request) => request.url.startsWith(DISCUSSIONS_LIST_URL)))
       .toBeGreaterThan(transport.requests.findLastIndex((request) => request.method === 'PUT'));
   });
