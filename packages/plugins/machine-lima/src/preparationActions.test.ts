@@ -186,20 +186,25 @@ describe.skipIf(process.platform === 'win32')('Lima Prepare through public Actio
     } finally { await kit.dispose(); }
   });
 
-  it.each(['running', 'partial', 'clone-failed'] as const)('does not silently cold-create when the selected prepared source is %s', async cause => {
+  it.each(['missing', 'running', 'partial', 'mismatched', 'clone-failed'] as const)('settles prepared acquisition without cold-creating when the source is %s', async cause => {
     const native = boundary(cause === 'clone-failed' ? { cloneExit: 9 } : {}), kit = await native.kit();
     try {
       const built = MachineProvisionerPreparationBuildResultV1Schema.parse(await kit.invokeAction('prepare-build', input, { surface: 'plugin' }));
       if (built.kind !== 'ready') throw new Error('base did not complete');
       const base = [...native.instances.values()][0]!;
+      if (cause === 'missing') native.instances.clear();
       if (cause === 'running') base.status = 'Running';
       if (cause === 'partial') delete base.config.message;
+      if (cause === 'mismatched') base.config.images = [{ location: 'unrelated-user-disk', arch: launch.arch }];
       const choices = LimaLaunchSchema.parse((built.artifact.value as { launch: unknown }).launch);
-      expect(await kit.invokeAction('acquire', { managedId: 'session-two', launch: choices }, { surface: 'plugin' })).toMatchObject({
-        kind: 'unknown', recovery: { reason: cause === 'clone-failed' ? 'lima_clone_failed' : 'lima_preparation_incomplete' },
-      });
+      expect(await kit.invokeAction('acquire', { managedId: 'session-two', launch: choices }, { surface: 'plugin' })).toMatchObject(
+        cause === 'clone-failed'
+          ? { kind: 'unknown', recovery: { reason: 'lima_clone_failed' } }
+          : { kind: 'rejected', code: 'lima_preparation_incomplete' },
+      );
+      expect(native.calls.filter(c => c.args[0] === 'clone')).toHaveLength(cause === 'clone-failed' ? 1 : 0);
       expect(native.calls.filter(c => c.args[0] === 'create')).toHaveLength(1);
-      expect(native.instances.size).toBe(1);
+      expect(native.instances.size).toBe(cause === 'missing' ? 0 : 1);
     } finally { await kit.dispose(); }
   });
 

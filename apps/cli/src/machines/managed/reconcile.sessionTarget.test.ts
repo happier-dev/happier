@@ -4,6 +4,7 @@ import { MANAGED_EXEC_ACTION_ID_V1 } from '@happier-dev/protocol/machines/manage
 import axios from '@/api/client/credentialAxios';
 import { ManagedOpaquePresetMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedMachinePresetContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { digestManagedControllerPresetContentV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -172,7 +173,7 @@ describe('Session-target authority for managed provider channel roles', () => {
     it.each(['manager', 'member', 'same-cli', 'default', 'configuration-changed', 'codec-only',
         'latest-configuration-changed', 'optin-removed', 'deferred-approval', 'latest-already-rebuilt',
         'cloud-same-cli', 'cloud-new-cli', 'cloud-stale', 'failed-image', 'absent-image', 'unknown-image', 'refused-image',
-        'lima-first-use', 'lima-ready', 'lima-stale', 'lima-off', 'lima-failed', 'lima-shutdown',
+        'lima-first-use', 'lima-ready', 'lima-missing-base', 'lima-stale', 'lima-off', 'lima-failed', 'lima-shutdown',
         'lima-no-manage', 'lima-revision-drift'] as const)(
       'selects prepared or cold launch through first acquisition (%s)', async scenario => {
         await withConfiguredDaemonTestHome({ prefix: 'first-use-preparation-' }, async () => {
@@ -212,7 +213,12 @@ describe('Session-target authority for managed provider channel roles', () => {
             const h = harness({ nativeOptions: { fixtureManifest: manifest, nativeRoleResults: {
                 check: { available: true },
                 ...(lima ? {
-                    acquire: { kind: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: { name: 'new' } } },
+                    acquire: (body: JsonValue | undefined): JsonValue => {
+                        const selected = body as { launch: { name: string } };
+                        return scenario === 'lima-missing-base' && selected.launch.name === 'old-image'
+                            ? { kind: 'rejected', code: 'lima_preparation_incomplete' }
+                            : { kind: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: { name: 'new' } } };
+                    },
                     bootstrap: { kind: 'native', transport: { contributionRef: provider, schemaVersion: 1 } },
                 } : {}),
                 options: { base: { launch: launch.choices, nativeFacts: { preparationGuest: guest } },
@@ -227,6 +233,9 @@ describe('Session-target authority for managed provider channel roles', () => {
                 },
             } }, onNativeRole: async (role, body) => {
                 if (role === 'acquire') {
+                    if (scenario === 'lima-missing-base' && (body as { launch: { name: string } }).launch.name === 'local') {
+                        expect(submittedContent?.v.reviewedFacts?.launch).toEqual(launch);
+                    }
                     acquired.push(body);
                     if (!lima) throw new Error('Fixture stops before guest allocation');
                 }
@@ -274,11 +283,12 @@ describe('Session-target authority for managed provider channel roles', () => {
                 ...(lima ? scenario === 'lima-off' ? { preparation: { enabled: false } } : {}
                     : { preparation: { enabled: true, whenHappierUpdates: scenario === 'default' || scenario === 'cloud-new-cli'
                         ? 'update-at-start' : 'rebuild-automatically' } }),
-                ...(!lima || scenario === 'lima-ready' || scenario === 'lima-stale' || scenario === 'lima-off' ? { prepared: { operationId: 'original-build', status: 'ready', artifact: inspectedArtifact, cliBinaryPath: '/prepared/happier',
+                ...(!lima || scenario === 'lima-ready' || scenario === 'lima-missing-base' || scenario === 'lima-stale' || scenario === 'lima-off' ? { prepared: { operationId: 'original-build', status: 'ready', artifact: inspectedArtifact, cliBinaryPath: '/prepared/happier',
                     binding: createManagedMachinePresetPreparationBindingV1({ content: { launch: scenario === 'configuration-changed' || scenario === 'cloud-stale' || scenario === 'lima-stale'
                         ? { ...launch, choices: { name: 'other-configuration' } } : launch }, credentialConfigurations: [],
                         machineId: 'prepare-host', cliIdentity: builtCliIdentity }) } } : {}) }) };
             let current = row;
+            let submittedContent: typeof content | undefined;
             let presetContent = scenario === 'latest-configuration-changed'
                 ? { ...content, v: { ...content.v, launch: { ...launch, choices: { name: 'later-configuration' } } } }
                 : scenario === 'optin-removed'
@@ -389,10 +399,26 @@ describe('Session-target authority for managed provider channel roles', () => {
                     return { status: 200, data: { v: 1, actionId: 'machines.presets.prepare', requestId: request.envelope.requestId, execution: result } };
                 }
                 if (lima && path.endsWith('/report')) {
-                    const { result } = body as { result: { kind: string } };
+                    const { result, presetContent: reportedContent } = body as { result: { kind: string }; presetContent: typeof content };
+                    if (scenario === 'lima-missing-base' && presetRevision === 1 && result.kind === 'bound') {
+                        expect(reportedContent.v).not.toHaveProperty('preparationExecution');
+                        expect(reportedContent.v.reviewedFacts?.launch).toEqual(launch);
+                    }
                     if (result.kind === 'bound') current = ManagedOpaquePresetMachineV1Schema.parse({ ...current, allocation: 'bound' });
                 }
-                if (path.endsWith('/submit')) { current = { ...current, allocation: 'may-exist' }; return { status: 200, data: { submitted: true, machine: current } }; }
+                if (path.endsWith('/submit')) {
+                    if (scenario === 'lima-missing-base') {
+                        const submission = body as { presetContent: typeof content; replacesPresetContentDigest?: string };
+                        if (current.allocation === 'may-exist') {
+                            expect(submission.replacesPresetContentDigest).toBe(digestManagedControllerPresetContentV1(submittedContent!));
+                            expect(submission.presetContent.v).not.toHaveProperty('preparationExecution');
+                            expect(submission.presetContent.v.reviewedFacts?.launch).toEqual(launch);
+                        }
+                        submittedContent = submission.presetContent;
+                    }
+                    current = { ...current, allocation: 'may-exist' };
+                    return { status: 200, data: { submitted: true, machine: current } };
+                }
                 return { status: 200, data: { machine: current } };
             });
             const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -452,6 +478,7 @@ describe('Session-target authority for managed provider channel roles', () => {
                 }) });
             const acquire = async () => {
                 current = row;
+                submittedContent = undefined;
                 return executor.execute('machines.managed.acquire', acquisition, {
                 surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'first-use',
                 runtimeAccountId: 'owner', externalActionExecutionAuthorization: scenario === 'codec-only' ? source : requester.authorization,
@@ -464,8 +491,10 @@ describe('Session-target authority for managed provider channel roles', () => {
             const result = await acquire();
             if (lima) {
                 expect(result.ok, JSON.stringify(result)).toBe(true);
-                expect(acquired[0]).toMatchObject({ launch: { name: scenario === 'lima-ready' ? 'old-image' : 'local' } });
-                if (scenario === 'lima-ready') expect(preparationInspectCalls).toBe(0);
+                const launchAttempts = scenario === 'lima-missing-base' ? ['old-image', 'local']
+                    : [scenario === 'lima-ready' ? 'old-image' : 'local'];
+                expect(acquired).toEqual(launchAttempts.map(name => expect.objectContaining({ launch: { name } })));
+                expect(preparationInspectCalls).toBe(0);
                 if (!schedules) {
                     expect(prepareAdmissions).toHaveLength(0);
                     return;
@@ -482,7 +511,7 @@ describe('Session-target authority for managed provider channel roles', () => {
                     throw new Error('Prepare settled before native admission: ' + JSON.stringify(snapshot));
                 })]);
                 expect((await acquire()).ok).toBe(true);
-                expect(acquired[1]).toMatchObject({ launch: { name: 'local' } });
+                expect(acquired.at(-1)).toMatchObject({ launch: { name: 'local' } });
                 expect(prepareCalls).toBe(1);
                 if (scenario === 'lima-shutdown') shutdown.abort();
                 else releasePrepare.resolve();
@@ -503,10 +532,10 @@ describe('Session-target authority for managed provider channel roles', () => {
                     expect(acquired[2]).toMatchObject({ launch: { name: 'local' } });
                     expect(prepareCalls).toBe(1);
                 }
-                if (scenario === 'lima-first-use' || scenario === 'lima-stale') {
+                if (scenario === 'lima-first-use' || scenario === 'lima-stale' || scenario === 'lima-missing-base') {
                     await vi.waitFor(() => expect(presetRevision).toBe(2));
                     expect((await acquire()).ok).toBe(true);
-                    expect(acquired[2]).toMatchObject({ launch: { name: 'new-image' } });
+                    expect(acquired.at(-1)).toMatchObject({ launch: { name: 'new-image' } });
                 }
                 return;
             }

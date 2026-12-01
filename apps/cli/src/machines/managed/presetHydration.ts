@@ -369,12 +369,13 @@ export function createManagedPresetHydrator(input: Readonly<{
     }
 
     async function preparePresetReport(machine: ManagedMachineFullV1, report: PresetReportInput,
-        signal?: AbortSignal, refreshRecipients = false): Promise<Readonly<{
+        signal?: AbortSignal, refreshRecipients = false, basis?: LocalPresetSnapshot): Promise<Readonly<{
             content: ManagedMachinePresetStoredContentV1;
             presetRecipients?: ManagedMachinePresetV1['recipients'];
         }>> {
         if (!machine.preset) throw new ManagedMachineControllerError('credential_unavailable');
-        const snapshot = snapshots.get(machine.id);
+        const current = snapshots.get(machine.id);
+        const snapshot = basis ?? current;
         if (!snapshot || !samePreset(snapshot.preset, machine.preset)) {
             throw new ManagedMachineControllerError('credential_unavailable');
         }
@@ -416,6 +417,7 @@ export function createManagedPresetHydrator(input: Readonly<{
         });
         if (!prepared) throw new ManagedMachineControllerError('credential_unavailable');
         snapshots.set(machine.id, { ...snapshot, content: prepared.content, opened: prepared.opened,
+            structural: current?.structural ?? snapshot.structural,
             recipients: prepared.presetRecipients ?? snapshot.recipients,
             ...(reviewedFacts === undefined ? {} : { reviewedFacts }) });
         return { content: prepared.content,
@@ -445,6 +447,13 @@ export function createManagedPresetHydrator(input: Readonly<{
     async function preparePresetContentReport(machine: ManagedMachineFullV1, report: PresetReportInput,
         signal?: AbortSignal): Promise<ManagedMachinePresetStoredContentV1> {
         return (await preparePresetReport(machine, report, signal)).content;
+    }
+
+    /** Warm and cold execution choices seal from the same unsubmitted snapshot. */
+    function preparePresetAcquireContent(machine: ManagedMachineFullV1, signal?: AbortSignal) {
+        const basis = snapshots.get(machine.id);
+        if (!basis) throw new ManagedMachineControllerError('credential_unavailable');
+        return async (report: PresetReportInput) => (await preparePresetReport(machine, report, signal, false, basis)).content;
     }
 
     /** Retry facts use the same admitted private snapshot as provider results.
@@ -599,7 +608,7 @@ export function createManagedPresetHydrator(input: Readonly<{
     }
 
     return { open, openSnapshot, withPresetDefinition, openRecipientProjection, openRead, withE2eeAccountKey, readRecipientCensus, normalize, prepareAdmissionAcquire, prepareResize, preparePresetContentReport, prepareBoundSetupReport, prepareControllerReport, prepareResizeReport,
-        replacePreparation, rememberReviewedFacts, readReviewedFacts, readSetupDefinition, readPresetDefinition, isOpaque, structural, projectEnrollmentCorrelation };
+        preparePresetAcquireContent, replacePreparation, rememberReviewedFacts, readReviewedFacts, readSetupDefinition, readPresetDefinition, isOpaque, structural, projectEnrollmentCorrelation };
 }
 
 export type ManagedPresetHydrator = ReturnType<typeof createManagedPresetHydrator>;

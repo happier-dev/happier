@@ -30,7 +30,7 @@ import { resolveMachineAccessInTx } from '@/app/machines/machineAccess';
 import { createAuthenticatedRouteRequest } from '@/app/api/testkit/requestFixtures';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { ManagedAdmissionOutputV1Schema, ManagedControllerContextOutputV1Schema, ManagedControllerMachineOutputV1Schema, projectManagedEnrollmentCorrelationV1, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { digestManagedControllerPresetContentV1, ManagedAdmissionOutputV1Schema, ManagedControllerContextOutputV1Schema, ManagedControllerMachineOutputV1Schema, ManagedControllerSubmitOutputV1Schema, projectManagedEnrollmentCorrelationV1, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedPolicyCensusOutputV1Schema, MANAGED_CONTROLLER_STOPPED_OBSERVATION_PATH_V1, type ManagedPolicyProofPurposeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { LUME_PLUGIN } from '../../../../../../packages/plugins/machine-lume/src/manifest';
 import { createLumeNativeClient } from '../../../../../../packages/plugins/machine-lume/src/machine/nativeClient';
@@ -263,6 +263,37 @@ describe("managed acquisition durable authority", () => {
             .toMatchObject({ launch: preparationExecution.launch, machineSetup: { setup: {} } });
         expect(await submitManagedAcquire({ ...correlation, presetContent: content })).toMatchObject({ submitted: false });
         expect(readManagedOpaquePresetContent(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } }))).toEqual(retained);
+
+        const cold = replaceManagedMachinePresetLaunchNameV1({ presetId: preset.id, mode: 'plain', content,
+            launchName: launch.name, reviewedFacts: { ...reviewedFacts, launch } });
+        if (!cold) throw new Error('Expected the authored cold selection to seal');
+        const app = fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
+        app.decorate('authenticate', async (request: FastifyRequest) => {
+            Object.assign(request, createAuthenticatedRouteRequest({ userId: account.id }), {
+                externalActionExecutionAuthorized: true, externalActionExecutionMachineId: controller.machineId,
+                externalActionExecutionCustodianAccountId: account.id, externalActionEffectActionId: 'machines.managed.acquire',
+                externalActionExecutionRequestId: correlation.requestId,
+            });
+        });
+        onTestFinished(() => app.close());
+        registerManagedMachineRoutes(app);
+        const fallback = { ...correlation, presetContent: cold, replacesPresetContentDigest: digestManagedControllerPresetContentV1(selected) };
+        const submitFallback = async (payload: typeof fallback) => {
+            const response = await app.inject({ method: 'POST', url: '/v1/machines/managed/controller/submit', payload });
+            expect(response.statusCode, response.body).toBe(200);
+            return ManagedControllerSubmitOutputV1Schema.parse(response.json());
+        };
+        expect(await submitFallback({ ...fallback, replacesPresetContentDigest: digestManagedControllerPresetContentV1(content) }))
+            .toMatchObject({ submitted: false });
+        expect(await submitFallback(fallback)).toMatchObject({ submitted: true, machine: { allocation: 'may-exist' } });
+        expect(await submitFallback(fallback)).toMatchObject({ submitted: false });
+        const coldRow = await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
+        const coldContent = openManagedMachinePresetContentV1({ presetId: preset.id, mode: 'plain',
+            content: readManagedOpaquePresetContent(coldRow).content });
+        expect(coldContent).not.toHaveProperty('preparationExecution');
+        expect(coldContent && hydrateManagedOpaquePresetMachineV1({ machine: ManagedOpaquePresetMachineV1Schema.parse(projectManagedMachine(coldRow)),
+            opened: coldContent })).toMatchObject({ launch, machineSetup: { setup } });
     });
 
     it('recovers retained Workflow placement by creation request without disclosing it to another Account', async () => {

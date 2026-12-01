@@ -4,7 +4,7 @@ import { readManagedCreationBirthInTx } from './managedCreationBirth';
 import { projectManagedMachineReadForActorInTx, requireManagedCreationAccessInTx } from './managedRead';
 import { isManagedMetadataControlActionIdV1, isManagedResizeActionIdV1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { type ManagedControllerResizeReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { type ManagedControllerSubmitInputV1, type ManagedControllerCurrentnessV1, type ManagedControllerReportV1, type ManagedEnrollmentCorrelationV1, type ManagedBootstrapCredentialCreateV1, type ManagedControlAdmissionInputV1, type ManagedControllerIntentReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { digestManagedControllerPresetContentV1, type ManagedControllerSubmitInputV1, type ManagedControllerCurrentnessV1, type ManagedControllerReportV1, type ManagedEnrollmentCorrelationV1, type ManagedBootstrapCredentialCreateV1, type ManagedControlAdmissionInputV1, type ManagedControllerIntentReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { buildManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
@@ -804,11 +804,20 @@ export async function submitManagedAcquire(canonical: ManagedControllerSubmitInp
     return await inManagedMachinePublicationTx(canonical, async (tx) => {
         const row = await requireCurrentManagedMachineInTx(tx, canonical, { requestAuthority: 'creation' });
         const launch = canonical.presetContent === undefined ? undefined : replaceOpaquePresetContent(row, canonical.presetContent);
+        const replacing = canonical.replacesPresetContentDigest !== undefined;
+        if (replacing && (row.allocation !== 'may-exist' || launch === undefined
+            || digestManagedControllerPresetContentV1(readManagedOpaquePresetContent(row).content) !== canonical.replacesPresetContentDigest)) {
+            return { machine: projectManagedMachine(row), submitted: false };
+        }
         const { presetContentOverride: _override, ...admittedInput } = readManagedAdmissionState(row.admittedInput);
         // Admission already owns the exact account selections in row.launch.
         // Credential rotation is handled by the next secret acquisition, not
         // by capturing a second configuration authority before native spend.
-        const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: canonical.expectedIntentRevision, creationState: "active", allocation: "unsubmitted" }, data: {
+        const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: canonical.expectedIntentRevision, creationState: "active",
+            allocation: replacing ? 'may-exist' : 'unsubmitted',
+            // The controller can replace only the exact submission whose native effect was refused before allocation.
+            ...(replacing ? { launch: { equals: readManagedJsonEqualityOperand(row.launch) } } : {}),
+        }, data: {
             allocation: "may-exist",
             ...(launch === undefined ? {} : { launch, admittedInput }),
         } });

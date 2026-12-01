@@ -123,6 +123,7 @@ export type ManagedMachineReconciliation = Readonly<{
     prepareAcquire?(machine: ManagedMachineFullV1, configuration: Awaited<ReturnType<typeof captureManagedAcquireConfiguration>>,
         captureConfiguration: () => ReturnType<typeof captureManagedAcquireConfiguration>): Promise<Readonly<{
         machine: ManagedMachineFullV1; presetContent?: ManagedControllerPresetContentV1;
+        retryRejected?(machine: ManagedMachineFullV1, refusal: Extract<AcquireResultV1, { kind: 'rejected' }>): Promise<ManagedMachineFullV1 | undefined>;
     }>>;
     bootstrap: Readonly<{
         preflight(): Promise<void>;
@@ -430,22 +431,31 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
             catch (error) { input.onReportFailure?.(error); }
             throw refusal;
         };
-        let result: AcquireResultV1;
-        try {
-            const reviewedEffectDigest = readReviewedEffectDigest();
-            result = AcquireResultV1Schema.parse(await invoke('acquire', { managedId: machine.id, launch: machine.launch.choices,
-                ...(reviewedEffectDigest === undefined ? {} : { reviewedEffectDigest }),
-                ...(bootstrapPublicKey ? { bootstrapPublicKey } : {}),
-                ...(guestHostPublicKey === undefined ? {} : { guestHostPublicKey }) }));
-        } catch (error) {
-            if (error instanceof ManagedMachineNativeRefusal) {
-                const nativeCause = error.details?.kind === 'managedNative' ? error.details.nativeCause : undefined;
-                return reportRefusal({ kind: 'rejected', code: error.code, ...(nativeCause ? { nativeCause } : {}) }, error);
+        const acquire = async () => {
+            try {
+                const reviewedEffectDigest = readReviewedEffectDigest();
+                return AcquireResultV1Schema.parse(await invoke('acquire', { managedId: machine.id, launch: machine.launch.choices,
+                    ...(reviewedEffectDigest === undefined ? {} : { reviewedEffectDigest }),
+                    ...(bootstrapPublicKey ? { bootstrapPublicKey } : {}),
+                    ...(guestHostPublicKey === undefined ? {} : { guestHostPublicKey }) }));
+            } catch (error) {
+                if (error instanceof ManagedMachineNativeRefusal) {
+                    const nativeCause = error.details?.kind === 'managedNative' ? error.details.nativeCause : undefined;
+                    return reportRefusal({ kind: 'rejected', code: error.code, ...(nativeCause ? { nativeCause } : {}) }, error);
+                }
+                await input.home.row('report', { ...input.home.correlation(machine), result: {
+                    kind: 'unknown', recovery: { reference: machine.id, reason: 'native_acquisition_unconfirmed' },
+                } }, null);
+                throw error;
             }
-            await input.home.row('report', { ...input.home.correlation(machine), result: {
-                kind: 'unknown', recovery: { reference: machine.id, reason: 'native_acquisition_unconfirmed' },
-            } }, null);
-            throw error;
+        };
+        let result = await acquire();
+        if (result.kind === 'rejected' && preparedAcquire?.retryRejected) {
+            const retry = await preparedAcquire.retryRejected(machine, result);
+            if (retry) {
+                machine = retry;
+                result = await acquire();
+            }
         }
         if (result.kind === 'rejected') return reportRefusal(result, acquisitionFailure(result));
         machine = result.kind === 'bound' || result.kind === 'pending'

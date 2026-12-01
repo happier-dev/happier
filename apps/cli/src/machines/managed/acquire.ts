@@ -539,11 +539,13 @@ export function createManagedMachineControllerClient(input: ManagedMachineAcquis
         }
     }
     // Opaque rows are structural at Home; every claimed effect continues from the locally opened row.
-    async function submitIdentity(machine: ManagedMachineFullV1, kind: 'acquire' | 'rebuild' | 'intent', presetContent?: import('@happier-dev/protocol/machines/managed/actionsV1').ManagedControllerPresetContentV1) {
+    async function submitIdentity(machine: ManagedMachineFullV1, kind: 'acquire' | 'rebuild' | 'intent',
+        presetContent?: import('@happier-dev/protocol/machines/managed/actionsV1').ManagedControllerPresetContentV1, replacesPresetContentDigest?: string) {
         const provider = resolveRetainedMachineProvisioner(input.runtimeRegistry.contributes.machineProvisioners, machine.launch);
         const path = kind === 'acquire' ? 'submit' : 'submit-intent';
         const response = await post(`/v1/machines/managed/controller/${path}`, { ...correlation(machine),
-            ...(presetContent === undefined ? {} : { presetContent }) }, ManagedControllerSubmitOutputV1Schema);
+            ...(presetContent === undefined ? {} : { presetContent }),
+            ...(replacesPresetContentDigest === undefined ? {} : { replacesPresetContentDigest }) }, ManagedControllerSubmitOutputV1Schema);
         const submitted = { ...response, machine: hydrator.normalize(response.machine) };
         if (kind !== 'intent' && submitted.submitted && provider) submittedIdentity = captureManagedSubmittedNativeIdentity({ kind,
             machine: hydrator.structural(submitted.machine), privateMachine: submitted.machine, provisioner: provider.definition });
@@ -598,7 +600,8 @@ export function createManagedMachineControllerClient(input: ManagedMachineAcquis
             return hydrator.normalize(result.machine);
         },
         setHomeOperationRetry(lifetime?: HomeOperationRetry) { homeRetry = lifetime; },
-        async submit(machine: ManagedMachineFullV1, presetContent?: import('@happier-dev/protocol/machines/managed/actionsV1').ManagedControllerPresetContentV1) { return await submitIdentity(machine, 'acquire', presetContent); },
+        async submit(machine: ManagedMachineFullV1, presetContent?: import('@happier-dev/protocol/machines/managed/actionsV1').ManagedControllerPresetContentV1,
+            replacesPresetContentDigest?: string) { return await submitIdentity(machine, 'acquire', presetContent, replacesPresetContentDigest); },
         async submitIntent(machine: ManagedMachineFullV1) { return await submitIdentity(machine, machine.desired === 'rebuild' ? 'rebuild' : 'intent'); },
         /** Capture the admitted paid handle immediately before its safe native reconciliation. */
         async preparePendingAcquireBoundReport(machine: ManagedMachineFullV1) {

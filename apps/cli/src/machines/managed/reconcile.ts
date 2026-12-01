@@ -27,7 +27,8 @@ import { readManagedMachineRequesterEnrollmentAccountIdV1 } from '@happier-dev/p
 import type { DevcontainerRebuildIntentV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import type { ManagedMachineActionIdV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { ManagedMachineSignInOccurrenceReportResultV1Schema, type ManagedMachineSignInOccurrenceReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { digestManagedControllerPresetContentV1, ManagedMachineSignInOccurrenceReportResultV1Schema, type ManagedMachineSignInOccurrenceReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import type { AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
@@ -694,6 +695,7 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
             if (!configuration) return { machine };
             let launch = machine.launch;
             let preparationExecution: import('@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1').ManagedMachinePresetPreparationExecutionV1 | undefined;
+            let prepareAfterFallback: (() => void) | undefined;
             if (preparationEnabled) {
                 const projection = configuration.optionProjection;
                 const guest = projection?.kind === 'ready' ? projection.nativeFacts?.preparationGuest : undefined;
@@ -719,6 +721,7 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
                             });
                         }
                     };
+                    if (backgroundLima) prepareAfterFallback = prepareLater;
                     try {
                         const initial = await resolveManagedMachinePresetPreparationV1({ content, credentialConfigurations: credentialConfigurations!,
                             readCliIdentity: () => readCliIdentity(params.options.signal) });
@@ -784,9 +787,23 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
                 nativeFacts: configuration.facts.nativeFacts, localResources: configuration.facts.localResources,
                 preset: machine.preset, machineOverride: { retention: machine.retention, wakeOnAcceptedMessage: machine.wakeOnAcceptedMessage },
             });
-            const contentReport = await hydrator.preparePresetContentReport(machine, { reviewedFacts: facts,
-                ...(preparationExecution === undefined ? {} : { preparationExecution }) }, params.options.signal);
-            return { machine: hydrator.normalize(hydrator.structural(machine)), presetContent: contentReport };
+            const writePresetContent = hydrator.preparePresetAcquireContent(machine, params.options.signal);
+            const contentReport = await writePresetContent({ reviewedFacts: facts,
+                ...(preparationExecution === undefined ? {} : { preparationExecution }) });
+            const coldFacts = configuration.facts;
+            return { machine: hydrator.normalize(hydrator.structural(machine)), presetContent: contentReport,
+                ...(limaPreparation && preparationExecution !== undefined ? {
+                    retryRejected: async (submitted: ManagedMachineFullV1, refusal: Extract<AcquireResultV1, { kind: 'rejected' }>) => {
+                        if (refusal.code !== 'lima_preparation_incomplete') return undefined;
+                        params.options.signal?.throwIfAborted();
+                        const cold = await writePresetContent({ reviewedFacts: coldFacts });
+                        const retry = await params.client.submit(submitted, cold, digestManagedControllerPresetContentV1(contentReport));
+                        if (!retry.submitted) throw new ManagedMachineControllerError('intent_changed');
+                        prepareAfterFallback?.();
+                        return retry.machine;
+                    },
+                } : {}),
+            };
         },
         createNative: (readMachine, readRevision) => {
             native = createManagedNativeInvocation({ ...params,

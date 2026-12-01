@@ -307,8 +307,11 @@ export function createLimaProvider<TResult extends LimaCommandResult, TChannel =
         const nativeLaunch = { ...launch, store: expected.store, instance: expected.instance };
         let created: Awaited<ReturnType<typeof createLimaInstance>>;
         if (launch.preparedBase) {
-          const source = await inspectLimaPreparation(executor, launch, launch.preparedBase.operationId);
-          if (!source.ready) throw Object.assign(new Error('prepared base is incomplete'), { code: 'lima_preparation_incomplete' });
+          const source = await inspectLimaPreparation(executor, launch, launch.preparedBase.operationId).catch(error => {
+            if (refusalCode(error) === 'resource_mismatch') return null;
+            throw error;
+          });
+          if (!source?.ready) return { kind: 'rejected' as const, code: 'lima_preparation_incomplete' as const };
           if (await inspectLimaInstance({ executor, ...expected })) return { kind: 'rejected' as const, code: 'resource_mismatch' as const };
           // Lima 2.2.1 clone requires a stopped source and refuses an existing
           // destination. Only our clean build can supply this source identity.

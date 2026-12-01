@@ -7,8 +7,9 @@ export * from './managedInstallationV1.js';
 export { waitForMachineSetupOperationV1 } from '../setup/waitForMachineSetupOperationV1.js';
 import * as mini from '../../zodRuntimePolicy.js';
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
-import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
+import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
 import { PluginJsonValueV2Schema } from '../../plugins/contributions/jsonSchema.js';
@@ -656,6 +657,11 @@ export const ManagedControllerPresetContentV1Schema = lazyZodSchema(() =>
   ManagedMachinePresetStoredContentCarrierV1Schema,
 );
 export type ManagedControllerPresetContentV1 = z.infer<typeof ManagedControllerPresetContentV1Schema>;
+export function digestManagedControllerPresetContentV1(content: ManagedControllerPresetContentV1): string {
+  return computeCanonicalDomainSeparatedDigest('happier.managed.preset-submission.v1', [
+    createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(content)),
+  ]);
+}
 /** Opaque preset reports retain outcome state only; native provider values stay in sealed preset content. */
 export const ManagedOpaquePresetAcquireResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('bound') }),
@@ -830,7 +836,8 @@ export const ManagedControllerSubmitOutputV1Schema = lazyZodSchema(() => z.stric
 export const ManagedControllerSubmitInputV1Schema = lazyZodSchema(() => z.strictObject({ ...current(),
   credentials: mini.optional(RetainedManagedCredentialSelectionsV1Schema),
   presetContent: z.optional(ManagedControllerPresetContentV1Schema),
-}));
+  replacesPresetContentDigest: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u))),
+}).check(z.refine(input => input.replacesPresetContentDigest === undefined || input.presetContent !== undefined)));
 export const ManagedBootstrapCredentialCreateV1Schema = lazyZodSchema(() => z.strictObject({ ...current(), credential: SharedSavedSecretCreateInputV1Schema }));
 
 export const ProvisionersListInputV1Schema = lazyZodSchema(() => z.strictObject({ homeId: id(), controller: mini.optional(ManagedControllerV1Schema),

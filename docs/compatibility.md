@@ -836,14 +836,18 @@ leaves the selected warm launch and CLI replacement in place.
 
 Fresh Lima Session sandboxes reuse a current prepared image by default. If
 the preset has no usable prepared image recorded, the Session starts cold and
-continues independently of Prepare. For a selected prepared image, Lima checks
-the native base at clone time and refuses acquisition if the base is absent,
-incomplete or has different creation facts. The controller schedules
-background Prepare after the first cold acquisition and after the image
-becomes stale. Machine activity shows the preset name and the build outcome.
-Image storage follows
-the existing machine-resources policy. Turn off **Keep an image ready** in the
-preset to disable both prepared clones and background builds.
+continues independently of Prepare. Lima checks a selected native base at clone
+time. If the base is absent, incomplete or has different creation facts, the
+controller starts the Session cold and schedules Prepare in the background.
+The controller replaces the submitted private launch snapshot before cold
+acquisition so recovery uses the authored Setup and CLI installation path.
+This replacement uses the existing submit route with the prior snapshot digest
+and requires matching unreleased 0.3 controller and Home code. The controller
+also schedules background Prepare after the first cold acquisition and after
+the image becomes stale. Machine activity shows the preset name and build
+outcome. Image storage follows the existing machine-resources policy. Turn off
+**Keep an image ready** in the preset to disable prepared clones and background
+builds.
 
 The Home signs Prepare for the Session starter’s current Manage access and the
 exact preset revision. The approval policy admits this background build when
