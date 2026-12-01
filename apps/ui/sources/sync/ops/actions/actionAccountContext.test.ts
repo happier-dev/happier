@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { storage } from '@/sync/domains/state/storage';
 import { getActiveServerSnapshot, setActiveServer } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -379,6 +380,10 @@ describe('captureActionAccountContext encryption authority', () => {
     });
     it('fails an E2EE Account closed when its actual credential has no encryption material', async () => {
         accountMode = 'e2ee';
+        const request = network.getMockImplementation()!;
+        network.mockImplementation(async (url, init) => url.pathname === '/v1/account/encryption/currentness'
+            ? Response.json(createLegacyAccountEncryptionCurrentnessFixture({ secret: new Uint8Array(32).fill(17) }))
+            : request(url, init));
         await expect(captureActionAccountContext(homes.homes.a!.id)).rejects.toThrow('Account encryption material is unavailable');
     });
 });
@@ -668,28 +673,43 @@ describe('captureLazyActionAccountContext encryption on demand', () => {
     });
     it('waits for the Home to be reachable again instead of re-requesting the mode during an outage', async () => {
         const { readAccountEncryptionModeReadiness } = await import('@/sync/api/account/apiAccountEncryptionMode');
+        // Use a background Home so the focused Sync engine cannot issue an unrelated observation.
+        const target = homes.homes.b!;
         let offline = true;
         network.mockImplementation(async (url, init) => {
-            if (offline && url.origin === 'https://home-a.example.test') throw new TypeError('Failed to fetch');
+            if (url.origin === target.serverUrl) {
+                if (offline) throw new TypeError('Failed to fetch');
+                if (url.pathname === '/v1/account/encryption/currentness') {
+                    return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                }
+            }
             return url.pathname === '/v1/account/encryption' ? Response.json({ mode: accountMode, updatedAt: 1 }) : homes.fetch(url, init);
         });
         const modeReads = () => network.mock.calls.filter(([url]) =>
-            url.origin === 'https://home-a.example.test' && url.pathname === '/v1/account/encryption').length;
-        const context = await captureLazyActionAccountContext(homes.homes.a!.id);
+            url.origin === target.serverUrl
+            && (url.pathname === '/v1/account/encryption/currentness' || url.pathname === '/v1/account/encryption')).length;
+        const cancellation = new AbortController();
+        const context = await captureLazyActionAccountContext(target.id, cancellation.signal);
+        const ready = readAccountEncryptionModeReadiness(() => context.resolveAccountMode(), () => !cancellation.signal.aborted);
         try {
             // The mounted readiness owner retries forever; while the Home is down
             // it must not turn into a request loop against the unreachable Home.
-            const ready = readAccountEncryptionModeReadiness(() => context.resolveAccountMode(), () => true);
             await new Promise((resolve) => setTimeout(resolve, 2_000));
             expect(modeReads()).toBeLessThanOrEqual(1);
             offline = false;
             await expect(ready).resolves.toBe('plain');
             expect(modeReads()).toBeLessThanOrEqual(2);
-        } finally { context.dispose(); }
+        } finally {
+            cancellation.abort();
+            await ready.catch(() => {});
+            context.dispose();
+        }
     }, 60_000);
     it('fails a mode-dependent operation closed when the Account encryption mode cannot be read', async () => {
         network.mockImplementation(async (url, init) => {
-            if (url.pathname === '/v1/account/encryption') throw new Error('encryption_mode_unavailable');
+            if (url.pathname === '/v1/account/encryption/currentness' || url.pathname === '/v1/account/encryption') {
+                throw new Error('encryption_mode_unavailable');
+            }
             return homes.fetch(url, init);
         });
         const context = await captureLazyActionAccountContext(homes.homes.a!.id);

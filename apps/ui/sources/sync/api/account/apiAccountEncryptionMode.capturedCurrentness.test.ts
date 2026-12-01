@@ -310,7 +310,7 @@ it.each(['matching', 'different', 'disconnected'] as const)('admits captured Act
         expect(authorityReads).toHaveLength(0);
         await expect(context.resolveAccountMode()).resolves.toBe('plain');
         expect(authorityReads.map(url => [url.origin, url.pathname])).toEqual(carrier === 'matching' ? []
-            : [[serverUrl, '/v1/account/encryption']]);
+            : [[serverUrl, '/v1/account/encryption/currentness']]);
         authorityReads.length = 0;
         await expect(fetchAccountEncryptionCurrentness(context.credentials, { request: context.request }))
             .resolves.toMatchObject({ mode: 'plain' });
@@ -632,6 +632,41 @@ it('refuses to replace a captured request binding with a different one', async (
     expect(bindAccountEncryptionObservation(request, first)).toBe(request);
     expect(() => bindAccountEncryptionObservation(request, create())).toThrow(TypeError);
     expect(readAccountEncryptionObservationBinding(request, credentials)).toBe(first);
+});
+
+it.each(['mode', 'storage disclosure'] as const)('shares one cold currentness GET across separately captured Actions (%s)', async reader => {
+    const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+    const { resolveAccountStorageContextForDisclosure } = await import('@/sync/encryption/accountStorageContext');
+    const accountId = 'cold-action-identity-flight';
+    const serverUrl = 'https://cold-action-identity-flight.test';
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+    const serverId = await home.addHome({ name: 'Cold Action identity', serverUrl, accountId, credentials, currentAccount: true });
+    const release = createDeferred<void>();
+    const issued = createDeferred<void>();
+    const reads: string[] = [];
+    setRuntimeFetch(async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/account/encryption/currentness' || path === '/v1/account/encryption') {
+            reads.push(path);
+            issued.resolve();
+            await release.promise;
+        }
+        return home.request(url, init);
+    });
+    const [first, second] = await Promise.all([
+        captureLazyActionAccountContext(serverId), captureLazyActionAccountContext(serverId),
+    ]);
+    try {
+        const pending = Promise.all([
+            first.resolveAccountMode(),
+            reader === 'mode' ? second.resolveAccountMode() : resolveAccountStorageContextForDisclosure(second.credentials,
+                { encryption: null, request: second.request, readTransport: second.readTransport }).then(result => result.mode),
+        ]);
+        await issued.promise;
+        release.resolve();
+        await expect(pending).resolves.toEqual(['plain', 'plain']);
+        expect(reads).toEqual(['/v1/account/encryption/currentness']);
+    } finally { release.resolve(); first.dispose(); second.dispose(); }
 });
 
 it('shares the socket witness with a Home Action opening across transport acquisition', async () => {

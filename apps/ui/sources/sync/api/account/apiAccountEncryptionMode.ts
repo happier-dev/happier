@@ -589,6 +589,8 @@ export async function fetchAccountEncryptionMode(
          * observation, while authority usage makes one direct fresh attempt.
          */
         request?: (path: string, init?: RequestInit) => Promise<Response>;
+        /** The captured Home carrier can share a finite identity read before socket admission. */
+        readTransport?: CapturedServerReadTransport;
         /** Final disclosure/sealing checks retain a fresh HTTP authority point. */
         usage?: AccountEncryptionReadUsage;
     }> = {},
@@ -598,9 +600,10 @@ export async function fetchAccountEncryptionMode(
         ? opts.request ? readAccountEncryptionObservationBinding(opts.request, credentials)
             : sync?.getAccountEncryptionObservationBinding(credentials) ?? null
         : null;
-    if (binding) {
+    const capturedIdentity = opts.usage === 'identity' && opts.request !== undefined && opts.readTransport !== undefined;
+    if (binding || capturedIdentity) {
         const read = async () => {
-            const identity = await binding.read(opts.signal);
+            const identity = binding ? await binding.read(opts.signal) : await readPendingAccountEncryptionCurrentness(credentials, opts);
             return { mode: identity.mode, updatedAt: identity.updatedAt };
         };
         try {

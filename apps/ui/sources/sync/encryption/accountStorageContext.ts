@@ -4,6 +4,7 @@ import { AccountEncryptionCurrentnessReadinessError, fetchAccountEncryptionIdent
 import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import type { ServerFetch } from '@/sync/http/client';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
+import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { HappyError } from '@/utils/errors/errors';
 import { isAccountModeDowngradeUnverifiedError, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
 
@@ -30,6 +31,13 @@ export type AccountStorageContext = Readonly<{
     encryption: RawAccountStorageDecryption | null;
 }>;
 
+type AccountStorageReadOptions = Readonly<{
+    encryption?: AccountStorageContext['encryption'];
+    request?: ServerFetch;
+    readTransport?: CapturedServerReadTransport;
+    signal?: AbortSignal;
+}>;
+
 export function isRawAccountStorageEncryption(
     value: RawAccountStorageDecryption | null,
 ): value is RawAccountStorageEncryption {
@@ -47,7 +55,7 @@ export function isRawAccountStorageEncryption(
  */
 export function resolveAccountStorageContextForDisclosure(
     credentials: AuthCredentials,
-    options: Readonly<{ encryption?: AccountStorageContext['encryption']; request?: ServerFetch }>,
+    options: AccountStorageReadOptions,
 ): Promise<AccountStorageContext> {
     return resolveAccountStorageContext(credentials, { ...options, usage: 'identity' });
 }
@@ -55,9 +63,7 @@ export function resolveAccountStorageContextForDisclosure(
 /** Capture the cipher before reading identity; effect callers request fresh authority explicitly. */
 export async function resolveAccountStorageContext(
     credentials: AuthCredentials,
-    options: Readonly<{
-        encryption?: AccountStorageContext['encryption'];
-        request?: ServerFetch;
+    options: AccountStorageReadOptions & Readonly<{
         /** Required: identity borrows the admitted observation; fresh-authority is an HTTP authority point. */
         usage: AccountEncryptionReadUsage;
         /** A containing finite read may supply its canonical Account identity. Writes still admit fresh authority. */
@@ -69,8 +75,10 @@ export async function resolveAccountStorageContext(
     const mountedCredentials = sync && encryption ? sync.getCredentials() : null;
     try {
         const currentness = await fetchAccountEncryptionIdentity(credentials, {
-            ...(options.request ? { request: options.request } : {}),
-            ...(options.readIdentity ? { readIdentity: options.readIdentity } : {}),
+            request: options.request,
+            readTransport: options.readTransport,
+            signal: options.signal,
+            readIdentity: options.readIdentity,
             usage: options.usage,
         });
         if (currentness.mode === 'plain') return { mode: 'plain', encryption: null };

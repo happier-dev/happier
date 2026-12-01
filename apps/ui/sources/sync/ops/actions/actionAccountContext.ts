@@ -40,6 +40,8 @@ import { bindCurrentAccountEncryptionObservation, captureAccountEncryptionObserv
 import { resolveServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
 import { createCapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
+import { reportServerUnreachable, waitForServerReachable } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
+import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 import { parseToken } from '@/utils/auth/parseToken';
 import { createArtifactWithHeaderViaApi, decryptArtifactListItems, fetchArtifactWithBodyFromApi, fetchArtifactsWithBodiesFromApi, openArtifactsWithBodiesFromApi, updateArtifactWithHeaderViaApi,
@@ -453,7 +455,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             consumeResponse: (response: Response) => Promise<T>) =>
             requestAtHome(path, init, { ...options, retainCapturedCredential: true }, consumeResponse);
         const withAccountEncryptionRequest = async <TResult>(operationSignal: AbortSignal | undefined,
-            superviseReachability: boolean, read: (request: ServerFetch, signal: AbortSignal) => Promise<TResult>) => {
+            superviseReachability: boolean, read: (request: ServerFetch, signal: AbortSignal,
+                transport: Awaited<ReturnType<typeof resolveServerScopedTransport>>) => Promise<TResult>) => {
             const transport = await resolveServerScopedTransport({ profile, credentials });
             const cancellation = mergeAbortSignals([controller.signal, signal, operationSignal]);
             try {
@@ -479,7 +482,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     (path: string, init?: RequestInit, options?: ServerFetchOptions) =>
                         endpointRequest(path, { ...init, signal: cancellation.signal }, options),
                     endpointRequest);
-                const result = await read(scopedRequest, cancellation.signal);
+                const result = await read(scopedRequest, cancellation.signal, transport);
                 assertCurrent();
                 return result;
             } finally {
@@ -489,8 +492,20 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             }
         };
         const loadAccountMode = (operationSignal?: AbortSignal) => withAccountEncryptionRequest(operationSignal, true,
-            async (modeRequest, modeSignal) => (await fetchAccountEncryptionMode(credentials,
-                { request: modeRequest, signal: modeSignal, usage: 'identity' })).mode);
+            async (modeRequest, modeSignal, transport) => {
+                const readMode = async () => (await fetchAccountEncryptionMode(credentials,
+                    { request: modeRequest, readTransport, signal: modeSignal, usage: 'identity' })).mode;
+                try { return await readMode(); }
+                catch (error) {
+                    if (!readTransport || !readServerUnreachableFetchCode(error)) throw error;
+                    // The shared currentness attempt settles before this Action waits for its Home.
+                    reportServerUnreachable(transport.canonicalServerUrl, error, credentials.token);
+                    await waitForServerReachable({ serverUrl: transport.canonicalServerUrl, token: credentials.token,
+                        ...(serverIdentityId ? { homeIdentityId: serverIdentityId } : {}), signal: modeSignal,
+                        acceptAuthFailed: true, runtimeOrigin: transport.runtimeOrigin, homeCarrier: transport.homeCarrier });
+                    return await readMode();
+                }
+            });
         const readBorrowedAccountEncryptionCurrentness = (operationSignal?: AbortSignal) =>
             requestAuthorization
                 ? fetchBorrowedAccountEncryptionCurrentness(credentials, { request, signal: operationSignal })

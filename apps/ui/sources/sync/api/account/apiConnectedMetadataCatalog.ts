@@ -93,9 +93,10 @@ async function assertModeCurrent(context: ConnectedMetadataAccountContext, mode:
     if (current.mode !== mode) throw new ConnectedMetadataRowOperationError('account-mode-mismatch');
 }
 /** Before disclosing a read catalog: the connection's admitted observation (one cheap still-active check). */
-async function assertModeCurrentForDisclosure(context: ConnectedMetadataAccountContext, mode: 'plain' | 'e2ee'): Promise<void> {
+async function assertModeCurrentForDisclosure(context: ConnectedMetadataAccountContext, mode: 'plain' | 'e2ee', signal?: AbortSignal): Promise<void> {
     const current = await resolveAccountStorageContextForDisclosure(context.credentials, {
         encryption: (await context.resolveAccountEncryption()).encryption, request: context.request,
+        readTransport: context.readTransport, signal,
     });
     context.assertCurrent();
     if (current.mode !== mode) throw new ConnectedMetadataRowOperationError('account-mode-mismatch');
@@ -196,7 +197,7 @@ async function readConnectedMetadataCatalog(context: ConnectedMetadataAccountCon
         readPresentationRow: () => apiReadConnectedPresentationRow(captured, signal),
         readAcknowledgementsRow: () => apiReadConnectedAcknowledgementsRow(captured, signal),
         hasPendingCleanup: publication?.hasPendingCleanup,
-        ...(publication?.onReady ? { onReadyBeforeCleanup: async catalog => { await assertModeCurrentForDisclosure(context, mode); publication.onReady!(catalog, context.accountLifetime.isCurrent); } } : {}),
+        ...(publication?.onReady ? { onReadyBeforeCleanup: async catalog => { await assertModeCurrentForDisclosure(context, mode, signal); publication.onReady!(catalog, context.accountLifetime.isCurrent); } } : {}),
         ...(maintenance ? { transfer: {
             needsSourceCleanup: () => connectedMetadataSourceNeedsCleanupV1({
                 rawSettings: readRetainedAccountSettingsRaw({ serverId: context.serverId, accountId: context.accountId }),
@@ -223,7 +224,7 @@ async function readConnectedMetadataCatalog(context: ConnectedMetadataAccountCon
             }),
         } } : {}),
         });
-        await assertModeCurrentForDisclosure(context, mode);
+        await assertModeCurrentForDisclosure(context, mode, signal);
         return result;
     }));
 }

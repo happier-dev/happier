@@ -997,8 +997,9 @@ mode; a disconnected socket, a different credential or a withdrawn mode leaves
 the hydration to its own fresh read. A reconnect makes one fresh observation, the
 socket's connect read, and every identity consumer borrows it, including a UI
 Action context captured while the socket was down, which adopts the observation
-when it first admits its mode. Identity readers that run while the socket is
-still down have no observation and make their own HTTP reads. A finished UI Action context holds no credential listener, yet can still vouch
+when it first admits its mode. Before socket admission, concurrent finite Action
+identity reads share one pending HTTP currentness read for the same captured
+Home carrier, credential and revision. A finished UI Action context holds no credential listener, yet can still vouch
 for a shared answer. One per-Home credential epoch makes it report not current
 once its Account signs out or is replaced; a same-Account token refresh keeps it
 current. A daemon projection read with no Account lifetime is dropped on any
