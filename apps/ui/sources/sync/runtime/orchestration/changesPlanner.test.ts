@@ -735,7 +735,7 @@ describe('planSyncActionsFromChanges', () => {
         expect(plannedChangesAffectSessionListQuery(mixed)).toBe(false);
         expect(publishHomeAccountChangeWake('home', {
             t: 'account-change', changeKinds: ['account'], entityIds: [service.entityId, team.entityId],
-        }, 'socket').sessionListQueryAffects).toBeUndefined();
+        }, 'socket').sessionListQueryAffects).toBe(false);
         expect(publishHomeAccountChangeWake('home', {
             t: 'account-change', changeKinds: ['account'], entityIds: [service.entityId, 'future-account-row'],
         }, 'socket')).toMatchObject({ sessionListQueryAffects: false, accountSettingsAffects: true });
