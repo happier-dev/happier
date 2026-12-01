@@ -9,7 +9,7 @@ import { CHANGES_AFTER_CURSOR_HTTP_HEADER, ChangesResponseSchema, CurrentCursorR
 import { readProviderAccountUsageChangedRecordIdsV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import { CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, CONNECTED_PRESENTATION_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { ConnectedAccountUiProjectionEntryV1Schema } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
-import { PROVIDER_ACCOUNT_USAGE_DAY_MS, PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING, ProviderAccountUsageDaySummaryResponseV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { openProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_MS, PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING, ProviderAccountUsageDaySummaryResponseV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { resolveProviderAccountUsageRecentHistoryRangesV1 } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 import type { QualifiedProviderAccountUsageHistoryResponseV4Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistorySchemasV1';
 import { QualifiedConnectedServiceUsageSourceResolutionV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -1013,6 +1013,19 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
             recordId: current.recordId, recordKey: current.recordKey, payloadMode: 'plain_json_v1', status: 'ok', snapshot: current,
             fetchedAt: current.fetchedAtMs, staleAfterMs: current.staleAfterMs,
         } }));
+        const summaryPath = '/v4/connect/qualified/provider-account-usage/day-summaries';
+        const summaryQuery = new URLSearchParams({ query: JSON.stringify({ recordId: current.recordId, range: { startAtMs: yesterday, endAtMs: today } }) });
+        const { summaries: [stored] } = ProviderAccountUsageDaySummaryResponseV1Schema.parse(await send(`${summaryPath}?${summaryQuery}`, 'GET', undefined));
+        const payload = stored?.payload;
+        if (payload?.encoding !== PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING) throw new Error('Expected a packed day');
+        const expanded = openProviderAccountUsageDaySummaryV1({ recordId: current.recordId, dayStartAtMs: yesterday,
+            accountMode: 'plain', content: payload.content });
+        const observedAtRange = expanded.observedAtRange;
+        if (!observedAtRange) throw new Error('Expected day clock bounds');
+        const legacyPayload = { v: payload.v, coverage: payload.coverage, content: {
+            t: 'plain', v: { ...expanded, observedAtRange: { ...observedAtRange, startAtMs: observedAtRange.startAtMs - 1 } },
+        } };
+        await send(summaryPath, 'PUT', { recordId: current.recordId, dayStartAtMs: yesterday, payload: legacyPayload });
         const documents: import('../sync/api/account/apiProviderAccountUsage').ProviderAccountUsageProjectionDocuments = new Map();
         const read = async (nowMs: number) => {
             const { cursor } = CurrentCursorResponseSchema.parse(await (await request('/v2/cursor')).json());
@@ -1074,15 +1087,10 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
         const warmExact = await readExact(now + 1_000);
         const warmAlias = await readExact(now + 1_000, alias);
 
-        const summaryPath = '/v4/connect/qualified/provider-account-usage/day-summaries';
-        const query = new URLSearchParams({ query: JSON.stringify({ recordId: current.recordId, range: { startAtMs: yesterday, endAtMs: today } }) });
-        const { summaries: [stored] } = ProviderAccountUsageDaySummaryResponseV1Schema.parse(await send(`${summaryPath}?${query}`, 'GET', undefined));
-        const payload = stored?.payload;
-        if (payload?.content.t !== 'plain' || !payload.content.v.observedAtRange) throw new Error('Expected a settled plain day with clock bounds');
-        const { v } = payload.content;
-        const observedAtRange = payload.content.v.observedAtRange;
-        await send(summaryPath, 'PUT', { recordId: current.recordId, dayStartAtMs: yesterday,
-            payload: { ...payload, content: { t: 'plain', v: { ...v, observedAtRange: { ...observedAtRange, startAtMs: observedAtRange.startAtMs - 1 } } } } });
+        // Re-sealing an identical day is a no-op. Publishing its packed replacement changes the day.
+        await send(summaryPath, 'PUT', { recordId: current.recordId, dayStartAtMs: yesterday, payload: legacyPayload });
+        expect(await read(now + 1_000)).toEqual([]);
+        await send(summaryPath, 'PUT', { recordId: current.recordId, dayStartAtMs: yesterday, payload });
         const rewritten = await read(now + 1_000);
         await persist(quotaSnapshot(provider, now + 250, today + 3 * DAY, 33));
         const late = await read(now + 1_000);
@@ -1135,6 +1143,8 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
                 recordId: snapshot.recordId, recordKey: snapshot.recordKey, payloadMode: 'plain_json_v1', status: 'ok', snapshot,
                 fetchedAt: now, staleAfterMs: snapshot.staleAfterMs } }));
         expect(persisted.dailySummary).toEqual({ status: 'written', days: 1 });
+        const { cursor: baselineCursor } = CurrentCursorResponseSchema.parse(await send('/v2/cursor', 'GET', undefined));
+        const { sync } = await import('../sync/sync');
         let cursorHeld = false;
         let heldHistory: { started: boolean; release: ReturnType<typeof createDeferred<void>> } | undefined;
         const context = await restoreRigAccount(origin, account.id, { token }, (input, init) => {
@@ -1154,14 +1164,14 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
         const { serverId } = accountLifetime.scope;
         installUsageDescriptors(accountLifetime, [PROVIDERS[0]]);
         await getServerFeaturesSnapshot({ serverId, force: true });
-        const homeEvents: Array<Pick<HomeAccountChangeEvent, 'source' | 'entityIds' | 'usageQueryAffects' | 'feedPageConsumed'>> = [];
-        const stopObserving = subscribeHomeAccountChange(({ source, entityIds, usageQueryAffects, feedPageConsumed }) => {
-            homeEvents.push({ source, entityIds, usageQueryAffects, feedPageConsumed });
+        const homeEvents: Array<Pick<HomeAccountChangeEvent, 'source' | 'entityIds' | 'usageQueryAffects' | 'usageAccountingAffects' | 'feedPageConsumed'>> = [];
+        const stopObserving = subscribeHomeAccountChange(({ source, entityIds, usageQueryAffects, usageAccountingAffects, feedPageConsumed }) => {
+            homeEvents.push({ source, entityIds, usageQueryAffects, usageAccountingAffects, feedPageConsumed });
         }, { serverIds: [serverId], reconnect: 'refresh' });
         const store = getUsageQueryResourceStore(context);
         try {
-            const measure = async (period: 'year' | '30days' | 'all', trigger: () => void,
-                expected: { usageQueryAffects?: false; feedPageConsumed?: true } = {}) => {
+            const measure = async (period: 'year' | '30days' | 'all', trigger: () => void | Promise<void>,
+                expected?: { usageAccountingAffects?: true; feedPageConsumed?: true }) => {
                 const begin = traffic.length;
                 const firstEvent = homeEvents.length;
                 const hold = { started: false, release: createDeferred<void>() };
@@ -1172,10 +1182,11 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
                 try {
                     await expect.poll(() => hold.started, { timeout: 20_000 }).toBe(true);
                     expect(cursorHeld).toBe(true);
-                    trigger();
-                    await expect.poll(() => homeEvents.slice(firstEvent).some(event => event.source === undefined
-                        && event.entityIds === undefined && event.usageQueryAffects === expected.usageQueryAffects
-                        && event.feedPageConsumed === expected.feedPageConsumed), { timeout: 20_000 }).toBe(true);
+                    await trigger();
+                    const observed = homeEvents.slice(firstEvent).some(event => event.source === undefined
+                        && event.entityIds === undefined && event.usageAccountingAffects === expected?.usageAccountingAffects
+                        && event.feedPageConsumed === expected?.feedPageConsumed);
+                    expect(observed, period).toBe(expected !== undefined);
                     hold.release.resolve();
                     await expect.poll(() => entry.getSnapshot().pending, { timeout: 20_000 }).toBe('idle');
                     const value = decodeUsageQueryResource(entry.getSnapshot().value!);
@@ -1185,12 +1196,16 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
                     return reads.length;
                 } finally { hold.release.resolve(); heldHistory = undefined; release(); }
             };
-            expect(await measure('year', releaseCursor.resolve, { usageQueryAffects: false })).toBe(1);
+            expect(await measure('year', async () => {
+                expect(sync.readAppliedAccountChangesCursor(serverId, account.id)).toBeUndefined();
+                releaseCursor.resolve();
+                await expect.poll(() => sync.readAppliedAccountChangesCursor(serverId, account.id)).toBe(baselineCursor);
+            })).toBe(1);
             // Recovery with no evidence about what changed must still read again.
-            expect(await measure('30days', () => publishHomeAccountChange(serverId))).toBe(2);
+            expect(await measure('30days', () => publishHomeAccountChange(serverId), {})).toBe(2);
             expect(await measure('all', () => publishHomeAccountChange(serverId, undefined, {
                 usageAccountingAffects: true, feedPageConsumed: true,
-            }), { feedPageConsumed: true })).toBe(1);
+            }), { usageAccountingAffects: true, feedPageConsumed: true })).toBe(1);
         } finally { stopObserving(); retireConnectedAccountDescriptorProjection(accountLifetime); }
     }, 90_000);
 

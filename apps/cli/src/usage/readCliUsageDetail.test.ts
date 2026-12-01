@@ -330,9 +330,14 @@ describe('CLI Usage Session evidence demand', () => {
         });
         const base = await app.listen({ host: '127.0.0.1', port: 0 });
         try {
-            const result = await readCliUsageDetail({ queries: [query], accounting: [], credentials: { token: 'token', encryption: null },
+            const read = readCliUsageDetail({ queries: [query], accounting: [], credentials: { token: 'token', encryption: null },
                 serverId: 'home', serverHttpBaseUrl: base, accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200,
                 signal: controller.signal, assertCurrent: async () => {}, resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
+            if (mode === 'cancel') {
+                await expect(read).rejects.toMatchObject({ name: 'AbortError' });
+                return;
+            }
+            const result = await read;
             expect(result.sessions).toEqual([]);
             expect(result.howYouWork[0]?.errorCode).toBeDefined();
         } finally { await app.close(); }

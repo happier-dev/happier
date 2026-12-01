@@ -61,7 +61,10 @@ describe('providerAccountUsageHistory retention', () => {
         expect(await readHistoryIds()).toEqual(rows.map((row) => row.id));
 
         const enabled = await runRetentionSweep({
-            policy: readRetentionPolicyFromEnv({ HAPPIER_SERVER_RETENTION__ENABLED: 'true' }),
+            policy: readRetentionPolicyFromEnv({
+                HAPPIER_SERVER_RETENTION__ENABLED: 'true',
+                HAPPIER_SERVER_RETENTION__DRY_RUN: 'false',
+            }),
             now,
         });
 
