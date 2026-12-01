@@ -1,5 +1,65 @@
 # Changelog
 
+## Release 2026-12-01.1 - 2026-12-01
+
+<!-- happier-release-note-projections:v1
+{
+  "expo": {
+    "message": "Fixes native Markdown table crashes; the urgent December 1 OTA fix is now part of this release. Archived sessions match the main list, and Antigravity verification can offer a Verify account button. Update the CLI for long-session permission history, Git reads and Claude pasted prompts. Where Supporter is enabled, self-hosted GitHub claims import numbered Contributor passes. App 0.2.27: OTA for 0.2.26 apps on runtime 0.2.14-native; no store build. Desktop and web rebuild."
+  },
+  "appStore": {
+    "whatsNew": "Fixes the iOS and Android crash caused by Markdown table cells containing bold, italic, a link or inline code. The fix already reached stable and preview in an urgent over-the-air update on December 1 and is now part of this release.\n\nArchived sessions now use the same rows as the main session list, including density, activity time and the Unarchive and Delete menu. Notice links are tappable. When Google supplies a verification link for an Antigravity account, Happier can offer a Verify account button; verify with Google, then resend your message. Update the CLI for the matching verification handling.\n\nLong-running sessions retire settled permission history so accumulated approvals do not repeatedly disconnect the session at the relay packet limit. Git reads skip optional index locks, and diffs no longer refresh the index. Claude pasted prompts, including text sent alongside images, keep their identity through submission and acceptance so messages do not remain stuck delivering. These fixes need the updated CLI and daemon on your machines.\n\nQueued steers can reach an Agent that supports mid-turn steering before the previous steer is accepted. The ineffective Pending queue processing setting has been removed.\n\nWhere Supporter is enabled, web and desktop users on self-hosted servers can claim a merged-PR Contributor pass through GitHub and import its number and grant date. Return to Plans & Supporter after verification; the page checks again, with a manual Check again option. Contributor codes can carry the numbered pass to another server. Plans and Supporter remain optional; this release does not turn them on. Code entry and GitHub claims are not offered by these controls on iOS or Android.\n\nSelf-hosters can choose between deleting eligible inactive sessions and removing only their server copy while keeping the session entry. Review retention settings before updating: dry-run is now off by default, and an unset start date no longer delays enforcement. S3 services without bucket policies can opt into public-read object ACLs for public files.\n\nApp 0.2.27 arrives over the air for 0.2.26 apps on runtime 0.2.14-native, with no mobile store build. Desktop and web rebuild. Server 0.2.27 requires the Contributor code migration; CLI and Stack are 0.2.26."
+  },
+  "playStore": {
+    "whatsNew": "Fixes native Markdown table crashes; the urgent December 1 OTA fix is now included. Archived sessions match the main list. Antigravity can offer Verify account. Update CLI for long-session reliability, Git reads and Claude pastes. Where Supporter is enabled, self-hosted GitHub claims import Contributor passes on web/desktop. OTA for 0.2.26 apps on runtime 0.2.14-native; no store build. Desktop/web rebuild."
+  },
+  "storyDeck": {
+    "summary": "The native Markdown crash fix is now part of this release. Archived sessions match the main list, Antigravity offers verification links, and CLI fixes improve long sessions, Git reads and Claude pastes. Self-hosted Contributor claims work where Supporter is enabled."
+  }
+}
+-->
+
+The native Markdown crash fix already delivered by the urgent December 1 update is now part of this release. Archived sessions match the main list, Antigravity verification is easier to reach, and CLI fixes keep long sessions and pasted prompts moving. Where Supporter is enabled, self-hosted GitHub claims bring back a numbered Contributor pass.
+
+### Sessions and transcripts
+
+- **Native Markdown tables no longer crash sessions:** fixes the regression introduced by #1053 in app 0.2.25, where any table cell containing bold, italic, a link or inline code could crash iOS and Android with “Cannot read property bold of undefined”. This fix already reached stable and preview through an urgent over-the-air update on December 1 and is now included here.
+- **Archived sessions use the main session-list row:** archived rows now share its density, session identity and activity time, with **Unarchive** and **Delete** in the row menu.
+- **Verify an Antigravity account from the transcript:** notice links are tappable, and Google verification links can appear as a **Verify account** button. Complete verification with Google, then resend your message. When no link is available, the notice explains where to verify. This release includes the CLI-side classification as well as the app controls.
+- **Queued steers can move together:** while an Agent supports steering during an active turn, a later queued steer can reach it before the earlier steer has been accepted. It no longer waits behind that earlier steer for acceptance.
+- **Remove a setting that did nothing:** the **Pending queue processing** / **Drain all pending messages** picker is retired. Its previous choice had no effect on delivery; existing stored settings remain readable.
+
+### CLI and source control
+
+- **Long sessions keep receiving messages:** ordinary permission decisions that have already been delivered and settled are retired from Agent state after the turn ends or the runner restarts. Session grants, outstanding requests and user-action entries are kept. This prevents accumulated approval history from growing past the relay packet limit and repeatedly disconnecting the session. A state update that still exceeds the limit reports an error instead of sending a packet that drops the connection.
+- **Git reads avoid optional index writes:** Happier skips optional Git index locks, and working-tree diffs no longer refresh the index. Required locks for Git writes still apply.
+- **Claude pasted prompts keep their identity:** submission checks and acceptance matching recognize Claude's collapsed paste markers and native image labels around pasted text. Messages containing pasted text and images no longer remain stuck delivering because the submitted prompt looks different from its echo.
+
+### Contributor and Supporter passes
+
+- **Self-hosted GitHub claims import the Contributor pass:** where Supporter is enabled, web and desktop users can verify a merged pull request through GitHub and bring the numbered Contributor pass back to their self-hosted account, preserving its number and grant date. A self-hosted web claim ends with a completion page telling you to return to Happier. Plans & Supporter checks again when you return, and offers **Check again** while the claim is pending.
+- **Contributor codes carry the pass:** code lookup now recognizes Contributor grants as well as financial Supporter grants, so importing a code can restore the numbered Contributor pass without treating it as financial support. Contributor and Supporter passes stay separate; Cloud plans stay with the Cloud account. Code entry and GitHub claims remain web and desktop controls, not iOS or Android controls.
+
+### Self-hosting
+
+- **Plans and Supporter remain optional:** `HAPPIER_FEATURE_PLANS__ENABLED` controls Plans, which also needs configured plans or limits to show. `HAPPIER_FEATURE_SUPPORTER__ENABLED` controls the Supporter offer, Credits and star/support prompts. With both flags off, the page and offers stay hidden. Existing passes can appear when either feature makes the page available; code and GitHub claim controls require Supporter enabled. This release does not turn either feature on.
+- **Session deletion and cloud-copy removal are distinct:** `HAPPIER_SERVER_RETENTION__SESSIONS__MODE=delete_inactive` permanently deletes eligible sessions and their server data, removing their list entries. `remove_cloud_copy` removes the server transcript and related data but keeps the session entry. With Direct Sessions enabled, the entry can open the machine's transcript while that copy is available and the machine is online. Both finite modes respect inactivity checks and session pins.
+- **Retention can enforce without a scheduled start:** retention remains off unless enabled. When enabled with finite policies, `HAPPIER_SERVER_RETENTION__DRY_RUN` now defaults to `false`, and an unset `HAPPIER_SERVER_RETENTION__STARTS_AT` permits enforcement on the first sweep. Set dry-run to `true` to preview removals, or set a future start date to delay session and transcript enforcement. Review these settings before updating an enabled server.
+- **Public files on S3 services without bucket policies:** set `S3_PUBLIC_READ_ACL=true` to upload public files with a `public-read` object ACL, for services such as OVHcloud Object Storage. It is off by default. Leave it off on AWS buckets with ACLs disabled, which reject the ACL.
+- **Plans and Supporter remain optional:** `HAPPIER_FEATURE_PLANS__ENABLED` controls Plans, which also needs configured plans or limits to show. `HAPPIER_FEATURE_SUPPORTER__ENABLED` controls the Supporter offer, Credits and star/support prompts. With both flags off, the in-app page and offers stay hidden. Existing passes can appear when either feature makes the page available; code and GitHub claim routes require Supporter enabled and GitHub claims need configured OAuth. This release does not turn either feature on.
+
+### Updating and compatibility
+
+- **Versions:** app 0.2.27; server 0.2.27; CLI and Stack 0.2.26.
+- **Mobile runtime stays at `0.2.14-native`:** iOS and Android apps on app 0.2.26 receive this release over the air. There is no new mobile store build. Older native runtimes need a store build compatible with `0.2.14-native` before receiving this update.
+- **Desktop and web rebuild:** update the desktop build or reload the updated web app for the app changes. Update the CLI and daemon on your machines for the permission-history, Git, Claude and Antigravity fixes.
+- **Self-hosters must apply `20261201170000_add_contributor_code` before server 0.2.27:** the migration is additive in effect. PostgreSQL relaxes `ContributorRecord.accountId` from NOT NULL and adds a nullable, unique `code`. SQLite rebuilds the table while preserving existing rows and the highest issued number in its sequence. MySQL also includes the nullable account and code changes. Existing Contributor numbers and grant dates are kept.
+- **Use the updated app and server together** for self-hosted GitHub Contributor claims and numbered code imports. Retention API responses keep the previous finite-mode label for older readers; clients requesting `retentionModes=1` can distinguish cloud-copy removal from deletion.
+
+### App contributors
+
+Thanks to [wesl-ee](https://github.com/wesl-ee) for fixing the native Markdown crash ([#1080](https://github.com/happier-dev/happier/pull/1080)).
+
 ## Release 2026-11-30.1 - 2026-11-30
 
 <!-- happier-release-note-projections:v1
