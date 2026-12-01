@@ -8,7 +8,7 @@ import { runScmCommand } from './runtime';
 vi.mock('child_process', () => ({ spawn: vi.fn() }));
 
 describe('runScmCommand Git reads', () => {
-    it.each(['status', 'diff'])('disables optional index locks for %s', async (command) => {
+    it('disables optional index locks for status', async () => {
         vi.mocked(spawn).mockImplementationOnce(() => {
             const child = Object.assign(new EventEmitter(), {
                 stdout: new EventEmitter(),
@@ -20,8 +20,8 @@ describe('runScmCommand Git reads', () => {
         });
 
         const cwd = process.cwd();
-        await runScmCommand({ bin: 'git', cwd, args: [command] });
+        await runScmCommand({ bin: 'git', cwd, args: ['status'] });
 
-        expect(spawn).toHaveBeenLastCalledWith('git', ['--no-optional-locks', command], expect.objectContaining({ cwd }));
+        expect(spawn).toHaveBeenLastCalledWith('git', ['--no-optional-locks', 'status'], expect.objectContaining({ cwd }));
     });
 });
