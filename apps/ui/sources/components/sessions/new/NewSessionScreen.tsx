@@ -54,7 +54,11 @@ import {
     useOrdinaryNewSessionDraftId,
 } from '@/sync/domains/state/newSessionTargetUiState';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSetting } from '@/sync/store/hooks';
-import { useServerCredentialAccountScopeBindings, useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import {
+    ServerCredentialAccountScopeBindingProvider,
+    useServerCredentialAccountScopeBinding,
+    useServerCredentialAccountScopeBindings,
+} from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { DestinationBodyLoading } from '@/components/appShell/workspace/DestinationBodyLoading';
@@ -273,7 +277,8 @@ export function NewSessionScreen(props: NewSessionScreenProps) {
     const activeDraftScope = useActiveServerAccountScope();
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const creationProfile = useNewSessionHostCreationProfile();
-    const requestedDraftScopeResolution = useServerCredentialAccountScopeResolution(draftServerId);
+    const requestedDraftScopeState = useServerCredentialAccountScopeBinding(draftServerId);
+    const requestedDraftScopeResolution = requestedDraftScopeState.resolution;
     const draftScope = resolveNewSessionDraftRouteScope({
         activeScope: activeDraftScope,
         hostScope: creationProfile?.draftScope,
@@ -326,15 +331,23 @@ export function NewSessionScreen(props: NewSessionScreenProps) {
     const onDraftIdentityResolved = React.useCallback((draftId: string) => {
         admissionRequest.assignedDraftId = draftId;
     }, [admissionRequest]);
-    return <SessionDraftHydrationBoundary addresses={admissionRequest.addresses} lifetime={lifetime}
-        localScope={creationProfile?.draftHydration === 'local' ? draftScope : undefined}
-        fallback={props.presentation === 'embedded' ? (
-            <GlassSurface testID="new-session-draft-loading" finishRole="composer">
-                <ItemLoadStateRows state={{ kind: 'loading' }} rows={2} lines={1} accessibilityLabel={t('common.loading')} />
-            </GlassSurface>
-        ) : <DestinationBodyLoading routeServerId={draftScope?.serverId ?? draftServerId ?? null} />}>
-        <NewSessionScreenReady {...props} draftScope={draftScope} onDraftIdentityResolved={onDraftIdentityResolved} />
-    </SessionDraftHydrationBoundary>;
+    const fallback = props.presentation === 'embedded' ? (
+        <GlassSurface testID="new-session-draft-loading" finishRole="composer">
+            <ItemLoadStateRows state={{ kind: 'loading' }} rows={2} lines={1} accessibilityLabel={t('common.loading')} />
+        </GlassSurface>
+    ) : <DestinationBodyLoading routeServerId={draftScope?.serverId ?? draftServerId ?? null} />;
+    // The route names its draft's Account. While that Account is still resolving, an editor
+    // would stand in for the stored draft with empty text and take keys before the text arrives.
+    if (draftScope === null && requestedDraftScopeResolution.kind === 'resolving') return fallback;
+    // The screen model below reads the same route Account; it shares this one resolution
+    // instead of starting its own, so its first editor already belongs to the stored draft.
+    return <ServerCredentialAccountScopeBindingProvider serverId={draftServerId ?? null} state={requestedDraftScopeState}>
+        <SessionDraftHydrationBoundary addresses={admissionRequest.addresses} lifetime={lifetime}
+            localScope={creationProfile?.draftHydration === 'local' ? draftScope : undefined}
+            fallback={fallback}>
+            <NewSessionScreenReady {...props} draftScope={draftScope} onDraftIdentityResolved={onDraftIdentityResolved} />
+        </SessionDraftHydrationBoundary>
+    </ServerCredentialAccountScopeBindingProvider>;
 }
 
 function NewSessionScreenReady(props: NewSessionScreenProps & Readonly<{

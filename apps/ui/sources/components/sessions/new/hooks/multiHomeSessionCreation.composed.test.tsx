@@ -1416,6 +1416,71 @@ describe('multi-Home Session creation composition', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('opens a stored draft after reload with its text in the first editor and appends a typed key once', async () => {
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        sessionHttpBoundary = async url => coreHttp(new URL(url).pathname);
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('reload-stored-draft', { applyConnectionManager: true }));
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        const draftId = '00000000-0000-4000-8000-000000000951';
+        const address = { kind: 'newSession' as const, draftId };
+        const drafts = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { getSessionDraftDocumentField } = await import('@/sync/ops/sessionDrafts/sessionDraftDocumentFields');
+        const storedText = () => getSessionDraftDocumentField(drafts.getSessionDraftSnapshot(scope, address)?.document ?? null,
+            { kind: 'composer', field: 'text' })?.value;
+        drafts.writeNewSessionDraft({ scope, draftId, materializationIntent: 'userEdit', patch: { text: 'zxv' } });
+        await drafts.flushSessionDraftLocally({ scope });
+        // A page reload: the repository starts from what local storage holds.
+        drafts.resetSessionDraftRepositoryForTests();
+        expect(storedText()).toBe('zxv');
+        // The docked entry names the draft and its Account (`NewSessionShellHostProvider.open`).
+        routeBoundary.params = { draftId, draftOrigin: 'ordinary', draftServerId: homeAScopeId, draftAccountId: 'account-a' };
+        const { NewSessionScreen } = await import('../NewSessionScreen');
+        const { AgentInput } = await import('@/components/sessions/agentInput');
+        const { MultiTextInput } = await import('@/components/ui/forms/MultiTextInput');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        // The dock keeps New Session's modules loaded once the page has painted; a reload
+        // mounts that loaded surface against a fresh repository and fresh scope resolution.
+        let setOpen!: (open: boolean) => void;
+        function Dock() {
+            const [open, setOpenState] = React.useState(true);
+            setOpen = setOpenState;
+            return open ? <NewSessionScreen presentation="embedded" /> : null;
+        }
+        const shown: string[] = [];
+        // Every commit, not every test tick: a transient empty editor lasts only until scope resolution settles.
+        let sample = () => {};
+        const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: homeAToken }}>
+            <React.Profiler id="dock" onRender={() => sample()}><Dock /></React.Profiler>
+        </InjectedAuthProvider>);
+        sample = () => { for (const composer of screen.root.findAllByType(AgentInput)) shown.push(composerText(composer)); };
+        const settle = async () => {
+            for (let turn = 0; turn < 40 && shown.at(-1) !== 'zxv'; turn += 1) {
+                await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+                sample();
+            }
+        };
+        try {
+            await settle();
+            expect(shown.at(-1)).toBe('zxv');
+            await act(async () => { setOpen(false); });
+            drafts.resetSessionDraftRepositoryForTests();
+            shown.length = 0;
+            // By the time a person opens New Session after a reload, Sync has hydrated the draft collection.
+            act(() => {
+                storage.setState({ isSessionDraftsReady: true });
+                setOpen(true);
+            });
+            await settle();
+            // Every editor the person could type into shows the stored draft, never an empty stand-in.
+            expect(shown.filter(text => text !== 'zxv'), `stored 'zxv', editor showed ${JSON.stringify(shown)}`).toEqual([]);
+            expect(shown.at(-1)).toBe('zxv');
+            await act(async () => { screen.root.findByType(MultiTextInput).props.onChangeText('zxvz'); });
+            await flushHookEffects({ frames: 2, cycles: 2 });
+            expect(composerText(screen.root.findByType(AgentInput))).toBe('zxvz');
+            expect(storedText()).toBe('zxvz');
+        } finally { await screen.unmount(); }
+    });
+
     it('does no New Session model work during closed Home Machine hydration and opens the editor inline', async () => {
         const coreHttp = await createDraftSurfaceCoreHttpBoundary();
         sessionHttpBoundary = async url => coreHttp(new URL(url).pathname);
