@@ -87,7 +87,9 @@ describe('managed guest CLI source supplier', () => {
       let phase: string | undefined;
       let phaseAtPromotion: string | undefined;
       const sshPhases: string[] = [];
+      let nativeInstallCommands = 0;
       const runRemoteText = async (command: string) => {
+          if (transport === 'native') nativeInstallCommands++;
           // A controller-only origin must never become a guest HTTP request.
           expect(command).not.toContain(homeUrl);
           try { return { status: 0, ...await exec('/bin/sh', ['-c', command], { env: { ...process.env, HOME: home, PATH: noDownloader ? tools : `${tools}:${process.env.PATH}` } }) }; }
@@ -141,10 +143,17 @@ describe('managed guest CLI source supplier', () => {
         expect(await readFile(join(home, '.happier/cli/current.version'), 'utf8')).toBe(`local-${sha256}\n`);
         await exec(join(home, '.happier/cli/current/happier'), []);
         expect(await readFile(extraction, 'utf8')).toBe('extracted');
+        if (transport === 'native') {
+          // Four text calls for delivery and three for promotion (including retention).
+          expect(nativeInstallCommands).toBe(7);
+        }
       } else {
         await expect(install).rejects.toMatchObject({ code: 'remote_command_failed' });
         await expect(access(join(home, '.happier/cli/current/happier'))).rejects.toThrow();
         await expect(access(extraction)).rejects.toThrow();
+      }
+      if (transport === 'native') {
+        expect((await readdir(join(home, '.happier'))).filter(name => name.startsWith('bootstrap-'))).toEqual([]);
       }
       if (transport === 'ssh') expect(phaseAtPromotion).toBe('promote');
       if (transport === 'slow-open-ssh') expect(sshPhases).toEqual([

@@ -270,7 +270,7 @@ export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
   const guestCli = input.guestCli ?? await readManagedGuestCliIdentity(input);
   const guestCliPayload = guestCli.source === 'home-payload'
     ? selectManagedGuestCliPayload({ guestCli, homeUrl: input.homeUrl, target: { os: input.os, arch: input.arch } }) : undefined;
-  let uploadedStage: string | undefined;
+  let cleanupUpload: string | undefined;
   try {
     let plan: RemoteSelfDownloadFirstPartyInstallPlan;
     if (guestCliPayload) {
@@ -295,8 +295,8 @@ export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
       ].join('; '));
       if (staged.status !== 0 || !staged.stdout.trim()) throw new SystemTaskExecutionError('remote_command_failed', 'Guest CLI archive staging failed.');
       const [stage, cacheStatus] = staged.stdout.trim().split('\n');
-      uploadedStage = stage;
-      const archivePath = `${uploadedStage}/archive`;
+      cleanupUpload = buildRemoteFirstPartyStagingCleanupCommand(safeBashSingleQuote(stage));
+      const archivePath = `${stage}/archive`;
       // The controller reaches its selected Home. Only the admitted archive bytes,
       // never a controller-local URL, cross the guest's existing install channel.
       if (cacheStatus !== 'cached') {
@@ -310,6 +310,14 @@ export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
       plan = buildManagedGuestCliPayloadInstallPlan({ guestCliPayload,
         channel: input.channel, remoteHomeDir: input.remoteHomeDir, archivePath,
         ...(cacheStatus === 'cached' ? {} : { archiveCacheDir }) });
+      // The install subshell owns extraction staging. Once it succeeds, retire
+      // the upload in the same guest invocation without changing its exit status.
+      plan = { ...plan, command: [
+        `(${plan.command})`,
+        'promotion_status=$?',
+        `if [ "$promotion_status" -eq 0 ]; then ${cleanupUpload}; fi`,
+        'exit "$promotion_status"',
+      ].join('\n') };
     } else {
       const source = await resolveManagedGuestCliSource({ ...input, guestCli, binaryPath });
       if (source.kind !== 'public-release') throw new SystemTaskExecutionError('guest_payload_missing', 'The Home guest CLI payload is unavailable to this transport.');
@@ -322,9 +330,10 @@ export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
     const result = await executeRemoteSelfDownloadFirstPartyInstallPlan({ componentId: 'happier-cli', channel: input.channel, remoteHomeDir: input.remoteHomeDir,
       plan, runRemoteText: input.runRemoteText });
     if (result.status !== 0) throw new SystemTaskExecutionError('remote_command_failed', `Guest CLI promotion failed (exit ${result.status}).`);
+    cleanupUpload = undefined;
     return { binaryPath: plan.binaryPath, versionId: plan.versionId, source: plan.source };
   } finally {
-    if (uploadedStage) await input.runRemoteText(buildRemoteFirstPartyStagingCleanupCommand(safeBashSingleQuote(uploadedStage))).catch(() => undefined);
+    if (cleanupUpload) await input.runRemoteText(cleanupUpload).catch(() => undefined);
   }
 }
 
