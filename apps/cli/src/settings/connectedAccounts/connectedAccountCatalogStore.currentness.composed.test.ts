@@ -196,7 +196,7 @@ it.each([
     else expect(f.channel.clients.every(client => client.connected)).toBe(true);
     f.releaseRow.resolve();
     const result = await settled;
-    if (change === 'mode') expect(result).toEqual({ value: { status: 'unavailable', reason: 'account-mode-mismatch' } });
+    if (change === 'mode') expect(result).toMatchObject({ error: { code: 'account_mode_downgrade_unverified', canTryAgain: false } });
     else expect(result).toMatchObject({ error: { code: 'account_encryption_currentness_unavailable' } });
   } finally { await f.close(); }
 });
