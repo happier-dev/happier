@@ -208,6 +208,7 @@ export type HomeGovernanceActionResultById = {
         teamCreationPolicy?: 'disabled' | 'managed_only' | 'self_service' | undefined;
         administratorNames?: string[] | undefined;
         showTeams?: boolean | undefined;
+        homeAdministration?: boolean | undefined;
     };
     readonly "home.emptiness.get": {
         isEmpty: boolean;
