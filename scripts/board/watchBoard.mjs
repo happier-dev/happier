@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { watch } from 'node:fs';
 import path from 'node:path';
@@ -5,6 +6,36 @@ import { parseArgs } from 'node:util';
 import { defaultBoard, readBoardHeadings } from './postBoardEntry.mjs';
 
 const usage = 'Usage: node scripts/board/watchBoard.mjs [--board <path> (default: the canonical BOARD.md; the archived handoff board only when named)] --name <caller> [--name <watched-lane>] [--self-name <sender-alias>] --seen <caller.jsonl> --heartbeat-ms <ms> [--reports <directory-or-*.md>] [--wake-regex <regex>] [--wake-on-backlog] [--affects <host|resource> ...]';
+
+const reportVerdict = line => line.replace(/^#+\s*/, '').replaceAll('**', '').replace(/^status:?\s*/i, '');
+const markdownCells = line => line.trim().slice(1).replace(/\|$/, '').split('|')
+  .map(cell => cell.trim().replaceAll('**', '').replaceAll('`', ''));
+
+function hasUnheldRows(lines) {
+  let status = -1;
+  let holder = -1;
+  let listedOpen = false;
+  for (const line of lines) {
+    if (!line.trimStart().startsWith('|')) {
+      status = -1;
+      holder = -1;
+      continue;
+    }
+    const cells = markdownCells(line);
+    if (status < 0) {
+      status = cells.findIndex(cell => /^(?:status|verdict|result)$/i.test(cell));
+      holder = cells.findIndex(cell => /^(?:live holder|holder|assignee)$/i.test(cell));
+      continue;
+    }
+    if (!/^(?:OPEN|PARTIAL|BLOCKED|UNASSIGNED)\b/i.test(cells[status] ?? '')) continue;
+    listedOpen = true;
+    if (holder < 0 || /^(?:[-–—]+|none|unassigned|unheld|no live holder)?$/i.test(cells[holder] ?? '')) return true;
+  }
+  if (listedOpen) return false;
+  return lines.some(line => /\b(?:remains? open|open rows?)\b/i.test(line)
+    && (/\b(?:no live holder|unassigned|unheld)\b/i.test(line)
+      || !/\b(?:held by|assigned to|picked up by|live holder)\b/i.test(line)));
+}
 
 async function main() {
   const { values } = parseArgs({ options: {
@@ -34,13 +65,13 @@ async function main() {
   const seenPath = path.resolve(values.seen);
   const seen = new Set();
   const reports = new Set();
-  const reportKey = (file, line) => JSON.stringify([file, line]);
+  const reportKey = (file, line, digest) => JSON.stringify([file, digest ?? line]);
   let history = '';
   try { history = await fs.readFile(seenPath, 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
   for (const line of history.split('\n').filter(Boolean)) {
     const item = JSON.parse(line);
     if (item.heading) seen.add(item.heading);
-    else if (item.report) reports.add(reportKey(item.report, item.line));
+    else if (item.report) reports.add(reportKey(item.report, item.line, item.digest));
   }
   const baseline = history.trim() === '' && !values['wake-on-backlog'];
   await fs.mkdir(path.dirname(seenPath), { recursive: true });
@@ -86,15 +117,20 @@ async function main() {
       for (const entry of entries) {
         if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
         const file = path.join(root, entry.name);
-        const line = (await read(file)).split(/\r?\n/, 1)[0];
-        const key = reportKey(file, line);
+        const content = await read(file);
+        const lines = content.split(/\r?\n/);
+        const title = '# ' + path.basename(file, '.md');
+        const summary = lines[0].toLowerCase() === title.toLowerCase() ? lines.slice(1).find(item => item.trim()) : null;
+        const line = summary && /^PARTIAL\b/i.test(reportVerdict(summary)) ? summary : lines[0];
+        const verdict = reportVerdict(line);
+        const partial = /^PARTIAL\b/i.test(verdict);
+        const digest = partial ? createHash('sha256').update(content).digest('hex') : undefined;
+        const key = reportKey(file, line, digest);
         if (reports.has(key)) continue;
         reports.add(key);
-        await record({ report: file, line });
-        // Any upper-case verdict word wakes (lanes also write FIXED, PARTIAL, IMPLEMENTED…), after an optional
-        // Markdown heading marker and Status: label in any case; only in-progress lines stay quiet.
-        const verdict = line.replace(/^#+\s*/, '').replace(/^status:?\s*/i, '');
-        if (!silent && /^[A-Z][A-Z_]{2,}\b/.test(verdict) && !/^(?:IN[ _]PROGRESS|RUNNING)\b/.test(verdict)) {
+        await record({ report: file, line, ...(digest && { digest }) });
+        const terminal = /^[A-Z][A-Z_]{2,}\b/.test(verdict) && !/^(?:IN[ _]PROGRESS|RUNNING)\b/.test(verdict);
+        if (!silent && (partial ? hasUnheldRows(lines) : terminal)) {
           process.stdout.write(`${file}: ${line}\n`);
           wake = true;
         }

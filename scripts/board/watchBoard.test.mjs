@@ -106,6 +106,35 @@ test('deduplicates exact report line text across history and body-only edits', a
   assert.deepEqual(await start(t, f).done, [`${otherReport}: ${changed}`]);
 });
 
+test('wakes on new unheld PARTIAL rows without repeating unchanged report content', async t => {
+  const f = await fixture(t);
+  const report = path.join(f.root, 'lanes', 'lane.md');
+  const line = '**PARTIAL.**';
+  const write = async (rows) => await fs.writeFile(report, [
+    line, '', '| Row | Status | Holder |', '| --- | --- | --- |', ...rows, '',
+  ].join('\n'));
+  await write(['| R01 | OPEN | LANE |']);
+  assert.deepEqual(await start(t, f, [], 80).done, ['HEARTBEAT']);
+  await write(['| R01 | OPEN | LANE |', '| R02 | OPEN | — |']);
+  assert.deepEqual(await start(t, f, [], 80).done, [`${report}: ${line}`]);
+  assert.deepEqual(await start(t, f, [], 80).done, ['HEARTBEAT']);
+  await write(['| R03 | OPEN | unassigned |']);
+  assert.deepEqual(await start(t, f, [], 80).done, [`${report}: ${line}`]);
+  assert.deepEqual(await start(t, f, [], 80).done, ['HEARTBEAT']);
+});
+
+test('wakes on a named lane report whose PARTIAL summary leaves rows open', async t => {
+  const f = await fixture(t);
+  const report = path.join(f.root, 'lanes', 'DBW-LANE.md');
+  const held = '**PARTIAL.** R01 and R02 remain open and are assigned to DBW-NEXT.';
+  await fs.writeFile(report, `# DBW-LANE\n\n${held}\n`);
+  assert.deepEqual(await start(t, f, [], 80).done, ['HEARTBEAT']);
+  const open = '**PARTIAL.** R01 and R02 remain open.';
+  await fs.writeFile(report, `# DBW-LANE\n\n${open}\n`);
+  assert.deepEqual(await start(t, f, [], 80).done, [`${report}: ${open}`]);
+  assert.deepEqual(await start(t, f, [], 80).done, ['HEARTBEAT']);
+});
+
 test('empty seen history silently baselines every current item and later delivers new work', async (t) => {
   const f = await fixture(t);
   await fs.writeFile(f.seen, '');
