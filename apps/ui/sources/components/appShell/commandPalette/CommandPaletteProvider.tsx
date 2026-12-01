@@ -176,6 +176,15 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
         }
     }, [universalSearchRouteActive]);
     const [paletteOpen, setPaletteOpen] = React.useState(false);
+    const [savedWorkflowsDemanded, setSavedWorkflowsDemanded] = React.useState(false);
+    React.useEffect(() => {
+        if (!paletteOpen && !universalSearchRouteActive) {
+            setSavedWorkflowsDemanded(false);
+        }
+    }, [paletteOpen, universalSearchRouteActive]);
+    const demandSavedWorkflows = useEventCallback(() => {
+        setSavedWorkflowsDemanded(true);
+    });
     const keyboardCommandsRef = React.useRef<KeyboardCommandControls | null>(null);
     const pluginActionPresentation = useCommandPalettePluginActionPresentation(commandContextSessionId, paletteOpen || universalSearchRouteActive);
     const executionRunsEnabled = useFeatureEnabled('execution.runs');
@@ -184,7 +193,11 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
     const { available: workflowsEnabled } = useWorkflowsAvailability();
     const configuredWorkflowIds = React.useMemo(() => Object.keys(keyboardShortcutOverridesV1 ?? {}).filter(id => id.startsWith('workflow:')),
         [keyboardShortcutOverridesV1]);
-    const savedWorkflows = useSavedWorkflowCommands(workflowsEnabled && (paletteOpen || universalSearchRouteActive), configuredWorkflowIds);
+    const savedWorkflows = useSavedWorkflowCommands(
+        workflowsEnabled && (paletteOpen || universalSearchRouteActive),
+        configuredWorkflowIds,
+        { demanded: savedWorkflowsDemanded },
+    );
     const openWorkflowAgentDraft = useWorkflowAgentAuthoring();
     const { start: startAskHappier } = useAskHappierStarter();
     const openNewWorkflow = useCallback(() => { router.push('/workflows/new' as never); }, [router]);
@@ -649,6 +662,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
                     initialScope: invocationScope,
                     ...(!options?.source ? { sessionDiscoveryScope: 'allHomes' as const } : {}),
                     ...(options?.terminals ? { terminalJump: options.terminals } : {}),
+                    onDemandSavedWorkflows: demandSavedWorkflows,
                 },
             });
             releaseSessionCommands.setModalId(modalId);
@@ -677,7 +691,8 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
         subscribeModelFavorites: subscribeRuntimeModelFavorites,
         get routeSymbols() { return routeSymbolsRef.current; },
         releaseSessionCommands: () => { sessionCommandDemandRelease.current?.(); sessionCommandDemandRelease.current = null; },
-    }), [buildRuntimeCommands, showCommandPalette, subscribeRuntimeModelFavorites]);
+        demandSavedWorkflows,
+    }), [buildRuntimeCommands, demandSavedWorkflows, showCommandPalette, subscribeRuntimeModelFavorites]);
     textSearchOpener.current = (requestedScope, replace) => showCommandPalette(undefined, requestedScope, { source: 'fileContent', ...(replace ? { replace } : {}) });
     fileSearchOpener.current = (source, requestedScope, symbols) => showCommandPalette(undefined, requestedScope, { source, ...(symbols ? { symbols } : {}) });
 

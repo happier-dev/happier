@@ -283,3 +283,38 @@ it('coalesces concurrent identical in-flight read operations without readTranspo
         await Promise.allSettled([abortedRead, liveReadA, liveReadB]);
     }
 });
+
+it('coalesces concurrent identical in-flight list reads across distinct request closures without readTransport', async () => {
+    const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+    const held = createDeferred<void>();
+    let reads = 0;
+    const makeRequest = (): ServerFetch => vi.fn<ServerFetch>(async (_path, init) => {
+        const body = JSON.parse(String(init?.body));
+        if (body.operation !== 'list') throw new Error(`Unexpected op: ${String(body.operation)}`);
+        reads += 1;
+        if (reads === 1) await held.promise;
+        return Response.json({ runs: [{ id: `run-${reads}` }], nextCursor: undefined });
+    });
+    const credentials = { token: 'api-token-distinct-closures' };
+    // Mirrors createLazyActionAccountContext allocating a fresh request closure per Action invocation.
+    const first = createWorkflowRunAccountStorage({ credentials, serverId: 'captured-home-distinct', request: makeRequest(), assertCurrent: () => {} });
+    const second = createWorkflowRunAccountStorage({ credentials, serverId: 'captured-home-distinct', request: makeRequest(), assertCurrent: () => {} });
+    const third = createWorkflowRunAccountStorage({ credentials, serverId: 'captured-home-distinct', request: makeRequest(), assertCurrent: () => {} });
+
+    const p1 = first.execute({ operation: 'list', request: { limit: 25 } });
+    const p2 = second.execute({ operation: 'list', request: { limit: 25 } });
+    const p3 = third.execute({ operation: 'list', request: { limit: 25 } });
+    try {
+        await vi.waitFor(() => expect(reads).toBeGreaterThan(0));
+        expect(reads).toBe(1);
+        held.resolve();
+        await expect(Promise.all([p1, p2, p3])).resolves.toEqual([
+            { runs: [{ id: 'run-1' }], nextCursor: undefined },
+            { runs: [{ id: 'run-1' }], nextCursor: undefined },
+            { runs: [{ id: 'run-1' }], nextCursor: undefined },
+        ]);
+    } finally {
+        held.resolve();
+        await Promise.allSettled([p1, p2, p3]);
+    }
+});

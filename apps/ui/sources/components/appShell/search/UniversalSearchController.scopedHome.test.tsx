@@ -1089,6 +1089,51 @@ describe('UniversalSearchController exact Home scope', () => {
         });
     });
 
+    it('defers saved workflow demand on empty and locally-matched queries like Settings, then demands on unmatched or workflow queries', async () => {
+        const onDemandSavedWorkflows = vi.fn();
+        const { UniversalSearchController } = await import('./UniversalSearchController');
+
+        await renderScreen(
+            <UniversalSearchController
+                commands={[{
+                    id: 'open-settings',
+                    title: 'Open Settings',
+                    category: 'Navigation',
+                    action: vi.fn(),
+                }]}
+                initialQuery=""
+                initialScope={{ accountId: 'account-a', serverId: HOME_A, sessionId: null, machineId: null, rootPath: null }}
+                activeSessionId={null}
+                presentation="modal"
+                onDemandSavedWorkflows={onDemandSavedWorkflows}
+                onRequestClose={vi.fn()}
+            />,
+        );
+        await flushHookEffects();
+        expect(onDemandSavedWorkflows).toHaveBeenCalledTimes(0);
+
+        await act(async () => {
+            selectionListProps()?.onChangeInputValue?.('Settings');
+        });
+        await flushHookEffects();
+        expect(onDemandSavedWorkflows).toHaveBeenCalledTimes(0);
+
+        await act(async () => {
+            selectionListProps()?.onChangeInputValue?.('Deploy staging');
+        });
+        await vi.waitFor(() => expect(onDemandSavedWorkflows).toHaveBeenCalledTimes(1));
+
+        // Resetting to empty and typing an explicit workflow query demands once more.
+        await act(async () => {
+            selectionListProps()?.onChangeInputValue?.('');
+        });
+        await flushHookEffects();
+        await act(async () => {
+            selectionListProps()?.onChangeInputValue?.('workflow');
+        });
+        await vi.waitFor(() => expect(onDemandSavedWorkflows).toHaveBeenCalledTimes(2));
+    });
+
     it('surfaces Session inventory failures section-locally while silencing cancellation', async () => {
         fixture.inventoryFailure = true;
         const { UniversalSearchController } = await import('./UniversalSearchController');

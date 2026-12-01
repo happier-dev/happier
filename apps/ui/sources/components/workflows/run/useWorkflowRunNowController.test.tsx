@@ -206,6 +206,42 @@ describe('useWorkflowRunNowController', () => {
     await waitForHomeGovernance(() => expect(modals.some(entry => entry.type === 'alert')).toBe(true));
     expect(executeMock).toHaveBeenCalledTimes(1);
   });
+  it('defers workflow definition fetches when useSavedWorkflowCommands is enabled with demanded=false, then loads on demanded=true', async () => {
+    savedDefinitions = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+    const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const { resetWorkflowLibraryReadsForTests } = await import('../library/workflowLibraryReads');
+    const definitionId = '00000000-0000-4000-8000-000000001130';
+    await createWorkflowDefinition({ definitionId, metadata: { title: 'Deploy staging' },
+      definition: createWorkflowDefinitionFixture({ defaults: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      }, inputs: [] }) });
+    resetWorkflowLibraryReadsForTests();
+    const listArtifactCalls: string[] = [];
+    const baseBoundary = savedDefinitions;
+    savedDefinitions = {
+      ...baseBoundary,
+      handle: async (pathAndSearch, init) => {
+        if ((init?.method ?? 'GET').toUpperCase() === 'GET' && pathAndSearch.startsWith('/v1/artifacts')) {
+          listArtifactCalls.push(pathAndSearch);
+        }
+        return await baseBoundary.handle(pathAndSearch, init);
+      },
+    };
+    const { useSavedWorkflowCommands } = await import('./useSavedWorkflowCommands');
+    const hook = await renderHostHook(
+      (props: { demanded: boolean }) => useSavedWorkflowCommands(true, [], { demanded: props.demanded }),
+      { initialProps: { demanded: false }, wrapper: ModalHost },
+    );
+    await act(async () => { await Promise.resolve(); });
+    expect(listArtifactCalls).toHaveLength(0);
+    expect(hook.getCurrent().build()).toEqual([]);
+
+    await hook.rerender({ demanded: true });
+    await waitForHomeGovernance(() => {
+      expect(hook.getCurrent().build().map(command => command.title)).toContain('Deploy staging');
+    });
+    expect(listArtifactCalls.length).toBeGreaterThanOrEqual(1);
+  });
   it.each([true, false])('settles the receiving Machine command review before Start (confirm: %s)', async confirmed => {
     const commandSource: WorkflowRunNowRequest['source'] = { kind: 'inline', definition: {
       version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'command',

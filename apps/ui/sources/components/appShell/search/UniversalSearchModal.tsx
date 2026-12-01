@@ -21,6 +21,7 @@ export type UniversalSearchModalProps = CustomModalInjectedProps & Readonly<{
     sessionDiscoveryScope?: UniversalSearchControllerProps['sessionDiscoveryScope'];
     /** Open in the Terminals scope of this session pane (Jump to a terminal). */
     terminalJump?: TerminalJumpTarget;
+    onDemandSavedWorkflows?: UniversalSearchControllerProps['onDemandSavedWorkflows'];
 }>;
 
 export function UniversalSearchModal(props: UniversalSearchModalProps): React.ReactElement {
@@ -51,6 +52,7 @@ export function UniversalSearchModal(props: UniversalSearchModalProps): React.Re
             initialScope={props.initialScope}
             sessionDiscoveryScope={props.sessionDiscoveryScope}
             terminalJump={props.terminalJump}
+            onDemandSavedWorkflows={props.onDemandSavedWorkflows}
             presentation="modal"
             onSurfaceLayoutChange={widenLayout}
             onRequestClose={props.onClose}

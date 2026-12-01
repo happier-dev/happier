@@ -70,6 +70,7 @@ function UniversalSearchNativeRoute(): React.ReactElement {
             activeSessionId={activeSessionId}
             initialScope={initialScope}
             terminalJump={terminalJump}
+            onDemandSavedWorkflows={runtime.demandSavedWorkflows}
             presentation="route"
             onRequestClose={close}
         />

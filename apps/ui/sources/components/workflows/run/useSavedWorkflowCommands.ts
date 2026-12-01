@@ -16,11 +16,12 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 
 /** Listing demands headers only, shared with the library and kept current by its existing push owner. */
-export function useSavedWorkflowKeyboardCommands(enabled: boolean) {
-    const library = useWorkflowDefinitionLibrary({ enabled });
+export function useSavedWorkflowKeyboardCommands(enabled: boolean, options?: Readonly<{ demanded?: boolean }>) {
+    const demanded = options?.demanded !== false;
+    const library = useWorkflowDefinitionLibrary({ enabled, demanded });
     React.useEffect(() => {
-        if (enabled && library.hasMore && !library.loadingMore && !library.loadMoreFailed) library.loadMore();
-    }, [enabled, library.hasMore, library.loadingMore, library.loadMoreFailed, library.loadMore, library.definitions]);
+        if (enabled && demanded && library.hasMore && !library.loadingMore && !library.loadMoreFailed) library.loadMore();
+    }, [enabled, demanded, library.hasMore, library.loadingMore, library.loadMoreFailed, library.loadMore, library.definitions]);
     const commands = React.useMemo(() => library.definitions.flatMap(definition => {
         const command = getKeyboardCommand(`workflow:${encodeURIComponent(definition.definitionId)}`);
         return command ? [{ ...command, settingsTitle: formatWorkflowDefinitionLibraryTitle(definition) }] : [];
@@ -29,9 +30,9 @@ export function useSavedWorkflowKeyboardCommands(enabled: boolean) {
 }
 
 /** Palette and key share exact revision lookup, declared defaults, preparation and ordinary admission. */
-export function useSavedWorkflowCommands(enabled: boolean, configuredIds: readonly string[]) {
+export function useSavedWorkflowCommands(enabled: boolean, configuredIds: readonly string[], options?: Readonly<{ demanded?: boolean }>) {
     const lifetime = useActiveServerAccountScopeLifetime();
-    const library = useSavedWorkflowKeyboardCommands(enabled);
+    const library = useSavedWorkflowKeyboardCommands(enabled, options);
     const runNow = useWorkflowRunNowController(lifetime);
     const preparation = useWorkflowComposerStart({ accountLifetime: lifetime, onStarted: () => {} });
     const router = useRouter();

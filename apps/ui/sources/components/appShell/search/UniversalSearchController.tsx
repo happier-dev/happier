@@ -286,6 +286,8 @@ export type UniversalSearchControllerProps = Readonly<{
     presentation: 'modal' | 'route';
     /** The frame the card needs: compact for everything, `detail` while a detail column sits beside the list. */
     onSurfaceLayoutChange?(layout: CommandSurfaceLayout): void;
+    /** Demand saved workflow definitions lazily once a query needs them. */
+    onDemandSavedWorkflows?(): void;
     onRequestClose(): void;
 }>;
 
@@ -1184,15 +1186,21 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             })).length > 0;
         });
     }, [baseSearchSections.sections, hasSessionDiscoveryQuery, query]);
+    const savedWorkflowsDemandedRef = React.useRef(false);
     React.useEffect(() => {
         if (!hasSessionDiscoveryQuery) {
             setDiscoverHydratedSessions(false);
+            savedWorkflowsDemandedRef.current = false;
             return;
         }
         if (!hasLocalQueryMatch) {
             setDiscoverHydratedSessions(true);
         }
-    }, [hasLocalQueryMatch, hasSessionDiscoveryQuery]);
+        if (!savedWorkflowsDemandedRef.current && (!hasLocalQueryMatch || /\bworkflow/i.test(query))) {
+            savedWorkflowsDemandedRef.current = true;
+            props.onDemandSavedWorkflows?.();
+        }
+    }, [hasLocalQueryMatch, hasSessionDiscoveryQuery, props.onDemandSavedWorkflows, query]);
     const searchSections = React.useMemo(() => applyUniversalSearchQueryPresentation(baseSearchSections, {
         query,
         source,

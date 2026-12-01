@@ -2,6 +2,8 @@ import { isWorkflowRunExecutorStorageOperationV1 } from '@happier-dev/protocol/w
 import { AutomationRunPreExecutionFailureV1Schema } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { readHomeAccountReadRevision } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { ServerFetch } from '@/sync/http/client';
 import { AutomationApiError, getAutomationAuthHeaders, readAutomationJsonOrThrow } from './apiAutomationHttp';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
@@ -29,6 +31,22 @@ async function readWorkflowStorageJsonOrThrow(response: Response): Promise<unkno
     return readAutomationJsonOrThrow(response);
 }
 
+function resolveWorkflowStorageReadBinding(params: Readonly<{
+    credentials: AuthCredentials;
+    serverId: string;
+    readTransport?: CapturedServerReadTransport;
+}>): Readonly<{ bindingKey: string; scope: string | object }> {
+    const transport = params.readTransport;
+    if (transport) {
+        const bindingKey = transport.key;
+        return { bindingKey, scope: transport.scope ?? bindingKey };
+    }
+    const serverId = resolveServerProfileScopeIdForIdentifier(params.serverId);
+    const credentialScopeKey = resolveAuthCredentialsScopeKey(params.credentials);
+    const bindingKey = JSON.stringify([serverId, credentialScopeKey, readHomeAccountReadRevision(params.serverId)]);
+    return { bindingKey, scope: bindingKey };
+}
+
 /** Account storage carries opaque content and durable intent, never worker publication. */
 export function createWorkflowRunAccountStorage(params: Readonly<{
     credentials: AuthCredentials;
@@ -52,11 +70,7 @@ export function createWorkflowRunAccountStorage(params: Readonly<{
             const read = READ_OPERATIONS.has(operationName);
             if (read) {
                 const transport = params.readTransport;
-                const credentialScopeKey = transport ? null : resolveAuthCredentialsScopeKey(params.credentials);
-                const bindingKey = transport ? transport.key : JSON.stringify([params.serverId, credentialScopeKey]);
-                const scope = transport
-                    ? (transport.scope ?? bindingKey)
-                    : [params.request, params.serverId, credentialScopeKey!] as const;
+                const { bindingKey, scope } = resolveWorkflowStorageReadBinding(params);
                 const abort = new AbortController();
                 const retirement = params.accountLifetime?.onRetire(() => abort.abort());
                 const cancellation = mergeAbortSignals([options?.signal, abort.signal]);
@@ -92,8 +106,7 @@ export function createWorkflowRunAccountStorage(params: Readonly<{
             const mutation = !read && !UNSHARED_OBSERVATIONS.has(operationName);
             const invalidate = () => {
                 if (!mutation) return;
-                if (params.readTransport) storageReads.invalidate(params.readTransport.scope ?? params.readTransport.key);
-                else storageReads.invalidate([params.request, params.serverId, resolveAuthCredentialsScopeKey(params.credentials)]);
+                storageReads.invalidate(resolveWorkflowStorageReadBinding(params).scope);
             };
             invalidate();
             try {

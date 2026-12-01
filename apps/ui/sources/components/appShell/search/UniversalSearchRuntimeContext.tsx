@@ -51,6 +51,8 @@ export type UniversalSearchRuntime = Readonly<{
     routeSymbols?: WorkspaceSymbolSearchInput;
     /** The native Search host releases the Session presenter when its exit finishes. */
     releaseSessionCommands?(): void;
+    /** Demand saved workflow definitions lazily when a search query needs them. */
+    demandSavedWorkflows?(): void;
 }>;
 
 const UniversalSearchRuntimeContext = React.createContext<UniversalSearchRuntime | null>(null);
