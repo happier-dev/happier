@@ -1113,7 +1113,7 @@ describe('Work and Coach widget bodies', () => {
   it('shows admitted Sessions checked from the canonical result and recovers after retry', async () => {
     const project = (admitted: number, notRead?: number) => resolveUsagePageAggregation({ queries: [query],
       accounting: [{ query, status: 'available', value: slice.accounting!, asOfMs: 1000 }],
-      howYouWork: [{ query, asOfMs: 1000, sessionCoverage: { selected: 5, admitted, ...(notRead === undefined ? {} : { notRead }) },
+      howYouWork: [{ query, asOfMs: 1000, coachSessionCoverage: { selected: 5, admitted, ...(notRead === undefined ? {} : { notRead }) },
         detail: { status: admitted < 5 ? 'partial' : 'available', facts: [] } }], nowMs: 1000 }, bundledUsageModelPriceCatalog).results[0]!;
     const partial = project(3);
     const screen = await renderScreen(<UsageCoachWidget {...props} slice={partial} id="usage_coach" testID="coverage-coach" />);
