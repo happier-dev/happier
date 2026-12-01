@@ -52,6 +52,41 @@ function harness(attach?: () => Promise<unknown>, controls?: Map<string, Surface
 }
 
 describe('browser sidecar popup adoption', () => {
+    it('overlaps popup history with pending readiness after frame bootstrap', async () => {
+        const h = harness();
+        await h.open();
+        let releaseReadiness!: (value: unknown) => void;
+        let releaseHistory!: (value: unknown) => void;
+        const readiness = new Promise<unknown>(resolve => { releaseReadiness = resolve; });
+        const history = new Promise<unknown>(resolve => { releaseHistory = resolve; });
+        const methods: string[] = [];
+        vi.mocked(h.transport.dispatchPageCommand).mockImplementation(async command => {
+            methods.push(command.method);
+            if (command.method === 'Page.getFrameTree') return { frameTree: { frame: {
+                id: 'popup-target', url: 'https://example.test/popup',
+            } } };
+            if (command.method === 'Runtime.evaluate') return readiness;
+            if (command.method === 'Page.getNavigationHistory') return history;
+            return {};
+        });
+        h.popup();
+        try {
+            await vi.waitFor(() => expect(methods).toContain('Page.getNavigationHistory'));
+            expect(methods.slice(0, 2)).toEqual(['Page.enable', 'Page.getFrameTree']);
+            const opened = h.events.find(event => event.kind === 'viewOpened');
+            expect(opened).toMatchObject({ openerViewId: 'opener' });
+            if (!opened || opened.kind !== 'viewOpened') throw new Error('Missing popup event');
+            expect(h.adapter.getNavigationState(opened)).toMatchObject({ loadingState: 'loading' });
+        } finally {
+            releaseReadiness({ result: { type: 'string', value: 'complete' } });
+            releaseHistory({ currentIndex: 1, entries: [{ id: 1 }, { id: 2, title: 'Popup history' }, { id: 3 }] });
+            await vi.waitFor(() => expect(h.events).toContainEqual(expect.objectContaining({
+                kind: 'navigationStateChanged', loadingState: 'ready', title: 'Popup history', canGoBack: true, canGoForward: true,
+            })));
+            h.adapter.dispose();
+        }
+    });
+
     it('adopts an owned popup once, publishes its real binding and allows normal child control/close', async () => {
         const h = harness();
         await h.open();

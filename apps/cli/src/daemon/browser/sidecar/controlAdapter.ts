@@ -432,8 +432,7 @@ export function createBrowserSidecarCdpControlAdapter(
         const frame = recordValue(recordValue(tree?.frameTree)?.frame);
         if (frame) updateFrame(view, frame, 'bootstrap');
         // Creation may finish navigating before Page.enable; recover that exact document's readiness.
-        await refreshReadiness(view, scope);
-        await refreshHistory(view, scope);
+        await Promise.all([refreshReadiness(view, scope), refreshHistory(view, scope)]);
     }
 
     async function adoptPopup(opener: BoundView, targetId: string, url: unknown): Promise<void> {
