@@ -528,6 +528,7 @@ describe('Environment project native activation', () => {
                     referenceAddress = containerReferenceAddress;
                     referencePort = localReference ? '5432' : '32992';
                     if (localReference) return { localNetworks: [{ source: { environmentId: 'database-env', export: 'database' }, networkId: 'source-network' }] };
+                    return undefined;
                 },
                 onTelemetryProjection(facts) { telemetryFacts.push(...facts); },
                 async settleNative() {} });

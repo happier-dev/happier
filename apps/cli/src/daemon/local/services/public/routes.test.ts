@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { LocalServicePublicExposureV1, LocalServicePublicPreviewSnapshotV1 } from '@happier-dev/protocol';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
+import { createDeferred } from '@/testkit/async/deferred';
 
 import { createLocalServicePublicPreviewServerRoutes, LocalServicePublicPreviewCreateRefusal } from './routes';
 import { DaemonLocalServicePublicPreviewCreateRequestV1Schema } from '@happier-dev/protocol/local/services/public/v1';
@@ -45,7 +46,7 @@ const snapshot: LocalServicePublicPreviewSnapshotV1 = {
 describe('createLocalServicePublicPreviewServerRoutes', () => {
     it('opens an explicitly selected temporary route against the admitted preview and settles on connector exit', async () => {
         const origin = new AbortController();
-        const { promise: settled, resolve: settle } = Promise.withResolvers<{ reason: 'connector_exited' }>();
+        const { promise: settled, resolve: settle } = createDeferred<{ reason: 'connector_exited' }>();
         const close = vi.fn(async () => {});
         const acquire = vi.fn(async () => ({ url: 'http://127.0.0.1:39101', signal: origin.signal, close }));
         const open = vi.fn(async () => ({ kind: 'ready' as const, handle: {

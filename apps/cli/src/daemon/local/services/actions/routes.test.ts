@@ -4,7 +4,7 @@ import { createLocalServiceActionConfirmationNonceV1 } from '@happier-dev/protoc
 import { createLocalServiceActionRoutes } from './routes';
 import { createLocalServiceInventoryRegistry } from '../inventory/registry';
 import type { NormalizedLocalServiceInventorySnapshot } from '../inventory/scanner';
-import { createManagedServicesOwner, type ProjectManagedServiceSupervisionInput } from '@/plugins/runtime/invocation/services/managedServicesOwner';
+import { createManagedServicesOwner, type WorkspaceProjectManagedServiceSupervisionInput } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import { authorizeResolvedProjectExecLaunchForHost, createProjectNativeToolchainIoForHost } from '@/plugins/runtime/invocation/services/exec';
 import type { LocalServiceActionExecutionContext } from './executor';
@@ -74,7 +74,7 @@ describe('createLocalServiceActionRoutes', () => {
             let stoppable = false;
             let nativeStopped = false;
             let nativeStopCalls = 0;
-            const supervision: ProjectManagedServiceSupervisionInput = {
+            const supervision: WorkspaceProjectManagedServiceSupervisionInput = {
                 kind: 'workspace',
                 workspace, declaration, cwd: workspace.rootPath,
                 requester: {
@@ -120,7 +120,9 @@ describe('createLocalServiceActionRoutes', () => {
                                     nativeStopped = true;
                                     return { status: 'stopped' };
                                 }
-                                return { status: stopOutcome };
+                                return stopOutcome === 'unsupported'
+                                    ? { kind: 'unsupported', code: 'plugin_managed_service_unavailable' }
+                                    : { status: stopOutcome };
                             },
                         },
                     },

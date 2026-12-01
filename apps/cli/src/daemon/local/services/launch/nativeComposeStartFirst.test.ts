@@ -222,6 +222,7 @@ describe('Environment start-first native generation', () => {
                     const cutover = await cold.activateStartFirst({ render: targetRender, context, incumbent: activated,
                         target: target.activation, routes: { async switch(request) {
                             expect(request.candidate.projectName).toBe(initial.projectName);
+                            if (!request.incumbent) throw new Error('Expected incumbent during restore cutover');
                             expect(request.incumbent.projectName).toBe(rendered.projectName);
                             for (const service of request.candidate.services) {
                                 const losing = generation.services.find(value => value.service === service.service)!;

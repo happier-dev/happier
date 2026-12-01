@@ -6,7 +6,7 @@ import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExec
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { assertActionOutputContract, withActionOutputContract } from '@/testkit/actionOutputContract';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
-import type { RpcHandler } from '@/api/rpc/types';
+import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { createLocalServiceActionConfirmationNonceV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';

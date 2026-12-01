@@ -8,7 +8,7 @@ import { logger } from '@/ui/logger';
  * result carries it, attached as the hidden diagnostic. Never the message or
  * payload: native output and requester credentials may be in either.
  */
-export function recordFailureCause(error: unknown, phase: string): void;
+export function recordFailureCause(error: unknown, phase: string, result?: undefined): void;
 export function recordFailureCause<T extends object>(error: unknown, phase: string, result: T): T;
 export function recordFailureCause<T extends object>(error: unknown, phase: string, result?: T): T | void {
     logger.warnLocalFile('[Failure cause] Retained closed cause', { phase, failureCause: projectActionFailureCauseV1(error, phase) });

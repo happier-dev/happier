@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
-import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { MachineWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
@@ -17,7 +17,7 @@ export type LocalServiceAcceptedWorkspaceReadDiagnostic = Readonly<{
 
 export type LocalServiceWorkspaceFactsSnapshot = Readonly<{
     facts: readonly LocalServiceWorkspaceFact[];
-    acceptedWorkspaceRefs: readonly WorkspaceRefV1[];
+    acceptedWorkspaceRefs: readonly MachineWorkspaceRefV1[];
     diagnostics: readonly LocalServiceAcceptedWorkspaceReadDiagnostic[];
 }>;
 
@@ -113,7 +113,7 @@ export async function readLocalServiceWorkspaceFacts(input: Readonly<{
     account?: LocalServiceRunTargetDiscoveryOptions['projectDefinitionAccount'];
 }>): Promise<LocalServiceWorkspaceFactsSnapshot> {
     input.signal?.throwIfAborted();
-    let acceptedWorkspaceRefs: readonly WorkspaceRefV1[] = [];
+    let acceptedWorkspaceRefs: readonly MachineWorkspaceRefV1[] = [];
     const diagnostics: LocalServiceAcceptedWorkspaceReadDiagnostic[] = [];
     try {
         const { readProjectAccountRows } = await import('@/workspaces/projectAccountRows');
@@ -128,7 +128,7 @@ export async function readLocalServiceWorkspaceFacts(input: Readonly<{
         input.signal?.throwIfAborted();
         const homeServerId = await resolveServerProfileHomeIdentityId(input.serverId) ?? input.serverId;
         input.signal?.throwIfAborted();
-        acceptedWorkspaceRefs = snapshot.workspaceRefs.filter(ref => (
+        acceptedWorkspaceRefs = snapshot.workspaceRefs.filter((ref): ref is MachineWorkspaceRefV1 => (
             ref.serverId === homeServerId && ref.machineId === input.machineId
         ));
     } catch (error) {
