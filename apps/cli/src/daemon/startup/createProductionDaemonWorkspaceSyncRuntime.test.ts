@@ -2840,21 +2840,26 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
 });
 
 describe('bind-child source handoff through real daemon controllers', () => {
-  it('derives the admitted execution basis once on the receiving physical SOURCE', async () => {
-    const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, enrolledChildNamespace: true });
-    const { operationId, accountServerId, action, targetMachineId, targetWorkspaceRefId, targetRootPath } = fixture.prepareInput;
-    const result = WorkspaceSyncHandoffSourcePhaseResultV1Schema.parse(await fixture.callWorkspaceSourcePhase({
-      machineId: fixture.sourceRef.machineId,
-      request: { v: 1, phase: 'prepare', input: {
-        operationId, accountServerId, action, targetMachineId, targetWorkspaceRefId, targetRootPath,
-        sourceMachineId: fixture.sourceRef.machineId, sourceWorkspaceRefId: fixture.sourceRef.id, sourceRootPath: fixture.sourceRef.rootPath,
-      } },
-    }));
-    if (result.phase !== 'prepared') throw new Error('The receiving SOURCE did not retain preparation');
+  it('reads the Workspace execution basis once for an installed owner Copy-once', async () => {
+    const sourceMachineId = 'single-basis-copy-source';
+    const sourceReads: string[] = [];
+    let observeSourceReads = false;
+    const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, sourceMachineId,
+      readAdditionalHttpResponse: async url => {
+        if (observeSourceReads && url.endsWith(`/v1/machines/${sourceMachineId}`)) sourceReads.push(url);
+        return undefined;
+      },
+    });
+    await fixture.settleProjects();
+    const { operationId } = fixture.prepareInput;
+    observeSourceReads = true;
+    const prepared = await fixture.parent.handoffAdapter.prepare({ ...fixture.prepareInput, sourceMachineId,
+      sourceWorkspaceRefId: fixture.sourceRef.id, sourceRootPath: fixture.sourcePath });
+    observeSourceReads = false;
     try {
-      expect(fixture.verifySourceAdmissionCurrent).toHaveBeenCalledTimes(1);
+      expect(sourceReads).toHaveLength(1);
     } finally {
-      await fixture.parent.handoffAdapter.abort({ operationId, prepared: result.prepared });
+      await fixture.parent.handoffAdapter.abort({ operationId, prepared });
     }
   });
 
