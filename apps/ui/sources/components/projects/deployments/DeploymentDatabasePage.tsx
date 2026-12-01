@@ -282,13 +282,14 @@ export function DeploymentDatabasePage(
   // A managed database names its platform by the target's title (a runtime platform's, else its data target's);
   // its target kind is an identifier, never a name.
   const managedPlatform = dataLink?.targetLink.source.kind === 'plugin'
-    && targetDeclarations.state.status === 'ready'
-    ? managedTarget?.title
-      ?? readDeploymentPlatformTargets(targetDeclarations.state.declarations)
-        .find(target => target.pluginId === dataLink.targetLink.source.contribution.pluginId
-          && target.targetId === dataLink.targetLink.source.contribution.localId)?.title
-      ?? null
-    : null;
+    && targetDeclarations.state.status === 'ready' ? (() => {
+      const source = dataLink.targetLink.source.contribution;
+      return managedTarget?.title
+        ?? readDeploymentPlatformTargets(targetDeclarations.state.declarations)
+          .find(target => target.pluginId === source.pluginId
+            && target.targetId === source.localId)?.title
+        ?? null;
+    })() : null;
   const managedResource = dataLink ? readPlatformResourceName(dataLink.content) : null;
   const title =
     database.kind === 'selfHosted'
