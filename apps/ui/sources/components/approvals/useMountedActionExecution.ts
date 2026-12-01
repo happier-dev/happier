@@ -11,7 +11,7 @@ import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, serve
 import { isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
 import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { createFrontDoorActionExecute, requireActionSuccess, type UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { createAbortedSignal, mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
 import { randomUUID } from '@/platform/randomUUID';
 
@@ -40,7 +40,7 @@ function createMountedLifetime(binding: ServerCredentialAccountScopeBinding | nu
         isActive: () => active,
         cancel,
         getSignal: () => {
-            if (!active || (binding && !binding.isCurrent())) return AbortSignal.abort();
+            if (!active || (binding && !binding.isCurrent())) return createAbortedSignal();
             if (!controller) {
                 controller = new AbortController();
                 retirement = binding?.onRetire(cancel);

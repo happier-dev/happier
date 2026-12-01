@@ -23,6 +23,7 @@ import { Modal } from '@/modal';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
+import { createAbortedSignal } from '@/utils/runtime/abortSignals';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
@@ -80,7 +81,7 @@ export function BrowserProfileExtensionsSection(
           input: { machineId, profileId, ...input },
           machineId,
           execute: execution.execute,
-          signal: flow.current?.signal ?? AbortSignal.abort(),
+          signal: flow.current?.signal ?? createAbortedSignal(),
           confirmText:
             actionId === 'browser.extensions.install'
               ? t('capabilities.store.add')

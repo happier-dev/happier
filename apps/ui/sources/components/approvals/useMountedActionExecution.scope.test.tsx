@@ -35,6 +35,10 @@ it('gives a retired mounted invocation a generated Request ID without dispatchin
     const hook = await renderHook(() => useMountedActionExecution(scope));
     const execute = hook.getCurrent().execute;
     await hook.unmount();
+    const nativeStatic = Object.getOwnPropertyDescriptor(AbortSignal, 'abort');
+    Reflect.deleteProperty(AbortSignal, 'abort');
+    onTestFinished(() => { if (nativeStatic) Object.defineProperty(AbortSignal, 'abort', nativeStatic); });
+    expect(hook.getCurrent().getSignal().aborted).toBe(true);
     expect(await execute('settings.get', { anchor: 'appearance.glassTint' }))
         .toMatchObject({ ok: false, errorCode: 'action_account_scope_changed', requestId: expect.any(String),
             details: { reason: 'client_account_scope_changed' } });

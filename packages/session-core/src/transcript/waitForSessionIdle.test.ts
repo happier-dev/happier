@@ -1,10 +1,24 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 
-import { waitForIdleObservation, type IdleSocketObserver } from './waitForSessionIdle.js';
+import { waitForIdleObservation, waitForSessionIdle, type IdleSocketObserver } from './waitForSessionIdle.js';
 import type { SessionTurnActivity } from './sessionTurnActivity.js';
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+it('cancels the Session lookup when the caller leaves on a host without AbortSignal.any', async () => {
+  const nativeStatic = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
+  Reflect.deleteProperty(AbortSignal, 'any');
+  onTestFinished(() => { if (nativeStatic) Object.defineProperty(AbortSignal, 'any', nativeStatic); });
+  const caller = new AbortController();
+  const waiting = waitForSessionIdle({ timeoutMs: 1000, signal: caller.signal,
+    readTarget: ({ signal }) => new Promise<never>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }),
+  });
+  caller.abort();
+  await expect(waiting).resolves.toEqual({ ok: false, code: 'cancelled' });
 });
 
 it('keeps reconnect catch-up when an unrelated Session metadata update follows turn completion', async () => {

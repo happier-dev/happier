@@ -1,4 +1,5 @@
 import { UpdateContainerSchema, type UpdateContainer } from '@happier-dev/protocol/updates';
+import { mergeAbortSignals } from '@happier-dev/protocol/abortSignal';
 import {
   detectSessionTurnActivityFromProjection, readSessionProjectedPendingInputCount,
   readSessionProjectedPendingRequestCount, readSessionProjectedTurnStatus, type SessionTurnActivity,
@@ -571,7 +572,8 @@ export async function waitForSessionIdle(params: Readonly<{
   const remainingTimeoutMs = () => Math.max(1, deadlineMs - Date.now());
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(new Error('timeout')), timeoutMs);
-  const signal = params.signal ? AbortSignal.any([params.signal, deadline.signal]) : deadline.signal;
+  const cancellation = mergeAbortSignals([params.signal, deadline.signal]);
+  const { signal } = cancellation;
 
   try {
     const sessionTarget = await params.readTarget({ signal, remainingTimeoutMs });
@@ -639,5 +641,6 @@ export async function waitForSessionIdle(params: Readonly<{
     throw error;
   } finally {
     clearTimeout(timer);
+    cancellation.dispose();
   }
 }

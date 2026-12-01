@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import type { DatabaseOperationResultV1, DatabaseRelationStructureV1, DatabaseRowsContinuationV1 } from '@happier-dev/plugin-sdk/database';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import { DATABASE_EDITS_APPLY_ACTION_ID_V1 } from '@happier-dev/database-protocol';
@@ -143,6 +143,14 @@ it('retains opened pages across switches and only reads on new demand, Refresh o
         const afterOwnWrite = calls.length;
         await laterPage.demand();
         expect(calls.slice(afterOwnWrite)).toEqual(['rows.read']);
+
+        const nativeStatic = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
+        Reflect.deleteProperty(AbortSignal, 'any');
+        onTestFinished(() => { if (nativeStatic) Object.defineProperty(AbortSignal, 'any', nativeStatic); });
+        const search = instance.searchRelations(targetKey, 'items');
+        off.push(search.subscribe(() => {}));
+        await search.demand();
+        expect(search.get().data).toMatchObject({ relations: [{ ...relation, kind: 'table' }] });
     } finally { for (const unsubscribe of off) unsubscribe(); instance.close(); }
 });
 

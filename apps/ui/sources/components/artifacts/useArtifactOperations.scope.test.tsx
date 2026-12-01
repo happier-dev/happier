@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -102,6 +102,21 @@ describe('Artifact operations on a Home other than the focused Home', () => {
         expect(focused.read(artifact.id)).not.toBeNull();
         expect(home.requests.filter(request => request.method === 'DELETE').map(request => [request.home, request.accountId]))
             .toEqual([['source', 'source-owner']]);
+    });
+
+    it('cancels a delayed header-only removal after the mounted Artifact scope retires', async () => {
+        const { home, artifact, source } = await setup();
+        const hook = await renderOperations(artifact);
+        const { prepareRemoval } = hook.getCurrent();
+        await hook.unmount();
+        const nativeStatic = Object.getOwnPropertyDescriptor(AbortSignal, 'abort');
+        Reflect.deleteProperty(AbortSignal, 'abort');
+        onTestFinished(() => { if (nativeStatic) Object.defineProperty(AbortSignal, 'abort', nativeStatic); });
+        const requests = home.requests.length;
+        await expect(prepareRemoval({ ...artifact, bodyVersion: undefined, body: undefined }))
+            .rejects.toMatchObject({ name: 'AbortError' });
+        expect(home.requests.slice(requests).filter(request => request.path.includes(artifact.id))).toHaveLength(0);
+        expect(source.read(artifact.id)).not.toBeNull();
     });
 
     it('reads the source audience and refreshes only for that Home and Artifact', async () => {

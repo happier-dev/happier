@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { executeWaitActionV1 } from './waitAction.js';
 import { WaitActionInputV1Schema } from '../specs/wait.js';
@@ -97,8 +97,11 @@ describe('generic wait observation', () => {
     running = false;
   });
   it('cancels only this observation', async () => {
+    const nativeStatic = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
+    Reflect.deleteProperty(AbortSignal, 'any');
+    onTestFinished(() => { if (nativeStatic) Object.defineProperty(AbortSignal, 'any', nativeStatic); });
     const abort = new AbortController();
-    const waiting = executeWaitActionV1({ target, condition: { kind: 'terminal' } }, {
+    const waiting = executeWaitActionV1({ target, condition: { kind: 'terminal' }, timeout: { durationMs: 1000 } }, {
       execution: async (_target, options) => waitForExecutionRunTerminal({
         runId: target.runId, timeoutMs: null, signal: options.signal,
         readRun: async () => ({ ok: true, data: { run: run('running') } }),

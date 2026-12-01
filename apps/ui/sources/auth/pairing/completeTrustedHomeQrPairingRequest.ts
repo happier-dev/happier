@@ -5,6 +5,7 @@ import { resolveTerminalPairingCurrentness } from '@/auth/terminal/approveTermin
 import { resolveProvisioningMaterial } from '@/auth/terminal/resolveProvisioningMaterial';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { runWithHomeCredentialRequestSignal } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
+import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { completeHomeQrRequest } from '@happier-dev/cli-common/homeEnrollment';
 import type { HomeQrInviteDirectionV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 
@@ -40,12 +41,14 @@ export async function completeTrustedHomeQrPairingRequest(input: Readonly<{
     const { context } = input;
     const serverId = context.target.serverId || context.target.descriptor.homeServerIdentityId;
     return await runWithHomeCredentialRequestSignal(serverId, async (credentialSignal) => {
-        const signal = input.signal ? AbortSignal.any([input.signal, credentialSignal]) : credentialSignal;
+        const cancellation = mergeAbortSignals([input.signal, credentialSignal]);
         try {
-            return await completeWithCapturedCredentials({ ...input, signal });
+            return await completeWithCapturedCredentials({ ...input, signal: cancellation.signal });
         } catch (error) {
             if (credentialSignal.aborted && !input.signal?.aborted) throw new InvalidTrustedHomeQrRequestError();
             throw error;
+        } finally {
+            cancellation.dispose();
         }
     });
 }

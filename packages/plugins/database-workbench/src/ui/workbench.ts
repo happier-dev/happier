@@ -13,6 +13,7 @@ import type {
     DatabaseStatsObservationV1,
 } from '@happier-dev/plugin-sdk/database';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
 import { workbenchTargetKey } from '../targetIdentity.js';
 import { inspectJsonCell } from './cellInspection.js';
 import { createConsoleState } from './consoleState.js';
@@ -245,8 +246,11 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         },
         searchRelations(targetKey: string, search: string, after?: RelationCursor) {
             // The mounted search owns this page. Typing does not retain every query in the Workbench's resource map.
-            return createResource(signal => readRelationCatalogue(targetKey, { search }, options.cataloguePageRows, after,
-                AbortSignal.any([reads.signal, signal])));
+            return createResource(async signal => {
+                const cancellation = mergeAbortSignals([reads.signal, signal]);
+                try { return await readRelationCatalogue(targetKey, { search }, options.cataloguePageRows, after, cancellation.signal); }
+                finally { cancellation.dispose(); }
+            });
         },
         relationSummary(targetKey: string, relation: DatabaseRelationV1) {
             return resource(key(['relationSummary', targetKey, relation]), async () =>

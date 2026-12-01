@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { isDeepStrictEqual } from 'node:util';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { computeHomeQrBindingProofV2} from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import { tryWriteServerEnabledBitInPlace} from '@happier-dev/protocol/features/serverEnabledBit';
 import { type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
@@ -347,6 +347,11 @@ describe('AddPhoneSettingsView', () => {
     });
 
     it('automatically completes the captured Home once with no code or direct-QR decision UI', async () => {
+        for (const method of ['any', 'timeout'] as const) {
+            const nativeStatic = Object.getOwnPropertyDescriptor(AbortSignal, method);
+            Reflect.deleteProperty(AbortSignal, method);
+            onTestFinished(() => { if (nativeStatic) Object.defineProperty(AbortSignal, method, nativeStatic); });
+        }
         accountApprovalResponse = { status: 409, body: { error: 'already_completed' } };
         const screen = await renderPhone();
         const { invite, requester } = await requestPhone(screen);
