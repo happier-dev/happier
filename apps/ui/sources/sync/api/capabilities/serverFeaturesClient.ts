@@ -464,6 +464,7 @@ async function getServerFeaturesSnapshotWithRetry(
         scopedTransport?: ResolvedServerScopedTransport;
         signal?: AbortSignal;
     } | undefined,
+    onStart: () => void,
 ): Promise<ServerFeaturesSnapshot> {
     const force = params?.force ?? false;
     const projection = params?.projection ?? 'public';
@@ -504,6 +505,7 @@ async function getServerFeaturesSnapshotWithRetry(
     const readKey = resolveSameHomeReadKey(projection, cacheKey);
     const pendingReadKeys = pendingReadKeysByProjection[projection];
     return await projectionCache.runDedupe(readKey, async ({ signal, isCurrent }): Promise<ServerFeaturesSnapshot> => {
+        onStart();
         pendingReadKeys.add(readKey);
         try {
             return await readServerFeaturesSnapshot({ signal, isCurrent });
@@ -707,7 +709,7 @@ async function getServerFeaturesSnapshotWithRetry(
                         }
                         if (activeChanged) {
                             if (!areServerProfileIdentifiersEquivalent(readKey, current.serverId)) {
-                                return await getServerFeaturesSnapshotWithRetry({ ...params, signal });
+                                return await getServerFeaturesSnapshotWithRetry({ ...params, signal }, onStart);
                             }
                             // The shared read survives a same-Home rekey. Re-entering dedupe
                             // would join this producer, so retry here and publish under the new key.
@@ -810,15 +812,19 @@ async function getServerFeaturesSnapshotWithRetry(
 }
 
 async function waitForServerFeaturesSnapshot(
-    request: (signal: AbortSignal) => Promise<ServerFeaturesSnapshot>,
-    waitBudgetMs: number | undefined,
-    signal: AbortSignal | undefined,
-    /** An active-projection read; an explicit-URL probe answers its own cache before it waits. */
-    read?: Readonly<{ projection: ActiveFeatureProjection; serverId?: string; force?: boolean; onWait?: () => void }>,
+    request: (signal: AbortSignal, onStart: () => void) => Promise<ServerFeaturesSnapshot>,
+    options: Readonly<{
+        waitBudgetMs?: number;
+        signal?: AbortSignal;
+        force?: boolean;
+        /** An active-projection read; explicit-URL probes answer their own cache before waiting. */
+        read?: Readonly<{ projection: ActiveFeatureProjection; serverId?: string; onWait?: () => void }>;
+    }>,
 ): Promise<ServerFeaturesSnapshot> {
+    const { waitBudgetMs, signal, force, read } = options;
     if (signal?.aborted) return { status: 'error', reason: 'network' };
     // A known fresh answer needs no wait, observer, deadline or shared-request demand.
-    const known = read ? readKnownServerFeaturesSnapshotForProjection(read) : null;
+    const known = read ? readKnownServerFeaturesSnapshotForProjection({ ...read, force }) : null;
     if (known) return known;
     read?.onWait?.();
     return await new Promise<ServerFeaturesSnapshot>((resolve, reject) => {
@@ -848,7 +854,18 @@ async function waitForServerFeaturesSnapshot(
         }
         // Cancellation also settles a caller still preparing an explicit transport, before it
         // reaches dedupe. The signal retires its shared demand whenever preparation completes.
-        void request(observer.signal).then(finish, (error: unknown) => {
+        const observe = async () => {
+            let startedRead = false;
+            const onStart = () => { startedRead = true; };
+            const snapshot = await request(observer.signal, onStart);
+            // A forced refresh can share a usable in-flight result. If it only joined
+            // an older transient failure, its requested refresh still needs to run.
+            if (force && !startedRead && !observer.signal.aborted && isServerFeaturesProbeRetryable(snapshot)) {
+                return await request(observer.signal, onStart);
+            }
+            return snapshot;
+        };
+        void observe().then(finish, (error: unknown) => {
             if (settled) return;
             settled = true;
             cleanup();
@@ -916,10 +933,13 @@ export async function getServerFeaturesSnapshot(params?: {
     onWait?: () => void;
 }): Promise<ServerFeaturesSnapshot> {
     return await waitForServerFeaturesSnapshot(
-        (signal) => getServerFeaturesSnapshotWithRetry({ ...params, signal, projection: 'public' }),
-        params?.timeoutMs,
-        params?.signal,
-        { projection: 'public', serverId: params?.serverId, force: params?.force, onWait: params?.onWait },
+        (signal, onStart) => getServerFeaturesSnapshotWithRetry({ ...params, signal, projection: 'public' }, onStart),
+        {
+            waitBudgetMs: params?.timeoutMs,
+            signal: params?.signal,
+            force: params?.force,
+            read: { projection: 'public', serverId: params?.serverId, onWait: params?.onWait },
+        },
     );
 }
 
@@ -937,9 +957,15 @@ export async function refreshAuthenticatedServerFeaturesSnapshot(params: {
     scopedTransport?: ResolvedServerScopedTransport;
     signal?: AbortSignal;
 }): Promise<ServerFeaturesSnapshot> {
-    return await waitForServerFeaturesSnapshot((signal) => getServerFeaturesSnapshotWithRetry({
-        ...params, signal, projection: 'authenticated',
-    }), params.timeoutMs, params.signal, { projection: 'authenticated', serverId: params.serverId, force: params.force });
+    return await waitForServerFeaturesSnapshot(
+        (signal, onStart) => getServerFeaturesSnapshotWithRetry({ ...params, signal, projection: 'authenticated' }, onStart),
+        {
+            waitBudgetMs: params.timeoutMs,
+            signal: params.signal,
+            force: params.force,
+            read: { projection: 'authenticated', serverId: params.serverId },
+        },
+    );
 }
 
 export function getCachedServerFeaturesSnapshot(params?: { serverId?: string }): ServerFeaturesSnapshot | null {
@@ -1090,7 +1116,8 @@ export async function probeServerFeaturesAtUrl(
     const cached = cachedEntry?.kind === 'success' ? cachedEntry.value : null;
     if (!force && cached && cachedEntry && endpointCache.isFresh(cachedEntry)) return cached;
 
-    const observe = (observerSignal: AbortSignal) => endpointCache.runDedupe(cacheKey, async ({ signal, isCurrent }): Promise<ServerFeaturesSnapshot> => {
+    const observe = (observerSignal: AbortSignal, onStart: () => void) => endpointCache.runDedupe(cacheKey, async ({ signal, isCurrent }): Promise<ServerFeaturesSnapshot> => {
+        onStart();
         const publishSnapshot = (value: ServerFeaturesSnapshot): ServerFeaturesSnapshot => {
             if (isCurrent()) writeEndpointServerFeaturesSnapshot(cacheKey, endpointUrl, value, getCacheTtlMs(value));
             return value;
@@ -1160,7 +1187,11 @@ export async function probeServerFeaturesAtUrl(
         };
         return publishSnapshot(value);
     }, { signal: observerSignal });
-    return await waitForServerFeaturesSnapshot(observe, input.timeoutMs, input.signal);
+    return await waitForServerFeaturesSnapshot(observe, {
+        waitBudgetMs: input.timeoutMs,
+        signal: input.signal,
+        force,
+    });
 }
 
 export function resetServerFeaturesClientForTests(): void {

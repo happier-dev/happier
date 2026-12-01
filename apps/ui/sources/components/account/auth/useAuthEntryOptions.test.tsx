@@ -11,7 +11,7 @@ import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch'
 import { getActiveServerSnapshot, setActiveServer, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { adoptPersonalHomeProfileAndComplete, captureActiveServerRuntimeTarget,
     publishActiveServerRuntimeOrigin, resetServerProfilesRuntimeForTests, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
-import { expireServerFeaturesSnapshotForReconnect, primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+import { expireServerFeaturesSnapshotForReconnect, getServerFeaturesSnapshot, primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resetServerRetentionPolicyClientForTests } from '@/sync/api/capabilities/serverRetentionPolicyClient';
 import { useAuthEntryOptions } from './useAuthEntryOptions';
 import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
@@ -252,6 +252,38 @@ describe('useAuthEntryOptions', () => {
         await settle();
         expect(hook.getCurrent()).toMatchObject({ serverUrlForCopy: 'https://other.example.test', serverAvailability: 'incompatible', showAuthActions: false });
         expect(calls('/v1/features').map(([url]) => new URL(String(url)).origin)).toEqual([endpoint, 'https://other.example.test']);
+    });
+
+    it('recovers on Retry when another observer still holds the failed startup feature read', async () => {
+        const firstFeatures = createDeferred<Response>();
+        features = () => firstFeatures.promise;
+        entry = () => new Response(null, { status: 503 });
+
+        const hook = await mount();
+        await settle();
+        const startupRead = getServerFeaturesSnapshot();
+        expect(hook.getCurrent()).toMatchObject({ serverAvailability: 'unavailable', showAuthActions: false });
+        expect(calls('/v1/features')).toHaveLength(1);
+
+        features = () => Response.json(keyFeatures());
+        entry = () => Response.json(AuthEntryProjectionV1Schema.parse({
+            v: 1, scope: { kind: 'home' }, state: 'ready',
+            actions: [{ kind: 'authenticate', methodId: 'key_challenge', action: 'login', mode: 'keyed', origin: 'home',
+                presentation: { displayName: 'Device key' } }],
+            autoRedirect: null,
+        }));
+        await act(async () => hook.getCurrent().retryServerCheck());
+        await settle();
+        expect(calls('/v1/auth/entry')).toHaveLength(2);
+        await act(async () => {
+            firstFeatures.resolve(new Response(null, { status: 503 }));
+            await expect(startupRead).resolves.toMatchObject({ status: 'error', reason: 'response_status', httpStatus: 503 });
+        });
+        await settle();
+
+        expect(hook.getCurrent()).toMatchObject({ serverAvailability: 'ready', showAuthActions: true, authEntryUnavailable: false });
+        expect(calls('/v1/features')).toHaveLength(2);
+        expect(calls('/v1/auth/entry')).toHaveLength(2);
     });
 
     it('does not schedule an automatic retry and reconciles only when the canonical feature cache reports recovery', async () => {
