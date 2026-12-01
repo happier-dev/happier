@@ -4312,6 +4312,77 @@ describe('multi-Home Session creation composition', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('reopens the Machine picker from Sync inventory without a new HTTP census', async () => {
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        let censusReads = 0;
+        sessionHttpBoundary = async (url) => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/machines') {
+                censusReads += 1;
+                return null;
+            }
+            return coreHttp(path);
+        };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('picker-census', { applyConnectionManager: true }));
+        await primeMachinePoolsFeature([homeAScopeId], false);
+        const { createMachineFixture } = await import('@/dev/testkit');
+        const now = Date.now();
+        const machines = ['machine-a', 'machine-b'].map(id => createMachineFixture({ id, active: true, activeAt: now, updatedAt: now }));
+        machineHttpSnapshots.set(new URL(homeA.serverUrl).origin, machines);
+        await sync!.refreshMachinesThrottled({ force: true });
+        expect(censusReads).toBeGreaterThan(0);
+        const settled = censusReads;
+        routeBoundary.params = { serverId: homeAScopeId };
+        const { useMachinePickerScreenModel } = await import('./machines/useMachinePickerScreenModel');
+
+        for (let open = 0; open < 2; open += 1) {
+            const picker = await renderHook(() => useMachinePickerScreenModel());
+            try {
+                await flushHookEffects();
+                const groups: import('../components/NewSessionMachineSelectionContent').NewSessionMachineSelectionContentProps['groups'] =
+                    picker.getCurrent().content.props.groups;
+                expect(groups.flatMap(group => group.machines.map(machine => machine.id))).toEqual(['machine-a', 'machine-b']);
+            } finally {
+                await picker.unmount();
+            }
+        }
+
+        expect(censusReads - settled).toBe(0);
+    });
+
+    it('reopens the server-start recipe without describing an unchanged Machine projection', async () => {
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('recipe-projection', { applyConnectionManager: true }));
+        const { createMachineFixture } = await import('@/dev/testkit');
+        const now = Date.now();
+        const machine = createMachineFixture({ id: 'recipe-machine', active: true, activeAt: now, updatedAt: now });
+        machineHttpSnapshots.set(new URL(homeA.serverUrl).origin, [machine]);
+        await sync!.refreshMachinesThrottled({ force: true });
+        const { useSessionServerStartDraftRecipe } = await import('../useSessionServerStartDraftRecipe');
+        const props = { target: { machineId: machine.id, serverId: homeAScopeId }, seed: { directory: '/workspace/project' } };
+        const describeCount = () => socketBoundary.emits.mock.calls.filter(([request]) =>
+            request.payload?.method?.includes('contributionRegistryProjection.describe')).length;
+        const beforeOpen = describeCount();
+        const first = await renderHook(() => useSessionServerStartDraftRecipe(props));
+        try {
+            await vi.waitFor(() => expect(first.getCurrent().daemonMergedProjection.phase).toBe('ready'));
+            await vi.waitFor(() => expect(first.getCurrent().agentTargets.length).toBeGreaterThan(0));
+            expect(describeCount() - beforeOpen).toBeGreaterThan(0);
+        } finally {
+            await first.unmount();
+        }
+        const settled = describeCount();
+
+        const reopened = await renderHook(() => useSessionServerStartDraftRecipe(props));
+        try {
+            await vi.waitFor(() => expect(reopened.getCurrent().daemonMergedProjection.phase).toBe('ready'));
+            await vi.waitFor(() => expect(reopened.getCurrent().agentTargets.length).toBeGreaterThan(0));
+            await flushHookEffects();
+            expect(describeCount() - settled).toBe(0);
+        } finally {
+            await reopened.unmount();
+        }
+    });
+
     it('normalizes a rejected route Home without accepting its Machine from another exact Home', async () => {
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
         await arrangeHomeB();

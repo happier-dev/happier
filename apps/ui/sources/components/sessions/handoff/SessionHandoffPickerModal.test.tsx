@@ -662,19 +662,31 @@ describe('SessionHandoffPickerModal', () => {
         screen.unmount();
     });
 
-    it('opens against a settled Machine inventory without a second HTTP census', async () => {
+    it('opens against an aged Machine inventory without a second HTTP census', async () => {
+        const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
         await applyFixtureState();
         await sync.refreshMachinesThrottled({ force: true });
-        const start = home.requests.length;
-        const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
-        const screen = await renderScreenBase(<SessionHandoffPickerModal
-            onClose={vi.fn()} setChrome={vi.fn()} onResolve={vi.fn()}
-            sessionId="sess_1" sourceMachineId="machine_source" serverId={homeA.id}
-        />);
-        await act(async () => {});
-        expect(home.requests.slice(start).filter(request => request.path.startsWith('/v1/machines?'))).toHaveLength(0);
-        expect(screen.tree.findByType(MachineSelector).props.machines).toHaveLength(2);
-        await screen.unmount();
+        const realNow = Date.now.bind(Date);
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 60_000);
+        try {
+            // The census aged while machines continued to report fresh activity.
+            allMachinesState = allMachinesState.map(machine => ({ ...machine, activeAt: Date.now() }));
+            machineListByServerIdState = { [homeA.id]: allMachinesState };
+            await applyFixtureState();
+            const start = home.requests.length;
+            const screen = await renderScreenBase(<SessionHandoffPickerModal
+                onClose={vi.fn()} setChrome={vi.fn()} onResolve={vi.fn()}
+                sessionId="sess_1" sourceMachineId="machine_source" serverId={homeA.id}
+            />);
+            try {
+                await vi.waitFor(() => expect(screen.tree.findByType(MachineSelector).props.machines).toHaveLength(2));
+                expect(home.requests.slice(start).filter(request => request.path.split('?')[0] === '/v1/machines')).toHaveLength(0);
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            clock.mockRestore();
+        }
     });
 
     it('returns the selected machine and default handoff options', async () => {
@@ -697,7 +709,6 @@ describe('SessionHandoffPickerModal', () => {
                 />)).tree;
 
         await act(async () => {});
-        expect(refreshMachinesThrottledMock).toHaveBeenCalled();
 
         const machineSelector = tree.findByType(MachineSelector);
         expect(machineSelector.props.testIdPrefix).toBe('session-handoff-machine');
@@ -1639,7 +1650,7 @@ describe('SessionHandoffPickerModal', () => {
         const screen = await renderScreen(<InjectedAuthProvider credentials={null}>{picker}</InjectedAuthProvider>);
 
         await act(async () => {});
-        expect(refreshMachinesThrottledMock).toHaveBeenCalledTimes(1);
+        expect(refreshMachinesThrottledMock).not.toHaveBeenCalled();
         expect(screen.tree.findByType(MachineSelector).props.machines).toMatchObject([{ id: 'machine_target' }, { id: 'machine_source' }]);
 
         // Auth context hydration does not disconnect/reinitialize the Account's Sync owner.
@@ -1648,7 +1659,7 @@ describe('SessionHandoffPickerModal', () => {
         expect(credentials).not.toBeNull();
         await screen.update(<InjectedAuthProvider credentials={credentials}>{picker}</InjectedAuthProvider>);
 
-        expect(refreshMachinesThrottledMock).toHaveBeenCalledTimes(1);
+        expect(refreshMachinesThrottledMock).not.toHaveBeenCalled();
         expect(screen.tree.findByType(MachineSelector).props.machines).toMatchObject([{ id: 'machine_target' }, { id: 'machine_source' }]);
     });
 
@@ -1679,7 +1690,6 @@ describe('SessionHandoffPickerModal', () => {
         tree = (await renderScreen(renderModal())).tree;
 
         await act(async () => {});
-        expect(refreshMachinesThrottledMock).toHaveBeenCalledTimes(1);
 
         machineListByServerIdState = {
             [homeA.id]: [
@@ -1693,7 +1703,6 @@ describe('SessionHandoffPickerModal', () => {
         });
         await act(async () => {});
 
-        expect(refreshMachinesThrottledMock).toHaveBeenCalledTimes(1);
         const machineSelector = tree.findByType(MachineSelector);
         expect(machineSelector.props.machines.map((machine: any) => machine.id)).toEqual(['machine_source', 'machine_target']);
     });

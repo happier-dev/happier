@@ -87,12 +87,10 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
         scope: selectActiveServerAccountScopeForServer(accountScope, selectedTarget.serverId),
     }).status === 'ready';
     const daemonMergedProjection = useDaemonMergedProjectionInputs({
-        // Readers use only the fresh answer's phase; no catalogue body is read.
+        // The recipe needs the projection's readiness, without extra catalogue sections.
         sections: [],
         machineId: selectedTarget.machineId,
         serverId: selectedTarget.serverId,
-        enabled: true,
-        staleMs: 0,
     });
     const [directory, setDirectory] = React.useState(() => (
         seededDirectory ?? selectedPlacementCandidate?.rootPath ?? machine?.metadata?.homeDir ?? ''

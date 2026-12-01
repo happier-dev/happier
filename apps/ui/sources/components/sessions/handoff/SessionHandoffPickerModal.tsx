@@ -56,7 +56,6 @@ import {
     useSessionListRenderable,
     useSettingMutable,
 } from '@/sync/domains/state/storage';
-import { sync } from '@/sync/sync';
 import { orderMachinesByRecentIds } from '@/utils/sessions/recentMachines';
 import { canAttemptMachineSpawn } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
@@ -241,11 +240,6 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
             return true;
         });
     }, [allServerMachines]);
-    React.useEffect(() => {
-        // The Machine owner joins hydration or refreshes when the census is stale.
-        if (sync.getCredentials()) void sync.refreshMachinesThrottled();
-    }, [serverId]);
-
     const favoriteMachines = React.useMemo(() => {
         const byId = new Map(machines.map((machine: any) => [machine?.id, machine] as const));
         return favoriteMachineIds.map((id) => byId.get(id)).filter(Boolean) as any[];

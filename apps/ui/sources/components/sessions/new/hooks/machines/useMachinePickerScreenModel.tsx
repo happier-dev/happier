@@ -303,10 +303,6 @@ export function useMachinePickerScreenModel() {
         fireAndForget(handleRefresh(false), { tag: 'MachinePickerScreen.refreshMachines' });
     }, [handleRefresh]);
 
-    React.useEffect(() => {
-        fireAndForget(sync.refreshMachinesThrottled({ staleMs: 0, force: true }), { tag: 'MachinePickerScreen.refreshDestinationsOnMount' });
-    }, [destinationServerIds]);
-
     const commitExactMachine = React.useCallback((
         machineId: string,
         resolvedServerId: string | null,
