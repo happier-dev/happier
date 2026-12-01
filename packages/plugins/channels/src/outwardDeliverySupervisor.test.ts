@@ -3703,6 +3703,82 @@ describe('Channels outward-delivery supervisor', () => {
     expect(batch).not.toHaveBeenCalled();
   });
 
+  it('skips unplaced finalizing binding deletes without N sequential state.get reads across finalizing and non-finalizing connections', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    // 1) A finalizing connection (already read in Loop 1) with 3 finalizing bindings.
+    const finalizingConnId = 'connection-foreign-finalizing';
+    await state.put({
+      ...connectionRow(),
+      id: finalizingConnId,
+      'connection-id': finalizingConnId,
+      'due-at': 1,
+      payload: {
+        ...(connectionRow().payload as Record<string, unknown>),
+        enabled: false,
+        deletionState: 'finalizingDelete',
+      },
+    }, { expectedRevision: 'absent' });
+    for (let i = 0; i < 3; i += 1) {
+      const bindingId = `binding-foreign-finalizing-conn-${i}`;
+      await state.put({
+        ...finalizingBindingDeleteRow(),
+        id: bindingId,
+        'binding-id': bindingId,
+        'connection-id': finalizingConnId,
+        payload: {
+          ...(finalizingBindingDeleteRow().payload as Record<string, unknown>),
+          connectionId: finalizingConnId,
+        },
+      }, { expectedRevision: 'absent' });
+    }
+    // 2) Two non-finalizing unplaced connections + one already-deleted connection with 4 finalizing bindings.
+    for (const connId of ['connection-foreign-active-a', 'connection-foreign-active-b']) {
+      await state.put({
+        ...connectionRow(),
+        id: connId,
+        'connection-id': connId,
+      }, { expectedRevision: 'absent' });
+    }
+    const extraBindings = [
+      { id: 'binding-foreign-active-a-1', connId: 'connection-foreign-active-a' },
+      { id: 'binding-foreign-active-a-2', connId: 'connection-foreign-active-a' },
+      { id: 'binding-foreign-active-b-1', connId: 'connection-foreign-active-b' },
+      { id: 'binding-foreign-deleted-conn-1', connId: 'connection-already-deleted' },
+    ];
+    for (const b of extraBindings) {
+      await state.put({
+        ...finalizingBindingDeleteRow(),
+        id: b.id,
+        'binding-id': b.id,
+        'connection-id': b.connId,
+        payload: {
+          ...(finalizingBindingDeleteRow().payload as Record<string, unknown>),
+          connectionId: b.connId,
+        },
+      }, { expectedRevision: 'absent' });
+    }
+
+    const get = vi.spyOn(state, 'get');
+    const batch = vi.spyOn(state, 'batch');
+    const unplaced = backgroundContext({
+      state,
+      deliveries,
+      execute: vi.fn(),
+      executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn(),
+      executionRouting: {
+        ...getPluginMachineExecutionRouting(providerTransportOrigin),
+        pluginId: 'happier.channels',
+        machineId: 'foreign-machine',
+      },
+    });
+
+    await finalizeConversationConnectionDeletesForInvocation(unplaced);
+
+    expect(get).toHaveBeenCalledTimes(0);
+    expect(batch).not.toHaveBeenCalled();
+  });
+
   it('continues selected deletion past a deleted page anchor and resumes a conflicted row on the next wake', async () => {
     const state = new MemoryCollection({ conflictNextBatch: true });
     const deliveries = new MemoryCollection();
