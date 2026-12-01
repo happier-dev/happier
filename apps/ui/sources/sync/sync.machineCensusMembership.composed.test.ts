@@ -428,7 +428,8 @@ describe('Machine census membership through public Sync and real stores', () => 
         expect(storage.getState().machines['wake-0']?.daemonStateVersion).toBe(fleet[0]!.daemonStateVersion);
         const accountSocket = socket!;
         expect(accountSocket.listenersAny().length).toBeGreaterThan(0);
-        const { probeSessionHandoffSourceReachability } = await import('@/sync/domains/sessionHandoff/probeSessionHandoffSourceReachability');
+        const { machineRpcWithServerScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+        const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
         const untouched = storage.getState().machines['wake-136'];
         const initialRequests = [...requests];
         requests.length = 0;
@@ -454,7 +455,13 @@ describe('Machine census membership through public Sync and real stores', () => 
         await rowReadEntered.promise;
         // The open Session's real handoff query exercises issued method absence,
         // not a synthetic independent force-scoped fresh read.
-        const handoff = probeSessionHandoffSourceReachability({ serverId: restored.serverId, sourceMachineId: 'wake-0' });
+        const handoff = machineRpcWithServerScope({
+            serverId: restored.serverId,
+            machineId: 'wake-0',
+            method: RPC_METHODS.CAPABILITIES_DESCRIBE,
+            payload: {},
+            timeoutMs: 2_500,
+        }).then(() => 'reachable' as const, () => 'unavailable' as const);
         try { await flushHookEffects({ cycles: 20, turns: 2 }); }
         finally { releaseRowReads.resolve(); }
         expect(await handoff).toBe('unavailable');

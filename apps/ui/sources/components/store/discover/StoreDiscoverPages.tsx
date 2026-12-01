@@ -34,13 +34,12 @@ import { SelectionListFilterChips } from '@/components/ui/selectionList/Selectio
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { RegistryCuration } from '@/registries/useRegistrySuggestions';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
-import { REGISTRY_SOURCE_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { useNavigationFocusReturn } from '@/utils/navigation/useNavigationFocusReturn';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { StoreDiscover } from '../StoreDiscover';
+import { STORE_DISCOVER_SECTIONS, StoreDiscover } from '../StoreDiscover';
 import { StoreSearch } from '../StoreSearch';
 import { StoreCatalogShelves } from '../StoreSearchPage';
 import { useStoreFilterFields } from '../catalog/useStoreFilterFields';
@@ -74,9 +73,6 @@ import {
 
 type NavigationHref = Parameters<ReturnType<typeof useRouter>['push']>[0];
 const PRESENTED = { presented: true } as const;
-// Discover presents contributed kinds and destinations, localized through plugin UI and Resources.
-const STORE_DISCOVER_SECTIONS = ['familiesById.storeKinds', ...REGISTRY_SOURCE_PROJECTION_SECTIONS,
-  'familiesById.pluginUi', 'resourcesById'] as const;
 const NO_IDENTITY_ITEMS: readonly StoreDiscoverItem[] = [];
 
 /** The authored job glyph ids, read into the product's one icon family; an unknown id keeps a neutral glyph. */

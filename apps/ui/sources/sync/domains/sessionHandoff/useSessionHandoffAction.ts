@@ -1,15 +1,12 @@
 import * as React from 'react';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
-import { Modal } from '@/modal';
-import { t } from '@/text';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { resolveSessionHandoffSourceMachineId } from './resolveSessionHandoffSourceMachineId';
 import { resolveSessionHandoffUiAvailability } from './resolveSessionHandoffUiAvailability';
 import { runSessionHandoffPickerFlow } from './runSessionHandoffPickerFlow';
-import { probeSessionHandoffSourceReachability } from './probeSessionHandoffSourceReachability';
 
-/** Shared Session header, Info and Inbox entry; probe only at the person's Handoff intent. */
+/** Shared Session header, Info and Inbox entry; opens the handoff sheet directly without a blocking probe. */
 export function useSessionHandoffAction(input: Readonly<{
     sessionId: string;
     session: Session | null;
@@ -29,11 +26,6 @@ export function useSessionHandoffAction(input: Readonly<{
         sessionHandoffFeatureEnabled: input.sessionHandoffFeatureEnabled });
     const run = React.useCallback(async () => {
         if (!availability.available) return null;
-        const reachability = await probeSessionHandoffSourceReachability({ serverId: input.serverId, sourceMachineId });
-        if (reachability === 'unavailable') {
-            Modal.alert(t('sessionHandoff.failure.title'), t('errors.daemonUnavailableBody'));
-            return null;
-        }
         return runSessionHandoffPickerFlow({ execute: input.execute, sessionId: input.sessionId,
             commandBridge,
             sourceMachineId, serverId: input.serverId, placement: input.placement,

@@ -190,8 +190,11 @@ it('replays the stored executable while each guest Action still requires the vie
 });
 
 it('materializes one caller document, retains it across equal inputs, and replaces changed source', async () => {
-    // Observe actual full-document materializations; the builder still runs real logic.
-    const materializations = vi.spyOn(hostedDocument, 'buildHostedHtmlDocument');
+    // Observe actual full-document materializations (async or sync fast path); the builder still runs real logic.
+    const asyncMaterializations = vi.spyOn(hostedDocument, 'buildHostedHtmlDocument');
+    const syncMaterializations = vi.spyOn(hostedDocument, 'tryBuildHostedHtmlDocumentSync');
+    const materializationCount = () => asyncMaterializations.mock.calls.length
+        + syncMaterializations.mock.results.filter(result => result.type === 'return' && result.value !== null).length;
     const runtime: CallerHostedHtmlRuntime = {
         serverIdentityId: 'home-a', accountId: 'account-a', accountEncryptionMode: 'plain', hostOrigin: 'https://app.example.com',
         admittedHostMethods: ['context', 'watchContext'],
@@ -211,7 +214,7 @@ it('materializes one caller document, retains it across equal inputs, and replac
     />;
     const screen = await renderScreen(render());
     const firstFrame = await waitForCallerFrame();
-    expect(materializations).toHaveBeenCalledTimes(1);
+    expect(materializationCount()).toBe(1);
     const document = screen.tree.findByType('BrowserViewFrame').props.document;
     const posted: unknown[] = [];
     const transport = firstFrame.webMessageBridge as Readonly<{
@@ -222,7 +225,7 @@ it('materializes one caller document, retains it across equal inputs, and replac
     await vi.waitFor(() => expect(screen.tree.findAllByType('BrowserViewFrame')).toHaveLength(1));
     expect(screen.tree.findByType('BrowserViewFrame').props.document).toBe(document);
     expect(observations.frames.at(-1)!.html).toBe(firstFrame.html);
-    expect(materializations).toHaveBeenCalledTimes(1);
+    expect(materializationCount()).toBe(1);
     branch = 'next-branch';
     await screen.update(render());
     await vi.waitFor(() => expect(screen.tree.findAllByType('BrowserViewFrame')).toHaveLength(1));
@@ -235,7 +238,7 @@ it('materializes one caller document, retains it across equal inputs, and replac
     source = artifactHtmlBundleFromBodyV1('<main>replacement document</main>');
     await screen.update(render());
     await vi.waitFor(() => expect(observations.frames.at(-1)!.html).toContain('replacement document'));
-    expect(materializations).toHaveBeenCalledTimes(2);
+    expect(materializationCount()).toBe(2);
 });
 
 it('delivers the existing intrinsic height to a replacement presenter without reloading its frame', async () => {
@@ -332,4 +335,37 @@ it('bootstraps caller HTML with the canonical host environment before reveal', a
         translations: {},
     });
     detach();
+});
+
+it('mounts the physical caller frame synchronously without extra loading commits once guest bootstrap is warmed', async () => {
+    const { buildHostedHtmlDocument } = await import('@/components/plugins/hostedWeb/buildHostedHtmlDocument');
+    await buildHostedHtmlDocument(artifactHtmlBundleFromBodyV1('<p>warm</p>'), {
+        identity: { instanceId: 'warm-id', mountNonce: 'warm-nonce' },
+        frameOrigin: 'null',
+        hostOrigin: 'https://app.example.com',
+    });
+    observations.frames.length = 0;
+    let commits = 0;
+    const runtime: CallerHostedHtmlRuntime = {
+        serverIdentityId: 'home-a', accountId: 'account-a', accountEncryptionMode: 'plain', hostOrigin: 'https://app.example.com',
+        admittedHostMethods: ['context', 'watchContext'],
+        createRequestController: () => ({ handleRequest: async () => null, dispose: () => undefined }),
+        lifetime: { isCurrent: () => true, onRetire: () => ({ dispose: () => undefined }) },
+    };
+    const screen = await renderScreen(
+        <React.Profiler id="hosted-html-mount" onRender={() => { commits += 1; }}>
+            <HostedHtmlSurfaceAdapter
+                title="Sync mount" recordRevision="sync-1" approvalSubject="sync-subject"
+                source={artifactHtmlBundleFromBodyV1('<main>Sync ready</main>')}
+                requestedCapabilities={{ hostMethods: ['context'] }}
+                target={{ kind: 'app' }} runtime={runtime} testID="sync-html"
+            />
+        </React.Profiler>,
+    );
+    try {
+        expect(observations.frames.length).toBeGreaterThanOrEqual(1);
+        expect(commits).toBeLessThanOrEqual(2);
+    } finally {
+        await screen.unmount();
+    }
 });

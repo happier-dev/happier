@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 
-import { buildHostedHtmlDocument } from './buildHostedHtmlDocument';
+import { buildHostedHtmlDocument, tryBuildHostedHtmlDocumentSync } from './buildHostedHtmlDocument';
 
 type HostedHtmlDocumentState = Readonly<{ kind: 'loading' }>
     | Readonly<{ kind: 'ready'; document: string }>
@@ -32,12 +32,21 @@ export function useHostedHtmlDocument(
         bundle, bootstrapConfig, isolation: { networkOrigins, network, externalHttpLinks, generatedArtifactNonce, pluginAuthored },
         // eslint-disable-next-line react-hooks/exhaustive-deps -- complete semantic keys retain equivalent immutable inputs.
     }, [bundleKey, configurationKey]);
+    const syncDocument = React.useMemo<HostedHtmlDocumentState | null>(() => {
+        if (request === null) return null;
+        try {
+            const document = tryBuildHostedHtmlDocumentSync(request.bundle, request.bootstrapConfig, request.isolation);
+            return document === null ? null : { kind: 'ready', document };
+        } catch {
+            return { kind: 'error' };
+        }
+    }, [request]);
     const [result, setResult] = React.useState<Readonly<{
         request: typeof request;
         state: HostedHtmlDocumentState;
     }> | null>(null);
     React.useEffect(() => {
-        if (request === null) return;
+        if (request === null || syncDocument !== null) return;
         let current = true;
         void buildHostedHtmlDocument(request.bundle, request.bootstrapConfig, request.isolation).then(document => {
             if (current) setResult({ request, state: { kind: 'ready', document } });
@@ -45,6 +54,6 @@ export function useHostedHtmlDocument(
             if (current) setResult({ request, state: { kind: 'error' } });
         });
         return () => { current = false; };
-    }, [request]);
-    return result?.request === request ? result.state : PENDING_DOCUMENT;
+    }, [request, syncDocument]);
+    return syncDocument ?? (result?.request === request ? result.state : PENDING_DOCUMENT);
 }

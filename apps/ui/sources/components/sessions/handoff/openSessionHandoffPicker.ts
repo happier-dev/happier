@@ -5,8 +5,7 @@ import type {
 import { Modal } from '@/modal';
 import type { BaseModalConfig } from '@/modal/types';
 
-import { SessionHandoffPickerModalEntry } from './SessionHandoffPickerModalEntry';
-import type { SessionHandoffPickerModalProps } from './SessionHandoffPickerModal';
+import { SessionHandoffPickerModal, type SessionHandoffPickerModalProps } from './SessionHandoffPickerModal';
 import type { WorkspaceSyncConflictDetailsResource } from '@/components/workspaces/sync/WorkspaceSyncConflictDetailsView';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import type { ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
@@ -73,7 +72,7 @@ export async function openSessionHandoffPicker(params: Readonly<{
 
         modalId = Modal.show({
             commandBridge: params.commandBridge,
-            component: SessionHandoffPickerModalEntry,
+            component: SessionHandoffPickerModal,
             props: {
                 sessionId: params.sessionId,
                 sourceMachineId: params.sourceMachineId ?? null,

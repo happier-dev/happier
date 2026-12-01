@@ -11,7 +11,16 @@ import { useAdmittedStoreProject } from '@/components/settings/plugins/model/use
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
+import { REGISTRY_SOURCE_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
+
+/** Discover and Store browsing views present contributed kinds, registry sources, plugin UI, and Resources. */
+export const STORE_DISCOVER_SECTIONS = [
+    'familiesById.storeKinds',
+    ...REGISTRY_SOURCE_PROJECTION_SECTIONS,
+    'familiesById.pluginUi',
+    'resourcesById',
+] as const;
 
 /** Discover's single catalog acquisition and held-fact binding; S40-UI owns visual slots. */
 export function StoreDiscover(props: Readonly<{
@@ -46,7 +55,7 @@ export function StoreDiscover(props: Readonly<{
     const complete = !curation.loading && !curation.error && curation.sourceFailures.length === 0;
     return <>
         <PluginSurfaceProjectionDemand accountScope={lifetime?.scope ?? null} enabled={presented} presents="allInstallations"
-            sections={props.sections} />
+            sections={props.sections ?? STORE_DISCOVER_SECTIONS} />
         {props.children({ curation, suggestions, complete, presented })}
     </>;
 }

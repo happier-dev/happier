@@ -548,4 +548,30 @@ describe('useSessionCallerHostedHtmlRuntime', () => {
         const hook = await renderHook(() => useSessionCallerHostedHtmlRuntime('srv_home-a', 'session-a'));
         expect(hook.getCurrent()).toBeNull();
     });
+
+    it('keeps live hosted HTML bridge connected across unrelated pluginUiProjection updates and stabilizes webMessageBridge', async () => {
+        publishSession();
+        const screen = await renderScreen(<CallerSurface runtime={pluginRuntime} value="initial" />);
+        await vi.waitFor(() => expect(screen.findByTestId('physical-caller-frame')).not.toBeNull());
+        const initialFrame = frames.at(-1)!;
+        const initialBridge = initialFrame.webMessageBridge;
+        const guest = readFrame(initialFrame);
+        const sentToGuest: unknown[] = [];
+        const detach = guest.bridge.attachHostMessages(message => { sentToGuest.push(message); });
+        try {
+            await act(async () => {
+                await guest.send({ version: 1, identity: guest.identity, sequence: 1, kind: 'ready', payload: { ready: true } });
+            });
+            sentToGuest.length = 0;
+            await screen.update(<CallerSurface
+                runtime={{ ...pluginRuntime, pluginUiProjection: { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 2 } }}
+                value="updated-projection"
+            />);
+            expect(sentToGuest.some(msg => typeof msg === 'object' && msg !== null && 'kind' in msg && (msg as { kind?: unknown }).kind === 'disconnected')).toBe(false);
+            expect(frames.at(-1)!.webMessageBridge).toBe(initialBridge);
+        } finally {
+            detach();
+            await screen.unmount();
+        }
+    });
 });

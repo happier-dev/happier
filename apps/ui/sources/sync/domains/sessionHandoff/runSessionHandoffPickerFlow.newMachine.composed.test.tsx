@@ -51,8 +51,8 @@ const frontDoor =
 const { createManagedMachineSelectionDraft } =
   await import('@/sync/domains/state/newSessionManagedMachineDraft');
 await import('@/components/settings/machines/managed/managedMachineCreation');
-const { SessionHandoffPickerModalEntry } =
-  await import('@/components/sessions/handoff/SessionHandoffPickerModalEntry');
+const { SessionHandoffPickerModal } =
+  await import('@/components/sessions/handoff/SessionHandoffPickerModal');
 const { SessionHandoffProgressModal: ProgressModal } =
   await import('@/components/sessions/handoff/SessionHandoffProgressModal');
 const { renderScreen, standardCleanup } = await import('@/dev/testkit');
@@ -178,7 +178,7 @@ describe('handoff to a new machine that could not be created', () => {
     // The person picks the preset on the real sheet; its submit hands the flow the sheet's choice and names.
     await vi.waitFor(() =>
       expect(modal.shown[0]?.config.component).toBe(
-        SessionHandoffPickerModalEntry,
+        SessionHandoffPickerModal,
       ),
     );
     const sheet = modal.shown[0]!.config.props as {

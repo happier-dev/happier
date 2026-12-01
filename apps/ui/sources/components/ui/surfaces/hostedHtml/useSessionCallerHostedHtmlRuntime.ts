@@ -41,11 +41,12 @@ export function useSessionCallerHostedHtmlRuntime(
     const execute = React.useMemo(() => createFrontDoorActionExecute(), []);
     const pluginRuntimeRef = React.useRef(pluginRuntime);
     pluginRuntimeRef.current = pluginRuntime;
-    const pluginPhase = pluginRuntime?.phase;
-    const pluginInteractionEnabled = pluginRuntime?.interactionEnabled;
     const pluginServerId = pluginRuntime?.serverId;
     const pluginMachineId = pluginRuntime?.machineId;
-    const pluginUiProjection = pluginRuntime?.pluginUiProjection;
+    const pluginTargetAvailable = pluginRuntime?.phase === 'current'
+        && pluginRuntime.interactionEnabled
+        && (pluginServerId === null || pluginServerId !== undefined && binding !== null && areServerProfileIdentifiersEquivalent(pluginServerId, binding.serverId))
+        && pluginRuntime.pluginUiProjection != null;
     const session = useSessionViewShellSession(sessionId ?? '', serverId);
     const sessionCurrent = sessionId === undefined || session?.access?.capabilities.readTranscript === true;
     const sessionCurrentRef = React.useRef(sessionCurrent);
@@ -88,14 +89,13 @@ export function useSessionCallerHostedHtmlRuntime(
         if (serverIdentityId === null) return null;
         const isCurrent = () => binding.isCurrent() && accountModeRef.current === accountMode
             && sessionCurrentRef.current && surfaceCurrentRef.current?.() !== false;
-        const pluginTargetCurrent = pluginPhase === 'current'
-            && pluginInteractionEnabled
-            && (pluginServerId === null || pluginServerId !== undefined && areServerProfileIdentifiersEquivalent(pluginServerId, binding.serverId))
-            && pluginUiProjection != null;
-        const pluginTarget = pluginTargetCurrent ? {
+        const fallbackProjection = pluginRuntimeRef.current?.pluginUiProjection ?? null;
+        const pluginTarget = pluginTargetAvailable && fallbackProjection !== null ? {
             machineId: pluginMachineId ?? null,
             serverId: pluginServerId ?? null,
-            projection: pluginUiProjection,
+            get projection() {
+                return pluginRuntimeRef.current?.pluginUiProjection ?? fallbackProjection;
+            },
             isCurrent: () => isCurrent()
                 && pluginRuntimeRef.current?.phase === 'current'
                 && pluginRuntimeRef.current.interactionEnabled
@@ -147,6 +147,6 @@ export function useSessionCallerHostedHtmlRuntime(
                 onRetire: binding.onRetire,
             }),
         });
-    }, [accountMode, binding, execute, hostOrigin, pluginPhase, pluginInteractionEnabled, pluginServerId,
-        pluginMachineId, pluginUiProjection, sessionCurrent, sessionId]);
+    }, [accountMode, binding, execute, hostOrigin, pluginTargetAvailable, pluginServerId,
+        pluginMachineId, sessionCurrent, sessionId]);
 }

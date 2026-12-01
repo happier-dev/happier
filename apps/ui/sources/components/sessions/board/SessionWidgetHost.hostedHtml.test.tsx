@@ -730,4 +730,55 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
         expect(consumeTransientActivation).toHaveBeenCalled();
         expect(state.openedExternalUrls).toEqual(['https://example.com/docs']);
     });
+
+    it('memoizes SessionWidgetHost and avoids re-rendering non-widget cards on unrelated parent re-renders', async () => {
+        const declarativeItem = {
+            itemId: 'declarative-memo-1',
+            revision: 'revision-1',
+            state: {
+                kind: 'ready',
+                item: {
+                    v: 1,
+                    title: 'Memo card',
+                    frame: 'card',
+                    height: { mode: 'fixed', size: 'regular' },
+                    source: {
+                        kind: 'declarative',
+                        document: {
+                            version: 1,
+                            root: { type: 'text', value: 'Hello memo' },
+                        },
+                    },
+                },
+            },
+        } satisfies SessionBoardItemProjection;
+        let bodyRenders = 0;
+        function HeaderProbe() {
+            bodyRenders += 1;
+            return null;
+        }
+        const headerAccessory = <HeaderProbe />;
+        function Parent(props: Readonly<{ tick: number }>) {
+            return (
+                <SessionWidgetHost
+                    sessionId="session-1"
+                    serverId="home-a"
+                    session={null}
+                    mountHost="board"
+                    item={declarativeItem}
+                    headerAccessory={headerAccessory}
+                />
+            );
+        }
+        const screen = await renderScreen(<Parent tick={1} />);
+        try {
+            const afterMount = bodyRenders;
+            await screen.update(<Parent tick={2} />);
+            await screen.update(<Parent tick={3} />);
+            // SessionWidgetHostMemo bails out on identical props: zero child re-renders.
+            expect(bodyRenders).toBe(afterMount);
+        } finally {
+            await screen.unmount();
+        }
+    });
 });

@@ -16,11 +16,11 @@ vi.mock('socket.io-client', async original =>
 
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
-const { probeSessionHandoffSourceReachability } = await import('@/sync/domains/sessionHandoff/probeSessionHandoffSourceReachability');
+const { machineRpcWithServerScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
 const { inspectSessionContinuationsOnMachine } = await import('@/sync/ops/sessionContinuationInspection');
 const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');
 const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
-const { useSessionHandoffSourceReachability } = await import('@/sync/domains/sessionHandoff/useSessionHandoffSourceReachability');
+const { useMachinePresenceSummary } = await import('@/sync/domains/machines/reachability/useMachinePresenceSummary');
 const { resolveSessionContinuationDaemonGeneration } = await import('@/components/sessions/agentPicker/resolveSessionAgentContinuationEligibility');
 const { useSessionContinuationInspections } = await import('@/components/sessions/agentPicker/useSessionContinuationInspections');
 const { recordCachedMachineRpcDirectRouteViable } = await import('@/sync/domains/transfers/runtime/transferRouteCache');
@@ -87,8 +87,15 @@ it('reuses the active admitted Machine for concurrent handoff and legacy continu
         batches.length = 0;
         methods.length = 0;
         const selections = Array.from({ length: 18 }, (_, index) => ({ v: 1 as const, agentId: `agent-${index}` }));
+        const probeDescribe = (machineId: string) => machineRpcWithServerScope<unknown, Record<string, never>>({
+            machineId,
+            serverId,
+            method: RPC_METHODS.CAPABILITIES_DESCRIBE,
+            payload: {},
+            timeoutMs: 2_500,
+        }).then(() => 'reachable' as const, () => 'unavailable' as const);
         const [reachability, inspections] = await Promise.all([
-            probeSessionHandoffSourceReachability({ serverId, sourceMachineId: row.id }),
+            probeDescribe(row.id),
             inspectSessionContinuationsOnMachine({ serverId, machineId: row.id, sessionId: 'fanout-session',
                 selections }),
         ]);
@@ -101,7 +108,7 @@ it('reuses the active admitted Machine for concurrent handoff and legacy continu
         expect(methods.filter(method => method === RPC_METHODS.SESSION_CONTINUATION_INSPECT_BATCH)).toHaveLength(2);
         expect(methods.filter(method => method === RPC_METHODS.SESSION_CONTINUATION_INSPECT)).toHaveLength(36);
         describeAvailable = false;
-        await expect(probeSessionHandoffSourceReachability({ serverId, sourceMachineId: row.id })).resolves.toBe('unavailable');
+        await expect(probeDescribe(row.id)).resolves.toBe('unavailable');
         expect(methods.filter(method => method === RPC_METHODS.CAPABILITIES_DESCRIBE)).toHaveLength(3);
         expect(batches).toEqual([]);
         describeAvailable = true;
@@ -121,7 +128,7 @@ it('reuses the active admitted Machine for concurrent handoff and legacy continu
         const hook = await renderHook(() => {
             const source = useSession(session.id, serverId);
             const machine = useMachine(row.id);
-            const availability = useSessionHandoffSourceReachability({ serverId, sourceMachineId: source?.metadata?.machineId });
+            const availability = useMachinePresenceSummary(serverId, source?.metadata?.machineId ?? null);
             const continuation = useSessionContinuationInspections({ sessionId: session.id, demanded: true,
                 machinePresence: 'online', machine: { machineId: row.id, serverId, connectionGeneration: 1,
                     daemonGeneration: resolveSessionContinuationDaemonGeneration(machine) }, targetSelections: selections });

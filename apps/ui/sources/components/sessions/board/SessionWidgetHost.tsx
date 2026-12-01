@@ -299,10 +299,19 @@ function actionLabel(kind: SessionBoardItemActionKind): string {
     }
 }
 
-export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactElement {
+type SessionInstalledWidgetSurfaceProps = Omit<React.ComponentProps<typeof WidgetSurface>, 'appRuntime'>;
+
+/** Isolates AppShell plugin-projection currentness to widget cards so declarative/hostedHtml/walkthrough cards never subscribe. */
+const SessionInstalledWidgetSurface = React.memo(function SessionInstalledWidgetSurface(
+    props: SessionInstalledWidgetSurfaceProps,
+): React.ReactElement {
+    const appRuntime = useAppShellPluginUiProjectionCurrentness();
+    return <WidgetSurface {...props} appRuntime={appRuntime} />;
+});
+
+const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: SessionWidgetHostProps): React.ReactElement {
     const viewerScope = useActiveServerAccountScope();
     const viewerLifetime = useActiveServerAccountScopeLifetime();
-    const appRuntime = useAppShellPluginUiProjectionCurrentness();
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const testID = props.testID ?? `session-board-item-${props.item.itemId}`;
@@ -621,24 +630,25 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
         state,
     ]);
 
+    const { onRemove, onOpenHere, onManagePlugin, onPrepareEncryption } = props;
     const runAction = React.useCallback((kind: SessionBoardItemActionKind | 'openHere' | null) => {
         switch (kind) {
             case 'remove':
-                props.onRemove?.();
+                onRemove?.();
                 return;
             case 'openHere':
-                props.onOpenHere?.();
+                onOpenHere?.();
                 return;
             case 'managePlugin':
-                props.onManagePlugin?.();
+                onManagePlugin?.();
                 return;
             case 'prepareEncryption':
-                props.onPrepareEncryption?.();
+                onPrepareEncryption?.();
                 return;
             case null:
                 return;
         }
-    }, [props]);
+    }, [onManagePlugin, onOpenHere, onPrepareEncryption, onRemove]);
 
     const stateActions = presentation.kind === 'state'
         ? presentation.card.actionKinds.flatMap((kind) => {
@@ -714,6 +724,22 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
         />
     );
 
+    const widgetScope = React.useMemo(
+        () => viewerScope && viewerScope.serverId === props.serverId
+            ? { ...viewerScope, owner: { kind: 'sessionBoard' as const, sessionId: props.sessionId } }
+            : null,
+        [props.serverId, props.sessionId, viewerScope],
+    );
+    const widgetProvidedContext = React.useMemo(
+        () => widgetScope
+            ? readSessionWidgetProvidedContext({ serverId: widgetScope.serverId, sessionId: props.sessionId, session: props.session })
+            : undefined,
+        [props.session, props.sessionId, widgetScope],
+    );
+    const widgetRecordRevision = React.useMemo(
+        () => widgetInstance ? stableJsonStringify(widgetInstance) : null,
+        [widgetInstance],
+    );
     const body = presentation.kind === 'state'
         ? (
             <SurfaceStateCard
@@ -763,18 +789,17 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
                 ? (
                     // The same admission owner checks the exact bound target for
                     // both modes. A reference replaces the body before execution.
-                    viewerScope && viewerScope.serverId === props.serverId ? <WidgetSnapshotCaptureContext.Provider value={definitionFlows.snapshotSlot}><WidgetAboutContext.Provider value={definitionFlows.about ?? null}><WidgetSurface
+                    widgetScope && widgetRecordRevision !== null ? <WidgetSnapshotCaptureContext.Provider value={definitionFlows.snapshotSlot}><WidgetAboutContext.Provider value={definitionFlows.about ?? null}><SessionInstalledWidgetSurface
                         testID={testID}
-                        scope={{ ...viewerScope, owner: { kind: 'sessionBoard', sessionId: props.sessionId } }}
-                        providedContext={readSessionWidgetProvidedContext({ serverId: viewerScope.serverId, sessionId: props.sessionId, session: props.session })}
+                        scope={widgetScope}
+                        providedContext={widgetProvidedContext}
                         instance={state.item.source.instance}
                         descriptor={widgetDescriptor}
                         // Presentation-only native height revisions do not change this configured executable.
-                        recordRevision={stableJsonStringify(state.item.source.instance)}
+                        recordRevision={widgetRecordRevision}
                         // The embedded plugin presentation describes the actual
                         // host composition, not persisted outer card chrome.
                         presentation={embeddedPresentation}
-                        appRuntime={appRuntime}
                         {...(configuredReference ? { reference: runningElsewhere } : {})}
                         onIntrinsicHeightChange={onReportIntrinsicHeight}
                         {...(props.onManagePlugin ? { onManagePlugin: props.onManagePlugin } : {})}
@@ -1000,6 +1025,10 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
               */}
         </View>
     );
+});
+
+export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactElement {
+    return <SessionWidgetHostMemo {...props} />;
 }
 
 /** The widget's mark in the frame header: what kind of thing it is, by its source. */

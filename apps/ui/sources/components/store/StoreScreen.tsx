@@ -58,26 +58,36 @@ export const StoreScreen = React.memo(function StoreScreen() {
   const catalogSourceId = params.catalogSource === undefined ? undefined
     : typeof params.catalogSource === 'string' && params.catalogSource.trim() ? params.catalogSource : null;
   let page: React.ReactElement;
-  if (discover) page = <StoreDiscoverPage project={project} storeRoot={view === undefined} />;
-  else if (view === 'kind' && params.kind === 'software')
+  let hasOwnProjectionDemand = false;
+  if (discover) {
+    page = <StoreDiscoverPage project={project} storeRoot={view === undefined} />;
+    hasOwnProjectionDemand = true;
+  } else if (view === 'kind' && params.kind === 'software')
     page = <LazyStoreSoftwarePage presented={focused} />;
   else if (view === 'kind' && typeof params.kind === 'string' && (params.kind === 'app' || !isDirectoryKind(params.kind) && params.kind !== 'plugin'))
     page = <StoreKindSurface kind={params.kind} mode="browse" presented={focused} />;
-  else if (view === 'kind' && isDirectoryKind(params.kind))
+  else if (view === 'kind' && isDirectoryKind(params.kind)) {
     page = <LazyStoreKindPage kind={params.kind} presented={focused} />;
-  else if (view === 'search') page = <LazyStoreSearchPage presented={focused} />;
+    hasOwnProjectionDemand = true;
+  } else if (view === 'search') {
+    page = <LazyStoreSearchPage presented={focused} />;
+    hasOwnProjectionDemand = true;
   // Installed is every kind Happier manages (S50-UI); Settings → Plugins keeps the plugin-only list.
-  else if (view === 'installed') page = <LazyInstalledPage projectKey={project?.projectKey ?? null} />;
+  } else if (view === 'installed') page = <LazyInstalledPage projectKey={project?.projectKey ?? null} />;
   else if (view === 'updates') page = <LazyStoreUpdatesScreen />;
-  else if (view === 'jobs') page = <StoreJobsPage />;
-  else if (view === 'job' && typeof params.job === 'string')
+  else if (view === 'jobs') {
+    page = <StoreJobsPage />;
+    hasOwnProjectionDemand = true;
+  } else if (view === 'job' && typeof params.job === 'string') {
     page = <StoreJobPage jobId={params.job} catalogSourceId={catalogSourceId} />;
-  else if (view === 'category' && typeof params.category === 'string')
+    hasOwnProjectionDemand = true;
+  } else if (view === 'category' && typeof params.category === 'string') {
     page = <StoreCategoryPage categoryId={params.category} catalogSourceId={catalogSourceId} />;
-  else page = <LazyPluginSettingsHomeScreen />;
+    hasOwnProjectionDemand = true;
+  } else page = <LazyPluginSettingsHomeScreen />;
 
   return <>
-    {discover ? null : <PluginSurfaceProjectionDemand accountScope={accountScope} enabled={focused} />}
+    {hasOwnProjectionDemand ? null : <PluginSurfaceProjectionDemand accountScope={accountScope} enabled={focused} />}
     <StoreMachineSelectionProvider presented={focused} accountScope={accountScope}>
       {discover ? page : <React.Suspense fallback={<SkeletonRows rows={5} accessibilityLabel={t('common.loading')} />}>{page}</React.Suspense>}
     </StoreMachineSelectionProvider>

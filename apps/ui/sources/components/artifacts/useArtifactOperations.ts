@@ -57,11 +57,22 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
             kindLabel: artifactKindLabel(classifyArtifactViewKind(artifact)), scope,
             name, linkPath: artifactViewRoute(artifact.id), ...(anchor ? { anchor } : {}) });
     };
+    const openHistory = (target: DecryptedArtifact, acceptedVersions?: ReadonlySet<number>) => {
+        const targetCanRead = target.isDecrypted !== false;
+        const targetCanEdit = targetCanRead && readArtifactAccessCapabilities(target.access).canEdit;
+        if (targetCanRead && client) showArtifactHistorySheet({
+            artifactId: target.id,
+            name: target.title || t('artifacts.untitled'),
+            canRestore: targetCanEdit,
+            commandBridge,
+            client,
+            currentArtifact: target,
+            ...(acceptedVersions ? { acceptedVersions } : {}),
+        });
+    };
     /** `acceptedVersions`: the versions accepted suggestions made, when the caller reads the Doc's threads. */
     const history = (acceptedVersions?: ReadonlySet<number>) => {
-        if (artifact && canRead && client) showArtifactHistorySheet({ artifactId: artifact.id, name, canRestore: canEdit, commandBridge,
-            client, currentArtifact: artifact,
-            ...(acceptedVersions ? { acceptedVersions } : {}) });
+        if (artifact) openHistory(artifact, acceptedVersions);
     };
     const readRemovalArtifact = async (target: DecryptedArtifact): Promise<DecryptedArtifact | null> => {
         if (!scope) return null;
@@ -71,7 +82,7 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
     };
     const prepareRemoval = async (target: DecryptedArtifact): Promise<DecryptedArtifact | null> =>
         target.bodyVersion === undefined ? readRemovalArtifact(target) : target;
-    const removeArtifact = async (artifact: DecryptedArtifact, presentFailure = true): Promise<ActionExecuteResult | null> => {
+    const removeArtifact = async (artifact: DecryptedArtifact, presentFailure = true, notifyDeleted = true): Promise<ActionExecuteResult | null> => {
         if (artifact.isDecrypted === false || !readArtifactAccessCapabilities(artifact.access).canManage || deleting) return null;
         const header = artifact.rawHeader ?? artifact.header ?? {};
         const name = artifact.title || t('artifacts.untitled');
@@ -116,8 +127,10 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
                 if (presentFailure) alertActionFailure(presentArtifactActionFailure(outcome.failure, t('artifacts.deleteError')));
                 return { ...outcome.failure, ok: false, error: outcome.failure.error ?? outcome.failure.code, errorCode: outcome.failure.code };
             }
-            if (onDeleted) onDeleted(artifact.id);
-            else router.replace('/artifacts');
+            if (notifyDeleted) {
+                if (onDeleted) onDeleted(artifact.id);
+                else router.replace('/artifacts');
+            }
             return { ok: true, result: outcome.value };
         } catch (error) {
             if (presentFailure && mounted.isCurrent()) Modal.alert(resolveActionExecutionFailureTitle(error, t('common.error')), resolveActionExecutionErrorMessage(error, t('artifacts.deleteError')));
@@ -127,5 +140,5 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
         }
     };
     const remove = async () => artifact ? removeArtifact(artifact) : null;
-    return { canRead, canEdit, canManage, canShare, deleting, share, history, remove, removeArtifact, prepareRemoval, approval: mounted.approval };
+    return { canRead, canEdit, canManage, canShare, deleting, share, history, openHistory, remove, removeArtifact, prepareRemoval, approval: mounted.approval };
 }

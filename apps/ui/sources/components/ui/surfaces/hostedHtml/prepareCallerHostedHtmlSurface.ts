@@ -41,11 +41,11 @@ export type PreparedCallerHostedHtmlSurface =
  * This adapter validates the caller ceiling. The physical frame's shared
  * document owner resolves local assets and builds the only rendered shell.
  */
-export async function prepareCallerHostedHtmlSurface(input: Readonly<{
+export function prepareCallerHostedHtmlSurface(input: Readonly<{
     source: unknown;
     requestedCapabilities?: unknown;
     admittedHostMethods: readonly PluginUiHostMethodV1[];
-}>): Promise<PreparedCallerHostedHtmlSurface> {
+}>): PreparedCallerHostedHtmlSurface {
     const source = PluginHostedHtmlSourceV1Schema.safeParse(input.source);
     if (!source.success) return Object.freeze({ kind: 'rejected', code: 'source_invalid' });
     const admission = admitCallerAuthoredUiSurfaceCapabilitiesV1({

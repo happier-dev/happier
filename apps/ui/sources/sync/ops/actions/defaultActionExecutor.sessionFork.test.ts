@@ -943,7 +943,7 @@ describe('default Action executor Session lifecycle contracts', () => {
 
   it('blocks the picker before handoff and settles an app-claimed approval when destination review is missing', async () => {
     const { runSessionHandoffPickerFlow } = await import('@/sync/domains/sessionHandoff/runSessionHandoffPickerFlow');
-    const { SessionHandoffPickerModalEntry } = await import('@/components/sessions/handoff/SessionHandoffPickerModalEntry');
+    const { SessionHandoffPickerModal } = await import('@/components/sessions/handoff/SessionHandoffPickerModal');
     installSession();
     const app = executor();
     const policy = { v: 1 as const, selection: 'git_worktree' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
@@ -956,7 +956,7 @@ describe('default Action executor Session lifecycle contracts', () => {
     const handoff = runSessionHandoffPickerFlow({
       execute: app.execute, sessionId: 'sess_parent', sourceMachineId: 'machine_1', serverId, placement: 'session_info',
     });
-    const picker = vi.mocked(Modal.show).mock.calls.find(([config]) => config.component === SessionHandoffPickerModalEntry)?.[0];
+    const picker = vi.mocked(Modal.show).mock.calls.find(([config]) => config.component === SessionHandoffPickerModal)?.[0];
     if (!picker?.props) throw new Error('Expected the Session handoff picker');
     const { onResolve } = picker.props as { onResolve: (value: SessionHandoffPickerResult | null) => void };
     onResolve(selection);

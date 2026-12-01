@@ -8,7 +8,7 @@ import { Modal } from '@/modal';
 import { storage } from '@/sync/domains/state/storageStore';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { SessionHandoffPickerResult } from '@/components/sessions/handoff/openSessionHandoffPicker';
-import { SessionHandoffPickerModalEntry } from '@/components/sessions/handoff/SessionHandoffPickerModalEntry';
+import { SessionHandoffPickerModal } from '@/components/sessions/handoff/SessionHandoffPickerModal';
 import { SessionHandoffProgressModal } from '@/components/sessions/handoff/SessionHandoffProgressModal';
 import { resolveSessionHandoffUiAvailability } from './resolveSessionHandoffUiAvailability';
 import { runSessionHandoffPickerFlow } from './runSessionHandoffPickerFlow';
@@ -35,7 +35,7 @@ const completed = (workspace: Readonly<{ kind: 'none' } | { kind: 'relationship'
 function pickerConfig() {
     const config = vi.mocked(Modal.show).mock.calls[0]?.[0];
     const props: unknown = config?.props;
-    if (!config || config.component !== SessionHandoffPickerModalEntry || !props || typeof props !== 'object'
+    if (!config || config.component !== SessionHandoffPickerModal || !props || typeof props !== 'object'
         || !('onResolve' in props) || typeof props.onResolve !== 'function') {
         throw new Error('Expected the real handoff picker at the native Modal boundary');
     }
@@ -178,6 +178,6 @@ describe('available session handoff entry', () => {
         expect(Modal.confirm).not.toHaveBeenCalled();
         expect(Modal.alert).not.toHaveBeenCalled();
         expect(vi.mocked(Modal.show).mock.calls.map(([config]) => config.component))
-            .toEqual([SessionHandoffPickerModalEntry, SessionHandoffProgressModal]);
+            .toEqual([SessionHandoffPickerModal, SessionHandoffProgressModal]);
     });
 });

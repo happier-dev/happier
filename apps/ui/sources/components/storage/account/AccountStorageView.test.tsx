@@ -1041,4 +1041,44 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
       await disconnect();
     }
   });
+
+  it('hoists mounted action executors once per page and coalesces bulk cleanup inventory refreshes', async () => {
+    const frontDoor = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+    const executorSpy = vi.spyOn(frontDoor, 'createFrontDoorActionExecute');
+    const pageWithThreeRemovableFiles = [
+      ...PAGE_1,
+      { ...file(BLOB3, 'discussion-2', 'message-3', 18_600_000), viewerMayRemove: true },
+      { ...file(BLOB4, 'discussion-3', 'message-4', 12_000_000), viewerMayRemove: true },
+      { ...file(BLOB5, 'discussion-2', 'message-3', 2_000_000), viewerMayRemove: false },
+    ];
+    const disconnect = await serve(null, { pages: [pageWithThreeRemovableFiles, []] });
+    const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId('storage:collection:stage')).not.toBeNull());
+      await layOut(screen, 'storage:collection:stage');
+      await vi.waitFor(() => expect(itemOrder(screen)).toContain(`discussionAttachments-${BLOB4}`));
+      // Hoisted once per page (3 item-command hooks + page read hooks), O(1) independent of row count (was 69 before hoisting).
+      expect(executorSpy.mock.calls.length).toBeLessThanOrEqual(25);
+
+      const collection = screen.findAll(node => node.props.testID === 'storage:collection' && node.props.model).at(0)!;
+      const store = collection.props.selection.multiple.store;
+      await act(async () => {
+        store.setSelectedKeys([
+          `discussionAttachments-${BLOB}`,
+          `discussionAttachments-${BLOB3}`,
+          `discussionAttachments-${BLOB4}`,
+        ]);
+      });
+      inventoryReads.length = 0;
+      const bar = screen.findAll(node => node.props.testID === 'storage:selection' && node.props.actions).at(0)!;
+      await act(async () => { bar.props.actions.find((action: { id: string }) => action.id === 'remove').onPress(); });
+      await vi.waitFor(() => expect(mutations.filter(request => request.path.includes('/attachments/'))).toHaveLength(3));
+      await vi.waitFor(() => expect(inventoryReads.length).toBeGreaterThanOrEqual(1));
+      // Bulk cleanup coalesces K item removals into 1 storage.inventory.read refresh.
+      expect(inventoryReads).toHaveLength(1);
+    } finally {
+      await screen.unmount();
+      await disconnect();
+    }
+  });
 });
