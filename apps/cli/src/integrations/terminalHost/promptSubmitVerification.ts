@@ -39,7 +39,7 @@ export function resolveTerminalPromptSubmissionFailure<
     duplicateRisk: TerminalInjectionDuplicateRisk;
   }>,
 >(failure: Failure): Readonly<{
-  reason: TerminalPromptSubmissionFailureReason;
+  reason: Failure['reason'];
   phase: Failure['phase'];
   duplicateRisk: Failure['duplicateRisk'];
   recoverable: boolean;
