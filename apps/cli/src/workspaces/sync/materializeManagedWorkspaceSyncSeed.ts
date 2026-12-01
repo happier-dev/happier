@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { mkdtemp, open, realpath, rm } from 'node:fs/promises';
+import { lstat, mkdtemp, open, realpath, rm, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { text as readStreamText } from 'node:stream/consumers';
 import { pipeline } from 'node:stream/promises';
 import { Header, Pack, ReadEntry, create as createTar } from 'tar';
+import { withPinnedDirectory } from '@/utils/fs/unixPinnedPath';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
@@ -38,15 +39,84 @@ function isContainedRealpath(canonicalRoot: string, candidate: string): boolean 
   return candidate === canonicalRoot || candidate.startsWith(`${canonicalRoot}${sep}`);
 }
 
+async function waitForReadEntryDrain(readEntry: ReadEntry, signal: AbortSignal): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const onDrain = () => { cleanup(); resolve(); };
+    const onError = (err: unknown) => { cleanup(); reject(err); };
+    const onAbort = () => { cleanup(); reject(signal.reason ?? new Error('Aborted')); };
+    const cleanup = () => {
+      readEntry.off('drain', onDrain);
+      readEntry.off('error', onError);
+      signal.removeEventListener('abort', onAbort);
+    };
+    readEntry.once('drain', onDrain);
+    readEntry.once('error', onError);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function readExactVerifiedFileBytes(
+  handle: FileHandle,
+  entry: Readonly<{ relativePath: string; sizeBytes: number; digest: string }>,
+  signal: AbortSignal,
+): Promise<Buffer> {
+  const stat = await handle.stat();
+  if (!stat.isFile()) {
+    throw new Error(`Workspace transfer entry is no longer a regular file: ${entry.relativePath}`);
+  }
+  if (process.platform !== 'win32' && stat.nlink !== 1) {
+    throw new Error(`Workspace transfer file has disallowed hardlink: ${entry.relativePath}`);
+  }
+  if (stat.size !== entry.sizeBytes) {
+    throw new Error(`Workspace transfer file size changed while streaming: ${entry.relativePath}`);
+  }
+  const buffer = Buffer.allocUnsafe(entry.sizeBytes);
+  let offset = 0;
+  while (offset < entry.sizeBytes) {
+    signal.throwIfAborted();
+    const { bytesRead } = await handle.read(buffer, offset, entry.sizeBytes - offset, offset);
+    if (bytesRead === 0) break;
+    offset += bytesRead;
+  }
+  const probe = Buffer.allocUnsafe(1);
+  const trailing = await handle.read(probe, 0, 1, offset);
+  if (offset !== entry.sizeBytes || trailing.bytesRead > 0) {
+    throw new Error(`Workspace transfer file size changed while streaming: ${entry.relativePath}`);
+  }
+  const actualDigest = `sha256:${createHash('sha256').update(buffer).digest('hex')}`;
+  if (actualDigest !== entry.digest) {
+    throw new Error(`Workspace transfer file digest changed while streaming: ${entry.relativePath}`);
+  }
+  return buffer;
+}
+
+async function assertNoSymlinkAncestors(hostRoot: string, relativePath: string): Promise<void> {
+  const segments = relativePath.split('/').filter(Boolean);
+  let current = hostRoot;
+  for (let i = 0; i < segments.length - 1; i++) {
+    current = join(current, segments[i]!);
+    const stat = await lstat(current);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new Error(`Workspace transfer path escapes target: ${relativePath}`);
+    }
+  }
+}
+
 /**
  * Streams ONLY the validated manifest entries into a tar Pack without passing
- * string paths to `tar` (preventing `@archive` expansion and host traversal)
- * and binds every streamed file byte-for-byte to its manifest size and sha256.
+ * string paths to `tar` (preventing `@archive` expansion and host traversal).
+ * Every regular file is opened under root containment (fd-pinned per-component
+ * `O_NOFOLLOW` via `withPinnedDirectory` on Linux; ancestor `lstat` + `realpath`
+ * + `O_NOFOLLOW` on macOS/Windows) and its exact `sizeBytes` + `sha256` digest
+ * are verified BEFORE a single byte is written to `pack` or the guest channel.
+ * A unique completion sentinel entry is emitted last so mid-stream errors can
+ * never publish a partial target tree.
  */
 function createManifestBoundTarStream(input: Readonly<{
   hostRoot: string;
   manifest: WorkspaceManifest;
   useGzip: boolean;
+  completionSentinel: string;
   signal: AbortSignal;
 }>): Readable {
   const pack = new Pack({
@@ -55,11 +125,10 @@ function createManifestBoundTarStream(input: Readonly<{
     ...(input.useGzip ? { gzip: { level: 1 } } : {}),
   });
 
-  const produce = async () => {
-    const canonicalHostRoot = await realpath(input.hostRoot);
-    const chunk = Buffer.allocUnsafe(64 * 1024);
-    const openFlags = constants.O_RDONLY | (typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0);
-
+  const emitEntries = async (
+    canonicalHostRoot: string,
+    readFileBytes: (entry: Extract<WorkspaceManifest['entries'][number], { kind: 'file' }>, entryPath: string) => Promise<Buffer>,
+  ) => {
     for (const entry of input.manifest.entries) {
       input.signal.throwIfAborted();
       const entryPath = resolveContainedWorkspaceMaterializationPath({
@@ -97,64 +166,74 @@ function createManifestBoundTarStream(input: Readonly<{
         continue;
       }
 
+      const verifiedBytes = await readFileBytes(entry, entryPath);
+      input.signal.throwIfAborted();
+      const readEntry = new ReadEntry(new Header({
+        path: entry.relativePath,
+        type: 'File',
+        mode: entry.executable ? 0o755 : 0o644,
+        size: verifiedBytes.length,
+      }));
+      pack.add(readEntry);
+      for (let offset = 0; offset < verifiedBytes.length; offset += 64 * 1024) {
+        input.signal.throwIfAborted();
+        const slice = verifiedBytes.subarray(offset, Math.min(offset + 64 * 1024, verifiedBytes.length));
+        if (!readEntry.write(slice)) {
+          await waitForReadEntryDrain(readEntry, input.signal);
+        }
+      }
+      readEntry.end();
+    }
+
+    // Emit the completion sentinel ONLY after every manifest entry has been
+    // verified and queued. The guest refuses to publish without this sentinel.
+    const sentinelEntry = new ReadEntry(new Header({
+      path: input.completionSentinel,
+      type: 'File',
+      mode: 0o600,
+      size: 0,
+    }));
+    pack.add(sentinelEntry);
+    sentinelEntry.end();
+    pack.end();
+  };
+
+  const produce = async () => {
+    const canonicalHostRoot = await realpath(input.hostRoot);
+    if (process.platform === 'linux') {
+      await withPinnedDirectory(canonicalHostRoot, async (pinnedRoot) => {
+        await emitEntries(canonicalHostRoot, (entry) =>
+          pinnedRoot.withEntry(entry.relativePath, false, false, async (entryHandle, pinnedPath) => {
+            const stat = await entryHandle.stat();
+            if (!stat.isFile()) {
+              throw new Error(`Workspace transfer entry is no longer a regular file: ${entry.relativePath}`);
+            }
+            const readable = await open(pinnedPath, constants.O_RDONLY | constants.O_NONBLOCK);
+            try {
+              return await readExactVerifiedFileBytes(readable, entry, input.signal);
+            } finally {
+              await readable.close();
+            }
+          }),
+        );
+      });
+      return;
+    }
+
+    const openFlags = constants.O_RDONLY | (typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0);
+    await emitEntries(canonicalHostRoot, async (entry, entryPath) => {
+      await assertNoSymlinkAncestors(input.hostRoot, entry.relativePath);
       const parentReal = await realpath(dirname(entryPath));
       if (!isContainedRealpath(canonicalHostRoot, parentReal)) {
         throw new Error(`Workspace transfer path escapes target: ${entry.relativePath}`);
       }
       const handle = await open(entryPath, openFlags);
       try {
-        const stat = await handle.stat();
-        if (!stat.isFile()) {
-          throw new Error(`Workspace transfer entry is no longer a regular file: ${entry.relativePath}`);
-        }
-        if (stat.size !== entry.sizeBytes) {
-          throw new Error(`Workspace transfer file size changed while streaming: ${entry.relativePath}`);
-        }
-        const readEntry = new ReadEntry(new Header({
-          path: entry.relativePath,
-          type: 'File',
-          mode: entry.executable ? 0o755 : 0o644,
-          size: entry.sizeBytes,
-        }));
-        pack.add(readEntry);
-        const hash = createHash('sha256');
-        let totalBytes = 0;
-        for (let position = 0; ;) {
-          input.signal.throwIfAborted();
-          const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
-          if (bytesRead === 0) break;
-          totalBytes += bytesRead;
-          if (totalBytes > entry.sizeBytes) {
-            throw new Error(`Workspace transfer file grew while streaming: ${entry.relativePath}`);
-          }
-          const slice = Buffer.from(chunk.subarray(0, bytesRead));
-          hash.update(slice);
-          if (!readEntry.write(slice)) {
-            await new Promise<void>((resolve, reject) => {
-              const onDrain = () => { cleanup(); resolve(); };
-              const onError = (err: unknown) => { cleanup(); reject(err); };
-              const onAbort = () => { cleanup(); reject(input.signal.reason ?? new Error('Aborted')); };
-              const cleanup = () => {
-                readEntry.off('drain', onDrain);
-                readEntry.off('error', onError);
-                input.signal.removeEventListener('abort', onAbort);
-              };
-              readEntry.once('drain', onDrain);
-              readEntry.once('error', onError);
-              input.signal.addEventListener('abort', onAbort, { once: true });
-            });
-          }
-          position += bytesRead;
-        }
-        if (totalBytes !== entry.sizeBytes || `sha256:${hash.digest('hex')}` !== entry.digest) {
-          throw new Error(`Workspace transfer file digest changed while streaming: ${entry.relativePath}`);
-        }
-        readEntry.end();
+        return await readExactVerifiedFileBytes(handle, entry, input.signal);
       } finally {
         await handle.close();
       }
-    }
-    pack.end();
+    });
   };
 
   void produce().catch(error => {
@@ -279,10 +358,15 @@ export async function materializeManagedWorkspaceSyncSeed(input: Readonly<{
       stagedTarget = posix.join(targetParent, `.happier-project-${randomUUID()}`);
       const stage = q(stagedTarget);
       const target = q(targetPath);
+      const completionSentinel = stagedSource ? undefined : `.happier-seed-complete-${randomUUID()}`;
+      const sentinelCheck = completionSentinel
+        ? `test -f ${q(posix.join(stagedTarget, completionSentinel))}; rm -f ${q(posix.join(stagedTarget, completionSentinel))}`
+        : undefined;
       const unpack = [
         `set -eu; umask 077; mkdir -p ${q(targetParent)}; mkdir ${stage}`,
         `cleanup() { rm -rf ${stage}; }; trap cleanup EXIT; trap 'exit 1' HUP INT TERM`,
         `tar --no-same-owner ${tarFlag} - -C ${stage}; chmod 700 ${stage}`,
+        ...(sentinelCheck ? [sentinelCheck] : []),
         `if [ -d ${target} ]; then rmdir ${target} || exit 1; fi; mv ${stage} ${target}`,
         `trap - EXIT; printf 'published\n'`,
       ].join('\n');
@@ -300,6 +384,7 @@ export async function materializeManagedWorkspaceSyncSeed(input: Readonly<{
               hostRoot,
               manifest,
               useGzip,
+              completionSentinel: completionSentinel!,
               signal: input.signal,
             });
         const [reply] = await Promise.all([readStreamText(channel), pipeline(archive, channel, { signal: input.signal })]);

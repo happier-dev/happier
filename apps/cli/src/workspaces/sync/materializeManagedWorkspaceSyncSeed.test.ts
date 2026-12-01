@@ -186,25 +186,25 @@ describe.skipIf(process.platform === 'win32')('managed target workspace seed', (
     await expect(lstat(f.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('aborts publication without exposing mutated bytes if a manifest file changes on disk before streaming', async () => {
+  it('aborts publication without transmitting mutated bytes over the guest channel if a manifest file changes on disk before streaming', async () => {
     const f = await fixture();
     const targetFile = join(f.source, 'mutable.txt');
     await writeFile(targetFile, 'original');
-    const target = {
+    const { writeFileSync } = await import('node:fs');
+    const capturedWireBytes: Buffer[] = [];
+    const deterministicTarget = {
       ...f.target,
       openChannel: (argv: readonly string[], signal: AbortSignal) => {
         // Mutate same-size bytes after manifest build, right before streaming begins.
-        void writeFile(targetFile, 'tampered');
-        return f.target.openChannel(argv, signal);
-      },
-    };
-    // Ensure mutation completes deterministically before streaming reads the file.
-    const { writeFileSync } = await import('node:fs');
-    const deterministicTarget = {
-      ...target,
-      openChannel: (argv: readonly string[], signal: AbortSignal) => {
         writeFileSync(targetFile, 'tampered');
-        return f.target.openChannel(argv, signal);
+        const inner = f.target.openChannel(argv, signal);
+        const origWrite = inner.write.bind(inner);
+        inner.write = ((chunk: unknown, ...rest: unknown[]) => {
+          if (Buffer.isBuffer(chunk)) capturedWireBytes.push(Buffer.from(chunk));
+          else if (chunk instanceof Uint8Array) capturedWireBytes.push(Buffer.from(chunk));
+          return (origWrite as (...args: unknown[]) => boolean)(chunk, ...rest);
+        }) as typeof inner.write;
+        return inner;
       },
     };
     const failure = await materializeManagedWorkspaceSyncSeed({
@@ -216,6 +216,76 @@ describe.skipIf(process.platform === 'win32')('managed target workspace seed', (
     }).catch(error => error);
     expect(failure).toMatchObject({ code: 'project_files_copy_failed' });
     await expect(lstat(f.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(Buffer.concat(capturedWireBytes).toString('utf8')).not.toContain('tampered');
+  });
+
+  it('aborts without transmitting bytes if a parent directory is swapped with a symlink after manifest build', async () => {
+    const f = await fixture();
+    const subDir = join(f.source, 'sub');
+    const outsideDir = join(f.root, 'outside-swap');
+    await mkdir(subDir);
+    await mkdir(outsideDir);
+    await writeFile(join(subDir, 'data.txt'), 'original');
+    await writeFile(join(outsideDir, 'data.txt'), 'outside!');
+    const { renameSync, symlinkSync } = await import('node:fs');
+    const capturedWireBytes: Buffer[] = [];
+    const swapTarget = {
+      ...f.target,
+      openChannel: (argv: readonly string[], signal: AbortSignal) => {
+        renameSync(subDir, join(f.root, 'sub-moved'));
+        symlinkSync(outsideDir, subDir);
+        const inner = f.target.openChannel(argv, signal);
+        const origWrite = inner.write.bind(inner);
+        inner.write = ((chunk: unknown, ...rest: unknown[]) => {
+          if (Buffer.isBuffer(chunk)) capturedWireBytes.push(Buffer.from(chunk));
+          else if (chunk instanceof Uint8Array) capturedWireBytes.push(Buffer.from(chunk));
+          return (origWrite as (...args: unknown[]) => boolean)(chunk, ...rest);
+        }) as typeof inner.write;
+        return inner;
+      },
+    };
+    const failure = await materializeManagedWorkspaceSyncSeed({
+      ...f,
+      target: swapTarget,
+      sourcePath: f.source,
+      activeServerDir: f.root,
+      registry: createScmBackendRegistry([]),
+    }).catch(error => error);
+    expect(failure).toMatchObject({ code: 'project_files_copy_failed' });
+    await expect(lstat(f.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(Buffer.concat(capturedWireBytes).toString('utf8')).not.toContain('outside!');
+  });
+
+  it('refuses a hardlinked file without transmitting its bytes over the guest channel', async () => {
+    const f = await fixture();
+    const outsideSecret = join(f.root, 'outside-hardlink-secret.txt');
+    await writeFile(outsideSecret, 'HARDLINK_SECRET_BYTES');
+    const { linkSync } = await import('node:fs');
+    linkSync(outsideSecret, join(f.source, 'hardlink.txt'));
+    const capturedWireBytes: Buffer[] = [];
+    const wireTarget = {
+      ...f.target,
+      openChannel: (argv: readonly string[], signal: AbortSignal) => {
+        const inner = f.target.openChannel(argv, signal);
+        const origWrite = inner.write.bind(inner);
+        inner.write = ((chunk: unknown, ...rest: unknown[]) => {
+          if (Buffer.isBuffer(chunk)) capturedWireBytes.push(Buffer.from(chunk));
+          else if (chunk instanceof Uint8Array) capturedWireBytes.push(Buffer.from(chunk));
+          return (origWrite as (...args: unknown[]) => boolean)(chunk, ...rest);
+        }) as typeof inner.write;
+        return inner;
+      },
+    };
+    const failure = await materializeManagedWorkspaceSyncSeed({
+      ...f,
+      target: wireTarget,
+      sourcePath: f.source,
+      activeServerDir: f.root,
+      registry: createScmBackendRegistry([]),
+    }).catch(error => error);
+    expect(failure).toMatchObject({ code: 'project_files_copy_failed' });
+    await expect(lstat(f.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(Buffer.concat(capturedWireBytes).toString('utf8')).not.toContain('HARDLINK_SECRET_BYTES');
   });
 
   it('cleans a staged guest seed when its caller cancels before publication', async () => {
