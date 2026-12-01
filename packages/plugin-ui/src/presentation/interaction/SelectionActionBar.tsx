@@ -383,7 +383,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
   );
   const countFace = (labels: 'shown' | 'hidden', testID?: string) => (
     <>
-      <Text testID={testID} accessibilityLabel={chip ? undefined : presented.labelAccessibilityLabel} numberOfLines={1} tabularNumbers
+      <Text testID={testID} accessibilityLabel={chip ? undefined : presented.labelAccessibilityLabel ?? presented.label} numberOfLines={1} tabularNumbers
         style={{ ...countTextStyle, color: foreground }}>{countText(labels)}</Text>
       {chip ? props.host.renderGlyph('expand', foreground, CHEVRON_SIZE) : null}
     </>

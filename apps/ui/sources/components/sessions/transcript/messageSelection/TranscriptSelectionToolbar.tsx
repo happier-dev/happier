@@ -185,12 +185,13 @@ export function TranscriptSelectionToolbar(props: Readonly<{
                 testID="transcript-selection-toolbar"
                 label={t('transcript.selection.selectedCount', { count: state.count })}
                 count={state.count}
-                selectAll={{
+                // Select all lives with the count while some selectable message is still unselected.
+                {...(selectedMessages.length < props.selectableMessagesInOrder.length ? { selectAll: {
                     testID: 'transcript-selection-select-all',
                     label: t('transcript.selection.selectAll'),
-                    shortcutCommandId: 'transcript.selection.selectAll',
+                    shortcutCommandId: 'transcript.selection.selectAll' as const,
                     onPress: () => actions.selectAll(props.selectableMessagesInOrder.map((message) => message.id)),
-                }}
+                } } : {})}
                 labelTestID="transcript-selection-toolbar-count"
                 status={status}
                 statusTestID={copySucceeded ? 'transcript-selection-copy-feedback' : 'transcript-selection-unavailable'}

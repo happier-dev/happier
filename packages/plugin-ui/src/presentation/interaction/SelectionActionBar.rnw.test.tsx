@@ -448,6 +448,18 @@ describe('HappierSelectionActionBar count chip', () => {
       mounted.unmount();
     }
   });
+
+  it('names a plain-text count by its label, as the Select all chip is, so a glyph-mode "2" still says what it counts', () => {
+    const mounted = mountThroughReactNativeWeb(
+      <HappierSelectionActionBar visible label="2 messages selected" count={2} labelTestID="count" actions={actions(() => {})}
+        dismiss={{ label: 'Clear selection', onPress: () => {} }} colors={COLORS} host={host} reducedMotion />,
+    );
+    try {
+      expect(mounted.container.querySelector('[data-testid="count"]')?.getAttribute('aria-label')).toBe('2 messages selected');
+    } finally {
+      mounted.unmount();
+    }
+  });
 });
 
 describe('HappierSelectionActionBar held verb', () => {

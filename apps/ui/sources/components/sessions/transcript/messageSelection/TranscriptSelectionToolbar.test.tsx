@@ -148,6 +148,18 @@ describe('TranscriptSelectionToolbar', () => {
         expect(findAllPressablesByTestId(screen, 'transcript-selection-cancel')).toHaveLength(1);
     });
 
+    it('offers Select all from the count only while some message is still unselected, as the Sessions bar does', async () => {
+        const screen = await renderToolbar();
+        const offersSelectAll = () => screen.root.findAllByType(DropdownMenu)
+            .some(menu => menu.props.items.some((item: { testID?: string }) => item.testID === 'transcript-selection-select-all'));
+
+        await pressByTestId(screen, 'enter-a');
+        expect(offersSelectAll()).toBe(true);
+
+        await pressByTestId(screen, 'toggle-b');
+        expect(offersSelectAll()).toBe(false);
+    });
+
     it('draws the one shared selection bar: count, Copy · Ask Agent (primary) · Select all, ⋯ holding Send, then ✕', async () => {
         const screen = await renderToolbar({
             maxWidth: 320,
