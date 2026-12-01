@@ -8,13 +8,16 @@ import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/App
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { acquirePluginContextualResourceStore, type PluginContextualResourceBinding } from '@/components/plugins/surfaces/PluginContextualResourceStoreProvider';
 import { resolvePluginContextualResourceBinding } from '@/components/plugins/surfaces/pluginResourceBinding';
-import { readPluginUiResourceProjection, type PluginUiResourceProjection } from '@/sync/domains/plugins/ui/projection';
+import { readPluginUiResourceProjection, type PluginUiProjectionModel, type PluginUiResourceProjection } from '@/sync/domains/plugins/ui/projection';
 import { readPluginUiContributionOrigin } from '@/sync/domains/plugins/ui/projectionUnion';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { InboxPluginSessionRow } from '@/components/inbox/inboxItemProjection';
 import { useInboxPluginSessionControls } from './useInboxPluginSessionControls';
 import type { InboxPluginSessionControlInvoker } from './useInboxPluginSessionControls';
-type Source = Readonly<{ rows: readonly InboxPluginSessionRow[]; loading: boolean; failed: boolean }>;
+type Source = Readonly<{ rows: readonly InboxPluginSessionRow[]; loading: boolean; failed: boolean; appliedBasis?: Readonly<{
+    resources?: PluginUiProjectionModel['resourcesById'];
+    installations?: PluginUiProjectionModel['installedPackagesById'];
+}> }>;
 const EMPTY: Source = Object.freeze({ rows: Object.freeze([]), loading: false, failed: false });
 type Page = {
     cursor: string | null;
@@ -121,7 +124,7 @@ function observeIndex(input: Readonly<{
 }
 
 /** Mounted Inbox demand only. Unrelated Account/store arrivals do not enter this Resource path. */
-export function useInboxPluginSessionRows(): Source & Readonly<{ invokeControl: InboxPluginSessionControlInvoker }> {
+export function useInboxPluginSessionRows(waitForInitialCoverage: boolean): Source & Readonly<{ invokeControl: InboxPluginSessionControlInvoker }> {
     const runtime = useAppShellPluginUiProjection(value => ({
         accountLifetime: value.accountLifetime,
         pluginUiProjection: value.pluginUiProjection,
@@ -137,6 +140,11 @@ export function useInboxPluginSessionRows(): Source & Readonly<{ invokeControl: 
     const lifetime = runtime.accountLifetime;
     const sourceLifetime = React.useRef(lifetime);
     const projection = runtime.pluginUiProjection;
+    const basis = React.useMemo(() => ({ lifetime, resources: projection?.resourcesById,
+        installations: projection?.installedPackagesById, phase: runtime.phase, interactionEnabled: runtime.interactionEnabled,
+        machineId: runtime.machineId, serverId: runtime.serverId }),
+    [lifetime, projection?.resourcesById, projection?.installedPackagesById, runtime.phase, runtime.interactionEnabled,
+        runtime.machineId, runtime.serverId]);
     React.useEffect(() => {
         // Presentation only starts and stops this work: a subscription, so a show/hide renders nothing here.
         const start = (presented: boolean): (() => void) | void => {
@@ -153,9 +161,11 @@ export function useInboxPluginSessionRows(): Source & Readonly<{ invokeControl: 
                 setSource(previous => {
                     const loading = sources.some(value => value.loading);
                     const failed = unavailable || sources.some(value => value.failed);
+                    const appliedBasis = waitForInitialCoverage ? basis : undefined;
                     sourceLifetime.current = lifetime;
                     return rows.length === previous.rows.length && rows.every((row, i) => row === previous.rows[i])
-                        && loading === previous.loading && failed === previous.failed ? previous : { rows, loading, failed };
+                        && loading === previous.loading && failed === previous.failed && appliedBasis === previous.appliedBasis
+                        ? previous : { rows, loading, failed, appliedBasis };
                 });
             };
             const wanted = new Set<string>();
@@ -202,9 +212,10 @@ export function useInboxPluginSessionRows(): Source & Readonly<{ invokeControl: 
             stop = start(current);
         });
         return () => { unsubscribe(); stop?.(); };
-    }, [runtime.phase, runtime.interactionEnabled, lifetime, projection?.resourcesById, projection?.installedPackagesById, runtime.machineId, runtime.serverId, presentedSignal]);
+    }, [basis, waitForInitialCoverage, presentedSignal]);
     React.useEffect(() => () => { for (const handle of handles.current.values()) handle.dispose(); handles.current.clear(); }, []);
     const current = sourceLifetime.current === lifetime && lifetime?.isCurrent() ? source : EMPTY;
     const controls = useInboxPluginSessionControls(current.rows);
-    return React.useMemo(() => ({ ...current, rows: controls.rows, invokeControl: controls.invokeControl }), [current, controls]);
+    const loading = current.loading || waitForInitialCoverage && lifetime?.isCurrent() === true && current.appliedBasis !== basis;
+    return React.useMemo(() => ({ ...current, loading, rows: controls.rows, invokeControl: controls.invokeControl }), [current, loading, controls]);
 }

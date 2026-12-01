@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { InboxModelProvider } from '@/hooks/inbox/useInboxModel';
+import { InboxActionReadHost } from '@/hooks/inbox/InboxActionReadHost';
 
 import { useVoiceProviderRuntimeDemand } from './useVoiceProviderRuntimeDemand';
 import { rejectVoiceSessionRuntimeRequest } from './voiceSessionLifecycleControllerStore';
@@ -20,11 +20,9 @@ export function VoiceSessionRuntimeHost(): React.ReactElement | null {
         // The bundled module stays deferred until admission. A synchronous load
         // keeps its first mount in the admitting update instead of a Suspense retry.
         const { VoiceSessionRuntime } = require('./VoiceSessionRuntime') as typeof import('./VoiceSessionRuntime');
-        // Global Voice has no visible Inbox route, but its agent Action must read
-        // through the same mounted Inbox owner as Home. Keep the owner as a
-        // sibling so Inbox projection readiness never blocks Voice startup.
+        // Global Voice can advertise the Inbox Action before it needs any Inbox rows.
         return <>
-            <InboxModelProvider>{null}</InboxModelProvider>
+            <InboxActionReadHost />
             <VoiceSessionRuntime />
         </>;
     } catch (error) {

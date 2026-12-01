@@ -197,6 +197,104 @@ function enableDiscussionReads() {
 }
 
 describe('useInboxModel work groups (ORC R-10)', () => {
+    it.each([
+        { availability: 'ready', status: 'ready' },
+        { availability: 'unavailable', status: 'unavailable' },
+    ])('advertises the Voice Inbox read without starting its Home sources until a tool call ($availability)', async ({ availability, status }) => {
+        listRuns.mockResolvedValue(page([]));
+        const { VoiceSessionRuntimeHost } = await import('@/voice/session/VoiceSessionRuntimeHost');
+        const { acquireVoiceProviderRuntimeDemand } = await import('@/voice/session/voiceProviderRuntimeDemand');
+        const { createVoiceToolHandlers } = await import('@/voice/tools/handlers');
+        const { loadVitestModuleForNodeRequire } = await import('@/dev/vitestRnShim');
+        const bridge = await loadVitestModuleForNodeRequire(
+            new URL('../../voice/session/VoiceSessionRuntime.tsx', import.meta.url),
+            () => import('@/voice/session/VoiceSessionRuntime'),
+        );
+        const { AppShellPluginUiProjectionProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { failPluginAccountAvailabilityProjection, replacePluginAccountAvailabilityProjection } =
+            await import('@/sync/domains/plugins/availability/projection');
+        const {
+            buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeRequestSchema,
+            DaemonContributionRegistryProjectionDescribeResponseSchema,
+        } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+        const serverId = appliedSnapshot().serverId;
+        const scope = { serverId, accountId: 'account-a' };
+        const machineId = 'voice-inbox-machine';
+        await publishMachineInventoryForTest(scope, [createMachineFixture({
+            id: machineId, activeAt: Date.now(), active: true, storageMode: 'plain', daemonStateVersion: 1,
+            daemonState: { status: 'running', contributionRegistryProjectionRevision: 0 },
+        })]);
+        if (availability === 'unavailable') {
+            failPluginAccountAvailabilityProjection({ scope, code: 'plugin_availability_unavailable' });
+        } else {
+            replacePluginAccountAvailabilityProjection({ scope, snapshot: {
+                availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [],
+            } });
+        }
+        const projection = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+            protocolVersion: 1, projectionDigest: 'a'.repeat(64), projection: {
+                v: 2, generation: 1, installedPackagesById: {}, agentsById: {}, actionsById: {},
+                resourcesById: {}, settingsById: {}, familiesById: {}, diagnostics: [],
+            },
+        }));
+        const described: Array<ReturnType<typeof DaemonContributionRegistryProjectionDescribeRequestSchema.parse>> = [];
+        const held = createDeferred<void>();
+        resourceBoundary.request.mockImplementation(async ({ method, payload }) => {
+            if (method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                throw new Error(`Unexpected daemon method: ${method}`);
+            }
+            const request = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(payload);
+            described.push(request);
+            await held.promise;
+            const section = request.sectionRead;
+            return section ? projection.read(section.digest, section.offset, section.includeDigests) : projection.manifest;
+        });
+        const lifetime = new AbortController();
+        const readerLifetime = new AbortController();
+        const demand = acquireVoiceProviderRuntimeDemand('happier.test.voice', lifetime.signal);
+        try {
+            const screen = await renderScreen(<AppShellPluginUiProjectionProvider>
+                <VoiceSessionRuntimeHost />
+            </AppShellPluginUiProjectionProvider>);
+            try {
+                const methods = () => getMountedWorkReadAddresses().filter(({ actionId }) => actionId === 'inbox.get');
+                expect(methods()).toEqual([{ actionId: 'inbox.get', scope: { serverId, accountId: 'account-a' } }]);
+                expect({ managedMachineReads, describes: described.length }).toEqual({ managedMachineReads: 0, describes: 0 });
+                expect(isArtifactInventoryReady(storage.getState(), 'inboxOpen')).toBe(false);
+
+                const handlers = createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: serverId });
+                const cancelled = new AbortController();
+                let settled = false;
+                const { cancelledRead, read } = await act(async () => ({
+                    cancelledRead: handlers.inbox_get!({}, { serverId, turnOrigin: 'person', signal: cancelled.signal }),
+                    read: handlers.inbox_get!({}, { serverId, turnOrigin: 'person', signal: readerLifetime.signal }).then(result => {
+                        settled = true;
+                        return JSON.parse(result);
+                    }),
+                }));
+                await vi.waitFor(() => expect(described).toHaveLength(1));
+                expect(described[0]).toMatchObject({
+                    machineId, sectionDemand: ['resourcesById', 'actionsById', 'familiesById.pluginUi'],
+                });
+                expect(settled).toBe(false);
+                await act(async () => cancelled.abort());
+                await cancelledRead;
+                expect(settled).toBe(false);
+                await act(async () => held.resolve());
+                await vi.waitFor(() => expect(settled).toBe(true));
+                expect(await read).toMatchObject({ ok: true, status });
+                expect(described.filter(request => !request.sectionRead)).toHaveLength(1);
+                expect(managedMachineReads).toBe(1);
+                expect(methods()).toHaveLength(1);
+            } finally {
+                readerLifetime.abort();
+                held.resolve();
+                await screen.unmount();
+            }
+        } finally { demand.release(); bridge.dispose(); }
+    });
+
     it('serves the real Voice agent Inbox Action from the mounted canonical owner', async () => {
         listRuns.mockResolvedValue(page([]));
         const advertised: boolean[] = [];

@@ -9503,8 +9503,9 @@ withdraws that member's access without changing the owner's history.
 In 0.3 development, `session.work.get` and `inbox.get` use this same CLI ingress to
 prefer the answering app's mounted canonical projection for the exact Home and
 Account. The mounted Work Session or Inbox advertises its own address on the
-existing reverse-RPC channel, so another connected app without that owner cannot
-answer the read. They never mount or load a second app projection. Work returns
+existing reverse-RPC channel. Once Voice activates, it advertises the same
+Inbox address. An addressed read can use the visible Inbox or acquire its
+canonical model for the duration of the request. Work returns
 `{ status: 'unavailable' }` when its owner is absent. Inbox instead reads the
 captured Account's private notice Artifacts through the existing mode-aware
 host reader and the same notice-item projection as the app. Its `partial`

@@ -50,7 +50,7 @@ function isStalledWorker(session: Session, nowMs: number): boolean {
 
 const EMPTY_SESSIONS: readonly Session[] = Object.freeze([]);
 const EMPTY_STANDINGS: Readonly<Record<string, SessionAttentionStanding>> = Object.freeze({});
-function useCreateInboxWorkProjection() {
+function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean) {
     const { overview } = useActivityOverview();
     // Request details and row lookups read the live source (transcripts move without moving the overview).
     const source = useActivityAttentionSource({ changeDetection: 'identity' });
@@ -59,7 +59,7 @@ function useCreateInboxWorkProjection() {
     const openApprovalEntries = storage(state => state.artifactListedOpenApprovals);
     const artifactSource = useInboxArtifactSource();
     const profileScope = storage(state => state.profileScope);
-    const pluginSessionInbox = useInboxPluginSessionRows();
+    const pluginSessionInbox = useInboxPluginSessionRows(waitForInitialResourceCoverage);
     const executionRuns = useInboxExecutionRunSource();
     const { workflowAttention, workflowRunIdsWithOccurrence, workflowRunIdsWithApproval } = useFullWorkflowAttentionSource();
     const occurrenceRunIds = useInboxWorkflowOccurrenceRunIds();
@@ -222,20 +222,28 @@ type ProjectionStore = StoreApi<InboxWorkProjection | null>;
 const ProjectionContext = React.createContext<ProjectionStore | null>(null);
 
 /** The same grouping producer serves membership readers and the full Inbox; detail rows are demand-local. */
-export function InboxWorkProjectionBoundary(props: Readonly<{ children: React.ReactNode; enabled?: boolean }>) {
+export function InboxWorkProjectionBoundary(props: Readonly<{
+    children: React.ReactNode;
+    enabled?: boolean;
+    waitForInitialResourceCoverage?: boolean;
+}>) {
     const existing = React.useContext(ProjectionContext);
     const [store] = React.useState(() => createStore<InboxWorkProjection | null>(() => null));
     return <ProjectionContext.Provider value={existing ?? store}>
         {(props.enabled ?? true) && !existing ? <><InboxPluginDeclarationDemand /><InboxArtifactSourceBoundary><WorkflowAttentionSourceBoundary>
-            <InboxExecutionRunSourceBoundary><ProjectionPublisher store={store} /></InboxExecutionRunSourceBoundary>
+            <InboxExecutionRunSourceBoundary><ProjectionPublisher store={store}
+                waitForInitialResourceCoverage={props.waitForInitialResourceCoverage === true} /></InboxExecutionRunSourceBoundary>
         </WorkflowAttentionSourceBoundary></InboxArtifactSourceBoundary></> : null}
         {props.children}
     </ProjectionContext.Provider>;
 }
 
-function ProjectionPublisher({ store }: Readonly<{ store: ProjectionStore }>) {
+function ProjectionPublisher({ store, waitForInitialResourceCoverage }: Readonly<{
+    store: ProjectionStore;
+    waitForInitialResourceCoverage: boolean;
+}>) {
     // Grouping reads header list facts; each mounted approval row reads its own body (ApprovalInboxCard).
-    const projection = useCreateInboxWorkProjection();
+    const projection = useCreateInboxWorkProjection(waitForInitialResourceCoverage);
     React.useLayoutEffect(() => { store.setState(projection, true); }, [store, projection]);
     React.useLayoutEffect(() => () => { store.setState(null, true); }, [store]);
     return null;

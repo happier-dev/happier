@@ -48,7 +48,7 @@ import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/a
 import { captureActiveServerAccountScopeLifetime, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { registerMountedInboxReadOwner } from '@/sync/ops/actions/mountedWorkReadAction';
+import { registerMountedInboxReadOwner, type InboxActionReadSnapshot } from '@/sync/ops/actions/mountedWorkReadAction';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
@@ -61,6 +61,7 @@ import type { SessionActivityAttention } from '@/activity/attention/activityAtte
 
 import { useInboxFriendRequests } from './useInboxFriendRequests';
 import { InboxWorkProjectionBoundary, useInboxWorkProjection } from './useInboxWorkProjection';
+import { useInboxPluginDeclarationCoverage } from './InboxPluginDeclarationDemand';
 import { useInboxSessionReadMarking } from './useInboxSessionReadMarking';
 import { useInboxMachineReachability, type InboxMachineReachabilityEntry } from './useInboxMachineReachability';
 import { useManagedMachineDeletionAttention } from '@/activity/source/useManagedMachineDeletionSource';
@@ -563,22 +564,30 @@ function useCreateInboxModel(
 }
 
 /** Mount at an open Inbox screen or popover boundary. */
-export function InboxModelProvider(props: Readonly<{ children: React.ReactNode; hydratePendingRequests?: boolean }>) {
+type InboxModelProviderProps = Readonly<{
+    children: React.ReactNode;
+    hydratePendingRequests?: boolean;
+    onActionReadSnapshot?: (snapshot: InboxActionReadSnapshot) => void;
+}>;
+
+export function InboxModelProvider({ children, ...options }: InboxModelProviderProps) {
     return (
         <AccountNoticeInvestigationBoundary>
         <InboxArtifactSourceBoundary><WorkflowAttentionSourceBoundary>
-            <InboxExecutionRunSourceBoundary><InboxWorkProjectionBoundary><InboxModelReady hydratePendingRequests={props.hydratePendingRequests}>{props.children}</InboxModelReady></InboxWorkProjectionBoundary></InboxExecutionRunSourceBoundary>
+            <InboxExecutionRunSourceBoundary><InboxWorkProjectionBoundary waitForInitialResourceCoverage={options.onActionReadSnapshot !== undefined}>
+                <InboxModelReady {...options}>{children}</InboxModelReady>
+            </InboxWorkProjectionBoundary></InboxExecutionRunSourceBoundary>
         </WorkflowAttentionSourceBoundary></InboxArtifactSourceBoundary>
         </AccountNoticeInvestigationBoundary>
     );
 }
 
-function InboxModelReady(props: Readonly<{ children: React.ReactNode; hydratePendingRequests?: boolean }>) {
+function InboxModelReady(props: InboxModelProviderProps) {
     const projection = useInboxWorkProjection();
-    return projection ? <InboxModelContextProvider projection={projection} hydratePendingRequests={props.hydratePendingRequests}>{props.children}</InboxModelContextProvider> : null;
+    return projection ? <InboxModelContextProvider projection={projection} {...props} /> : null;
 }
 
-function InboxModelContextProvider(props: Readonly<{ children: React.ReactNode; projection: NonNullable<ReturnType<typeof useInboxWorkProjection>>; hydratePendingRequests?: boolean }>) {
+function InboxModelContextProvider(props: InboxModelProviderProps & Readonly<{ projection: NonNullable<ReturnType<typeof useInboxWorkProjection>> }>) {
     const [eventProjections, setEventProjections] = React.useState<ReadonlyMap<string, AutomationEventProjection>>(() => new Map());
     const lifetime = useActiveServerAccountScopeLifetime();
     const { automationRuns, automationAttention } = props.projection;
@@ -602,11 +611,14 @@ function InboxModelContextProvider(props: Readonly<{ children: React.ReactNode; 
     // Keep the address registered while the Account lifetime stands. Reads still
     // see the latest committed Inbox as its sources settle.
     React.useLayoutEffect(() => {
-        if (!admitsRead || !lifetime?.isCurrent()) return;
+        if (props.onActionReadSnapshot || !admitsRead || !lifetime?.isCurrent()) return;
         return registerMountedInboxReadOwner({ scope: lifetime.scope, isCurrent: lifetime.isCurrent, read: readModel });
-    }, [admitsRead, lifetime, readModel]);
+    }, [admitsRead, lifetime, readModel, props.onActionReadSnapshot]);
     return (
         <InboxModelContext.Provider value={model}>
+            {admitsRead && lifetime && props.onActionReadSnapshot && <InboxActionReadSnapshotPublisher
+                lifetime={lifetime} model={model} observed={props.projection.pluginSessionInbox.appliedBasis}
+                onSnapshot={props.onActionReadSnapshot} />}
             {lifetime?.isCurrent() && automationAttention.serverId
                 && areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, automationAttention.serverId)
                 ? machineIds.map(machineId => <InboxAutomationEventProjection key={machineId} machineId={machineId}
@@ -617,6 +629,25 @@ function InboxModelContextProvider(props: Readonly<{ children: React.ReactNode; 
             {props.children}
         </InboxModelContext.Provider>
     );
+}
+
+function InboxActionReadSnapshotPublisher({ lifetime, model, observed, onSnapshot }: Readonly<{
+    lifetime: NonNullable<ReturnType<typeof useActiveServerAccountScopeLifetime>>;
+    model: InboxModel;
+    observed: NonNullable<ReturnType<typeof useInboxWorkProjection>>['pluginSessionInbox']['appliedBasis'];
+    onSnapshot: (snapshot: InboxActionReadSnapshot) => void;
+}>): null {
+    const coverage = useInboxPluginDeclarationCoverage();
+    const projection = useAppShellPluginUiProjection(value => ({
+        resources: value.pluginUiProjection?.resourcesById,
+        installations: value.pluginUiProjection?.installedPackagesById,
+    }));
+    React.useEffect(() => {
+        if (!lifetime.isCurrent() || model.isLoading || coverage === 'pending'
+            || observed?.resources !== projection.resources || observed?.installations !== projection.installations) return;
+        onSnapshot({ model, liveItemsIncomplete: coverage === 'partial' });
+    }, [coverage, lifetime, model, observed, onSnapshot, projection]);
+    return null;
 }
 
 /** A mounted Inbox shares one event-catalog read per Machine represented in the Updates window. */

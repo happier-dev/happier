@@ -16,7 +16,7 @@ import { createPluginSkillSourceIdentityPublication, EMPTY_PLUGIN_SKILL_SOURCE_I
 import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { daemonProjectionPluginSectionId } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { VOICE_PROVIDER_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
+import { VOICE_PROVIDER_PROJECTION_SECTIONS, type AppShellPresentationSection } from '@/sync/domains/plugins/ui/projectionSections';
 import { projectConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
@@ -237,6 +237,8 @@ const AppShellPluginUiProjectionContext = React.createContext<AppShellPluginUiPr
     getSnapshot: () => EMPTY_APP_SHELL_PLUGIN_UI_PROJECTION_VALUE,
     subscribe: noProjectionSubscription,
 });
+const MachineProjectionPublicationContext = React.createContext<Pick<AppShellPluginUiProjectionPublication,
+    'getSnapshot' | 'subscribe'> | null>(null);
 export type AppShellPluginUiDeclarationSources = Readonly<{
     projection: PluginUiProjectionModel | null;
     skillSourceIdentity: PluginSkillSourceIdentity;
@@ -451,6 +453,7 @@ export function AppShellPluginUiProjectionValueProvider(props: Readonly<{
         <MountedClientActionDemandContext.Provider value={props.publication?.publishMountedActions ?? null}>
         <AppShellPluginUiDeclarationProjectionContext.Provider value={declarationSources}>
             <AppShellPluginUiProjectionContext.Provider value={valueSubscription}>
+            <MachineProjectionPublicationContext.Provider value={props.publication ?? null}>
                 {/*
                   * The launch input a plugin page is opened with is scoped HERE, by
                   * that page's stamped union contribution: a bounded argument is
@@ -469,6 +472,7 @@ export function AppShellPluginUiProjectionValueProvider(props: Readonly<{
                 </CollectionListExtensionContext.Provider>
                 </PluginPageLaunchInputScope>
                 </PluginUiTranslationRuntimeProvider>
+            </MachineProjectionPublicationContext.Provider>
             </AppShellPluginUiProjectionContext.Provider>
         </AppShellPluginUiDeclarationProjectionContext.Provider>
         </MountedClientActionDemandContext.Provider>
@@ -1096,6 +1100,36 @@ export function useAppShellPluginUiProjectionReader(): () => AppShellPluginUiPro
 /** In-flight host admission observes this existing owner only while it is pending. */
 export function useAppShellPluginUiProjectionSubscription(): AppShellPluginUiProjectionSubscription {
     return React.useContext(AppShellPluginUiProjectionContext);
+}
+
+/** A finite presentation reader waits on the exact Machine answers the union has committed. */
+export function useAppShellMachinePresentationCoverage(
+    lifetime: ActiveServerAccountScopeLifetime | null,
+    machineIds: readonly string[],
+    sections: readonly AppShellPresentationSection[],
+): 'pending' | 'complete' | 'partial' {
+    const publication = React.useContext(MachineProjectionPublicationContext);
+    const subscribe = React.useCallback((listener: () => void) =>
+        publication?.subscribe(listener, 'committed') ?? noProjectionSubscription(),
+    [publication]);
+    const read = () => {
+        if (!publication) return 'complete';
+        const snapshot = publication.getSnapshot();
+        if (!lifetime?.isCurrent() || snapshot.accountLifetime !== lifetime || snapshot.accountCensusPending) return 'pending';
+        let partial = snapshot.projectionUnion.phase === 'unavailable' && snapshot.projectionUnion.unavailableReasonCode !== undefined;
+        for (const id of machineIds) {
+            const report = snapshot.currentnessForActiveAccountByMachineId.get(id);
+            if (!report) return 'pending';
+            if (report.phase === 'current') continue;
+            if (report.phase === 'unavailable' || report.phase === 'retainedOffline') {
+                partial = true;
+                continue;
+            }
+            if (!sections.every(section => report.currentPresentationSections?.includes(section))) return 'pending';
+        }
+        return partial ? 'partial' : 'complete';
+    };
+    return React.useSyncExternalStore(subscribe, read, read);
 }
 
 export function useAppShellPluginUiProjection<T>(selector: (value: AppShellPluginUiProjectionValue) => T, enabled = true): T {

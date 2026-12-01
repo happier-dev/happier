@@ -13,7 +13,11 @@ type WorkReadOwner = MountedOwner & Readonly<{
     read: () => Readonly<{ projection: WorkProjection; transcriptLoaded: boolean;
         managedRuns: Readonly<{ phase: 'idle' | 'loading' | 'loaded' | 'failed'; refreshFailed: boolean }> }>;
 }>;
-type InboxReadOwner = MountedOwner & Readonly<{ read: () => InboxModel }>;
+type InboxReadOwner = MountedOwner & (
+    | Readonly<{ read: () => InboxModel }>
+    | Readonly<{ readOnDemand: (signal?: AbortSignal) => Promise<InboxActionReadSnapshot | null> }>
+);
+export type InboxActionReadSnapshot = Readonly<{ model: InboxModel; liveItemsIncomplete: boolean }>;
 type MountedReadAddress = Readonly<{ scope: ServerAccountScope; actionId: 'session.work.get' | 'inbox.get'; sessionId?: string }>;
 
 // Answering-client addresses only: these retain neither another projection nor another source.
@@ -120,13 +124,16 @@ export const invokeMountedWorkRead: NonNullable<ActionExecutorDeps['appShellActi
         return owner.isCurrent() ? result : { status: 'unavailable' };
     }
     AppShellActionInputSchemas[actionId].parse(input);
-    const owner = [...inboxOwners].find(owner => areServerAccountScopesEqual(owner.scope, scope) && owner.isCurrent());
+    const owners = [...inboxOwners].filter(owner => areServerAccountScopesEqual(owner.scope, scope) && owner.isCurrent());
+    const owner = owners.find(owner => 'read' in owner) ?? owners[0];
     if (!owner) return { status: 'unavailable' };
-    const model = owner.read();
-    if (!owner.isCurrent()) return { status: 'unavailable' };
+    const snapshot = 'read' in owner ? { model: owner.read(), liveItemsIncomplete: false } : await owner.readOnDemand(context.signal);
+    context.signal?.throwIfAborted();
+    if (!snapshot || !owner.isCurrent()) return { status: 'unavailable' };
+    const { model, liveItemsIncomplete } = snapshot;
     // Each source admits its own rows. Incomplete Artifact coverage must not hide
     // current work from the other owners, or certify an empty Inbox as caught up.
-    if (!model.hasContent && !model.showCaughtUp) return { status: model.isLoading ? 'loading' : 'unavailable' };
+    if (!model.hasContent && (!model.showCaughtUp || liveItemsIncomplete)) return { status: model.isLoading ? 'loading' : 'unavailable' };
     // The captured Home/Account addresses this mounted owner, not every row's source.
     // Preserve the owner's admitted multi-Home rows and their exact navigation addresses.
     const audienceScope = model.source.audienceScopes?.get(scope.serverId);
@@ -160,12 +167,12 @@ export const invokeMountedWorkRead: NonNullable<ActionExecutorDeps['appShellActi
     if (groups.some(value => value === null)) return { status: 'unavailable' };
     const artifactCurrent = model.artifactSource.phase === 'current';
     const artifactFailed = model.artifactSource.phase === 'partial' || model.artifactSource.phase === 'failed';
-    const runSourceFailed = model.executionRunAttention.failed;
-    const result = AppShellActionOutputSchemas[actionId].parse({ status: artifactCurrent && !runSourceFailed ? 'ready' : 'partial', groups, items,
+    const liveSourceFailed = model.executionRunAttention.failed || liveItemsIncomplete;
+    const result = AppShellActionOutputSchemas[actionId].parse({ status: artifactCurrent && !liveSourceFailed ? 'ready' : 'partial', groups, items,
         coverage: { discussions: model.discussionAttention.coverage,
             sources: [{ source: 'notices', status: artifactCurrent ? 'complete' : 'partial',
                 ...(artifactFailed ? { reason: 'content_unavailable' } : {}) },
-                ...(runSourceFailed ? [{ source: 'live_items', status: 'partial', reason: 'content_unavailable' }] : [])] },
+                ...(liveSourceFailed ? [{ source: 'live_items', status: 'partial', reason: 'content_unavailable' }] : [])] },
         approvalIds: model.openApprovals.map(artifact => artifact.id),
         usageNoticeIds: model.openUsageNotices.map(entry => entry.artifact.id),
         accountNoticeIds: model.openAccountNotices.map(entry => entry.artifact.id),
@@ -177,7 +184,7 @@ export const invokeMountedWorkRead: NonNullable<ActionExecutorDeps['appShellActi
                 && areServerProfileIdentifiersEquivalent(operation.serverId, scope.serverId)
                 ? [{ serverId: operation.serverId, operationId: operation.snapshot.operationId, reason }] : []),
         isLoading: model.isLoading,
-        refreshFailed: artifactFailed || model.workflowAttention.refreshFailed || model.automationAttention.refreshFailed || model.executionRunAttention.failed,
+        refreshFailed: artifactFailed || model.workflowAttention.refreshFailed || model.automationAttention.refreshFailed || liveSourceFailed,
     });
     context.signal?.throwIfAborted();
     return owner.isCurrent() ? result : { status: 'unavailable' };
