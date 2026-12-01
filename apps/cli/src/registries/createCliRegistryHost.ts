@@ -43,8 +43,14 @@ export async function readCliRegistrySourcesV1(input:Readonly<{credentials?:Stor
     pluginSources.set(source.id,source);
   }
   const controller=input.pluginRuntime??pluginReloadController;
-  const lease=controller.tryAcquireRuntimeRegistry();
+  let lease=controller.tryAcquireRuntimeRegistry();
   try {
+    if(lease&&!controller.isRuntimeRegistryCurrent(lease.registry)) {
+      const staleLease=lease;
+      lease=null;
+      await staleLease.release();
+      lease=controller.tryAcquireRuntimeRegistry();
+    }
     if(lease&&controller.isRuntimeRegistryCurrent(lease.registry)) {
       for(const entry of lease.registry.contributes.registrySources??[]) {
         const occurrenceId=lease.registry.contributes.occurrenceIdsByPluginId?.[entry.pluginId];
