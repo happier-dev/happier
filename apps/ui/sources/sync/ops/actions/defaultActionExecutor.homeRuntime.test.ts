@@ -108,6 +108,61 @@ describe('UI connected Machine Home restart Action', () => {
     expect(capture).toHaveBeenCalledTimes(2);
   });
 
+  it('refreshes a retained Action index and admits at the rotated Home endpoint with the same credential', async () => {
+    const oldOrigin = 'https://index-before-rotation.test';
+    const newOrigin = 'https://index-after-rotation.test';
+    const identity = 'srv_action_index_rotation';
+    const serverId = await harness.addHome({ name: 'Rotation Home', serverUrl: oldOrigin,
+      serverIdentityId: identity, accountId: 'alice', active: false });
+    const features = createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } },
+      capabilities: { serverIdentity: { serverIdentityId: identity } } });
+    harness.answer(serverId, '/v1/features', { body: features });
+    harness.answer(serverId, '/v1/features/authenticated', { body: features });
+    harness.answer(serverId, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) });
+    harness.answer(serverId, AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1, { body: { results: [] } });
+    const { getServerProfileById, reconcileServerProfileHomeConnectionDescriptor } = await import('@/sync/domains/server/serverProfiles');
+    const rotate = (origin: string, revision: number) => reconcileServerProfileHomeConnectionDescriptor({
+      serverUrl: oldOrigin, observedServerIdentityId: identity,
+      descriptor: { v: 1, revision, homeServerIdentityId: identity, canonicalServerUrl: origin,
+        endpoints: [{ kind: 'https', url: origin }] },
+    });
+    expect(await rotate(oldOrigin, 1)).toMatchObject({ kind: 'applied' });
+    const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+    const indexOrigins: string[] = [];
+    const admissionOrigins: string[] = [];
+    setRuntimeFetch((input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) indexOrigins.push(url.origin);
+      if (url.pathname === AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1) admissionOrigins.push(url.origin);
+      const addressed = url.origin === newOrigin ? new URL(url.pathname + url.search, oldOrigin).href : input;
+      return harness.request(addressed, init);
+    });
+    const { captureLazyActionAccountContext } = await import('./actionAccountContext');
+    const { createUiActionAutomationPortV1 } = await import('./actionAutomations');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const account = await captureLazyActionAccountContext(serverId);
+    onTestFinished(account.dispose);
+    const port = createUiActionAutomationPortV1(account);
+    const selection = { actionId: 'account.name.set', input: { name: 'Next' },
+      context: { surface: 'ui' as const, authority: 'present_user' as const, serverId, runtimeAccountId: 'alice' } };
+    expect(await port.select(selection)).toMatchObject({ status: 'ready' });
+    expect(indexOrigins).toEqual([oldOrigin]);
+    account.dispose();
+
+    expect(await rotate(newOrigin, 2)).toMatchObject({ kind: 'applied' });
+    expect(getServerProfileById(serverId)).toMatchObject({ id: serverId, homeConnectionDescriptor: { revision: 2 } });
+    publishHomeAccountChange(serverId, undefined, { source: 'snapshot' });
+    expect(await port.select(selection)).toMatchObject({ status: 'ready' });
+    expect(indexOrigins).toEqual([oldOrigin, newOrigin]);
+    expect(harness.requestsFor(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1).map(read => read.token))
+      .toEqual([account.credentials.token, account.credentials.token]);
+    await expect(port.admitOccurrence!({ evidence: { v: 1, kind: 'action', actionId: 'account.name.set',
+      requestId: 'rotated-home-admission', phase: 'before', occurredAt: 1, subjects: [] }, triggers: [] }, selection.context))
+      .resolves.toEqual({ results: [] });
+    expect(admissionOrigins).toEqual([newOrigin]);
+    expect(harness.requestsFor(AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1).map(read => read.token)).toEqual([account.credentials.token]);
+  });
+
   it('seeds the structural automation index without constructing private Artifact ports', async () => {
     const serverId = await harness.addHome({ name: 'Action Index Home', serverUrl: 'https://admission-index.test', accountId: 'alice' });
     const features = createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } });

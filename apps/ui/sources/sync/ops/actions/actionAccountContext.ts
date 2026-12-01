@@ -390,7 +390,22 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             try {
                 throwIfAborted(cancellation.signal);
                 const requestInit = await prepareRequest(path, { ...init, signal: cancellation.signal });
-                const transport = await resolveServerScopedTransport({ profile, credentials });
+                // The retained index owns credentials for this Account, but routing belongs to
+                // the saved Home profile at the time of each request.
+                const requestProfile = kind === 'transport' ? getServerProfileById(serverId) : profile;
+                if (!requestProfile || requestProfile.id !== profile.id
+                    || (serverIdentityId && requestProfile.serverIdentityId !== serverIdentityId)) {
+                    throw new HappyError('Action Account scope changed', false, { code: 'action_account_scope_changed' });
+                }
+                const isTransportCurrent = kind === 'transport' ? () => {
+                    const current = getServerProfileById(serverId);
+                    return current?.id === requestProfile.id
+                        && current.serverIdentityId === requestProfile.serverIdentityId
+                        && current.serverUrl === requestProfile.serverUrl
+                        && current.canonicalServerUrl === requestProfile.canonicalServerUrl
+                        && current.homeConnectionDescriptor?.revision === requestProfile.homeConnectionDescriptor?.revision;
+                } : undefined;
+                const transport = await resolveServerScopedTransport({ profile: requestProfile, credentials, isCurrent: isTransportCurrent });
                 try {
                     assertCurrent();
                     throwIfAborted(cancellation.signal);
@@ -403,6 +418,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                         accountEncryptionObservation: currentObservation,
                         recoverStoredCredentials: !options?.retainCapturedCredential,
                         signal: effectReceipt ? controller.signal : cancellation.signal,
+                        isCurrent: isTransportCurrent,
                         ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
                     });
                     adoptRequestObservation(endpointRequest, currentObservation);
