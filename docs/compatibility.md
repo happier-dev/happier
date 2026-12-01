@@ -8090,6 +8090,12 @@ The pinned historical terminal reader fixture validates only the flat seam.
 
 ### Terminal workspace and RPC attribution (development)
 
+The 0.3 terminal wire protocol uses byte-offset reads. It removes the 0.2.10
+event-cursor RPC and its string output frames. A Windows PTY without proven
+byte fidelity still reports its capability through the current byte-stream
+response. Terminal Session metadata and its historical readers are covered
+under [Terminal metadata projection](#terminal-metadata-projection-development).
+
 Terminal byte-stream reads optionally request `holdForOutput: true`. The daemon
 keeps an admitted, cancellable read pending until bytes, control frames, exit or
 close wake the PTY owner. Unbounded RPCs have no idle timer; bounded RPCs reuse

@@ -1543,7 +1543,7 @@ describe('registerMachineRpcHandlers', () => {
       });
 
       const ensure = registered.get((RPC_METHODS as any).DAEMON_TERMINAL_ENSURE);
-      const read = registered.get((RPC_METHODS as any).DAEMON_TERMINAL_STREAM_READ);
+      const read = registered.get((RPC_METHODS as any).DAEMON_TERMINAL_STREAM_READ_BYTES);
       const input = registered.get((RPC_METHODS as any).DAEMON_TERMINAL_INPUT);
       const resize = registered.get((RPC_METHODS as any).DAEMON_TERMINAL_RESIZE);
       const close = registered.get((RPC_METHODS as any).DAEMON_TERMINAL_CLOSE);
@@ -1562,10 +1562,10 @@ describe('registerMachineRpcHandlers', () => {
         error: 'terminal_disabled',
       });
 
-      expect(await read!({ terminalId: 't1', cursor: 0 })).toEqual({
+      expect(await read!({ terminalId: 't1', byteOffset: 0 })).toEqual({
         ok: false,
-        errorCode: 'terminal_disabled',
-        error: 'terminal_disabled',
+        code: 'terminal_disabled',
+        message: 'terminal_disabled',
       });
     } finally {
       if (typeof prev === 'string') {

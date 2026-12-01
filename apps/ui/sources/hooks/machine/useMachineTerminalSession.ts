@@ -405,11 +405,11 @@ export function useMachineTerminalSession(params: Readonly<{
         restartContextRef.current = context;
         terminalPreviewDecoderRef.current.reset();
         clearActiveTerminalStream();
-        cursorModeRef.current = byteStreamEnabled ? 'byte-offset' : 'legacy-event-cursor';
+        cursorModeRef.current = 'byte-offset';
         clearTerminalOutput();
         syncDetectedUrl(null);
         bumpConnectionNonce();
-    }, [bumpConnectionNonce, byteStreamEnabled, clearActiveTerminalStream, clearTerminalOutput, params.readOnly, resetAutoRetryState, syncDetectedUrl]);
+    }, [bumpConnectionNonce, clearActiveTerminalStream, clearTerminalOutput, params.readOnly, resetAutoRetryState, syncDetectedUrl]);
 
     const retryConnect = React.useCallback(() => {
         resetAutoRetryState();
@@ -569,6 +569,12 @@ export function useMachineTerminalSession(params: Readonly<{
                 return;
             }
 
+            if (!byteStreamEnabled) {
+                setStatus('error');
+                setError('terminal_byte_stream_unavailable');
+                return;
+            }
+
             const terminalSize = latestTerminalSizeRef.current ?? initialTerminalSize;
             // The renderer can accept keys while admission is pending. The
             // existing input owner holds them until this attempt attaches.
@@ -642,15 +648,12 @@ export function useMachineTerminalSession(params: Readonly<{
                 setError(errorCode);
                 return;
             }
-            const replayMode: TerminalStreamCursor['mode'] = byteStreamEnabled
-                ? 'byte-offset'
-                : 'legacy-event-cursor';
             const replayPlan = resolveTerminalReplayPlan({
                 cachedTerminalId: cachedSurfaceState.terminalId,
                 ensuredTerminalId: ensured.terminalId,
                 reused: ensured.reused,
                 cachedOutput: cachedSurfaceState.output,
-                replayMode,
+                replayMode: 'byte-offset',
                 restoredCursor: params.terminalRef.current?.hasRetainedOutput?.()
                     && areServerAccountScopesEqual(cachedSurfaceState.scope, authority.scope)
                     ? { mode: cachedSurfaceState.cursorMode, value: cachedSurfaceState.cursor } : undefined,
@@ -711,15 +714,13 @@ export function useMachineTerminalSession(params: Readonly<{
                 send: carrier.acknowledge,
                 onDiagnostic: reportTerminalRendererAckDeliveryDiagnostic,
             });
-            terminalCreditStateRef.current = byteStreamEnabled
-                ? createTerminalStreamCreditState({
-                    terminalId: ensured.terminalId,
-                    rendererId: embeddedTerminalRendererId,
-                    surfaceEpoch: connectionNonce,
-                    ackedByteOffset: cursorRef.current,
-                    creditBytes: TERMINAL_STREAM_MAX_READ_BYTES,
-                })
-                : null;
+            terminalCreditStateRef.current = createTerminalStreamCreditState({
+                terminalId: ensured.terminalId,
+                rendererId: embeddedTerminalRendererId,
+                surfaceEpoch: connectionNonce,
+                ackedByteOffset: cursorRef.current,
+                creditBytes: TERMINAL_STREAM_MAX_READ_BYTES,
+            });
             const writeDecodedStreamProjection = (data: string) => {
                 if (!data) {
                     return;
@@ -802,8 +803,8 @@ export function useMachineTerminalSession(params: Readonly<{
                 const read = await carrier.read({
                     terminalId,
                     cursor: { mode: cursorModeRef.current, value: cursorRef.current },
-                    ackedByteOffset: byteStreamEnabled ? terminalCreditStateRef.current?.ackedByteOffset : undefined,
-                    creditBytes: byteStreamEnabled ? terminalCreditStateRef.current?.creditBytes : undefined,
+                    ackedByteOffset: terminalCreditStateRef.current?.ackedByteOffset,
+                    creditBytes: terminalCreditStateRef.current?.creditBytes,
                     rendererId: embeddedTerminalRendererId,
                     surfaceEpoch: connectionNonce,
                 }, { signal: heldRead.signal }).catch((error: unknown) => {
@@ -829,10 +830,6 @@ export function useMachineTerminalSession(params: Readonly<{
                 hasEstablishedTerminalRef.current = true;
                 if (autoRetryAttemptRef.current > 0) resetAutoRetryState();
                 syncOutputRetention(terminalId, read.outputRetention ?? null);
-
-                if (read.mode === 'legacy-event-cursor') {
-                    terminalCreditStateRef.current = null;
-                }
 
                 if (readClearNonce !== clearNonceRef.current) {
                     const priorCursor = cursorRef.current;
@@ -891,12 +888,10 @@ export function useMachineTerminalSession(params: Readonly<{
                     pendingRendererWriteRef.current = {
                         ...applied.queuedWrite,
                         previewBytes: pendingWritePreviewBytesRef.current.get(previewKey) ?? new Uint8Array(),
-                        nextCursor: read.mode === 'legacy-event-cursor'
-                            ? { mode: 'legacy-event-cursor', value: applied.queuedWrite.seq + 1 }
-                            : {
-                                mode: 'byte-offset',
-                                value: Math.min(read.nextCursor, applied.queuedWrite.ackedByteOffset),
-                            },
+                        nextCursor: {
+                            mode: 'byte-offset',
+                            value: Math.min(read.nextCursor, applied.queuedWrite.ackedByteOffset),
+                        },
                         deferredFrames: applied.deferredFrames ?? [],
                         responseCursor: { mode: read.mode, value: read.nextCursor },
                         responseDone: read.done,
@@ -1149,12 +1144,10 @@ export function useMachineTerminalSession(params: Readonly<{
             pendingRendererWriteRef.current = {
                 ...applied.queuedWrite,
                 previewBytes: pendingWritePreviewBytesRef.current.get(previewKey) ?? new Uint8Array(),
-                nextCursor: pendingWrite.responseCursor.mode === 'legacy-event-cursor'
-                    ? { mode: 'legacy-event-cursor', value: applied.queuedWrite.seq + 1 }
-                    : {
-                        mode: 'byte-offset',
-                        value: Math.min(pendingWrite.responseCursor.value, applied.queuedWrite.ackedByteOffset),
-                    },
+                nextCursor: {
+                    mode: 'byte-offset',
+                    value: Math.min(pendingWrite.responseCursor.value, applied.queuedWrite.ackedByteOffset),
+                },
                 deferredFrames: applied.deferredFrames ?? [],
                 responseCursor: pendingWrite.responseCursor,
                 responseDone: pendingWrite.responseDone,

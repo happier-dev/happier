@@ -93,8 +93,6 @@ describe('Machine detail navigation and terminal entry', () => {
             if (method === RPC_METHODS.DAEMON_TERMINAL_ENSURE) return { ok: true, terminalId: 'machine-shell-pty', reused: false };
             if (method === RPC_METHODS.DAEMON_TERMINAL_LIST) return { ok: true, terminals: [], machineShell: { ok: true, cwd: '/Users/tester' } };
             if (method === RPC_METHODS.DAEMON_TERMINAL_CLOSE) return { ok: true };
-            if (method === RPC_METHODS.DAEMON_TERMINAL_STREAM_READ) return { ok: true, terminalId: 'machine-shell-pty',
-                events: [], nextCursor: 0, done: true };
             if (method === RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES) return { ok: true, terminalId: 'machine-shell-pty',
                 frames: [], nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0, done: true };
             return { supported: false, reason: 'not-supported' };

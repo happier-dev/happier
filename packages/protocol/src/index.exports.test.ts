@@ -577,8 +577,6 @@ describe('protocol package root exports', () => {
 
     it('exports daemon terminal schemas for embedded terminal surfaces', () => {
         expect(typeof (protocol as any).DaemonTerminalEnsureRequestSchema?.safeParse).toBe('function');
-        expect(typeof (protocol as any).DaemonTerminalStreamReadResponseSchema?.safeParse).toBe('function');
-        expect(typeof (protocol as any).DaemonTerminalStreamEventSchema?.safeParse).toBe('function');
         expect(typeof (protocol as any).TerminalStreamBytesFrameSchema?.safeParse).toBe('function');
         expect(typeof (protocol as any).TerminalStreamReadRequestSchema?.safeParse).toBe('function');
         expect(typeof (protocol as any).TerminalInputEventSchema?.safeParse).toBe('function');

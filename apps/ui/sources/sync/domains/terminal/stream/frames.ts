@@ -1,6 +1,4 @@
 import type {
-    DaemonTerminalStreamReadResponse} from '@happier-dev/protocol/daemon/terminal';
-import type {
     TerminalStreamReadResponse as ProtocolTerminalStreamReadResponse,
 } from '@happier-dev/protocol/terminal/stream';
 
@@ -11,8 +9,6 @@ import type {
     TerminalStreamFrame,
     TerminalStreamReadResponse,
 } from './model';
-
-const utf8Encoder = new TextEncoder();
 
 export type TerminalBase64BytesFrameInput = Readonly<{
     t: 'bytes';
@@ -41,76 +37,6 @@ export function mapTerminalBytesFrame(frame: TerminalBase64BytesFrameInput): Ter
     };
 }
 
-export function mapLegacyTerminalReadResponse(input: Readonly<{
-    terminalId: string;
-    cursor: number;
-    response: DaemonTerminalStreamReadResponse;
-}>): TerminalStreamReadResponse {
-    if (!input.response.ok) {
-        return {
-            ok: false,
-            code: input.response.errorCode,
-            message: input.response.error,
-        };
-    }
-
-    const terminalId = input.terminalId;
-    let byteOffset = input.cursor;
-    const frames: TerminalStreamFrame[] = input.response.events.map((event, index): TerminalStreamFrame => {
-        if (event.t === 'data') {
-            const bytes = utf8Encoder.encode(event.data);
-            const frame: TerminalStreamBytesFrame = {
-                t: 'bytes',
-                terminalId,
-                seq: input.cursor + index,
-                byteOffset,
-                byteLength: bytes.byteLength,
-                bytes,
-                source: 'legacy-string',
-            };
-            byteOffset += bytes.byteLength;
-            return frame;
-        }
-        if (event.t === 'gap') {
-            return {
-                t: 'gap',
-                terminalId,
-                droppedBefore: event.droppedBefore,
-                reason: 'legacy_event_gap',
-            } as const;
-        }
-        if (event.t === 'url') {
-            return {
-                ...event,
-                terminalId,
-                byteOffset,
-            } as const;
-        }
-        return {
-            ...event,
-            terminalId,
-            byteOffset,
-        } as const;
-    });
-
-    return {
-        ok: true,
-        terminalId,
-        mode: 'legacy-event-cursor',
-        frames,
-        nextCursor: input.response.nextCursor,
-        done: input.response.done,
-        legacyResponse: input.response,
-    };
-}
-
-export function terminalByteStreamReadRequiresLegacyFallback(response: ProtocolTerminalStreamReadResponse): boolean {
-    return (
-        (!response.ok && response.code === 'terminal_byte_stream_unavailable')
-        || (response.ok && response.frames.some((frame) => frame.t === 'legacyOnly'))
-    );
-}
-
 export function mapTerminalByteStreamReadResponse(response: ProtocolTerminalStreamReadResponse): TerminalStreamReadResponse {
     if (!response.ok) {
         return {
@@ -122,6 +48,9 @@ export function mapTerminalByteStreamReadResponse(response: ProtocolTerminalStre
 
     const frames: TerminalStreamFrame[] = [];
     for (const frame of response.frames) {
+        if (frame.t === 'legacyOnly') {
+            return { ok: false, code: 'terminal_byte_stream_unavailable', message: frame.reason };
+        }
         if (frame.t === 'bytes') {
             frames.push(mapTerminalBytesFrame(frame));
             continue;

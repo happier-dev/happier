@@ -59,7 +59,7 @@ it.each(['service', 'machine'] as const)('requests a %s shell through the existi
             : request.path === '/v1/machines/read-batch'
             ? createMachineReadBatchResponseFixture(request.body, () => row)
             : request.path === '/v1/features' || request.path === '/v1/features/authenticated'
-            ? Response.json(createRootLayoutFeaturesResponse({ features: { terminal: { embeddedPty: { enabled: true } } } }))
+            ? Response.json(createRootLayoutFeaturesResponse({ features: { terminal: { embeddedPty: { enabled: true }, transport: { byteStream: { enabled: true } } } } }))
             : createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined),
     });
     const serverId = home.homes.owner!.id;

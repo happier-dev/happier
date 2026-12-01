@@ -2,7 +2,7 @@ import { readAgentIsolationMemberDirectories } from '@/daemon/agentIsolation/pre
 import { readMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/memberAgentCliLaunch';
 import { matchesTerminalRequesterCustody } from '@/terminal/pty/custody';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { DaemonTerminalCloseRequestSchema, DaemonTerminalEnsureRequestSchema, DaemonTerminalListRequestV1Schema, DaemonTerminalListResponseV1Schema, DaemonTerminalInputRequestSchema, DaemonTerminalResizeRequestSchema, DaemonTerminalRestartRequestSchema, DaemonTerminalStreamReadRequestSchema } from '@happier-dev/protocol/daemon/terminal';
+import { DaemonTerminalCloseRequestSchema, DaemonTerminalEnsureRequestSchema, DaemonTerminalListRequestV1Schema, DaemonTerminalListResponseV1Schema, DaemonTerminalInputRequestSchema, DaemonTerminalResizeRequestSchema, DaemonTerminalRestartRequestSchema } from '@happier-dev/protocol/daemon/terminal';
 import { TerminalStreamAckRequestSchema, TerminalStreamAckResponseSchema, TerminalStreamReadRequestSchema, TerminalStreamReadResponseSchema } from '@happier-dev/protocol/terminal/stream';
 import { TerminalStreamInputRequestSchema, TerminalStreamInputResponseSchema } from '@happier-dev/protocol/terminal/input';
 import type { DaemonTerminalErrorCode, TerminalStreamAckRequest, TerminalStreamAckResponse, TerminalStreamInputRequest, TerminalStreamInputResponse, TerminalStreamReadRequest, TerminalStreamReadResponse } from '@happier-dev/protocol';
@@ -955,20 +955,6 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
       signal: context.signal,
     });
     return prepared ? retainShellLaunch(prepared, result) : result;
-  });
-
-  rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ, async (raw: unknown, context) => {
-    if (!config.enabled) return err('terminal_disabled');
-    const parsed = DaemonTerminalStreamReadRequestSchema.safeParse(raw);
-    if (!parsed.success) return err('terminal_invalid_request');
-    if (!await authorizeTerminal(parsed.data.terminalId, context)) return err('terminal_forbidden');
-
-    return getSessionManager().read({
-      terminalId: parsed.data.terminalId,
-      cursor: parsed.data.cursor,
-      maxBytes: parsed.data.maxBytes ?? config.readDefaults.maxBytes,
-      maxEvents: parsed.data.maxEvents ?? config.readDefaults.maxEvents,
-    });
   });
 
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES, async (raw: unknown, context) => {

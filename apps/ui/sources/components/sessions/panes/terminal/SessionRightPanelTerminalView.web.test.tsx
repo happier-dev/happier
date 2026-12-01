@@ -3,12 +3,15 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { encodeTerminalStreamBytes, TerminalStreamReadRequestSchema, type TerminalStreamReadResponse } from '@happier-dev/protocol/terminal/stream';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
-import { DaemonTerminalEnsureRequestSchema, DaemonTerminalRestartRequestSchema, DaemonTerminalResizeRequestSchema, DaemonTerminalStreamReadRequestSchema } from '@happier-dev/protocol/daemon/terminal';
+import { DaemonTerminalEnsureRequestSchema, DaemonTerminalRestartRequestSchema, DaemonTerminalResizeRequestSchema } from '@happier-dev/protocol/daemon/terminal';
 import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { installSessionDetailsPanelCommonModuleMocks } from '../sessionDetailsPanelTestHelpers';
 import { installSessionPaneRuntimeTestHarness } from '../sessionPaneRuntimeTestHarness';
+import { createServedTerminalActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { storage } from '@/sync/domains/state/storageStore';
 import { createSessionPaneScopeId } from '../sessionPaneScopeId';
@@ -16,6 +19,12 @@ import type { EmbeddedTerminalRendererHandle } from '@/components/terminal/embed
 import type { SessionEmbeddedTerminalPaneProps } from '@/components/sessions/terminal/useSessionEmbeddedTerminalPaneModel';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+function terminalBytes(text: string, byteOffset: number) {
+    const bytes = new TextEncoder().encode(text);
+    return { t: 'bytes' as const, terminalId: 't1', seq: byteOffset, byteOffset, byteLength: bytes.length,
+        encoding: 'base64' as const, data: encodeTerminalStreamBytes(bytes) };
+}
 
 const terminalOps = vi.hoisted(() => ({ ensure: vi.fn(), restart: vi.fn(), streamRead: vi.fn(), resize: vi.fn() }));
 const machineTerminalEnsureSpy = terminalOps.ensure;
@@ -31,6 +40,8 @@ const terminalHandleInstances: Array<{
 let shouldTriggerResizeAfterReady = false;
 let terminalRendererVersion = 0;
 let scopeId: string;
+let relay: Awaited<ReturnType<typeof createServedTerminalActionRelay>>;
+const machineIds = ['machine-1', 'm-project', 'm-stale'];
 
 installSessionDetailsPanelCommonModuleMocks();
 vi.mock('socket.io-client', async importOriginal => (
@@ -47,8 +58,16 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
                 return terminalOps.ensure(request.machineId, DaemonTerminalEnsureRequestSchema.parse(request.payload), options);
             case RPC_METHODS.DAEMON_TERMINAL_RESTART:
                 return terminalOps.restart(request.machineId, DaemonTerminalRestartRequestSchema.parse(request.payload), options);
-            case RPC_METHODS.DAEMON_TERMINAL_STREAM_READ:
-                return terminalOps.streamRead(request.machineId, DaemonTerminalStreamReadRequestSchema.parse(request.payload), options);
+            case RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES: {
+                const payload = TerminalStreamReadRequestSchema.parse(request.payload);
+                if (payload.controlCursor === undefined) {
+                    return { ok: true, terminalId: payload.terminalId, frames: [], nextByteOffset: payload.byteOffset,
+                        availableByteOffset: payload.byteOffset, droppedBeforeByteOffset: 0, done: false };
+                }
+                return terminalOps.streamRead(request.machineId, payload, options);
+            }
+            case RPC_METHODS.DAEMON_TERMINAL_STREAM_INPUT:
+                return { ok: true };
             case RPC_METHODS.DAEMON_TERMINAL_RESIZE:
                 return terminalOps.resize(request.machineId, DaemonTerminalResizeRequestSchema.parse(request.payload), options);
             default: throw new Error(`Unexpected terminal RPC: ${request.method}`);
@@ -59,10 +78,20 @@ const runtime = installSessionPaneRuntimeTestHarness({
     credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },
     scopeId: ({ sessionId, serverId }) => createSessionPaneScopeId(sessionId, serverId),
     features: () => createRootLayoutFeaturesResponse({ features: { terminal: {
-        embeddedPty: { enabled: true }, transport: { byteStream: { enabled: false } },
+        embeddedPty: { enabled: true }, transport: { byteStream: { enabled: true } },
     } } }),
     request: async (url, init) => {
-        const path = new URL(String(url)).pathname;
+        const address = new URL(String(url));
+        const path = address.pathname;
+        const relayed = await relay?.handle({ url: address, method: init?.method ?? 'GET', headers: new Headers(init?.headers),
+            body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
+        if (relayed) return relayed;
+        const machineId = /^\/v1\/machines\/([^/]+)$/.exec(path)?.[1];
+        if (machineId && machineIds.includes(machineId)) {
+            const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
+            return Response.json({ machine: createPlainMachineRowFixture({ id: machineId, accountId: 'account-a',
+                machine: createMachineFixture({ id: machineId, activeAt: Date.now(), installationPublicKey }) }) });
+        }
         if (path === '/v2/account/settings' && (init?.method ?? 'GET') === 'GET') return Response.json({
             content: { t: 'plain', v: { featureToggles: { 'terminal.embeddedPty': true },
                 actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: {
@@ -70,10 +99,10 @@ const runtime = installSessionPaneRuntimeTestHarness({
                 } },
             } }, version: 0,
         });
-        if (path === '/v1/machines') return Response.json(['machine-1', 'm-project', 'm-stale'].map(id =>
+        if (path === '/v1/machines') return Response.json(machineIds.map(id =>
             ExternalActionMachineBootstrapV1Schema.parse({ id, kind: 'persistent', active: id !== 'm-stale',
                 revokedAt: null, replacedByMachineId: id === 'm-stale' ? 'm-project' : null,
-                installationId: `${id}-installation`, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                installationId: 'test-installation', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
                 runnerContentKeyBinding: null, access: { custodian: { accountId: 'account-a', displayName: 'Terminal owner' },
                     role: 'manage', resourceMode: 'plain', accessState: 'ready' },
             })));
@@ -138,6 +167,7 @@ vi.mock('@/components/terminal/xterm/XtermTerminalView.web', () => ({
 
         React.useImperativeHandle(ref, () => ({
             ...handle,
+            hasRetainedOutput: () => handle.write.mock.calls.some(([, options]) => options?.intent !== 'replay'),
             hasSelection: () => false,
             getSelectionText: () => '',
         }), [handle]);
@@ -169,10 +199,18 @@ describe('SessionRightPanelTerminalView.web', () => {
         terminalRendererVersion = 0;
         terminalHandleInstances.length = 0;
         scopeId = createSessionPaneScopeId('s1', runtime.serverId);
+        const { machineRpcWithServerScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+        relay = await createServedTerminalActionRelay({
+            homes: [{ serverId: runtime.serverId, serverUrl: 'https://session-pane.test',
+                serverIdentityId: runtime.serverIdentityId, accountId: 'account-a' }],
+            machineIds,
+            machineRpc: machineRpcWithServerScope,
+        });
         storage.getState().applySessions([createSessionFixture({ id: 's1', serverId: runtime.serverId, active: true,
             metadata: { machineId: 'machine-1', path: '/tmp', host: 'mbp.local' },
         })]);
-        storage.getState().applyMachines([createMachineFixture({ storageMode: 'plain', activeAt: Date.now(),
+        storage.getState().applyMachines([createMachineFixture({
+            installationId: 'test-installation', installationPublicKey: await servedMachineActionRelayInstallationPublicKey(), storageMode: 'plain', activeAt: Date.now(),
             metadata: { ...createMachineFixture().metadata!, host: 'mbp.local' },
         })], true, { sourceServerId: runtime.serverId });
         const cache = await import('@/components/sessions/terminal/terminalSurfaceStateCache');
@@ -190,8 +228,8 @@ describe('SessionRightPanelTerminalView.web', () => {
         machineTerminalStreamReadSpy.mockImplementation(async (_machineId: string, input: { terminalId: string }) => ({
             ok: true,
             terminalId: input.terminalId,
-            events: [],
-            nextCursor: 0,
+            frames: [],
+            nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0,
             done: true,
         }));
     });
@@ -335,20 +373,20 @@ describe('SessionRightPanelTerminalView.web', () => {
             .mockResolvedValueOnce({
                 ok: true,
                 terminalId: 't1',
-                events: [{ t: 'data', data: 'hello' }],
-                nextCursor: 5,
+                frames: [terminalBytes('hello', 0)],
+                nextByteOffset: 5, availableByteOffset: 5, droppedBeforeByteOffset: 0,
                 done: false,
             })
             .mockResolvedValueOnce({
                 ok: false,
-                errorCode: 'terminal_not_found',
-                error: 'terminal_not_found',
+                code: 'terminal_not_found',
+                message: 'terminal_not_found',
             })
             .mockResolvedValueOnce({
                 ok: true,
                 terminalId: 't1',
-                events: [{ t: 'data', data: 'world' }],
-                nextCursor: 6,
+                frames: [terminalBytes('world', 5)],
+                nextByteOffset: 10, availableByteOffset: 10, droppedBeforeByteOffset: 0,
                 done: true,
             });
 
@@ -362,7 +400,7 @@ describe('SessionRightPanelTerminalView.web', () => {
         await flushHookEffects();
 
         const thirdReadArgs = machineTerminalStreamReadSpy.mock.calls[2]?.[1];
-        expect(thirdReadArgs?.cursor).toBe(5);
+        expect(thirdReadArgs?.byteOffset).toBe(5);
         expect(screen.findByTestId('session-rightpanel-terminal-retry')).toBeNull();
     });
 
@@ -376,16 +414,16 @@ describe('SessionRightPanelTerminalView.web', () => {
             .mockResolvedValueOnce({
                 ok: true,
                 terminalId: 't1',
-                events: [{ t: 'data', data: 'hello' }],
-                nextCursor: 5,
+                frames: [terminalBytes('hello', 0)],
+                nextByteOffset: 5, availableByteOffset: 5, droppedBeforeByteOffset: 0,
                 done: false,
             })
             .mockRejectedValueOnce(new Error('operation has timed out'))
             .mockResolvedValueOnce({
                 ok: true,
                 terminalId: 't1',
-                events: [{ t: 'data', data: 'world' }],
-                nextCursor: 6,
+                frames: [terminalBytes('world', 5)],
+                nextByteOffset: 10, availableByteOffset: 10, droppedBeforeByteOffset: 0,
                 done: true,
             });
 
@@ -398,26 +436,14 @@ describe('SessionRightPanelTerminalView.web', () => {
         });
         await flushHookEffects();
 
-        expect(machineTerminalStreamReadSpy.mock.calls[2]?.[1]?.cursor).toBe(5);
+        expect(machineTerminalStreamReadSpy.mock.calls[2]?.[1]?.byteOffset).toBe(5);
 
         expect(screen.findByTestId('session-rightpanel-terminal-retry')).toBeNull();
     });
 
-    it('hydrates the transcript and cursor across terminal surface remounts', async () => {
-        const firstMountReadBlocked = createDeferred<{
-            ok: true;
-            terminalId: string;
-            events: [];
-            nextCursor: number;
-            done: boolean;
-        }>();
-        const secondMountReadBlocked = createDeferred<{
-            ok: true;
-            terminalId: string;
-            events: [];
-            nextCursor: number;
-            done: boolean;
-        }>();
+    it('hydrates the transcript and requests retained bytes when the renderer remounts', async () => {
+        const firstMountReadBlocked = createDeferred<TerminalStreamReadResponse>();
+        const secondMountReadBlocked = createDeferred<TerminalStreamReadResponse>();
         try {
             machineTerminalEnsureSpy
                 .mockResolvedValueOnce({ ok: true, terminalId: 't1', reused: false })
@@ -428,16 +454,16 @@ describe('SessionRightPanelTerminalView.web', () => {
                 .mockResolvedValueOnce({
                     ok: true,
                     terminalId: 't1',
-                    events: [{ t: 'data', data: 'hello' }],
-                    nextCursor: 5,
+                    frames: [terminalBytes('hello', 0)],
+                    nextByteOffset: 5, availableByteOffset: 5, droppedBeforeByteOffset: 0,
                     done: false,
                 })
                 .mockImplementationOnce(() => firstMountReadBlocked.promise)
                 .mockResolvedValueOnce({
                     ok: true,
                     terminalId: 't1',
-                    events: [],
-                    nextCursor: 5,
+                    frames: [],
+                    nextByteOffset: 5, availableByteOffset: 5, droppedBeforeByteOffset: 0,
                     done: false,
                 })
                 .mockImplementationOnce(() => secondMountReadBlocked.promise);
@@ -453,8 +479,8 @@ describe('SessionRightPanelTerminalView.web', () => {
             firstMountReadBlocked.resolve({
                 ok: true,
                 terminalId: 't1',
-                events: [],
-                nextCursor: 5,
+                frames: [],
+                nextByteOffset: 5, availableByteOffset: 5, droppedBeforeByteOffset: 0,
                 done: true,
             });
             await flushHookEffects();
@@ -462,14 +488,14 @@ describe('SessionRightPanelTerminalView.web', () => {
             await renderAndFlush(<SessionRightPanelTerminalViewWeb sessionId="s1" scopeId={scopeId} />);
 
             expect(machineTerminalEnsureSpy).toHaveBeenCalledTimes(2);
-            expect(machineTerminalStreamReadSpy.mock.calls[2]?.[1]?.cursor).toBe(5);
+            expect(machineTerminalStreamReadSpy.mock.calls[2]?.[1]?.byteOffset).toBe(0);
             expect(terminalHandleInstances[1]?.write).toHaveBeenCalledWith('hello', { intent: 'replay' });
 
             secondMountReadBlocked.resolve({
                 ok: true,
                 terminalId: 't1',
-                events: [],
-                nextCursor: 5,
+                frames: [],
+                nextByteOffset: 5, availableByteOffset: 5, droppedBeforeByteOffset: 0,
                 done: true,
             });
             await flushHookEffects();
@@ -477,36 +503,30 @@ describe('SessionRightPanelTerminalView.web', () => {
             firstMountReadBlocked.resolve({
                 ok: true,
                 terminalId: 't1',
-                events: [],
-                nextCursor: 5,
+                frames: [],
+                nextByteOffset: 5, availableByteOffset: 5, droppedBeforeByteOffset: 0,
                 done: true,
             });
             secondMountReadBlocked.resolve({
                 ok: true,
                 terminalId: 't1',
-                events: [],
-                nextCursor: 5,
+                frames: [],
+                nextByteOffset: 5, availableByteOffset: 5, droppedBeforeByteOffset: 0,
                 done: true,
             });
         }
     });
 
     it('rehydrates cached transcript when the terminal renderer handle changes without remounting the pane hook', async () => {
-        const blockedRead = createDeferred<{
-            ok: true;
-            terminalId: string;
-            events: [];
-            nextCursor: number;
-            done: boolean;
-        }>();
+        const blockedRead = createDeferred<TerminalStreamReadResponse>();
 
         machineTerminalEnsureSpy.mockResolvedValueOnce({ ok: true, terminalId: 't1', reused: false });
         machineTerminalStreamReadSpy
             .mockResolvedValueOnce({
                 ok: true,
                 terminalId: 't1',
-                events: [{ t: 'data', data: 'hello' }],
-                nextCursor: 5,
+                frames: [terminalBytes('hello', 0)],
+                nextByteOffset: 5, availableByteOffset: 5, droppedBeforeByteOffset: 0,
                 done: false,
             })
             .mockImplementationOnce(() => blockedRead.promise);
@@ -543,8 +563,8 @@ describe('SessionRightPanelTerminalView.web', () => {
         blockedRead.resolve({
             ok: true,
             terminalId: 't1',
-            events: [],
-            nextCursor: 5,
+            frames: [],
+            nextByteOffset: 5, availableByteOffset: 5, droppedBeforeByteOffset: 0,
             done: true,
         });
         await flushHookEffects();
@@ -563,8 +583,8 @@ describe('SessionRightPanelTerminalView.web', () => {
         machineTerminalStreamReadSpy.mockResolvedValueOnce({
             ok: true,
             terminalId: 't1',
-            events: [],
-            nextCursor: 5,
+            frames: [],
+            nextByteOffset: 5, availableByteOffset: 5, droppedBeforeByteOffset: 0,
             done: true,
         });
 
@@ -574,10 +594,10 @@ describe('SessionRightPanelTerminalView.web', () => {
         await flushHookEffects();
 
         const cached = cacheMod.readTerminalSurfaceState(`${scopeId}:terminal`);
-        expect(cached).toEqual({
+        expect(cached).toMatchObject({
             terminalId: 't1',
             cursor: 0,
-            cursorMode: 'legacy-event-cursor',
+            cursorMode: 'byte-offset',
             output: '',
             detectedUrl: null,
         });
@@ -586,13 +606,7 @@ describe('SessionRightPanelTerminalView.web', () => {
     });
 
     it('drops in-flight terminal output that resolves after the user clears the transcript', async () => {
-        const delayedRead = createDeferred<{
-            ok: true;
-            terminalId: string;
-            events: Array<{ t: 'data'; data: string }>;
-            nextCursor: number;
-            done: boolean;
-        }>();
+        const delayedRead = createDeferred<TerminalStreamReadResponse>();
 
         machineTerminalStreamReadSpy.mockReset();
         machineTerminalStreamReadSpy
@@ -600,8 +614,8 @@ describe('SessionRightPanelTerminalView.web', () => {
             .mockResolvedValueOnce({
                 ok: true,
                 terminalId: 't1',
-                events: [],
-                nextCursor: 5,
+                frames: [],
+                nextByteOffset: 5, availableByteOffset: 5, droppedBeforeByteOffset: 0,
                 done: true,
             });
 
@@ -621,8 +635,8 @@ describe('SessionRightPanelTerminalView.web', () => {
             delayedRead.resolve({
                 ok: true,
                 terminalId: 't1',
-                events: [{ t: 'data', data: 'stale-output' }],
-                nextCursor: 5,
+                frames: [terminalBytes('stale-output', 0)],
+                nextByteOffset: 12, availableByteOffset: 12, droppedBeforeByteOffset: 0,
                 done: false,
             });
         });
@@ -630,6 +644,6 @@ describe('SessionRightPanelTerminalView.web', () => {
 
         expect(terminalHandleInstances[0]?.clear).toHaveBeenCalled();
         expect(terminalHandleInstances[0]?.write).not.toHaveBeenCalledWith('stale-output');
-        expect(machineTerminalStreamReadSpy.mock.calls[1]?.[1]?.cursor).toBe(5);
+        expect(machineTerminalStreamReadSpy.mock.calls[1]?.[1]?.byteOffset).toBe(5);
     });
 });

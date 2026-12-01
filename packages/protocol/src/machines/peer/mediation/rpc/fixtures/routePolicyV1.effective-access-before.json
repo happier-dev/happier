@@ -652,7 +652,6 @@
   ["session.vendorPluginCatalog.list","use"],
   ["session.skillCatalog.list","use"],
   ["daemon.terminal.list","use"],
-  ["daemon.terminal.stream.read","use"],
   ["daemon.terminal.stream.readBytes","use"],
   ["daemon.terminal.stream.ack","use"],
   ["readFile","use"],

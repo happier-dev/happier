@@ -59,7 +59,6 @@ import { ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machi
 const terminalOps = vi.hoisted(() => ({
     ensure: vi.fn(),
     restart: vi.fn(),
-    streamRead: vi.fn(),
     streamReadBytes: vi.fn(),
     streamCreditRead: vi.fn(),
     streamAcknowledge: vi.fn(),
@@ -169,7 +168,6 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
         [ACTION_OPERATION_RPC_METHODS_V1.cancel, terminalOps.operationCancel],
         [RPC_METHODS.DAEMON_TERMINAL_ENSURE, terminalOps.ensure],
         [RPC_METHODS.DAEMON_TERMINAL_RESTART, terminalOps.restart],
-        [RPC_METHODS.DAEMON_TERMINAL_STREAM_READ, terminalOps.streamRead],
         [RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES, terminalOps.streamReadBytes],
         [RPC_METHODS.DAEMON_TERMINAL_STREAM_ACK, terminalOps.streamAcknowledge],
         [RPC_METHODS.DAEMON_TERMINAL_STREAM_INPUT, terminalOps.streamSendInput],
@@ -299,7 +297,6 @@ describe('useMachineTerminalSession', () => {
         await refreshTerminalFeatures();
         terminalOps.ensure.mockReset();
         terminalOps.restart.mockReset();
-        terminalOps.streamRead.mockReset();
         terminalOps.streamReadBytes.mockReset();
         terminalOps.streamCreditRead.mockReset();
         terminalOps.streamAcknowledge.mockReset();
@@ -1297,7 +1294,6 @@ describe('useMachineTerminalSession', () => {
         'uses the existing finite recovery budget for a stream %s failure', async errorCode => {
             terminalOps.ensure.mockResolvedValue({ ok: true, terminalId: 'recover-stream', reused: true });
             terminalOps.streamReadBytes.mockRejectedValue(createRpcCallError({ error: 'Stream unavailable', errorCode }));
-            terminalOps.streamRead.mockRejectedValue(createRpcCallError({ error: 'Stream unavailable', errorCode }));
             const { useMachineTerminalSession } = await import('./useMachineTerminalSession');
             const terminalRef = { current: { write: vi.fn(), clear: vi.fn() } satisfies EmbeddedTerminalRendererHandle };
             const hook = await renderHook(() => useMachineTerminalSession({
@@ -1561,7 +1557,6 @@ describe('useMachineTerminalSession', () => {
             expect.objectContaining({ terminalId: 'term-1', byteOffset: 0 }),
             expect.any(Object),
         );
-        expect(terminalOps.streamRead).not.toHaveBeenCalled();
         expect(hook.getCurrent()).toMatchObject({ status: 'exited', outputRetention: { truncated: false } });
         expect(renderer.write).not.toHaveBeenCalledWith('ABC');
 
@@ -2487,81 +2482,6 @@ describe('useMachineTerminalSession', () => {
         await hook.unmount();
     });
 
-    it('keeps the legacy event cursor and suppresses byte ACKs after a queued compatibility write', async () => {
-        terminalOps.ensure.mockResolvedValue({ ok: true, terminalId: 'term-legacy-queue', reused: false });
-        terminalOps.streamReadBytes.mockResolvedValueOnce({
-            ok: false,
-            code: 'terminal_byte_stream_unavailable',
-            message: 'older daemon',
-        });
-        terminalOps.streamRead
-            .mockResolvedValueOnce({
-                ok: true,
-                terminalId: 'term-legacy-queue',
-                events: [{ t: 'data', data: 'legacy' }],
-                nextCursor: 1,
-                done: false,
-            })
-            .mockResolvedValueOnce({
-                ok: true,
-                terminalId: 'term-legacy-queue',
-                events: [],
-                nextCursor: 1,
-                done: true,
-            });
-
-        const renderer: EmbeddedTerminalRendererHandle = {
-            write: vi.fn(),
-            writeBytes: vi.fn((_input: EmbeddedTerminalWriteBytesInput) => queuedWriteResult),
-            clear: vi.fn(),
-        };
-        const terminalRef = { current: renderer };
-        const { useMachineTerminalSession } = await import('./useMachineTerminalSession');
-        const hook = await renderHook(
-            () => useMachineTerminalSession({
-                machineId: 'machine-1',
-                cwd: '/repo',
-                terminalKey: 'session:s-legacy-queue:terminal',
-                terminalRef,
-            }),
-            { flushOptions: { cycles: 1, turns: 1 } },
-        );
-
-        await act(async () => {
-            hook.getCurrent().onReady(80, 24);
-        });
-        await flushHookEffects({ cycles: 4, turns: 2, runOnlyPendingTimers: true });
-
-        expect(terminalOps.streamRead).toHaveBeenNthCalledWith(
-            1,
-            'machine-1',
-            { terminalId: 'term-legacy-queue', cursor: 0, maxBytes: undefined, maxEvents: undefined },
-            expect.any(Object),
-        );
-
-        await act(async () => {
-            hook.getCurrent().onWriteComplete(rendererWriteComplete({
-                terminalId: 'term-legacy-queue',
-                seq: 0,
-                byteOffset: 0,
-                byteLength: 6,
-                ackedByteOffset: 6,
-                writeGeneration: 0,
-            }));
-        });
-        await flushHookEffects({ cycles: 4, turns: 2, runOnlyPendingTimers: true });
-
-        expect(terminalOps.streamRead).toHaveBeenNthCalledWith(
-            2,
-            'machine-1',
-            { terminalId: 'term-legacy-queue', cursor: 1, maxBytes: undefined, maxEvents: undefined },
-            expect.any(Object),
-        );
-        expect(terminalOps.streamCreditRead).not.toHaveBeenCalled();
-
-        await hook.unmount();
-    });
-
     it('clears cached preview output when it cannot be tied to the ensured terminal id', async () => {
         const terminalKey = 'session:s-stale:terminal';
         replaceTerminalSurfaceState(terminalKey, {
@@ -2614,120 +2534,29 @@ describe('useMachineTerminalSession', () => {
         await hook.unmount();
     });
 
-    it('resets a cached byte cursor when disabled terminal streaming selects legacy replay', async () => {
-        const terminalKey = 'session:s-legacy-cursor-mismatch:terminal';
-        byteStreamEnabled = false;
-        await refreshTerminalFeatures();
-        replaceTerminalSurfaceState(terminalKey, {
-            terminalId: 'term-legacy-cursor-mismatch',
-            cursor: 42,
-            cursorMode: 'byte-offset',
-            output: 'cached byte preview',
-            detectedUrl: null,
-        });
-        terminalOps.ensure.mockResolvedValue({ ok: true, terminalId: 'term-legacy-cursor-mismatch', reused: true });
-        terminalOps.streamRead.mockResolvedValueOnce({
-            ok: true,
-            terminalId: 'term-legacy-cursor-mismatch',
-            events: [],
-            nextCursor: 0,
-            done: true,
-        });
-
-        const renderer: EmbeddedTerminalRendererHandle = {
-            write: vi.fn(),
-            writeBytes: vi.fn(),
-            clear: vi.fn(),
-        };
-        const terminalRef = { current: renderer };
-        const { useMachineTerminalSession } = await import('./useMachineTerminalSession');
-        const hook = await renderHook(
-            () => useMachineTerminalSession({
-                machineId: 'machine-1',
-                cwd: '/repo',
-                terminalKey,
-                terminalRef,
-            }),
-            { flushOptions: { cycles: 1, turns: 1 } },
-        );
-
-        await act(async () => {
-            hook.getCurrent().onReady(80, 24);
-        });
-        await flushHookEffects({ cycles: 4, turns: 2, runOnlyPendingTimers: true });
-
-        expect(terminalOps.streamRead).toHaveBeenCalledWith(
-            'machine-1',
-            expect.objectContaining({ terminalId: 'term-legacy-cursor-mismatch', cursor: 0 }),
-            expect.any(Object),
-        );
-        expect(terminalOps.streamReadBytes).not.toHaveBeenCalled();
-
-        await hook.unmount();
-    });
-
-    it('records a legacy cursor mode when carrier fallback keeps the numeric cursor at zero', async () => {
-        const terminalKey = 'session:s-legacy-mode-transition:terminal';
-        terminalOps.ensure.mockResolvedValue({ ok: true, terminalId: 'term-legacy-mode-transition', reused: false });
-        terminalOps.streamReadBytes.mockResolvedValueOnce({
-            ok: false,
-            code: 'terminal_byte_stream_unavailable',
-            message: 'older daemon',
-        });
-        terminalOps.streamRead.mockResolvedValueOnce({
-            ok: true,
-            terminalId: 'term-legacy-mode-transition',
-            events: [],
-            nextCursor: 0,
-            done: true,
-        });
-
-        const renderer: EmbeddedTerminalRendererHandle = {
-            write: vi.fn(),
-            writeBytes: vi.fn(),
-            clear: vi.fn(),
-        };
-        const terminalRef = { current: renderer };
-        const { useMachineTerminalSession } = await import('./useMachineTerminalSession');
-        const hook = await renderHook(
-            () => useMachineTerminalSession({
-                machineId: 'machine-1',
-                cwd: '/repo',
-                terminalKey,
-                terminalRef,
-            }),
-            { flushOptions: { cycles: 1, turns: 1 } },
-        );
-
-        await act(async () => {
-            hook.getCurrent().onReady(80, 24);
-        });
-        await flushHookEffects({ cycles: 4, turns: 2, runOnlyPendingTimers: true });
-
-        expect(readTerminalSurfaceState(terminalKey)).toEqual(expect.objectContaining({
-            terminalId: 'term-legacy-mode-transition',
-            cursor: 0,
-            cursorMode: 'legacy-event-cursor',
-        }));
-
-        await hook.unmount();
-    });
-
     it('aborts a partial OSC at a stream gap so the marker and next prompt remain visible', async () => {
-        byteStreamEnabled = false;
-        await refreshTerminalFeatures();
-        terminalOps.ensure.mockResolvedValue({ ok: true, terminalId: 'term-osc-gap', reused: false });
-        terminalOps.streamRead.mockResolvedValueOnce({
-            ok: true,
-            terminalId: 'term-osc-gap',
-            events: [
-                { t: 'data', data: '\u001b]0;unfinished title' },
-                { t: 'gap', droppedBefore: 2 },
-                { t: 'data', data: 'next prompt$ ' },
-            ],
-            nextCursor: 3,
-            done: true,
-        });
+        const terminalId = 'term-osc-gap';
+        terminalOps.ensure.mockResolvedValue({ ok: true, terminalId, reused: false });
+        const beforeGap = Buffer.from('\u001b]0;unfinished title');
+        const afterGap = Buffer.from('next prompt$ ');
+        const afterGapOffset = beforeGap.length + 1;
+        const endOffset = afterGapOffset + afterGap.length;
+        terminalOps.streamReadBytes
+            .mockResolvedValueOnce({
+                ok: true, terminalId,
+                frames: [{ t: 'bytes', terminalId, seq: 0, byteOffset: 0, encoding: 'base64',
+                    byteLength: beforeGap.length, data: beforeGap.toString('base64') }],
+                nextByteOffset: beforeGap.length, availableByteOffset: beforeGap.length, droppedBeforeByteOffset: 0, done: false,
+            })
+            .mockResolvedValueOnce({
+                ok: true, terminalId,
+                frames: [
+                    { t: 'gap', terminalId, droppedBeforeByteOffset: afterGapOffset, nextAvailableByteOffset: afterGapOffset, reason: 'ring_overflow' },
+                    { t: 'bytes', terminalId, seq: 1, byteOffset: afterGapOffset, encoding: 'base64',
+                        byteLength: afterGap.length, data: afterGap.toString('base64') },
+                ],
+                nextByteOffset: endOffset, availableByteOffset: endOffset, droppedBeforeByteOffset: afterGapOffset, done: true,
+            });
         const terminal = new Terminal({ cols: 80, rows: 24 });
         const terminalRef = { current: {
             write: (data: string) => terminal.write(data),
@@ -2743,6 +2572,9 @@ describe('useMachineTerminalSession', () => {
         try {
             await act(async () => hook.getCurrent().onReady(80, 24));
             await flushHookEffects({ cycles: 4, turns: 2, runOnlyPendingTimers: true });
+            const parsed = new Promise<void>(resolve => terminal.write('', resolve));
+            await vi.runOnlyPendingTimersAsync();
+            await parsed;
             const text = Array.from({ length: terminal.buffer.active.length }, (_, index) => (
                 terminal.buffer.active.getLine(index)?.translateToString(true) ?? ''
             )).join('\n');
@@ -3454,57 +3286,23 @@ describe('useMachineTerminalSession', () => {
         await hook.unmount();
     });
 
-    it('uses legacy event-cursor reads when terminal.transport.byteStream is disabled', async () => {
+    it('reports an unavailable stream without opening a terminal when byte streaming is disabled', async () => {
         byteStreamEnabled = false;
         await refreshTerminalFeatures();
-        terminalOps.ensure.mockResolvedValue({ ok: true, terminalId: 'term-legacy-feature', reused: false });
-        terminalOps.streamRead.mockResolvedValueOnce({
-            ok: true,
-            terminalId: 'term-legacy-feature',
-            events: [{ t: 'data', data: 'legacy output' }],
-            nextCursor: 1,
-            done: true,
-        });
-
-        const renderer: EmbeddedTerminalRendererHandle = {
-            write: vi.fn(),
-            writeBytes: vi.fn(),
-            clear: vi.fn(),
-        };
-        const terminalRef = { current: renderer };
         const { useMachineTerminalSession } = await import('./useMachineTerminalSession');
-        const hook = await renderHook(
-            () => useMachineTerminalSession({
-                machineId: 'machine-1',
-                cwd: '/repo',
-                terminalKey: 'session:s-legacy-feature:terminal',
-                terminalRef,
-            }),
-            { flushOptions: { cycles: 1, turns: 1 } },
-        );
-
-        await act(async () => {
-            hook.getCurrent().onReady(80, 24);
-        });
-        await flushHookEffects({ cycles: 4, turns: 2, runOnlyPendingTimers: true });
-
-        expect(terminalOps.streamReadBytes).not.toHaveBeenCalled();
-        expect(terminalOps.streamRead).toHaveBeenCalledWith(
-            'machine-1',
-            {
-                terminalId: 'term-legacy-feature',
-                cursor: 0,
-                maxBytes: undefined,
-                maxEvents: undefined,
-            },
-            expect.any(Object),
-        );
-        expect(renderer.writeBytes).toHaveBeenCalledWith(expect.objectContaining({
-            terminalId: 'term-legacy-feature',
-            byteOffset: 0,
-            bytes: new TextEncoder().encode('legacy output'),
+        const terminalRef = { current: { write: () => {}, clear: () => {} } };
+        const hook = await renderHook(() => useMachineTerminalSession({
+            machineId: 'machine-1', cwd: '/repo', terminalKey: 'session:stream-disabled:terminal', terminalRef,
         }));
-
-        await hook.unmount();
+        try {
+            await act(async () => hook.getCurrent().onReady(80, 24));
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({
+                status: 'error', error: 'terminal_byte_stream_unavailable',
+            }));
+            expect(terminalOps.ensure).not.toHaveBeenCalled();
+            expect(terminalOps.streamReadBytes).not.toHaveBeenCalled();
+        } finally {
+            await hook.unmount();
+        }
     });
 });

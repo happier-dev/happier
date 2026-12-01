@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, renderHook } from '@/dev/testkit';
+import { act, createRootLayoutFeaturesResponse, renderHook } from '@/dev/testkit';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createRpcCallError, MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -8,7 +8,7 @@ import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
-import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createExternalActionAccountHttpBoundary, type ExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 
 // Only socket/HTTP transport and device credential storage are replaced. Home
@@ -28,6 +28,7 @@ const { resolveFilesystemErrorReason } = await import('@/components/ui/filesyste
 const { t } = await import('@/text');
 let home: Awaited<ReturnType<typeof boundary.addHome>>;
 let actionHomes: Awaited<ReturnType<typeof serveActionHomes>> | undefined;
+let terminalRead: ExternalActionAccountHttpBoundary | undefined;
 
 beforeEach(async () => {
     boundary.resetRequests();
@@ -78,6 +79,10 @@ beforeEach(async () => {
     }], route: async request => {
         const init = { method: request.method, headers: request.headers,
             ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }), signal: request.signal };
+        if (terminalRead) {
+            const response = await terminalRead.handle(request.url, init);
+            if (response) return response;
+        }
         for (const action of actions) {
             const response = await action.handle(request.url, init);
             if (response) return response;
@@ -90,6 +95,7 @@ afterEach(async () => {
     await resetServerReachabilitySupervisors();
     await actionHomes?.dispose();
     actionHomes = undefined;
+    terminalRead = undefined;
 });
 afterAll(() => boundary.dispose());
 
@@ -210,19 +216,43 @@ describe('file-browser failures across the scoped network boundary', () => {
 
     it('retires the mounted terminal read when its view leaves', async () => {
         const { useMachineTerminalSession } = await import('@/hooks/machine/useMachineTerminalSession');
+        const { machineTerminalStreamReadBytes } = await import('./machineTerminal');
+        const { TerminalStreamReadRequestSchema } = await import('@happier-dev/protocol/terminal/stream');
         const { SOCKET_RPC_EVENTS } = await import('@happier-dev/protocol/socketRpc');
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const features = createRootLayoutFeaturesResponse({
+            features: { terminal: { embeddedPty: { enabled: true }, transport: { byteStream: { enabled: true } } } },
+            capabilities: { serverIdentity: { serverIdentityId: 'srv_filesystem_home' } },
+        });
+        boundary.setHttpResponder(async url => {
+            const path = new URL(String(url)).pathname;
+            return path === '/v1/features' || path === '/v1/features/authenticated' ? Response.json(features) : null;
+        });
+        primeServerFeaturesSnapshot({ serverId: home.id, snapshot: {
+            status: 'ready', features, serverIdentityId: 'srv_filesystem_home',
+        } });
+        terminalRead = await createExternalActionAccountHttpBoundary({
+            serverUrl: home.serverUrl, serverIdentityId: 'srv_filesystem_home', accountId: 'account-a',
+            machineId: 'machine-1', actionId: 'machines.terminal.read', tokenEpoch: 0,
+            execute(input, context) {
+                const { serverId: _serverId, machineId: _machineId, ...request } = input as Record<string, unknown>;
+                return machineTerminalStreamReadBytes(context.target.machineId, TerminalStreamReadRequestSchema.parse(request), {
+                    serverId: home.id, accountId: 'account-a', signal: context.signal ?? undefined,
+                });
+            },
+        });
         boundary.setRpcResponder(async () => new Promise(() => {}));
         const terminalRef = { current: { write: () => {}, clear: () => {} } };
         const hook = await renderHook(() => useMachineTerminalSession({ machineId: 'machine-1',
             serverId: home.id, cwd: null, terminalKey: 'borrowed-lifetime', terminalRef, attachedTerminalId: 'term-1',
             readOnly: true, closeOnUnmount: true }));
-        // This Home does not advertise byte streaming, so the mounted owner
-        // uses its supported legacy stream; cancellation applies to both.
-        await vi.waitFor(() => expect(boundary.requests.map(request => request.method)).toEqual([RPC_METHODS.DAEMON_TERMINAL_STREAM_READ]));
+        await vi.waitFor(() => expect(boundary.requests.map(request => request.method),
+            JSON.stringify({ status: hook.getCurrent().status, error: hook.getCurrent().error }))
+            .toEqual([RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES]));
         await hook.unmount();
         await vi.waitFor(() => expect(boundary.socketBoundaries.some(({ socket }) =>
             socket.emit.mock.calls.some(([event]) => event === SOCKET_RPC_EVENTS.CANCEL))).toBe(true));
-        expect(boundary.requests.map(request => request.method)).toEqual([RPC_METHODS.DAEMON_TERMINAL_STREAM_READ]);
+        expect(boundary.requests.map(request => request.method)).toEqual([RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES]);
     });
 
     it.each(listings)('lists %s on the selected Home with unavailable features', async (_name, list) => {

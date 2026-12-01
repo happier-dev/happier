@@ -62,7 +62,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
     sessionId: 'session-1',
     scopeId: ({ sessionId, serverId }) => createSessionPaneScopeId(sessionId, serverId),
     features: () => createRootLayoutFeaturesResponse({ features: {
-        terminal: { embeddedPty: { enabled: terminalFeatureEnabled } },
+        terminal: { embeddedPty: { enabled: terminalFeatureEnabled }, transport: { byteStream: { enabled: terminalFeatureEnabled } } },
     } }),
     request: async (url, init) => {
         const address = new URL(String(url));

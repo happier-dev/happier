@@ -56,7 +56,7 @@ describe.skipIf(process.platform === 'win32' || !existsSync('/bin/bash')
       expect(observed).toMatchObject({ kind: 'exited', terminationCause: 'stop_requested' });
       // Only this fixture's native result is recorded; no application state or secrets.
       console.info('stop-zero-native', JSON.stringify(observed));
-      expect(manager.read({ terminalId: accepted.terminalId, cursor: 0, maxBytes: 1000, maxEvents: 10 }))
+      expect(manager.readBytes({ terminalId: accepted.terminalId, byteOffset: 0, maxBytes: 1000, maxChunks: 10 }))
         .toMatchObject({ ok: true, done: true });
     } finally { manager.dispose(); }
   });
@@ -330,11 +330,13 @@ describe('finite natural tree settlement', () => {
       await expect.poll(() => manager.isFiniteHeld(accepted.terminalId)).toBe(false);
       expect(await observation).toMatchObject({ kind: 'exited', exit: { exitCode: 7 } });
       expect(execFile).toHaveBeenCalledWith(custody.executablePath, ['query', `--job=${custody.jobName}`], expect.any(Object));
-      const retained = manager.read({ terminalId: accepted.terminalId, cursor: 0, maxBytes: 1000, maxEvents: 10 });
-      expect(retained).toMatchObject({ ok: true, done: true });
-      if (!retained.ok) throw new Error(retained.errorCode);
-      expect(retained.events.some(event => event.t === 'data' && event.data.includes('retained Windows output'))).toBe(true);
-      expect(retained.events.some(event => event.t === 'exit' && event.exitCode === 7)).toBe(true);
+      const onOutput = vi.fn();
+      const unobserve = manager.observeOutput({ terminalId: accepted.terminalId, maxLength: 1000, onOutput });
+      expect(onOutput).toHaveBeenCalledWith('retained Windows output');
+      unobserve();
+      expect(manager.readByteStream({ terminalId: accepted.terminalId, byteOffset: 0 })).toMatchObject({
+        ok: true, done: true, frames: [{ t: 'legacyOnly', provider: 'windows-conpty' }],
+      });
     } finally { manager.dispose(); }
   });
 
@@ -523,9 +525,6 @@ describe('TerminalPtySessionManager', () => {
       const observed = [...lines];
       emit('after unsubscribe');
       expect(lines).toEqual(observed);
-      const retained = manager.read({ terminalId: terminal.terminalId, cursor: 0, maxBytes: 1000, maxEvents: 100 });
-      expect(retained.ok && retained.events.filter(event => event.t === 'data').map(event => event.data).join('')).toBe(
-        'old\nchecking \u001b[32m世界🚀\u001b[0m\r\nfirst\rreplacement\r\n\r\nafter unsubscribe');
     } finally { manager.dispose(); }
   });
   it('refuses fresh terminal starts and restarts during drain without disturbing attached terminal custody', async () => {
@@ -544,9 +543,9 @@ describe('TerminalPtySessionManager', () => {
       expect(provider.spawned).toHaveLength(1);
       expect(retainedPty.killCount).toBe(0);
       expect(await manager.input({ terminalId: opened.terminalId, data: 'existing-control' })).toEqual({ ok: true });
-      retainedPty.emitData('attached-output');
-      expect(manager.read({ terminalId: opened.terminalId, cursor: 0, maxBytes: 1000, maxEvents: 10 })).toMatchObject({ ok: true,
-        events: [{ t: 'data', data: 'attached-output' }] });
+      retainedPty.emitData(Buffer.from('attached-output'));
+      expect(manager.readBytes({ terminalId: opened.terminalId, byteOffset: 0, maxBytes: 1000, maxChunks: 10 })).toMatchObject({ ok: true,
+        chunks: [expect.objectContaining({ bytes: Buffer.from('attached-output') })] });
       admissionDrain.resumeUnusedStop();
       expect(await manager.restart(input)).toMatchObject({ ok: true, reused: false });
       expect(provider.spawned).toHaveLength(2);
@@ -800,8 +799,8 @@ describe('TerminalPtySessionManager', () => {
       expect(await manager.requestStop({ terminalId: command.terminalId })).toEqual({ kind: 'exited' });
       expect(await observed).toEqual({ kind: 'exited', exit: { exitCode: 0, signal: 0 }, terminationCause: 'stop_requested' });
       expect(await manager.waitForExit({ terminalId: command.terminalId })).toEqual(await observed);
-      expect(manager.read({ terminalId: command.terminalId, cursor: 0, maxBytes: 1000, maxEvents: 10 }))
-        .toMatchObject({ ok: true, events: [{ t: 'exit', exitCode: 0, signal: 0 }] });
+      expect(manager.readBytes({ terminalId: command.terminalId, byteOffset: 0, maxBytes: 1000, maxChunks: 10 }))
+        .toMatchObject({ ok: true, exit: { exitCode: 0, signal: 0 } });
     } finally { manager.dispose(); }
   });
 
@@ -855,8 +854,8 @@ describe('TerminalPtySessionManager', () => {
       provider.spawned[0]!.pty.emitData(Buffer.from('failure output'));
       provider.spawned[0]!.pty.emitExit({ exitCode: 7 });
       expect(await observed).toEqual({ kind: 'exited', exit: { exitCode: 7, signal: null } });
-      expect(manager.read({ terminalId: command.terminalId, cursor: 0, maxBytes: 1000, maxEvents: 10 }))
-        .toMatchObject({ ok: true, done: true, events: [{ t: 'data', data: 'failure output' }, { t: 'exit', exitCode: 7 }] });
+      expect(manager.readBytes({ terminalId: command.terminalId, byteOffset: 0, maxBytes: 1000, maxChunks: 10 }))
+        .toMatchObject({ ok: true, done: true, chunks: [expect.objectContaining({ bytes: Buffer.from('failure output') })], exit: { exitCode: 7 } });
       expect((await manager.ensure({ terminalKey: 'other', cwd: '/project', requesterAccountId: 'alice' })).ok).toBe(true);
     } finally { manager.dispose(); }
   });
@@ -1034,7 +1033,7 @@ describe('TerminalPtySessionManager', () => {
 
     expect(provider.spawned.map(({ pty }) => pty.killCount)).toEqual([1, 1]);
     if (!first.ok) throw new Error('expected first terminal');
-    expect(manager.read({ terminalId: first.terminalId, cursor: 0, maxBytes: 1024, maxEvents: 10 })).toEqual({
+    expect(manager.readBytes({ terminalId: first.terminalId, byteOffset: 0, maxBytes: 1024, maxChunks: 10 })).toEqual({
       ok: false,
       errorCode: 'terminal_not_found',
       error: 'terminal_not_found',
@@ -1061,37 +1060,6 @@ describe('TerminalPtySessionManager', () => {
       error: 'terminal_resize_unavailable',
     });
     expect(provider.spawned).toHaveLength(1);
-  });
-
-  it('streams PTY output via cursor reads', async () => {
-    const provider = new FakePtyProvider();
-    const manager = createTerminalPtySessionManager({
-      ptyProvider: provider,
-      config: defaultConfig({ bufferMaxEvents: 10 }),
-      now: () => 0,
-      env: BASH_ENV,
-      platform: 'linux',
-    });
-
-    const ensured = await manager.ensure({ terminalKey: 'k1', cwd: '/tmp', cols: 80, rows: 24 });
-    expect(ensured.ok).toBe(true);
-    if (!ensured.ok) throw new Error('expected ok');
-    const pty = provider.spawned[0]?.pty;
-    if (!pty) throw new Error('missing fake pty');
-
-    pty.emitData('hello');
-
-    const read1 = manager.read({ terminalId: ensured.terminalId, cursor: 0, maxBytes: 1024, maxEvents: 10 });
-    expect(read1.ok).toBe(true);
-    if (!read1.ok) throw new Error('expected ok');
-    expect(read1.events).toEqual([{ t: 'data', data: 'hello' }]);
-    expect(read1.nextCursor).toBe(1);
-
-    const read2 = manager.read({ terminalId: ensured.terminalId, cursor: read1.nextCursor, maxBytes: 1024, maxEvents: 10 });
-    expect(read2.ok).toBe(true);
-    if (!read2.ok) throw new Error('expected ok');
-    expect(read2.events).toEqual([]);
-    expect(read2.nextCursor).toBe(1);
   });
 
   it('requests raw byte output on byte-capable platforms', async () => {
@@ -1148,42 +1116,6 @@ describe('TerminalPtySessionManager', () => {
       availableByteOffset: 4,
       droppedBeforeByteOffset: 0,
       done: false,
-    });
-  });
-
-  it('flushes incomplete UTF-8 carry into the legacy projection before process exit', async () => {
-    const provider = new FakePtyProvider();
-    const manager = createTerminalPtySessionManager({
-      ptyProvider: provider,
-      config: defaultConfig(),
-      now: () => 0,
-      env: BASH_ENV,
-      platform: 'linux',
-    });
-
-    const ensured = await manager.ensure({ terminalKey: 'exit-carry', cwd: '/tmp' });
-    expect(ensured.ok).toBe(true);
-    if (!ensured.ok) throw new Error('expected terminal');
-    const pty = provider.spawned[0]?.pty;
-    if (!pty) throw new Error('missing fake pty');
-
-    pty.emitData(Buffer.from([0xe2, 0x82]));
-    pty.emitExit({ exitCode: 0, signal: 0 });
-
-    expect(manager.read({
-      terminalId: ensured.terminalId,
-      cursor: 0,
-      maxBytes: 1024,
-      maxEvents: 10,
-    })).toEqual({
-      ok: true,
-      terminalId: ensured.terminalId,
-      events: [
-        { t: 'data', data: '\ufffd' },
-        { t: 'exit', exitCode: 0, signal: 0 },
-      ],
-      nextCursor: 2,
-      done: true,
     });
   });
 
@@ -1494,7 +1426,6 @@ describe('TerminalPtySessionManager', () => {
     })).toMatchObject({ ok: true, nextByteOffset: 0 });
 
     now = 120;
-    manager.read({ terminalId: ensured.terminalId, cursor: 0, maxBytes: 1024, maxEvents: 10 });
     manager.readBytes({ terminalId: ensured.terminalId, byteOffset: 0, maxBytes: 1024, maxChunks: 10 });
     manager.acknowledgeByteStream({ terminalId: ensured.terminalId, ackedByteOffset: 0 });
     manager.resize({ terminalId: ensured.terminalId, cols: 100, rows: 40 });
@@ -2059,61 +1990,6 @@ describe('TerminalPtySessionManager', () => {
     expect(provider.spawned[0]?.params.options.env).not.toHaveProperty('HAPPIER_CLI_API_TOKEN_HANDOFF_V1');
   });
 
-  it('emits a gap event when the cursor is too old', async () => {
-    const provider = new FakePtyProvider();
-    const manager = createTerminalPtySessionManager({
-      ptyProvider: provider,
-      config: defaultConfig({ bufferMaxEvents: 2 }),
-      now: () => 0,
-      env: BASH_ENV,
-      platform: 'linux',
-    });
-
-    const ensured = await manager.ensure({ terminalKey: 'k1', cwd: '/tmp' });
-    expect(ensured.ok).toBe(true);
-    if (!ensured.ok) throw new Error('expected ok');
-    const pty = provider.spawned[0]?.pty;
-    if (!pty) throw new Error('missing fake pty');
-
-    pty.emitData('a');
-    pty.emitData('b');
-    pty.emitData('c');
-
-    const read = manager.read({ terminalId: ensured.terminalId, cursor: 0, maxBytes: 1024, maxEvents: 10 });
-    expect(read.ok).toBe(true);
-    if (!read.ok) throw new Error('expected ok');
-    expect(read.events).toEqual([
-      { t: 'gap', droppedBefore: 1 },
-      { t: 'data', data: 'b' },
-      { t: 'data', data: 'c' },
-    ]);
-    expect(read.nextCursor).toBe(3);
-  });
-
-  it('appends an exit event and marks done when caught up', async () => {
-    const provider = new FakePtyProvider();
-    const manager = createTerminalPtySessionManager({
-      ptyProvider: provider,
-      config: defaultConfig(),
-      now: () => 0,
-      env: BASH_ENV,
-      platform: 'linux',
-    });
-
-    const ensured = await manager.ensure({ terminalKey: 'k1', cwd: '/tmp' });
-    expect(ensured.ok).toBe(true);
-    if (!ensured.ok) throw new Error('expected ok');
-    const pty = provider.spawned[0]?.pty;
-    if (!pty) throw new Error('missing fake pty');
-
-    pty.emitExit({ exitCode: 0, signal: 0 });
-
-    const read1 = manager.read({ terminalId: ensured.terminalId, cursor: 0, maxBytes: 1024, maxEvents: 10 });
-    expect(read1.ok).toBe(true);
-    if (!read1.ok) throw new Error('expected ok');
-    expect(read1.events).toEqual([{ t: 'exit', exitCode: 0, signal: 0 }]);
-    expect(read1.done).toBe(true);
-  });
 });
 
 describe('TerminalPtySessionManager terminal->port registration', () => {

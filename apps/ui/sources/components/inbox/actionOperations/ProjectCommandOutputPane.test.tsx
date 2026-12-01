@@ -59,7 +59,7 @@ beforeEach(async () => {
   await homes.reset();
   actionOperationStore.reset();
   rpc.mockImplementation(async ({ method, payload }) => {
-    if (method === RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES || method === RPC_METHODS.DAEMON_TERMINAL_STREAM_READ) {
+    if (method === RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES) {
       return TerminalStreamReadResponseSchema.parse({ ok: true, terminalId: payload.terminalId, frames: [
         { t: 'exit', terminalId: payload.terminalId, byteOffset: 0, exitCode: 1, signal: null },
       ], nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0, done: true });

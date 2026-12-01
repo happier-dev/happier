@@ -447,8 +447,6 @@ describe('registerMachineTerminalRpcHandlers', () => {
       expect(manager.list()).toHaveLength(0);
       expect(await handlers.get(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES)!(bytes, context))
         .toMatchObject({ ok: false, code: 'terminal_not_found' });
-      expect(await handlers.get(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ)!({ terminalId: opened.terminalId, cursor: 0 }, context))
-        .toMatchObject({ ok: false, errorCode: 'terminal_not_found' });
       current = false;
       expect(await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES, bytes, { rpcContext: context }))
         .toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
@@ -477,7 +475,7 @@ describe('registerMachineTerminalRpcHandlers', () => {
         .resolves.toMatchObject({ ok: true });
       await expect(handlers.get(RPC_METHODS.DAEMON_TERMINAL_RESIZE)!({ terminalId, cols: 101, rows: 37 }, context))
         .resolves.toMatchObject({ ok: true });
-      await expect(handlers.get(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ)!({ terminalId, cursor: 0 }, context))
+      await expect(handlers.get(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES)!({ terminalId, byteOffset: 0 }, context))
         .resolves.toMatchObject({ ok: true });
       const foreign = { ...context, machineAdmission: { ...context.machineAdmission!, actorAccountId: 'other' } };
       await expect(handlers.get(RPC_METHODS.DAEMON_TERMINAL_INPUT)!({ terminalId, data: 'foreign\n' }, foreign))
@@ -748,8 +746,10 @@ describe('registerMachineTerminalRpcHandlers', () => {
           }
         }
         if (retained.ok) {
+          await expect(handlers.get(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES)!({
+            terminalId: retained.terminalId, byteOffset: 0,
+          }, context)).resolves.toMatchObject({ ok: false, code: 'terminal_forbidden' });
           for (const [method, request] of [
-            [RPC_METHODS.DAEMON_TERMINAL_STREAM_READ, { terminalId: retained.terminalId, cursor: 0 }],
             [RPC_METHODS.DAEMON_TERMINAL_INPUT, { terminalId: retained.terminalId, data: 'member-effect\n' }],
             [RPC_METHODS.DAEMON_TERMINAL_RESIZE, { terminalId: retained.terminalId, cols: 100, rows: 30 }],
           ] as const) {
@@ -838,7 +838,6 @@ describe('registerMachineTerminalRpcHandlers', () => {
           [RPC_METHODS.DAEMON_TERMINAL_ENSURE, { terminalKey: 'agent-host-shell', cwd: root }],
           [RPC_METHODS.DAEMON_TERMINAL_ENSURE, { terminalKey: 'forged', cwd: root, executionKind: 'person_break_glass' }],
           [RPC_METHODS.DAEMON_TERMINAL_RESTART, { terminalKey: 'person', cwd: root }],
-          [RPC_METHODS.DAEMON_TERMINAL_STREAM_READ, { terminalId: opened.terminalId, cursor: 0 }],
           [RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES, { terminalId: opened.terminalId, byteOffset: 0 }],
           [RPC_METHODS.DAEMON_TERMINAL_STREAM_ACK, { terminalId: opened.terminalId, ackedByteOffset: 0 }],
           [RPC_METHODS.DAEMON_TERMINAL_STREAM_INPUT, { terminalId: opened.terminalId, event: { t: 'text', text: 'host-effect' } }],
@@ -1146,7 +1145,7 @@ describe('registerMachineTerminalRpcHandlers', () => {
           .toMatchObject({ ok: true, terminals: [{ terminalId: own.terminalId, terminalKey: 'own' }] });
         // Native Session custody belongs to this same physical custodian and
         // requester; retained output needs no private Session reread.
-        expect(await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ, { terminalId: own.terminalId, cursor: 0 }, { rpcContext }))
+        expect(await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES, { terminalId: own.terminalId, byteOffset: 0 }, { rpcContext }))
           .toMatchObject({ ok: true });
         const foreign = await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_LIST, {}, { rpcContext: { ...rpcContext,
           machineAdmission: { ...rpcContext.machineAdmission, actorAccountId: 'unrelated-granted-account' } } });
@@ -1267,13 +1266,13 @@ describe('registerMachineTerminalRpcHandlers', () => {
         custody: { kind: 'machine', serverId: 'home', requesterAccountId: 'owner', machineId: 'machine', installationId: 'installation', rootPath: h.root } });
       if (!terminal.ok) throw new Error('Setup output terminal missing');
       h.provider.spawned[0]!.pty.emitBytes(Buffer.from('setup output'));
-      await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ, { terminalId: terminal.terminalId, cursor: 0 }, { rpcContext: h.ingress })).resolves.toMatchObject({ ok: true });
+      await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES, { terminalId: terminal.terminalId, byteOffset: 0 }, { rpcContext: h.ingress })).resolves.toMatchObject({ ok: true });
       await expect(handlers.get(RPC_METHODS.DAEMON_TERMINAL_LIST)!({}, h.ingress)).resolves.toMatchObject({ ok: true, terminals: [{ terminalId: terminal.terminalId }] });
       for (const admission of [{ ...h.ingress.machineAdmission!, actorAccountId: 'other' }, { ...h.ingress.machineAdmission!, installationId: 'replaced' }]) {
-        await expect(handlers.get(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ)!({ terminalId: terminal.terminalId, cursor: 0 }, { ...h.ingress, machineAdmission: admission })).resolves.toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
+        await expect(handlers.get(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES)!({ terminalId: terminal.terminalId, byteOffset: 0 }, { ...h.ingress, machineAdmission: admission })).resolves.toMatchObject({ ok: false, code: 'terminal_forbidden' });
       }
       h.retire();
-      await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ, { terminalId: terminal.terminalId, cursor: 0 }, { rpcContext: h.ingress })).resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+      await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES, { terminalId: terminal.terminalId, byteOffset: 0 }, { rpcContext: h.ingress })).resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
     } finally { registration.dispose(); await h.dispose(); }
   });
   it.each([RPC_METHODS.DAEMON_TERMINAL_ENSURE, RPC_METHODS.DAEMON_TERMINAL_RESTART])('opens an admitted own-Project Shell without setup consent through %s and retains native refusals', async method => {
@@ -1673,7 +1672,7 @@ describe('registerMachineTerminalRpcHandlers', () => {
       }
       replacement = true;
       owner = false;
-      await expect(handlers.get(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ)!({ terminalId: opened.terminalId, cursor: 0 }, h.ingress)).resolves.toMatchObject({ ok: true });
+      await expect(handlers.get(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES)!({ terminalId: opened.terminalId, byteOffset: 0 }, h.ingress)).resolves.toMatchObject({ ok: true });
       for (const method of [RPC_METHODS.DAEMON_TERMINAL_ENSURE, RPC_METHODS.DAEMON_TERMINAL_RESTART]) {
         await expect(handlers.get(method)!(input, h.ingress)).resolves.toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
       }
@@ -1799,7 +1798,6 @@ describe('registerMachineTerminalRpcHandlers', () => {
       const terminalId = ensured.terminalId;
       const foreign = { ...h.ingress, machineAdmission: { ...h.ingress.machineAdmission!, actorAccountId: 'cara' } };
       for (const [method, request] of [
-        [RPC_METHODS.DAEMON_TERMINAL_STREAM_READ, { terminalId, cursor: 0 }],
         [RPC_METHODS.DAEMON_TERMINAL_INPUT, { terminalId, data: 'guessed\n' }],
         [RPC_METHODS.DAEMON_TERMINAL_RESIZE, { terminalId, cols: 100, rows: 30 }],
         [RPC_METHODS.DAEMON_TERMINAL_CLOSE, { terminalId }],
@@ -1826,7 +1824,7 @@ describe('registerMachineTerminalRpcHandlers', () => {
       h.post.mockResolvedValue({ status: 200, data: { status: 'listed', coverage: 'complete', rows: [{
         key: { kind: 'workspace-ref', serverId: 'home', id: 'accepted' }, revision: 2, content: null,
       }] } });
-      await expect(handlers.get(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ)!({ terminalId, cursor: 0 }, h.ingress)).resolves.toMatchObject({ ok: true });
+      await expect(handlers.get(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES)!({ terminalId, byteOffset: 0 }, h.ingress)).resolves.toMatchObject({ ok: true });
       await expect(handlers.get(RPC_METHODS.DAEMON_TERMINAL_LIST)!({}, h.ingress)).resolves.toMatchObject({ ok: true, terminals: [{ terminalId }] });
       await expect(handlers.get(RPC_METHODS.DAEMON_TERMINAL_LIST)!({ workspace }, h.ingress)).resolves.toMatchObject({ ok: false, errorCode: 'terminal_cwd_denied' });
       for (const method of [RPC_METHODS.DAEMON_TERMINAL_ENSURE, RPC_METHODS.DAEMON_TERMINAL_RESTART]) {
@@ -2720,6 +2718,7 @@ describe('registerMachineTerminalRpcHandlers', () => {
     expect(ensure).toBeDefined();
     expect(sendInput).toBeDefined();
     expect(readBytes).toBeDefined();
+    expect(registered.has('daemon.terminal.stream.read')).toBe(false);
 
     const ensured = await ensure!({ terminalKey: 'k-rpc-roundtrip', cwd: rootDir, cols: 80, rows: 24 }, ownerIngress());
     expect(ensured).toEqual(expect.objectContaining({ ok: true, reused: false }));

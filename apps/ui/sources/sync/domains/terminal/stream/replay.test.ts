@@ -32,21 +32,6 @@ describe('terminal stream replay', () => {
         });
     });
 
-    it('replays retained output through the legacy event carrier behind a cached preview', () => {
-        const plan = resolveTerminalReplayPlan({
-            cachedTerminalId: 'term-1',
-            ensuredTerminalId: 'term-1',
-            reused: true,
-            cachedOutput: 'existing output',
-            replayMode: 'legacy-event-cursor',
-            restoredCursor: { mode: 'byte-offset', value: 100 },
-        });
-
-        expect(plan.initialCursor).toEqual({ mode: 'legacy-event-cursor', value: 0 });
-        expect(plan.renderPreview).toBe(true);
-        expect(plan.replacePreviewOnReplay).toBe(true);
-    });
-
     it('clears stale preview when the daemon returns a different terminal id', () => {
         const plan = resolveTerminalReplayPlan({
             cachedTerminalId: 'term-1',

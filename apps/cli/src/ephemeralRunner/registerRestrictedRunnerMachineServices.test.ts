@@ -179,21 +179,26 @@ describe('restricted Runner ordinary Machine services', () => {
     };
     const writes: string[] = [];
     const sizes: number[][] = [];
-    const spawned: Array<{ cwd: string | undefined; emitData: (text: string) => void; exit: () => void; killed: boolean }> = [];
+    const spawned: Array<{ cwd: string | undefined; emitData: (bytes: Buffer) => void; exit: () => void; killed: boolean }> = [];
     const terminal = createTerminalPtySessionManager({ env: { SHELL: '/bin/sh' },
       config: { bufferMaxBytes: 1000, bufferMaxEvents: 10,
         urlParseBufferLimit: 1000, maxWriteChunkBytes: 1000, defaultCols: 80, defaultRows: 24 },
       // Only the OS PTY/process-tree boundary is replaced. Session attribution,
       // terminal lookup, output and stop settlement use the real owner.
       ptyProvider: { spawn(input) {
-        const data = new Set<(text: string) => void>();
+        const data = new Set<(bytes: Buffer) => void>();
         const exits = new Set<(event: { exitCode: number }) => void>();
-        const fact = { cwd: input.options.cwd, emitData: (text: string) => { for (const listener of data) listener(text); },
+        const fact = { cwd: input.options.cwd, emitData: (bytes: Buffer) => { for (const listener of data) listener(bytes); },
           exit: () => { for (const listener of exits) listener({ exitCode: 0 }); }, killed: false };
         spawned.push(fact);
         const pty: PtyProcess = { pid: spawned.length,
           write(text) { writes.push(text); }, resize(cols, rows) { sizes.push([cols, rows]); }, kill() { fact.killed = true; fact.exit(); },
-          onData(listener) { data.add(listener); return { dispose() { data.delete(listener); } }; },
+          onData(listener) {
+            const decode = (bytes: Buffer) => listener(bytes.toString());
+            data.add(decode);
+            return { dispose() { data.delete(decode); } };
+          },
+          onDataBytes(listener) { data.add(listener); return { dispose() { data.delete(listener); } }; },
           onExit(listener) { exits.add(listener); return { dispose() { exits.delete(listener); } }; },
         };
         return pty;
@@ -233,7 +238,6 @@ describe('restricted Runner ordinary Machine services', () => {
 
     for (const method of [
       RPC_METHODS.DAEMON_TERMINAL_ENSURE,
-      RPC_METHODS.DAEMON_TERMINAL_STREAM_READ,
       RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES,
       RPC_METHODS.DAEMON_TERMINAL_STREAM_ACK,
       RPC_METHODS.DAEMON_TERMINAL_STREAM_INPUT,
@@ -278,9 +282,9 @@ describe('restricted Runner ordinary Machine services', () => {
 
     await handlers.get(RPC_METHODS.DAEMON_TERMINAL_INPUT)?.({ terminalId, data: 'pwd\r' }, context);
     await handlers.get(RPC_METHODS.DAEMON_TERMINAL_RESIZE)?.({ terminalId, cols: 120, rows: 40 }, context);
-    spawned[0]!.emitData('ready');
-    await expect(handlers.get(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ)?.({ terminalId, cursor: 0 }, context))
-      .resolves.toMatchObject({ ok: true, events: [{ t: 'data', data: 'ready' }] });
+    spawned[0]!.emitData(Buffer.from('ready'));
+    await expect(handlers.get(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES)?.({ terminalId, byteOffset: 0 }, context))
+      .resolves.toMatchObject({ ok: true, frames: [expect.objectContaining({ t: 'bytes', data: Buffer.from('ready').toString('base64') })] });
     await expect(handlers.get(RPC_METHODS.DAEMON_TERMINAL_RESTART)?.({ terminalKey: 'runner-terminal', cwd: 'nested' }, context)).resolves.toMatchObject({ ok: true, reused: false });
     const restarted = terminal.list().find(candidate => candidate.sessionId === 'runner-session')!;
     expect(restarted.terminalId).not.toBe(terminalId);

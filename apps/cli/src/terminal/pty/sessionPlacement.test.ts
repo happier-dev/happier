@@ -55,8 +55,8 @@ describe.skipIf(process.platform !== 'linux' || !holderPath)('placed Session PTY
       expect(result).toMatchObject({ ok: true });
       if (!result.ok) throw new Error(result.errorCode);
       const output = () => {
-        const read = manager.read({ terminalId: result.terminalId, cursor: 0, maxBytes: 10000, maxEvents: 100 });
-        return read.ok ? read.events.flatMap(event => event.t === 'data' ? [event.data] : []).join('') : '';
+        const read = manager.readBytes({ terminalId: result.terminalId, byteOffset: 0, maxBytes: 10000, maxChunks: 100 });
+        return read.ok && read.mode === 'bytes' ? Buffer.concat(read.chunks.map(chunk => chunk.bytes)).toString() : '';
       };
       await expect.poll(output).toContain(`MANAGED:${root}`);
       expect(await manager.input({ terminalId: result.terminalId, data: 'guest-input\r' })).toMatchObject({ ok: true });
@@ -151,8 +151,8 @@ describe.skipIf(process.platform !== 'linux' || !holderPath)('placed Session PTY
       expect(result).toMatchObject({ ok: true });
       if (!result.ok) throw new Error(result.errorCode);
       const output = () => {
-        const read = manager.read({ terminalId: result.terminalId, cursor: 0, maxBytes: 10000, maxEvents: 100 });
-        return read.ok ? read.events.flatMap(event => event.t === 'data' ? [event.data] : []).join('') : '';
+        const read = manager.readBytes({ terminalId: result.terminalId, byteOffset: 0, maxBytes: 10000, maxChunks: 100 });
+        return read.ok && read.mode === 'bytes' ? Buffer.concat(read.chunks.map(chunk => chunk.bytes)).toString() : '';
       };
       await expect.poll(output).toContain(`TARGET:${root}:unset`);
       expect(localSpawn).not.toHaveBeenCalled();
@@ -163,10 +163,8 @@ describe.skipIf(process.platform !== 'linux' || !holderPath)('placed Session PTY
         cwd: '/host/session-workspace', holdUntilExit: true, launchProcess: { file: '/bin/sleep', args: ['600'] } });
       if (!finite.ok) throw new Error(finite.errorCode);
       expect(await manager.requestStop({ terminalId: finite.terminalId })).toEqual({ kind: 'unconfirmed' });
-      await expect.poll(() => manager.read({ terminalId: finite.terminalId, cursor: 0, maxBytes: 10000, maxEvents: 100 }))
-        .toMatchObject({ ok: true, events: expect.arrayContaining([
-        { t: 'exit', exitCode: null, signal: constants.signals.SIGTERM },
-      ]) });
+      await expect.poll(() => manager.readBytes({ terminalId: finite.terminalId, byteOffset: 0, maxBytes: 10000, maxChunks: 100 }))
+        .toMatchObject({ ok: true, exit: { exitCode: null, signal: constants.signals.SIGTERM } });
     } finally {
       manager.dispose();
       lifetime.abort();

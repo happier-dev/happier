@@ -52,13 +52,6 @@ export {
   type TerminalInputPtyAction,
 } from './inputEncoding.js';
 
-export {
-  TERMINAL_LEGACY_STREAM_COMPATIBILITY,
-  isTerminalLegacyCompatibilitySunsetReached,
-  isTerminalLegacyClientFallbackAllowed,
-  isWindowsTerminalProviderLegacyFallbackAllowed,
-  type TerminalPeerByteStreamCapability,
-} from './compatibility.js';
 export { SessionTerminalTargetV1Schema, SessionTerminalMemberV1Schema, SessionTerminalTabV1Schema, SessionTerminalWorkspaceV1Schema } from './workspace.js';
 export { SessionTerminalViewTargetV1Schema } from './workspace.js';
 export type { SessionTerminalViewTargetV1 } from './workspace.js';

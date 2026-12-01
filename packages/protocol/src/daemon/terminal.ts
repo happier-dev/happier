@@ -145,20 +145,6 @@ export const DaemonTerminalEnsureResponseSchema = lazyZodSchema(() => z.union([
 ]));
 export type DaemonTerminalEnsureResponse = z.infer<typeof DaemonTerminalEnsureResponseSchema>;
 
-export const DaemonTerminalStreamReadRequestSchema = lazyZodSchema(() => z.strictObject({
-  terminalId: z.string().check(z.minLength(1)),
-  cursor: z.number().check(z.int(), z.minimum(0)),
-  maxBytes: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(1024 * 1024))),
-  maxEvents: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(2048))),
-}));
-export type DaemonTerminalStreamReadRequest = z.infer<typeof DaemonTerminalStreamReadRequestSchema>;
-
-export const DaemonTerminalStreamEventDataSchema = lazyZodSchema(() => z.looseObject({
-  t: z.literal('data'),
-  data: z.string(),
-}));
-export type DaemonTerminalStreamEventData = z.infer<typeof DaemonTerminalStreamEventDataSchema>;
-
 export const DaemonTerminalStreamEventUrlSchema = lazyZodSchema(() => z.looseObject({
   t: z.literal('url'),
   url: z.string().check(z.url()),
@@ -166,39 +152,6 @@ export const DaemonTerminalStreamEventUrlSchema = lazyZodSchema(() => z.looseObj
   suggestOpen: z.optional(z.boolean()),
 }));
 export type DaemonTerminalStreamEventUrl = z.infer<typeof DaemonTerminalStreamEventUrlSchema>;
-
-export const DaemonTerminalStreamEventGapSchema = lazyZodSchema(() => z.looseObject({
-  t: z.literal('gap'),
-  droppedBefore: z.number().check(z.int(), z.minimum(0)),
-}));
-export type DaemonTerminalStreamEventGap = z.infer<typeof DaemonTerminalStreamEventGapSchema>;
-
-export const DaemonTerminalStreamEventExitSchema = lazyZodSchema(() => z.looseObject({
-  t: z.literal('exit'),
-  exitCode: z.nullable(z.number().check(z.int())),
-  signal: z.nullable(z.number().check(z.int())),
-}));
-export type DaemonTerminalStreamEventExit = z.infer<typeof DaemonTerminalStreamEventExitSchema>;
-
-export const DaemonTerminalStreamEventSchema = lazyZodSchema(() => z.discriminatedUnion('t', [
-  DaemonTerminalStreamEventDataSchema,
-  DaemonTerminalStreamEventUrlSchema,
-  DaemonTerminalStreamEventGapSchema,
-  DaemonTerminalStreamEventExitSchema,
-]));
-export type DaemonTerminalStreamEvent = z.infer<typeof DaemonTerminalStreamEventSchema>;
-
-export const DaemonTerminalStreamReadResponseSchema = lazyZodSchema(() => z.union([
-  z.looseObject({
-    ok: z.literal(true),
-    terminalId: z.string().check(z.minLength(1)),
-    events: z.array(DaemonTerminalStreamEventSchema),
-    nextCursor: z.number().check(z.int(), z.minimum(0)),
-    done: z.boolean(),
-  }),
-  DaemonTerminalErrorSchema,
-]));
-export type DaemonTerminalStreamReadResponse = z.infer<typeof DaemonTerminalStreamReadResponseSchema>;
 
 export const DaemonTerminalInputRequestSchema = lazyZodSchema(() => z.strictObject({
   terminalId: z.string().check(z.minLength(1)),

@@ -36,7 +36,7 @@ import { createInstalledFilesystemMachineFixture } from '@/daemon/testkit/instal
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { createDirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
 import { prepareWorkspaceFileExport } from '@/machines/transfer/prepareWorkspaceFileExport';
-import { DaemonTerminalEnsureResponseSchema, DaemonTerminalStreamReadResponseSchema } from '@happier-dev/protocol/daemon/terminal';
+import { DaemonTerminalEnsureResponseSchema } from '@happier-dev/protocol/daemon/terminal';
 import { TerminalStreamReadResponseSchema, decodeTerminalStreamBytesFrame } from '@happier-dev/protocol/terminal/stream';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createInstalledMachineRpcDatabaseBoundary, createInstalledMachineRpcRelay } from '@/daemon/testkit/installedMachineRpcRelay.testkit';
@@ -757,7 +757,7 @@ describe('installed Machine filesystem requester custody', () => {
             transportOwnerAccountId: 'account-1', methods: ['daemon.filesystem.readFile', RPC_METHODS.READ_FILE, RPC_METHODS.WRITE_FILE,
                 RPC_METHODS.STAT_FILE, RPC_METHODS.CAPABILITIES_DETECT,
                 RPC_METHODS.DAEMON_TERMINAL_ENSURE, RPC_METHODS.DAEMON_TERMINAL_STREAM_INPUT,
-                RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES, RPC_METHODS.DAEMON_TERMINAL_STREAM_READ,
+                RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES,
                 RPC_METHODS.DAEMON_TERMINAL_RESIZE, RPC_METHODS.DAEMON_TERMINAL_CLOSE] });
         const invoke = (method: string, params: unknown, actorAccountId = 'requester', role: 'use' | 'manage' = 'manage') =>
             relay.invoke(method, params, { callerAuthority: 'present_user',
@@ -806,7 +806,6 @@ describe('installed Machine filesystem requester custody', () => {
                 await expect(invoke(RPC_METHODS.DAEMON_TERMINAL_STREAM_INPUT, { terminalId: terminal.terminalId,
                     event: { t: 'key', key: 'Enter', modifiers: [] } })).resolves.toMatchObject({ ok: true });
                 let byteOffset = 0;
-                let legacyCursor = 0;
                 let receivedOutput = '';
                 await vi.waitFor(async () => {
                     const output = TerminalStreamReadResponseSchema.parse(await invoke(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES,
@@ -818,18 +817,12 @@ describe('installed Machine filesystem requester custody', () => {
                         // preserve that supported contract without pretending
                         // its bytes have been qualified by this owner journey.
                         expect(output.frames).toContainEqual(expect.objectContaining({ t: 'legacyOnly', provider: 'windows-conpty' }));
-                        const legacy = DaemonTerminalStreamReadResponseSchema.parse(await invoke(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ,
-                            { terminalId: terminal.terminalId, cursor: legacyCursor, maxBytes: 4096, maxEvents: 8 }));
-                        expect(legacy.ok).toBe(true);
-                        if (!legacy.ok) throw new Error('Owner relay terminal text unavailable');
-                        receivedOutput += legacy.events.flatMap(event => event.t === 'data' ? [event.data] : []).join('');
-                        legacyCursor = legacy.nextCursor;
                     } else {
                         const bytes = output.frames.flatMap(frame => frame.t === 'bytes' ? [Buffer.from(decodeTerminalStreamBytesFrame(frame))] : []);
                         receivedOutput += Buffer.concat(bytes).toString('utf8');
                     }
                     byteOffset = output.nextByteOffset;
-                    expect(receivedOutput).toContain(marker);
+                    if (process.platform !== 'win32') expect(receivedOutput).toContain(marker);
                 }, { timeout: 10_000 });
                 await expect(invoke(RPC_METHODS.DAEMON_TERMINAL_RESIZE, { terminalId: terminal.terminalId, cols: 100, rows: 30 }))
                     .resolves.toMatchObject({ ok: true });
@@ -838,7 +831,6 @@ describe('installed Machine filesystem requester custody', () => {
                         [RPC_METHODS.DAEMON_TERMINAL_ENSURE, { terminalKey: 'owner-relay-shell', cwd: rootPath }],
                         [RPC_METHODS.DAEMON_TERMINAL_STREAM_INPUT, { terminalId: terminal.terminalId, event: { t: 'text', text: 'forbidden-member-effect' } }],
                         [RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES, { terminalId: terminal.terminalId, byteOffset: 0 }],
-                        [RPC_METHODS.DAEMON_TERMINAL_STREAM_READ, { terminalId: terminal.terminalId, cursor: 0 }],
                     ] as const) {
                         const denied = await invoke(method, request, 'member', role);
                         if (method === RPC_METHODS.DAEMON_TERMINAL_ENSURE && role === 'manage') {
@@ -852,9 +844,7 @@ describe('installed Machine filesystem requester custody', () => {
                         }
                         expect(denied).toMatchObject(method === RPC_METHODS.DAEMON_TERMINAL_ENSURE
                             ? { ok: false, errorCode: 'terminal_forbidden' }
-                            : method === RPC_METHODS.DAEMON_TERMINAL_STREAM_READ
-                                ? { ok: false, errorCode: 'terminal_forbidden' }
-                                : { ok: false, code: 'terminal_forbidden' });
+                            : { ok: false, code: 'terminal_forbidden' });
                         expect(denied).not.toHaveProperty('terminalId');
                         expect(denied).not.toHaveProperty('events');
                         expect(denied).not.toHaveProperty('frames');

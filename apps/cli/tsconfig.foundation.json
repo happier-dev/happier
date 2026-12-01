@@ -2587,7 +2587,6 @@
     "../../packages/protocol/src/teams/resourceGrantAccessV1.ts",
     "../../packages/protocol/src/teams/resourceRecipientKeyPreparationV1.ts",
     "../../packages/protocol/src/teams/team.ts",
-    "../../packages/protocol/src/terminal/compatibility.ts",
     "../../packages/protocol/src/terminal/index.ts",
     "../../packages/protocol/src/terminal/input.ts",
     "../../packages/protocol/src/terminal/inputEncoding.ts",

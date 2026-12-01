@@ -1,10 +1,5 @@
-import { isTerminalLegacyClientFallbackAllowed } from '@happier-dev/protocol/terminal/compatibility';
-import { terminalInputEventToPtyAction } from '@happier-dev/protocol/terminal/inputEncoding';
 import type { TerminalInputEvent as ProtocolTerminalInputEvent } from '@happier-dev/protocol/terminal/input';
 import type { MachineTerminalStreamActionIdV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
-import Constants from 'expo-constants';
-import uiPackage from '../../../../../package.json';
-import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { markRpcRequestDisposition } from '@happier-dev/sync-client';
 import { TerminalStreamReadResponseSchema } from '@happier-dev/protocol/terminal/stream';
@@ -14,19 +9,12 @@ import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import {
-    machineTerminalInput,
-    machineTerminalResize,
     machineTerminalStreamAcknowledge,
-    machineTerminalStreamRead,
     machineTerminalStreamReadBytes,
     machineTerminalStreamSendInput,
 } from '@/sync/ops/machineTerminal';
 
-import {
-    mapLegacyTerminalReadResponse,
-    mapTerminalByteStreamReadResponse,
-    terminalByteStreamReadRequiresLegacyFallback,
-} from './frames';
+import { mapTerminalByteStreamReadResponse } from './frames';
 import type {
     TerminalInputEvent,
     TerminalRendererAck,
@@ -81,12 +69,6 @@ export function readTerminalStreamInputErrorCode(error: unknown): string | null 
     return maybeErrorCode;
 }
 
-type LegacyTerminalMutationResponse = Readonly<{
-    ok: boolean;
-    errorCode?: string;
-    error?: string;
-}>;
-
 type MachineTerminalStreamCarrierOptions = Readonly<{
     machineId: string;
     serverId?: string | null;
@@ -94,33 +76,6 @@ type MachineTerminalStreamCarrierOptions = Readonly<{
     timeoutMs?: number | null;
     signal?: AbortSignal;
 }>;
-
-export function resolveTerminalStreamAppRelease(input: Readonly<{
-    expoVersion?: string | null;
-    packageVersion: string;
-}>): string {
-    const runtimeVersion = input.expoVersion?.trim();
-    return runtimeVersion || input.packageVersion;
-}
-
-const CURRENT_TERMINAL_APP_RELEASE = resolveTerminalStreamAppRelease({
-    expoVersion: Constants.expoConfig?.version,
-    packageVersion: uiPackage.version,
-});
-
-function assertLegacyClientFallbackAllowed(peerByteStreamCapability: 'disabled' | 'unknown'): void {
-    if (isTerminalLegacyClientFallbackAllowed({
-        currentAppRelease: CURRENT_TERMINAL_APP_RELEASE,
-        peerByteStreamCapability,
-    })) {
-        return;
-    }
-    throw new TerminalStreamCarrierError(
-        'input',
-        'terminal_legacy_compatibility_expired',
-        `Legacy terminal stream compatibility is unavailable in app release ${CURRENT_TERMINAL_APP_RELEASE}`,
-    );
-}
 
 function toMutableModifiers(modifiers: readonly string[]): ('shift' | 'ctrl' | 'alt' | 'meta')[] {
     return modifiers.filter((modifier): modifier is 'shift' | 'ctrl' | 'alt' | 'meta' => (
@@ -160,24 +115,6 @@ function toProtocolTerminalInputEvent(event: TerminalInputEvent): ProtocolTermin
         case 'resize':
             return { t: 'resize', cols: event.cols, rows: event.rows };
     }
-}
-
-function assertLegacyMutationOk(response: LegacyTerminalMutationResponse) {
-    if (response.ok) {
-        return;
-    }
-    throw new TerminalStreamInputError(
-        response.errorCode || 'terminal_input_failed',
-        response.error || response.errorCode || 'terminal_input_failed',
-    );
-}
-
-function isPredecessorTerminalStreamRpcError(error: unknown): boolean {
-    const rpcErrorCode = readRpcErrorCode(error);
-    return (
-        rpcErrorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
-        || rpcErrorCode === RPC_ERROR_CODES.METHOD_NOT_FOUND
-    );
 }
 
 function isControlCursorCompatibilityRejection(
@@ -228,87 +165,14 @@ export function createMachineRpcTerminalStreamCarrier(
     let controlCursor = 0;
     let controlCursorCapability: 'unknown' | 'supported' | 'predecessor' = 'unknown';
     let holdForOutput = true;
-    const readLegacy = async (
-        request: TerminalStreamReadRequest,
-        cursor: number = request.cursor.value,
-    ) => {
-        assertLegacyClientFallbackAllowed('unknown');
-        const response = await machineTerminalStreamRead(
-            options.machineId,
-            {
-                terminalId: request.terminalId,
-                cursor,
-                maxBytes: request.maxBytes,
-                maxEvents: request.maxFrames,
-            },
-            rpcOptions,
-        );
-        return mapLegacyTerminalReadResponse({
-            terminalId: request.terminalId,
-            cursor,
-            response,
-        });
-    };
-    const sendLegacyInput = async (terminalId: string, protocolEvent: ProtocolTerminalInputEvent): Promise<void> => {
-        const fallbackAction = terminalInputEventToPtyAction(protocolEvent);
-        if (fallbackAction.kind === 'unsupported') {
-            throw new TerminalStreamInputError(fallbackAction.code, fallbackAction.message);
-        }
-        if (fallbackAction.kind === 'noop') {
-            return;
-        }
-        if (fallbackAction.kind === 'resize') {
-            const resizeResponse = await machineTerminalResize(
-                options.machineId,
-                { terminalId, cols: fallbackAction.cols, rows: fallbackAction.rows },
-                rpcOptions,
-            );
-            assertLegacyMutationOk(resizeResponse);
-            return;
-        }
-
-        if (fallbackAction.kind === 'write') {
-            const inputResponse = await machineTerminalInput(
-                options.machineId,
-                { terminalId, data: fallbackAction.data },
-                rpcOptions,
-            );
-            assertLegacyMutationOk(inputResponse);
-        }
-    };
     const sendInputNow = async (terminalId: string, event: TerminalInputEvent) => {
         const protocolEvent = toProtocolTerminalInputEvent(event);
-        let response: Awaited<ReturnType<typeof machineTerminalStreamSendInput>> | null;
-        try {
-            response = accountBound
-                ? TerminalStreamInputResponseSchema.parse(await executeStreamAction('machines.terminal.write', {
-                    serverId: options.serverId, machineId: options.machineId, terminalId, event: protocolEvent,
-                })) : await machineTerminalStreamSendInput(
-                options.machineId,
-                {
-                    terminalId,
-                    event: protocolEvent,
-                },
-                rpcOptions,
-            );
-        } catch (error) {
-            if (!isPredecessorTerminalStreamRpcError(error)) {
-                throw error;
-            }
-            response = null;
-        }
-        if (response === null) {
-            assertLegacyClientFallbackAllowed('unknown');
-            return sendLegacyInput(terminalId, protocolEvent);
-        }
-        if (response.ok) {
-            return;
-        }
-        if (response.code !== 'terminal_byte_stream_unavailable') {
-            throw new TerminalStreamInputError(response.code, response.message);
-        }
-        assertLegacyClientFallbackAllowed('disabled');
-        return sendLegacyInput(terminalId, protocolEvent);
+        const response = accountBound
+            ? TerminalStreamInputResponseSchema.parse(await executeStreamAction('machines.terminal.write', {
+                serverId: options.serverId, machineId: options.machineId, terminalId, event: protocolEvent,
+            }))
+            : await machineTerminalStreamSendInput(options.machineId, { terminalId, event: protocolEvent }, rpcOptions);
+        if (!response.ok) throw new TerminalStreamInputError(response.code, response.message);
     };
     const enqueueInputSend = (terminalId: string, event: TerminalInputEvent): Promise<void> => {
         const task = inputSendTail.then(() => sendInputNow(terminalId, event));
@@ -321,11 +185,6 @@ export function createMachineRpcTerminalStreamCarrier(
     return {
         kind: 'machine-rpc-base64',
         read: async (request: TerminalStreamReadRequest, readOptions) => {
-            if (request.cursor.mode === 'legacy-event-cursor') {
-                return readLegacy(request);
-            }
-
-            let response: Awaited<ReturnType<typeof machineTerminalStreamReadBytes>> | null;
             if (controlCursorTerminalId !== request.terminalId) {
                 controlCursorTerminalId = request.terminalId;
                 controlCursor = 0;
@@ -343,7 +202,7 @@ export function createMachineRpcTerminalStreamCarrier(
                     ...(request.ackedByteOffset === undefined ? {} : { ackedByteOffset: request.ackedByteOffset }),
                     ...(request.creditBytes === undefined ? {} : { creditBytes: request.creditBytes }),
                     // Byte replay uses the admitted credit window instead of the
-                    // daemon's smaller default write chunk. Legacy keeps its own defaults.
+                    // daemon's smaller default write chunk.
                     ...(maxBytes === undefined ? {} : { maxBytes }),
                     ...(request.maxFrames === undefined ? {} : { maxFrames: request.maxFrames }),
                     ...(request.rendererId === undefined ? {} : { rendererId: request.rendererId }),
@@ -351,39 +210,26 @@ export function createMachineRpcTerminalStreamCarrier(
                 },
                 readOptions?.signal,
             );
-            try {
+            let response = await readBytes(controlCursorCapability !== 'predecessor');
+            // A strict peer can support independent control replay while
+            // predating held reads. Remove only the refused extension first.
+            if (holdForOutput && isControlCursorCompatibilityRejection(response)) {
+                holdForOutput = false;
                 response = await readBytes(controlCursorCapability !== 'predecessor');
-                // A strict peer can support independent control replay while
-                // predating held reads. Remove only the refused extension first.
-                if (holdForOutput && isControlCursorCompatibilityRejection(response)) {
-                    holdForOutput = false;
-                    response = await readBytes(controlCursorCapability !== 'predecessor');
-                }
-                if (
-                    controlCursorCapability === 'unknown'
-                    && isControlCursorCompatibilityRejection(response)
-                ) {
-                    const predecessorResponse = await readBytes(false);
-                    if (!isControlCursorCompatibilityRejection(predecessorResponse)) {
-                        controlCursorCapability = 'predecessor';
-                    }
-                    response = predecessorResponse;
-                } else if (response.ok && response.nextControlCursor !== undefined) {
-                    controlCursorCapability = 'supported';
-                }
-                if (response.ok) holdForOutput = response.holdForOutput === true;
-            } catch (error) {
-                if (!isPredecessorTerminalStreamRpcError(error)) {
-                    throw error;
-                }
-                response = null;
             }
-            if (response === null) {
-                return readLegacy(request, 0);
+            if (
+                controlCursorCapability === 'unknown'
+                && isControlCursorCompatibilityRejection(response)
+            ) {
+                const predecessorResponse = await readBytes(false);
+                if (!isControlCursorCompatibilityRejection(predecessorResponse)) {
+                    controlCursorCapability = 'predecessor';
+                }
+                response = predecessorResponse;
+            } else if (response.ok && response.nextControlCursor !== undefined) {
+                controlCursorCapability = 'supported';
             }
-            if (terminalByteStreamReadRequiresLegacyFallback(response)) {
-                return readLegacy(request, 0);
-            }
+            if (response.ok) holdForOutput = response.holdForOutput === true;
             if (response.ok && response.nextControlCursor !== undefined) {
                 controlCursor = response.nextControlCursor;
             }

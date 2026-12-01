@@ -1,10 +1,7 @@
-import type {
-    DaemonTerminalStreamEventUrl,
-    DaemonTerminalStreamReadResponse,
-} from '@happier-dev/protocol/daemon/terminal';
+import type { DaemonTerminalStreamEventUrl } from '@happier-dev/protocol/daemon/terminal';
 
 export type TerminalStreamCursor = Readonly<{
-    mode: 'byte-offset' | 'legacy-event-cursor';
+    mode: 'byte-offset';
     value: number;
 }>;
 
@@ -15,14 +12,14 @@ export type TerminalStreamBytesFrame = Readonly<{
     byteOffset: number;
     byteLength: number;
     bytes: Uint8Array;
-    source: 'byte-stream' | 'legacy-string';
+    source: 'byte-stream';
 }>;
 
 export type TerminalStreamGapFrame = Readonly<{
     t: 'gap';
     terminalId: string;
     droppedBefore: number;
-    reason: 'ring_overflow' | 'consumer_too_slow' | 'session_restarted' | 'legacy_event_gap';
+    reason: 'ring_overflow' | 'consumer_too_slow' | 'session_restarted';
 }>;
 
 export type TerminalStreamUrlFrame = DaemonTerminalStreamEventUrl & Readonly<{
@@ -73,7 +70,6 @@ export type TerminalStreamReadResponse =
         done: boolean;
         holdForOutput?: true;
         outputRetention?: TerminalOutputRetention;
-        legacyResponse?: DaemonTerminalStreamReadResponse;
     }>
     | Readonly<{
         ok: false;

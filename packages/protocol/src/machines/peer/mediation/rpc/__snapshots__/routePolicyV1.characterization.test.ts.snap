@@ -9449,22 +9449,6 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
-    "ephemeralRunnerAuthority": "readTranscript",
-    "method": "daemon.terminal.stream.read",
-    "ownerPacket": "PMS-5",
-    "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
-    "requesterExecutionIsolationRequired": true,
-    "routeClass": "server_required",
-    "rpcClassification": "advisory_unclassified",
-    "scope": {
-      "accountRequired": true,
-      "machineRequired": true,
-      "serverRequired": true,
-    },
-    "serverRequiredReason": "ambiguous",
-    "sharedMachineAccess": "use",
-  },
-  {
     "actionSpecId": "machines.terminal.read",
     "ephemeralRunnerAuthority": "readTranscript",
     "method": "daemon.terminal.stream.readBytes",

@@ -291,13 +291,6 @@ export * from './identity/providers.js';
 export * from './identity/testDiagnostics.js';
 
 export {
-  TERMINAL_LEGACY_STREAM_COMPATIBILITY,
-  isTerminalLegacyCompatibilitySunsetReached,
-  isTerminalLegacyClientFallbackAllowed,
-  isWindowsTerminalProviderLegacyFallbackAllowed,
-  type TerminalPeerByteStreamCapability,
-} from './terminal/compatibility.js';
-export {
   ACTION_OPERATION_SNAPSHOT_PUSH_EVENT_V1,
   ACTION_OPERATION_SNAPSHOT_EPHEMERAL_TYPE_V1,
   ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1,
@@ -6386,13 +6379,7 @@ export {
   DaemonTerminalLaunchIntentSchema,
   DaemonTerminalEnsureRequestSchema,
   DaemonTerminalEnsureResponseSchema,
-  DaemonTerminalStreamReadRequestSchema,
-  DaemonTerminalStreamReadResponseSchema,
-  DaemonTerminalStreamEventSchema,
-  DaemonTerminalStreamEventDataSchema,
   DaemonTerminalStreamEventUrlSchema,
-  DaemonTerminalStreamEventGapSchema,
-  DaemonTerminalStreamEventExitSchema,
   DaemonTerminalInputRequestSchema,
   DaemonTerminalInputResponseSchema,
   DaemonTerminalResizeRequestSchema,
@@ -6406,13 +6393,7 @@ export {
   type DaemonTerminalLaunchIntent,
   type DaemonTerminalEnsureRequest,
   type DaemonTerminalEnsureResponse,
-  type DaemonTerminalStreamReadRequest,
-  type DaemonTerminalStreamReadResponse,
-  type DaemonTerminalStreamEvent,
-  type DaemonTerminalStreamEventData,
   type DaemonTerminalStreamEventUrl,
-  type DaemonTerminalStreamEventGap,
-  type DaemonTerminalStreamEventExit,
   type DaemonTerminalInputRequest,
   type DaemonTerminalInputResponse,
   type DaemonTerminalResizeRequest,

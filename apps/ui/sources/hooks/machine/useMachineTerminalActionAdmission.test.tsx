@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
-import { createDeferred, renderHook, renderScreen } from '@/dev/testkit';
+import { createDeferred, createRootLayoutFeaturesResponse, renderHook, renderScreen } from '@/dev/testkit';
 import { act } from 'react-test-renderer';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createServedTerminalActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -54,7 +54,14 @@ async function serveBobActionHomes(params: Parameters<typeof serveActionHomes>[0
     const homes = params.homes.map(home => home.currentAccount && !home.serverIdentityId
         ? { ...home, serverIdentityId: `srv_${new URL(home.serverUrl).hostname.replace(/[^a-z0-9]/gi, '_')}` } : home);
     const served = await serveActionHomes({ ...params, homes,
-        route: async request => (relay && await relay.handle(request)) || params.route(request) });
+        route: async request => {
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+                return Response.json(createRootLayoutFeaturesResponse({ features: { terminal: {
+                    embeddedPty: { enabled: true }, transport: { byteStream: { enabled: true } },
+                } } }));
+            }
+            return (relay && await relay.handle(request)) || params.route(request);
+        } });
     relay = await createServedTerminalActionRelay({ machineIds: ['machine'],
         homes: homes.flatMap(home => home.serverIdentityId ? [{ serverId: served.homes[home.key]!.id, serverUrl: home.serverUrl,
             serverIdentityId: home.serverIdentityId, accountId: home.accountId }] : []),

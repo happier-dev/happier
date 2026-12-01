@@ -279,10 +279,11 @@ describe.skipIf(process.platform === 'win32')('finite PTY process custody', () =
         .toMatchObject({ kind: expect.stringMatching(/^(requested|exited)$/u) });
       expect(await exited).toMatchObject({ kind: 'exited' });
       expect(isPidAlive(descendantPid!)).toBe(false);
-      const retained = manager.read({ terminalId: accepted.terminalId, cursor: 0, maxBytes: 1_000_000, maxEvents: 1000 });
+      const retained = manager.readBytes({ terminalId: accepted.terminalId, byteOffset: 0, maxBytes: 1_000_000, maxChunks: 1000 });
       expect(retained).toMatchObject({ ok: true, done: true });
       if (!retained.ok) throw new Error(retained.errorCode);
-      expect(retained.events.some((event) => event.t === 'data' && event.data.includes('descendant:'))).toBe(true);
+      if (retained.mode !== 'bytes') throw new Error(retained.reason);
+      expect(Buffer.concat(retained.chunks.map(chunk => chunk.bytes)).toString()).toContain('descendant:');
     } finally {
       manager.dispose();
       if (descendantPid && isPidAlive(descendantPid)) await terminateProcessTree({ pid: descendantPid });
@@ -540,8 +541,8 @@ sys.exit(os.waitstatus_to_exitcode(status))
     let terminalId: string | undefined;
     let shimPid: number | undefined;
     const output = () => {
-      const read = manager.read({ terminalId: terminalId!, cursor: 0, maxBytes: 1_000_000, maxEvents: 1000 });
-      return read.ok ? read.events.map(event => event.t === 'data' ? event.data : '').join('') : '';
+      const read = manager.readBytes({ terminalId: terminalId!, byteOffset: 0, maxBytes: 1_000_000, maxChunks: 1000 });
+      return read.ok && read.mode === 'bytes' ? Buffer.concat(read.chunks.map(chunk => chunk.bytes)).toString() : '';
     };
     try {
       const opened = await manager.ensure({ terminalKey: 'native-job-control-close', cwd: root,

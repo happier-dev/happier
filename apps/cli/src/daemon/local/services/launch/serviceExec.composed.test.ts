@@ -733,17 +733,10 @@ describe('admitted finite Compose command', () => {
                 // Reconnect uses the same retained terminal id and emits no launch.
                 phase = 'interactive-input';
                 clients[0].events.emit('data', Buffer.from('service-output '));
-                expect(await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ,
-                    { terminalId: opened.terminalId, cursor: 0 }, { rpcContext: owner })).toMatchObject({ ok: true,
-                    events: [expect.objectContaining({ data: 'service-output ' })] });
                 // The runtime binding's value can be split across PTY reads.
                 phase = 'interactive-redaction';
                 clients[0].events.emit('data', Buffer.from('finite-native-'));
                 clients[0].events.emit('data', Buffer.from('secret-sentinel\r\n'));
-                const shellOutput = await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ,
-                    { terminalId: opened.terminalId, cursor: 0 }, { rpcContext: owner });
-                expect.soft(JSON.stringify(shellOutput)).not.toMatch(/finite-native-|secret-sentinel/);
-                expect.soft(JSON.stringify(shellOutput)).toContain('[REDACTED]');
                 if (process.platform !== 'win32') {
                     const stream = TerminalStreamReadResponseSchema.parse(await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES,
                         { terminalId: opened.terminalId, byteOffset: 0 }, { rpcContext: owner }));
@@ -754,10 +747,10 @@ describe('admitted finite Compose command', () => {
                 expect(await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_INPUT,
                     { terminalId: opened.terminalId, data: 'echo owner\n' }, { rpcContext: owner })).toMatchObject({ ok: true });
                 expect(clients[0].writes).toEqual(['echo owner\n']);
-                expect(await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ,
-                    { terminalId: opened.terminalId, cursor: 0 }, { rpcContext: { ...owner,
+                expect(await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES,
+                    { terminalId: opened.terminalId, byteOffset: 0 }, { rpcContext: { ...owner,
                         machineAdmission: { ...owner.machineAdmission, actorAccountId: 'member' } } }))
-                    .toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
+                    .toMatchObject({ ok: false, code: 'terminal_forbidden' });
                 current = false;
                 expect(await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_INPUT,
                     { terminalId: opened.terminalId, data: 'forbidden\n' }, { rpcContext: owner }))
@@ -798,9 +791,9 @@ describe('admitted finite Compose command', () => {
                 const managerScope = { ...scope, accountId: 'member' };
                 const managerOperation = operations.store.list(managerScope).items.find(operation => operation.state === 'running');
                 if (!managerOperation) throw new Error('Expected the Manage member shell operation');
-                expect(await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ,
-                    { terminalId: managed.terminalId, cursor: 0 }, { rpcContext: owner }))
-                    .toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
+                expect(await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES,
+                    { terminalId: managed.terminalId, byteOffset: 0 }, { rpcContext: owner }))
+                    .toMatchObject({ ok: false, code: 'terminal_forbidden' });
                 expect(await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_CLOSE,
                     { terminalId: managed.terminalId }, { rpcContext: manager })).toMatchObject({ ok: true });
                 expect(await operations.runner.waitForTerminal(managerScope, managerOperation.operationId))

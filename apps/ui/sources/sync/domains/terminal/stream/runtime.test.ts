@@ -220,7 +220,7 @@ describe('terminal stream runtime', () => {
                 byteOffset: 0,
                 byteLength: 3,
                 bytes: new Uint8Array([65, 66, 67]),
-                source: 'legacy-string',
+                source: 'byte-stream',
             },
         ]);
 

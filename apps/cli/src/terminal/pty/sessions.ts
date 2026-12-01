@@ -11,7 +11,6 @@ import { terminalInputEventToPtyAction } from '@happier-dev/protocol/terminal/in
 import type {
   DaemonTerminalErrorCode,
   DaemonTerminalListEntryV1,
-  DaemonTerminalStreamEvent,
   TerminalStreamFrame,
   TerminalStreamReadRequest,
   TerminalStreamReadResponse,
@@ -64,7 +63,6 @@ type ErrorResult = Readonly<{
 
 type EnsureOk = Readonly<{ ok: true; terminalId: string; reused: boolean }>;
 type EnsureResult = EnsureOk | ErrorResult | NonNullable<ReturnType<typeof readAgentLaunchTerminalExecFailure>>;
-type ReadOk = Readonly<{ ok: true; terminalId: string; events: readonly DaemonTerminalStreamEvent[]; nextCursor: number; done: boolean }>;
 type SimpleOk = Readonly<{ ok: true }>;
 
 export type TerminalProcessExitObservation =
@@ -240,7 +238,6 @@ export type TerminalPtySessionManager = Readonly<{
   requestStop: (input: Readonly<{ terminalId: string }>) => Promise<TerminalProcessStopObservation>;
   /** Observe a bounded presentation of the existing retained output, never another log. */
   observeOutput: (input: Readonly<{ terminalId: string; maxLength: number; onOutput(line: string): void }>) => () => void;
-  read: (input: Readonly<{ terminalId: string; cursor: number; maxBytes: number; maxEvents: number }>) => ReadOk | ErrorResult;
   readBytes: (input: Readonly<{ terminalId: string; byteOffset: number; maxBytes: number; maxChunks: number }>) => TerminalByteReadResult;
   readByteStream: (input: TerminalByteStreamReadRequest) => TerminalByteStreamReadResponse;
   /** Settles on this terminal's next output, exit or removal; the caller re-reads. */
@@ -275,13 +272,20 @@ function isTerminalResizeUnavailableError(error: unknown): boolean {
   return error instanceof Error && error.message === 'terminal_resize_unavailable';
 }
 
+// Decoded output is retained locally for managed-service logs and output observers.
+type RetainedTerminalEvent =
+  | { t: 'data'; data: string }
+  | ({ t: 'url' } & DetectedTerminalUrl)
+  | { t: 'gap'; droppedBefore: number }
+  | { t: 'exit'; exitCode: number | null; signal: number | null };
+
 type EventBuffer = {
   baseCursor: number;
-  events: DaemonTerminalStreamEvent[];
+  events: RetainedTerminalEvent[];
   bytes: number;
 };
 
-function estimateEventBytes(event: DaemonTerminalStreamEvent): number {
+function estimateEventBytes(event: RetainedTerminalEvent): number {
   switch (event.t) {
     case 'data':
       return Buffer.byteLength(event.data ?? '', 'utf8');
@@ -294,7 +298,7 @@ function estimateEventBytes(event: DaemonTerminalStreamEvent): number {
   }
 }
 
-function pushEvent(buffer: EventBuffer, event: DaemonTerminalStreamEvent, limits: Pick<TerminalPtySessionManagerConfig, 'bufferMaxBytes' | 'bufferMaxEvents'>): void {
+function pushEvent(buffer: EventBuffer, event: RetainedTerminalEvent, limits: Pick<TerminalPtySessionManagerConfig, 'bufferMaxBytes' | 'bufferMaxEvents'>): void {
   buffer.events.push(event);
   buffer.bytes += estimateEventBytes(event);
 
@@ -315,7 +319,7 @@ function readFromBuffer(params: Readonly<{
   maxBytes: number;
   maxEvents: number;
   done: boolean;
-}>): { events: readonly DaemonTerminalStreamEvent[]; nextCursor: number; done: boolean } {
+}>): { events: readonly RetainedTerminalEvent[]; nextCursor: number; done: boolean } {
   const buffer = params.buffer;
   const baseCursor = buffer.baseCursor;
   const requested = normalizeLegacyCursor(params.cursor);
@@ -325,7 +329,7 @@ function readFromBuffer(params: Readonly<{
   const boundedMaxBytes = Math.max(1, Math.trunc(params.maxBytes));
   const boundedMaxEvents = Math.max(1, Math.trunc(params.maxEvents));
 
-  const out: DaemonTerminalStreamEvent[] = [];
+  const out: RetainedTerminalEvent[] = [];
   let returnedStoredEvents = 0;
   let bytes = 0;
 
@@ -1095,19 +1099,6 @@ export function createTerminalPtySessionManager(params: Readonly<{
     return ensure({ ...input, ...(sessionId ? { sessionId } : {}) });
   };
 
-  const read = (input: Readonly<{ terminalId: string; cursor: number; maxBytes: number; maxEvents: number }>): ReadOk | ErrorResult => {
-    const session = sessionsById.get(input.terminalId);
-    if (!session) return okDisabled('terminal_not_found');
-    const { events, nextCursor, done } = readFromBuffer({
-      buffer: session.buffer,
-      cursor: input.cursor,
-      maxBytes: input.maxBytes,
-      maxEvents: input.maxEvents,
-      done: session.ended,
-    });
-    return { ok: true, terminalId: input.terminalId, events, nextCursor, done };
-  };
-
   const readBytes = (input: Readonly<{ terminalId: string; byteOffset: number; maxBytes: number; maxChunks: number }>): TerminalByteReadResult => {
     const session = sessionsById.get(input.terminalId);
     if (!session) return okDisabled('terminal_not_found');
@@ -1711,7 +1702,6 @@ export function createTerminalPtySessionManager(params: Readonly<{
       return () => { session.outputObservers.delete(observe); };
     },
     restart,
-    read,
     readBytes,
     readByteStream,
     waitForByteStreamChange: async ({ terminalId, signal, remainingMs }) => await waitForChangeOrDeadline({ signal,

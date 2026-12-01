@@ -292,10 +292,10 @@ describe('machine shell RPC custody', () => {
         expect(terminal.cwd).toBe(root);
         expect(sessions.getCustody(terminal.terminalId)).toEqual({ kind: 'machine', serverId: 'home', homeServerIdentityId: 'home',
           requesterAccountId: 'owner', machineId: 'machine', installationId: 'installation', rootPath: root });
-        events.emit('data', 'machine shell output');
-        expect(await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ,
-          { terminalId: terminal.terminalId, cursor: 0 }, { rpcContext }))
-          .toMatchObject({ ok: true, events: [expect.objectContaining({ data: 'machine shell output' })] });
+        events.emit('data', Buffer.from('machine shell output'));
+        expect(await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES,
+          { terminalId: terminal.terminalId, byteOffset: 0 }, { rpcContext }))
+          .toMatchObject({ ok: true, frames: [expect.objectContaining({ t: 'bytes', data: Buffer.from('machine shell output').toString('base64') })] });
         expect(await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_ENSURE, input, { rpcContext }))
           .toMatchObject({ ok: true, reused: true, terminalId: terminal.terminalId });
         expect(await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_ENSURE,
@@ -304,9 +304,9 @@ describe('machine shell RPC custody', () => {
         const foreignContext = { ...rpcContext, machineAdmission: { ...rpcContext.machineAdmission, actorAccountId: 'recipient', role: 'use' as const } };
         expect(await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_ENSURE, input, { rpcContext: foreignContext }))
           .toMatchObject({ ok: false, errorCode: 'machine_manage_required' });
-        expect(await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ,
-          { terminalId: terminal.terminalId, cursor: 0 }, { rpcContext: foreignContext }))
-          .toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
+        expect(await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES,
+          { terminalId: terminal.terminalId, byteOffset: 0 }, { rpcContext: foreignContext }))
+          .toMatchObject({ ok: false, code: 'terminal_forbidden' });
         expect(await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_ENSURE,
           { ...input, workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'guessed', rootPath: root } },
           { rpcContext })).toMatchObject({ ok: false });

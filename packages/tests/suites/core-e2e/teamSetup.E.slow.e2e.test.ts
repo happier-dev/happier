@@ -8,7 +8,8 @@ import { MachineSetupApplyResultV1Schema } from '@happier-dev/protocol/machines/
 import { ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { actionOperationStore } from '../../../../apps/ui/sources/sync/domains/actionOperations/actionOperationStore';
 import { actionOperationSelectors } from '../../../../apps/ui/sources/sync/domains/actionOperations/actionOperationSelectors';
-import { machineTerminalInput, machineTerminalStreamRead } from '../../../../apps/ui/sources/sync/ops/machineTerminal';
+import { decodeTerminalStreamBytesFrame } from '@happier-dev/protocol/terminal/stream';
+import { machineTerminalInput, machineTerminalStreamReadBytes } from '../../../../apps/ui/sources/sync/ops/machineTerminal';
 
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -91,15 +92,17 @@ it('TS.E.nativeGh keeps real device output in the requester terminal and cancels
     || !('terminalId' in opened.result) || typeof opened.result.terminalId !== 'string')
     throw new Error('Native device terminal was not acquired');
   const terminalId = opened.result.terminalId;
-  let cursor = 0;
+  let byteOffset = 0;
+  const decoder = new TextDecoder();
   let output = '';
   let lastOutputAt = 0;
   const readPrivateOutput = async () => {
-    const response = await machineTerminalStreamRead(machineId, { terminalId, cursor }, { serverId: context.serverId });
+    const response = await machineTerminalStreamReadBytes(machineId, { terminalId, byteOffset }, { serverId: context.serverId });
     expect(response.ok).toBe(true);
-    if (!response.ok) throw new Error(response.errorCode);
-    cursor = response.nextCursor;
-    const bytes = response.events.filter(event => event.t === 'data').map(event => event.data).join('');
+    if (!response.ok) throw new Error(response.code);
+    byteOffset = response.nextByteOffset;
+    const bytes = response.frames.flatMap(frame => frame.t === 'bytes'
+      ? [decoder.decode(decodeTerminalStreamBytesFrame(frame), { stream: true })] : []).join('');
     if (bytes) lastOutputAt = Date.now();
     output += bytes;
     // This headless Action client substitutes the terminal renderer boundary.
