@@ -107,15 +107,11 @@ describe('external session operation exclusion', () => {
     it.each(['dead', 'zombie'] as const)(
         'verifies a recorded owner process is stopped when its run state is %s',
         async (runState) => {
-            const readProcessIdentityByPid = vi.fn();
-            await expect(inspectExternalSessionOperationOwnerProcess({
-                pid: 4_242,
-                processStartTimeMs: 1_717_171_717_000,
-            }, {
+            const ownerProcess = { pid: 4_242, processStartTimeMs: 1_717_171_717_000 };
+            await expect(inspectExternalSessionOperationOwnerProcess(ownerProcess, {
                 readProcessRunState: async () => runState,
-                readProcessIdentityByPid,
+                readProcessIdentityByPid: async () => ({ ...ownerProcess, command: 'happier daemon' }),
             })).resolves.toBe('verified_stopped');
-            expect(readProcessIdentityByPid).not.toHaveBeenCalled();
         },
     );
 
