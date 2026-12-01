@@ -9,7 +9,9 @@ import {
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectConfirmedActionHttpRefusal } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import type { WorkflowDefinitionArtifactOperations } from '@happier-dev/protocol/actions';
+import type { CredentialAuthorityKind } from '@/auth/context/credentialAuthority';
+import type { ServerFetch } from '@/sync/http/client';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import { changesProjectSourceAudienceV1, prepareProjectSourceUpdateV1, type ProjectSourceArtifactReadOptionsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
 import { withUiPromptLibraryArtifactReader } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
@@ -21,8 +23,13 @@ export type ListedProjectSourceRequirements = Readonly<{
     rows: ReadonlyMap<string, ProjectSourceListItemV1>;
 }>;
 
-type SourceAccountPort = Pick<LazyActionAccountContext, 'serverId' | 'accountId' | 'credentialAuthorityKind' | 'request' | 'assertCurrent'> & Readonly<{
-    workflowArtifacts: Readonly<{ read(artifactId: string, options?: ProjectSourceArtifactReadOptionsV1): ReturnType<LazyActionAccountContext['workflowArtifacts']['read']> }>;
+type SourceAccountPort = ServerAccountScope & Readonly<{
+    credentialAuthorityKind: CredentialAuthorityKind;
+    request: ServerFetch;
+    assertCurrent(): void;
+    workflowArtifacts: Readonly<{
+        read(artifactId: string, options?: ProjectSourceArtifactReadOptionsV1): ReturnType<WorkflowDefinitionArtifactOperations['read']>;
+    }>;
 }>;
 type Schema<T> = Readonly<{ parse(value: unknown): T }>;
 
