@@ -301,6 +301,7 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
     const persistedAutoLinkSources = useExternalSessionsAutoLinkSources({
         rawSettings,
         knownAgents: projectedExternalSessionAgents,
+        enabled: administrationTargetSelection.selectedTargetServerMatchesActiveAccount,
     });
     const integrationController = useExternalSessionsIntegrationController({
         machineId: executionTarget?.machine.id ?? null,
@@ -524,7 +525,7 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
             autoLinkSources={props.autoLinkSources === undefined
                 ? persistedAutoLinkSources
                 : props.autoLinkSources}
-            machineId={executionTarget?.machine.id ?? null}
+            machineId={administrationTargetSelection.selectedTarget?.machineId ?? null}
             agent={null}
             operations={props.integrationOperations === undefined
                 ? integrationController.operations

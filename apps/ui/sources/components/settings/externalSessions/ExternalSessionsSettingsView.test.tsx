@@ -677,6 +677,17 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         };
         administrationTargetState.machineId = 'machine-2';
         administrationTargetState.peerHome = true;
+        effectBoundary.settings = {
+            v: 1,
+            keepPassivelyFollowingAfterRestart: false,
+            autoLinkSourcePolicies: [{
+                machineId: 'machine-2',
+                qualifiedIdentity: { v: 1, agent: { pluginId: 'happier.agent.claude', localId: 'claude' },
+                    source: { kind: 'claudeConfig', contractVersion: 1 } },
+                sourcePolicyId: `es-source-policy:v1:${'c'.repeat(64)}`,
+                enabledAtMs: 1_000,
+            }],
+        };
         effectBoundary.machineRpc.mockResolvedValue({
             ok: true,
             rows: [],
@@ -708,6 +719,7 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         expect(effectBoundary.machineRpc).not.toHaveBeenCalledWith(expect.objectContaining({
             machineId: 'machine-1',
         }));
+        expect(screen.findRow('settings-external-sessions-auto-link-source')).toBeNull();
 
         await screen.unmount();
     });
@@ -806,11 +818,13 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         })];
         effectBoundary.settings = {
             v: 1,
-            keepPassivelyFollowingAfterRestart: false,
+            keepPassivelyFollowingAfterRestart: true,
             autoLinkSourcePolicies: [selectedPolicy, otherMachinePolicy],
+            futureNested: { revision: 2 },
         };
         effectBoundary.accountSettings = {
             externalSessionsSettingsV1: effectBoundary.settings,
+            futureRoot: { revision: 3 },
         };
 
         const { ExternalSessionsSettingsView } = await import('./ExternalSessionsSettingsView');
@@ -823,21 +837,16 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         expect(rows[0]?.props.title)
             .toBe('externalSessions.settingsAgentAutoLinkTitle');
 
-        effectBoundary.accountSettings = {
-            externalSessionsSettingsV1: {
-                v: 1,
-                keepPassivelyFollowingAfterRestart: true,
-                autoLinkSourcePolicies: [selectedPolicy, otherMachinePolicy],
-                futureNested: { revision: 2 },
-            },
-            futureRoot: { revision: 3 },
-        };
+        const toggle = rows[0]!.props.rightElement as React.ReactElement<{
+            value: boolean;
+            disabled: boolean;
+            onValueChange: (enabled: boolean) => void;
+        }>;
+        expect(toggle.props.value).toBe(true);
+        expect(toggle.props.disabled).toBe(false);
+        await act(async () => { toggle.props.onValueChange(false); });
 
-        await act(async () => {
-            await rows[0]?.props.onPress?.();
-        });
-
-        expect(settingsPosts).toHaveBeenCalledTimes(1);
+        await waitForHomeGovernance(() => expect(settingsPosts).toHaveBeenCalledTimes(1));
         expect(effectBoundary.accountSettings).toEqual({
             externalSessionsSettingsV1: {
                 v: 1,
@@ -848,6 +857,49 @@ describe('ExternalSessionsSettingsView passive shell', () => {
             futureRoot: { revision: 3 },
         });
 
+        await screen.unmount();
+    });
+
+    it('keeps the qualified Claude policy visible on the selected offline Agent detail', async () => {
+        const agent = { pluginId: 'happier.agent.claude', localId: 'claude' };
+        const source = { kind: 'claudeConfig', contractVersion: 1 as const };
+        const selectedPolicy = {
+            machineId: 'machine-1',
+            qualifiedIdentity: { v: 1, agent, source },
+            sourcePolicyId: `es-source-policy:v1:${'a'.repeat(64)}`,
+            enabledAtMs: 1_000,
+        };
+        const siblingPolicy = {
+            ...selectedPolicy,
+            qualifiedIdentity: { v: 1, agent: { ...agent, pluginId: 'example.other-claude' }, source },
+            sourcePolicyId: `es-source-policy:v1:${'b'.repeat(64)}`,
+        };
+        effectBoundary.sessions = [];
+        effectBoundary.machines = [createMachineFixture({ id: 'machine-1', active: false, activeAt: 0 })];
+        effectBoundary.accountSettings = { featureToggles: { 'sessions.direct': true } };
+        effectBoundary.settings = {
+            v: 1,
+            keepPassivelyFollowingAfterRestart: false,
+            autoLinkSourcePolicies: [selectedPolicy, siblingPolicy],
+        };
+        const { AgentDetailExternalSessionsSection } = await import('./AgentDetailExternalSessionsSection');
+        const screen = await renderSettingsView(<AgentDetailExternalSessionsSection
+            agentId="claude" behaviorAgentId="claude" agentTitle="Claude" agent={agent}
+            machineId={null} daemonStateVersion={null} serverId={null}
+            administrationTarget={{ serverIdentityId: 'srv_external_settings', machineId: 'machine-1' }}
+            accountSettingsAvailable browseAvailable refreshKey="1" projectionPhase="ready"
+        />);
+
+        expect(screen.findRow('settings-external-sessions-manage-all')).toBeTruthy();
+        const policyRows = () => screen.findAllByType(Item).filter(
+            (row) => row.props.testID === 'settings-external-sessions-auto-link-source',
+        );
+        expect(policyRows()).toHaveLength(1);
+        const toggle = policyRows()[0]!.props.rightElement as React.ReactElement<{ onValueChange: (enabled: boolean) => void }>;
+        await act(async () => { toggle.props.onValueChange(false); });
+        await waitForHomeGovernance(() => expect(settingsPosts).toHaveBeenCalledTimes(1));
+        expect(effectBoundary.accountSettings.externalSessionsSettingsV1).toMatchObject({ autoLinkSourcePolicies: [siblingPolicy] });
+        expect(effectBoundary.machineRpc).not.toHaveBeenCalled();
         await screen.unmount();
     });
 
@@ -1316,25 +1368,30 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         await screen.unmount();
     });
 
-    it('keeps withdrawn follow machines unknown and disabled while freshly observed offline machines stay offline', async () => {
-        effectBoundary.machines = [createMachineFixture({ id: 'machine-1', activeAt: Date.now() }),
-            createMachineFixture({ id: 'machine-2', active: false, activeAt: 0 })];
-        effectBoundary.sessions = [createExternalSession({ id: 'unknown', title: 'Waiting follow', policy: 'attached_only', status: 'disabled' }),
-            createExternalSession({ id: 'offline', title: 'Sleeping follow', machineId: 'machine-2', policy: 'attached_only', status: 'disabled' })];
+    it('retains the last Follow status across Account socket withdrawal', async () => {
+        effectBoundary.machines = [
+            createMachineFixture({ id: 'machine-1', activeAt: Date.now() }),
+            createMachineFixture({ id: 'machine-2', active: false, activeAt: 0 }),
+        ];
+        effectBoundary.sessions = [
+            createExternalSession({ id: 'online', title: 'Ready follow', policy: 'attached_only', status: 'disabled' }),
+            createExternalSession({ id: 'offline', title: 'Sleeping follow', machineId: 'machine-2', policy: 'attached_only', status: 'disabled' }),
+        ];
         const { ExternalSessionsSettingsView } = await import('./ExternalSessionsSettingsView');
-        const screen = await renderSettingsView(<ExternalSessionsSettingsView />);
-        const { withdrawMachinePresenceForScope, captureMachinePresenceObservation, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
+        const { withdrawMachinePresenceForScope } = await import('@/sync/domains/machines/reachability/machineReachability');
         const scope = { serverId: scopeIdOf(account.serverId), accountId: 'account-1' };
+        const screen = await renderSettingsView(<ExternalSessionsSettingsView />);
         try {
-            await act(async () => { withdrawMachinePresenceForScope(scope); captureMachinePresenceObservation(scope)(['machine-2']); });
-            await flushHookEffects({ cycles: 2, turns: 2 });
-            expect(screen.findRow('settings-external-sessions-follow-item-unknown')?.props.subtitle).toBe('externalSessions.followStatusUnknown');
-            expect(screen.findRow('settings-external-sessions-follow-item-unknown')?.props.disabled).toBe(true);
-            expect(screen.findRow('settings-external-sessions-follow-item-offline')?.props.subtitle).toBe('externalSessions.followStatusMachineOffline');
-            await act(async () => captureMachinePresenceObservation(scope)(['machine-1']));
-            await flushHookEffects({ cycles: 2, turns: 2 });
-            expect(screen.findRow('settings-external-sessions-follow-item-unknown')?.props.disabled).toBe(false);
-        } finally { clearMachineRequestReachabilityForTest(); }
+            const readOnline = () => screen.findRow('settings-external-sessions-follow-item-online')?.props;
+            const readOffline = () => screen.findRow('settings-external-sessions-follow-item-offline')?.props;
+            expect(readOnline()).toMatchObject({ subtitle: 'externalSessions.followStatusDisabled', disabled: false });
+            expect(readOffline()).toMatchObject({ subtitle: 'externalSessions.followStatusMachineOffline', disabled: true });
+            await act(async () => withdrawMachinePresenceForScope(scope));
+            expect(readOnline()).toMatchObject({ subtitle: 'externalSessions.followStatusDisabled', disabled: false });
+            expect(readOffline()).toMatchObject({ subtitle: 'externalSessions.followStatusMachineOffline', disabled: true });
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('keeps the stored follow status but fails mutation closed while capability projection is still loading', async () => {

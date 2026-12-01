@@ -48,6 +48,7 @@ export const AgentDetailExternalSessionsSection = React.memo(function AgentDetai
     const rawExternalSessionsSettings = useSetting('externalSessionsSettingsV1');
     const enabled = useFeatureEnabled('sessions.direct');
     const { agentId, behaviorAgentId, agentTitle, machineId, serverId, agent, browseAvailable } = props;
+    const selectedMachineId = props.administrationTarget?.machineId ?? null;
 
     // This screen is scoped to ONE execution target and compares against that
     // machine's daemon projection, so the declaration it compares with has to
@@ -99,16 +100,15 @@ export const AgentDetailExternalSessionsSection = React.memo(function AgentDetai
     const autoLinkSources = useExternalSessionsAutoLinkSources({
         rawSettings: rawExternalSessionsSettings,
         knownAgents: autoLinkKnownAgents,
-        enabled: machineId !== null && agent !== null,
-        accountOperationsAvailable: props.accountSettingsAvailable,
-        ...(machineId && agent ? { scope: { machineId, agent } } : {}),
+        enabled: props.accountSettingsAvailable && selectedMachineId !== null && agent !== null,
+        ...(selectedMachineId && agent ? { scope: { machineId: selectedMachineId, agent } } : {}),
     });
 
     if (!enabled) return null;
 
     return (
         <ExternalSessionsAgentSettingsSection
-            machineId={machineId}
+            machineId={selectedMachineId}
             agent={agent}
             agentTitle={agentTitle}
             integrations={controller.integrations}
