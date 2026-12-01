@@ -5,6 +5,7 @@ import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/acti
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { machinePluginUiResourceRead } from '@/sync/ops/machineContributionRegistryProjection';
 import { readPluginUiResourceProjection, type PluginUiProjectionModel } from '../ui/projection';
 import {
     PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY,
@@ -83,9 +84,12 @@ export function createPluginUiTranslationResourceByteReader(input: Readonly<{
                 if (!directOrigin || !areServerProfileIdentifiersEquivalent(directOrigin.serverIdentityId, serverId)) return null;
                 machineId = getPluginMachineExecutionOriginRef(directOrigin).machineId;
             }
+            const read = input.resourceRead ?? machinePluginUiResourceRead;
+            const packagedAsset = { accountLifetime: input.accountLifetime, path: resource.path,
+                contentType: resource.contentType, ...(resource.digest ? { digest: resource.digest } : {}) };
             const client = createPluginContextualResourceReadClient({ pluginId, isCurrent: current, resource: {
                 machineId, serverId, expectedCallerOccurrenceId: installed.occurrenceId,
-                ...(input.resourceRead ? { read: input.resourceRead } : {}),
+                read: (target, options) => read(target, { ...options, accountId: input.accountLifetime.scope.accountId, packagedAsset }),
             } });
             const value = await client.readResource(resourceId, { signal: merged.signal });
             return current() && value.contentType === 'application/json'

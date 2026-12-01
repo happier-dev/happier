@@ -629,6 +629,42 @@ describe('machine contribution registry projection ops', () => {
         expect(network.requests).toHaveLength(1);
     });
 
+    it('shares verified packaged translations until their admitted Machine occurrence changes', async () => {
+        const { machinePluginUiResourceRead } = await import('./machineContributionRegistryProjection');
+        let current = true;
+        const accountLifetime = {
+            scope: { serverId: serverAId, accountId: 'account-a' },
+            isCurrent: () => current,
+            onRetire: () => ({ dispose() {} }),
+        };
+        const resource = { pluginId: 'happier.triage', localId: 'i18n-en' };
+        const answer = { ok: true, resource, kind: 'asset', contentType: 'application/json',
+            digest: 'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a', bytesBase64: 'e30=' };
+        network.setRpcAckResponder(async () => ({ ok: true, result: answer }));
+        const input = {
+            serverId: accountLifetime.scope.serverId, accountId: accountLifetime.scope.accountId,
+            expectedCallerOccurrenceId: 'occurrence-a', callerPluginId: resource.pluginId, resource,
+        };
+        const read = (occurrence = input.expectedCallerOccurrenceId) => {
+            const options = { ...input, expectedCallerOccurrenceId: occurrence,
+                packagedAsset: { accountLifetime, path: 'assets/i18n/en.json', contentType: answer.contentType } };
+            return machinePluginUiResourceRead('machine-1', options);
+        };
+        const result = { supported: true, result: answer };
+        await expect(Promise.all([read(), read()])).resolves.toEqual([result, result]);
+        await expect(read()).resolves.toEqual(result);
+        expect(network.requests).toHaveLength(1);
+        await expect(read('occurrence-b')).resolves.toEqual(result);
+        expect(network.requests).toHaveLength(2);
+        // An ordinary Resource request needs its own observation and admissible context.
+        await expect(machinePluginUiResourceRead('machine-1', input)).resolves.toEqual(result);
+        await expect(machinePluginUiResourceRead('machine-1', input)).resolves.toEqual(result);
+        expect(network.requests).toHaveLength(4);
+        current = false;
+        await expect(read('occurrence-b')).resolves.toEqual({ supported: false, reason: 'aborted' });
+        expect(network.requests).toHaveLength(4);
+    });
+
     it('honors an explicit enclosing Resource deadline and preserves a real transport error', async () => {
         let entered = false;
         network.setRpcAckResponder(async () => { entered = true; return await new Promise(() => {}); });

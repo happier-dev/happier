@@ -58,7 +58,7 @@ import { buildProjectionDescribeRequest, readProjectionClientContext, type Proje
 import { InvalidDaemonProjectionSection, packSectionReadIncludeDigests, readDeferredProjection, type DeferredDaemonProjection, type DaemonProjectionSectionCache } from './machineProjectionSections';
 export type { DeferredDaemonProjection, DaemonProjectionSectionCache } from './machineProjectionSections';
 import type { DaemonProjectionSectionStore } from './machineProjectionSectionStore';
-import { serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { isEnvironmentDatabaseAdmissionV1, projectDeploymentReadAdmissionV1, projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -1204,11 +1204,13 @@ type RetainedRead = {
     result?: unknown;
 };
 const retainedReadsByKey = new Map<string, RetainedRead>();
+let packagedResourceReadsByAccount = new WeakMap<ServerAccountScopeLifetime, Map<string, RetainedRead>>();
 
 /** Forgets every shared in-flight projection read and retained answer. */
 export function resetMachineProjectionReadsForTests(): void {
     resetAdmittedMachineRpcReadsForTests();
     retainedReadsByKey.clear();
+    packagedResourceReadsByAccount = new WeakMap();
 }
 
 /**
@@ -1219,13 +1221,14 @@ function retainedReadAdmission(params: Readonly<{
     key: string;
     version: string;
     pending: MachineRpcReadAdmission;
+    records?: Map<string, RetainedRead>;
     retain(value: unknown): unknown;
-    onAnswer(value: unknown): void;
+    onAnswer?(value: unknown): void;
 }>): MachineRpcReadAdmission {
-    const { key, version, pending } = params;
+    const { key, version, pending, records = retainedReadsByKey } = params;
     return {
         async run<T>(input: MachineRpcReadAdmissionInput<T>): Promise<T> {
-            const incumbent = retainedReadsByKey.get(key);
+            const incumbent = records.get(key);
             const matches = incumbent?.version === version
                 && incumbent.bindingKey === input.binding.key
                 && incumbent.scope.length === input.binding.scope.length
@@ -1234,12 +1237,12 @@ function retainedReadAdmission(params: Readonly<{
                 version, bindingKey: input.binding.key, scope: input.binding.scope,
             };
             if (entry.result !== undefined) {
-                params.onAnswer(entry.result);
+                params.onAnswer?.(entry.result);
                 return entry.result as T;
             }
-            retainedReadsByKey.set(key, entry);
+            records.set(key, entry);
             const forget = () => {
-                if (retainedReadsByKey.get(key) === entry) retainedReadsByKey.delete(key);
+                if (records.get(key) === entry) records.delete(key);
             };
             const response = await pending.run({ ...input,
                 onPhysicalAcquire: signal => {
@@ -1257,12 +1260,12 @@ function retainedReadAdmission(params: Readonly<{
                         input.binding.assertCurrent();
                         const retained = signal.aborted ? undefined : params.retain(value);
                         if (retained === undefined) forget();
-                        else if (retainedReadsByKey.get(key) === entry) entry.result = retained;
+                        else if (records.get(key) === entry) entry.result = retained;
                         return value;
                     } catch (error) { forget(); throw error; }
                 },
             }) as T;
-            if (entry.result !== undefined) params.onAnswer(entry.result);
+            if (entry.result !== undefined) params.onAnswer?.(entry.result);
             return response;
         },
     };
@@ -1401,6 +1404,45 @@ async function invokeOriginalAccountHostResource(
     } finally { account.dispose(); }
 }
 
+/** Captured from the installed Resource declaration by a trusted host reader. */
+type PackagedResourceReadProof = Readonly<{
+    accountLifetime: ServerAccountScopeLifetime;
+    path: string;
+    contentType: string;
+    digest?: string;
+}>;
+
+function packagedResourceReadAdmission(
+    request: Extract<DaemonPluginUiResourceReadRequest, { callerPluginId: string }>,
+    proof: PackagedResourceReadProof,
+): MachineRpcReadAdmission | undefined {
+    const { machineId, callerPluginId, resource, expectedCallerOccurrenceId } = request;
+    if (request.context !== undefined || !('pluginId' in resource) || resource.pluginId !== callerPluginId
+        || 'readAuthority' in resource || 'actionRead' in resource) return undefined;
+    const owner = readServerAccountScopeOwnerLifetime(proof.accountLifetime);
+    const { scope } = owner;
+    let records = packagedResourceReadsByAccount.get(owner);
+    if (!records) {
+        records = new Map();
+        packagedResourceReadsByAccount.set(owner, records);
+        owner.onRetire(() => { packagedResourceReadsByAccount.delete(owner); });
+    }
+    const key = JSON.stringify(['packagedResource', serverAccountScopeKeySuffix(scope), machineId, callerPluginId, resource.localId]);
+    const version = JSON.stringify([expectedCallerOccurrenceId, proof.path, proof.contentType, proof.digest]);
+    return retainedReadAdmission({
+        key, version, records,
+        pending: createMachineRpcReadAdmission([key, version]),
+        retain(value) {
+            const parsed = DaemonPluginUiResourceReadResponseSchema.safeParse(value);
+            if (!parsed.success || !parsed.data.ok || !('kind' in parsed.data)) return undefined;
+            const answer = parsed.data;
+            return owner.isCurrent() && answer.kind === 'asset' && answer.resource.pluginId === resource.pluginId
+                && answer.resource.localId === resource.localId && answer.contentType === proof.contentType
+                && (!proof.digest || answer.digest === proof.digest) ? value : undefined;
+        },
+    });
+}
+
 export async function machinePluginUiResourceRead(
     machineId: string,
     opts: Readonly<ResourceTransportInput<DaemonPluginUiResourceReadRequest> & {
@@ -1408,24 +1450,39 @@ export async function machinePluginUiResourceRead(
         accountId?: string | null;
         timeoutMs?: number | null;
         signal?: AbortSignal;
+        packagedAsset?: PackagedResourceReadProof;
     }>,
 ): Promise<MachinePluginUiResourceReadResult> {
     try {
-        const { serverId: _server, accountId: _account, timeoutMs: _timeout, signal: _signal, ...request } = opts;
+        const { serverId: _server, accountId: _account, timeoutMs: _timeout, signal: _signal, packagedAsset, ...request } = opts;
+        if (packagedAsset && (opts.signal?.aborted || !packagedAsset.accountLifetime.isCurrent())) {
+            return { supported: false, reason: 'aborted' };
+        }
+        const scope = packagedAsset?.accountLifetime.scope;
+        if (scope && (opts.accountId !== scope.accountId || !opts.serverId
+            || !areServerProfileIdentifiersEquivalent(opts.serverId, scope.serverId))) {
+            return { supported: false, reason: 'error' };
+        }
         const declared = DaemonPluginUiResourceReadRequestSchema.parse({ machineId, ...request });
         const host = 'callerPluginId' in declared && !('readAuthority' in declared.resource) && !('actionRead' in declared.resource)
             ? projectDeclaredHostResource({ expectedCallerOccurrenceId: declared.expectedCallerOccurrenceId,
                 callerPluginId: declared.callerPluginId, resource: declared.resource,
                 ...(declared.context === undefined ? {} : { context: declared.context }) }) : null;
         const payload = host ? { machineId, resource: host } : declared;
+        const readAdmission = packagedAsset && 'callerPluginId' in payload
+            ? packagedResourceReadAdmission(payload, packagedAsset) : undefined;
         const response = 'callerPluginId' in payload ? await machineRpcWithServerScope<unknown, typeof payload>({
             machineId,
             serverId: opts.serverId,
             ...pluginRpcOperationOptions(opts),
             method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ,
             accountId: opts.accountId,
+            ...(readAdmission ? { readAdmission } : {}),
             payload,
         }) : await invokeOriginalAccountHostResource({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ, params: payload }, opts);
+        if (packagedAsset && (opts.signal?.aborted || !packagedAsset.accountLifetime.isCurrent())) {
+            return { supported: false, reason: 'aborted' };
+        }
         if (isRpcMethodNotFoundResult(response)) return { supported: false, reason: 'not-supported' };
         const parsed = DaemonPluginUiResourceReadResponseSchema.safeParse(response);
         return parsed.success
