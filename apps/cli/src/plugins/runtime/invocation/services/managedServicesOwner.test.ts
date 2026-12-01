@@ -745,7 +745,7 @@ function createManagedProviderBinding(
 function createProjectLifecycleInput(options: Readonly<{
     isCurrent?: () => boolean;
     signal?: AbortSignal;
-}> = {}): WorkspaceProjectManagedServiceSupervisionInput {
+}> = {}) {
     const isCurrent = options.isCurrent ?? (() => true);
     const workspace = {
         id: 'workspace-one', serverId: 'server-one', machineId: 'machine-one',
@@ -794,7 +794,7 @@ function createProjectLifecycleInput(options: Readonly<{
                     cwd: workspace.rootPath, env: {}, release() {},
                 },
             }),
-    };
+    } satisfies WorkspaceProjectManagedServiceSupervisionInput;
 }
 
 describe('managed-services SVC09 owner', () => {
