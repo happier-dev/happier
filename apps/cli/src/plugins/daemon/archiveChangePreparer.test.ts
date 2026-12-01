@@ -26,6 +26,7 @@ import { createHostScmHostingProviderRuntimeServices } from '@/scm/hostingProvid
 
 import { createDaemonArchivePluginChangePreparer } from './archiveChangePreparer';
 import { createDaemonPluginChangeService } from './changeService';
+import { prepareInstallationOnly } from './installationPreparation.testkit';
 import { resolveInstalledPluginUpdate } from './resolveInstalledUpdate';
 import { inspectPluginSource } from '@/plugins/store/install/source';
 
@@ -331,9 +332,9 @@ describe('createDaemonArchivePluginChangePreparer', () => {
       id: 'preferences', title: 'Preferences', scope: 'daemon', target: { kind: 'plugin' },
       fields: [{ id: 'enabled', title: 'Enabled', schema: { type: 'boolean' }, default: 'private-settings-value' }],
     }] } });
-    const service = createDaemonPluginChangeService({ prepare: createDaemonArchivePluginChangePreparer({
+    const service = createDaemonPluginChangeService({ prepare: prepareInstallationOnly(createDaemonArchivePluginChangePreparer({
       happyHomeDir, runtimeLifecycle: { prepare: async () => { throw new Error('Invalid candidate must not publish'); } },
-    }) });
+    })) });
     try {
       const result = await service.requestPluginChange({ kind: 'installArchive', locator: fixture.archivePath });
       expect(result).toMatchObject({ kind: 'reviewRequired', reviewKind: 'installation',
@@ -348,12 +349,12 @@ describe('createDaemonArchivePluginChangePreparer', () => {
     const origin = await startArchiveServer(Buffer.from('unused'), '/available');
     const locator = `http://127.0.0.1:${origin.port}/missing.tgz?token=private-secret&opaqueGrant=opaque-secret`;
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonArchivePluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonArchivePluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: {
           prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }),
         },
-      }),
+      })),
     });
     const result = await service.requestPluginChange({ kind: 'installArchive', locator });
     expect(result).toMatchObject({ kind: 'failed', code: 'plugin_change_preparation_failed' });
@@ -478,13 +479,13 @@ describe('createDaemonArchivePluginChangePreparer', () => {
       readRunnerRetainedGenerationIds,
     };
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonArchivePluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonArchivePluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: {
           prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }),
         },
         generationCustodyRetirement,
-      }),
+      })),
     });
 
     const begun = await service.requestPluginChange({ kind: 'installArchive', locator: fixture.archivePath });
@@ -514,7 +515,7 @@ describe('createDaemonArchivePluginChangePreparer', () => {
     await initialLease.release();
     const prepare = createDaemonArchivePluginChangePreparer({ happyHomeDir, runtimeLifecycle });
     const service = createDaemonPluginChangeService({
-      prepare,
+      prepare: prepareInstallationOnly(prepare),
       createPendingChangeId: () => 'pending-archive-scm',
     });
     const begun = await service.requestPluginChange({ kind: 'installArchive', locator: fixture.archivePath });
@@ -627,7 +628,7 @@ describe('createDaemonArchivePluginChangePreparer', () => {
     await initialLease.release();
     const prepare = createDaemonArchivePluginChangePreparer({ happyHomeDir, runtimeLifecycle });
     const service = createDaemonPluginChangeService({
-      prepare,
+      prepare: prepareInstallationOnly(prepare),
       createPendingChangeId: () => 'pending-archive-speech',
     });
     const begun = await service.requestPluginChange({ kind: 'installArchive', locator: fixture.archivePath });
@@ -691,10 +692,10 @@ describe('createDaemonArchivePluginChangePreparer', () => {
     });
     await initialLease.release();
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonArchivePluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonArchivePluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle,
-      }),
+      })),
       createPendingChangeId: () => 'pending-archive-runtime',
     });
     const priorCommit = await readPluginRegistryCommitRecord(resolvePluginStorePaths({ happyHomeDir }));
@@ -730,10 +731,10 @@ describe('createDaemonArchivePluginChangePreparer', () => {
     const adopt = vi.fn(async () => undefined);
     const prepareRuntime = vi.fn(async () => ({ abort: async () => undefined, adopt }));
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonArchivePluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonArchivePluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: { prepare: prepareRuntime },
-      }),
+      })),
       createPendingChangeId: () => 'pending-archive-candidate',
     });
 
@@ -849,12 +850,12 @@ describe('createDaemonArchivePluginChangePreparer', () => {
     roots.push(happyHomeDir);
     const fixture = await createArchiveFixture();
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonArchivePluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonArchivePluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: {
           prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }),
         },
-      }),
+      })),
     });
 
     const begun = await service.requestPluginChange({
@@ -881,10 +882,10 @@ describe('createDaemonArchivePluginChangePreparer', () => {
     const fixture = await createArchiveFixture();
     const prepareRuntime = vi.fn(async () => ({ abort: async () => undefined, adopt: async () => undefined }));
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonArchivePluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonArchivePluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: { prepare: prepareRuntime },
-      }),
+      })),
       createPendingChangeId: () => 'pending-archive-tamper',
     });
     const begun = await service.requestPluginChange({ kind: 'installArchive', locator: fixture.archivePath });
@@ -982,7 +983,7 @@ describe('createDaemonArchivePluginChangePreparer', () => {
       prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }),
     };
     const prepare = createDaemonArchivePluginChangePreparer({ happyHomeDir, runtimeLifecycle });
-    const service = createDaemonPluginChangeService({ prepare });
+    const service = createDaemonPluginChangeService({ prepare: prepareInstallationOnly(prepare) });
     const initial = await service.requestPluginChange({ kind: 'installArchive', locator: fixture.archivePath });
     if (initial.kind !== 'reviewRequired') throw new Error('Expected initial archive review');
     await service.decidePluginChange({
@@ -1014,7 +1015,7 @@ describe('createDaemonArchivePluginChangePreparer', () => {
     roots.push(happyHomeDir);
     const fixture = await createArchiveFixture({ optionalSessions: true });
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonArchivePluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonArchivePluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: {
           prepare: async () => ({
@@ -1025,7 +1026,7 @@ describe('createDaemonArchivePluginChangePreparer', () => {
         // The decision carries no timestamp, so a persisted selection time can
         // only have come from this daemon-owned clock.
         nowMs: () => 13,
-      }),
+      })),
       createPendingChangeId: () => 'pending-archive-adoption',
     });
     const begun = await service.requestPluginChange({ kind: 'installArchive', locator: fixture.archivePath });
@@ -1054,7 +1055,7 @@ describe('createDaemonArchivePluginChangePreparer', () => {
       decideUserPluginChange: (input) => decideUserPluginChange(input, {
         ensureDaemon: async () => undefined,
         readStatus: service.statusPluginChange,
-        decideChange: service.decidePluginChange,
+        decideChange: (decision, options) => service.decidePluginChange(decision, options?.signal),
       }),
     })).resolves.toMatchObject({
       ok: false,

@@ -32,6 +32,7 @@ import {createMarketplaceNpmDiscoveryProjectionV1} from '@happier-dev/protocol/m
 import {PluginCompatibilityProjectionV1Schema} from '@happier-dev/protocol/plugins/availability/v1';
 
 import { createDaemonPluginChangeService } from './changeService';
+import { prepareInstallationOnly } from './installationPreparation.testkit';
 import { readPluginManifest } from '@/plugins/manifest/read';
 import type { DaemonPluginChangeService } from './changeService';
 import { resolveInstalledPluginUpdate } from './resolveInstalledUpdate';
@@ -445,10 +446,10 @@ describe('createDaemonNpmPluginChangePreparer', () => {
     const host = createCliRegistryHostV1({ readSources: sources });
     const query = vi.fn(createMarketplaceIndexService({ happyHomeDir, registryHost: host }).queryExactListing);
     const prepareRuntime = vi.fn(async () => ({ abort: async () => undefined, adopt: async () => undefined }));
-    const service = createDaemonPluginChangeService({ prepare: createDaemonNpmPluginChangePreparer({
+    const service = createDaemonPluginChangeService({ prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
       happyHomeDir, runtimeLifecycle: { prepare: prepareRuntime }, createClient: () => fixture.client,
       marketplaceIndexService: { queryExactListing: query },
-    }) });
+    })) });
     const request = { kind: 'installMarketplace' as const, sourceId: source.id, pluginId: 'acme.npm-candidate',
       packageName: fixture.packageName, version: fixture.version };
     const app = fastify();
@@ -485,12 +486,12 @@ describe('createDaemonNpmPluginChangePreparer', () => {
     syncBuiltinESMExports();
     const applied = vi.fn();
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonNpmPluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: { prepare: async () => { throw new Error('Review preparation must not activate candidate code'); } },
         createClient: () => fixture.client,
         onRegistryApplied: applied,
-      }),
+      })),
     });
     try {
       const result = await service.requestPluginChange({
@@ -524,10 +525,10 @@ describe('createDaemonNpmPluginChangePreparer', () => {
         { id: 'healthy', title: 'Healthy', scope: 'daemon', target: { kind: 'plugin' },
           fields: [{ id: 'healthyEnabled', title: 'Enabled', schema: { type: 'boolean' }, default: true }] }],
     } });
-    const service = createDaemonPluginChangeService({ prepare: createDaemonNpmPluginChangePreparer({
+    const service = createDaemonPluginChangeService({ prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
       happyHomeDir, createClient: () => fixture.client,
       runtimeLifecycle: { prepare: async () => { throw new Error('Unreviewed candidate must not publish'); } },
-    }) });
+    })) });
     try {
       const result = await service.requestPluginChange({ kind: 'installNpm', packageName: fixture.packageName,
         ...(selector === undefined ? {} : { selector }), registryOrigin: 'https://registry.npmjs.org' });
@@ -564,14 +565,14 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       readRunnerRetainedGenerationIds,
     };
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonNpmPluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: {
           prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }),
         },
         createClient: () => fixture.client,
         generationCustodyRetirement,
-      }),
+      })),
     });
 
     const begun = await service.requestPluginChange({
@@ -596,13 +597,13 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       tarballUrl: 'https://registry.npmjs.org/@acme/npm-candidate/-/candidate-1.2.3.tgz?token=private-registry-secret',
     });
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonNpmPluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: {
           prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }),
         },
         createClient: () => fixture.client,
-      }),
+      })),
     });
 
     const result = await service.requestPluginChange({
@@ -637,7 +638,7 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       roots.push(happyHomeDir);
       const fixture = await createNpmPackageFixture({ markerPath: join(happyHomeDir, 'never') });
       const service = createDaemonPluginChangeService({
-        prepare: createDaemonNpmPluginChangePreparer({
+        prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
           happyHomeDir,
           runtimeLifecycle: {
             prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }),
@@ -649,7 +650,7 @@ describe('createDaemonNpmPluginChangePreparer', () => {
             review: { status: 'unreviewed', reviewedAt: null },
             listingOverrides: { updatePolicy: chosenPolicy },
           }),
-        }),
+        })),
       });
 
       const result = await service.requestPluginChange({
@@ -716,13 +717,13 @@ describe('createDaemonNpmPluginChangePreparer', () => {
     const marketplaceRegistryHost={...createRegistryHostV1({host:'node',readSources:readRegistrySources,
       http:createRegistryHttpV1({fetch:catalogFetch})}),readSources:readRegistrySources};
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonNpmPluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: { prepare: prepareRuntime },
         createClient: () => fixture.client,
         marketplaceRegistryHost,
         readRegistrySources,
-      }),
+      })),
     });
 
     const result = await service.requestPluginChange({
@@ -1024,13 +1025,13 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       },
     };
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonNpmPluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: {
           prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }),
         },
         createClient: () => client,
-      }),
+      })),
     });
 
     const result = await service.requestPluginChange({
@@ -1110,13 +1111,13 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       },
     };
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonNpmPluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: {
           prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }),
         },
         createClient: () => client,
-      }),
+      })),
     });
 
     const result = await service.requestPluginChange({
@@ -1197,13 +1198,13 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       },
     };
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonNpmPluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: {
           prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }),
         },
         createClient: () => client,
-      }),
+      })),
     });
 
     const result = await service.requestPluginChange({
@@ -1301,13 +1302,13 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       },
     };
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonNpmPluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: {
           prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }),
         },
         createClient: () => client,
-      }),
+      })),
     });
 
     const result = await service.requestPluginChange({
@@ -1355,13 +1356,13 @@ describe('createDaemonNpmPluginChangePreparer', () => {
     });
     const getBody = vi.fn(fixture.client.getBody);
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonNpmPluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: {
           prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }),
         },
         createClient: () => ({ ...fixture.client, getBody }),
-      }),
+      })),
     });
 
     const result = await service.requestPluginChange({
@@ -1409,12 +1410,12 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }),
     };
     const initialService = createDaemonPluginChangeService({
-      prepare: createDaemonNpmPluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle,
         createClient: () => initialFixture.client,
         marketplaceIndexService: exactMarketplaceIndexService(happyHomeDir, { fixture: initialFixture, source: marketplaceSource }),
-      }),
+      })),
     });
     await installReviewedCuratedCandidate({
       service: initialService,
@@ -1467,12 +1468,12 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }),
     };
     const initialService = createDaemonPluginChangeService({
-      prepare: createDaemonNpmPluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle,
         createClient: () => initialFixture.client,
         marketplaceIndexService: exactMarketplaceIndexService(happyHomeDir, { fixture: initialFixture, source: marketplaceSource }),
-      }),
+      })),
     });
     await installReviewedCuratedCandidate({
       service: initialService,
@@ -1897,14 +1898,14 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       ...(activeMarketplaceListingOverrides ? { listingOverrides: activeMarketplaceListingOverrides } : {}),
     }));
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonNpmPluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: {
           prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }),
         },
         createClient: () => activeClient,
         marketplaceIndexService,
-      }),
+      })),
     });
     await installReviewedCuratedCandidate({ service, fixture: initialFixture, source: marketplaceSource });
 
@@ -2132,12 +2133,12 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       review: { status: 'approved', reviewedAt },
     }));
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonNpmPluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: { prepare: prepareRuntime },
         createClient: () => fixture.client,
         marketplaceIndexService,
-      }),
+      })),
     });
 
     const result = await service.requestPluginChange({
@@ -2184,12 +2185,12 @@ describe('createDaemonNpmPluginChangePreparer', () => {
     });
     const createClient = vi.fn(() => fixture.client);
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonNpmPluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: { prepare: prepareRuntime },
         createClient,
         marketplaceIndexService,
-      }),
+      })),
     });
 
     await expect(service.requestPluginChange({
@@ -2382,11 +2383,11 @@ describe('createDaemonNpmPluginChangePreparer', () => {
     const fixture = await createNpmPackageFixture({ markerPath: join(happyHomeDir, 'never') });
     const createClient = vi.fn(() => fixture.client);
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonNpmPluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: { prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }) },
         createClient,
-      }),
+      })),
     });
     const userSource = await publishMarketplaceUserBindingFixture({ sourceUrl: 'https://catalog.acme.example.test/index.json' });
     // The single admission now reads the public catalog before deciding which
@@ -2453,11 +2454,11 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       return refusing;
     });
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonNpmPluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: { prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }) },
         createClient,
-      }),
+      })),
     });
 
     await expect(service.requestPluginChange({
@@ -2499,14 +2500,14 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       },
     });
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonNpmPluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: {
           prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }),
         },
         npmRegistryProfiles: profiles,
         createClient: () => ({ ...fixture.client, getBody }),
-      }),
+      })),
     });
 
     const requested = await service.requestPluginChange({
@@ -2641,11 +2642,11 @@ describe('createDaemonNpmPluginChangePreparer', () => {
     });
     const createClient = vi.fn(() => fixture.client);
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonNpmPluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: { prepare: prepareRuntime },
         createClient,
-      }),
+      })),
       createPendingChangeId: () => 'pending-npm-candidate',
     });
 
@@ -2720,7 +2721,7 @@ describe('createDaemonNpmPluginChangePreparer', () => {
     roots.push(happyHomeDir);
     const fixture = await createNpmPackageFixture({ markerPath: join(happyHomeDir, 'never') });
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonNpmPluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: {
           prepare: async () => ({
@@ -2731,7 +2732,7 @@ describe('createDaemonNpmPluginChangePreparer', () => {
           }),
         },
         createClient: () => fixture.client,
-      }),
+      })),
       createPendingChangeId: () => 'pending-npm-adoption',
     });
     const begun = await service.requestPluginChange({
@@ -2757,11 +2758,11 @@ describe('createDaemonNpmPluginChangePreparer', () => {
     const fixture = await createNpmPackageFixture({ markerPath: join(happyHomeDir, 'never') });
     const prepareRuntime = vi.fn(async () => ({ abort: async () => undefined, adopt: async () => undefined }));
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonNpmPluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: { prepare: prepareRuntime },
         createClient: () => fixture.client,
-      }),
+      })),
       createPendingChangeId: () => 'pending-tamper',
     });
     const begun = await service.requestPluginChange({
@@ -2801,7 +2802,7 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       runtimeLifecycle,
       createClient: () => fixture.client,
     });
-    const service = createDaemonPluginChangeService({ prepare });
+    const service = createDaemonPluginChangeService({ prepare: prepareInstallationOnly(prepare) });
     const initial = await service.requestPluginChange({
       kind: 'installNpm',
       packageName: fixture.packageName,
@@ -2866,11 +2867,11 @@ describe('createDaemonNpmPluginChangePreparer', () => {
     roots.push(happyHomeDir);
     const fixture = await createNpmPackageFixture({ markerPath: join(happyHomeDir, 'never') });
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonNpmPluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: { prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }) },
         createClient: () => fixture.client,
-      }),
+      })),
       createPendingChangeId: () => 'pending-cancel',
     });
     const begun = await service.requestPluginChange({
