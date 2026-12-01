@@ -490,19 +490,20 @@ export async function createCodexNativeAppServerClient(params: CodexNativeAppSer
         return '';
     });
     // Refuse unsupported confinement before the native process sees overrides
-    // it may not understand. Initialization still proves the connected version.
-    const versionOutput = params.toolRestrictionRequired ? await readVersion() : undefined;
-    if (params.toolRestrictionRequired) {
-        assertCodexToolRestrictionRuntimeSupported(parseCodexCliStableVersion(versionOutput ?? '')?.value);
-    }
-    // Feature discovery does not initialize native SQLite. A pending probe
-    // must not occupy admission for another app-server's initialization.
-    const realtimeConversationAdvertised = await probeCodexRealtimeConversationFeature({
+    // it may not understand. Run version and feature probes in one wave when
+    // both are required so placed sandboxes do not pay two sequential starts.
+    const probeRealtime = () => probeCodexRealtimeConversationFeature({
         exec: params.exec,
         executable: resolvedSystemTool.executable,
         env,
         ...(params.signal ? { signal: params.signal } : {}),
     });
+    const [versionOutput, realtimeConversationAdvertised] = params.toolRestrictionRequired
+        ? await Promise.all([readVersion(), probeRealtime()])
+        : [undefined, await probeRealtime()];
+    if (params.toolRestrictionRequired) {
+        assertCodexToolRestrictionRuntimeSupported(parseCodexCliStableVersion(versionOutput ?? '')?.value);
+    }
     const ready = await withCodexNativeStartupLock(
         async (configOverrides, admit, store) => ({ configOverrides, store, client: await params.exec.withSpawnAdmission(admit, async exec =>
             await createUnlockedCodexNativeAppServerClient({ ...params, exec, configOverrides,

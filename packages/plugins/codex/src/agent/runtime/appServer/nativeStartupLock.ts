@@ -43,8 +43,10 @@ export async function withCodexNativeStartupLock<TResult>(
     ? configuration.runtimeStore ?? await resolveCodexRuntimeStore({ env: configuration.processEnv,
         cwd: configuration.cwd ?? process.cwd(), configOverrides: configuration.configOverrides }).catch(() => null)
     : null;
+  // Placed guest paths do not exist on the controller host; avoid spawning a
+  // remote --version probe solely to check a host-local warmup marker.
   const candidateRoot = process.platform === 'linux' && store?.sqliteHome
-    ? await realpath(store.sqliteHome).catch(() => store.sqliteHome) : null;
+    ? await realpath(store.sqliteHome).catch(() => null) : null;
   const versionOutput = candidateRoot && configuration
     ? configuration.versionOutput ?? await configuration.readVersion?.() ?? '' : '';
   const version = parseCodexCliStableVersion(versionOutput)?.value;

@@ -821,4 +821,91 @@ describe('createCodexSharedAppServer', () => {
     expect(spawn).not.toHaveBeenCalled();
     await server?.dispose();
   });
+
+  it('declines placed native-socket opens before discovering or probing codex-cli', async () => {
+    const resolve = vi.fn(async () => ({ executable: { kind: 'systemTool', id: 'codex-cli' } }));
+    const run = vi.fn(async () => versionResult('codex-cli 0.162.1'));
+    const server = await createCodexSharedAppServer({
+      exec: {
+        withSpawnAdmission: admitTestExecSpawn,
+        prepareNativeSocketDirectory: async () => {
+          throw new PluginError({ code: 'plugin_exec_native_socket_unavailable', message: 'Placed Session' });
+        },
+        systemTools: { resolve },
+        run,
+        spawn: vi.fn(),
+      } as never,
+      processEnv: {},
+      platform: 'linux',
+    });
+    expect(server).toBeNull();
+    expect(resolve).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(process.platform !== 'linux')('skips host-local version probe on stdio fallback when CODEX_SQLITE_HOME is a placed guest path', async () => {
+    const probes: string[] = [];
+    const exec = {
+      withSpawnAdmission: admitTestExecSpawn,
+      systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'codex-cli' }, executablePath: '/guest/codex' }) },
+      run: async (request: Parameters<ExecService['run']>[0]) => {
+        probes.push(request.args.join(' '));
+        return versionResult(request.args.includes('--version') ? 'codex-cli 0.162.1' : '');
+      },
+      clients: {
+        spawn: async () => ({
+          client: {
+            request: async () => ({ userAgent: 'happier_cli/0.162.1 (fixture)' }),
+            notify: async () => undefined,
+            onRequest: () => ({ dispose() {} }),
+            onNotification: () => ({ dispose() {} }),
+          },
+          process: {
+            wait: async () => new Promise<PluginProcessResult>(() => undefined),
+            waitForExit: async () => new Promise(() => undefined),
+            dispose: async () => undefined,
+          },
+          dispose: async () => undefined,
+        }),
+      },
+    } as unknown as ExecService;
+    const guestHome = join(osBoundary.home, 'nonexistent-guest-home');
+    const client = await createCodexNativeAppServerClient({
+      exec,
+      cwd: osBoundary.home,
+      processEnv: { CODEX_HOME: guestHome, CODEX_SQLITE_HOME: guestHome },
+    });
+    try {
+      expect(probes).toEqual(['features list']);
+    } finally {
+      await client.dispose();
+    }
+  });
+
+  it('runs version and realtime feature probes in one parallel wave for confined stdio launches', async () => {
+    const started = new Set<string>();
+    const bothStarted = Promise.withResolvers<void>();
+    const exec = {
+      withSpawnAdmission: admitTestExecSpawn,
+      systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'codex-cli' }, executablePath: '/guest/codex' }) },
+      run: async (request: Parameters<ExecService['run']>[0]) => {
+        const key = request.args.join(' ');
+        started.add(key);
+        if (started.has('--version') && started.has('features list')) bothStarted.resolve();
+        await Promise.race([
+          bothStarted.promise,
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`Probes ran sequentially: ${[...started].join(', ')}`)), 250)),
+        ]);
+        return versionResult(key === '--version' ? 'codex-cli 0.167.0' : '');
+      },
+      clients: { spawn: vi.fn() },
+    } as unknown as ExecService;
+    await expect(createCodexNativeAppServerClient({
+      exec,
+      cwd: osBoundary.home,
+      processEnv: { CODEX_HOME: join(osBoundary.home, 'nonexistent-guest-home') },
+      toolRestrictionRequired: true,
+    })).rejects.toMatchObject({ code: 'codex_tool_restriction_unsupported_runtime' });
+    expect([...started].sort()).toEqual(['--version', 'features list']);
+  });
 });

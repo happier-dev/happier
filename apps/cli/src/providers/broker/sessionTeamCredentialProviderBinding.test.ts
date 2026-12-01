@@ -271,7 +271,7 @@ describe('Session Team credential Provider binding', () => {
       }),
     );
     try {
-      expect(controllerUrl).toBe('http://127.0.0.1:43123/v1');
+      expect(controllerUrl).toBe('http://127.0.0.1:43123');
       expect(materializedUrl).toBe('http://127.0.0.1:43210/v1');
       expect(opened.providerBinding.upstream.normalizedUrl).toBe(materializedUrl);
       expect(opened.environmentOverlay).toContainEqual({ name: 'BROKER_AUTHORITY', value: 'c'.repeat(64), source: 'provider' });
@@ -279,12 +279,93 @@ describe('Session Team credential Provider binding', () => {
       const root = records.find(record => record.phase === 'credential_binding_resolution' && record.status === 'started');
       const spans = records.filter(record => record.parentPhaseId === root?.phaseId);
       const phases = ['broker_carrier_open', 'broker_endpoint_resolve', 'broker_consumer_endpoint_expose', 'broker_agent_materialize'];
-      expect(spans.map(record => [record.phase, record.status])).toEqual(phases.flatMap(phase => [
-        [phase, 'started'], [phase, 'completed'],
-      ]));
+      for (const phase of phases) {
+        expect(spans).toContainEqual(expect.objectContaining({ phase, status: 'started' }));
+        expect(spans).toContainEqual(expect.objectContaining({ phase, status: 'completed' }));
+      }
       expect(JSON.stringify(records)).not.toMatch(/127\.0\.0\.1|c{64}|A{86}/);
     } finally { await opened.cleanup(); }
     expect(exposureClosed).toBe(true);
+  });
+
+  it('overlaps broker_endpoint_resolve and broker_consumer_endpoint_expose in one wave and cleans up exposure on endpoint failure', async () => {
+    vi.unstubAllGlobals();
+    const bothStarted = Promise.withResolvers<void>();
+    let endpointStarted = false;
+    let exposeStarted = false;
+    let exposureClosed = false;
+    let exposeAborted = false;
+    const server = createServer((req, res) => {
+      if (req.url === PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH) {
+        endpointStarted = true;
+        if (exposeStarted) bothStarted.resolve();
+        void Promise.race([
+          bothStarted.promise,
+          new Promise<void>((_, reject) => setTimeout(() => reject(new Error('Phases ran sequentially')), 250)),
+        ]).then(() => {
+          res.writeHead(204, { [PROVIDER_BROKER_ENDPOINT_PATH_HEADER]: '/v1' });
+          res.end();
+        }, () => {
+          res.writeHead(500);
+          res.end();
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    onTestFinished(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
+    const port = (server.address() as { port: number }).port;
+    const opened = await openExactSessionTeamCredentialProviderBinding({
+      sessionId: 'session-1', machineId: 'worker-1', agentId: 'codex',
+      selection: { ...row.selection, descriptor: row.descriptor, application: row.application,
+        sourceRevision: row.sourceRevision, sourceFacts: row.sourceFacts, brokerMachineId: 'broker-1' },
+      lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeBrokerAuthoritySpawnEnv }),
+      materializationBaseDir: '/tmp/happier-team-target', signal: new AbortController().signal,
+      exposeEndpoint: async ({ endpointUrl }) => {
+        expect(endpointUrl).toBe(`http://127.0.0.1:${port}`);
+        exposeStarted = true;
+        if (endpointStarted) bothStarted.resolve();
+        await Promise.race([
+          bothStarted.promise,
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Phases ran sequentially')), 250)),
+        ]);
+        return { endpointUrl: 'http://127.0.0.1:43211', cleanup: async () => { exposureClosed = true; } };
+      },
+      openBroker: async () => ({ ok: true, authority, target: { custodianAccountId: 'account-2',
+        brokerMachineId: 'broker-1', endpointId: 'b'.repeat(64), endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } } }),
+      openTunnel: async () => ({ localPort: port, localCapability: 'c'.repeat(64), observedPath: 'relay',
+        retire: async () => undefined, close: async () => undefined }),
+    });
+    try {
+      expect(opened.providerBinding.upstream.normalizedUrl).toBe('http://127.0.0.1:43211/v1');
+    } finally { await opened.cleanup(); }
+    expect(exposureClosed).toBe(true);
+
+    // Endpoint failure aborts in-flight exposure and preserves the endpoint refusal.
+    const failingServer = createServer((_req, res) => {
+      res.writeHead(403, { [PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER]: 'model_not_allowed' });
+      res.end();
+    });
+    await new Promise<void>(resolve => failingServer.listen(0, '127.0.0.1', resolve));
+    onTestFinished(async () => { await new Promise<void>(resolve => failingServer.close(() => resolve())); });
+    const failingPort = (failingServer.address() as { port: number }).port;
+    await expect(openExactSessionTeamCredentialProviderBinding({
+      sessionId: 'session-1', machineId: 'worker-1', agentId: 'codex',
+      selection: { ...row.selection, descriptor: row.descriptor, application: row.application,
+        sourceRevision: row.sourceRevision, sourceFacts: row.sourceFacts, brokerMachineId: 'broker-1' },
+      lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeBrokerAuthoritySpawnEnv }),
+      materializationBaseDir: '/tmp/happier-team-target', signal: new AbortController().signal,
+      exposeEndpoint: async ({ signal }) => await new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => { exposeAborted = true; reject(signal.reason); }, { once: true });
+      }),
+      openBroker: async () => ({ ok: true, authority, target: { custodianAccountId: 'account-2',
+        brokerMachineId: 'broker-1', endpointId: 'b'.repeat(64), endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } } }),
+      openTunnel: async () => ({ localPort: failingPort, localCapability: 'c'.repeat(64), observedPath: 'relay',
+        retire: async () => undefined, close: async () => undefined }),
+    })).rejects.toThrow();
+    expect(exposeAborted).toBe(true);
   });
 
   it.each(['brokered', 'direct', 'vendor-native'] as const)('admits an experimental Team pairing without anyone confirming (%s)', async deliveryMode => {

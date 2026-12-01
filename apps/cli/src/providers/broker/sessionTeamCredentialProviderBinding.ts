@@ -320,36 +320,62 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
   let poolApplication: Awaited<ReturnType<typeof startManagedProviderConsumerApplication>> | undefined;
   try {
     input.signal.throwIfAborted();
-    const controllerEndpointUrl = await observePhase('broker_endpoint_resolve', () => discovery.readEndpointUrl({
-      localOrigin: `http://127.0.0.1:${tunnel.localPort}`,
+    const localOrigin = `http://127.0.0.1:${tunnel.localPort}`;
+    const readEndpoint = (signal: AbortSignal) => observePhase('broker_endpoint_resolve', () => discovery.readEndpointUrl({
+      localOrigin,
       headers: { [MACHINE_HTTP_LOCAL_CAPABILITY_HEADER]: tunnel.localCapability,
         [PROVIDER_BROKER_MODEL_ID_HEADER]: selection.modelId,
         ...(consumer.kind === 'session' ? { [PROVIDER_BROKER_RUNNABLE_EFFORTS_HEADER]:
           encodeURIComponent(JSON.stringify(readProviderReasoningEffortOption(descriptor)?.options?.map(option => option.value) ?? [])) } : {}),
       },
-      signal: input.signal,
+      signal,
     }));
     const credentialTransport = teamCredentialBrokerLocalCredentialTransport(selection.application.protocol,
       readLeasedAgentProviderRequirements(input)!);
     let agentCredential = tunnel.localCapability;
     const exposeEndpoint = input.exposeEndpoint;
-    if (authority.connectedPool) {
-      pool = createBorrowedPoolWorkerApplication({
-        pool: opened, poolRequest: brokerOpenRequest, tunnel,
-        openBroker: input.openBroker, openTunnel: input.openTunnel,
-        beginRequest: input.beginBrokerRequest,
-      });
-      poolApplication = await startManagedProviderConsumerApplication({
-        signal: input.signal, endpointUrl: controllerEndpointUrl, credentialTransport,
-        exposeEndpoint, request: pool.request,
-      });
-      agentCredential = poolApplication.credential;
-    } else if (exposeEndpoint) {
-      exposure = await observePhase('broker_consumer_endpoint_expose', () =>
-        exposeEndpoint({ endpointUrl: controllerEndpointUrl, signal: input.signal })).catch(error => {
-        input.signal.throwIfAborted();
-        throw new SessionTeamCredentialLaunchUnavailableError('provider_endpoint_unavailable', 'binding', error);
-      });
+    let controllerEndpointUrl: string;
+    if (!authority.connectedPool && exposeEndpoint) {
+      // Exposure binds to the already-known local tunnel origin (127.0.0.1:port),
+      // so guest loopback setup overlaps custodian endpoint resolution in one wave.
+      const wave = new AbortController();
+      const onOuterAbort = () => wave.abort(input.signal.reason);
+      input.signal.addEventListener('abort', onOuterAbort, { once: true });
+      try {
+        const endpointPromise = readEndpoint(wave.signal).then(
+          url => ({ ok: true as const, url }),
+          (error: unknown) => { wave.abort(error); return { ok: false as const, error }; },
+        );
+        const exposurePromise = observePhase('broker_consumer_endpoint_expose', () =>
+          exposeEndpoint({ endpointUrl: localOrigin, signal: wave.signal })).then(
+          value => ({ ok: true as const, value }),
+          (error: unknown) => { wave.abort(error); return { ok: false as const, error }; },
+        );
+        const [endpointResult, exposureResult] = await Promise.all([endpointPromise, exposurePromise]);
+        if (exposureResult.ok) exposure = exposureResult.value;
+        if (!endpointResult.ok) throw endpointResult.error;
+        if (!exposureResult.ok) {
+          input.signal.throwIfAborted();
+          throw new SessionTeamCredentialLaunchUnavailableError('provider_endpoint_unavailable', 'binding', exposureResult.error);
+        }
+        controllerEndpointUrl = endpointResult.url;
+      } finally {
+        input.signal.removeEventListener('abort', onOuterAbort);
+      }
+    } else {
+      controllerEndpointUrl = await readEndpoint(input.signal);
+      if (authority.connectedPool) {
+        pool = createBorrowedPoolWorkerApplication({
+          pool: opened, poolRequest: brokerOpenRequest, tunnel,
+          openBroker: input.openBroker, openTunnel: input.openTunnel,
+          beginRequest: input.beginBrokerRequest,
+        });
+        poolApplication = await startManagedProviderConsumerApplication({
+          signal: input.signal, endpointUrl: controllerEndpointUrl, credentialTransport,
+          exposeEndpoint, request: pool.request,
+        });
+        agentCredential = poolApplication.credential;
+      }
     }
     input.signal.throwIfAborted();
     const endpointUrl = poolApplication?.endpointUrl ?? (exposure

@@ -360,18 +360,40 @@ export async function createCodexSharedAppServer(params: Readonly<{
     return nativeDirectory;
   });
   const dependencies = { ...defaults, ...params.dependencies };
+  const platform = params.platform ?? process.platform;
+  if (platform === 'win32') return null;
   const launchPreparation = params.launchPreparation ?? createCodexAppServerLaunchPreparation(params.exec, params.signal);
-  const admission = await probeCodexSharedControl({ launchPreparation, processEnv: params.processEnv,
-    ...(params.platform ? { platform: params.platform } : {}), ...(params.signal ? { signal: params.signal } : {}),
-    ...(params.logger ? { logger: params.logger } : {}) });
-  if (admission === null) return null;
-  const { executable, versionOutput } = admission;
-
-  const runtimeDirectory = await dependencies.createRuntimeDirectory().catch(error => {
-    if (isPluginError(error) && error.code === 'plugin_exec_native_socket_unavailable') return null;
+  const canPrepareDirectoryFirst = params.dependencies?.createRuntimeDirectory !== undefined
+    || typeof params.exec.prepareNativeSocketDirectory === 'function';
+  let runtimeDirectory: string | null = null;
+  if (canPrepareDirectoryFirst) {
+    runtimeDirectory = await dependencies.createRuntimeDirectory().catch(error => {
+      if (isPluginError(error) && error.code === 'plugin_exec_native_socket_unavailable') return null;
+      throw error;
+    });
+    if (runtimeDirectory === null) return null;
+  }
+  let admission: Awaited<ReturnType<typeof probeCodexSharedControl>>;
+  try {
+    admission = await probeCodexSharedControl({ launchPreparation, processEnv: params.processEnv,
+      ...(params.platform ? { platform: params.platform } : {}), ...(params.signal ? { signal: params.signal } : {}),
+      ...(params.logger ? { logger: params.logger } : {}) });
+  } catch (error) {
+    if (runtimeDirectory !== null) await dependencies.removeRuntimeDirectory(runtimeDirectory).catch(() => undefined);
     throw error;
-  });
-  if (runtimeDirectory === null) return null;
+  }
+  if (admission === null) {
+    if (runtimeDirectory !== null) await dependencies.removeRuntimeDirectory(runtimeDirectory).catch(() => undefined);
+    return null;
+  }
+  const { executable, versionOutput } = admission;
+  if (runtimeDirectory === null) {
+    runtimeDirectory = await dependencies.createRuntimeDirectory().catch(error => {
+      if (isPluginError(error) && error.code === 'plugin_exec_native_socket_unavailable') return null;
+      throw error;
+    });
+    if (runtimeDirectory === null) return null;
+  }
   const transport = { kind: 'unixWebSocket' as const, socketPath: join(runtimeDirectory, 'private', 'app-server.sock'),
     ...(nativeDirectory?.nativeProxy ? { nativeProxy: true as const } : {}) };
   // Leave the socket parent absent so Codex creates it with its cross-platform
