@@ -391,7 +391,7 @@ const MachineSources = React.memo(function MachineSources(
   );
   if (state !== 'content') return null;
   const rowProps = (source: UsageSourceV1) => ({
-    source, snapshot, machineName: props.machineName, lifetime: props.lifetime, online: props.online,
+    source, snapshot, machineName: props.machineName,
     homeDir: props.homeDir, serverId: props.serverId, testID: `${props.testID}.source.${source.sourceId}`,
   });
   return (
@@ -417,11 +417,16 @@ const MachineSources = React.memo(function MachineSources(
         onLayout={event => { if (near) { const height = event.nativeEvent.layout.height; setBodyHeight(previous => previous === height ? previous : height); } }}>
       {!near ? <View style={{ height: bodyHeight }} /> : null}
       {near && snapshot.approval ? <Text style={styles.note}>{t('usage.board.sources.approvalPending')}</Text> : null}
-      {controller ? listed.map(row => row.status.kind === 'found' ? (
-        near ? <FoundSourceRow key={row.source.sourceId} {...rowProps(row.source)} controller={controller} /> : null
-      ) : (
-        <TrackedSourceRow key={row.source.sourceId} {...rowProps(row.source)} status={row.status} controller={controller} wide={props.wide} visible={near} />
-      )) : null}
+      {controller ? listed.map(row => {
+        const sourceProps = { ...rowProps(row.source), controller };
+        const renderRow = (outside: React.ReactNode) => row.status.kind === 'found'
+          ? (near ? <FoundSourceRow {...sourceProps} outside={outside} /> : null)
+          : <TrackedSourceRow {...sourceProps} status={row.status} wide={props.wide} visible={near} outside={outside} />;
+        return row.source.externalSessionSource ? (
+          <UsageExternalSessionCandidates key={row.source.sourceId} source={row.source} lifetime={props.lifetime}
+            online={props.online} testID={`${sourceProps.testID}.outside`} visible={near}>{renderRow}</UsageExternalSessionCandidates>
+        ) : <React.Fragment key={row.source.sourceId}>{renderRow(null)}</React.Fragment>;
+      }) : null}
       {controller && missing.length > 0 ? (
         <MissingSources sources={missing} controller={controller} machineName={props.machineName} serverId={props.serverId}
           busy={snapshot.pending} testID={`${props.testID}.missing`} visible={near} />
@@ -462,8 +467,7 @@ type SourceRowProps = Readonly<{
   snapshot: UsageSourcesSnapshot;
   controller: UsageSourcesController;
   machineName: string;
-  lifetime: ServerAccountScopeLifetime;
-  online: boolean;
+  outside?: React.ReactNode;
   homeDir?: string;
   serverId: string;
   testID: string;
@@ -550,12 +554,12 @@ function TrackedSourceRow(props: SourceRowProps & Readonly<{ status: UsageSource
     </View>
   );
   const inlineState = props.wide && status.kind !== 'failed';
-  const renderRow = (outside: React.ReactNode) => props.visible ? (
+  return props.visible ? (
     <View testID={props.testID} style={styles.source} accessibilityState={{ busy }}>
       <SourceIdentity agentId={agentId} agent={agent} folder={folder} serverId={props.serverId}>
         {inlineState ? null : stateLine}
         {deletion ? <Text style={styles.note}>{t('usage.board.sources.deleted', { count: deletion.deletedEventCount })}</Text> : null}
-        {outside}
+        {props.outside}
       </SourceIdentity>
       {inlineState ? stateLine : null}
       <View style={styles.controls}>
@@ -566,8 +570,6 @@ function TrackedSourceRow(props: SourceRowProps & Readonly<{ status: UsageSource
       </View>
     </View>
   ) : null;
-  return source.externalSessionSource ? <UsageExternalSessionCandidates source={source} lifetime={props.lifetime}
-    online={props.online} testID={`${props.testID}.outside`} visible={props.visible}>{renderRow}</UsageExternalSessionCandidates> : renderRow(null);
 }
 
 /** A source found on the machine and not counted yet: what it is, where it is, Add; Not now waits in its menu. */
@@ -591,7 +593,9 @@ function FoundSourceRow(props: SourceRowProps & Readonly<{ dismissed?: boolean }
   ];
   return (
     <View testID={props.testID} style={styles.source} accessibilityState={{ busy }}>
-      <SourceIdentity agentId={agentId} agent={agent} folder={folder} serverId={props.serverId} />
+      <SourceIdentity agentId={agentId} agent={agent} folder={folder} serverId={props.serverId}>
+        {props.outside}
+      </SourceIdentity>
       <View style={styles.controls}>
         <RoundButton size="small" display="secondary" title={t('usage.board.sources.add')} loading={busy}
           accessibilityLabel={`${t('usage.board.sources.add')}: ${agent}, ${accessibilityContext}`}

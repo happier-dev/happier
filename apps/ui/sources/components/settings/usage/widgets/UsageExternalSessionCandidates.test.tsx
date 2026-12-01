@@ -15,6 +15,8 @@ import { createDeferred, createMachineFixture, flushHookEffects, PLUGIN_PROVIDER
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { createHomeGovernanceHarness, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { expectHomePageReadCosts } from '@/dev/testkit/harness/expectHomePageReadCosts';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -22,6 +24,7 @@ import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch'
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { OutsideBrowsePage, UsageExternalSessionCandidates, UsageOutsideSessions } from './UsageExternalSessionCandidates';
+import { UsageSourcesMachines } from './UsageSourcesWidget';
 import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 import { renderMountedCurrentUiContext as renderScreen } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { executeCurrentUiContextAction } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
@@ -282,6 +285,53 @@ describe('Usage shared outside-session candidates', () => {
         await flushHookEffects();
         expect(screen.findByTestId(`${found}.continue.outside`) === null).toBe(true);
         expect(rpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST)).toHaveLength(2);
+        expect(rpc.mock.calls.every(([call]) => call.method !== RPC_METHODS.USAGE_SOURCES_CONSENT_SET)).toBe(true);
+    });
+    it('browses and offers Continue for a newly found Source without enabling capture', async () => {
+        restoreExecutorModuleLoader = await installRealActionExecutorModuleLoader();
+        const lifetime: ServerAccountScopeLifetime = { scope: { serverId, accountId: 'usage-account' },
+            isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const source = { serverId, machineId: 'machine-1', sourceId: 'found', agent: { pluginId: 'acme.review', localId: 'archive' },
+            captureKind: 'from_logs', externalSessionSource: { kind: 'archive' }, root: { kind: 'default', path: '/root' },
+            consent: 'disabled', status: 'found', coverage: 'unknown', pendingCount: 0, asOfMs: null };
+        const transport = rpc.getMockImplementation();
+        rpc.mockImplementation(async call => call.method === RPC_METHODS.USAGE_SOURCES_DISCOVER
+            ? { sources: [source] } : transport?.(call));
+        const now = Date.now();
+        storage.getState().applySessions(Array.from({ length: 1_000 }, (_, index) => createSessionFixture({
+            id: `budget-session-${index}`, serverId, createdAt: now - 1_000, updatedAt: now,
+        })));
+        const machines = [
+            { id: 'machine-1', name: 'Machine', online: true },
+            ...Array.from({ length: 599 }, (_, index) => ({ id: `budget-machine-${index}`, name: 'Other Machine', online: true })),
+        ];
+        const visit = <UsageSourcesMachines serverId={serverId} lifetime={lifetime} testID="sources"
+            input={{ agents: [], machines: ['machine-1'], sources: [] }} machines={machines} />;
+        const row = 'sources.machine.machine-1.source.found';
+        const projectionRead = RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE;
+        const candidateRead = RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST;
+        const screen = await expectHomePageReadCosts({
+            home: { get requests() {
+                return rpc.mock.calls.flatMap(([call]) => call.method === projectionRead || call.method === candidateRead
+                    ? [{ path: call.method }] : []);
+            } },
+            mount: () => renderScreen(visit),
+            leave: <></>,
+            returnTo: visit,
+            settled: mounted => {
+                expect(mounted.findByTestId(`${row}.add`)).toBeTruthy();
+                expect(mounted.findByTestId('sources.browse.browse')).toBeTruthy();
+            },
+            cold: { [projectionRead]: 1, [candidateRead]: 0 },
+            returning: { [projectionRead]: 0, [candidateRead]: 0 },
+            // Presence and Source discovery own their own timers. Only the two added-demand paths are counted here.
+            checkIdleTimers: false,
+        });
+        await screen.pressByTestIdAsync('sources.browse.browse');
+        await waitForHomeGovernance(async () => { await flushHookEffects(); expect(screen.findByTestId(`${row}.outside.continue.outside`)).toBeTruthy(); });
+        expect(screen.findByTestId(`${row}.outside.continue.already-linked`)).toBeNull();
+        expect(screen.findByTestId(`${row}.add`)).toBeTruthy();
+        expect(rpc.mock.calls.filter(([call]) => call.method === candidateRead)).toHaveLength(1);
         expect(rpc.mock.calls.every(([call]) => call.method !== RPC_METHODS.USAGE_SOURCES_CONSENT_SET)).toBe(true);
     });
     it('keeps both Machine sources browsable when Home cannot read dismissals', async () => {
