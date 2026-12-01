@@ -8,7 +8,7 @@ import { db } from "@/storage/db";
 import { inReadSnapshot } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1, resolveAccountDisplayLabelV1 } from "@/app/account/profile/accountDisplayProfile";
-import { readSessionDeliveryAccessInTx, resolveSessionAccessForOperation } from "@/app/session/access/sessionAccess";
+import { isSessionDeliveryAccessCurrentInTx, readSessionDeliveryAccessInTx, resolveSessionAccessForOperation } from "@/app/session/access/sessionAccess";
 import { buildSessionAccessWhere } from "@/app/session/access/sessionAccessWhere";
 import { readSessionAccessAuthenticationFromSocket } from "@/app/session/access/sessionAccessAuthentication";
 import { resolveDiscussionContextInTx, filterDiscussionsWithCurrentReadAccessInTx } from "@/app/discussions/access";
@@ -280,6 +280,18 @@ export function createSessionHumanPresenceService(input: Readonly<{
         // The deletion transition's queued projection performs ordinary room and
         // typing cleanup; this check owns only the outbound currentness decision.
         if (discussionId !== undefined && !await readDiscussionRowInTx(db, { discussionId })) return;
+        if (sessionId !== undefined && sessionAccessRows) {
+            // Credential qualification, profile reads and room cleanup can overlap
+            // a committed revocation. Check all projected access in a batch at the
+            // last asynchronous boundary before sending any recipient's snapshot.
+            if (!await isSessionDeliveryAccessCurrentInTx(db, {
+                sessionId, recipientAccountIds: accountIds, expected: sessionAccessRows,
+            })) {
+                schedule([location]);
+                return;
+            }
+            if (pendingRooms.has(room)) return;
+        }
         if (closed) return;
         // The complete current authorized observation always leaves the process as
         // one replacement. Socket.IO's inbound maxHttpBufferSize is not an outbound

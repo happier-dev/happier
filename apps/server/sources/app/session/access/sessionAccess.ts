@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { resolveResourceGrantMatchedContributionsFromFacts, projectResourceGrantRows, type ResourceGrantPrincipalFacts } from '@/app/teams/resourceGrantAccess';
 import { db } from "@/storage/db";
@@ -188,6 +189,24 @@ export async function readSessionDeliveryAccessInTx(tx: Tx, input: Readonly<{
         for (const accountId of batch) access.set(accountId, row);
     }
     return access;
+}
+
+/** An asynchronous presence projection may only publish against current access facts. */
+export async function isSessionDeliveryAccessCurrentInTx(tx: Tx, input: Readonly<{
+    sessionId: string;
+    recipientAccountIds: readonly string[];
+    expected: SessionDeliveryAccess;
+}>): Promise<boolean> {
+    const current = await readSessionDeliveryAccessInTx(tx, {
+        sessionId: input.sessionId, recipientAccountIds: input.recipientAccountIds, known: new Map(),
+    });
+    const authorizationFacts = (access: SessionDeliveryAccess) => [...new Set(access.values())].map(row => ({
+        accountId: row.accountId,
+        ownerStatus: row.account.status,
+        shareable: isSessionTranscriptShareable(row),
+        grants: row.grants,
+    }));
+    return isDeepStrictEqual(authorizationFacts(input.expected), authorizationFacts(current));
 }
 
 export interface ApplicableSessionGrant {
