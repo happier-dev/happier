@@ -1526,13 +1526,16 @@ describe('startDaemonSessionControlRuntime', () => {
     it('admits its own retained detached Run to connected-account resolution without a fabricated Session', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-daemon-detached-auth-'));
         const originalConfiguration = { happyHomeDir: configuration.happyHomeDir,
-            deviceLocalSecretKeyFile: configuration.deviceLocalSecretKeyFile };
-        Object.assign(configuration, { happyHomeDir: directory, deviceLocalSecretKeyFile: join(directory, 'local.key') });
+            deviceLocalSecretKeyFile: configuration.deviceLocalSecretKeyFile,
+            installationIdentityFile: configuration.installationIdentityFile };
+        Object.assign(configuration, { happyHomeDir: directory, deviceLocalSecretKeyFile: join(directory, 'local.key'),
+            installationIdentityFile: join(directory, 'installation.json') });
+        const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
         const runtime = await startDaemonSessionControlRuntime({ machineId: 'machine', serverId: 'home', externalActionAccountId: 'owner',
             credentials: { token: 'daemon-fixture', encryption: null }, api: {} as never,
             connectedServicesMaterializationBaseDir: join(directory, 'connected-services'),
             getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
-            connectedServiceRuntimeRegistry: new ConnectedServiceRuntimeRegistry(), trackedSessionsByKey: new Map(),
+            connectedServiceRuntimeRegistry: runtimeRegistry, trackedSessionsByKey: new Map(),
             spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
             connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: async () => {},
@@ -1563,6 +1566,22 @@ describe('startDaemonSessionControlRuntime', () => {
             });
             expect(await materialize({ ...input, activationId: randomUUID() })).toMatchObject({ ok: false,
                 errorMessage: 'Execution-run connected services runner identity is not current' });
+            runtimeRegistry.registerRunTarget({
+                runKey: input.runId, materializationKey: input.runId, pid: process.pid, sessionId: null,
+            });
+            expect(runtimeRegistry.getRunTargetByRunKey(input.runId))
+                .toMatchObject({ pid: process.pid, sessionId: null, materializationKey: input.runId });
+            const check = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0]
+                .checkConnectedServicesGenerationForExecutionRun;
+            if (!check) throw new Error('Production Run generation check was not registered');
+            await expect(check({ runId: input.runId, runnerPid: process.pid }))
+                .resolves.toEqual({ ok: true, current: false });
+
+            // Corrupt only the synthetic device-local storage fixture after the custody checks.
+            await writeFile(join(directory, 'local.key'), 'invalid synthetic key file');
+            await expect(check({ runId: input.runId, runnerPid: process.pid })).resolves.toMatchObject({
+                ok: false, failureCause: { phase: 'connected_service.execution_run.retained_state_read' },
+            });
         } finally { await runtime.stopControlServer(); Object.assign(configuration, originalConfiguration);
             await rm(directory, { recursive: true, force: true }); }
     });

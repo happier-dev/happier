@@ -15855,6 +15855,7 @@ export async function startDaemonSessionControlRuntime(
         const sessionId = admittedTarget.sessionId;
         const owner = sessionId === null
           ? await captureExecutionRunConnectedServicesRunnerIdentity({ runnerPid, runId }) : null;
+        if (owner && 'failureCause' in owner) return { ok: false as const, failureCause: owner.failureCause };
         if (sessionId === null && !owner?.isCurrent()) return { ok: true as const, current: false };
         let operationEntered = false;
         try {

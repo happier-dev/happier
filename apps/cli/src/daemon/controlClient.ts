@@ -110,6 +110,7 @@ import {
   ConnectedServiceRunReleaseResultSchema,
   type ConnectedServiceRunReleaseRequest,
   type ConnectedServiceRunGenerationCurrentRequest,
+  ConnectedServiceRunGenerationCurrentResultSchema,
   type ExecutionRunConnectedServicesRegistrationV1,
 } from './connectedServices/runs/materializeContract';
 import { resolveComparableCliVersion } from './resolveComparableCliVersion';
@@ -1346,11 +1347,15 @@ export async function requestExecutionRunConnectedServiceRuntimeAuthRefresh(
 export async function checkExecutionRunConnectedServicesGenerationCurrent(
   request: ConnectedServiceRunGenerationCurrentRequest,
   options: Readonly<Pick<DaemonControlRequestOptions, 'signal' | 'timeoutMs'>> = {},
-): Promise<{ ok?: boolean; current?: boolean; error?: string }> {
-  return await daemonPost(CONNECTED_SERVICE_RUN_GENERATION_CURRENT_PATH, request, {
+): Promise<{ ok?: boolean; current?: boolean; error?: string; failureCause?: import('@happier-dev/protocol/actions/actionExecutionResult').ActionFailureCauseV1 }> {
+  const raw: unknown = await daemonPost(CONNECTED_SERVICE_RUN_GENERATION_CURRENT_PATH, request, {
     ...options,
     authScope: 'connected-service-run-materialize',
   });
+  const result = ConnectedServiceRunGenerationCurrentResultSchema.safeParse(raw);
+  if (result.success) return result.data;
+  if (raw && typeof raw === 'object' && 'error' in raw && typeof raw.error === 'string') return { error: raw.error };
+  return { error: 'Invalid connected-service generation response' };
 }
 
 export async function stopDaemonHttp(params: {

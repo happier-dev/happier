@@ -409,6 +409,25 @@ describe('createDaemonControlApp connected-service run materialization bridge', 
             await app.close();
         }
 
+        const refusal = {
+            ok: false as const,
+            failureCause: { phase: 'connected_service.execution_run.retained_state_read', errorClass: 'Error' as const,
+                errorCode: 'EIO', httpStatus: null },
+        };
+        const appWithRefusal = createApp({ checkConnectedServicesGenerationForExecutionRun: async () => refusal });
+        try {
+            const response = await appWithRefusal.inject({
+                method: 'POST',
+                url: '/connected-service-run/generation-current',
+                headers: { 'x-happier-daemon-token': scopedToken },
+                payload: { runId: 'run_1', runnerPid: 4242 },
+            });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toEqual(refusal);
+        } finally {
+            await appWithRefusal.close();
+        }
+
         const appWithoutHandler = createApp();
         try {
             const closed = await appWithoutHandler.inject({

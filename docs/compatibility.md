@@ -1552,6 +1552,15 @@ together under the unpublished 0.3 direct cut; older strict development readers
 reject the added field. This is the current CLI process seam, with no separate
 released predecessor or persisted representation to migrate.
 
+## Detached Run generation checks (unreleased 0.3)
+
+The private daemon generation-check endpoint returns `ok: false` with the
+existing `ActionFailureCauseV1` when the retained Run state cannot be read.
+Current and stale checks still return `ok: true` with the generation boolean.
+Earlier development runners require both a successful check and a current
+generation to send input, so they also refuse this reply. The inspected 0.2
+frontier `2a4ce73a7ad` has no such endpoint.
+
 ## Triage task creation places (unreleased 0.3)
 
 The source contribution V1 epoch adds optional `listCreationPlaces`; package

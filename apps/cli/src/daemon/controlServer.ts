@@ -92,6 +92,7 @@ import {
   ConnectedServiceRunReleaseRequestSchema,
   ConnectedServiceRunReleaseResultSchema,
   ConnectedServiceRunGenerationCurrentRequestSchema,
+  ConnectedServiceRunGenerationCurrentResultSchema,
   ExecutionRunConnectedServicesRegistrationV1Schema,
   type ConnectedServiceRunMaterializationHandler,
   type ConnectedServiceRunReleaseHandler,
@@ -3019,7 +3020,7 @@ export function createDaemonControlApp({
     schema: {
       body: ConnectedServiceRunGenerationCurrentRequestSchema,
       response: {
-        200: z.object({ ok: z.literal(true), current: z.boolean() }),
+        200: ConnectedServiceRunGenerationCurrentResultSchema,
         401: authSchema401,
       },
     },

@@ -1,3 +1,4 @@
+import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { z } from 'zod/mini';
 import { ConnectedServiceUxDiagnosticV1Schema } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
@@ -156,6 +157,12 @@ export type ConnectedServiceRunGenerationCurrentRequest = z.infer<
     typeof ConnectedServiceRunGenerationCurrentRequestSchema
 >;
 
+export const ConnectedServiceRunGenerationCurrentResultSchema = z.discriminatedUnion('ok', [
+    z.object({ ok: z.literal(true), current: z.boolean() }),
+    z.object({ ok: z.literal(false), failureCause: ActionFailureCauseV1Schema }),
+]);
+export type ConnectedServiceRunGenerationCurrentResult = z.infer<typeof ConnectedServiceRunGenerationCurrentResultSchema>;
+
 export const CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES = {
     unavailable: 'connected_service_run_materialization_unavailable',
     blocked: 'connected_service_run_materialization_blocked',
@@ -238,4 +245,4 @@ export type ConnectedServiceRunReleaseHandler = (
 
 export type ConnectedServiceRunGenerationCurrentHandler = (
     input: ConnectedServiceRunGenerationCurrentRequest,
-) => Promise<Readonly<{ ok: true; current: boolean }>>;
+) => Promise<ConnectedServiceRunGenerationCurrentResult>;

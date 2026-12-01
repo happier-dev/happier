@@ -1,5 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
-import axios from 'axios';
+import { describe, expect, it } from 'vitest';
+import Fastify from 'fastify';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialStoredV1,
+  TeamCredentialDirectMaterialMineResponseV1Schema, TeamCredentialDirectMaterialOpenRequestV1Schema,
+  TeamCredentialDirectMaterialPayloadV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { openDaemonSessionTeamCredentialProviderBinding } from '@/daemon/providers/sessionTeamCredentialProviderBindingComposition';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
@@ -161,10 +165,8 @@ describe('Session Team runtime catalog', () => {
     const source = resolveProviderSourceFacts(worker.record);
     const endpoint = source.endpointTemplates[0];
     if (!endpoint) throw new Error('Expected the real fixture Provider endpoint');
-    const disclosureBoundary = new Error('Controlled Direct disclosure boundary reached');
-    let disclosures = 0;
-    let reads = 0;
-    let readInput: unknown;
+    const sourceMember = { kind: 'provider_credential_slot', connectionId: 'pc_source', credentialSlotId: 'apiKey' } as const;
+    const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
     const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
       id: 'resource', teamId: 'team', displayName: resourceDisplayName, resourceRevision: 1,
       readiness: { kind: 'limit_reached', metric: 'inference_requests', resetsAtUtc: '2026-10-29T00:00:00.000Z' },
@@ -181,30 +183,69 @@ describe('Session Team runtime catalog', () => {
         }),
         selection: { kind: 'team_credential_provider_model', resourceId: 'resource', teamId: 'team',
           expectedResourceRevision: 1, deliveryMode: 'direct', agentTargetKey: worker.agentTargetKey, modelId: 'model-a' },
-        direct: { sourceMemberKey: 'provider:source-member', sourceVersion: 'source-v1' },
+        direct: { sourceMemberKey, sourceVersion: 'source-v1' },
       }],
     });
-    // Home HTTP and Direct disclosure are genuine external boundaries. The
-    // composition, lease, catalog transport and admission remain production code.
-    const home = vi.spyOn(axios, 'request').mockImplementation(async request => {
-      readInput = request.data;
-      const input = TeamCredentialResourceReadInputV1Schema.parse(request.data);
+    const payload = TeamCredentialDirectMaterialPayloadV1Schema.parse({
+      v: 1, domain: 'happier.team-credential-direct-material', homeServerIdentityId: 'home',
+      teamId: resource.teamId, resourceId: resource.id, resourceRevision: resource.resourceRevision,
+      recipientAccountId: 'recipient', sourceMember, sourceVersion: 'source-v1',
+      material: {
+        kind: 'provider_api_key', value: 'synthetic-provider-key',
+        runtimeBinding: {
+          provider: { identity: { pluginId: 'acme.managed-run', localId: 'gateway' }, definitionRevision: 1 },
+          endpoint: { endpointTemplateId: endpoint.id, protocol: endpoint.protocol, normalizedUrl: 'https://provider.test/v1', publicHeaders: {} },
+          credentialTransport: {
+            id: 'bearer', protocols: ['openai-responses'], uses: ['runtime'],
+            destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' },
+          },
+        },
+      },
+    });
+    const home = Fastify();
+    home.post('/v1/teams/credential-resources/entitled/list', request => {
+      const input = TeamCredentialResourceReadInputV1Schema.parse(request.body);
       expect(input.application?.agentTargetKey).toBe(worker.agentTargetKey);
-      reads++;
-      return { status: 200, data: { resources: [resource], nextCursor: null } };
+      expect(input.executionMachineId).toBe(worker.machineId);
+      return { resources: [resource], nextCursor: null };
+    });
+    home.get('/v1/account/encryption', () => ({ mode: 'plain', updatedAt: 1 }));
+    home.post('/v2/teams/team/credential-resources/resource/direct-material', (request, reply) => {
+      expect(TeamCredentialDirectMaterialOpenRequestV1Schema.parse(request.body)).toEqual({
+        resourceId: resource.id, consumer: { kind: 'session', sessionId: 'session' },
+        slot: { kind: 'provider_model' }, sourceMemberKey,
+      });
+      if (request.headers.authorization !== 'Bearer synthetic-recipient-token') {
+        return reply.code(403).send({ error: 'resource_forbidden' });
+      }
+      return TeamCredentialDirectMaterialMineResponseV1Schema.parse({
+        status: 'ready', recipientMode: 'plain',
+        stored: createTeamCredentialDirectMaterialStoredV1({ payload, recipientMode: 'plain' }),
+        expected: {
+          homeServerIdentityId: payload.homeServerIdentityId, teamId: payload.teamId, resourceId: payload.resourceId,
+          resourceRevision: payload.resourceRevision, recipientAccountId: payload.recipientAccountId,
+          sourceMemberKey, sourceVersion: payload.sourceVersion,
+        },
+      });
+    });
+    const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: 'https://home.test' });
+    const open = (accountId: string) => openDaemonSessionTeamCredentialProviderBinding({
+      sessionId: 'session', teamId: 'team', resourceId: 'resource', expectedResourceRevision: 1,
+      deliveryMode: 'direct', agentId: worker.agentId, agentTargetKey: worker.agentTargetKey,
+      modelId: 'model-a', signal: new AbortController().signal,
+    }, {
+      machineId: worker.machineId, accountId, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
+      credentials: { token: `synthetic-${accountId}-token`, encryption: null },
+      happyHomeDir: worker.happyHomeDir, controller, resolveTrustRoots: () => [],
     });
     try {
-      await expect(openDaemonSessionTeamCredentialProviderBinding({ sessionId: 'session', teamId: 'team',
-        resourceId: 'resource', expectedResourceRevision: 1, deliveryMode: 'direct', agentId: worker.agentId,
-        agentTargetKey: worker.agentTargetKey, modelId: 'model-a', signal: new AbortController().signal,
-      }, { machineId: worker.machineId, accountId: 'recipient', serverId: 'home', serverHttpBaseUrl: 'https://home.test',
-        credentials: { token: 'synthetic-recipient-token', encryption: null }, happyHomeDir: worker.happyHomeDir, controller,
-        resolveTrustRoots: () => [], openTeamDirect: async () => { disclosures++; throw disclosureBoundary; },
-      })).rejects.toBe(disclosureBoundary);
-      expect(reads).toBe(1);
-      expect(readInput).toMatchObject({ executionMachineId: worker.machineId });
-      expect(disclosures).toBe(1);
-    } finally { home.mockRestore(); await worker.cleanup(); }
+      const binding = await open('recipient');
+      try {
+        expect(binding.providerBinding.upstream.normalizedUrl).toBe('https://provider.test/v1');
+        expect(binding.additionalRedactionValues).toContain('synthetic-provider-key');
+      } finally { await binding.cleanup(); }
+      await expect(open('foreign')).rejects.toMatchObject({ code: 'resource_forbidden' });
+    } finally { restoreHttp(); await home.close(); await worker.cleanup(); }
   });
   it.each([
     { deliveryMode: 'direct', readiness: { kind: 'limit_reached', metric: 'inference_requests', resetsAtUtc: '2026-10-29T00:00:00.000Z' }, code: null },
