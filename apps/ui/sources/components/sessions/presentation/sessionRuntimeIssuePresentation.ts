@@ -25,7 +25,7 @@ import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { describeAgentReadinessCause } from '@/components/sessions/model/sessionReadinessPresentation';
 import { readSessionModelTransitionFailureStatus } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
-import { ExecutionRunErrorSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunErrorSchema, type ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { readHappierActionToolPayload } from '@happier-dev/protocol/actions/happierActionToolResult';
 import type { SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema, type SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
@@ -257,11 +257,13 @@ export function readLegacyExecutionRunFailureMessage(code: string, error: unknow
     return redactBugReportSensitiveText(message).trim() || undefined;
 }
 
+type ExecutionRunFailureInput = Readonly<Pick<ExecutionRunError, 'code' | 'runtimeIssueV1' | 'details'>>;
+
 /**
  * A failed Run's one sentence: its typed runtime issue when it carries one, else the cause its typed
  * error code names, else a plain "stopped with an error" with that code. A failed Run never shows nothing.
  */
-export function presentExecutionRunFailure(error: Readonly<{ code: string; runtimeIssueV1?: SessionRuntimeIssueV1 }> | null | undefined): Readonly<{
+export function presentExecutionRunFailure(error: ExecutionRunFailureInput | null | undefined): Readonly<{
     message: string;
     reset: string | null;
     recovery: string | null;
@@ -271,6 +273,12 @@ export function presentExecutionRunFailure(error: Readonly<{ code: string; runti
         const issue = presentSessionRuntimeIssue(error.runtimeIssueV1);
         const message = issue.message ?? presentExecutionRunTurnFailure(error.runtimeIssueV1.failureCause);
         if (message) return { message, reset: issue.reset, recovery: issue.recovery };
+    }
+    const bindingRejection = SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse({
+        code: error.code, reason: error.details?.reason,
+    });
+    if (bindingRejection.success) {
+        return { message: presentSessionTeamCredentialBindingRejection(bindingRejection.data.reason), reset: null, recovery: null };
     }
     return {
         message: presentSessionStartupFailureRecovery([error.code])?.message ?? presentSessionStartupFailureCause(error.code)
@@ -285,7 +293,6 @@ export function presentExecutionRunFailure(error: Readonly<{ code: string; runti
  * carries one, else the first line of its typed cause; with the limit's reset when it names one.
  */
 type ExecutionRunFailureSummary = Readonly<{ summary: string; reset: string | null }>;
-type ExecutionRunFailureInput = Readonly<{ code: string; runtimeIssueV1?: SessionRuntimeIssueV1 }>;
 export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInput): ExecutionRunFailureSummary;
 export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInput | null | undefined): ExecutionRunFailureSummary | null;
 export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInput | null | undefined): ExecutionRunFailureSummary | null {

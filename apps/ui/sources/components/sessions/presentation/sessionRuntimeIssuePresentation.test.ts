@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import type { ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import {
     AGENT_STARTUP_FAILURE_PREVIEWS,
     REQUESTER_SESSION_RUNTIME_REFUSAL_PREVIEWS,
@@ -20,6 +21,18 @@ import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { resourceStateLabel } from '@/components/settings/teams/credentials/readinessPresentation';
 
 const KNOWN_CODE = 'native_agent_privileged_effect_authority_unavailable';
+
+it('explains the settled Run’s typed Team credential policy refusal', async () => {
+    await useLanguage('en');
+    const error: ExecutionRunError = {
+        code: 'session_team_credential_binding_rejected',
+        details: { reason: 'team_context_required' },
+    };
+
+    expect(presentExecutionRunFailureSummary(error).summary).toBe(t('session.startFailure.teamCredentialBinding.team_context_required'));
+    expect(presentExecutionRunFailureSummary({ code: 'resource_forbidden', details: error.details }).summary)
+        .toBe(presentExecutionRunFailureSummary({ code: 'resource_forbidden' }).summary);
+});
 
 it.each([
     ['agent_isolation_unavailable', /isolation/i],
