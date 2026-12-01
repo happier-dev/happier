@@ -36,6 +36,7 @@ import {
   type PluginRegistryRuntimeLifecycle,
 } from './currentState';
 import {
+  persistInstallationStateRevision,
   prepareOwnedImmutablePluginGeneration,
   readInstallationStateRevision,
 } from './generationStore';
@@ -194,6 +195,35 @@ describe('PluginRegistryStateStore', () => {
     await expect(readFile(predecessorRevisionPath, 'utf8')).resolves.toBe(
       JSON.stringify(predecessorRevision),
     );
+  });
+
+  it('reads an empty predecessor catalog without reconciling it as installation authority', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-registry-predecessor-state-zero-'));
+    const apply = vi.fn(async () => {});
+    const onReconciliationPending = vi.fn();
+    const store = createPluginRegistryStateStore({ happyHomeDir, onReconciliationPending,
+      reconciliationSurfaces: [{ name: 'predecessor-test', apply }] });
+    const runtimeCatalog = PluginStateFileV1Schema.parse({ t: 'happier_plugin_state_v1', schemaVersion: 1, plugins: {} });
+    try {
+      const installationState = await persistInstallationStateRevision({ paths: store.paths, state: {
+        t: 'happier_plugin_installations_v1', schemaVersion: 1, revisionId: 'state-0', createdAtMs: 1,
+        plugins: {}, rollbackRetention: [], runtimeCatalog,
+      } });
+      await mkdir(store.paths.stateDir, { recursive: true });
+      await writeFile(store.paths.registryCurrentFilePath, JSON.stringify({
+        t: 'happier_plugin_registry_commit_v1', schemaVersion: 1, revision: 0,
+        transactionId: 'predecessor-state-zero', baseRevision: null, installationState,
+        pluginOccurrenceIds: {}, createdAtMs: 1, creator: { pid: 7, instanceId: 'daemon-predecessor' },
+      }));
+
+      await expect(store.initialize()).resolves.toEqual(runtimeCatalog);
+      expect(apply).not.toHaveBeenCalled();
+      expect(onReconciliationPending).toHaveBeenCalledWith(expect.objectContaining({
+        operation: 'startup', pendingSurfaces: ['reconciliation'],
+      }));
+    } finally {
+      await rm(happyHomeDir, { recursive: true });
+    }
   });
 
   it('adopts the supplied immutable candidate and never re-materializes the reviewed source', async () => {

@@ -544,17 +544,20 @@ export function createPluginRegistryStateStore(params?: Readonly<{
     commit: PluginRegistryCommitRecord;
     revision: PluginInstallationStateRevision;
     catalog: PluginStateFileV1;
+    installationAuthority: PluginInstallationStateRevision | null;
   }>> {
-    const revision = await readPluginRegistryCommitInstallationAuthority(paths, commit)
-      ?? await readInstallationStateRevision({
-        paths,
-        reference: commit.installationState,
-        commit,
-      });
+    const installationAuthority = await readPluginRegistryCommitInstallationAuthority(paths, commit);
+    // An empty predecessor also has a readable catalog. Only admitted
+    // installation authority can be reused for reconciliation.
+    const revision = installationAuthority ?? await readInstallationStateRevision({
+      paths,
+      reference: commit.installationState,
+      commit,
+    });
     if (!revision.runtimeCatalog) {
       throw new Error('Current plugin registry revision has no canonical runtime catalog');
     }
-    return { commit, revision, catalog: revision.runtimeCatalog };
+    return { commit, revision, catalog: revision.runtimeCatalog, installationAuthority };
   }
 
   async function bootstrap(): Promise<PluginRegistryCommitRecord> {
@@ -618,7 +621,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
     // Derived surfaces never decide currentness. A retryable reconciliation
     // leaves the durable commit authoritative and is retried by the next
     // startup/current-state read.
-    const reconciliation = await reconcileRecord(commit, current.revision);
+    const reconciliation = await reconcileRecord(commit, current.installationAuthority ?? undefined);
     if (reconciliation.status === 'retryable') {
       reportPendingReconciliation('startup', Object.freeze(['reconciliation']), reconciliation.message);
     }
