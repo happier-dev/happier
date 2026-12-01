@@ -2,6 +2,36 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { collectPolicyFindings } from './testPolicyRules.ts';
+import '../../workspaces/commitUiStyleBaseline.test.mjs';
+
+test('raw UI style ratchet rejects new literals, permits tokens and baseline, and requires shrinkage', () => {
+  const filePath = 'apps/ui/sources/example.tsx';
+  const raw = { filePath, content: 'const styles = { row: { padding: 14 } };' };
+  const findings = (files: typeof raw[], baseline = {}) => collectPolicyFindings(files, { rawUiStyleBaseline: baseline }).findings.filter(f => f.ruleId === 'no-new-raw-ui-style-literals');
+  assert.equal(findings([raw]).length, 1);
+  assert.equal(findings([raw], { [filePath]: { padding: 1 } }).length, 0);
+  const fixed = { filePath, content: 'const styles = { row: { padding: theme.space.s14 } };' };
+  assert.equal(findings([fixed]).length, 0);
+  assert.match(findings([fixed], { [filePath]: { padding: 1 } })[0]!.message, /shrink/);
+  assert.equal(findings([{ ...raw, content: '\n\n' + raw.content }], { [filePath]: { padding: 1 } }).length, 0);
+  assert.equal(findings([{ ...raw, filePath: 'packages/plugin-ui/src/components/Example.tsx' }]).length, 1);
+});
+
+test('raw UI styles count actual numeric syntax including conditional arms, excluding token owners and optical offsets', () => {
+  const content = `const styles = { padding: 0, margin: 1, marginTop: -3, letterSpacing: -0.2,
+    gap: theme.space.s4, fontSize: Platform.select({ ios: 14, default: 16 }), lineHeight: wide ? 20 : 24,
+    borderRadius: (12), ['paddingHorizontal']: +8, rowGap: 6, columnGap: 4, marginBottom: 0.5 };
+    const example = 'padding: 20'; // margin: 12
+  `;
+  const files = ['apps/ui/sources/example.tsx', 'apps/ui/sources/theme/example.ts',
+    'packages/plugin-ui/src/environment/spacing.ts', 'packages/plugin-ui/src/presentation/text/typeScale.ts',
+    'packages/plugin-ui/src/environment/radius.ts', 'packages/plugin-ui/src/presentation/layout/pageMetrics.ts',
+    'apps/ui/sources/example.test.tsx', 'apps/server/sources/example.ts'].map(filePath => ({ filePath, content }));
+  const report = collectPolicyFindings(files, { rawUiStyleBaseline: {} });
+  const raw = report.findings.filter(f => f.ruleId === 'no-new-raw-ui-style-literals');
+  assert.equal(raw.length, 7);
+  assert.ok(raw.every(f => f.filePath === files[0]!.filePath));
+});
 
 test('internal-module mock ratchet reports package totals and rejects growth in each file', () => {
   const files = [

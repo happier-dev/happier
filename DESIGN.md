@@ -327,7 +327,7 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
 ### Spacing, shape, and alignment
 
 - Use the existing spacing, radius, size, and layout tokens or primitives.
-- **Spacing steps and layout roles.** Gaps and padding are steps of `theme.space` (2, 4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48). Page columns, gutters, section gaps, card padding, row, control and pane-header heights are layout roles in `HAPPIER_PAGE_METRICS`, and `PageFrame` renders the page column. Hairlines and optical offsets (0, 1, 3 px, negatives) stay literal. A value no step or role has is a proposal for that owner.
+- **Spacing steps and layout roles.** Gaps and padding are steps of `theme.space` (2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 32, 40, 48). Page columns, gutters, section gaps, card padding, row, control and pane-header heights are layout roles in `HAPPIER_PAGE_METRICS`, and `PageFrame` renders the page column. Hairlines and optical offsets (0, 1, 3 px, negatives) stay literal. A value no step or role has is a proposal for that owner.
 - Repeated spacing values should express a rhythm, not a collection of nearby guesses.
 - Nested rounded surfaces should appear optically concentric when they represent layers of one object.
 - **Radii derive from one base.** Small, control, menu, card and dialog radii are steps of one base

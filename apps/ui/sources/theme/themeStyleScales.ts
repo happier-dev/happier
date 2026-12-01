@@ -60,7 +60,7 @@ type Space = Readonly<Record<ThemeSpaceStep, number>>;
 
 // Preserve the existing compact six steps. Added steps interpolate their existing neighbors, rounded
 // down to whole pixels; beyond s24 the existing 4px reduction continues. U1 does not tune density.
-const COMPACT_SPACE: Space = Object.freeze({ s2: 1, s4: 3, s6: 4, s8: 6, s10: 8, s12: 10, s16: 12, s20: 16, s24: 20, s32: 28, s40: 36, s48: 44 });
+const COMPACT_SPACE: Space = Object.freeze({ s2: 1, s4: 3, s6: 4, s8: 6, s10: 8, s12: 10, s14: 11, s16: 12, s20: 16, s24: 20, s32: 28, s40: 36, s48: 44 });
 const DENSITY_SCALES: Readonly<Record<ThemeDensityName, Readonly<{ space: Space; transcript: Readonly<{ messageGap: number }> }>>> = {
     // Today's spacing and the transcript's 22 px between messages.
     comfortable: { space: HAPPIER_SPACE_STEPS, transcript: { messageGap: 22 } },

@@ -80,6 +80,10 @@ describe('theme style scales', () => {
         const defaults = resolveThemeStyleScales();
         const compact = resolveThemeStyleScales({ density: 'compact' });
 
+        expect(defaults.space).toHaveProperty('s14', 14);
+        expect(compact.space).toHaveProperty('s14', 11);
+        expect(Object.keys(compact.space)).toEqual(Object.keys(defaults.space));
+
         expect(compact.transcript.messageGap).toBeLessThan(defaults.transcript.messageGap);
         expect(compact.space.s16).toBeLessThan(defaults.space.s16);
         expect(compact.borderRadius).toEqual(defaults.borderRadius);

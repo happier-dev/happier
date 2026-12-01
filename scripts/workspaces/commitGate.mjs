@@ -61,6 +61,20 @@ async function judgeFastCommit({ repo, base, tree, cacheDir, phase }) {
   const judge = (check, run) => measureCheck(notes, check, run);
   const refused = (check, findings) => ({ verdict: 'refused', check, findings, notes });
   const readView = createRevisionViewReader(repo, { trackedOnly: phase === 'commit' });
+  const baselinePath = 'scripts/testing/lib/rawUiStyleBaseline.json';
+  const baselineGrowth = await judge('UI style literal baseline', () => {
+    if (!commitChangedPaths({ repo, base, tree }).some(entry => entry.path === baselinePath)) return [];
+    const beforeText = readView(base).read(baselinePath);
+    const afterText = readView(tree).read(baselinePath);
+    // The first adoption establishes the inventory; subsequent packets may only remove debt.
+    if (!beforeText || !afterText || beforeText === afterText) return [];
+    const before = JSON.parse(beforeText);
+    const after = JSON.parse(afterText);
+    return Object.entries(after).flatMap(([file, properties]) => Object.entries(properties).flatMap(([property, count]) =>
+      !Number.isSafeInteger(count) || count < 0 || count > (before[file]?.[property] ?? 0)
+        ? [`${file}: ${property} baseline increase rejected (${count})`] : []));
+  });
+  if (baselineGrowth.length) return refused('UI style literal baseline', baselineGrowth);
   if (phase === 'post-commit') {
     const closure = await judge('producer closure', () => commitProducerClosure({ repo, base, tree, readView }));
     if (closure.findings.length) return refused('producer closure', closure.findings);

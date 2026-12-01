@@ -13,6 +13,8 @@ import {
 import { collectInlineMockFamilyStats, type InlineMockFamilyName } from '../../../apps/ui/tools/migrations/inlineMockClassifier.ts';
 import internalModuleMockBaseline from './internalModuleMockBaseline.json' with { type: 'json' };
 import { collectInternalModuleMockInventory, type InternalModuleMockPackage } from './internalModuleMocks.ts';
+import rawUiStyleBaseline from './rawUiStyleBaseline.json' with { type: 'json' };
+import { rawUiStyleFindings, type RawUiStyleBaseline } from './rawUiStyleLiterals.ts';
 
 export interface PolicyFinding {
   ruleId: string;
@@ -72,9 +74,10 @@ function shouldReportUiTreeWalk(file: InventoryFile, codeText: string): boolean 
 
 export function collectPolicyFindings(
   files: readonly InventoryFile[],
-  options?: { internalModuleMockBaseline?: Readonly<Record<string, number>> },
+  options?: { internalModuleMockBaseline?: Readonly<Record<string, number>>; rawUiStyleBaseline?: RawUiStyleBaseline },
 ): PolicyFindingReport {
   const findings: PolicyFinding[] = [];
+  findings.push(...rawUiStyleFindings(files, options?.rawUiStyleBaseline ?? rawUiStyleBaseline));
   const internalModuleMocks = collectInternalModuleMockInventory(files);
   const baseline: Readonly<Record<string, number>> = options?.internalModuleMockBaseline ?? internalModuleMockBaseline;
   for (const entry of internalModuleMocks) {
