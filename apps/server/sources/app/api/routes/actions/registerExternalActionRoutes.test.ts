@@ -24,6 +24,7 @@ import { Server } from "socket.io";
 import { symbols, type DestinationStream } from 'pino';
 import { logger } from '@/utils/logging/log';
 import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
+import { TransactionAcquisitionUnavailableError } from '@/storage/transactionErrors';
 import {
     type RegisterExternalActionRoutesDependencies,
     registerExternalActionRoutes,
@@ -162,6 +163,34 @@ describe("registerExternalActionRoutes", () => {
             expect(JSON.stringify(records.filter(record => record && typeof record === 'object'
                 && 'module' in record && record.module === 'external-action-error'))).not.toContain('private-');
             expect(response.body).not.toContain('P2028');
+        } finally { sink.mockRestore(); await app.close(); }
+    });
+
+    it('logs a transaction acquisition failure once without exposing the underlying driver message', async () => {
+        const requestId = 'c14e4187-b766-4815-96ca-d37a181efde6';
+        const cause = Object.assign(new Error('private SQL parameter'), {
+            name: 'PrismaClientKnownRequestError',
+            code: 'P2028',
+        });
+        const failure = new TransactionAcquisitionUnavailableError(cause);
+        const records: Record<string, unknown>[] = [];
+        const stream = Reflect.get(logger, symbols.streamSym) as DestinationStream;
+        const sink = vi.spyOn(stream, 'write').mockImplementation(chunk => { records.push(JSON.parse(String(chunk))); });
+        const app = createApp({ beforeRegister: instance => {
+            instance.addHook('preHandler', async () => { throw failure; });
+        } });
+        try {
+            const response = await app.inject({ method: 'POST', url: '/v1/actions/session.spawn_new', headers: patHeaders,
+                payload: { v: 1, requestId, input: {} } });
+
+            expect(response.statusCode).toBe(503);
+            expect(response.json()).toMatchObject({ code: 'database_connection_unavailable', requestId });
+            const actionErrors = records.filter(record => record.module === 'external-action-error');
+            expect(actionErrors).toEqual([expect.objectContaining({
+                requestId, httpRequestId: expect.any(String), actionId: 'session.spawn_new',
+                phase: 'action_request', prismaCode: 'P2028',
+            })]);
+            expect(JSON.stringify(actionErrors)).not.toContain('private SQL parameter');
         } finally { sink.mockRestore(); await app.close(); }
     });
 

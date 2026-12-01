@@ -1131,16 +1131,17 @@ export function registerExternalActionRoutes(
             }
             const admission = error instanceof ExternalActionAdmissionUnexpectedError ? error : null;
             const originalError = admission ? admission.cause : error;
-            const databaseError = readDatabaseErrorCode(originalError);
-            if (databaseError) {
-                sendExternalActionHttpError(reply, databaseError, readExternalActionRouteRequestId(request.body));
-                return;
-            }
-            const requestId = readExternalActionRouteRequestId(request.body) ?? request.id;
+            const actionRequestId = readExternalActionRouteRequestId(request.body);
+            const requestId = actionRequestId ?? request.id;
             const actionId = ExternalActionActionIdV1Schema.safeParse(request.params.actionId);
             logUnexpectedRequestError(originalError, { module: 'external-action-error', httpRequestId: request.id,
                 requestId, ...(actionId.success ? { actionId: actionId.data } : {}),
                 phase: admission ? 'managed_admission' : 'action_request' });
+            const databaseError = readDatabaseErrorCode(originalError);
+            if (databaseError) {
+                sendExternalActionHttpError(reply, databaseError, actionRequestId);
+                return;
+            }
             const committed = admission ? admission.admissionCommitted : dispatchedRequests.has(request) ? null : false;
             sendExternalActionHttpError(reply, projectUnexpectedActionFailureV1(committed, requestId).errorCode, requestId);
         },
