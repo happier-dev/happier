@@ -7663,14 +7663,6 @@ settingsSession: {
             },
             inactiveSessionsTitle: '非使用中的工作階段',
             inactiveSessionsFooter: '在傳送給代理已停止或機器離線的工作階段時適用。',
-            pendingDrainModeTitle: '待處理佇列處理',
-            pendingDrainModeFooter: '選擇代理每次就緒時只處理一則訊息，或一次處理整個待處理佇列。',
-            pendingDrainMode: {
-                oneAtATimeTitle: '一次一則訊息',
-                oneAtATimeSubtitle: '代理每次就緒時，只處理下一則待處理訊息。',
-                drainAllTitle: '處理所有待處理訊息',
-                drainAllSubtitle: '在下一次就緒時一起處理佇列中的所有訊息（舊行為）。',
-            },
             pendingDeliveryTimingTitle: '待處理佇列時機',
             pendingDeliveryTimingFooter: '選擇待處理訊息是在主要回覆就緒後送出，或等所有已追蹤的執行階段活動閒置後再送出。',
             pendingDeliveryTiming: {

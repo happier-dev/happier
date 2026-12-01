@@ -8481,14 +8481,6 @@ settingsSession: {
               },
               inactiveSessionsTitle: 'Sessions inactives',
               inactiveSessionsFooter: 'S’applique quand tu envoies à une session dont l’agent est arrêté ou dont la machine est hors ligne.',
-              pendingDrainModeTitle: 'Traitement de la file d’attente',
-              pendingDrainModeFooter: 'Choisis si l’agent prend un seul message en file chaque fois qu’il est prêt ou s’il traite toute la file d’un coup.',
-              pendingDrainMode: {
-                  oneAtATimeTitle: 'Un message à la fois',
-                  oneAtATimeSubtitle: 'Ne traite que le message suivant chaque fois que l’agent devient prêt.',
-                  drainAllTitle: 'Vider toute la file d’attente',
-                  drainAllSubtitle: 'Traite tous les messages en file d’un coup dès que l’agent est prêt (ancien comportement).',
-              },
               pendingDeliveryTimingTitle: 'Moment d’envoi de la file d’attente',
               pendingDeliveryTimingFooter: 'Choisis si les messages en file partent dès que la réponse principale est prête, ou attendent que l’activité de runtime en arrière-plan soit terminée.',
               pendingDeliveryTiming: {

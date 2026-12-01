@@ -24,7 +24,6 @@ type CreateConfiguredAcpRuntimeParams = Readonly<{
   getPermissionMode?: () => PermissionMode | null | undefined;
   onSessionIdChange?: (nextSessionId: string | null) => void;
   memoryRecallGuidance?: Parameters<typeof createAcpRuntime>[0]['memoryRecallGuidance'];
-  pendingQueueDrainMaxPopPerWake?: number;
   providerInputConsumer: SessionProviderInputConsumer<unknown, unknown>;
 }>;
 
@@ -59,7 +58,6 @@ export function createConfiguredAcpRuntime(params: CreateConfiguredAcpRuntimePar
     memoryRecallGuidance: params.memoryRecallGuidance,
     pendingQueue: {
       drainAfterStartOrLoad: true,
-      maxPopPerWake: params.pendingQueueDrainMaxPopPerWake,
       inputConsumer: params.providerInputConsumer,
     },
     ensureBackend: async () => {

@@ -8525,14 +8525,6 @@ settingsSession: {
               },
               inactiveSessionsTitle: 'Inactive sessions',
               inactiveSessionsFooter: 'Applies when you send to a session whose agent has stopped or whose machine is offline.',
-              pendingDrainModeTitle: 'Pending queue processing',
-              pendingDrainModeFooter: 'Choose whether the agent takes one queued message per ready boundary or batches the whole pending queue.',
-              pendingDrainMode: {
-                  oneAtATimeTitle: 'One message at a time',
-                  oneAtATimeSubtitle: 'Process only the next pending message each time the agent becomes ready.',
-                  drainAllTitle: 'Drain all pending messages',
-                  drainAllSubtitle: 'Process all queued messages together at the next ready boundary (legacy behavior).',
-              },
               pendingDeliveryTimingTitle: 'Pending queue timing',
               pendingDeliveryTimingFooter: 'Choose whether queued pending messages send after the foreground reply is ready, or wait until tracked background runtime activity is idle.',
               pendingDeliveryTiming: {

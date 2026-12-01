@@ -8935,17 +8935,6 @@ settingsSession: {
         },
         inactiveSessionsTitle: 'Sesiones inactivas',
         inactiveSessionsFooter: 'Se aplica cuando envías a una sesión cuyo agente se detuvo o cuya máquina está sin conexión.',
-        pendingDrainModeTitle: "Procesamiento de pendientes",
-        pendingDrainModeFooter:
-          "Elige si el agente toma un mensaje por cada punto de disponibilidad o agrupa toda la cola pendiente.",
-        pendingDrainMode: {
-          oneAtATimeTitle: "Un mensaje a la vez",
-          oneAtATimeSubtitle:
-            "Procesa solo el siguiente mensaje pendiente cada vez que el agente queda listo.",
-          drainAllTitle: "Vaciar todos los pendientes",
-          drainAllSubtitle:
-            "Procesa juntos todos los mensajes en cola en el próximo punto de disponibilidad (comportamiento heredado).",
-        },
         pendingDeliveryTimingTitle: "Momento de la cola pendiente",
         pendingDeliveryTimingFooter:
           "Elige si los mensajes pendientes se envían cuando la respuesta principal está lista o esperan a que se detenga toda la actividad de runtime seguida.",

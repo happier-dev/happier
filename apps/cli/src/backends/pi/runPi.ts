@@ -65,7 +65,6 @@ function createPiRuntime(opts: PiRunOptions, params: PiRuntimeParams, sharedTerm
     memoryRecallGuidanceEnabled: params.memoryRecallGuidanceEnabled,
     getPermissionMode: params.getPermissionMode,
     processEnv: params.processEnv,
-    pendingQueueDrainMaxPopPerWake: params.pendingQueueDrainMaxPopPerWake,
     providerInputConsumer: params.providerInputConsumer,
     credentials: opts.credentials,
     accountSettings: opts.accountSettingsContext?.settings ?? null,

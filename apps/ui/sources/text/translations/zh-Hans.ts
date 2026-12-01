@@ -8699,17 +8699,6 @@ settingsSession: {
       },
       inactiveSessionsTitle: '非活动会话',
       inactiveSessionsFooter: '在向代理已停止或机器离线的会话发送消息时适用。',
-      pendingDrainModeTitle: "待发送队列处理",
-      pendingDrainModeFooter:
-        "选择代理每次就绪时只处理一条消息，还是一次处理整个待发送队列。",
-      pendingDrainMode: {
-        oneAtATimeTitle: "一次一条消息",
-        oneAtATimeSubtitle:
-          "代理每次就绪时，只处理下一条待发送消息。",
-        drainAllTitle: "处理所有待发送消息",
-        drainAllSubtitle:
-          "在下一次就绪时一起处理队列中的所有消息（旧行为）。",
-      },
       pendingDeliveryTimingTitle: "待发送队列时机",
       pendingDeliveryTimingFooter:
         "选择待发送消息是在主回复就绪后发送，还是等所有已跟踪运行时活动空闲后再发送。",

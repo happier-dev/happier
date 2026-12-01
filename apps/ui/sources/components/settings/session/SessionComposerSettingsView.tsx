@@ -26,7 +26,6 @@ import {
 } from '@/sync/domains/session/control/inactiveResumePolicy';
 import { Icon } from '@/components/ui/icons/Icon';
 
-type PendingQueueDrainMode = 'one_at_a_time' | 'drain_all';
 type PendingQueueDeliveryTiming = 'after_foreground_ready' | 'after_runtime_idle';
 
 export const SessionComposerSettingsView = React.memo(function SessionComposerSettingsView() {
@@ -36,7 +35,6 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
     const [busySteerSendPolicy] = useSettingMutable('sessionBusySteerSendPolicy');
     const applySettings = useApplySettings();
     const [nonSteerableSendPrompt, setNonSteerableSendPrompt] = useSettingMutable('sessionNonSteerableSendPrompt');
-    const [pendingQueueDrainMode, setPendingQueueDrainMode] = useSettingMutable('sessionPendingQueueDrainMode');
     const [pendingQueueDeliveryTiming, setPendingQueueDeliveryTiming] = useSettingMutable('sessionPendingQueueDeliveryTiming');
     const [sessionInactiveResumePolicy, setSessionInactiveResumePolicy] = useSettingMutable('sessionInactiveResumePolicy');
     const [agentInputEnterToSend, setAgentInputEnterToSend] = useSettingMutable('agentInputEnterToSend');
@@ -132,18 +130,6 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
             key: 'off',
             title: t('settingsSession.messageSending.nonSteerablePrompt.offTitle'),
             subtitle: t('settingsSession.messageSending.nonSteerablePrompt.offSubtitle'),
-        },
-    ];
-    const pendingQueueDrainModeOptions: Array<{ key: PendingQueueDrainMode; title: string; subtitle: string }> = [
-        {
-            key: 'one_at_a_time',
-            title: t('settingsSession.messageSending.pendingDrainMode.oneAtATimeTitle'),
-            subtitle: t('settingsSession.messageSending.pendingDrainMode.oneAtATimeSubtitle'),
-        },
-        {
-            key: 'drain_all',
-            title: t('settingsSession.messageSending.pendingDrainMode.drainAllTitle'),
-            subtitle: t('settingsSession.messageSending.pendingDrainMode.drainAllSubtitle'),
         },
     ];
     const pendingQueueDeliveryTimingOptions: Array<{ key: PendingQueueDeliveryTiming; title: string; subtitle: string }> = [
@@ -340,19 +326,6 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
                 ))}
             </ItemGroup>
 
-                <ItemGroup title={t('settingsSession.messageSending.pendingDrainModeTitle')} footer={t('settingsSession.messageSending.pendingDrainModeFooter')}>
-                    {pendingQueueDrainModeOptions.map((option) => (
-                        <Item
-                            key={option.key}
-                            title={option.title}
-                            subtitle={option.subtitle}
-                            icon={<Icon name="stack-simple" size={29} color={theme.colors.accent.blue} />}
-                            rightElement={pendingQueueDrainMode === option.key ? <Icon name="check" size={20} color={theme.colors.accent.blue} /> : null}
-                            onPress={() => setPendingQueueDrainMode(option.key)}
-                            showChevron={false}
-                        />
-                    ))}
-                </ItemGroup>
                 <ItemGroup title={t('settingsSession.messageSending.pendingDeliveryTimingTitle')} footer={t('settingsSession.messageSending.pendingDeliveryTimingFooter')}>
                     {pendingQueueDeliveryTimingOptions.map((option) => (
                         <Item

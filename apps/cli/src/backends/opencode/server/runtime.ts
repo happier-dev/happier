@@ -252,7 +252,6 @@ export function createOpenCodeServerRuntime(params: {
   pendingQueue?: Readonly<{
     drainPending: (opts?: DrainPendingOptions) => Promise<DrainPendingResult>;
     shouldDrainPendingMessages?: () => boolean;
-    maxPopPerWake?: number;
     drainAfterStartOrLoad?: boolean;
   }>;
 }, deps: OpenCodeServerRuntimeDeps = {}) {
@@ -4228,9 +4227,6 @@ export function createOpenCodeServerRuntime(params: {
       logPrefix: '[OpenCodeServer]',
       reason: 'opencode_server_start_or_load',
     };
-    if (pendingQueue.maxPopPerWake !== undefined) {
-      drainOptions.maxPopPerWake = pendingQueue.maxPopPerWake;
-    }
     if (pendingQueue.shouldDrainPendingMessages) {
       drainOptions.shouldContinue = pendingQueue.shouldDrainPendingMessages;
     }

@@ -53,7 +53,6 @@ import type { MessageBatch, SessionProviderInputConsumer } from '@/agent/runtime
 import {
     resolveRuntimeAwarePendingForegroundSteerability,
     resolveSessionPendingQueueDeliveryTiming,
-    resolveSessionPendingQueueMaxPopPerWake,
 } from '@/agent/runtime/sessionInput/pendingQueueDrainPolicy';
 import { connectionState } from '@/api/offline/serverConnectionErrors';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
@@ -411,7 +410,6 @@ export async function runCodex(opts: {
     // Resume suppresses account defaults only for permission seeding. MCP selection is
     // persisted session configuration and must remain available when reattaching.
     const accountSettings = hasResumeArg ? null : loadedAccountSettings;
-    const pendingQueueDrainMaxPopPerWake = resolveSessionPendingQueueMaxPopPerWake(opts.accountSettingsContext?.settings ?? null);
     const permissionModeSeed = resolvePermissionModeSeedForAgentStart({
         agentId: 'codex',
         explicitPermissionMode: opts.permissionMode,
@@ -1873,7 +1871,6 @@ export async function runCodex(opts: {
     const inputConsumer = createSessionProviderInputConsumer<EnhancedMode, string>({
         messageQueue,
         session: createCodexInputConsumerSession(),
-        pendingDrainMaxPopPerWake: pendingQueueDrainMaxPopPerWake,
         resolveActiveTurnSteerability: resolvePendingForegroundSteerability,
         resolvePendingQueueDeliveryTiming: () => resolveSessionPendingQueueDeliveryTiming(
             getActiveAccountSettingsSnapshot()?.settings
@@ -1935,7 +1932,6 @@ export async function runCodex(opts: {
             permissionMode: initialPermissionMode,
             getPermissionMode: () => currentPermissionMode ?? initialPermissionMode,
             onThinkingChange: (value) => { thinking = value; },
-            pendingQueueDrainMaxPopPerWake,
             providerInputConsumer: inputConsumer as SessionProviderInputConsumer<unknown, unknown>,
             onTurnFailure: createCodexRuntimeAuthFailureTurnHook(async (classification, error) => {
                 await reportRuntimeAuthFailure(classification, { error });
@@ -1994,7 +1990,6 @@ export async function runCodex(opts: {
                 drainPending: (drainOpts) => inputConsumer.drainPending(drainOpts),
                 pumpPendingWhileActive: (pumpOpts) => inputConsumer.pumpPendingWhileActive(pumpOpts),
                 drainAfterStartOrLoad: true,
-                maxPopPerWake: pendingQueueDrainMaxPopPerWake,
             },
             onInFlightSteerAvailabilityChange: () => {
                 const runtime = codexAppServerRuntime;

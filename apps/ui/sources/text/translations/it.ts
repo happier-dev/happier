@@ -9266,17 +9266,6 @@ settingsSession: {
         },
         inactiveSessionsTitle: 'Sessioni inattive',
         inactiveSessionsFooter: 'Si applica quando invii a una sessione il cui agente si è fermato o la cui macchina è offline.',
-        pendingDrainModeTitle: "Elaborazione della coda in attesa",
-        pendingDrainModeFooter:
-          "Scegli se l'agente prende un messaggio per ogni punto di disponibilità o raggruppa tutta la coda in attesa.",
-        pendingDrainMode: {
-          oneAtATimeTitle: "Un messaggio alla volta",
-          oneAtATimeSubtitle:
-            "Elabora solo il messaggio in attesa successivo ogni volta che l'agente è pronto.",
-          drainAllTitle: "Svuota tutti i messaggi in attesa",
-          drainAllSubtitle:
-            "Elabora insieme tutti i messaggi in coda al prossimo punto di disponibilità (comportamento legacy).",
-        },
         pendingDeliveryTimingTitle: "Tempistica della coda in attesa",
         pendingDeliveryTimingFooter:
           "Scegli se i messaggi in attesa partono quando la risposta principale è pronta o aspettano che tutta l'attività runtime tracciata sia inattiva.",

@@ -33,7 +33,6 @@ export function createPiAcpRuntime(params: {
   memoryRecallGuidanceEnabled?: boolean;
   getPermissionMode?: () => PermissionMode | null | undefined;
   processEnv?: NodeJS.ProcessEnv;
-  pendingQueueDrainMaxPopPerWake?: number;
   providerInputConsumer: SessionProviderInputConsumer<unknown, unknown>;
   /**
    * Resolved account credentials. Required: the spawn-path system prompt
@@ -104,7 +103,6 @@ export function createPiAcpRuntime(params: {
     },
     getPermissionMode: params.getPermissionMode,
     processEnv: params.processEnv ?? process.env,
-    pendingQueueDrainMaxPopPerWake: params.pendingQueueDrainMaxPopPerWake,
     providerInputConsumer: params.providerInputConsumer,
     // The terminal user owns in-flight input; web prompts are delivered only while Pi is idle.
     inFlightSteer: { enabled: sharedTerminal === null },

@@ -9047,17 +9047,6 @@ settingsSession: {
         },
         inactiveSessionsTitle: 'Sessões inativas',
         inactiveSessionsFooter: 'Vale quando você envia para uma sessão cujo agente parou ou cuja máquina está offline.',
-        pendingDrainModeTitle: "Processamento da fila pendente",
-        pendingDrainModeFooter:
-          "Escolha se o agente pega uma mensagem por vez quando fica pronto ou agrupa toda a fila pendente.",
-        pendingDrainMode: {
-          oneAtATimeTitle: "Uma mensagem por vez",
-          oneAtATimeSubtitle:
-            "Processa apenas a próxima mensagem pendente sempre que o agente fica pronto.",
-          drainAllTitle: "Esvaziar todas as pendentes",
-          drainAllSubtitle:
-            "Processa todas as mensagens enfileiradas juntas no próximo ponto de prontidão (comportamento legado).",
-        },
         pendingDeliveryTimingTitle: "Tempo da fila pendente",
         pendingDeliveryTimingFooter:
           "Escolha se as mensagens pendentes são enviadas quando a resposta principal estiver pronta ou aguardam até toda atividade de runtime acompanhada ficar inativa.",
