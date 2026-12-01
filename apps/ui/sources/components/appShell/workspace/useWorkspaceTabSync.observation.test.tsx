@@ -36,7 +36,7 @@ describe('workspace tab sync observed Account request', () => {
     afterEach(async () => { vi.useRealTimers(); await standardCleanup(); await homes.cleanup(); });
     afterAll(async () => { await homes.dispose(); });
 
-    it('borrows the warm Home observation for mount, policy and KV refreshes but keeps sealing fresh', async () => {
+    it('borrows the warm Home observation for mount and KV refreshes, re-projects on policy, and keeps sealing fresh', async () => {
         const credentials = { token: homes.homeA.token };
         const observation = apiSocket.getAccountEncryptionObservationBinding(credentials);
         if (!observation) throw new Error('Expected the production authenticated Home observation');
@@ -77,16 +77,17 @@ describe('workspace tab sync observed Account request', () => {
         expect(trustReads() - before).toBe(0);
         expect(writes).toEqual([]);
 
+        // A catalog policy change re-projects the observed record; the shared record is not read again.
         await screen.update(render(workflows));
-        await vi.waitFor(() => expect(workspaceReads()).toHaveLength(2));
         await vi.waitFor(() => expect(owner().tabSyncStatus).toBe('synced'));
+        expect(workspaceReads()).toHaveLength(1);
         expect(trustReads() - before).toBe(0);
 
         stored = sharedRecord('peer'); version++;
         await act(async () => { await dispatchKvBatchUpdate({ kvUpdate: { changes: [{ key: 'workspace:tabs:v1', value: null, version }] },
             credentials, shouldContinue: () => true, applyTodoSocketUpdates: async () => {}, invalidateTodosSync: () => {}, log: { log: () => {} } }); });
         await vi.waitFor(() => expect(owner().sharedTabs?.order).toEqual(['peer']));
-        expect(workspaceReads()).toHaveLength(3);
+        expect(workspaceReads()).toHaveLength(2);
         expect(trustReads() - before).toBe(0);
 
         vi.useFakeTimers();

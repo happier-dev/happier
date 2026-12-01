@@ -9,6 +9,8 @@ import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/session
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import type { CompactAppDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -66,4 +68,77 @@ it('budgets full Session parts for the Cold Home web viewport and a warm return'
             expect(persisted.writes).toEqual([]);
         } finally { await screen.unmount(); }
     } finally { await account.dispose(); }
+});
+
+it('budgets late reminder and Workspace catalog readers during Cold Home', async () => {
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const { refreshSessionAttentionReminderInventory } = await import('@/activity/attention/runtime/SessionAttentionReminderRuntime');
+    const { useWorkspaceState } = await import('@/components/appShell/workspace/useWorkspaceState');
+    const { createWorkspaceEmptyTab } = await import('@/components/appShell/workspace/workspaceState');
+    const { useWorkspaceTabSync } = await import('@/components/appShell/workspace/useWorkspaceTabSync');
+    const { createEmptyAccountBootstrapHttpResponse } = await import('@/dev/testkit/fixtures/accountBootstrapHttpBoundary');
+    const { buildSessionOrganizationSnapshotQuery } = await import('@/sync/api/session/sessionOrganizationApi');
+    const { createSessionListOrganizationSnapshotRequest } = await import('./sessionListOrganizationSnapshotRequest');
+    const organizationPath = '/v2/session-organization';
+    const kvPath = '/v1/kv/bulk';
+    const tabKey = 'workspace:tabs:v1';
+    const initialTab = createWorkspaceEmptyTab('placeholder');
+    const catalog: readonly CompactAppDestination[] = [{ id: 'workflows', kind: 'builtin', title: 'Workflows',
+        icon: 'tree-structure', order: 40, placement: { kind: 'rail', region: 'app' }, activation: 'navigate',
+        availability: 'available', routePath: '/workflows' }];
+    const completeProjection = buildSessionOrganizationSnapshotQuery(createSessionListOrganizationSnapshotRequest());
+    function ColdHome({ catalog, visible }: Readonly<{ catalog: readonly CompactAppDestination[]; visible: boolean }>) {
+        const local = useWorkspaceState({ initialTab, windowId: 'cold-home-budget', persistLayout: false });
+        const { tabSyncStatus } = useWorkspaceTabSync({ local, enabled: true, catalog });
+        return React.createElement('ColdHome', { tabSyncStatus, visible });
+    }
+    const mounted: {
+        account?: Awaited<ReturnType<typeof serveAccountHomes>>;
+        screen?: Awaited<ReturnType<typeof renderScreen>>;
+    } = {};
+    let renderHome: (catalog: readonly CompactAppDestination[], visible: boolean) => React.ReactElement;
+    try {
+        await expectHomePageReadCosts({
+            home: { get requests() {
+                return mounted.account?.httpRequests.filter(request => (request.path === organizationPath && request.url.search === completeProjection)
+                    || (request.path === kvPath && JSON.stringify(request.body) === JSON.stringify({ keys: [tabKey] }))) ?? [];
+            } },
+            mount: async () => {
+                const account = mounted.account = await serveAccountHomes({ homes: [{ key: 'owner', serverUrl: 'https://cold-home-bootstrap-read-cost.test',
+                    accountId: 'cold-home-bootstrap-read-cost', currentAccount: true }], route: request => {
+                    if (request.path === organizationPath) return Response.json({ snapshot: {
+                        schemaVersion: 1, version: 1, pins: [], folders: [], folderAssignments: [], tags: [],
+                        tagAssignments: [], orderEntries: [], labels: [], attentionStandings: [],
+                    } });
+                    return createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
+                } });
+                const home = account.homes.owner!;
+                await waitForHomeGovernance(() =>
+                    expect(storage.getState().sessionOrganizationFolderAssignmentsCompleteByServerId[home.id]).toBe(true));
+                const credentials = await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id });
+                if (!credentials) throw new Error('Expected the Cold Home Account credential');
+                const render = (catalog: readonly CompactAppDestination[], visible: boolean) =>
+                    React.createElement(InjectedAuthProvider, {
+                        credentials, children: React.createElement(ColdHome, { catalog, visible }),
+                    });
+                const screen = mounted.screen = await renderScreen(render([], true));
+                await waitForHomeGovernance(() => expect(screen.root.findByType('ColdHome').props.tabSyncStatus).toBe('synced'));
+                // The runtime and catalog mount after the foreground census is already applied.
+                await expect(refreshSessionAttentionReminderInventory({ serverId: home.id, serverUrl: home.serverUrl }))
+                    .resolves.toEqual({ kind: 'loaded' });
+                // Keep the mounted shell across route transitions.
+                renderHome = render;
+                await screen.update(render(catalog, true));
+                return screen;
+            },
+            leave: async mounted => { await mounted.update(renderHome(catalog, false)); },
+            returnTo: async mounted => { await mounted.update(renderHome(catalog, true)); },
+            settled: mounted => expect(mounted.root.findByType('ColdHome').props)
+                .toMatchObject({ tabSyncStatus: 'synced', visible: true }),
+            cold: { [organizationPath]: 1, [kvPath]: 1 },
+            returning: { [organizationPath]: 0, [kvPath]: 0 },
+            checkIdleTimers: false,
+        });
+    } finally { await mounted.screen?.unmount(); await mounted.account?.dispose(); }
 });

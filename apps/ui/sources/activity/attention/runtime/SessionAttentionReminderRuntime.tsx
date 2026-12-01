@@ -19,7 +19,7 @@ import { type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { createSessionListOrganizationSnapshotRequest } from '@/sync/engine/sessions/sessionListOrganizationSnapshotRequest';
 import { invalidateSessionListQueryHome } from '@/sync/domains/session/listing/sessionListQueryInvalidation';
 import { storage } from '@/sync/domains/state/storage';
-import { fetchAndApplySessionOrganizationSnapshot } from '@/sync/ops/sessionOrganization';
+import { ensureSessionOrganizationReminderInventory } from '@/sync/ops/sessionOrganization';
 import { sync } from '@/sync/sync';
 import { useSessionOrganizationProjections, useSocketStatus } from '@/sync/store/hooks';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -57,7 +57,7 @@ export async function refreshSessionAttentionReminderInventory(params: Readonly<
         // landed in between cannot be answered with the captured credential.
         const current = await TokenStorage.getCredentialsForServerUrl(params.serverUrl, { serverId: params.serverId });
         if (current?.token !== credentials.token) throw staleError();
-        await fetchAndApplySessionOrganizationSnapshot({
+        await ensureSessionOrganizationReminderInventory({
             credentials,
             serverId: params.serverId,
             serverUrl: params.serverUrl,

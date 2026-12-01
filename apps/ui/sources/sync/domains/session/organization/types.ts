@@ -77,6 +77,7 @@ export type SessionOrganizationSnapshotApplyOptions = Partial<Pick<
     | 'includeTags'
     | 'includeLabels'
     | 'includeSessionAppearances'
+    | 'includeAttentionReminderTimes'
     | 'includeAllFolderAssignments'
     | 'includeAllTagAssignments'
     | 'assignmentEntityIds'

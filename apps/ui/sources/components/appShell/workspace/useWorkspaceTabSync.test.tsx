@@ -56,9 +56,11 @@ function servePortableKv(initial: SharedWorkspaceTabs | null, exposeReplace?: (r
     let stored = initial;
     let version = initial ? 1 : -1;
     const writes: { key: string; record: SharedWorkspaceTabs }[] = [];
+    portableKvReads = 0;
     setRuntimeFetch(async (url, init) => {
         const path = new URL(String(url)).pathname;
         if (path === '/v1/account/encryption/currentness') return Response.json(currentness);
+        if (path === '/v1/kv/bulk') portableKvReads++;
         if (path === '/v1/kv/bulk') return Response.json({ values: stored
             ? [{ key: 'workspace:tabs:v1', value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: stored }), version }]
             : [] });
@@ -77,6 +79,8 @@ function servePortableKv(initial: SharedWorkspaceTabs | null, exposeReplace?: (r
     exposeReplace?.(value => { stored = value; version++; });
     return writes;
 }
+/** Shared-tabs reads that reached the KV boundary installed by the latest `servePortableKv`. */
+let portableKvReads = 0;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 let restoreModuleLoader: (() => void) | null = null;
 async function mountHome(serverUrl: string) {
@@ -486,6 +490,31 @@ describe('live workspace tab sync hook', () => {
         expect(Object.values(owner().state.tabs).filter(tab => tab.target.kind === kind)).toHaveLength(1);
         expect(owner().state.tabs.first.target).toEqual(second.target);
         expect(writes).toEqual([]);
+        await screen.unmount();
+    });
+    it('applies a later catalog singleton policy to the observed record without reading the shared tabs again', async () => {
+        const home = await mountHome('https://workspace-policy-no-reread.test');
+        boundary.scope = { serverId: home.id, accountId: 'alice' };
+        const kind = 'plugin:acme.notes:notes';
+        const first = { ...portableTab('first'), target: { kind, params: { subPath: 'first' } } };
+        const second = { ...portableTab('second'), target: { kind, params: { subPath: 'last' } } };
+        servePortableKv({ v: 1, tabsById: { first, second }, order: ['first', 'second'], pairs: [] });
+        const element = () => <InjectedAuthProvider credentials={credentials}><Probe /></InjectedAuthProvider>;
+        const screen = await renderScreen(element());
+        const owner = () => screen.root.findByType('WorkspaceOwner').props.owner as ReturnType<typeof useWorkspaceTabSync>;
+        await vi.waitFor(() => expect(owner().sharedTabs?.order).toEqual(['first', 'second']));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        const readsBefore = portableKvReads;
+        expect(readsBefore).toBe(1);
+        await act(async () => {
+            boundary.catalog = [{ id: kind, kind: 'plugin', container: 'appPage', destination: { pluginId: 'acme.notes', localId: 'notes' },
+                title: 'Notes', icon: 'file', order: 40, placement: { kind: 'rail', region: 'plugins' },
+                activation: 'navigate', availability: 'available', routePath: '/plugins/acme.notes/notes' }];
+            screen.update(element());
+        });
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        expect(Object.values(owner().state.tabs).filter(tab => tab.target.kind === kind)).toHaveLength(1);
+        expect(portableKvReads - readsBefore).toBe(0);
         await screen.unmount();
     });
 });

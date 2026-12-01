@@ -2,7 +2,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { buildSessionOrganizationSnapshotQuery, fetchSessionOrganizationSnapshot } from '@/sync/api/session/sessionOrganizationApi';
 import { isHomeCredentialCurrent, readHomeAccountReadRevision } from '@/sync/runtime/orchestration/homeAccountChange';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
-import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerSnapshot, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import type { UiSessionOrganizationSnapshot } from '@/sync/domains/session/organization';
 import type { SessionOrganizationSnapshotRequest } from '@happier-dev/protocol/sessions/organization/snapshot';
@@ -39,6 +39,18 @@ export async function fetchAndApplySessionOrganizationSnapshot(params: Readonly<
         params.onSnapshotReceived?.();
     }
     return snapshot;
+}
+
+export async function ensureSessionOrganizationReminderInventory(
+    params: Parameters<typeof fetchAndApplySessionOrganizationSnapshot>[0],
+): Promise<void> {
+    const scopeId = resolveServerProfileScopeIdForIdentifier(params.serverId);
+    const activeScopeId = resolveServerProfileScopeIdForIdentifier(getActiveServerSnapshot().serverId);
+    // The active Home's catch-up keeps admitted reminder times current. Other Homes
+    // use the clock's reconnect and foreground refreshes to recover their inventory.
+    if (scopeId && scopeId === activeScopeId && isHomeCredentialCurrent(params.serverId, params.credentials)
+        && getStorage().getState().sessionOrganizationReminderInventoryCompleteByServerId[params.serverId] === true) return;
+    await fetchAndApplySessionOrganizationSnapshot(params);
 }
 
 async function readSnapshot(params: Parameters<typeof fetchAndApplySessionOrganizationSnapshot>[0]): Promise<SharedSnapshotRead> {

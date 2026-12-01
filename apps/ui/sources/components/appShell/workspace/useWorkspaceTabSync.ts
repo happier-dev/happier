@@ -181,9 +181,9 @@ export function useWorkspaceTabSync(input: Readonly<{
         }, reconcileLocal: () => {
             if (shouldContinue()) controller?.reconcileLocal();
         }, policyChanged: () => {
+            // Catalog policy normalizes the observed record locally; the shared record did not change.
             if (!shouldContinue()) return;
             controller?.reproject();
-            refresh();
         }, accept: (intents, projection) => {
             if (!shouldContinue()) return;
             controller?.enqueue(intents);

@@ -83,6 +83,8 @@ export type SessionOrganizationDomain = {
     sessionOrganizationSnapshotVersionByServerId: Record<string, number>;
     /** Admitted full-assignment coverage, reset with the owning Account. Not persisted. */
     sessionOrganizationFolderAssignmentsCompleteByServerId: Record<string, boolean>;
+    /** Admitted full reminder-time coverage, reset with the owning Account. */
+    sessionOrganizationReminderInventoryCompleteByServerId: Record<string, boolean>;
     sessionOrganizationPinsBySessionKey: Record<string, SessionOrganizationPin>;
     sessionOrganizationAttentionStandingsBySessionKey: Record<string, SessionAttentionStanding>;
     sessionOrganizationAppearancesBySessionKey: Record<string, UiSessionOrganizationSessionAppearance>;
@@ -723,6 +725,7 @@ export function createSessionOrganizationDomain<S extends SessionOrganizationDom
     return {
         sessionOrganizationSnapshotVersionByServerId: {},
         sessionOrganizationFolderAssignmentsCompleteByServerId: {},
+        sessionOrganizationReminderInventoryCompleteByServerId: {},
         sessionOrganizationSchemaVersionByServerId: {},
         sessionOrganizationPinsBySessionKey: {},
         sessionOrganizationAttentionStandingsBySessionKey: {},
@@ -851,9 +854,14 @@ export function createSessionOrganizationDomain<S extends SessionOrganizationDom
                 const assignmentCoverage = options?.includeAllFolderAssignments === true
                     ? setRecordValue(state.sessionOrganizationFolderAssignmentsCompleteByServerId, serverId, true)
                     : state.sessionOrganizationFolderAssignmentsCompleteByServerId;
+                const reminderCoverage = uiSnapshot.attentionStandings === undefined
+                    ? state.sessionOrganizationReminderInventoryCompleteByServerId
+                    : setRecordValue(state.sessionOrganizationReminderInventoryCompleteByServerId, serverId,
+                        options?.includeAttentionReminderTimes === true);
                 if (schemaVersions === state.sessionOrganizationSchemaVersionByServerId
                     && snapshotVersions === state.sessionOrganizationSnapshotVersionByServerId
                     && assignmentCoverage === state.sessionOrganizationFolderAssignmentsCompleteByServerId
+                    && reminderCoverage === state.sessionOrganizationReminderInventoryCompleteByServerId
                     && pins === state.sessionOrganizationPinsBySessionKey
                     && attentionStandings === state.sessionOrganizationAttentionStandingsBySessionKey
                     && appearances === state.sessionOrganizationAppearancesBySessionKey
@@ -868,6 +876,7 @@ export function createSessionOrganizationDomain<S extends SessionOrganizationDom
                     sessionOrganizationSchemaVersionByServerId: schemaVersions,
                     sessionOrganizationSnapshotVersionByServerId: snapshotVersions,
                     sessionOrganizationFolderAssignmentsCompleteByServerId: assignmentCoverage,
+                    sessionOrganizationReminderInventoryCompleteByServerId: reminderCoverage,
                     sessionOrganizationPinsBySessionKey: pins,
                     sessionOrganizationAttentionStandingsBySessionKey: attentionStandings,
                     sessionOrganizationAppearancesBySessionKey: appearances,
@@ -1207,6 +1216,7 @@ export function createSessionOrganizationDomain<S extends SessionOrganizationDom
                     ),
                     sessionOrganizationSnapshotVersionByServerId: removeRecordKeys(state.sessionOrganizationSnapshotVersionByServerId, [serverId]),
                     sessionOrganizationFolderAssignmentsCompleteByServerId: removeRecordKeys(state.sessionOrganizationFolderAssignmentsCompleteByServerId, [serverId]),
+                    sessionOrganizationReminderInventoryCompleteByServerId: removeRecordKeys(state.sessionOrganizationReminderInventoryCompleteByServerId, [serverId]),
                     sessionOrganizationSchemaVersionByServerId: removeRecordKeys(state.sessionOrganizationSchemaVersionByServerId, [serverId]),
                     sessionOrganizationSessionAppearancesSupportedByServerId: removeRecordKeys(state.sessionOrganizationSessionAppearancesSupportedByServerId, [serverId]),
                     sessionOrganizationAppearancesBySessionKey: removeSessionRecordEntries(
