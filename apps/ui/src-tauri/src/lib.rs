@@ -240,6 +240,7 @@ pub fn run() {
                             tauri_plugin_log::Builder::default()
                                 .level(if cfg!(debug_assertions) { log::LevelFilter::Info } else { log::LevelFilter::Off })
                                 .level_for("app_lib::first_open::presentation", log::LevelFilter::Info)
+                                .level_for("app_lib::desktop_lifecycle", log::LevelFilter::Info)
                                 .build(),
                         ),
                         desktop_startup::Step::Autostart => autostart::register(app),

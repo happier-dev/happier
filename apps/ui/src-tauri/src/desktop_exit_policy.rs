@@ -24,6 +24,8 @@ pub struct DesktopExitRequest {
     pub system_tasks_busy: bool,
     /// Whether there is still a webview to ask.
     pub webview_present: bool,
+    /// The main renderer has subscribed and can answer the service handoff.
+    pub webview_listening: bool,
     /// Whether this quit already handed off once.
     pub handoff_used: bool,
     /// An update relaunch. The app is coming straight back, and `prevent_exit` is ignored for it
@@ -49,9 +51,8 @@ pub enum RecordingExitState {
 ///
 /// `handoff_used` is what keeps a quit from ever becoming unquittable: if the webview is wedged,
 /// gone, or simply slow, pressing Quit again exits once recording and native system tasks have settled.
-/// Nothing here waits on a timer. In menu-bar mode
-/// only an explicit Quit exits; with no web UI there is nobody to hand off to, so it exits at once
-/// and leaves every service exactly as it was. The menu router resolves the tray-only login-start
+/// Nothing here waits on a timer. Without a listening main renderer, exit and leave the services
+/// as they are. In menu-bar mode only an explicit Quit exits. The menu router resolves the tray-only login-start
 /// preference before requesting an exit, using the same Stop owner as explicit "stop and quit".
 pub fn resolve_desktop_exit_action(request: DesktopExitRequest) -> DesktopExitAction {
     if request.is_restart {
@@ -69,7 +70,7 @@ pub fn resolve_desktop_exit_action(request: DesktopExitRequest) -> DesktopExitAc
     if request.system_tasks_busy {
         return DesktopExitAction::WaitForSystemTasks;
     }
-    if request.handoff_used || !request.webview_present {
+    if request.handoff_used || !request.webview_present || !request.webview_listening {
         return DesktopExitAction::Exit;
     }
     DesktopExitAction::HandOffToWebview
@@ -128,6 +129,7 @@ mod tests {
             recording: RecordingExitState::None,
             system_tasks_busy: false,
             webview_present: true,
+            webview_listening: true,
             handoff_used: false,
             is_restart: false,
             menu_bar_mode: false,
@@ -202,6 +204,18 @@ mod tests {
         assert_eq!(
             resolve_desktop_exit_action(request()),
             DesktopExitAction::HandOffToWebview
+        );
+    }
+
+    #[test]
+    fn a_booting_main_window_cannot_hold_an_explicit_quit() {
+        assert_eq!(
+            resolve_desktop_exit_action(DesktopExitRequest {
+                webview_present: true,
+                webview_listening: false,
+                ..request()
+            }),
+            DesktopExitAction::Exit
         );
     }
 

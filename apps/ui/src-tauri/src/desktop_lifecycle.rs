@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use happier_desktop_native::capture::{recording::{Phase, Session}, CaptureError};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 #[cfg(target_os = "macos")]
@@ -44,6 +44,7 @@ enum RecordingQuit {
 #[derive(Default)]
 pub struct DesktopShutdownState {
     handoff_used: AtomicBool,
+    webview_listening: AtomicBool,
     intent: Mutex<QuitIntent>,
     pending_system_task_quit: Mutex<Option<Arc<()>>>,
     recording: Mutex<RecordingQuit>,
@@ -52,6 +53,7 @@ pub struct DesktopShutdownState {
 }
 
 pub fn request_quit(app: &AppHandle, intent: QuitIntent) {
+    log::info!("Desktop quit requested: {intent:?}");
     let state: State<'_, DesktopShutdownState> = app.state();
     if let Ok(mut current) = state.intent.lock() { *current = intent; }
     app.exit(0);
@@ -78,12 +80,26 @@ fn payload(app: &AppHandle, state: &DesktopShutdownState) -> AppExitRequestedPay
     }
 }
 
-/// A freshly recreated main renderer reads the same pending handoff after installing its listener.
+/// A freshly recreated main renderer registers its listener and can read pending recording recovery.
 #[tauri::command]
-pub fn desktop_read_shutdown_state(app: AppHandle) -> Option<AppExitRequestedPayload> {
+pub fn desktop_read_shutdown_state(
+    app: AppHandle,
+    window: WebviewWindow,
+    listening: Option<bool>,
+) -> Option<AppExitRequestedPayload> {
+    if window.label() != crate::window_chrome::MAIN_WINDOW_LABEL {
+        return None;
+    }
     let state: State<'_, DesktopShutdownState> = app.state();
+    if let Some(listening) = listening {
+        state.webview_listening.store(listening, Ordering::SeqCst);
+    }
     let pending = state.recording.lock().ok().is_some_and(|recording| matches!(*recording, RecordingQuit::Failed(_)));
     pending.then(|| payload(&app, &state))
+}
+
+pub(crate) fn main_renderer_loading(app: &AppHandle) {
+    app.state::<DesktopShutdownState>().webview_listening.store(false, Ordering::SeqCst);
 }
 
 /// `recordingDiscard` acknowledges P3's completed reversible discard; this command never deletes
@@ -91,7 +107,9 @@ pub fn desktop_read_shutdown_state(app: AppHandle) -> Option<AppExitRequestedPay
 #[tauri::command]
 pub fn desktop_finish_shutdown(app: AppHandle, outcome: Option<String>) -> Result<(), String> {
     let state: State<'_, DesktopShutdownState> = app.state();
-    match parse_shutdown_outcome(outcome.as_deref()) {
+    let outcome = parse_shutdown_outcome(outcome.as_deref());
+    log::info!("Desktop quit handoff answered: {outcome:?}");
+    match outcome {
         ShutdownOutcome::MenuBar => {
             #[cfg(target_os = "macos")]
             macos::reply(&app, false);
@@ -123,12 +141,22 @@ fn finalize_recording(session: &Session) -> Result<(), CaptureError> {
     } else { Ok(()) }
 }
 
+fn complete_exit(app: &AppHandle) -> bool {
+    #[cfg(target_os = "macos")]
+    if macos::reply(app, true) {
+        return true;
+    }
+    let _ = app;
+    false
+}
+
 /// Returns true exactly when the runtime must hold the requested exit.
 pub fn handle_exit_requested(app: &AppHandle, code: Option<i32>) -> bool {
     let state: State<'_, DesktopShutdownState> = app.state();
     if code != Some(tauri::RESTART_EXIT_CODE)
         && state.pending_system_task_quit.lock().unwrap().is_some()
     {
+        log::info!("Desktop quit decision: waiting for the pending system task");
         return true;
     }
     let session = app.state::<crate::capture::CaptureState>().active_recording();
@@ -147,13 +175,16 @@ pub fn handle_exit_requested(app: &AppHandle, code: Option<i32>) -> bool {
                 eprintln!("Unable to check system tasks before quitting: {error}");
                 true
             }),
-        webview_present: app.get_webview_window("main").is_some(),
+        webview_present: app.get_webview_window(crate::window_chrome::MAIN_WINDOW_LABEL).is_some(),
+        webview_listening: state.webview_listening.load(Ordering::SeqCst),
         handoff_used: state.handoff_used.load(Ordering::SeqCst),
         is_restart: code == Some(tauri::RESTART_EXIT_CODE),
         menu_bar_mode: crate::menu_bar::is_active(app),
         explicit: code.is_some(),
     };
-    match resolve_desktop_exit_action(request) {
+    let action = resolve_desktop_exit_action(request);
+    log::info!("Desktop quit decision: {action:?} ({request:?})");
+    match action {
         DesktopExitAction::WaitForSystemTasks => {
             let pending = Arc::new(());
             *state.pending_system_task_quit.lock().unwrap() = Some(pending.clone());
@@ -196,11 +227,7 @@ pub fn handle_exit_requested(app: &AppHandle, code: Option<i32>) -> bool {
             });
             true
         }
-        DesktopExitAction::Exit => {
-            #[cfg(target_os = "macos")]
-            if macos::reply(app, true) { return true; }
-            false
-        },
+        DesktopExitAction::Exit => complete_exit(app),
         DesktopExitAction::StayInMenuBar | DesktopExitAction::WaitForRecording => true,
         DesktopExitAction::FinalizeRecording => {
             let Some(session) = session else { return true; };
@@ -222,8 +249,16 @@ pub fn handle_exit_requested(app: &AppHandle, code: Option<i32>) -> bool {
             let failed_recording = pending.recording_failure.is_some();
             if failed_recording { crate::window_chrome::request_show_main_window(app, crate::window_chrome::MainWindowRevealRequest::App); }
             // A failure remains readable if the main renderer is still mounting or publication fails.
-            if app.emit(APP_EXIT_REQUESTED_EVENT, pending).is_err() { return failed_recording; }
-            true
+            match app.emit(APP_EXIT_REQUESTED_EVENT, pending) {
+                Ok(()) => {
+                    log::info!("Desktop quit handoff sent (recording recovery: {failed_recording})");
+                    true
+                }
+                Err(error) => {
+                    log::info!("Desktop quit handoff could not be sent: {error}");
+                    failed_recording || complete_exit(app)
+                }
+            }
         }
     }
 }

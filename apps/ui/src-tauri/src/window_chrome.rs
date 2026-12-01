@@ -1316,6 +1316,7 @@ fn create_main_window_for_startup(
     let window = apply_window_creation_chrome(builder, app, MAIN_WINDOW_LABEL, false)
         .on_page_load(|window, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
+                crate::desktop_lifecycle::main_renderer_loading(window.app_handle());
                 window.app_handle().state::<MainWindowPresentationState>().0.lock().unwrap()
                     .loading(window.is_visible().unwrap_or(false));
                 if let Err(error) = window.hide() {

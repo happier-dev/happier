@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
     readAppHomeSessionCount,
-    readSessionsAStopWouldEnd,
+    readManagedServiceQuitImpact,
     sessionVisibilityCoversManagedServices,
     type AppHomeView,
 } from './thisComputerSessionVisibility';
@@ -57,9 +57,12 @@ describe('this computer\'s session visibility (A13-01, A13-07)', () => {
 
     it('knows a stop ends no session when the complete inventory has nothing managed running, even unseen (N-15)', () => {
         const nothingRunning = { runningManagedServiceCount: 0, serviceRows: [managed('https://home.example.test', ['start'])], daemonRunning: false };
-        expect(readSessionsAStopWouldEnd(view({ isDataReady: false, appAccountId: null }, nothingRunning))).toBe(0);
-        expect(readSessionsAStopWouldEnd(view({ isDataReady: false }, { ...nothingRunning, serviceRowsComplete: false }))).toBeNull();
-        expect(readSessionsAStopWouldEnd(view())).toBe(0);
-        expect(readSessionsAStopWouldEnd(view({}, { runningManagedServiceCount: 2 }))).toBeNull();
+        expect(readManagedServiceQuitImpact(view({ isDataReady: false, appAccountId: null }, nothingRunning)))
+            .toEqual({ noManagedServicesRunning: true, visibleSessionCount: 0 });
+        expect(readManagedServiceQuitImpact(view({ isDataReady: false }, { ...nothingRunning, serviceRowsComplete: false })))
+            .toEqual({ noManagedServicesRunning: false, visibleSessionCount: null });
+        expect(readManagedServiceQuitImpact(view())).toEqual({ noManagedServicesRunning: false, visibleSessionCount: 0 });
+        expect(readManagedServiceQuitImpact(view({}, { runningManagedServiceCount: 2 })))
+            .toEqual({ noManagedServicesRunning: false, visibleSessionCount: null });
     });
 });

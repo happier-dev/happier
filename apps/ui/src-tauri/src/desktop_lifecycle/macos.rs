@@ -22,7 +22,11 @@ fn install_termination_handler(delegate: &AnyObject, on_quit: impl Fn() + Send +
     let block = RcBlock::new(move |_delegate: *mut AnyObject, _sender: *mut AnyObject| -> usize {
         // AERegistry.h defines this optional attribute only for quit-all, shutdown, restart or
         // logout. Preserve their native path: the login-start preference must not cancel logout.
-        if has_system_quit_reason() { return 1; } // NSTerminateNow
+        if has_system_quit_reason() {
+            log::info!("Desktop quit decision: letting AppKit end the system session");
+            return 1; // NSTerminateNow
+        }
+        log::info!("Desktop quit received from AppKit");
         on_quit();
         2 // NSTerminateLater: the person quit; the existing owner will answer.
     });
@@ -83,6 +87,7 @@ pub(super) fn reply(app: &AppHandle, terminate: bool) -> bool {
             *handle.state::<super::DesktopShutdownState>().native_termination.lock().unwrap() = NativeTermination::Idle;
         }
         let application = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+        log::info!("Desktop quit replying to AppKit: terminate={terminate}");
         application.replyToApplicationShouldTerminate(terminate);
     });
     // SAFETY: NSOperationQueue copies the block and runs it asynchronously on the main queue.

@@ -13,6 +13,7 @@ import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persis
  * shared status, saved Homes, session visibility and the quit decision run for real.
  */
 const host = vi.hoisted(() => ({
+    kind: 'electron' as 'tauri' | 'electron',
     listeners: new Map<string, (payload: unknown) => void>(),
     invocations: [] as Array<{ command: string; args?: Record<string, unknown> }>,
 }));
@@ -20,6 +21,7 @@ vi.mock('@/utils/platform/desktopHost', async () => {
     const actual = await vi.importActual<typeof import('@/utils/platform/desktopHost')>('@/utils/platform/desktopHost');
     return {
         ...actual,
+        desktopHostKind: () => host.kind,
         isDesktopHost: () => true,
         invokeDesktopHost: async (command: string, args?: Record<string, unknown>) => {
             host.invocations.push(args ? { command, args } : { command });
@@ -152,6 +154,7 @@ describe('DesktopQuitHandoffRuntime (R16 a)', () => {
     });
 
     afterEach(() => {
+        host.kind = 'electron';
         host.listeners.clear();
         host.invocations.length = 0;
         tasks.starts.length = 0;
@@ -190,6 +193,25 @@ describe('DesktopQuitHandoffRuntime (R16 a)', () => {
         await quit({ stopServices: false });
         expect(stops()).toEqual([]);
         expect(host.invocations.at(-1)).toEqual({ command: 'desktop_finish_shutdown', args: { outcome: 'menuBar' } });
+    });
+
+    it('quits from Welcome when the inventory confirms no managed service is running', async () => {
+        host.kind = 'tauri';
+        publishStatus({
+            ...baseStatus,
+            daemonRunning: false,
+            serviceAutostart: 'at-login',
+            runningManagedServiceCount: 0,
+            serviceRows: [row('https://home.example.test', { state: 'offline', actions: ['start'] })],
+        });
+        await quit({ stopServices: false });
+        expect(stops()).toEqual([]);
+        expect(modal.asked).toEqual([]);
+        expect(host.invocations).toEqual([
+            { command: 'desktop_read_shutdown_state', args: { listening: true } },
+            { command: 'desktop_finish_shutdown' },
+            { command: 'desktop_read_shutdown_state', args: { listening: false } },
+        ]);
     });
 
     it.each(['on-demand', 'at-login'])('keeps resolved unknown authoritative over persisted %s mode (A15-02)', async (persistedMode) => {
