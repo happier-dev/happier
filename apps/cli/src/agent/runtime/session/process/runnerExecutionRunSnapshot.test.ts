@@ -43,18 +43,20 @@ describe('Runner pinned Execution Run snapshot', () => {
     const runner = { pid: process.pid, processStartTimeMs: 1_717_171_717_000,
       processCommandHash: hashProcessCommand(command), snapshotIdentity: `path:${process.cwd()}` };
     processIdentity.mockResolvedValue({ pid: runner.pid, processStartTimeMs: runner.processStartTimeMs, command });
+    let beforeSnapshotReply: (() => Promise<unknown>) | undefined;
     const server = createServer(async (request, response) => {
       try {
         const chunks: Buffer[] = [];
         for await (const chunk of request) chunks.push(Buffer.from(chunk));
-        const result = await snapshots.dispatch(AgentRuntimeDaemonServiceRequestV1Schema.parse(
-          JSON.parse(Buffer.concat(chunks).toString())), {
+        const parsed = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString()));
+        const result = await snapshots.dispatch(parsed, {
           sessionId, runner, retainedAgent,
           invocationContext: { cwd: runtime.happyHomeDir, environment: {}, providerBindingActive: false },
           trackedSession: { trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid,
             startedBy: 'daemon', happySessionId: sessionId },
           isCurrent: async () => true,
         });
+        if (parsed.operation.kind === 'execution_run.snapshot.acquire_v1') await beforeSnapshotReply?.();
         response.writeHead(200, { 'content-type': 'application/json' });
         response.end(JSON.stringify(result));
       } catch (error) {
@@ -77,12 +79,21 @@ describe('Runner pinned Execution Run snapshot', () => {
       const resolve = createRunnerExecutionRunSnapshotResolver({ sessionId });
       // The mixed-Agent control uses the same transport, authority and registry.
       for (const localId of ['codex', 'claude']) {
+        processIdentity.mockClear();
         const resolution = await resolve({ kind: 'builtInAgent', agentId: 'claude' }, {
           kind: 'agent', identity: { pluginId: `happier.agent.${localId}`, localId },
         });
         expect(resolution.engineRegistry?.contributions.agents).toHaveLength(localId === 'claude' ? 1 : 2);
         await resolution.release?.();
+        // The intermediate endpoint check shares each retained source's authority observation.
+        expect(processIdentity).toHaveBeenCalledTimes(localId === 'claude' ? 4 : 6);
       }
+      beforeSnapshotReply = () => publishAgentRuntimeDaemonServiceAuthority({
+        path, happyHomeDir: runtime.happyHomeDir, publicReleaseRing,
+        sessionId, runner, retainedAgent, httpPort: address.port, capability: 'B'.repeat(43),
+      });
+      await expect(resolve({ kind: 'builtInAgent', agentId: 'claude' }))
+        .rejects.toMatchObject({ code: 'execution_run_contribution_snapshot_unavailable' });
     } finally {
       server.closeAllConnections();
       await new Promise<void>(resolve => server.close(() => resolve()));

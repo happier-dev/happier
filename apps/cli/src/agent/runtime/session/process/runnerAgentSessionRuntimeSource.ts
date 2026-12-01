@@ -787,6 +787,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
     publicReleaseRing: PublicReleaseRingId;
     authorityFilePath: string;
     expectedSessionId?: string;
+    expectedDaemonEndpoint?: Readonly<{ capability: string; httpPort: number }>;
     occurrenceId?: string;
     runtimeAuthority?: PluginRuntimeAuthoritySnapshotV1;
     bootstrapAgentDeclaration?: z.infer<typeof AgentRuntimeDaemonSessionDescriptorV1Schema>['agentDeclaration'];
@@ -801,7 +802,10 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                 ? { expectedSessionId: input.expectedSessionId }
                 : {}),
         });
-    if (!authority) return null;
+    if (!authority || (input.expectedDaemonEndpoint && (
+        authority.capability !== input.expectedDaemonEndpoint.capability
+        || authority.httpPort !== input.expectedDaemonEndpoint.httpPort
+    ))) return null;
     const requireRunnerSessionMarkerTrackingKey = async () => {
         const trackingKey = await findSessionMarkerTrackingKey({
             pid: authority.runner.pid,

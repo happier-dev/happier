@@ -5514,7 +5514,9 @@ registry. The daemon snapshot service serves profile declarations from the
 current plugin registry and reuses their validated projection while source
 custody matches. It checks custody on every acquisition, including withdrawal
 inside a serving registry. Each Run still holds and releases its own registry
-lease and provider preparation.
+lease and provider preparation. Each retained Agent source checks the acquiring
+daemon endpoint through its own authority read. The snapshot is released if
+that authority changed before the registry is ready.
 
 A retained provider-session handle proves which native session to resume, not that its state still exists. A definitive native resume rejection is classified by the Agent plugin; Codex's `thread/resume` application rejection for missing rollout state carries `AGENT_RESUME_PROVIDER_STATE_MISSING` through startup sanitization. The host resume owner records `execution_run_provider_state_missing`, and the lifecycle owner projects that retained Run as unavailable. Transient or unclassified failures remain indeterminate. Recovery never substitutes a fresh native thread for the requested identity.
 

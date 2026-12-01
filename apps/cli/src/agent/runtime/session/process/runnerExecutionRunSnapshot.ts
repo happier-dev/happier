@@ -109,14 +109,12 @@ export function createRunnerExecutionRunSnapshotResolver(input: Readonly<{ sessi
       if (result.kind !== 'execution_run.snapshot.released') return unavailable();
     };
     try {
-      const after = await readCurrentRunnerAgentRuntimeDaemonServiceAuthority({
-        happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing,
-        path, expectedSessionId: input.sessionId });
-      if (!after || after.capability !== current.capability || after.httpPort !== current.httpPort) return unavailable();
+      // Verify the originating endpoint as part of each source's compulsory
+      // authority read, before its retained Agent custody is opened.
       if (snapshot.agent) {
         source = await createRunnerAgentSessionRuntimeSource({
           happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing,
-          authorityFilePath: path, expectedSessionId: input.sessionId,
+          authorityFilePath: path, expectedSessionId: input.sessionId, expectedDaemonEndpoint: current,
           occurrenceId: snapshot.agent.descriptor.occurrenceId,
           runtimeAuthority: snapshot.agent.descriptor.runtimeAuthority,
           executionRunSnapshot: snapshot,
@@ -130,7 +128,7 @@ export function createRunnerExecutionRunSnapshotResolver(input: Readonly<{ sessi
       ))) {
         runnerSource = await createRunnerAgentSessionRuntimeSource({
           happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing,
-          authorityFilePath: path, expectedSessionId: input.sessionId,
+          authorityFilePath: path, expectedSessionId: input.sessionId, expectedDaemonEndpoint: current,
           occurrenceId: snapshot.runnerAgent.descriptor.occurrenceId,
           runtimeAuthority: snapshot.runnerAgent.descriptor.runtimeAuthority,
           executionRunSnapshot: { ...snapshot, agent: snapshot.runnerAgent },
