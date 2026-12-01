@@ -117,12 +117,16 @@ describe("human presence snapshot is not bounded by the inbound transport limit"
             createAdmittedPresenceSocketFixture({ id: `payload-socket-${index}`, accountId: account.id, sessionId: session.id }));
         const { io, emissions } = createFixtureIo(sockets);
         const presence = createSessionHumanPresenceService({ io });
+        const delegate = db.session;
+        const findUnique = delegate.findUnique.bind(delegate);
+        const pointReads = vi.spyOn(delegate, "findUnique").mockImplementation(findUnique);
         try {
             notifySessionHumanPresenceAccessChanged({ sessionId: session.id });
             // The full deduplicated observation must leave the process as one
             // replacement regardless of its byte size: the engine's inbound
             // maxHttpBufferSize is not an outbound presence ceiling.
             await expect.poll(() => snapshotPayloads(emissions).at(-1)?.viewers).toHaveLength(3);
+            expect(pointReads).toHaveBeenCalledTimes(1);
             const lastSnapshot = snapshotPayloads(emissions).at(-1)!;
             expect(lastSnapshot.sessionId).toBe(session.id);
             expect(lastSnapshot.viewers.map(value => value.account.accountId).sort())
@@ -135,6 +139,7 @@ describe("human presence snapshot is not bounded by the inbound transport limit"
             await new Promise(resolve => setTimeout(resolve, 300));
             expect(snapshotPayloads(emissions)).toHaveLength(convergedEmissionCount);
         } finally {
+            delegate.findUnique = findUnique;
             presence.close();
         }
     }, 30_000);

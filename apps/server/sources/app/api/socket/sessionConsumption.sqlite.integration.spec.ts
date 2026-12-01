@@ -24,6 +24,60 @@ describe("Session consumption through authenticated Socket.IO registration and S
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
+    it("admits a set of Session interests with one Session lookup", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const sessions = await Promise.all(Array.from({ length: 8 }, () => db.session.create({ data: {
+            accountId: owner.id, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain",
+        } })));
+        const ids = sessions.map(session => session.id);
+        const app = Fastify({ logger: false }) as unknown as AppFastify;
+        const stopSocket = startSocket(app);
+        await app.listen({ port: 0, host: "127.0.0.1" });
+        const address = app.server.address();
+        if (!address || typeof address === "string") throw new Error("Missing socket address");
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const client = connect(`http://127.0.0.1:${address.port}`, {
+            path: "/v1/updates", transports: ["websocket"], reconnection: false, autoConnect: false,
+            auth: { ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+                token, clientPurpose: "sync", clientType: "user-scoped" },
+        });
+        try {
+            await new Promise<void>((resolve, reject) => {
+                client.once("connect", resolve); client.once("connect_error", reject); client.connect();
+            });
+            await client.timeout(7_500).emitWithAck("ping");
+            const readSnapshot = sqliteStorage.withSqliteReadSnapshot;
+            let sessionReads = 0;
+            const observe = vi.spyOn(sqliteStorage, "withSqliteReadSnapshot").mockImplementation(
+                (read, options) => readSnapshot(tx => {
+                    const session = new Proxy(tx.session, {
+                        get(delegate, key) {
+                            if (key === "findUnique" || key === "findMany") {
+                                return (...args: unknown[]) => {
+                                    sessionReads += 1;
+                                    return Reflect.apply(Reflect.get(delegate, key), delegate, args);
+                                };
+                            }
+                            return Reflect.get(delegate, key);
+                        },
+                    });
+                    return read(new Proxy(tx, { get: (reader, key) => key === "session" ? session : Reflect.get(reader, key) }));
+                }, options),
+            );
+            try {
+                const ack = await client.timeout(7_500).emitWithAck("session-consumption-replace", {
+                    v: 1, liveSessionIds: [...ids, "missing"], durableSessionIds: [],
+                });
+                expect(SessionConsumptionReplaceAckV1Schema.parse(ack)).toMatchObject({ ok: true, liveSessionIds: ids });
+                expect(sessionReads).toBe(1);
+            } finally { observe.mockRestore(); }
+        } finally {
+            client.disconnect();
+            await stopSocket();
+            await app.close();
+        }
+    });
+
     it("sends latest-message consumers conversation bodies only for admitted Sessions", async () => {
         const [owner, stranger] = await Promise.all(Array.from({ length: 2 }, () => db.account.create({
             data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" },

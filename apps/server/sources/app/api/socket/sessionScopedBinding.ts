@@ -404,13 +404,13 @@ type MachineAccessLossSubscription = (
 
 /** Subscribe before `confirmSessionScopedMachineAccess`; release on disconnect. */
 export function watchSessionScopedMachineAccess(params: Readonly<{
-    socket: Pick<Socket, 'data'>;
+    socket: Pick<Socket, 'data' | 'connected'>;
     accountId: string;
     onMachineAccessLoss: MachineAccessLossSubscription;
 }>): () => void {
     const binding = readSessionScopedSocketBinding(params.socket);
     const machineId = binding?.proof === "machine-access-key" ? binding.machineId : null;
-    if (!machineId) return () => {};
+    if (!params.socket.connected || !machineId) return () => {};
     return params.onMachineAccessLoss(input => {
         if (input.accountId === params.accountId && input.machineId === machineId) {
             withdrawnSessionScopedMachineAccess.add(params.socket);

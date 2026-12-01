@@ -963,18 +963,19 @@ export function startSocket(app: Fastify): () => Promise<void> {
             });
         };
 
-        const rejectPostConnectAdmission = async (): Promise<void> => {
-            await releasePostConnectMachineOwnership().catch(() => {});
-            finalizeConnectConvergence("disconnect_before_ready");
-            socket.disconnect(true);
-        };
-
         // Session-scoped Machine access is admitted at the handshake and withdrawn by the access
         // owner's push; subscribe before the post-join confirmation read below.
         const releaseSessionScopedMachineAccessWatch = watchSessionScopedMachineAccess({
             socket, accountId: userId, onMachineAccessLoss: listener => eventRouter.onMachineAccessLoss(listener),
         });
         socket.once("disconnect", releaseSessionScopedMachineAccessWatch);
+        const rejectPostConnectAdmission = async (): Promise<void> => {
+            socket.off("disconnect", releaseSessionScopedMachineAccessWatch);
+            releaseSessionScopedMachineAccessWatch();
+            await releasePostConnectMachineOwnership().catch(() => {});
+            finalizeConnectConvergence("disconnect_before_ready");
+            socket.disconnect(true);
+        };
         try {
             await socket.join(getAccountRevocationSocketRoom(userId));
             if (socket.data.signInId) {

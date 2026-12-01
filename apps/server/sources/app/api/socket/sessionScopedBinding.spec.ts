@@ -33,8 +33,22 @@ import {
     isMachineBoundPublisherSocketForSession,
     resolveSessionScopedSocketBinding,
     resolveSocketResourceIdentity,
+    watchSessionScopedMachineAccess,
 } from "./sessionScopedBinding";
 import { getMachineBoundSessionSocketRoom, getSocketRooms } from "@/app/api/socketRooms";
+
+it("does not retain an access-loss listener for an already disconnected Session socket", () => {
+    const onMachineAccessLoss = vi.fn(() => () => {});
+    const release = watchSessionScopedMachineAccess({
+        socket: { connected: false, data: { sessionScopedBinding: {
+            proof: "machine-access-key", accountId: "u1", machineId: "m1", sessionId: "s1",
+        } } },
+        accountId: "u1",
+        onMachineAccessLoss,
+    });
+    release();
+    expect(onMachineAccessLoss).not.toHaveBeenCalled();
+});
 
 describe("resolveSessionScopedSocketBinding", () => {
     beforeEach(() => {

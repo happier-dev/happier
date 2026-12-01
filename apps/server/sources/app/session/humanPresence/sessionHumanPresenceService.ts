@@ -8,7 +8,7 @@ import { db } from "@/storage/db";
 import { inReadSnapshot } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1, resolveAccountDisplayLabelV1 } from "@/app/account/profile/accountDisplayProfile";
-import { resolveSessionAccessForOperation } from "@/app/session/access/sessionAccess";
+import { readSessionDeliveryAccessInTx, resolveSessionAccessForOperation } from "@/app/session/access/sessionAccess";
 import { buildSessionAccessWhere } from "@/app/session/access/sessionAccessWhere";
 import { readSessionAccessAuthenticationFromSocket } from "@/app/session/access/sessionAccessAuthentication";
 import { resolveDiscussionContextInTx, filterDiscussionsWithCurrentReadAccessInTx } from "@/app/discussions/access";
@@ -190,6 +190,8 @@ export function createSessionHumanPresenceService(input: Readonly<{
         const discussion = discussionId === undefined
             ? null
             : await readDiscussionRowInTx(db, { discussionId });
+        const sessionAccessRows = sessionId === undefined ? undefined
+            : await readSessionDeliveryAccessInTx(db, { sessionId, recipientAccountIds: accountIds, known: new Map() });
         for (const socket of sockets) {
             const authentication = readSessionAccessAuthenticationFromSocket(socket);
             if (discussionId !== undefined) {
@@ -203,11 +205,12 @@ export function createSessionHumanPresenceService(input: Readonly<{
                     discussionArchived: discussion.archivedAt !== null,
                 }).postMessages);
             } else {
-                const decision = await resolveSessionAccessForOperation(db, {
-                    accountId: socket.data.userId!, sessionId: sessionId!, authentication,
+                const row = sessionAccessRows?.get(socket.data.userId!);
+                const decision = row && await resolveSessionAccessForOperation(db, {
+                    accountId: socket.data.userId!, sessionId: sessionId!, row, authentication,
                 });
-                canReadBySocketId.set(socket.id, decision.status === "allowed" && decision.access.capabilities.readTranscript);
-                canTypeBySocketId.set(socket.id, decision.status === "allowed"
+                canReadBySocketId.set(socket.id, decision?.status === "allowed" && decision.access.capabilities.readTranscript);
+                canTypeBySocketId.set(socket.id, decision?.status === "allowed"
                     && decision.access.capabilities.submitAgentInput);
             }
         }

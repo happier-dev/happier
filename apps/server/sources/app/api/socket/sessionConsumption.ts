@@ -1,6 +1,6 @@
 import type { Socket } from "socket.io";
 import { SessionConsumptionReplaceV1Schema, type SessionConsumptionReplaceAckV1 } from "@happier-dev/protocol";
-import { resolveSessionAccessForOperation } from "@/app/session/access/sessionAccess";
+import { resolveSessionAccessDecisionsForSessionsInTx, resolveSessionAccessForOperation } from "@/app/session/access/sessionAccess";
 import { readSessionAccessAuthenticationFromSocket } from "@/app/session/access/sessionAccessAuthentication";
 import type { SessionTranscriptPublicationFields } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
@@ -225,20 +225,14 @@ export function registerSessionConsumptionSocketEvent(socket: Socket, admission:
             const requested = [...new Set([
                 ...parsed.data.liveSessionIds, ...parsed.data.durableSessionIds, ...parsed.data.latestMessageSessionIds ?? [],
             ])];
-            const authorize = async (tx: Tx, ids: readonly string[]) => {
-                const admitted: string[] = [];
-                for (const sessionId of ids) {
-                    const decision = await resolveSessionAccessForOperation(tx, {
-                        accountId, sessionId, capability: "readTranscript",
-                        authentication: readSessionAccessAuthenticationFromSocket(socket),
-                    });
-                    if (decision.status === "allowed") admitted.push(sessionId);
-                }
-                return admitted;
-            };
-            const admitted = new Set(await captureReadSnapshot(
-                tx => authorize(tx, requested),
-            ));
+            const decisions = await captureReadSnapshot(tx => resolveSessionAccessDecisionsForSessionsInTx(tx, {
+                accountId, sessionIds: requested, capability: "readTranscript",
+                authentication: readSessionAccessAuthenticationFromSocket(socket),
+            }));
+            const admitted = new Set<string>();
+            for (const [sessionId, decision] of decisions) {
+                if (decision.status === "allowed") admitted.add(sessionId);
+            }
             if (!socket.connected || !isUiConsumptionSocket(socket.data) || socket.data.userId !== accountId) {
                 reply({ ok: false, error: "not_allowed" });
                 return;

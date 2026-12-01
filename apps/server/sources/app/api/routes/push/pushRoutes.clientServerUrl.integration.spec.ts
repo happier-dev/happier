@@ -97,7 +97,7 @@ describe("pushRoutes (clientServerUrl) (integration)", () => {
         eventRouter.setIo({ to: () => ({ emit() {}, disconnectSockets() {} }), in: (room) => ({ fetchSockets: async () => {
             if (unavailable) throw new Error('adapter unavailable');
             return room === `user-scoped:${account.id}`
-                ? [{ id: 'focus', data: { clientType: 'user-scoped', clientPurpose: 'sync', uiFocus: { computer: true, focused } } }]
+                ? [{ id: 'focus', data: { userId: account.id, clientType: 'user-scoped', clientPurpose: 'sync', uiFocus: { computer: true, focused } } }]
                 : [];
         } }) });
         const read = (optIn = true) => app.inject({ method: 'GET', headers,
