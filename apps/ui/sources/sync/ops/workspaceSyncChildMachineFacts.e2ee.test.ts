@@ -90,7 +90,7 @@ describe('workspace Sync E2EE managed child facts', () => {
                 content: snapshot, recipients: sealed.recipients, recipientAccountId: 'owner',
             }),
         };
-        harness.answer(serverId, '/v1/machines?includeRevoked=true', { body: [{
+        harness.answer(serverId, '/v1/machines?includeRevoked=true&daemonStateScope=active', { body: [{
             id: 'child', installationId: 'child-installation', devcontainerChild: projection,
             revokedAt: null, replacedByMachineId: null,
         }] });
@@ -106,7 +106,7 @@ describe('workspace Sync E2EE managed child facts', () => {
             expect(resolveWorkspaceSyncTransportAddress({
                 namespace: { serverId, machineId: 'child', rootPath: '/work/child' },
                 childMachines: fact ? [fact] : [],
-            })).toEqual({ ok: true, address: { machineId: 'parent', installationId: 'parent-installation' } });
+            })).toEqual({ ok: true, address: { machineId: 'child', installationId: 'child-installation' } });
         } finally {
             account.dispose();
         }

@@ -25,6 +25,7 @@ describe('selected Machine reads through the real Home admission owner', () => {
         const foreign = await db.account.create({ data: { publicKey: null, encryptionMode: 'e2ee' } });
         const ids = Array.from({ length: 3 }, () => randomUUID());
         await db.machine.createMany({ data: ids.map((id, index) => ({ id, accountId: owner.id, metadata: 'opaque-encrypted-content',
+            active: false, daemonState: 'opaque-daemon-state', daemonStateVersion: 7,
             ...(index === 2 ? { kind: 'ephemeral_session_runner' as const } : {}) })) });
         const app = createAuthenticatedTestApp();
         machinesRoutes(app);
@@ -84,21 +85,30 @@ describe('selected Machine reads through the real Home admission owner', () => {
             await flushHookEffects();
             const beforeCensus = homes.requests.filter(request => request.path === '/v1/machines').length;
             gateCensus = true;
-            const census = () => fetchMachineRows({ credentials: second.credentials, request: second.request,
-                readTransport: second.readTransport });
+            const census = (daemonStateScope?: 'active') => fetchMachineRows({ credentials: second.credentials, request: second.request,
+                readTransport: second.readTransport, daemonStateScope });
             const ordinary = Promise.all([census(), census()]);
             pending.push(ordinary);
             await censusEntered.promise;
             const fresh = fetchMachineRows({ credentials: second.credentials, request: second.request,
                 readTransport: second.readTransport, fresh: true });
             pending.push(fresh);
+            const compact = census('active');
+            pending.push(compact);
             await flushHookEffects();
-            expect(homes.requests.filter(request => request.path === '/v1/machines').length - beforeCensus).toBe(2);
+            expect(homes.requests.filter(request => request.path === '/v1/machines').length - beforeCensus).toBe(3);
             gateCensus = false;
             censusRelease.resolve();
             for (const rows of [...await ordinary, await fresh]) {
                 expect(rows.map(row => row.id).sort()).toEqual(ids.slice(0, 2).sort());
+                expect(rows).toEqual(expect.arrayContaining(ids.slice(0, 2).map(id => expect.objectContaining({
+                    id, daemonState: 'opaque-daemon-state', daemonStateVersion: 7,
+                }))));
             }
+            expect(await compact).toEqual(expect.arrayContaining(ids.slice(0, 2).map(id => expect.objectContaining({
+                id, active: false, metadata: 'opaque-encrypted-content', daemonState: null, daemonStateVersion: 7,
+            }))));
+            expect(admitted.get(ids[1]!)).toMatchObject({ daemonState: 'opaque-daemon-state', daemonStateVersion: 7 });
             await db.machine.update({ where: { id: ids[1]! }, data: { metadata: 'new-key-context', metadataVersion: 2, revokedAt: new Date(1234) } });
             const refreshed = await readMachineRows({ readTransport: second.readTransport, machineIds: [ids[1]!] });
             expect(refreshed.get(ids[1]!)).toMatchObject({ metadataVersion: 2, revokedAt: 1234 });

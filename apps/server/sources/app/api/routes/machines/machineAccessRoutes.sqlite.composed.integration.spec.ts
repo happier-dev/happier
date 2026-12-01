@@ -737,7 +737,7 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
         const machine = await db.machine.create({ data: {
             id: `machine-${randomUUID()}`, accountId: owner.id,
             metadata: predecessorMetadata, metadataVersion: 5,
-            daemonState: predecessorState, daemonStateVersion: 7,
+            daemonState: predecessorState, daemonStateVersion: 7, active: false,
             dataEncryptionKey: envelopeState === 'absent' ? null : new Uint8Array([0, 1, 2]),
             installationId: `installation-${randomUUID()}`,
         } });
@@ -751,9 +751,10 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
             expect(before.json()).toMatchObject({ kind: 'refused' });
             if (envelopeState === 'absent') {
                 const censusHeaders = { ...headers(owner.id), accept: MACHINE_PRESENCE_EVENTS_PROJECTION_V1 };
-                const discovery = await app.inject({ method: 'GET', url: '/v1/machines?includeRevoked=true', headers: censusHeaders });
+                const discovery = await app.inject({ method: 'GET', url: '/v1/machines?includeRevoked=true&daemonStateScope=active', headers: censusHeaders });
+                expect(discovery.statusCode).toBe(200);
                 expect(discovery.json()).toEqual(expect.arrayContaining([expect.objectContaining({ id: machine.id,
-                    recipientWorkPending: true, recipientWorkCursor: expect.any(Number) })]));
+                    active: false, daemonState: predecessorState, recipientWorkPending: true, recipientWorkCursor: expect.any(Number) })]));
                 expect(discovery.headers.etag).toBeUndefined();
                 const selected = await app.inject({ method: 'POST', url: '/v1/machines/read-batch', headers: headers(owner.id),
                     payload: { machineIds: [machine.id] } });

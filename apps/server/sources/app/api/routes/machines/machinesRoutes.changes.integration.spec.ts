@@ -121,6 +121,73 @@ describe("machinesRoutes (AccountChange integration)", () => {
         });
     });
 
+    it("compacts offline state on the opted-in roster without changing exact reads or incumbent clients", async () => {
+        const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+        const key = tweetnacl.randomBytes(tweetnacl.secretbox.keyLength);
+        const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ dataKey: key,
+            recipientPublicKey: account.contentPublicKey!, randomBytes: tweetnacl.randomBytes });
+        const activeAt = new Date("2026-12-01T10:00:00Z");
+        const seal = (bytes: number) => {
+            const nonce = tweetnacl.randomBytes(tweetnacl.secretbox.nonceLength);
+            return Buffer.concat([nonce, tweetnacl.secretbox(new Uint8Array(bytes - nonce.length - tweetnacl.secretbox.overheadLength), nonce, key)])
+                .toString("base64");
+        };
+        const content = { accountId: account.id, metadata: seal(828), dataEncryptionKey,
+            lastActiveAt: activeAt, daemonStateVersion: 7 };
+        await db.machine.createMany({ data: [
+            ...Array.from({ length: 18 }, (_, i) => ({ ...content, id: `online-${i}`, active: true,
+                daemonState: seal(7185) })),
+            ...Array.from({ length: 497 }, (_, i) => ({ ...content, id: `offline-${i}`, active: false,
+                daemonState: seal(2442) })),
+        ] });
+
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const headers = { "x-test-user-id": account.id, accept: MACHINE_PRESENCE_EVENTS_PROJECTION_V1 };
+            const url = "/v1/machines?includeRevoked=true&revokedProjection=compact";
+            const compactUrl = `${url}&daemonStateScope=active`;
+            const full = await app.inject({ method: "GET", url, headers });
+            const compact = await app.inject({ method: "GET", url: compactUrl, headers });
+            expect(full.statusCode).toBe(200);
+            expect(compact.statusCode).toBe(200);
+            const fullRows = (full.json() as unknown[]).map(row => MachinePublishedRowWireV1Schema.parse(row));
+            expect(fullRows).toHaveLength(515);
+            const stateBytes = fullRows.reduce((bytes, row) => bytes + Buffer.byteLength(row.daemonState ?? ""), 0);
+            const saved = Buffer.byteLength(full.body) - Buffer.byteLength(compact.body);
+            expect(saved).toBeGreaterThan(1_600_000);
+            expect(saved / stateBytes).toBeCloseTo(0.90, 2);
+            console.info("Offline daemon state fixture bytes", {
+                full: Buffer.byteLength(full.body), compact: Buffer.byteLength(compact.body), stateBytes, saved,
+            });
+            expect(compact.json()).toEqual(fullRows.map(row => row.active ? row : { ...row, daemonState: null }));
+            const offline = fullRows.find(row => row.id === "offline-0")!;
+            expect(offline).toMatchObject({ active: false, activeAt: activeAt.getTime(), daemonStateVersion: 7,
+                daemonState: expect.any(String), metadata: content.metadata });
+
+            const conditional = (path: string, etag: string) => app.inject({ method: "GET", url: path,
+                headers: { ...headers, "if-none-match": etag } });
+            expect(compact.headers.etag).toEqual(expect.any(String));
+            expect((await conditional(compactUrl, compact.headers.etag!)).statusCode).toBe(304);
+            expect((await conditional(url, compact.headers.etag!)).statusCode).toBe(200);
+            expect((await conditional(compactUrl, full.headers.etag!)).statusCode).toBe(200);
+
+            const exact = await app.inject({ method: "GET", url: "/v1/machines/offline-0?daemonStateScope=active", headers });
+            expect(exact.statusCode).toBe(200);
+            expect(exact.json()).toEqual({ machine: offline });
+            const batch = await app.inject({ method: "POST", url: "/v1/machines/read-batch?daemonStateScope=active", headers,
+                payload: { machineIds: ["offline-0"] } });
+            expect(batch.statusCode).toBe(200);
+            expect(MachineReadBatchResponseV1Schema.parse(batch.json()).results).toEqual([
+                { machineId: "offline-0", status: "found", machine: offline },
+            ]);
+
+            await db.machine.update({ where: { id: "offline-0" }, data: { active: true } });
+            const reconnected = await conditional(compactUrl, compact.headers.etag!);
+            expect(reconnected.statusCode).toBe(200);
+            expect(reconnected.json()).toContainEqual(expect.objectContaining({ id: offline.id, active: true,
+                daemonState: offline.daemonState, daemonStateVersion: offline.daemonStateVersion }));
+        });
+    });
+
     it("marks machine create once and emits new-machine + update-machine using the same cursor", async () => {
         const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
         // Observe transport publication without replacing cursor allocation or event builders.

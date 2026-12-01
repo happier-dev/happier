@@ -166,10 +166,12 @@ export async function readMachineCensus(params: Readonly<{
     fresh?: boolean;
     validator?: string;
     compactRevoked?: true;
+    daemonStateScope?: 'active';
 }>): Promise<MachineCensus> {
-    const path = params.compactRevoked
-        ? '/v1/machines?includeRevoked=true&revokedProjection=compact'
-        : '/v1/machines?includeRevoked=true';
+    const query = new URLSearchParams({ includeRevoked: 'true' });
+    if (params.compactRevoked) query.set('revokedProjection', 'compact');
+    if (params.daemonStateScope) query.set('daemonStateScope', params.daemonStateScope);
+    const path = `/v1/machines?${query}`;
     const consume = async (response: Response): Promise<MachineCensus> => {
         if (response.status === 304 && params.validator) return { rows: null, validator: params.validator };
         assertMachineReadResponse(response);
@@ -205,7 +207,7 @@ export function readTeamSharedMachineRows(params: Readonly<{
     scope: ServerAccountScope; sharedWithTeamId: string; signal?: AbortSignal;
 }>): Promise<HomeDomainResult<readonly MachinePublishedRowV1[]>> {
     return requestHomeDomain({ scope: params.scope,
-        path: `/v1/machines?sharedWithTeamId=${encodeURIComponent(params.sharedWithTeamId)}`,
+        path: `/v1/machines?sharedWithTeamId=${encodeURIComponent(params.sharedWithTeamId)}&daemonStateScope=active`,
         method: 'GET', input: undefined, schema: z.array(MachinePublishedRowWireV1Schema),
         effect: 'read', signal: params.signal });
 }

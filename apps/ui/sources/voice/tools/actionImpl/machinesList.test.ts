@@ -78,7 +78,9 @@ it('uses the selected Team server list rather than the retained Machine inventor
     account.request.mockImplementation(async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
         if (url.pathname === '/v1/machines' && url.searchParams.get('sharedWithTeamId') === 'selected-team') {
-            return Response.json([{ ...createPlainMachineRowFixture({ id: 'team-machine', accountId }), sharedWithTeamScope: 'group' }]);
+            expect(url.searchParams.get('daemonStateScope')).toBe('active');
+            return Response.json([{ ...createPlainMachineRowFixture({ id: 'team-machine', accountId }), active: false,
+                daemonState: null, daemonStateVersion: 7, sharedWithTeamScope: 'group' }]);
         }
         return request(input, init);
     });

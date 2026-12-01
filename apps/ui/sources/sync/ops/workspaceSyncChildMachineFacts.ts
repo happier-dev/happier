@@ -14,6 +14,7 @@ export async function readUiWorkspaceSyncChildMachineFacts(account: LazyActionAc
 }>> {
     account.assertCurrent();
     const machines = await withActionAccountRequestSignal(account, signal, ownedSignal => fetchMachineRows({ credentials: account.credentials,
+        daemonStateScope: 'active',
         readTransport: account.readTransport, signal: ownedSignal,
         request: (path, init) => account.request(path, { ...init, signal: ownedSignal }) }));
     account.assertCurrent();

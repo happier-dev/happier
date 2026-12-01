@@ -127,7 +127,7 @@ export function isMachineRowOwnedBy(machine: Pick<FetchedMachineRow, 'access'>, 
 }
 
 /** The Account conversion census includes offline Machines and excludes revoked and replaced rows. */
-export async function fetchLiveOwnedMachineRows(params: Parameters<typeof fetchMachineRows>[0] & Readonly<{
+export async function fetchLiveOwnedMachineRows(params: Omit<MachineCensusRequest, 'daemonStateScope'> & Readonly<{
     accountId: string;
 }>): Promise<readonly FetchedMachineRow[]> {
     return (await fetchMachineRows(params)).filter(row =>
@@ -141,6 +141,8 @@ type MachineCensusRequest = Readonly<{
     signal?: AbortSignal;
     fresh?: boolean;
     compactRevoked?: true;
+    /** Inventory callers that use presence and identity but never open offline state. */
+    daemonStateScope?: 'active';
 }>;
 
 export async function fetchMachineRows(params: MachineCensusRequest): Promise<readonly FetchedMachineRow[]> {
@@ -156,7 +158,7 @@ function fetchMachineCensus(params: MachineCensusRequest, validator?: string) {
             serverFetch(path, init, { includeAuth: false }));
     // Sync also supplies retained Session/recent-path replacement identity. The
     // visible Machine selectors still exclude revoked rows from discovery.
-    return readMachineCensus({ request, readTransport: params.readTransport, signal: params.signal, fresh: params.fresh, compactRevoked: params.compactRevoked, validator,
+    return readMachineCensus({ request, readTransport: params.readTransport, signal: params.signal, fresh: params.fresh, compactRevoked: params.compactRevoked, daemonStateScope: params.daemonStateScope, validator,
         headers: {
             'Authorization': `Bearer ${params.credentials.token}`,
             'Content-Type': 'application/json',

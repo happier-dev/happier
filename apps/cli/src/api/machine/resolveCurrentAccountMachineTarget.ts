@@ -117,8 +117,12 @@ export async function listCurrentAccountMachines(params: Readonly<{
       ...(params.signal ? { signal: params.signal } : {}),
     }) : { Authorization: `Bearer ${params.token}` };
     if (!headers) throw new Error('Requester Machine inventory authority is unavailable');
+    const compactOffline = !params.authorization && demandedIds === undefined && params.projection !== 'hostFacts';
     const config = {
-      ...(params.sharedWithTeamId ? { params: { sharedWithTeamId: params.sharedWithTeamId } } : {}),
+      ...(params.sharedWithTeamId || compactOffline ? { params: {
+        ...(params.sharedWithTeamId ? { sharedWithTeamId: params.sharedWithTeamId } : {}),
+        ...(compactOffline ? { daemonStateScope: 'active' } : {}),
+      } } : {}),
       headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...headers,
         ...(params.projection === 'hostFacts' ? { Accept: 'application/json;happier-machine-projection=host-facts' } : {}) },
       timeout: 20_000,

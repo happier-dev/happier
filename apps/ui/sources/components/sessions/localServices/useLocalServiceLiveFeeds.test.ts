@@ -80,7 +80,7 @@ describe('Project Services source feed plus actual native binding', () => {
 
   it('shares canonical controller demand and current Action publication for an admitted Project Home alias', async () => {
     home = await createPlainArtifactHomeFixture('https://project-services-alias.test', { handleRequest: async path =>
-      path === '/v1/machines?includeRevoked=true' ? Response.json([{ id: 'source', revokedAt: null, replacedByMachineId: null }]) : null });
+      path === '/v1/machines?includeRevoked=true&daemonStateScope=active' ? Response.json([{ id: 'source', revokedAt: null, replacedByMachineId: null }]) : null });
     const { setServerProfileIdentityForUrl, resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { resolveAuthCredentialsScopeKey } = await import('@/auth/storage/resolveAuthCredentialsScopeKey');
@@ -168,7 +168,7 @@ describe('Project Services source feed plus actual native binding', () => {
     const census = createDeferred<Response>();
     const machineRows = () => Response.json([{ id: 'source', revokedAt: null, replacedByMachineId: null }]);
     home = await createPlainArtifactHomeFixture('https://project-services-external-start.test', { handleRequest: async path => {
-      if (path !== '/v1/machines?includeRevoked=true') return null;
+      if (path !== '/v1/machines?includeRevoked=true&daemonStateScope=active') return null;
       censusReads++;
       return holdCensus ? census.promise : machineRows();
     } });
@@ -351,7 +351,7 @@ describe('Project Services source feed plus actual native binding', () => {
   });
   it.each([false, true])('isolates failed candidate reads from present SOURCE custody, while absence requires the full census (present=%s)', async hostPresent => {
     home = await createPlainArtifactHomeFixture('https://project-services-copy-binding.test', { handleRequest: async path =>
-      path === '/v1/machines?includeRevoked=true' ? new Response(JSON.stringify(
+      path === '/v1/machines?includeRevoked=true&daemonStateScope=active' ? new Response(JSON.stringify(
         ['source', 'worker', 'paused-worker'].map(id => ({ id, revokedAt: null, replacedByMachineId: null })),
       )) : null });
     const serverId = home.home.id;
@@ -462,7 +462,7 @@ describe('Project Services source feed plus actual native binding', () => {
         : { protocolVersion: 1, snapshot: { v: 1, machineId, generatedAt: 1, refreshState: 'idle', entries: [], diagnostics: [] } });
     let censusReads = 0;
     home = await createPlainArtifactHomeFixture('https://project-services-first-binding.test', { handleRequest: async path => {
-      if (path !== '/v1/machines?includeRevoked=true') return null;
+      if (path !== '/v1/machines?includeRevoked=true&daemonStateScope=active') return null;
       if (++censusReads > 1) return new Promise<Response>(() => {});
       return new Response(JSON.stringify([{ id: 'source', revokedAt: null, replacedByMachineId: null }]));
     } });
@@ -527,7 +527,7 @@ describe('Project Services source feed plus actual native binding', () => {
     let censusReads = 0;
     home = await createPlainArtifactHomeFixture('https://project-services-census-recovery.test', { handleRequest: async path => {
       if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 0 });
-      if (path !== '/v1/machines?includeRevoked=true') return null;
+      if (path !== '/v1/machines?includeRevoked=true&daemonStateScope=active') return null;
       censusReads++;
       return censusAvailable ? Response.json([{ id: 'source', revokedAt: null, replacedByMachineId: null }])
         : new Response('', { status: 503 });
@@ -636,7 +636,7 @@ describe('Project Services source feed plus actual native binding', () => {
     let sourceRevoked = false;
     home = await createPlainArtifactHomeFixture('https://project-services-feed.test', { handleRequest: async path => {
       if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 0 });
-      if (path === '/v1/machines?includeRevoked=true') return new Response(JSON.stringify([{ id: 'source', installationId: 'child-installation',
+      if (path === '/v1/machines?includeRevoked=true&daemonStateScope=active') return new Response(JSON.stringify([{ id: 'source', installationId: 'child-installation',
         devcontainerChild: childProjection, revokedAt: sourceRevoked ? 1 : null, replacedByMachineId: null },
         { id: 'worker', installationId: 'worker-installation', revokedAt: null, replacedByMachineId: null },
         { id: 'parent', installationId: 'parent-installation', revokedAt: null, replacedByMachineId: null }]));
@@ -784,7 +784,7 @@ describe('Project Services source feed plus actual native binding', () => {
   it("keeps launcher subscriptions intact across unrelated project-row edits and emits zero fetchMachineRows requests per service status tick", async () => {
     let censusReads = 0;
     home = await createPlainArtifactHomeFixture("https://project-services-stability.test", { handleRequest: async path => {
-      if (path !== "/v1/machines?includeRevoked=true") return null;
+      if (path !== "/v1/machines?includeRevoked=true&daemonStateScope=active") return null;
       censusReads += 1;
       return new Response(JSON.stringify([{ id: "source", revokedAt: null, replacedByMachineId: null }]));
     } });

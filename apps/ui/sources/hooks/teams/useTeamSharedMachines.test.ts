@@ -21,8 +21,8 @@ it('loads selected-Team Machine pages without replacing the Account inventory an
     const serverId = await home.addHome({ name: 'Selected Home', serverUrl: 'https://team-machines.example', accountId: 'reader' });
     const retained = createMachineFixture({ id: 'unrelated-personal' });
     storage.setState({ machineListByServerId: { [serverId]: [retained] } });
-    const path = '/v1/machines?sharedWithTeamId=selected-team';
-    const otherPath = '/v1/machines?sharedWithTeamId=other-team';
+    const path = '/v1/machines?sharedWithTeamId=selected-team&daemonStateScope=active';
+    const otherPath = '/v1/machines?sharedWithTeamId=other-team&daemonStateScope=active';
     const row = { ...createPlainMachineRowFixture({ id: 'team-machine', accountId: 'reader' }), sharedWithTeamScope: 'group' };
     home.answer(serverId, path, { body: [row] });
     home.answer(serverId, otherPath, { body: [] });
@@ -53,7 +53,7 @@ it('loads selected-Team Machine pages without replacing the Account inventory an
 it('keeps a previously opened Team Machine list visible through a held reread', async () => {
     const { useTeamSharedMachines } = await import('./useTeamSharedMachines');
     const serverId = await home.addHome({ name: 'Machine Home', serverUrl: 'https://team-machines-remount.example', accountId: 'reader' });
-    const path = '/v1/machines?sharedWithTeamId=selected-team';
+    const path = '/v1/machines?sharedWithTeamId=selected-team&daemonStateScope=active';
     const row = { ...createPlainMachineRowFixture({ id: 'team-machine', accountId: 'reader' }), sharedWithTeamScope: 'group' };
     home.answer(serverId, path, { body: [row] });
     const read = () => useTeamSharedMachines({ scope: { serverId, accountId: 'reader' },
@@ -99,7 +99,7 @@ it('honors the existing Machine list Action policy before reaching the native Te
     const { useTeamSharedMachines } = await import('./useTeamSharedMachines');
     const serverId = await home.addHome({ name: 'Action Home', serverUrl: 'https://machine-action.example', accountId: 'reader' });
     await home.setActionPolicy(serverId, 'machines.list', 'ui', 'off');
-    const path = '/v1/machines?sharedWithTeamId=selected-team';
+    const path = '/v1/machines?sharedWithTeamId=selected-team&daemonStateScope=active';
     home.answer(serverId, path, { body: [] });
     const screen = await renderHook(() => useTeamSharedMachines({ scope: { serverId, accountId: 'reader' },
         address: { serverId, teamId: 'selected-team' }, enabled: true }));

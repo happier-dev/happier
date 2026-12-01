@@ -326,6 +326,7 @@ describe('resolveCurrentAccountMachineTarget', () => {
     expect(boundaries.axiosGet).toHaveBeenCalledWith(
       'https://api.example.test/v1/machines',
       expect.objectContaining({
+        params: { daemonStateScope: 'active' },
         headers: expect.objectContaining({
           Authorization: 'Bearer token-1',
           'X-Happier-Account-Content': 'current',

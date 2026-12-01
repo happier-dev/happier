@@ -16464,6 +16464,20 @@ continue to return full admitted rows. Visible historical labels use the
 exact batch read, and subsequent compact censuses can retain already-opened
 content for the same admitted revision.
 
+## Active daemon-state Machine roster (unreleased 0.3)
+
+Roster readers that use identity, metadata or presence can request
+`GET /v1/machines?daemonStateScope=active`. The Home returns `daemonState: null`
+for inactive rows with no pending recipient repair. It keeps both content
+revisions, metadata, access and presence. Revoked compaction, when requested,
+can still omit the field entirely. A weak census ETag is scoped to the requested
+representation. Pending repair still requires a full `200` response.
+
+The legacy query and exact singleton and batch reads continue to deliver admitted
+content. Older Homes ignore the new selection and may return offline bodies.
+Readers that open offline state use the full census or the exact reads, including
+when they need to distinguish genuine null state from a roster projection.
+
 ## Individual device sign-ins (unreleased 0.3)
 
 Same-ID terminal re-pair is explicit. The existing Machine installation signs the

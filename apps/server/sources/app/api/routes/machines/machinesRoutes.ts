@@ -957,6 +957,7 @@ export function machinesRoutes(app: Fastify) {
         schema: {
             querystring: z.object({ includeRevoked: z.optional(z.enum(['true', 'false'])),
                 revokedProjection: z.optional(z.literal('compact')),
+                daemonStateScope: z.optional(z.literal('active')),
                 sharedWithTeamId: z.optional(z.string().check(z.minLength(1))) }),
         },
         config: {
@@ -1025,7 +1026,10 @@ export function machinesRoutes(app: Fastify) {
             return;
         }
 
-        const rows = accessible.map(({ machine, projection }) => ({ ...projection,
+        const daemonStateScope = request.query.daemonStateScope;
+        const rows = accessible.map(({ machine, projection, recipientWorkPending }) => ({ ...projection,
+            ...(daemonStateScope === 'active' && !machine.active && !recipientWorkPending && 'daemonState' in projection
+                ? { daemonState: null } : {}),
             ...(sharedWithTeamScopes?.has(machine.id) ? { sharedWithTeamScope: sharedWithTeamScopes.get(machine.id) } : {}),
         }));
         // The present-user census also drives retries of pending key repair.
@@ -1034,6 +1038,7 @@ export function machinesRoutes(app: Fastify) {
         if (!isApiTokenCaller && projection !== 'hostFacts' && !hasPendingKeyRepair
             && request.headers.accept === MACHINE_PRESENCE_EVENTS_PROJECTION_V1) {
             const hash = createHash('sha256').update(JSON.stringify([userId, includeRevokedOwned, request.query.sharedWithTeamId]));
+            if (daemonStateScope) hash.update(JSON.stringify({ daemonStateScope }));
             // The ordinary heartbeat only moves activeAt and census order. Keep
             // presence transitions and the admitted access projection in the validator.
             for (const { activeAt: _heartbeat, ...row } of rows.toSorted((a, b) => a.id.localeCompare(b.id))) {

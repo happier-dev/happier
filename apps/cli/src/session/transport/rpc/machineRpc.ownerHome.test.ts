@@ -55,7 +55,7 @@ async function createHome(ownerToken: string | null, installationPublicKey?: str
         contentKeyFingerprint: null, updatedAt: 1 }));
     } else if (request.url === '/v1/account/encryption') {
       response.end(JSON.stringify({ mode: accountMode, updatedAt: 1 }));
-    } else if (request.url === '/v1/machines?includeRevoked=true') {
+    } else if (request.url === '/v1/machines?includeRevoked=true&daemonStateScope=active') {
       response.end(JSON.stringify([{ id: 'old', replacedByMachineId: 'current' }, { id: 'current' }]));
     } else if (request.url === '/v1/machines/old' || request.url === '/v1/machines/current') {
       response.end(JSON.stringify({ machine: { id: request.url.endsWith('/old') ? 'old' : 'current',
@@ -297,7 +297,7 @@ describe('Machine RPC replacement Home custody', () => {
     expect(focused.requests).toEqual([]);
     expect(focused.socketTokens).toEqual([]);
     expect(result).toEqual({ status: 'running' });
-    expect(owner.requests).toEqual(['/v1/machines/old', '/v1/machines?includeRevoked=true', '/v1/machines/current']
+    expect(owner.requests).toEqual(['/v1/machines/old', '/v1/machines?includeRevoked=true&daemonStateScope=active', '/v1/machines/current']
       .map(path => ({ path, authorization: `Bearer ${credentials.token}` })));
     expect(owner.calls).toEqual(['old:status', 'current:status']);
     expect(owner.socketTokens).toEqual([credentials.token, credentials.token]);
