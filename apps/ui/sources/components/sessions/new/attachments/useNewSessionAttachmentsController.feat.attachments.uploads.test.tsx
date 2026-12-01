@@ -882,7 +882,7 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         await hook.unmount();
     });
 
-    it('fails closed when a semantic Composer document cannot capture its snapshot', async () => {
+    it('reports a typed failure when a semantic Composer document cannot capture its snapshot', async () => {
         const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
         const handleCreateSession = vi.fn();
         const composerAttachment = {
@@ -918,6 +918,42 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
 
         expect(captureSubmissionSnapshot).toHaveBeenCalledWith(undefined);
         expect(handleCreateSession).not.toHaveBeenCalled();
+        const details = modalAlertSpy.mock.lastCall?.[2]?.find((button: { quiet?: boolean }) => button.quiet);
+        expect(details).toBeDefined();
+        details.onPress();
+        expect(modalAlertSpy.mock.lastCall?.[1]).toContain('composer_submission_unavailable');
+        await hook.unmount();
+    });
+
+    it('admits a seeded draft when only its plugin presentation refreshes', async () => {
+        const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
+        const handleCreateSession = vi.fn<(options?: HandleCreateSessionOptions) => void>();
+        const promptStore = createNewSessionPromptStore('Investigate the captured database request');
+        const canSubmitRef = { current: true };
+        let phase: 'idle' | 'ready' = 'idle';
+        const hook = await renderHook(() => {
+            const composerDocument = useNewSessionComposerDocument({
+                scopeKey: 'investigation', promptStore, persistedAttachments: [],
+                composerAttachmentEntriesById: {}, canSubmitRef, isSubmitting: false,
+                composerPluginProjection: { machineId: 'machine-a', serverId: 'server-a', phase, inputs: null },
+            });
+            return useNewSessionAttachmentsController({
+                composerDocument, isCreating: false, promptStore, handleCreateSession,
+                selectedProfileId: null, targetServerId: 'server-a', selectedMachineId: 'machine-a',
+            });
+        });
+        const send = hook.getCurrent().handleSend;
+        phase = 'ready';
+        await hook.rerender();
+        await act(async () => {
+            send();
+            await flushHookEffects({ cycles: 1, turns: 1 });
+        });
+        const submitted = handleCreateSession.mock.lastCall?.[0];
+        expect(submitted?.inputTextOverride).toBe(promptStore.getPrompt());
+        expect(modalAlertSpy).not.toHaveBeenCalled();
+        await act(async () => { submitted?.onAfterCreatedSettled?.({ status: 'accepted', sessionId: 'started' }); });
+        expect(promptStore.getPrompt()).toBe('');
         await hook.unmount();
     });
 

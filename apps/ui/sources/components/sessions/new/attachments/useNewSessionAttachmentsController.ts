@@ -7,6 +7,7 @@ import { resolveReviewCommentDraftAnchorsForPrompt } from '@/components/sessions
 import { createAttachmentActionChip } from '@/components/sessions/agentInput/sessionActions/createAttachmentActionChip';
 import { RawIngressStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { ReviewCommentDraftMessageV1Schema } from '@happier-dev/protocol/messages/structured/reviewCommentsV1';
+import { composerRefsV1Equal } from '@happier-dev/protocol/plugins/ui/composerRef';
 
 import type {
     AgentInputAttachmentsRowItem,
@@ -50,6 +51,7 @@ import { normalizeReviewCommentDrafts } from '@/sync/domains/input/reviewComment
 import { useWorkspaceReviewCommentsDrafts } from '@/sync/domains/state/storage';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { admitRunnerAttachmentSource } from '@/sync/domains/ephemeralRunner/runnerAttachmentSourceAdmission';
 
 import {
@@ -64,6 +66,10 @@ import { useNewSessionHostSpawnExecutor } from '@/components/sessions/new/naviga
 type NewSessionAgentInputSendOptions = AgentInputSendOptions;
 
 type HandleCreateSession = (opts?: HandleCreateSessionOptions) => void;
+
+function showComposerSubmissionUnavailable(): void {
+    alertActionFailure({ code: 'composer_submission_unavailable', reason: t('newSession.failedToStart') });
+}
 
 function buildDetachedComposerSnapshotMetaOverrides(input: Readonly<{
     snapshot: ComposerSubmissionSnapshot;
@@ -303,6 +309,8 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         discardReviewCommentDrafts,
     ]);
 
+    const latestParamsRef = React.useRef(params);
+    latestParamsRef.current = params;
     const handleSend = React.useCallback((options?: NewSessionAgentInputSendOptions) => {
         fireAndForget((async () => {
         const promptText = options?.inputTextOverride ?? params.promptStore.getPrompt();
@@ -314,6 +322,18 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         };
 
         const draftSnapshot = await attachmentDraftManager.prepareDraftsForSubmit();
+        const documentAtPress = params.composerDocument;
+        const latest = latestParamsRef.current;
+        const composerDocument = documentAtPress ? latest.composerDocument : undefined;
+        // Preparation can yield while the plugin projection refreshes. Borrow
+        // the current presentation only for the same draft and launch target.
+        if (documentAtPress && (!documentAtPress.isCurrent() || !composerDocument
+            || !composerRefsV1Equal(documentAtPress.ref, composerDocument.ref)
+            || latest.selectedMachineId !== params.selectedMachineId
+            || latest.targetServerId !== params.targetServerId)) {
+            if (documentAtPress.isCurrent()) showComposerSubmissionUnavailable();
+            return;
+        }
         const hasAttachments = attachmentsUploadsEnabled && draftSnapshot.length > 0;
         // One freeze at Send for both launch targets. The ordinary Machine path
         // still settles while this owner is mounted and rebuilds from the live
@@ -353,7 +373,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                     ? await resolveReviewCommentDraftAnchorsForPrompt({
                         drafts: frozenReviewComments.comments,
                         reviewScope: frozenReviewComments.workspace,
-                        signal: params.composerDocument?.scopeSignal,
+                        signal: composerDocument?.scopeSignal,
                     })
                     : [];
                 const reviewComments = resolvedReviewCommentDrafts.length > 0
@@ -483,13 +503,13 @@ export function useNewSessionAttachmentsController(params: Readonly<{
             });
         };
 
-        const composerDocument = params.composerDocument;
         if (composerDocument) {
             const composerSnapshot = composerDocument.captureSubmissionSnapshot(options?.inputTextOverride);
             if (!composerSnapshot || composerSnapshot.ref.kind !== 'newSession') {
                 // A mounted Composer document is the submission snapshot owner.
                 // Do not fall back to the legacy create path when its exact
                 // document has already become unavailable.
+                showComposerSubmissionUnavailable();
                 return;
             }
             fireAndForget(submitComposerSnapshot({
@@ -525,6 +545,9 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                     && (result.reason === 'attachmentUnavailable' || result.reason === 'mediaContentUnavailable')
                 ) {
                     Modal.alert(t('common.error'), t('common.unavailable'));
+                } else if (composerDocument.isCurrent() && (result.status === 'unavailable'
+                    || result.status === 'notSendable' || result.status === 'blocked')) {
+                    showComposerSubmissionUnavailable();
                 }
             }), { tag: 'NewSessionAttachmentsController.submitComposerSnapshot' });
             return;
