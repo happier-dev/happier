@@ -9028,6 +9028,10 @@ executor acquires the Action's own occurrence and applies ordinary admission and
 review. The original Action execution envelope, including pending approval, operation custody and failure
 details, returns to that invocation's controller through `onSettled`.
 
+A qualified Action reference from another plugin uses the referenced plugin's
+declaration and scoped Machine. The Action executor applies that plugin's
+declaration and Account enablement checks and records it for approval and audit.
+
 A same-realm `Action.Control` can supply the displayed operands as `reviewedInput`
 for an Action from its own plugin whose declaration sets
 `confirmation.mountedReview` to `exact_input`. The host captures those operands

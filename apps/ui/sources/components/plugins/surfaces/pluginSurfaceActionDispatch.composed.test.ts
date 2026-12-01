@@ -1121,7 +1121,8 @@ it('reuses the verified Workbench Action page during a signed invoke', async () 
         .toEqual({ describes: 0, projectionDecrypts: 0 });
 });
 
-it('opens the Workbench read-login review through signed Preview on the selected installation', async () => {
+it.each(['own', 'foreign', 'disabled', 'undeclared', 'enclosing-machine'] as const)(
+  'settles a mounted Workbench Preview through the Action front door (%s)', async mount => {
     const [
         { ReadAccessSetup }, { PLUGIN_MANIFEST }, { WORKBENCH_PAGE_VIEW_ID },
         { DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1, DatabaseReadAccessCreateInputV1Schema, DatabaseReadAccessSetupResultV1Schema },
@@ -1149,6 +1150,8 @@ it('opens the Workbench read-login review through signed Preview on the selected
     const machineId = 'database-placement';
     const installationId = 'database-placement-installation';
     const pluginId = PLUGIN_MANIFEST.id;
+    const enclosingMachineId = CLIENT_ACTION_HOST_ORIGIN.machineId;
+    const boundaryMachineId = mount === 'enclosing-machine' ? enclosingMachineId : machineId;
     const localId = databaseActionLocalIdV1(DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1);
     const qualifiedId = buildQualifiedPluginContributionKey({ pluginId, localId });
     const declaration = PLUGIN_MANIFEST.contributes.actions.find(action => action.id === localId)!;
@@ -1164,7 +1167,7 @@ it('opens the Workbench read-login review through signed Preview on the selected
     let received: unknown;
     let refusePreview = true;
     const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: home.serverUrl,
-        serverIdentityId: 'srv_client_action', accountId: lifetime.scope.accountId, machineId, installationId,
+        serverIdentityId: 'srv_client_action', accountId: lifetime.scope.accountId, machineId: boundaryMachineId, installationId,
         actionId: 'action.invoke', tokenEpoch: 0,
         execute(value, context) {
             const action = ActionInvokeInputSchema.parse(value);
@@ -1183,11 +1186,13 @@ it('opens the Workbench read-login review through signed Preview on the selected
         return await boundary.handle(request, init) ?? createEmptyAccountBootstrapHttpResponse(request.pathname, init);
     });
     await publishMachineInventoryForTest(lifetime.scope, [createHydratedPlainMachineFixture({
-        id: machineId, accountId: lifetime.scope.accountId, machine: {
+        id: boundaryMachineId, accountId: lifetime.scope.accountId, machine: {
             activeAt: Date.now(), access: boundary.machine.access,
             installationId, installationPublicKey: boundary.machine.installationPublicKey,
         },
-    })]);
+    }), ...(boundaryMachineId === enclosingMachineId ? [] : [createHydratedPlainMachineFixture({
+        id: enclosingMachineId, accountId: lifetime.scope.accountId,
+    })])]);
     const daemonAction = PluginProjectedActionV2Schema.parse({
         id: localId, pluginId, occurrenceId, available: true,
         title: declaration.title, scopes: declaration.scopes, approvalScope: declaration.approvalScope,
@@ -1217,26 +1222,46 @@ it('opens the Workbench read-login review through signed Preview on the selected
         }
         return answerActionSchemasRead(request);
     });
-    onTestFinished(publishCommittedAppShellPluginUiProjection(() => projection));
+    // The foreign mount has the contributor's scoped declaration before AppShell discovers it.
+    if (mount === 'own') onTestFinished(publishCommittedAppShellPluginUiProjection(() => projection));
+    const mountPluginId = mount === 'own' ? pluginId : CALLER_PLUGIN_ID;
+    const mountMachineId = mount === 'own' ? machineId : CLIENT_ACTION_HOST_ORIGIN.machineId;
+    const mountOrigin = mount === 'own' ? executionOrigin : CLIENT_ACTION_ORIGIN;
+    if (mount === 'disabled') {
+        const manifest = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!manifest.ok) throw new Error('Expected the Workbench manifest to be valid');
+        publishClientActionAvailabilityFixture(lifetime.scope, manifest.manifest, false);
+        onTestFinished(() => clearPluginAccountAvailabilityProjection(lifetime.scope));
+    }
+    // The enclosing Machine is signed and reachable, but owns no projected origin for this Action.
+    const mountedProjection = mount === 'disabled' ? EMPTY_PLUGIN_UI_PROJECTION : mount === 'enclosing-machine'
+        ? { ...projection, actionsById: { [qualifiedId]: daemonAction } } : projection;
+    const resolveMountedAction = createPluginUiProjectedActionResolver(mountedProjection.actionsById);
     const hook = await renderHook(() => useBoundPluginSurfaceController({ facts: {
-        pluginId, contributionId: WORKBENCH_PAGE_VIEW_ID, surfaceId: 'workbench-read-setup',
-        placement: 'appSurface', platform: 'web', channel: 'internal', machineId, serverId: home.id, occurrenceId,
-        executionOrigin, accountLifetime: lifetime, interactionEnabled: true, daemonInteractionEnabled: true,
+        pluginId: mountPluginId, contributionId: WORKBENCH_PAGE_VIEW_ID, surfaceId: 'workbench-read-setup',
+        placement: 'appSurface', platform: 'web', channel: 'internal', machineId: mountMachineId, serverId: home.id,
+        occurrenceId: mount === 'own' ? occurrenceId : 'enclosing-occurrence', executionOrigin: mountOrigin,
+        accountLifetime: lifetime, interactionEnabled: true, daemonInteractionEnabled: true,
         actionInputSelectionFactsKey: createPluginActionInputSelectionFactsPublication().publish({ targetPluginId: pluginId }),
-        pluginUiProjection: projection, resolveContributedAction: resolveExactClientAction(action),
+        pluginUiProjection: mountedProjection, resolveContributedAction: resolveMountedAction,
     } }));
     const controller = hook.getCurrent();
     if (!controller.actionControls) throw new Error('Expected the mounted Workbench Action controls');
     const surface = createPluginSurfaceContextFixture({ mount: { kind: 'destination',
-        destination: { pluginId, localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } });
+        destination: { pluginId: mountPluginId, localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } });
     const facade = createCanonicalPluginReactNativeHostApiAdapter({ surface, requestSurface: controller.surfaceContext,
         requestIdPrefix: 'workbench-read-setup', installedMethods: controller.hostApi.admissionMethods,
         handleRequest: controller.hostApi.handleRequest });
     onTestFinished(facade.retire);
     const configure = vi.fn();
+    const onSettled = vi.fn();
+    const reference = { pluginId, localId: mount === 'undeclared' ? 'undeclared' : localId };
     const screen = await renderScreen(React.createElement(PluginUiProvider, { hostApi: facade.api, context: surface,
         presentationHost: createPluginUiPrivatePresentationHost(undefined, { actionControls: controller.actionControls }),
-    }, React.createElement(ReadAccessSetup, { target, onConfigured: configure })));
+    }, mount === 'own' ? React.createElement(ReadAccessSetup, { target, onConfigured: configure })
+        : React.createElement(Action.Control, { action: reference, title: 'Preview', controller: {
+            prepare: () => ({ input: { target, mode: 'preview' } }), onSettled,
+        } })));
     await vi.waitFor(() => expect(controller.actionControls!.getSnapshot()).toHaveLength(1));
     const pressPreview = () => screen.pressByTestIdAsync(
         `plugin-surface-action-control:${controller.actionControls!.getSnapshot()[0]!.id}`,
@@ -1245,6 +1270,20 @@ it('opens the Workbench read-login review through signed Preview on the selected
         action: { pluginId, localId }, input: { target, mode: 'preview' }, occurrenceId,
         target: { kind: 'machine', machineId }, installationId, authority: 'present_user',
     });
+    if (mount !== 'own') {
+        refusePreview = false;
+        await pressPreview();
+        if (mount === 'foreign') {
+            await vi.waitFor(() => expect(onSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: true, result: preview })));
+            assertSignedTarget();
+        } else {
+            await vi.waitFor(() => expect(onSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                ok: false, errorCode: 'contributed_action_unavailable',
+            })));
+            expect(received).toBeUndefined();
+        }
+        return;
+    }
     await pressPreview();
     await vi.waitFor(() => {
         const refusal = screen.tree.findAllByType(Action.Failure)[0]?.props.execution as { code?: string } | undefined;

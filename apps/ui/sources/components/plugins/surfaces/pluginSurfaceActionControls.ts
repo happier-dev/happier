@@ -21,7 +21,9 @@ import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happie
 import { createPluginSurfaceHostApiError, type PluginSurfaceHostApiMethodHandler } from './createPluginSurfaceHostApi';
 import type { PluginSurfaceContributedActionDescriptorResolver, PluginSurfaceHostActionBinding } from './pluginSurfaceActionDispatch';
 import { randomUUID } from '@/platform/randomUUID';
+import { readPluginUiContributionOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { observeActionOperationByRequestId } from '@/sync/domains/actionOperations/observeActionOperationByRequestId';
 import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
 
@@ -204,11 +206,19 @@ export function createPluginSurfaceActionControls(input: Readonly<{
         let execution: PluginUiActionControlExecutionV1;
         if (!hostId?.success && !contributed) execution = { ok: false, errorCode: 'invalid_action', error: 'invalid_action' };
         else {
-            const ownContribution = contributed?.pluginId === input.pluginId;
-            const declaration = ownContribution ? input.resolveContributedAction?.(contributed) : null;
+            const foreignContribution = contributed !== null && contributed.pluginId !== input.pluginId;
+            const declaration = contributed ? input.resolveContributedAction?.(contributed) : null;
             const occurrenceId = declaration?.execution.target === 'daemon' ? declaration.occurrenceId : undefined;
-            const machineId = ownContribution && (!declaration || occurrenceId)
-                ? input.readMountedActionMachineId?.(occurrenceId) : undefined;
+            const hostContext = input.hostAction.context;
+            // Only the contributor's scoped declaration can select a Machine for a foreign control.
+            // The Action front door still admits that exact contributor and occurrence.
+            let machineId: string | undefined;
+            if (foreignContribution) {
+                const origin = occurrenceId ? readPluginUiContributionOrigin(declaration) : null;
+                if (origin && areServerProfileIdentifiersEquivalent(origin.serverId, hostContext?.serverId)) machineId = origin.machineId;
+            } else if (contributed && (!declaration || occurrenceId)) {
+                machineId = input.readMountedActionMachineId?.(occurrenceId);
+            }
             if (signal.aborted) return { ok: false, errorCode: 'aborted', error: 'aborted', effectAttempted: false };
             const scope = input.projectionScope;
             const cancellationTarget = scope && machineId && contributed && declaration?.operation?.cancellation === 'supported'
@@ -217,16 +227,17 @@ export function createPluginSurfaceActionControls(input: Readonly<{
             let operationRequestId = requestId;
             // Stop is a request to the operation owner. Keep the admitted dispatch
             // connected so that its terminal result can settle the control.
-            const context = { ...input.hostAction.context, signal: cancellationTarget ? input.signal : signal, actionRequestId: requestId,
+            const context = { ...hostContext, signal: cancellationTarget ? input.signal : signal, actionRequestId: requestId,
                 presentedActionControlRequestId: requestId,
                 ...(cancellationTarget ? { onActionControlRequestReissued: (issuedRequestId: string) => {
                     operationRequestId = issuedRequestId;
                 } } : {}),
                 surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
                 bypassApprovals: false,
+                ...(foreignContribution ? { executionRunTargetMachineId: machineId, externalActionTarget: undefined } : {}),
                 ...(machineId ? { externalActionTarget: { kind: 'machine' as const, machineId } } : {}) };
             // An exact review belongs to the plugin that declares the Action and draws the control.
-            const isReview = reviewedInput !== undefined && declaration?.confirmation?.mountedReview === 'exact_input';
+            const isReview = !foreignContribution && reviewedInput !== undefined && declaration?.confirmation?.mountedReview === 'exact_input';
             if (isReview && !sameStrictJsonValue(reviewedInput, preparation.input)) {
                 return { ok: false, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false };
             }
