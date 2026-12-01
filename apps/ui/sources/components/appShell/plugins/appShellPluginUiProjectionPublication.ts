@@ -493,6 +493,7 @@ export function createAppShellPluginUiProjectionPublication(): AppShellPluginUiP
                 || (before?.interactionEnabled ?? false) !== report.interactionEnabled
                 || (before?.installedPackagesProjection ?? null) !== (report.installedPackagesProjection ?? null)
                 || (before?.presentedPluginIds ?? null) !== (report.presentedPluginIds ?? null)
+                || (before?.mountedPresentationPluginIds ?? null) !== (report.mountedPresentationPluginIds ?? null)
                 || before?.currentPresentationSections !== report.currentPresentationSections
                 || (before?.registrySourcesCurrent ?? false) !== (report.registrySourcesCurrent ?? false)
                 || (before?.skillsCurrent ?? false) !== (report.skillsCurrent ?? false)
@@ -716,6 +717,8 @@ export function createAppShellPluginUiProjectionPublication(): AppShellPluginUiP
                 projection: merge.publish(declaration?.models ?? NO_MODELS, themesAdmitted,
                     declaration?.materializationsByPluginId, undefined, declaration?.completeUiPluginIds),
                 ...(presentedPluginIds ? { currentPluginIds: presentedPluginIds } : {}),
+                ...(current?.phase === 'establishing' && current.mountedPresentationPluginIds
+                    ? { mountedPresentationPluginIds: current.mountedPresentationPluginIds } : {}),
                 ...(currentPresentationSections ? { currentPresentationSections } : {}),
                 phase: current?.phase === 'unavailable' || current?.phase === 'retainedOffline' ? current.phase
                     : current?.pluginUiProjection?.generation == null && declaration?.hasUnprovenDeclarations ? 'establishing' : current?.phase ?? 'establishing',

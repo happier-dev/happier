@@ -43,7 +43,8 @@ export function collectPluginUnionChanges(previousMembers: readonly PluginUiProj
                 || !samePluginUiMaterializationFacts(before.materializationsByPluginId?.[id], after.materializationsByPluginId?.[id])) {
                 declarations.add(id); availability.add(id); continue;
             }
-            if (coverageChanged || before.phase !== after.phase || before.interactionEnabled !== after.interactionEnabled
+            if (coverageChanged || before.mountedPresentationPluginIds?.has(id) !== after.mountedPresentationPluginIds?.has(id)
+                || before.phase !== after.phase || before.interactionEnabled !== after.interactionEnabled
                 || before.unavailableReasonCode !== after.unavailableReasonCode
                 || (before.projection!.generation === null) !== (after.projection!.generation === null)
                 || (before.projection!.diagnostics !== after.projection!.diagnostics

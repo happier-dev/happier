@@ -77,7 +77,7 @@ import { readWidgetDescriptor } from '@/components/widgets/widgetCatalog';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { usePluginUiProjectionCurrentness, PLUGIN_UI_SECTIONS } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
-import { pluginUiSections, REGISTRY_SOURCE_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
+import { mountedPluginUiSections, pluginUiSections, REGISTRY_SOURCE_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { clearDaemonMergedProjectionCacheForTests, loadDaemonMergedProjectionCacheEntry,
     readCachedDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
@@ -465,7 +465,15 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
                 expect(suppliedSectionDigests).toHaveLength(settledFrames);
                 return;
             }
-            await waitForHomeGovernance(() => expect(current?.phase).toBe('current'));
+            await waitForHomeGovernance(() => {
+                expect(current?.phase).toBe('current');
+                // This Store demand presents every Machine. The selected Machine can settle first.
+                for (const entry of fleet) {
+                    expect(readCachedDaemonMergedProjectionCacheEntry({
+                        ...target, machineId: entry.id, sections: PLUGIN_UI_SECTIONS,
+                    })?.kind).toBe('ready');
+                }
+            });
             await flushHookEffects();
             // StoreDiscover intentionally requests allInstallations (35e95d33bdc).
             expect(requests.length).toBeGreaterThan(0);
@@ -555,17 +563,23 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
             expect(requests).toHaveLength(settledReads);
             return;
         }
-        await waitForHomeGovernance(() => expect(current?.phase).toBe('current'));
+        const mounted = surface === 'page';
+        const demand = mounted ? mountedPluginUiSections(pluginId) : PLUGIN_UI_SECTIONS;
+        await waitForHomeGovernance(() => {
+            if (mounted) {
+                expect(current?.mountedPresentationPluginIds?.has(pluginId) || current?.presentedPluginIds?.has(pluginId)).toBe(true);
+            } else expect(current?.phase).toBe('current');
+        });
         expect(requests.length).toBeGreaterThan(0);
         // The ready target manifest is reused. Framing remains the section
         // owner's concern; every needed digest/page is acquired at most once.
         expect(requests.every(request => request.sectionRead !== undefined)).toBe(true);
         expect(new Set(requests.map(request => JSON.stringify([request.sectionRead?.digest, request.sectionRead?.offset]))).size)
             .toBe(requests.length);
-        const complete = readCachedDaemonMergedProjectionCacheEntry({ ...target, sections: PLUGIN_UI_SECTIONS });
+        const complete = readCachedDaemonMergedProjectionCacheEntry({ ...target, sections: demand });
         expect(complete).toMatchObject({ kind: 'ready' });
         expect(complete?.deferredProjection?.loadedSections).toEqual(expect.arrayContaining([
-            ...(partial?.deferredProjection?.loadedSections ?? []), ...demandedDaemonProjectionSections(deferred.manifest, PLUGIN_UI_SECTIONS),
+            ...(partial?.deferredProjection?.loadedSections ?? []), ...demandedDaemonProjectionSections(deferred.manifest, demand),
         ]));
         expect(complete?.deferredProjection?.loadedSections).not.toContain('familiesById.skills');
         if (surface === 'widget') expect(tree.tree.root.findAllByProps({ testID: 'cold-widget-ready' })).toHaveLength(1);
@@ -585,7 +599,8 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
 
 /** The measured 20-Machine cold fleet; only the Socket and HTTP transports are substituted. */
 async function serveSourceFleet(options: Readonly<{ refuseProjection?: boolean; machineOnly?: boolean;
-    channels?: boolean; writeAction?: boolean; reviewTask?: boolean; inventoryGate?: Promise<void>; projectionGate?: Promise<void> }> = {}) {
+    channels?: boolean; writeAction?: boolean; reviewTask?: boolean; inventoryGate?: Promise<void>; projectionGate?: Promise<void>;
+    unrelatedStoreCatalog?: boolean }> = {}) {
     const { PluginMachineExecutionOriginV1Schema } = await import('@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1');
     const accountId = 'source-fleet-account';
     const reviewRoot = buildReviewCommentFixture({ id: 'cold-task-root', threadId: 'cold-task-root',
@@ -630,7 +645,14 @@ async function serveSourceFleet(options: Readonly<{ refuseProjection?: boolean; 
                     scopes: ['global'], surfaces: ['ui'], dangerLevel: 'writesRemote', confirmation: { title: 'Review write' }, available: true } } } : {}),
                 familiesById: options.channels ? { pluginUi: { family: 'pluginUi', entriesById: Object.fromEntries(
                     Object.entries(channelUiEntries).map(([id, entry]) => [id, { ...entry, occurrenceId: widget.occurrenceId, executionOrigin }]),
-                ) } } : { ...(options.machineOnly ? { connectedAccounts: { family: 'connectedAccounts', entriesById: {
+                ) } } : { ...(options.unrelatedStoreCatalog ? { storeKinds: { family: 'storeKinds', entriesById: {
+                    'acme.unopened/catalog': projectPluginStoreKindDeclarationV1({
+                        pluginId: 'acme.unopened', pluginVersion: '1.0.0', definition: {
+                            id: 'catalog', title: 'Unopened catalog', viewId: 'catalog',
+                            operations: { list: 'list', read: 'read', installed: 'installed', prepare: 'prepare', acquire: 'acquire', manage: 'manage' },
+                        },
+                    }),
+                } } } : {}), ...(options.machineOnly ? { connectedAccounts: { family: 'connectedAccounts', entriesById: {
                     [`${pluginId}/source`]: { id: 'source', serviceId: 'source', pluginId,
                         title: 'Machine-only source', provenance: 'external', sourceKind: 'installed',
                         authentication: { defaultModeId: 'manual', modes: [{ id: 'manual', kind: 'manual', title: 'Source credentials',
@@ -654,6 +676,7 @@ async function serveSourceFleet(options: Readonly<{ refuseProjection?: boolean; 
             })) })] as const;
     }));
     const sectionReadsByMachineId = new Map<string, string[]>();
+    let unrelatedStoreReadCount = 0;
     const requestsByMachineId = new Map<string, number>();
     const manifestReadsByMachineId = new Map<string, number>();
     installDisconnectedServerSocketBoundary(socket => {
@@ -675,7 +698,12 @@ async function serveSourceFleet(options: Readonly<{ refuseProjection?: boolean; 
             const decoded = await socketRpcCodec.decodeRequestParams(content, packet.params, packet.method);
             const request = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(decoded.params);
             if (!request.sectionRead) manifestReadsByMachineId.set(machineId!, (manifestReadsByMachineId.get(machineId!) ?? 0) + 1);
+            if (request.sectionDemand?.includes('familiesById.storeKinds')) unrelatedStoreReadCount++;
             if (request.sectionRead) {
+                const storeDigests = [deferred.manifest.sections['familiesById.storeKinds'],
+                    deferred.manifest.bindingSections?.['familiesById.storeKinds']].filter(Boolean);
+                if ([request.sectionRead.digest, ...(request.sectionRead.includeDigests ?? [])]
+                    .some(digest => storeDigests.includes(digest))) unrelatedStoreReadCount++;
                 const reads = sectionReadsByMachineId.get(machineId!) ?? [];
                 reads.push(request.sectionRead.digest);
                 sectionReadsByMachineId.set(machineId!, reads);
@@ -716,7 +744,7 @@ async function serveSourceFleet(options: Readonly<{ refuseProjection?: boolean; 
         return undefined;
     } });
     return { accountId, pluginId, machines, home, sectionReadsByMachineId, requestsByMachineId, manifestReadsByMachineId,
-        projectionsByMachineId, deferredByMachineId, widget, reviewRoot };
+        projectionsByMachineId, deferredByMachineId, widget, reviewRoot, getUnrelatedStoreReadCount: () => unrelatedStoreReadCount };
 }
 
 it('discovers a Machine-only source from the presented Connect target with no Account installation census', async () => {
@@ -767,7 +795,10 @@ it.each(['surface', 'Action control', 'Review New Task control', 'Review selecti
     const reviewHost = presentation === 'Review selection task' || presentation === 'Review finding page task';
     const dimensions = presentation === 'Review finding page task'
         ? vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 }) : undefined;
-    const { accountId, pluginId, machines, home, sectionReadsByMachineId, requestsByMachineId, reviewRoot } = await serveSourceFleet({ writeAction: !reviewTask, reviewTask });
+    const { accountId, pluginId, machines, home, sectionReadsByMachineId, requestsByMachineId, reviewRoot,
+        manifestReadsByMachineId, getUnrelatedStoreReadCount } = await serveSourceFleet({
+        writeAction: !reviewTask, reviewTask, unrelatedStoreCatalog: presentation === 'surface',
+    });
     let tree: Awaited<ReturnType<typeof renderScreen>> | undefined;
     const controlLifetime = new AbortController();
     try {
@@ -778,8 +809,9 @@ it.each(['surface', 'Action control', 'Review New Task control', 'Review selecti
         const { sync } = await import('@/sync/sync');
         await sync.refreshPluginAccountAvailability();
         const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const sections = presentation === 'surface' ? mountedPluginUiSections(pluginId) : pluginUiSections(pluginId);
         const uiSectionsLoaded = () => machines.filter(machine => readCachedDaemonMergedProjectionCacheEntry({
-            machineId: machine.id, serverId, sections: pluginUiSections(pluginId) })?.kind === 'ready');
+            machineId: machine.id, serverId, sections })?.kind === 'ready');
         const packagesLoaded = () => machines.filter(machine => readCachedDaemonMergedProjectionCacheEntry({
             machineId: machine.id, serverId, sections: [] })?.deferredProjection?.loadedSections.includes('installedPackagesById'));
         const surface: PluginUiSurfaceContextV1 = {
@@ -811,7 +843,8 @@ it.each(['surface', 'Action control', 'Review New Task control', 'Review selecti
                     attribution={null} reviewers={[]} original={null} divided={false} decision={null}
                     decisionDisabled={false} decisionNote={null} onDecide={() => {}} followUp={null} threadEntries={[]}
                     pendingQuestion={null} expanded onToggleExpanded={() => {}} askContext={null} onAsk={async () => false} />
-                : <PluginSurfaceProjectionDemand pluginId={pluginId} accountScope={lifetime.scope} />}
+                : <PluginPagePresentation pluginId={pluginId} localId="detail" accountScope={lifetime.scope}
+                    demandProjection actions={null} />}
         </AppShellPluginUiProjectionProvider>);
         if (reviewHost) {
             await waitForHomeGovernance(() => expect(tree!.getTextContent()).toContain(reviewRoot.finding!.title));
@@ -838,6 +871,10 @@ it.each(['surface', 'Action control', 'Review New Task control', 'Review selecti
         const selected = uiSectionsLoaded().map(machine => machine.id);
         const reads = [...sectionReadsByMachineId].map(([id, digests]) => [id, digests.length] as const);
         expect({ selected: selected.length, reads: Object.fromEntries(reads) }).toMatchObject({ selected: 1 });
+        if (presentation === 'surface') {
+            expect(manifestReadsByMachineId.get(selected[0]!)).toBe(1);
+            expect(getUnrelatedStoreReadCount()).toBe(0);
+        }
         // Non-selected installations remain entirely cold.
         for (const machine of machines) if (machine.id !== selected[0]) {
             expect(sectionReadsByMachineId.get(machine.id)?.length ?? 0).toBe(0);

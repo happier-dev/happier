@@ -9,6 +9,7 @@ export const APP_SHELL_PRESENTATION_FIELDS_BY_SECTION = {
     actionsById: ['actionsById'],
     resourcesById: ['resourcesById'],
     'familiesById.inputTypes': ['inputTypesById'],
+    'familiesById.subjectKinds': ['subjectKindsById'],
     'familiesById.storeKinds': ['storeKindsById'],
     'familiesById.pluginUi': ['translationsByPluginId', 'sessionHeaderActionsById', 'searchProvidersById',
         'hostedWebById', 'reactNativeBundlesById', 'surfacePlacementsById', 'settingsGroupsById', 'settingsPagesById',
@@ -64,15 +65,24 @@ export function slicePluginSections(sections: readonly string[], pluginId: strin
         : section));
 }
 const pluginUiSectionsByPluginId = new Map<string, readonly string[]>();
-/**
- * One mounted plugin surface's UI demand: its plugin's Action, Resource and UI slices plus the
- * shared UI families. AppShell presents that plugin from it; other plugins stay not loaded.
- */
+/** The plugin's slices of a complete presentation. */
 export function pluginUiSections(pluginId: string): readonly string[] {
     let sections = pluginUiSectionsByPluginId.get(pluginId);
     if (!sections) {
         sections = slicePluginSections(PLUGIN_UI_SECTIONS, pluginId);
         pluginUiSectionsByPluginId.set(pluginId, sections);
+    }
+    return sections;
+}
+/** UI renderer and translation Resources; input types and approval subjects can reference other plugins. */
+export const MOUNTED_PLUGIN_UI_SECTIONS = ['actionsById', ...LIST_EXTENSION_PROJECTION_SECTIONS,
+    'familiesById.inputTypes', 'familiesById.subjectKinds', 'resourcesById'] as const;
+const mountedPluginUiSectionsByPluginId = new Map<string, readonly string[]>();
+export function mountedPluginUiSections(pluginId: string): readonly string[] {
+    let sections = mountedPluginUiSectionsByPluginId.get(pluginId);
+    if (!sections) {
+        sections = slicePluginSections(MOUNTED_PLUGIN_UI_SECTIONS, pluginId);
+        mountedPluginUiSectionsByPluginId.set(pluginId, sections);
     }
     return sections;
 }

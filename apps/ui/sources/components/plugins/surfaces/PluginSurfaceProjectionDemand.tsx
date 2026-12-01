@@ -30,7 +30,7 @@ export function PluginSurfaceProjectionDemand(props: Readonly<{
     contextualTarget?: PluginExecutionOriginContextualTarget;
     /** Acquire every presented installation, including declarations whose package content needs a live occurrence. */
     presents?: 'selectedOrigin' | 'allInstallations';
-    /** What the surface presents when it is not a plugin's UI (Deploy an app: registry sources alone). */
+    /** The sections the surface actually presents. */
     sections?: readonly string[];
 }>): React.ReactElement {
     const active = useLayoutPresentationActive();
@@ -73,8 +73,8 @@ export function PluginSurfaceProjectionDemand(props: Readonly<{
     // Share a selection demand only between surfaces that asked for the same context.
     const decides = selectedOrigin && presented;
     const selection = React.useMemo(() => decides && props.pluginId !== undefined
-        ? [[JSON.stringify([props.pluginId, props.contextualTarget]), props.pluginId] as const] : [],
-    [decides, props.contextualTarget, props.pluginId]);
+        ? [[JSON.stringify([props.pluginId, props.contextualTarget, sections]), props.pluginId] as const] : [],
+    [decides, props.contextualTarget, props.pluginId, sections]);
     const hostedSelection = useHostedDemands(selection, 'selectedOrigin');
     // One credential read per surface: Machine demands borrow their Home's lifetime (null until it binds), so
     // N Machines do not each read the same credential and wake separately when it answers.
@@ -85,7 +85,8 @@ export function PluginSurfaceProjectionDemand(props: Readonly<{
         accountLifetime={bindings.get(normalizeCredentialScopeServerId(target.serverIdentityId)) ?? null} />), [bindings, hosted, sections]);
     return <>
         {sourceDemands}
-        {hostedSelection.map(([key, pluginId]) => <SelectedOriginDemand key={key} pluginId={pluginId} contextualTarget={props.contextualTarget} />)}
+        {hostedSelection.map(([key, pluginId]) => <SelectedOriginDemand key={key} pluginId={pluginId}
+            contextualTarget={props.contextualTarget} sections={sections} />)}
     </>;
 }
 
@@ -96,9 +97,10 @@ function SourceDemand(props: Readonly<{ target: MachineAdministrationTargetV1;
 }
 
 /** Administration's selected origin, and only it, acquires its presented UI sections. It renders no Run-on choice. */
-function SelectedOriginDemand(props: Readonly<{ pluginId: string; contextualTarget?: PluginExecutionOriginContextualTarget }>): null {
+function SelectedOriginDemand(props: Readonly<{ pluginId: string; contextualTarget?: PluginExecutionOriginContextualTarget;
+    sections: readonly string[] }>): null {
     usePluginSurfaceExecutionOrigin({ pluginId: props.pluginId, projection: null, enabled: true,
-        includeMachineCandidates: false, contextualTarget: props.contextualTarget });
+        includeMachineCandidates: false, contextualTarget: props.contextualTarget, sections: props.sections });
     return null;
 }
 

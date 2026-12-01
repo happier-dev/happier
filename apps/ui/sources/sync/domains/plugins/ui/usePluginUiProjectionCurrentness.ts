@@ -60,7 +60,7 @@ const CONNECTED_ACCOUNT_PROJECTION_TRANSPORT_ERROR = Object.freeze({
     kind: 'error' as const,
     reason: 'transport' as const,
 });
-import { APP_SHELL_PRESENTATION_SECTIONS, type AppShellPresentationSection, CONNECTED_ACCOUNT_PROJECTION_SECTIONS, LIST_EXTENSION_PROJECTION_SECTIONS, PLUGIN_UI_SECTIONS, REGISTRY_SOURCE_PROJECTION_SECTIONS, SKILL_PROJECTION_SECTIONS, THEME_PROJECTION_SECTIONS } from './projectionSections';
+import { APP_SHELL_PRESENTATION_SECTIONS, type AppShellPresentationSection, CONNECTED_ACCOUNT_PROJECTION_SECTIONS, LIST_EXTENSION_PROJECTION_SECTIONS, MOUNTED_PLUGIN_UI_SECTIONS, PLUGIN_UI_SECTIONS, REGISTRY_SOURCE_PROJECTION_SECTIONS, SKILL_PROJECTION_SECTIONS, THEME_PROJECTION_SECTIONS } from './projectionSections';
 import { selectPresentedPluginUiProjection } from './presentedPluginUiProjection';
 export { PLUGIN_UI_SECTIONS, PLUGIN_SEARCH_SECTIONS } from './projectionSections';
 const CONNECTED_ACCOUNT_PROJECTION_UNSUPPORTED = Object.freeze({
@@ -117,6 +117,7 @@ type LoadedProjectionState = Readonly<{
     installedPackages?: Readonly<{ authorityKey: string; projection: PluginUiProjectionModel;
         /** Plugins whose UI slices this answer holds: their entries in `projection` are current. */
         presentedPluginIds?: ReadonlySet<string>;
+        mountedPresentationPluginIds?: ReadonlySet<string>;
         currentPresentationSections?: readonly AppShellPresentationSection[];
         /** This answer read the registry source section: `projection`'s registry sources are current. */
         registrySourcesRead?: boolean;
@@ -151,6 +152,8 @@ export type PluginUiProjectionCurrentness = Readonly<{
      * were read). Other plugins in it are not loaded. Null when none, or once presentation is current.
      */
     presentedPluginIds?: ReadonlySet<string> | null;
+    /** Plugins whose mounted surfaces are ready while independent catalogs remain unread. */
+    mountedPresentationPluginIds?: ReadonlySet<string> | null;
     /** Whole UI sections answered by the current Machine authority while its catalogue establishes. */
     currentPresentationSections?: readonly AppShellPresentationSection[];
     /**
@@ -688,6 +691,8 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
                 // surface's or the Session's); every other plugin is not loaded, never absent.
                 if (!presentationReady) {
                     const covered = sections ? readDaemonProjectionCoveredPlugins(entry, sections) : null;
+                    const mounted = sections === PLUGIN_UI_SECTIONS
+                        ? readDaemonProjectionCoveredPlugins(entry, MOUNTED_PLUGIN_UI_SECTIONS) : null;
                     const held = previous.installedPackages;
                     const answered = APP_SHELL_PRESENTATION_SECTIONS.filter(section => daemonProjectionHasSections(entry, [section]));
                     const priorSections = held?.currentPresentationSections;
@@ -697,14 +702,19 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
                     const presentedPluginIds = held?.presentedPluginIds && covered
                         && held.presentedPluginIds.size === covered.size && [...covered].every(id => held.presentedPluginIds!.has(id))
                         ? held.presentedPluginIds : covered?.size ? covered : undefined;
+                    const mountedPresentationPluginIds = held?.mountedPresentationPluginIds && mounted
+                        && held.mountedPresentationPluginIds.size === mounted.size
+                        && [...mounted].every(id => held.mountedPresentationPluginIds!.has(id))
+                        ? held.mountedPresentationPluginIds : mounted?.size ? mounted : undefined;
                     const installedPackages = held?.authorityKey === authorityKey
                         && held.projection === entry.inputs.pluginUiProjection && held.presentedPluginIds === presentedPluginIds
+                        && held.mountedPresentationPluginIds === mountedPresentationPluginIds
                         && held.currentPresentationSections === currentPresentationSections
                         && (held.registrySourcesRead ?? false) === registrySourcesRead
                         && (held.skillsRead ?? false) === skillsRead
                         && (held.themesRead ?? false) === themesRead
                         && (held.listExtensionsRead ?? false) === listExtensionsRead
-                        ? held : { authorityKey, projection: entry.inputs.pluginUiProjection, presentedPluginIds,
+                        ? held : { authorityKey, projection: entry.inputs.pluginUiProjection, presentedPluginIds, mountedPresentationPluginIds,
                             currentPresentationSections, registrySourcesRead, skillsRead, themesRead, listExtensionsRead };
                     return previous.connectedAccountProjection === connectedAccountProjection
                         && previous.installedPackages === installedPackages
@@ -802,6 +812,7 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
         && loadedProjection.installedPackages?.authorityKey === authorityKey
         ? loadedProjection.installedPackages.projection : null;
     const presentedPluginIds = installedPackagesProjection ? loadedProjection.installedPackages?.presentedPluginIds ?? null : null;
+    const mountedPresentationPluginIds = installedPackagesProjection ? loadedProjection.installedPackages?.mountedPresentationPluginIds ?? null : null;
     const currentPresentationSections = installedPackagesProjection ? loadedProjection.installedPackages?.currentPresentationSections : undefined;
     const registrySourcesCurrent = installedPackagesProjection !== null && loadedProjection.installedPackages?.registrySourcesRead === true;
     const skillsCurrent = installedPackagesProjection !== null && loadedProjection.installedPackages?.skillsRead === true;
@@ -810,7 +821,7 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
     // A mounted plugin's answered slices are current before the full catalog.
     // Publish the same admitted presentation the AppShell's Machine member uses.
     const { projection: runtimeProjection } = selectPresentedPluginUiProjection({ phase,
-        pluginUiProjection: currentPluginUiProjection, installedPackagesProjection, presentedPluginIds });
+        pluginUiProjection: currentPluginUiProjection, installedPackagesProjection, presentedPluginIds, mountedPresentationPluginIds });
     currentRuntimeProjectionRef.current = runtimeProjection;
     const reactNativeRuntimeProjectionSourceRef = React.useRef<PluginUiReactNativeRuntimeProjectionSource | null>(null);
 
@@ -852,6 +863,7 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
         connectedAccountProjection,
         installedPackagesProjection,
         presentedPluginIds,
+        mountedPresentationPluginIds,
         currentPresentationSections,
         registrySourcesCurrent,
         skillsCurrent,
@@ -860,6 +872,7 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
     }), [
         installedPackagesProjection,
         presentedPluginIds,
+        mountedPresentationPluginIds,
         currentPresentationSections,
         registrySourcesCurrent,
         skillsCurrent,

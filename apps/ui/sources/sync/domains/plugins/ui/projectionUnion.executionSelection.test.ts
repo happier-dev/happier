@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { PluginMachineExecutionOriginV1Schema } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import { projectPluginStoreKindDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/storeKinds';
 import { widgetProjectionOf } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 import { resolvePluginMachineExecutionOriginState } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { createPluginUiProjectionUnionPublication, readPluginUiContributionOrigin, readPluginUiContributionSupplies, readPluginUiExecutionOriginCandidates, resolvePluginUiExecutionDeclaration, unionPluginUiProjections } from './projectionUnion';
@@ -118,6 +119,21 @@ it('settles absence for the selected replica only in the family it has answered'
         currentPresentationSections: ['resourcesById', 'familiesById.pluginUi'] as const }, sibling], selections);
     expect(after.pluginUiProjection?.surfacePlacementsById[placementKey]).toBeUndefined();
     expect(after.hasEstablishingMembers).toBe(true);
+
+    const storeKind = projectPluginStoreKindDeclarationV1({ pluginId, pluginVersion: '1.0.0', definition: {
+        id: 'catalog', title: 'Catalog', viewId: 'catalog',
+        operations: { list: 'list', read: 'read', installed: 'installed', prepare: 'prepare', acquire: 'acquire', manage: 'manage' },
+    } });
+    const mounted = publish.publish([{
+        ...selected, phase: 'establishing', interactionEnabled: false, mountedPresentationPluginIds: new Set([pluginId]),
+    }, { ...sibling, projection: { ...sibling.projection, storeKindsById: {
+        [storeKind.id]: { ...storeKind, occurrenceId: sibling.machineId,
+            executionOrigin: sibling.projection.installedPackagesById[pluginId]!.executionOrigin },
+    } } }], selections).pluginUiProjection;
+    expect(mounted?.surfacePlacementsById[placementKey]).toBeUndefined();
+    expect(mounted?.storeKindsById[storeKind.id]).toMatchObject({ pluginId });
+    expect(readPluginUiContributionOrigin(mounted?.resourcesById[resourceKey]))
+        .toMatchObject({ phase: 'current', interactionEnabled: true, executionOrigin });
 
     const contextualProjection = { ...sibling.projection, resourcesById: {
         [resourceKey]: { ...sibling.projection.resourcesById[resourceKey]!, executionOrigin: undefined },

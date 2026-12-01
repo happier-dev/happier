@@ -8,10 +8,10 @@ import { EMPTY_PLUGIN_UI_EXECUTION_ORIGIN_CANDIDATES, readCurrentAppShellPluginU
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useActivePluginAccountAvailabilityReleaseClassifier } from '@/sync/domains/plugins/availability/projection';
 import { usePluginMachineExecutionOriginSelection } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
-import { createPluginUiProjectedActionResolver, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { createPluginUiProjectedActionResolver, type PluginUiPhysicalSurfacePlacementProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { readPluginUiContributionSupplies } from '@/sync/domains/plugins/ui/projectionUnion';
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
-import { pluginUiSections } from '@/sync/domains/plugins/ui/projectionSections';
+import { mountedPluginUiSections, pluginUiSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getPluginExecutionOriginCandidateOrigin, type PluginExecutionOriginContextualTarget } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { resolvePluginUiProjectionContributionId } from '@/sync/domains/plugins/ui/projectionRefs';
@@ -110,12 +110,14 @@ export function readPluginSurfaceMachineDemand(params: PluginSurfaceMachineDeman
 export function usePluginSurfaceExecutionOrigin(params: Readonly<{
     pluginId: string;
     projection: PluginUiProjectionModel | null | undefined;
-    entry?: Readonly<{ id: string }> | null;
+    entry?: Pick<PluginUiPhysicalSurfacePlacementProjection, 'id'>
+        & Partial<Pick<PluginUiPhysicalSurfacePlacementProjection, 'binding'>> | null;
     enabled: boolean;
     /** Only a rendered Run-on selector needs the full Machine label projection. */
     includeMachineCandidates?: boolean;
     contextualTarget?: PluginExecutionOriginContextualTarget | null;
     surfaceTarget?: PluginUiHostApiSurfaceTargetV1 | null;
+    sections?: readonly string[];
 }>) {
     const presented = useLayoutPresentationActive();
     const active = params.enabled && presented;
@@ -232,8 +234,10 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
         mountedDemand.current = demandTarget ? { accountLifetime, choiceKey, target: demandTarget } : null;
     }, [accountLifetime, choiceKey, demandTarget]);
     // Only this plugin's slices: a mounted surface never loads the Machine's whole catalogue.
+    const binding = params.entry?.binding;
     const projectionDemand = usePluginExecutionOriginProjectionDemand(!presented && exactInstallation !== undefined ? null : demandTarget,
-        { sections: pluginUiSections(params.pluginId) });
+        { sections: params.sections ?? (binding?.kind === 'destination' && binding.container === 'appPage'
+            ? mountedPluginUiSections(params.pluginId) : pluginUiSections(params.pluginId)) });
     // Showing the same page again acquires its projection. Keep its artifact
     // during that read only for the same positively selected supplier.
     const keepPresentationWhileLoading = hasSameExactPresentation && selection.state.kind === 'selected'

@@ -1,4 +1,4 @@
-import { APP_SHELL_PRESENTATION_FIELDS_BY_SECTION, type AppShellPresentationSection } from './projectionSections';
+import { APP_SHELL_PRESENTATION_FIELDS_BY_SECTION, MOUNTED_PLUGIN_UI_SECTIONS, type AppShellPresentationSection } from './projectionSections';
 
 import { compareCodeUnits } from '@/utils/strings/compareCodeUnits';
 import {
@@ -160,21 +160,27 @@ export type PluginUiProjectionUnionMember = Readonly<{
      * of the member stays establishing (not loaded, never absent).
      */
     currentPluginIds?: ReadonlySet<string>;
+    mountedPresentationPluginIds?: ReadonlySet<string>;
     currentPresentationSections?: readonly AppShellPresentationSection[];
 }>;
 
 /** One plugin's phase on a Machine: its read slices make it current before the whole catalogue. */
 function readMemberPluginPhase(member: PluginUiProjectionUnionMember, pluginId: string): PluginUiProjectionPhase {
-    return member.currentPluginIds?.has(pluginId) ? 'current' : member.phase;
+    return member.currentPluginIds?.has(pluginId) || memberHasMountedPresentation(member, pluginId) ? 'current' : member.phase;
 }
 function isMemberPluginInteractive(member: PluginUiProjectionUnionMember, pluginId: string): boolean {
-    return member.currentPluginIds?.has(pluginId) === true || member.interactionEnabled;
+    return member.currentPluginIds?.has(pluginId) === true || memberHasMountedPresentation(member, pluginId) || member.interactionEnabled;
 }
 
 const scopedPresentationSectionByField = new Map<keyof PluginUiProjectionModel, AppShellPresentationSection>(
     Object.entries(APP_SHELL_PRESENTATION_FIELDS_BY_SECTION).flatMap(([section, fields]) =>
         fields.map(field => [field, section as AppShellPresentationSection] as const)),
 );
+
+function memberHasMountedPresentation(member: PluginUiProjectionUnionMember, pluginId: string, field?: UnionMapKey): boolean {
+    return member.mountedPresentationPluginIds?.has(pluginId) === true && (field === undefined
+        || MOUNTED_PLUGIN_UI_SECTIONS.some(section => section === scopedPresentationSectionByField.get(field)));
+}
 
 function memberHasCurrentField(member: PluginUiProjectionUnionMember, field: UnionMapKey): boolean {
     const sections = member.currentPresentationSections;
@@ -1664,16 +1670,17 @@ function resolveMemberContributionOrigin(
     const pluginId = readString(entry.pluginId);
     if (!pluginId) return null;
     const observedInstallation = member.materializationsByPluginId?.[pluginId];
-    const fieldCurrent = field !== undefined && memberHasCurrentField(member, field)
+    const fieldCurrent = field !== undefined
+        && (memberHasCurrentField(member, field) || memberHasMountedPresentation(member, pluginId, field))
         && entryHasCurrentOccurrence(member.projection, { pluginId, occurrenceId: readString(entry.occurrenceId) ?? undefined });
     const activationRefused = memberHasActivationRefusal(member, pluginId, fieldCurrent);
     const unavailableReasonCode = member.unavailableReasonCode ?? (activationRefused ? 'plugin_activation_failed' : undefined);
     return Object.freeze({ machineId: member.machineId, serverId: member.serverId,
         ...(member.serverIdentityId ? { serverIdentityId: member.serverIdentityId } : {}),
         ...(unavailableReasonCode ? { unavailableReasonCode } : {}),
-        phase: fieldCurrent ? 'current' : readMemberPluginPhase(member, pluginId),
+        phase: fieldCurrent || member.currentPluginIds?.has(pluginId) ? 'current' : member.phase,
         executionOrigin: resolveMemberEntryExecutionOrigin(member, entry, packageOriginsByPluginId),
-        interactionEnabled: (fieldCurrent || isMemberPluginInteractive(member, pluginId)) && member.projection.generation !== null
+        interactionEnabled: (fieldCurrent || member.currentPluginIds?.has(pluginId) || member.interactionEnabled) && member.projection.generation !== null
             && member.projection.installedPackagesById[pluginId]?.enabled !== false
             && (!observedInstallation || (observedInstallation.enabled && observedInstallation.trustState === 'trusted'))
             && (readString(entry.occurrenceId) !== null || readPluginUiProjectionEntryExecutionOrigin(entry) !== null) });
@@ -1719,6 +1726,7 @@ function samePluginUiProjectionUnionMemberInputs(member: PluginUiProjectionUnion
                     ))))
             && member.phase === other.phase
             && member.currentPluginIds === other.currentPluginIds
+            && member.mountedPresentationPluginIds === other.mountedPresentationPluginIds
             && member.currentPresentationSections === other.currentPresentationSections
             && member.unavailableReasonCode === other.unavailableReasonCode
             && member.interactionEnabled === other.interactionEnabled);
@@ -1760,7 +1768,8 @@ function readMemberEstablishingTargets(member: PluginUiProjectionUnionMember): r
     let targets = memberEstablishingTargets.get(member);
     if (!targets) {
         targets = Object.freeze(Object.entries(member.materializationsByPluginId ?? {}).flatMap(([pluginId, installation]) => (
-            member.currentPluginIds?.has(pluginId) || !installation.enabled || installation.trustState !== 'trusted' || installation.machineId !== member.machineId
+            member.currentPluginIds?.has(pluginId) || memberHasMountedPresentation(member, pluginId)
+                || !installation.enabled || installation.trustState !== 'trusted' || installation.machineId !== member.machineId
                 || installation.serverIdentityId !== member.serverIdentityId ? []
                 : [[pluginId, Object.freeze({ serverIdentityId: installation.serverIdentityId, machineId: installation.machineId })] as const])));
         memberEstablishingTargets.set(member, targets);
@@ -1856,7 +1865,7 @@ function derivePluginUiProjectionUnion(
     const selectedMembersByPluginId = new Map<string, (typeof contributing)[number]>();
     let scopedMembersByMachine: Map<string, (typeof contributing)[number]> | undefined;
     for (const member of contributing) {
-        if (!member.currentPresentationSections) continue;
+        if (!member.currentPresentationSections && !member.mountedPresentationPluginIds) continue;
         (scopedMembersByMachine ??= new Map()).set(JSON.stringify([member.serverIdentityId, member.machineId]), member);
     }
     for (const [pluginId, supplies] of suppliesByPluginId) {
@@ -2047,7 +2056,7 @@ function derivePluginUiProjectionUnion(
             } else {
                 // Contextual declarations cannot inherit currentness from a different section.
                 const contextualOrigin = admittedOriginsByPluginId.get(entry.pluginId);
-                origin = contextualOrigin && member.currentPresentationSections
+                origin = contextualOrigin && (member.currentPresentationSections || member.mountedPresentationPluginIds)
                     ? originFor(entry, 'resourcesById') : contextualOrigin;
             }
             if (origin) publishFirstAdmitted(member, resourcesById, id, entry, origin);
@@ -2185,8 +2194,10 @@ function derivePluginUiProjectionUnion(
             const pluginId = readString(asRecord(entry)?.pluginId);
             const selectedMember = pluginId ? selectedMembersByPluginId.get(pluginId) : undefined;
             const field = publishedFields[index]!;
-            if (pluginId && selectedMember && (!selectedMember.currentPresentationSections || selectedMember.phase === 'current'
+            if (pluginId && selectedMember && ((!selectedMember.currentPresentationSections && !selectedMember.mountedPresentationPluginIds)
+                || selectedMember.phase === 'current'
                 || selectedMember.currentPluginIds?.has(pluginId)
+                || memberHasMountedPresentation(selectedMember, pluginId, field)
                 || memberHasCurrentField(selectedMember, field))) {
                 if (!Object.hasOwn(selectedMember.projection[field], key)) { delete map[key]; continue; }
             }
