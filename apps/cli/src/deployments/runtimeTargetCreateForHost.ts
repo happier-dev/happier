@@ -11,6 +11,7 @@ import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/acti
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { DeploymentApprovalReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { normalizeDeploymentTargetLinkOriginV1 } from '@happier-dev/protocol/deployments/targetLinkInput';
 import { readProjectSourceRepositoryIdentityV1, type ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { readScmHostingRefForHost } from '@/scm/hostingProviders/resolveRefForHost';
@@ -71,7 +72,13 @@ export function prepareRuntimeTargetCreateForHost(input: DeploymentTargetLinkCre
     };
     const summary = describeDeploymentTargetGitCreateV1(target.gitSource, platformName, {
         ...source, ...(operand.sourceMethod ? { sourceMethod: operand.sourceMethod } : {}),
+        ...(operand.existingResource ? { existingResource: true } : {}),
     });
+    // An existing resource is not created: the approval reads as the one trigger it adds, never as a new resource.
+    if (operand.existingResource) {
+        if (!summary) throw createActionExecuteFailureError({ ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' });
+        return { children: [{ action, role: 'create', input: normalizeStrictJsonValue(operand) }], approvalPreview: { summary } };
+    }
     // The approval reads as the reviewed decision (what gets created, where, from what); provider ids stay in the input.
     const deploymentReview = normalizeStrictJsonValue(DeploymentApprovalReviewV1Schema.parse({ ...(summary ? { summary } : {}),
         platformCreate: { ...(environment ? { environment: { id: environment.id, name: environment.name } } : {}),
@@ -89,7 +96,10 @@ export async function createRuntimeTargetForHost(input: DeploymentTargetLinkCrea
     };
     const created = await context.hostReviewedChild.invoke(child);
     if (!created.ok) return created;
-    const provider = { ...DeploymentTargetLinkProviderContentV1Schema.parse(created.result), providerResourceOrigin: 'created' as const };
+    // Only a resource this write made is recorded as created; an existing one keeps its adopted origin.
+    const content = DeploymentTargetLinkProviderContentV1Schema.parse(created.result);
+    const provider = input.providerCreate.existingResource ? normalizeDeploymentTargetLinkOriginV1(content)
+        : { ...content, providerResourceOrigin: 'created' as const };
     const { providerCreate: _create, ...intent } = input;
     const recovery = DeploymentTargetLinkProviderIntentInputV1Schema.parse({ ...intent, provider, provisioned: true });
     const retained = DeploymentTargetLinkProvisionedResultV1Schema.parse({ ok: false, error: 'deployment_link_incomplete', recovery });

@@ -50,6 +50,8 @@ export const projectCreateAction: AccountAction = {
   ] },
   async run(value, context) {
     const input = value as unknown as CreateInput;
+    if (input.existingResource) throw new PluginError({ code: 'unsupported_action',
+      details: { phase: 'link', reason: 'existing_resource_create_unsupported' } });
     const sourceMethod = resolveDeploymentCreateSourceMethod(input);
     if (sourceMethod === 'gitIntegration') {
       if (!input.repository) throw new PluginError({ code: 'repository_required', details: { phase: 'source' } });

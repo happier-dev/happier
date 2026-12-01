@@ -31,6 +31,7 @@ import { readDeploymentTargetV1 } from '@/deployments/targets/deploymentTargetCa
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { stagePluginDaemonRuntime } from '@/plugins/authoring/bundleDaemonRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -202,8 +203,10 @@ it.each(['unselected', 'selected', 'native custodian', 'native retained Session'
           succeeds ? ['auth token --hostname github.com'] : []);
       }
       expect(JSON.stringify(result)).not.toContain(sentinel);
-      if (retainedParent) {
+      // A new Worker, then an existing Worker that only gains its reviewed Builds trigger.
+      for (const existing of retainedParent ? [false, true] : []) {
         const session = retainedParent;
+        if (!session) break;
         const cloudflareAccount = { service: { pluginId: cloudflare.manifest.id, localId: 'cloudflare' }, accountId: 'requester-cloudflare' };
         const source = { kind: 'plugin' as const, contribution: { pluginId: cloudflare.manifest.id, localId: 'workers' } };
         const request = DeploymentTargetLinkCreateIntentInputV1Schema.parse({
@@ -212,8 +215,10 @@ it.each(['unselected', 'selected', 'native custodian', 'native retained Session'
           providerCreate: { credentialRef: cloudflareAccount, credentialPrincipal: { kind: 'account', accountId,
             purpose: { consumer: { pluginId: cloudflare.manifest.id, localId: 'workers-create' }, purpose: 'deploy.manage' },
             target: { kind: 'account', account: cloudflareAccount } }, providerAccountId: 'workspace',
-          providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'worker' } },
-          resourceName: 'worker', repository, productionBranch: 'main', sourceMethod: 'gitIntegration' },
+          providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'worker',
+            ...(existing ? { workerTag: 'worker-tag' } : {}) } },
+          resourceName: 'worker', repository, productionBranch: 'main', sourceMethod: 'gitIntegration',
+          ...(existing ? { existingResource: true } : {}) },
         });
         const worker = readDeploymentTargetV1(source, admittedRuntime.registry.contributes.deploymentTargets);
         const placement = { kind: 'machine' as const, machineId: 'controller' };
@@ -242,6 +247,11 @@ it.each(['unselected', 'selected', 'native custodian', 'native retained Session'
         expect(providerPaths).toHaveLength(0);
         const plan = prepareRuntimeTargetCreateForHost(await prepare(accountId, true), worker);
         expect(providerPaths).toEqual(['/repos/example/project', '/repos/example/project/commits/main']);
+        // The review names exactly what the write does: a new Worker, or one trigger on the named existing Worker.
+        expect(plan.approvalPreview.summary).toBe(existing
+          ? 'Add a build trigger to the existing worker from example/project on branch main. Pushes to the production branch deploy Production.'
+          : 'Create service worker from example/project on branch main. Pushes to the production branch deploy Production.');
+        expect('deploymentReview' in plan.approvalPreview).toBe(!existing);
         const fixtureBuildToken = crypto.randomUUID();
         const fixtureTrigger = crypto.randomUUID();
         const calls: string[] = [];
@@ -257,6 +267,7 @@ it.each(['unselected', 'selected', 'native custodian', 'native retained Session'
               result = { ...body, repo_connection_uuid: crypto.randomUUID() };
             }
             if (path.endsWith('/workers/workers')) result = { id: 'resource', name: 'worker' };
+            if (path.endsWith('/workers/workers/worker-tag')) result = { id: 'worker-tag', name: 'worker' };
             if (path.endsWith('/workers/scripts')) result = [{ id: 'worker', tag: 'worker-tag' }];
             if (path.endsWith('/builds/triggers')) {
               const body = JSON.parse(new TextDecoder().decode(http.body));
@@ -291,9 +302,13 @@ it.each(['unselected', 'selected', 'native custodian', 'native retained Session'
           const snapshot = await operations.runner.waitForTerminal({ accountId, machineId: placement.machineId }, accepted.operationId);
           if (!snapshot) throw new Error('Expected the requester-owned Create operation');
           const created = readActionOperationTerminalResultV1(snapshot);
-          expect(created).toMatchObject({ ok: true, result: { provider: { preparedNative: { triggerUuid: fixtureTrigger } } } });
+          expect(created).toMatchObject({ ok: true, result: { provider: { preparedNative: { triggerUuid: fixtureTrigger },
+            providerIdentity: { providerResourceId: 'worker-tag' } } } });
+          // Only a Worker this write made may later be deleted as Happier-created.
+          expect(created.ok && isRecord(created.result) && isRecord(created.result.provider)
+            ? created.result.provider.providerResourceOrigin : null).toBe(existing ? undefined : 'created');
           expect(JSON.stringify(created).includes(fixtureBuildToken)).toBe(false);
-          expect(calls).toEqual(['GET', 'PUT', 'POST', 'GET', 'POST']);
+          expect(calls).toEqual(existing ? ['GET', 'GET', 'PUT', 'POST'] : ['GET', 'PUT', 'POST', 'GET', 'POST']);
           expect(providerPaths).toHaveLength(2);
         } finally { await kit.dispose(); }
       }

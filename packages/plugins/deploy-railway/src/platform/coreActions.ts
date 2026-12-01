@@ -98,6 +98,8 @@ function selectedScope(input: Preparation) {
 
 async function create(input: CreateInput, context: PluginAccountActionContext) {
   const { repository, productionBranch, resourceName, providerAccountId } = input;
+  if (input.existingResource) throw new PluginError({ code: 'unsupported_action',
+    details: { phase: 'link', reason: 'existing_resource_create_unsupported' } });
   if (!repository) throw new PluginError({ code: 'repository_required' });
   if (repository.kind !== 'github' || repository.deployment !== 'https://github.com') {
     throw new PluginError({ code: 'deployment_source_forge_unsupported' });

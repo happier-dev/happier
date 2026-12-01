@@ -110,7 +110,7 @@ export const DeploymentTargetGitSourceV1Schema = lazyZodSchema(() => z.discrimin
 ]));
 
 type DeploymentTargetGitCreateInputV1 = Readonly<{ resourceName?: string; repository?: string; productionBranch?: string;
-    sourceMethod?: 'upload' | 'gitIntegration' }>;
+    sourceMethod?: 'upload' | 'gitIntegration'; existingResource?: true }>;
 
 export function readDeploymentTargetGitCreateReviewV1(source: z.infer<typeof DeploymentTargetGitSourceV1Schema> | undefined,
     input: DeploymentTargetGitCreateInputV1) {
@@ -126,7 +126,9 @@ export function describeDeploymentTargetGitCreateV1(source: z.infer<typeof Deplo
     const consequence = review.pushesDeployProduction
         ? 'Pushes to the production branch deploy Production.'
         : `${platform} builds the latest commit on that branch and redeploys when it changes.`;
-    return `Create service ${review.resourceName} from ${review.repository} on branch ${review.productionBranch}. ${consequence}`;
+    return input.existingResource
+        ? `Add a build trigger to the existing ${review.resourceName} from ${review.repository} on branch ${review.productionBranch}. ${consequence}`
+        : `Create service ${review.resourceName} from ${review.repository} on branch ${review.productionBranch}. ${consequence}`;
 }
 
 export function deploymentTargetRoleWithNativeSelectorV1(base: PluginJsonSchemaV2, selection: PluginJsonSchemaV2): PluginJsonSchemaV2 {

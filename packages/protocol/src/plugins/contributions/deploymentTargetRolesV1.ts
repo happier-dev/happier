@@ -176,6 +176,11 @@ export const DeploymentTargetCreateInputV1Schema = lazyZodSchema(() => z.extend(
     expectedTargetLinkRevision: z.optional(z.never()),
     repository: z.optional(ScmHostingRepositoryIdentityV1Schema),
     productionBranch: z.optional(ScmBranchSourceRefSchema),
+    /**
+     * The native selection names an existing provider resource and `resourceName` is its name. Create configures its
+     * Git build without making it, so the host never records it as created. A provider without this mode refuses it.
+     */
+    existingResource: z.optional(z.literal(true)),
 }));
 export type DeploymentTargetCreateInputV1 = z.infer<typeof DeploymentTargetCreateInputV1Schema>;
 export const DeploymentTargetCreateInputV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetCreateInputV1Schema);

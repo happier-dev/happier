@@ -125,6 +125,85 @@ it('rejects native build-token coordinates at the Create boundary', () => {
   expect(isValidPluginJsonSchemaValue(validate, workersGitInput('github', true))).toBe(false);
 });
 
+function existingWorkerInput(selection: Record<string, unknown> = { workerTag: 'worker-tag' }) {
+  const draft = workersGitInput('github');
+  return { ...draft, existingResource: true, providerEnvironment: { kind: 'native', selection: {
+    ...draft.providerEnvironment.selection, ...selection } } };
+}
+function existingWorkerKit(calls: Record<string, unknown>[], options: Readonly<{ tokens?: number; triggerStatus?: number }> = {}) {
+  return createPluginTestkit({ manifest: entry.manifest, module: entry, services: {
+    http: createPluginHttpFixture({ async request(request) {
+      const path = new URL(request.url).pathname;
+      const body: unknown = request.body === undefined ? undefined : JSON.parse(new TextDecoder().decode(request.body));
+      calls.push({ path, method: request.method, body });
+      if (path.endsWith('/builds/tokens')) return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+        success: true, result: Array.from({ length: options.tokens ?? 1 }, (_, index) => ({ build_token_name: `Token ${index}`,
+          build_token_uuid: index === 0 ? buildTokenUuid : `${buildTokenUuid.slice(0, -1)}${index}` })),
+        result_info: { page: 1, total_pages: 1 } })) };
+      if (path.endsWith('/triggers') && options.triggerStatus) return { status: options.triggerStatus, headers: {},
+        body: new TextEncoder().encode(JSON.stringify({ success: false, errors: [{ code: 10000, message: 'Authentication error' }] })) };
+      const result = path.endsWith('/connections') ? workerConnection('github')
+        : path.endsWith('/triggers') ? { trigger_uuid: triggerUuid }
+        : path.endsWith('/workers/workers/worker-tag') ? { id: 'worker-tag', name: 'my-project' }
+        : { id: 'unexpected', name: 'unexpected' };
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result })) };
+    } }),
+  } });
+}
+
+it('adds the reviewed Builds trigger to the exact existing Worker without creating a Worker', async () => {
+  const calls: Record<string, unknown>[] = [];
+  const kit = await existingWorkerKit(calls);
+  try {
+    const result = await kit.invokeAction('workers-create', existingWorkerInput(), { surface: 'agent' });
+    expect(result).toMatchObject({ sourceMethod: 'gitIntegration', repositoryAccess: { status: 'ready' },
+      providerIdentity: { providerAccountId: 'account', providerResourceId: 'worker-tag', providerEnvironment: 'script:my-project' },
+      providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'my-project' } },
+      preparedNative: { projectName: 'my-project', triggerUuid } });
+    expect(result).not.toHaveProperty('providerResourceOrigin');
+    expect(result).not.toHaveProperty('preparedNative.productionBranchOutcome');
+    expect(calls.map(call => `${call.method} ${String(call.path).replace('/client/v4/accounts/account', '')}`)).toEqual([
+      'GET /workers/workers/worker-tag', 'GET /builds/tokens', 'PUT /builds/repos/connections', 'POST /builds/triggers']);
+    expect(calls.at(-1)?.body).toMatchObject({ external_script_id: 'worker-tag', repo_connection_uuid: repoConnectionUuid,
+      build_token_uuid: buildTokenUuid, branch_includes: ['main'], deploy_command: 'npx wrangler deploy' });
+    expect(JSON.stringify(result)).not.toContain(buildTokenUuid);
+  } finally { await kit.dispose(); }
+});
+
+it.each([
+  { name: 'several eligible build tokens', tokens: 2, code: 'cloudflare_build_token_choice_required' },
+  { name: 'no build token', tokens: 0, code: 'cloudflare_build_token_missing' },
+  { name: 'a refused trigger write', tokens: 1, triggerStatus: 403, code: 'cloudflare_builds_configuration_edit_required' },
+])('refuses an existing Worker with $name as a typed outcome', async ({ tokens, triggerStatus, code }) => {
+  const calls: Record<string, unknown>[] = [];
+  const kit = await existingWorkerKit(calls, { tokens, ...(triggerStatus ? { triggerStatus } : {}) });
+  try {
+    const refused = await kit.invokeAction('workers-create', existingWorkerInput()).then(() => null, (error: unknown) => error);
+    expect(refused).toMatchObject({ code });
+    expect(JSON.stringify(refused)).not.toContain(buildTokenUuid);
+    expect(calls.some(call => call.method === 'POST' && String(call.path).endsWith('/workers/workers'))).toBe(false);
+  } finally { await kit.dispose(); }
+});
+
+it('refuses an existing Worker that the selection does not name exactly', async () => {
+  for (const selection of [{}, { workerTag: 'worker-tag', scriptName: 'renamed' }]) {
+    const calls: Record<string, unknown>[] = [];
+    const kit = await existingWorkerKit(calls);
+    try {
+      await expect(kit.invokeAction('workers-create', existingWorkerInput(selection))).rejects.toMatchObject({
+        code: expect.stringMatching(/^(invalid_parameters|deployment_unavailable)$/u) });
+      expect(calls.filter(call => call.method !== 'GET')).toEqual([]);
+    } finally { await kit.dispose(); }
+  }
+  const calls: Record<string, unknown>[] = [];
+  const kit = await existingWorkerKit(calls);
+  try {
+    await expect(kit.invokeAction('pages-create', { ...input('github'), existingResource: true }))
+      .rejects.toMatchObject({ code: 'unsupported_action' });
+    expect(calls).toEqual([]);
+  } finally { await kit.dispose(); }
+});
+
 it('updates the saved Worker trigger using an opaque Builds choice', async () => {
   const methods: string[] = [];
   let patchedExactTrigger = false;

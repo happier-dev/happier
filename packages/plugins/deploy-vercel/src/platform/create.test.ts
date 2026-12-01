@@ -33,6 +33,18 @@ it('returns the native identity after one create without a follow-up read or dep
   } finally { await kit.dispose(); }
 });
 
+it('refuses an existing-resource Create without a Vercel write', async () => {
+  const requests: HttpRequest[] = [];
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: {
+    http: createPluginHttpFixture({ async request(request) { requests.push(request); throw new Error('unexpected request'); } }),
+  } });
+  try {
+    await expect(kit.invokeAction('project-create', { ...input, existingResource: true }))
+      .rejects.toMatchObject({ code: 'unsupported_action' });
+    expect(requests).toHaveLength(0);
+  } finally { await kit.dispose(); }
+});
+
 it.each(['transport', 'body', 'identity', 'server'])('does not search or retry after ambiguous create %s', async mode => {
   const requests: HttpRequest[] = [];
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: {

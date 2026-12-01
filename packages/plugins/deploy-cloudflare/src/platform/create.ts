@@ -6,7 +6,7 @@ import type { PluginAccountActionContext, PluginActionDeclaration } from '@happi
 import { request, type DeploymentContext } from './deploymentHttp.js';
 import { isCloudflareTokenRefusal, isObject } from '../connectedAccounts/probe.js';
 import { workersBuildsEditPermission } from '../connectedAccounts/permissions.js';
-import { resolveWorkerTag, workerEnvironmentKey } from './workers.js';
+import { resolveWorkerTag, verifyWorkerTag, workerEnvironmentKey } from './workers.js';
 import { cloudflareGitGrantUrl, cloudflareGitRepository, pagesCreateSource, pagesRepositoryAccess, workerBuildsRepositoryMatches } from './pagesSource.js';
 import { cloudflareReviewNotice } from './reviewNotice.js';
 import { cloudflareRoleSchema, type CloudflareRoleInput } from './targetSelection.js';
@@ -69,6 +69,8 @@ export async function updateWorkerBuildTriggerToken(io: DeploymentContext, accou
  */
 async function create(input: CreateInput, context: PluginAccountActionContext, product: 'pages' | 'workers') {
   const sourceMethod = resolveDeploymentCreateSourceMethod(input);
+  // An existing Worker is named by its immutable tag and reviewed name. Only its Builds trigger is configured.
+  const existing = input.existingResource === true;
   const repository = sourceMethod === 'gitIntegration' ? input.repository : undefined;
   const git = repository ? cloudflareGitRepository(repository) : null;
   const branch = input.productionBranch;
@@ -82,11 +84,21 @@ async function create(input: CreateInput, context: PluginAccountActionContext, p
     details: { phase: 'link', requiredDraftPath: 'productionBranch' } });
   if (product === 'workers' && input.providerEnvironment.selection.kind !== 'script') throw new PluginError({ code: 'unsupported_action',
     details: { phase: 'link', reason: 'worker_create_requires_script' } });
+  const selection = input.providerEnvironment.selection;
+  const existingTag = existing && selection.kind === 'script' && selection.scriptName === input.resourceName
+    ? selection.workerTag : undefined;
+  if (existing && product !== 'workers') throw new PluginError({ code: 'unsupported_action',
+    details: { phase: 'link', reason: 'existing_resource_create_unsupported' } });
+  if (existing && (!git || !existingTag)) throw new PluginError({ code: 'invalid_parameters',
+    details: { phase: 'link', requiredDraftPath: git ? 'providerEnvironment.selection.workerTag' : 'repository' } });
   const http = context.services.http;
   if (!http) throw new PluginError({ code: 'client_required' });
   const io = { http, signal: context.signal, now: Date.now };
   const accountId = input.providerAccountId;
-  const selection = input.providerEnvironment.selection;
+  if (existingTag) {
+    const verified = await verifyWorkerTag(accountId, input.resourceName, existingTag, io);
+    if (typeof verified !== 'string') refuseNative(verified);
+  }
   const builds = selection.kind === 'script' ? selection.builds : undefined;
   let repoConnectionUuid: string | undefined;
   let buildTokenUuid: string | undefined;
@@ -103,9 +115,10 @@ async function create(input: CreateInput, context: PluginAccountActionContext, p
       || !workerBuildsRepositoryMatches(connection, repository)) return unknownOutcome();
     repoConnectionUuid = connection.repo_connection_uuid;
   }
-  const native = acknowledged(await request(io, accountId, product === 'pages' ? '/pages/projects' : '/workers/workers',
-    'link', ['write', 'POST'], { name: input.resourceName, ...(product === 'pages' ? { production_branch: branch,
-      ...(source ? { source } : {}) } : { subdomain: { enabled: true, previews_enabled: false } }) }));
+  const native = existingTag ? { id: existingTag, name: input.resourceName }
+    : acknowledged(await request(io, accountId, product === 'pages' ? '/pages/projects' : '/workers/workers',
+      'link', ['write', 'POST'], { name: input.resourceName, ...(product === 'pages' ? { production_branch: branch,
+        ...(source ? { source } : {}) } : { subdomain: { enabled: true, previews_enabled: false } }) }));
   if (!isObject(native) || !text(native.id) || !text(native.name)
     || product === 'pages' && !text(native.production_branch)) return unknownOutcome();
   const environment = product === 'pages' ? { kind: 'production' as const } : { kind: 'script' as const, scriptName: native.name };
@@ -117,7 +130,7 @@ async function create(input: CreateInput, context: PluginAccountActionContext, p
   if (repoConnectionUuid && buildTokenUuid && branch && repository) {
     try {
       // The Builds API identifies the Worker by its immutable script tag.
-      const tag = await resolveWorkerTag(accountId, native.name, io);
+      const tag = existingTag ?? await resolveWorkerTag(accountId, native.name, io);
       if (typeof tag !== 'string') refuseNative(tag);
       providerResourceId = tag;
       // Configuring a trigger does not invoke the separate create-build endpoint.
@@ -131,6 +144,8 @@ async function create(input: CreateInput, context: PluginAccountActionContext, p
       triggerUuid = trigger.trigger_uuid;
       repositoryAccess = { status: 'ready', repository };
     } catch (error) {
+      // Nothing was created for an existing Worker: its refusal is the outcome.
+      if (existingTag) throw error;
       // The Worker already exists. Preserve the acknowledgment for the same link/recovery flow as Vercel.
       productionBranchOutcome = { status: 'unconfirmed', requestedBranch: branch,
         failureCause: projectActionFailureCauseV1(error, 'deployment.provider.branch') };

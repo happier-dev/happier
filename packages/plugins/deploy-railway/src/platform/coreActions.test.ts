@@ -186,6 +186,16 @@ it('leaves service removal uncertain when a later Environment inventory page con
   })));
 }));
 
+it('refuses an existing-resource Create without a Railway write', () => withVendor(() => ({ data: {} }), async (kit, requests) => {
+  const { providerIdentity: _existing, ...input } = base;
+  await expect(kit.invokeAction('service-create', { ...input, sourceMethod: 'gitIntegration', existingResource: true,
+    providerAccountId: coordinates.projectId, providerEnvironment: { kind: 'native',
+      selection: { projectId: coordinates.projectId, environmentId: coordinates.environmentId } },
+    requestKey: 'create', resourceName: 'Backend', repository, productionBranch: 'main' }))
+    .rejects.toMatchObject({ code: 'unsupported_action' });
+  expect(requests).toHaveLength(0);
+}));
+
 it('creates the Git-connected service in one mutation using the selected branch', () => withVendor(() => ({
   data: { serviceCreate: { id: coordinates.serviceId, projectId: coordinates.projectId, name: 'Backend' } },
 }), async (kit, requests) => {

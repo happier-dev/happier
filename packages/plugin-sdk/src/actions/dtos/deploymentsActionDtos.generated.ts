@@ -461,6 +461,7 @@ export type DeploymentsActionInputById = {
             repositoryAccess?: ActionDtoShape_0d59ccd7c04f15b4;
             preparedNative?: ActionDtoShape_9f0e02f233fd824b;
             productionBranch?: string | undefined;
+            existingResource?: true | undefined;
         };
         managedRetention?: 'keep' | 'until-delete' | undefined;
         provisioned?: true | undefined;
