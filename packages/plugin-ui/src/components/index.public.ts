@@ -1859,3 +1859,13 @@ export * from './shareSheetHost.js';
 export * from './buildShareSheetSelectionStep.js';
 export * from './buildDirectorySelectionSection.js';
 export * from './ShareConnectedPeoplePrompt.js';
+
+export {
+  FloatingTabBarSurface,
+  resolveFloatingTabBarHeight,
+  resolveFloatingTabBarSlotCount,
+  resolveFloatingTabBarAccessorySlotWidth,
+  type FloatingTabBarSurfaceProps,
+  type FloatingTabBarSurfaceHost,
+} from '../presentation/navigation/FloatingTabBarSurface.js';
+export { resolveFloatingTabBarBottomPadding } from '../presentation/navigation/floatingTabBarBottomInset.js';
