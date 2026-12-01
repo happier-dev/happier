@@ -24,6 +24,25 @@ export function resolveHappierIconButtonRadius(size: number, variant: HappierIco
   return variant === 'plain' ? Math.round(size * 0.28) : size / 2;
 }
 
+const ICON_BUTTON_FRAME: HappierPortableStyle = {
+  alignItems: 'center',
+  justifyContent: 'center',
+  // The frame is the hit box; the ring belongs to the drawn square (`surface`).
+  ...HAPPIER_FOCUS_RING_DELEGATED_STYLE,
+};
+const ICON_BUTTON_FRAMES: readonly [HappierPortableStyle, HappierPortableStyle] = [
+  Object.freeze({ ...ICON_BUTTON_FRAME }),
+  Object.freeze({ ...ICON_BUTTON_FRAME, opacity: 0.5 }),
+];
+
+/**
+ * The press frame alone, shared per disabled state: a press host that never paints reads this rather than building
+ * the drawn square's style (fill, hover timing, ring) only to discard it.
+ */
+export function resolveHappierIconButtonFrame(disabled: boolean): HappierPortableStyle {
+  return ICON_BUTTON_FRAMES[disabled ? 1 : 0];
+}
+
 /**
  * The shared visible icon-control chrome; adapters supply their semantic theme colors.
  *
@@ -52,13 +71,7 @@ export function resolveHappierIconButtonChrome(input: Readonly<{
   }>;
 }>): Readonly<{ frame: HappierPortableStyle; surface: HappierPortableStyle }> {
   return {
-    frame: {
-      alignItems: 'center',
-      justifyContent: 'center',
-      ...(input.disabled ? { opacity: 0.5 } : {}),
-      // The frame is the hit box; the ring belongs to the drawn square (`surface`).
-      ...HAPPIER_FOCUS_RING_DELEGATED_STYLE,
-    },
+    frame: resolveHappierIconButtonFrame(input.disabled),
     surface: {
       width: input.size,
       height: input.size,

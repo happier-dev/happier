@@ -2,6 +2,7 @@ import {
     HappierPressable,
     HAPPIER_ICON_BUTTON_SIZE,
     resolveHappierIconButtonChrome,
+    resolveHappierIconButtonFrame,
     resolveThemeSurfaceState,
     useHappierThemeSurfaceOverridesEnabled,
     type HappierPressableProps,
@@ -357,7 +358,8 @@ export function IconButton(props: Readonly<{
             style={(state) => [
                 styles.pressFrame,
                 pressFrame,
-                chrome(state).frame,
+                // The press host never paints: it reads the shared frame, not the drawn square's whole chrome.
+                resolveHappierIconButtonFrame(state.disabled),
             ]}
             overlay={hasTooltip || heldHintCommandId ? (state) => (<>
                 {heldHintCommandId ? <HeldKeyboardCommandHint commandId={heldHintCommandId} testID={props.testID ? `${props.testID}-key-hint` : undefined} /> : null}

@@ -518,10 +518,7 @@ export function HappierPressable({
         focused: Platform.OS === 'web' ? focused : web.focused === true || focused,
         pressed: pressState.pressed,
       };
-      // The hover fill's shared timing (in at once, out over `hoverMs`) comes first, so a control that eases its
-      // press composes both through `happierInteractionTransitionStyle` and its transition wins.
-      const hoverPaint = happierHoverPaintTransitionStyle(styleState.hovered || styleState.pressed, reducedMotion);
-      return hoverPaint === undefined ? style(styleState) : [hoverPaint, style(styleState)];
+      return style(styleState);
     }
     // Native Unistyles accepts an omitted static style, but enumerates null.
     // Callers may legitimately have no chrome (for example a delegated ring).
@@ -615,7 +612,12 @@ export function HappierPressable({
         }
         onFocusChange?.(false);
       }}
-      style={typeof pressableStyle === 'function' ? (state) => [pressableStyle(state), surfaceBinding.style] as StyleProp<ViewStyle> : [pressableStyle, surfaceBinding.style] as StyleProp<ViewStyle>}
+      // A stateful control takes the shared hover timing (in at once, out over `hoverMs`) first, so one that eases its
+      // press composes both through `happierInteractionTransitionStyle` and wins; the style is shared, not built.
+      style={typeof pressableStyle === 'function' ? (state) => [
+        happierHoverPaintTransitionStyle((state as WebPressState).hovered === true || hovered || state.pressed, reducedMotion),
+        pressableStyle(state), surfaceBinding.style,
+      ] as StyleProp<ViewStyle> : [pressableStyle, surfaceBinding.style] as StyleProp<ViewStyle>}
     >
       {content}
     </ReactNativePressable>

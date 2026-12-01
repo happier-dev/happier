@@ -7,6 +7,7 @@ import {
   happierHoverPaintTransitionStyle,
   happierInteractionTransitionStyle,
 } from './pressFeedback.js';
+import { resolveHappierIconButtonFrame } from './iconButtonChrome.js';
 
 const fadeOut = `${HAPPIER_MOTION_V1.hoverMs}ms`;
 
@@ -45,6 +46,18 @@ describe('hover paint timing (instant in, eased out)', () => {
       transitionProperty: 'opacity, background-color',
       transitionDuration: '120ms, 0ms',
     });
+  });
+
+  it('builds nothing per style evaluation: each state reads one shared style', () => {
+    // Style callbacks run on every hover, press and render of every row and button: a fresh object each time is
+    // pure allocation, and the shared pressable's default is overridden by any control that eases its press.
+    expect(happierHoverPaintTransitionStyle(true)).toBe(happierHoverPaintTransitionStyle(true));
+    expect(happierHoverPaintTransitionStyle(false)).toBe(happierHoverPaintTransitionStyle(false));
+    expect(happierInteractionTransitionStyle({ pressed: false, hovered: true }, ['transform', 'opacity']))
+      .toBe(happierInteractionTransitionStyle({ pressed: false, hovered: true }, ['transform', 'opacity']));
+    // An icon button's press frame never paints: its style is the frame alone, shared per disabled state.
+    expect(resolveHappierIconButtonFrame(false)).toBe(resolveHappierIconButtonFrame(false));
+    expect(resolveHappierIconButtonFrame(false)).not.toHaveProperty('backgroundColor');
   });
 
   it('gives every stateful shared pressable the hover fade without the caller asking', () => {

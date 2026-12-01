@@ -46,6 +46,8 @@ export { happierDiscretePressStyle } from './interaction/pressFeedback.js';
 // Host-only: the hover fill's timing (in at once, out over `hoverMs`) for core rows drawn on React Native's own
 // Pressable, and a control's press timing composed with it.
 export { happierHoverPaintTransitionStyle, happierInteractionTransitionStyle } from './interaction/pressFeedback.js';
+// Host-only: an icon button's unpainted press frame, shared per disabled state (core IconButton's press host).
+export { resolveHappierIconButtonFrame } from './interaction/iconButtonChrome.js';
 // Host-only: a tab bar shows the pressed tab before its owner builds the new surface (P03-TAB-SWITCH). Core bars and
 // the public Tabs draw through it; not part of the governed public plugin API.
 export { useHappierTabSelection } from './navigation/tabSelection.js';
