@@ -296,7 +296,12 @@ describe('SettingsView (native connect terminal)', () => {
         }
     });
 
-    it('defers below-fold settings sections until after interactions settle', async () => {
+    it('defers every below-fold settings section to one step after interactions settle', async () => {
+        let releaseInteractions: (() => void) | null = null;
+        interactionManagerMockState.runAfterInteractions.mockImplementationOnce((fn: () => void) => {
+            releaseInteractions = fn;
+            return { cancel: () => {} };
+        });
         const { SettingsView } = await import('./SettingsView');
         const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 
@@ -309,28 +314,16 @@ describe('SettingsView (native connect terminal)', () => {
             expect(Boolean(findItemByTitle(screen.tree, 'settingsAgents.title'))).toBe(false);
             expect(Boolean(findItemByTitle(screen.tree, 'settings.sessions'))).toBe(false);
 
+            // One deferred step, no timer cascade: releasing interactions with zero elapsed time reveals every section.
+            await act(async () => {
+                releaseInteractions?.();
+            });
             await flushDeferredSettingsDelay();
 
             expect(findItemByTitle(screen.tree, 'settingsAgents.title')).toBeTruthy();
-            expect(Boolean(findItemByTitle(screen.tree, 'settings.sessions'))).toBe(false);
-            expect(Boolean(findItemByTitle(screen.tree, 'settings.servers'))).toBe(false);
-            expect(Boolean(findItemByTitle(screen.tree, 'settings.github'))).toBe(false);
-
-            await flushDeferredSettingsDelay(20);
-
             expect(screen.findByTestId('settings-plugin-marketplace-item')).toBeTruthy();
-            expect(Boolean(findItemByTitle(screen.tree, 'settings.sessions'))).toBe(false);
-            expect(Boolean(findItemByTitle(screen.tree, 'settings.servers'))).toBe(false);
-            expect(Boolean(findItemByTitle(screen.tree, 'settings.github'))).toBe(false);
-
-            await flushDeferredSettingsDelay(20);
-
             expect(findItemByTitle(screen.tree, 'settings.sessions')).toBeTruthy();
             expect(findItemByTitle(screen.tree, 'settings.servers')).toBeTruthy();
-            expect(Boolean(findItemByTitle(screen.tree, 'settings.github'))).toBe(false);
-
-            await flushDeferredSettingsDelay(20);
-
             expect(findItemByTitle(screen.tree, 'settings.github')).toBeTruthy();
         } finally {
             vi.useRealTimers();

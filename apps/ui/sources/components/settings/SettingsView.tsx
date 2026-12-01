@@ -32,8 +32,8 @@ import { SettingsPageSearch } from '@/components/settings/shell/SettingsPageSear
 import { OVERVIEW_SETTINGS } from '@/components/settings/overview/overviewSettings';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
 
-const DEFER_BELOW_FOLD_SETTINGS_SECTIONS_DELAY_MS = 0;
-const DEFER_BELOW_FOLD_SETTINGS_STAGE_DELAY_MS = 16;
+/** Every below-fold section (`SettingsBelowFoldSections` reveals stages 1–4). */
+const BELOW_FOLD_SETTINGS_COMPLETE_STAGE = 4;
 
 export const SettingsView = React.memo(function SettingsView() {
     const router = useRouter();
@@ -63,35 +63,10 @@ export const SettingsView = React.memo(function SettingsView() {
     const showHiddenSettingsButtons = devModeEnabled;
     const [belowFoldSettingsStage, setBelowFoldSettingsStage] = React.useState(0);
 
-    React.useEffect(() => {
-        if (belowFoldSettingsStage >= 4) return undefined;
-
-        const nextStage = belowFoldSettingsStage + 1;
-        const delayMs = belowFoldSettingsStage === 0
-            ? DEFER_BELOW_FOLD_SETTINGS_SECTIONS_DELAY_MS
-            : DEFER_BELOW_FOLD_SETTINGS_STAGE_DELAY_MS;
-        let cancelStageTimer: (() => void) | undefined;
-
-        const scheduleNextStage = () => {
-            const timer = setTimeout(() => {
-                setBelowFoldSettingsStage((currentStage) => Math.max(currentStage, nextStage));
-            }, delayMs);
-            cancelStageTimer = () => clearTimeout(timer);
-        };
-
-        if (belowFoldSettingsStage === 0) {
-            const cancelInteractions = runAfterInteractionsWithFallback(scheduleNextStage);
-            return () => {
-                cancelStageTimer?.();
-                cancelInteractions();
-            };
-        }
-
-        scheduleNextStage();
-        return () => {
-            cancelStageTimer?.();
-        };
-    }, [belowFoldSettingsStage]);
+    // Above-the-fold content paints first; the rest arrives in one deferred commit.
+    React.useEffect(() => runAfterInteractionsWithFallback(() => {
+        setBelowFoldSettingsStage(BELOW_FOLD_SETTINGS_COMPLETE_STAGE);
+    }), []);
 
     React.useEffect(() => {
         let cancelled = false;
