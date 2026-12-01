@@ -113,10 +113,10 @@ describe('Guard view store through real daemon routes', () => {
       releases.push(releaseFirst, releaseSecond);
       await vi.waitFor(() => expect(store.getView(key)).toMatchObject({ status: 'ready' }));
       await vi.waitFor(() => expect(pendingWatches).toBe(parkedBefore + 1));
-      // The daemon reads at baseline, next arm, and observation activation.
+      // Baseline plus one subscribed gap-closing read; no duplicate arm read.
       // The store must not add a finite read before those two watch calls.
       expect(methods).toEqual([RPC_METHODS.DAEMON_GUARD_WATCH, RPC_METHODS.DAEMON_GUARD_WATCH]);
-      expect(materializations).toHaveBeenCalledTimes(3);
+      expect(materializations).toHaveBeenCalledTimes(2);
       releaseFirst(); expect(pendingWatches).toBe(parkedBefore + 1);
       releaseSecond(); await vi.waitFor(() => expect(pendingWatches).toBe(parkedBefore));
       appendBeforeReply = true;

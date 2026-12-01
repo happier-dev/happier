@@ -51,12 +51,13 @@ export class GuardViewUnavailableError extends Error {
 export function createGuardWatch(input: GuardWatchInput) {
   const nowMs = input.nowMs ?? Date.now;
   type Read = Readonly<{ facts: GuardFacts; view: MachineGuardViewV1; now: number; terminalRows?: readonly GuardTerminalPreview[] }>;
-  type Watcher = { requester: GuardViewRequester; view: MachineGuardViewV1; since: number;
+  type Watcher = { requester: GuardViewRequester; view?: MachineGuardViewV1; since: number;
     error?: unknown; notify: () => void };
   const watchers = new Set<Watcher>();
   const lifetime = new AbortController();
   let stopped = false;
-  // Only comparison values survive an answer; no census table or planner facts are resident.
+  // Retain the shared read only while observation has consumers.
+  let observed: (Read & { revision: number }) | undefined;
   let fingerprint: string | undefined;
   let measurementFingerprint: string | undefined;
   let since = 0;
@@ -203,6 +204,7 @@ export function createGuardWatch(input: GuardWatchInput) {
   };
   const releaseObservation = () => {
     observation?.abort(); observation = undefined;
+    observed = undefined;
     pendingSummary = undefined;
     for (const release of releases.splice(0)) release();
   };
@@ -214,15 +216,17 @@ export function createGuardWatch(input: GuardWatchInput) {
         refreshAgain = false;
         const signal = observation?.signal;
         if (!signal) return;
+        observed = undefined;
         const summarySample = pendingSummary;
         pendingSummary = undefined;
         try {
           const next = await read(signal, summarySample);
           if (signal.aborted) continue;
           const revision = publish(next.view, summarySample !== undefined);
+          observed = { ...next, revision };
           for (const watcher of watchers) {
-            if (revision > watcher.since) {
-              watcher.view = { ...project(next, watcher.requester), otherMemoryGuards: watcher.view.otherMemoryGuards };
+            if (!watcher.view || revision > watcher.since) {
+              watcher.view = { ...project(next, watcher.requester), otherMemoryGuards: watcher.view?.otherMemoryGuards ?? otherMemoryGuards(next.facts) };
               watcher.since = revision; watcher.notify();
             }
           }
@@ -266,19 +270,36 @@ export function createGuardWatch(input: GuardWatchInput) {
       if (request.machineId !== target.machineId || request.serverId !== undefined && request.serverId !== target.serverId) {
         throw new GuardViewUnavailableError('wrong_target');
       }
-      let next: Read;
-      try { next = await read(signal); }
-      catch (error) {
-        if (signal?.aborted || stopped) return { changed: false };
-        throw error;
+      if (requester.serverId !== target.serverId) throw new GuardViewUnavailableError('wrong_target');
+      // A cold baseline is finite. Arming instead subscribes before its single gap-closing read.
+      let next: Read | undefined = observed;
+      let revision = observed?.revision ?? 0;
+      if (!next && request.since === undefined && !observation) {
+        try { next = await read(signal); revision = publish(next.view); }
+        catch (error) {
+          if (signal?.aborted || stopped) return { changed: false };
+          throw error;
+        }
       }
-      const watcher: Watcher = { requester, since: publish(next.view),
-        view: { ...project(next, requester), otherMemoryGuards: otherMemoryGuards(next.facts) }, notify: () => {} };
+      const watcher: Watcher = { requester, since: revision,
+        view: next ? { ...project(next, requester), otherMemoryGuards: otherMemoryGuards(next.facts) } : undefined,
+        notify: () => {} };
       const combined = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
       const result = await park.parkWatch({ signal: combined,
-        isNewer: () => watcher.error !== undefined || request.since === undefined || watcher.since > request.since,
-        read: () => { if (watcher.error) throw watcher.error; return { view: watcher.view, since: watcher.since }; },
-        subscribe: listener => { watcher.notify = listener; watchers.add(watcher); return () => { watchers.delete(watcher); }; },
+        isNewer: () => watcher.error !== undefined || watcher.view !== undefined
+          && (request.since === undefined || watcher.since > request.since),
+        read: () => {
+          if (watcher.error) throw watcher.error;
+          // park reads only after a projected view or a typed error is available.
+          return { view: watcher.view!, since: watcher.since };
+        },
+        subscribe: listener => {
+          watcher.notify = () => {
+            if (watcher.error !== undefined || request.since === undefined || watcher.since > request.since) listener();
+          };
+          watchers.add(watcher);
+          return () => { watchers.delete(watcher); };
+        },
       });
       return result.changed ? { changed: true, ...result.snapshot } : result;
     },

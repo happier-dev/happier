@@ -330,6 +330,54 @@ describe('Guard requester view and parked watch', () => {
     expect(own.idleTerminals?.[0]).not.toHaveProperty('attribution');
   });
 
+  it('shares the subscribed read across requesters and releases it on abort and dispose', async () => {
+    const h = await setup();
+    const reads = vi.spyOn(h.activityLog, 'list'); // Count real full view materializations.
+    const first = await h.view.watch({ machineId: 'machine' }, requester);
+    if (!first.changed) throw new Error('Expected baseline');
+    const controller = new AbortController();
+    const guest = h.view.watch({ machineId: 'machine', since: first.since }, requester, controller.signal);
+    await h.parked();
+    await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+    const owner = h.view.watch({ machineId: 'machine', since: first.since }, { ...requester, isCustodian: true }, controller.signal);
+    // A finite read stays fresh even while observation is active.
+    const finite = await h.view.readView(requester);
+    expect(finite.idle.map(row => row.sessionRef)).toEqual(['s0']);
+    const active = await h.view.watch({ machineId: 'machine' }, { ...requester, isCustodian: true });
+    expect(active.changed && active.view.idle.length).toBe(3);
+    await expect(h.view.watch({ machineId: 'machine', since: first.since }, { ...requester, serverId: 'elsewhere' }))
+      .rejects.toMatchObject({ reason: 'wrong_target' });
+    await expect(h.view.watch({ machineId: 'elsewhere', since: first.since }, requester))
+      .rejects.toMatchObject({ reason: 'wrong_target' });
+    expect(reads).toHaveBeenCalledTimes(3);
+    await h.activityLog.append({ v: 1, id: 'owner-private', at: epoch, kind: 'housekeeping', rule: 'housekeeping', outcome: 'done',
+      attribution: { ...attribution, accountId: 'bob' } });
+    const [guestResult, ownerResult] = await Promise.all([guest, owner]);
+    expect(guestResult).toMatchObject({ changed: true });
+    expect(ownerResult).toMatchObject({ changed: true });
+    if (!guestResult.changed || !ownerResult.changed) throw new Error('Expected publication');
+    expect(guestResult.view.recentActivity.map(row => row.id)).not.toContain('owner-private');
+    expect(guestResult.view.idle.map(row => row.sessionRef)).toEqual(['s0']);
+    expect(ownerResult.view.recentActivity.map(row => row.id)).toContain('owner-private');
+    expect(ownerResult.view.idle).toHaveLength(3);
+    expect(reads).toHaveBeenCalledTimes(4);
+    expect(h.listeners()).toBe(0);
+    const resumed = h.view.watch({ machineId: 'machine', since: guestResult.since }, requester, controller.signal);
+    await h.parked();
+    await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(5));
+    controller.abort();
+    expect(await resumed).toEqual({ changed: false });
+    expect(h.listeners()).toBe(0);
+    const disposed = h.view.watch({ machineId: 'machine', since: guestResult.since }, requester);
+    await h.parked();
+    h.view.dispose();
+    expect(await disposed).toEqual({ changed: false });
+    expect(h.listeners()).toBe(0);
+    const afterDispose = reads.mock.calls.length;
+    await h.activityLog.append({ v: 1, id: 'after-dispose', at: epoch, kind: 'housekeeping', rule: 'housekeeping', outcome: 'done', attribution });
+    expect(reads).toHaveBeenCalledTimes(afterDispose);
+  });
+
   it('keeps identical observations parked and wakes on a changed displayed policy', async () => {
     const h = await setup();
     const first = await h.view.watch({ machineId: 'machine' }, requester);
@@ -407,6 +455,8 @@ describe('Guard requester view and parked watch', () => {
     // Only parked observations hold the sampler's canonical summary demand.
     await h.parked();
     expect(h.listeners()).toBe(1);
+    // Subscription now precedes capture; wait for its shared read before changing the OS fixture.
+    await h.view.watch({ machineId: 'machine' }, requester);
     h.setGuardName('systemd-oomd');
     h.setMemory(2);
     await vi.advanceTimersByTimeAsync(15_000); await h.sampler.start();
