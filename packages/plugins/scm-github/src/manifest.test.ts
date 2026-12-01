@@ -178,11 +178,15 @@ describe('GitHub SCM manifest', () => {
     expect(result.ok).toBe(true);
   });
 
-  it('ingests native nullable Channels transport setup without an Account-only form hint', () => {
+  it('offers the exact Connected Account in the Channels setup form', () => {
     const setup = PLUGIN_MANIFEST.contributes.actions?.find(action => action.id === 'github/prepare-repository');
-    expect(setup).toBeDefined();
-    expect(PluginActionContributionV2Schema.safeParse(setup).success).toBe(true);
-    expect(setup?.connectedAccountPurposeBindings).toEqual([{ path: 'credentialRef', purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE }]);
+    const declaration = PluginActionContributionV2Schema.parse(setup);
+    expect(declaration.inputHints?.fields).toContainEqual(expect.objectContaining({
+      path: 'credentialRef', connectedAccountOptions: true, requireExplicitSelection: true,
+    }));
+    expect(declaration.connectedAccountPurposeBindings).toContainEqual({
+      path: 'credentialRef', purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE,
+    });
   });
   it.each([
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestSubmitReview, {}, true],

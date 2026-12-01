@@ -2383,10 +2383,7 @@ function createGithubPlugin(): GithubPlugin {
       description: 'Verifies the selected GitHub repository for Channels setup.',
       resultSchema: providers.operations.setup.declaration.resultSchema.jsonSchema,
       surfaces: providers.operations.setup.declaration.surfaces,
-      // This transport input also admits the machine-native service. Its
-      // semantic purpose binding selects credentials; an Account-only select
-      // form cannot describe the nullable native credential operand.
-      inputHints: { fields: GITHUB_REPOSITORY_SETUP_INPUT_HINTS.fields.filter(field => field.path !== 'credentialRef') },
+      inputHints: GITHUB_REPOSITORY_SETUP_INPUT_HINTS,
       hostAccess: ['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE],
       connectedAccountPurposeBindings: [{
         path: 'credentialRef',
