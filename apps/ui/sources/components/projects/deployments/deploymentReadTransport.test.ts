@@ -674,6 +674,19 @@ describe('deployment scoped read transport', () => {
         respond({ servingDeployments: [{ ...platform.deployment, state: 'failed' }], liveAddressDomains: [],
             runtimeTargetLinks: [{ ...runtime, activeDeploymentId: platform.deployment.id }] });
         expect(await readItem()).toHaveProperty('liveAddress', null);
+        // After a same-Machine Reinstall or Fleet resize, the successor runtime link inherits
+        // activeDeploymentId while the retained serving receipt still names the predecessor link.
+        respond({
+            items: [{ ...detail.environment, runtimeTargetLinkId: 'successor-target' }],
+            runtimeTargetLinks: [{ ...runtime, id: 'successor-target', predecessorTargetLinkId: runtime.id, activeDeploymentId: active.deployment.id }],
+        });
+        expect(await readItem()).toHaveProperty('liveAddress', 'https://app.example.test/');
+        respond({
+            items: [{ ...detail.environment, runtimeTargetLinkId: 'unrelated-target' }],
+            runtimeTargetLinks: [{ ...runtime, id: 'unrelated-target', predecessorTargetLinkId: undefined, activeDeploymentId: active.deployment.id }],
+        });
+        expect(await transport.listEnvironments(lifetime.scope, { includeTotal: true }, options))
+            .toMatchObject({ ok: false, failure: { code: 'invalid_response' } });
         homes.answer(serverId, root, { body: base });
         expect(await readItem()).not.toHaveProperty('liveAddress');
         const uncounted = await transport.listEnvironments(lifetime.scope, {}, options);

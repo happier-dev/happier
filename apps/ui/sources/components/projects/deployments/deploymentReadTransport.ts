@@ -734,7 +734,8 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             const serving = addressMetadata ? page.servingDeployments ?? [] : [];
             if (serving.some(receipt => {
                 const runtime = runtimeByEnvironment.get(receipt.environmentId);
-                return runtime?.activeDeploymentId !== receipt.id || runtime.id !== receipt.targetLinkId;
+                return runtime?.activeDeploymentId !== receipt.id
+                    || (runtime.id !== receipt.targetLinkId && runtime.predecessorTargetLinkId === undefined);
             })) return failure('invalid_response');
             const servingById = new Map(serving.map((receipt, index) => [receipt.id, { receipt, index }]));
             const servingEnvironments = new Set(serving.map(receipt => receipt.environmentId));
