@@ -9,6 +9,7 @@ import type { OrganizationPolicyManagedDisplay } from '@/components/organization
 import { t } from '@/text';
 
 import type { WelcomeAuthenticationMethod, WelcomeEntryModel } from './composeWelcomeEntryModel';
+import type { WelcomeHomeStatus } from './WelcomeActionCard';
 import { joinWelcomeHeadlinePhrase, readWelcomeHeadlineVisitOrder, translateWelcomeHeadline, type WelcomeHeadline } from './welcomeHeadlineModel';
 
 type Action = Readonly<{
@@ -60,7 +61,8 @@ export type WelcomeEntryViewModel = Readonly<{
     primaryDoorPending?: boolean;
     quietWays: readonly Readonly<{ index: number; display: Action }>[];
     notices: readonly Notice[];
-    selfHosting?: Readonly<{ display: Action }>;
+    /** The Home door; a chosen Home that can't be reached says so on it (`status`), not in `notices`. */
+    selfHosting?: Readonly<{ display: Action; status?: WelcomeHomeStatus }>;
 }>;
 
 function lastTimeSubtitle(execution: WelcomeAuthenticationMethod['execution'], provider: string): string {
@@ -179,6 +181,8 @@ export function projectWelcomeEntryViewModel(
         if (display) (row.emphasis === 'tertiary' ? quietWays : doors).push({ index, display });
     });
     const notices: Notice[] = [];
+    // A door that names the chosen Home carries that Home's reachability; the default door names no Home.
+    let homeStatus: WelcomeHomeStatus | undefined;
     const signupClosed = (status === 'ready' || status === 'legacy') && options.showAuthActions
         && options.authenticationActions && !options.authenticationActions.some(({ action }) => action.id === 'provision');
     if (signupClosed) {
@@ -200,7 +204,12 @@ export function projectWelcomeEntryViewModel(
     } else if (status === 'unavailable' || status === 'incompatible') {
         const incompatible = status === 'incompatible';
         const refusal = options.authEntryRefusal ? describeHomeAuthEntryRefusal(options.authEntryRefusal) : undefined;
-        notices.push({
+        if (!refusal && model.homeCorner?.kind === 'selected') homeStatus = {
+            testID: 'welcome-auth-blocked', kind: 'unavailable',
+            title: t(incompatible ? 'welcome.serverIncompatibleTitle' : 'welcome.serverUnavailableTitle'),
+            action: { testID: 'welcome-auth-blocked-retry', label: t('common.retry') },
+        };
+        else notices.push({
             slot: 'home',
             testID: 'welcome-auth-blocked', kind: 'unavailable',
             title: refusal?.title ?? t(incompatible ? 'welcome.serverIncompatibleTitle' : 'welcome.serverUnavailableTitle'),
@@ -269,6 +278,7 @@ export function projectWelcomeEntryViewModel(
                 presentation: 'pill',
                 iconName: 'hard-drives',
             },
+            ...(homeStatus ? { status: homeStatus } : {}),
         } : undefined,
     };
 }

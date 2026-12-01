@@ -11,6 +11,7 @@ import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { usePressFeedback } from '@/components/ui/interactions/usePressFeedback';
 import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { isValidThemeProfileColorValue } from '@/theme/profiles/themeProfileColorValidation';
@@ -240,6 +241,52 @@ export const WelcomeWayButton = React.memo(function WelcomeWayButton(props: Read
     );
 });
 
+/** What the Home door says about its Home when that Home can't be used: one quiet line, with its retry. */
+export type WelcomeHomeStatus = Readonly<{
+    testID: string;
+    kind: 'unavailable';
+    title: string;
+    action?: Readonly<{ testID: string; label: string }>;
+}>;
+
+/**
+ * The Home door: the chosen Home's address as a pill that opens the Home choice and, when that Home can't be reached,
+ * the fact on one quiet line beneath it, so the state stays with the Home it describes (owner 2026-12-01) instead of a
+ * notice over the heading. The shell's top-right corner on a computer and the column's foot on a phone both draw it.
+ */
+export const WelcomeHomeDoor = React.memo(function WelcomeHomeDoor(props: Readonly<{
+    testID: string;
+    label: string;
+    status?: WelcomeHomeStatus;
+    /** `end`: the corner, flush right; `center`: under the column. */
+    align: 'end' | 'center';
+    /** The corner pill ends with the chevron of the choice it opens. */
+    chevron?: boolean;
+    onPress?: () => void;
+    onStatusAction?: (testID: string) => void;
+}>) {
+    const { status, onStatusAction } = props;
+    const action = status?.action;
+    return (
+        <View testID="welcome-home-door" style={[stylesheet.homeDoor, props.align === 'end' ? stylesheet.homeDoorEnd : null]}>
+            {/* A pill centres itself in its parent; its own box keeps the corner's pill flush with the line's end. */}
+            <View style={stylesheet.homeDoorPill}>
+                <WelcomeActionCard testID={props.testID} title={props.label} presentation="pill" iconName="hard-drives"
+                    trailingIconName={props.chevron ? 'caret-right' : undefined}
+                    disabled={!props.onPress} onPress={() => props.onPress?.()} />
+            </View>
+            {status ? (
+                <SurfaceStateCard testID={status.testID} size="line" lineLayout="after" kind={status.kind}
+                    title={status.title} accessibilitySemantics="status"
+                    action={action ? {
+                        testID: action.testID, label: action.label, disabled: !onStatusAction,
+                        onPress: () => onStatusAction?.(action.testID),
+                    } : undefined} />
+            ) : null}
+        </View>
+    );
+});
+
 const stylesheet = StyleSheet.create((theme) => ({
     card: {
         minHeight: 66,
@@ -271,6 +318,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingVertical: 0,
         paddingHorizontal: theme.space.s16,
     },
+    homeDoor: { alignItems: 'center', gap: theme.space.s4, maxWidth: '100%' },
+    homeDoorEnd: { alignItems: 'flex-end' },
+    homeDoorPill: { maxWidth: '100%' },
     // The welcome's one body size (owner 2026-11-20): a pill's words read at the doors' subtitle size.
     pillTitle: { ...Typography.variant('body') },
     pillHit: { alignSelf: 'center', maxWidth: '100%' },

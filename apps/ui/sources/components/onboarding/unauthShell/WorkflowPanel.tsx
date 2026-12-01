@@ -19,7 +19,7 @@ import { STEP_ROW_BUTTON_PX, StepBackContext, StepRowBackButton, UNAUTH_BACK_TES
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { RELAY_RETENTION_LINE_PX, RelayRetentionDisclosure } from './RelayRetentionDisclosure';
 import { ShellCornerContext, ShellCornerNoteContext, ShellHeaderClearanceContext, ShellWelcomeOverflowContext, type ShellCornerDoor, type ShellCornerNote } from './shellCorner';
-import { WelcomeActionCard } from '@/components/onboarding/preAuth/WelcomeActionCard';
+import { WelcomeHomeDoor } from '@/components/onboarding/preAuth/WelcomeActionCard';
 
 /** The wordmark's corner (lab direction A): 24 px tall, 24 px in from a phone's side and 20 px down. */
 const MOBILE_WORDMARK_INSET_PX = 24;
@@ -311,9 +311,8 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
 
             {cornerDoor ? (
                 <View testID="unauth-shell-corner" style={styles.cornerDoor} pointerEvents="box-none">
-                    <WelcomeActionCard testID={cornerDoor.testID} title={cornerDoor.label} presentation="pill"
-                        iconName="hard-drives" trailingIconName="caret-right"
-                        disabled={!cornerDoor.onPress} onPress={() => cornerDoor.onPress?.()} />
+                    <WelcomeHomeDoor testID={cornerDoor.testID} label={cornerDoor.label} status={cornerDoor.status}
+                        align="end" chevron onPress={cornerDoor.onPress} onStatusAction={cornerDoor.onStatusAction} />
                 </View>
             ) : null}
             <ShellCornerContext.Provider value={cornerSlot}>

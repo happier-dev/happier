@@ -297,8 +297,9 @@ function promiseOf(screen: { findByTestId: (id: string) => { props: Record<strin
 }
 
 describe('WelcomeDecisionPanel', () => {
-    it.each(['incompatible', 'unavailable'] as const)('names the selected Home in the %s status instead of its address', async (serverAvailability) => {
-        const { screenPromise } = renderPanel({ serverAvailability });
+    // The default Home's notice explains in the column; a chosen Home's door says it under its address instead.
+    it.each(['incompatible', 'unavailable'] as const)('names the Home in the %s notice instead of its address', async (serverAvailability) => {
+        const { screenPromise } = renderPanel({ serverAvailability, requestedHomeTarget: undefined });
         const screen = await screenPromise;
         const copy = serverAvailability === 'incompatible'
             ? t('welcome.serverIncompatibleBody', { serverUrl: 'Home A' })
@@ -717,6 +718,43 @@ describe('WelcomeDecisionPanel', () => {
 
         expect(callbacks.onChangeRelay).toHaveBeenCalledTimes(1);
         expect(retryServerCheck).toHaveBeenCalledTimes(1);
+    });
+
+    it('says a chosen Home is unreachable on that Home’s door, and names the one way in left', async () => {
+        const retryServerCheck = vi.fn();
+        const { callbacks, screenPromise } = renderPanel({
+            authenticationActions: [],
+            serverAvailability: 'unavailable',
+            showAuthActions: false,
+            retryServerCheck,
+        }, undefined, false);
+        const screen = await screenPromise;
+
+        // The fact sits with the Home it describes, not above the heading.
+        expect(screen.findByTestId('welcome-notice-slot')).toBeNull();
+        const door = screen.findByTestId('welcome-home-door');
+        expect(door?.findAll(node => node.props.testID === 'welcome-auth-blocked').length).toBeGreaterThan(0);
+        expect(door?.findAll(node => node.props.testID === 'welcome-self-hosting').length).toBeGreaterThan(0);
+        await screen.pressByTestIdAsync('welcome-auth-blocked-retry');
+        expect(retryServerCheck).toHaveBeenCalledTimes(1);
+
+        // With no door above it, the one way in is named rather than drawn as a captionless mark under an "or".
+        expect(screen.findByTestId('step-or-divider')).toBeNull();
+        expect(screen.findByTestId('welcome-scan-existing-home-title')).toBeTruthy();
+        await screen.pressByTestIdAsync('welcome-scan-existing-home');
+        expect(callbacks.onOpenRestore).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps an unreachable default Home’s notice in the column, where no door names that Home', async () => {
+        const { screenPromise } = renderPanel({
+            requestedHomeTarget: undefined,
+            authenticationActions: [],
+            serverAvailability: 'unavailable',
+            showAuthActions: false,
+        });
+        const screen = await screenPromise;
+        const notice = screen.findByTestId('welcome-notice-slot');
+        expect(notice?.findAll(node => node.props.testID === 'welcome-auth-blocked').length).toBeGreaterThan(0);
     });
 
     it('keeps Home actions usable and offers a retry notice when only the live auth-entry probe failed', async () => {

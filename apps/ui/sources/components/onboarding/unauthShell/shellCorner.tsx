@@ -1,11 +1,16 @@
 import * as React from 'react';
 
+import type { WelcomeHomeStatus } from '@/components/onboarding/preAuth/WelcomeActionCard';
+
 import type { RelayRetentionDisclosureModel } from './RelayRetentionDisclosure';
 
 export type ShellCornerDoor = Readonly<{
   testID: string;
   label: string;
   onPress?: () => void;
+  /** The chosen Home can't be reached: said on one line under its address. */
+  status?: WelcomeHomeStatus;
+  onStatusAction?: (testID: string) => void;
 }>;
 
 type ShellCornerSlot = (door: ShellCornerDoor | null) => void;
@@ -33,14 +38,23 @@ export function useShellCornerDoor(door: ShellCornerDoor | null): boolean {
   const slot = React.useContext(ShellCornerContext);
   const onPress = React.useRef(door?.onPress);
   onPress.current = door?.onPress;
+  const onStatusAction = React.useRef(door?.onStatusAction);
+  onStatusAction.current = door?.onStatusAction;
   const testID = door?.testID ?? null;
   const label = door?.label ?? null;
   const interactive = door?.onPress !== undefined;
+  const statusActive = door?.onStatusAction !== undefined;
+  // The status is plain data: its words key the slot, so an equal status re-rendered does not re-place the door.
+  const statusKey = door?.status ? JSON.stringify(door.status) : null;
   useIsomorphicLayoutEffect(() => {
     if (!slot || testID === null || label === null) return undefined;
-    slot({ testID, label, onPress: interactive ? () => onPress.current?.() : undefined });
+    const status = statusKey === null ? undefined : JSON.parse(statusKey) as WelcomeHomeStatus;
+    slot({
+      testID, label, onPress: interactive ? () => onPress.current?.() : undefined,
+      ...(status ? { status, onStatusAction: statusActive ? (id: string) => onStatusAction.current?.(id) : undefined } : {}),
+    });
     return () => slot(null);
-  }, [interactive, slot, testID, label]);
+  }, [interactive, slot, statusActive, statusKey, testID, label]);
   return slot !== null && door !== null;
 }
 
