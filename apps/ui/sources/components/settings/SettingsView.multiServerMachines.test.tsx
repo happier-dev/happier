@@ -180,4 +180,21 @@ describe('SettingsView (multi-server machines)', () => {
 
         expect(routerPushSpy).toHaveBeenCalledWith('/settings/machines');
     });
+
+    it('asks for no Machine census when Settings opens: Machine state is pushed and the root shows only an entry', async () => {
+        const { SettingsView } = await import('./SettingsView');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { sync } = await import('@/sync/sync');
+        // The engine's census entry point is the demand under test: this harness's engine holds no Machine
+        // transport, so the request count cannot be observed below it.
+        const census = vi.spyOn(sync, 'refreshMachinesThrottled');
+        try {
+            const { tree } = await renderSettingsView(<InjectedAuthProvider credentials={null}><SettingsView /></InjectedAuthProvider>);
+            await act(async () => {});
+            expect(census).not.toHaveBeenCalled();
+            tree.unmount();
+        } finally {
+            census.mockRestore();
+        }
+    });
 });

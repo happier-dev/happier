@@ -3,18 +3,15 @@ import { useOpenExternalUrl } from '@/hooks/ui/useOpenExternalUrl';
 import * as React from 'react';
 import { HappierThemeSurfaceScope } from '@happier-dev/plugin-ui/presentation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { useFocusEffect } from '@/components/appShell/workspace/destinationRoute';
 import { readCurrentAppRuntimeInfo } from '@/sync/runtime/readCurrentAppRuntimeInfo';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { useEntitlement, useLocalSetting } from '@/sync/domains/state/storage';
-import { sync } from '@/sync/sync';
 import { trackPaywallButtonClicked } from '@/track';
 import { Modal } from '@/modal';
 import { useMultiClick } from '@/hooks/ui/useMultiClick';
 import { t } from '@/text';
 import { canRequestReview } from '@/utils/system/requestReview';
 import { resolveSupportUsAction } from '@/components/settings/supportUsBehavior';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useAutomationsSupport } from '@/hooks/server/useAutomationsSupport';
 import type { FeatureId } from '@happier-dev/protocol/features/catalog';
 import { getFeatureBuildPolicyDecision } from '@/sync/domains/features/featureBuildPolicy';
@@ -65,12 +62,6 @@ export const SettingsView = React.memo(function SettingsView() {
 
     const showHiddenSettingsButtons = devModeEnabled;
     const [belowFoldSettingsStage, setBelowFoldSettingsStage] = React.useState(0);
-
-    useFocusEffect(
-        React.useCallback(() => {
-            fireAndForget(sync.refreshMachinesThrottled({ staleMs: 30_000 }), { tag: 'SettingsView.refreshMachinesThrottled' });
-        }, [])
-    );
 
     React.useEffect(() => {
         if (belowFoldSettingsStage >= 4) return undefined;
