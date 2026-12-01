@@ -73,7 +73,7 @@ describe('startDaemonHeartbeatLoop process-missing delegation', () => {
     // Clock adapter captures one observation without running a real interval.
     vi.spyOn(global, 'setInterval').mockImplementation((handler) => {
       tick = async () => { await handler(); };
-      return 1 as unknown as NodeJS.Timeout;
+      return 1;
     });
     const completion = observer === 'visible_console'
       ? waitForVisibleConsoleSessionWebhook({
@@ -216,7 +216,7 @@ describe('startDaemonHeartbeatLoop process-missing delegation', () => {
     let tick: (() => Promise<void>) | undefined;
     vi.spyOn(global, 'setInterval').mockImplementation((handler) => {
       tick = async () => { await handler(); };
-      return 1 as unknown as NodeJS.Timeout;
+      return 1;
     });
     vi.spyOn(process, 'kill').mockImplementation(((targetPid: number, signal?: NodeJS.Signals | number) => {
       if (targetPid === pid && signal === 0) return true;

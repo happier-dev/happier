@@ -1,7 +1,8 @@
 import { mkdir, realpath, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
-import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, type MachineServiceObservationV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
+import type { HostEventEnvelopeV1 } from '@happier-dev/protocol';
+import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { configuration } from '@/configuration';
 import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
@@ -28,7 +29,7 @@ it('publishes settled removal with the portable Home identity through a local pr
   onTestFinished(() => plugin.dispose());
   const broker = plugin.registry.stableEventsBroker;
   if (!broker) throw new Error('Missing installed host Event broker');
-  const facts: MachineServiceObservationV1[] = [];
+  const facts: HostEventEnvelopeV1['payload'][] = [];
   const subscription = broker.subscribeHost({
     target: { eventId: MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, scope: { kind: 'account' } },
     isCurrent: () => true, listener(event) { facts.push(event.payload); },

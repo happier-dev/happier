@@ -125,7 +125,7 @@ function hasOriginalRuntimeAccountAuthorities(
 
 /** Review ports consume own-Account custody from the admitted Session or Workflow. */
 export async function canUseLocalRuntimeReviewAccount(
-  context: (ActionExecutorContext & Pick<RpcHandlerContext, 'callerInputAuthorization' | 'requesterSessionBootstrap'>) | undefined,
+  context: (ActionExecutorContext & Pick<RpcHandlerContext, 'callerInputAuthorization' | 'requesterSessionBootstrap' | 'sessionActionOrigin'>) | undefined,
   localAccountId: string | null,
   serverId?: string,
 ): Promise<boolean> {

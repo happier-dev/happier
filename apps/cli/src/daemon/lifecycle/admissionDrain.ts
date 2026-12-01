@@ -45,6 +45,7 @@ export function createDaemonAdmissionDrain(params: Readonly<{
             if (isFinalShutdown()) return 'daemon_shutting_down';
             if (unusedStop) return 'daemon_draining';
             if (temporaryDrains > 0 || params.isPluginHandoffQuiescing?.() === true) return 'wait';
+            return undefined;
         },
         beginTemporaryDrain: () => {
             if (isFinalShutdown()) return () => {};
