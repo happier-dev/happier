@@ -18,7 +18,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
-import { readDeploymentTargetInTx } from './deploymentTargetLinkService';
+import { linkDeploymentTargetInTx, readDeploymentTargetInTx } from './deploymentTargetLinkService';
 import { readDeploymentMachineReferencesInTx } from './deploymentReadService';
 import { auth } from '@/app/auth/auth';
 import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1,
@@ -1114,5 +1114,64 @@ describe('current runtime membership replacement', () => {
                 .toMatchObject({ environmentId: environment.id, targetLinkId: selected.targetLinkId });
             expect(await db.deployment.count({ where: { environmentId: environment.id, operation: 'teardown' } })).toBe(0);
         });
+    });
+
+    it('publishes a machine change for telemetryMachineId when replacing a runtime link clears a pending telemetry assignment, and omits it when none was pending', async () => {
+        const runCase = async (pendingTokenHash: string | null) => {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const source = await inTx(tx => createProjectSourceInTx(tx, owner.id,
+                { serverId, requestKey: crypto.randomUUID(), name: 'Link telemetry pub' }));
+            if (!source.ok) throw new Error(source.error);
+            const [runtimeMachine, replacementMachine, telemetryMachine] = await Promise.all(['Runtime', 'Replacement', 'Telemetry'].map(host => db.machine.create({ data: {
+                id: crypto.randomUUID(), accountId: owner.id, installationId: crypto.randomUUID(),
+                metadata: encodePlainMachineStoredContent({ host, platform: 'linux', happyCliVersion: 'test',
+                    homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+                dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            } })));
+            const content = async (kind: string) => {
+                const created = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),
+                    header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Link telemetry pub' })),
+                    body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: '{}' })),
+                    dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+                if (!created.ok) throw new Error(created.error);
+                return { contentArtifactId: created.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+            };
+            const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: source.source.id,
+                createdByAccountId: owner.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+                controllerMachineId: runtimeMachine!.id, telemetryMachineId: telemetryMachine!.id,
+                ...await content('deployment-environment.v1') } });
+            const firstLink = await db.deploymentTargetLink.create({ data: { environmentId: environment.id,
+                createdByAccountId: owner.id, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server',
+                targetKind: 'ownServer', state: 'configured', ...await content('deployment-target-link.v1'),
+                machines: { create: [{ machineId: runtimeMachine!.id, installationId: runtimeMachine!.installationId!, position: 0, state: 'joining' }] } } });
+            await db.deploymentEnvironment.update({ where: { id: environment.id }, data: {
+                runtimeTargetLinkId: firstLink.id,
+                telemetryPendingTokenHash: pendingTokenHash,
+                telemetryPendingTargetLinkId: pendingTokenHash ? firstLink.id : null,
+                telemetryPendingTargetLinkRevision: pendingTokenHash ? firstLink.revision : null,
+            } });
+            const replacementContent = await content('deployment-target-link.v1');
+            const replaced = await inTx(tx => linkDeploymentTargetInTx(tx, owner.id, {
+                serverId, environmentId: environment.id, expectedRevision: environment.revision,
+                requestKey: crypto.randomUUID(), targetId: 'own-server', role: 'runtime',
+                replacesLinkId: firstLink.id, expectedTargetLinkRevision: firstLink.revision,
+                machines: [{ machineId: replacementMachine!.id, installationId: replacementMachine!.installationId! }],
+                ...replacementContent,
+            }));
+            expect(replaced).toMatchObject({ ok: true, environmentId: environment.id });
+            if (!replaced.ok) throw new Error(replaced.error);
+            expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environment.id } })).toMatchObject({
+                runtimeTargetLinkId: replaced.targetLinkId,
+                telemetryPendingTokenHash: null,
+                telemetryPendingTargetLinkId: null,
+                telemetryPendingTargetLinkRevision: null,
+            });
+            return db.accountChange.findFirst({ where: {
+                accountId: owner.id, kind: 'machine', entityId: telemetryMachine!.id,
+            } });
+        };
+
+        expect(await runCase('c'.repeat(64))).not.toBeNull();
+        expect(await runCase(null)).toBeNull();
     });
 });

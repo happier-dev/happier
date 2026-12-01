@@ -3,14 +3,18 @@ import type { LightMyRequestResponse } from 'fastify';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
     MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { db, initDbPostgres } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { initEncrypt } from '@/modules/encrypt';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { createAutomation } from '@/app/automations/automationCrudService';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { withAccountPublicationBeforeTransactionSql } from '@/app/changes/accountPublicationContention.testkit';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
+import { deleteDeploymentEnvironmentInTx, unlinkDeploymentTargetInTx } from './deploymentDispositionService';
 
 const serverId = `srv_${'f'.repeat(32)}`;
 
@@ -60,7 +64,7 @@ async function fixture() {
     await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
     const input = { serverId, environmentId: environment.id, expectedRevision: environment.revision,
         requestKey: crypto.randomUUID() };
-    return { owner, environment, link, input };
+    return { owner, source: source.source, machine, environment, link, input };
 }
 
 it.each(['delete', 'unlink', 'detach'] as const)('%s survives a concurrent Account publication without replaying admission', async action => {
@@ -146,3 +150,59 @@ it('persists the selected restore backup with rollback lineage through receipt r
         expect(conflict.statusCode, conflict.body).toBe(409);
     } finally { await app.close(); }
 });
+
+it.each(['unlink', 'delete'] as const)(
+    '%s with an enabled Automation and cross-account telemetryMachineId publishes without Account admission replay exhaustion',
+    async action => {
+        const f = await fixture();
+        const telemetryCustodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const sourceViewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.userRelationship.create({ data: { fromUserId: telemetryCustodian.id, toUserId: f.owner.id, status: 'friend' } });
+        const telemetryMachine = await db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: telemetryCustodian.id, installationId: crypto.randomUUID(),
+            metadata: encodePlainMachineStoredContent({ host: 'Telemetry', platform: 'linux',
+                happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+        } });
+        await db.machineGrant.create({ data: {
+            principalKind: 'account', accountId: f.owner.id, machineId: telemetryMachine.id,
+            accessLevel: 'admin', createdByAccountId: telemetryCustodian.id,
+        } });
+        await db.projectSource.update({ where: { id: f.source.id }, data: {
+            audience: [{ principal: { kind: 'account', accountId: sourceViewer.id }, level: 'view' }],
+        } });
+        await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: {
+            telemetryMachineId: telemetryMachine.id,
+            telemetryPendingTokenHash: 'd'.repeat(64),
+            telemetryPendingTargetLinkId: f.link.id,
+            telemetryPendingTargetLinkRevision: f.link.revision,
+        } });
+        const recipe = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/workspace/app', prompt: 'Disposition task' });
+        const job = await createAutomation({ accountId: f.owner.id, input: AutomationDefinitionCreateRequestSchema.parse({
+            automationId: crypto.randomUUID(), name: 'Environment work', enabled: true, triggers: [],
+            assignments: [{ machineId: f.machine.id }], executionRecipe: { ...recipe, deploymentEnvironment: {
+                serverId, projectSourceId: f.source.id, environmentId: f.environment.id,
+            } },
+        }) });
+
+        const result = await inTx(tx => action === 'unlink'
+            ? unlinkDeploymentTargetInTx(tx, f.owner.id, {
+                ...f.input, targetLinkId: f.link.id, expectedTargetLinkRevision: f.link.revision,
+            })
+            : deleteDeploymentEnvironmentInTx(tx, f.owner.id, f.input));
+        expect(result).toMatchObject({ ok: true, environmentId: f.environment.id, revision: 2 });
+        expect((await db.automation.findUniqueOrThrow({ where: { id: job.id } })).enabled).toBe(false);
+        expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environment.id } })).toMatchObject({
+            runtimeTargetLinkId: null,
+            telemetryPendingTokenHash: null,
+            telemetryPendingTargetLinkId: null,
+            telemetryPendingTargetLinkRevision: null,
+        });
+        expect(await db.accountChange.findFirst({ where: {
+            accountId: telemetryCustodian.id, kind: 'machine', entityId: telemetryMachine.id,
+        } })).not.toBeNull();
+        expect(await db.accountChange.findFirst({ where: {
+            accountId: sourceViewer.id, kind: 'account',
+        } })).not.toBeNull();
+    },
+);

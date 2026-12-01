@@ -46,11 +46,14 @@ export async function readDeploymentEnvironmentAutomationDisableAudienceInTx(tx:
 
 /** Environment lifecycle withdraws its existing definitions through the Automation publication owner. */
 export async function disableDeploymentEnvironmentAutomationsInTx(tx: Tx, environmentId: string,
-    options: Readonly<{ observationOnly?: boolean }> = {},
+    options: Readonly<{ observationOnly?: boolean; additionalAccountIds?: readonly string[] }> = {},
 ): Promise<void> {
     const selected = await readDeploymentEnvironmentAutomationDisableSelectionInTx(tx, environmentId, options);
     if (!selected) return;
-    await acquireWorkflowPublicationLocksInTx(tx, selected.scope);
+    await acquireWorkflowPublicationLocksInTx(tx, {
+        ...selected.scope,
+        ...(options.additionalAccountIds?.length ? { additionalAccountIds: options.additionalAccountIds } : {}),
+    });
     for (const job of selected.jobs) {
         if (!await disableAutomationInTx(tx, { accountId: job.accountId, automationId: job.id })) {
             throw new Error('Deployment disposition lost locked Automation authority');

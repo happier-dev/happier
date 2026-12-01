@@ -19,7 +19,7 @@ import { isUnstartedDeploymentFirstDeployFailureV1 } from '@happier-dev/deployme
 import { deploymentInProgressStates, isOwnServerDeploymentTarget } from './deploymentAcceptedExecution';
 import { readDeploymentPendingContent } from './deploymentPendingService';
 import { readDeploymentDomainInventoryInTx } from './deploymentDomainService';
-import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx } from './deploymentPublication';
+import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, readDeploymentTelemetryMachineAudiencesInTx } from './deploymentPublication';
 import { withdrawEnvironmentSecretGrantsInTx } from './environmentSecretGrantRepository';
 import { readDeploymentTeardownSubjectsInTx } from './deploymentTeardownSubjects';
 import { readLatestDeploymentTeardownInTx, readLatestDeploymentTeardownsInTx,
@@ -292,7 +292,17 @@ export async function unlinkDeploymentTargetInTx(tx: Tx, actorAccountId: string,
         const builderInstallationId = admittedMachines.installations.get(loaded.row.buildMachineId);
         if (builderInstallationId) retained.push({ machineId: loaded.row.buildMachineId, installationId: builderInstallationId });
     }
-    if (selected) await disableDeploymentEnvironmentAutomationsInTx(tx, loaded.row.id);
+    const sourceAudience = selected ? await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source]) : undefined;
+    const telemetryAudiences = selected && loaded.row.telemetryMachineId && loaded.row.telemetryPendingTokenHash !== null
+        ? await readDeploymentTelemetryMachineAudiencesInTx(tx, [loaded.row.telemetryMachineId]) : undefined;
+    if (selected) {
+        await disableDeploymentEnvironmentAutomationsInTx(tx, loaded.row.id, {
+            additionalAccountIds: [
+                ...sourceAudience!,
+                ...(telemetryAudiences ? [...telemetryAudiences.values()].flat() : []),
+            ],
+        });
+    }
     await withdrawEnvironmentSecretGrantsInTx(tx, { environmentId: loaded.row.id,
         ...(!selected ? { withdrawnInstallations: installations([link]), retainedInstallations: retained } : {}) });
     const changed = await tx.deploymentTargetLink.updateMany({ where: { id: link.id, revision: link.revision },
@@ -303,7 +313,10 @@ export async function unlinkDeploymentTargetInTx(tx: Tx, actorAccountId: string,
     if (environment.count !== 1) throw new Error('Locked deployment Environment changed during disposition');
     const revision = loaded.row.revision + 1, targetLinkRevision = link.revision + 1;
     await saveRepeatKey(tx, key, `${digest}:${revision}:${targetLinkRevision}:${input.detachKeepRunning ? 1 : 0}`, defaultRepeatKeyExpiresAt(now));
-    await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, revision);
+    if (telemetryAudiences) {
+        await publishDeploymentTelemetryMachinesInTx(tx, [loaded.row.telemetryMachineId], telemetryAudiences);
+    }
+    await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, revision, undefined, false, sourceAudience);
     return { ok: true as const, environmentId: loaded.row.id, revision, targetLinkId: link.id,
         targetLinkRevision, detached: input.detachKeepRunning === true };
 }
@@ -390,7 +403,14 @@ export async function removeAdmittedDeploymentEnvironmentInTx(tx: Tx, input: Rea
             }
         });
     }
-    await disableDeploymentEnvironmentAutomationsInTx(tx, environment.id);
+    const telemetryAudiences = environment.telemetryMachineId
+        ? await readDeploymentTelemetryMachineAudiencesInTx(tx, [environment.telemetryMachineId]) : undefined;
+    await disableDeploymentEnvironmentAutomationsInTx(tx, environment.id, {
+        additionalAccountIds: [
+            ...knownAccountIds,
+            ...(telemetryAudiences ? [...telemetryAudiences.values()].flat() : []),
+        ],
+    });
     await withdrawEnvironmentSecretGrantsInTx(tx, { environmentId: environment.id });
     if (!input.detachKeepRunning && environment.runtimeTargetLinkId) {
         let transferredLinkIds = input.transferredLinkIds;
@@ -423,7 +443,9 @@ export async function removeAdmittedDeploymentEnvironmentInTx(tx: Tx, input: Rea
     await publishSavedSecretUsageChangesInTx(tx,
         (readDeploymentBindingSavedSecretRevisionsV1(environment.referencedSavedSecretRevisions) ?? []).map(capture => capture.resourceId));
     const revision = environment.revision + 1;
-    await publishDeploymentTelemetryMachinesInTx(tx, [environment.telemetryMachineId]);
+    if (telemetryAudiences) {
+        await publishDeploymentTelemetryMachinesInTx(tx, [environment.telemetryMachineId], telemetryAudiences);
+    }
     await publishDeploymentChangesInTx(tx, input, environment.id, revision, undefined, true, knownAccountIds);
     return revision;
 }

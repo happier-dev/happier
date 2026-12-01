@@ -957,3 +957,41 @@ it.each(['delete-environment', 'account-cleanup'] as const)(
         }
     },
 );
+
+it('publishes a machine change for telemetryMachineId when unlinking a selected link clears a pending telemetry assignment, and omits it when none was pending', async () => {
+    const withPending = await fixture();
+    const pendingTelemetryMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: withPending.owner.id,
+        ...publishedMachine, installationId: crypto.randomUUID() } });
+    await db.deploymentEnvironment.update({ where: { id: withPending.environment.id }, data: {
+        telemetryMachineId: pendingTelemetryMachine.id,
+        telemetryPendingTokenHash: 'b'.repeat(64),
+        telemetryPendingTargetLinkId: withPending.link.id,
+        telemetryPendingTargetLinkRevision: withPending.link.revision,
+    } });
+    const unlinkedWithPending = await inTx(tx => unlinkDeploymentTargetInTx(tx, withPending.owner.id, withPending.input));
+    expect(unlinkedWithPending).toMatchObject({ ok: true, environmentId: withPending.environment.id, targetLinkId: withPending.link.id });
+    expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: withPending.environment.id } })).toMatchObject({
+        runtimeTargetLinkId: null,
+        telemetryPendingTokenHash: null,
+        telemetryPendingTargetLinkId: null,
+        telemetryPendingTargetLinkRevision: null,
+    });
+    expect(await db.accountChange.findFirst({ where: {
+        accountId: withPending.owner.id, kind: 'machine', entityId: pendingTelemetryMachine.id,
+    } })).not.toBeNull();
+
+    const withoutPending = await fixture();
+    const idleTelemetryMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: withoutPending.owner.id,
+        ...publishedMachine, installationId: crypto.randomUUID() } });
+    await db.deploymentEnvironment.update({ where: { id: withoutPending.environment.id }, data: {
+        telemetryMachineId: idleTelemetryMachine.id,
+        telemetryPendingTokenHash: null,
+        telemetryPendingTargetLinkId: null,
+        telemetryPendingTargetLinkRevision: null,
+    } });
+    const unlinkedWithoutPending = await inTx(tx => unlinkDeploymentTargetInTx(tx, withoutPending.owner.id, withoutPending.input));
+    expect(unlinkedWithoutPending).toMatchObject({ ok: true, environmentId: withoutPending.environment.id, targetLinkId: withoutPending.link.id });
+    expect(await db.accountChange.findFirst({ where: {
+        accountId: withoutPending.owner.id, kind: 'machine', entityId: idleTelemetryMachine.id,
+    } })).toBeNull();
+});

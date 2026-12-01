@@ -12,7 +12,7 @@ import { admitDeploymentDefinitionMachinesInTx, projectDeploymentDefinitionMachi
 import { admitDeploymentStoredContentInTx, deploymentContentReference } from './deploymentStoredContent';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx, type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import type { DeploymentContentReference } from './deploymentStoredContent';
-import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx } from './deploymentPublication';
+import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx } from './deploymentPublication';
 import { deploymentInProgressStates } from './deploymentAcceptedExecution';
 import { readLatestDeploymentTeardownInTx, hasCurrentDeploymentTeardownProofInTx } from './deploymentTeardownProof';
 
@@ -321,6 +321,9 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
     }
     await saveRepeatKey(tx, repeatKey, `${digest}:${link.id}`, defaultRepeatKeyExpiresAt(now));
     if (!preparation?.creatingEnvironment) {
+        if (input.role === 'runtime' && loaded.row.telemetryMachineId && loaded.row.telemetryPendingTokenHash !== null) {
+            await publishDeploymentTelemetryMachinesInTx(tx, [loaded.row.telemetryMachineId]);
+        }
         await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision + 1);
     }
     return { ok: true as const, environmentId: loaded.row.id, revision: loaded.row.revision + 1,
