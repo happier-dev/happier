@@ -3073,7 +3073,6 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/teams/teamSeatsV1': () => require('@happier-dev/protocol/teams/teamSeatsV1'),
     '@happier-dev/protocol/teams/teamShareableResourceKindV1': () => require('@happier-dev/protocol/teams/teamShareableResourceKindV1'),
     '@happier-dev/protocol/terminal': () => require('@happier-dev/protocol/terminal'),
-    '@happier-dev/protocol/terminal/compatibility': () => require('@happier-dev/protocol/terminal/compatibility'),
     '@happier-dev/protocol/terminal/index': () => require('@happier-dev/protocol/terminal/index'),
     '@happier-dev/protocol/terminal/input': () => require('@happier-dev/protocol/terminal/input'),
     '@happier-dev/protocol/terminal/inputEncoding': () => require('@happier-dev/protocol/terminal/inputEncoding'),
