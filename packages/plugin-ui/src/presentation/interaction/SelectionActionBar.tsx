@@ -433,13 +433,8 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
       ), isOpen)}
     />
   ) : (
-    <View style={{ ...countBoxStyle, gap: 8, flexShrink: presented.count === undefined ? 1 : 0, minWidth: 0 }}>
+    <View style={{ ...countBoxStyle, flexShrink: presented.count === undefined ? 1 : 0, minWidth: 0 }}>
       {countFace(layout.labels, presented.labelTestID)}
-      {presented.status ? (
-        <Text testID={presented.statusTestID} numberOfLines={1} style={{ ...statusTextStyle, color: foreground, opacity: 0.72 }}>
-          {presented.status}
-        </Text>
-      ) : null}
     </View>
   );
 
@@ -470,7 +465,8 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
           ...(props.colors.background === undefined || renderMaterialSurface ? {} : { backgroundColor: props.colors.background }),
         }}>
         {countNode}
-        {presented.label !== undefined && chip && presented.status ? (
+        {/* The status yields beside the count: it truncates, so ⋯ and ✕ stay inside the bar. */}
+        {presented.label !== undefined && presented.status ? (
           <Text testID={presented.statusTestID} numberOfLines={1} style={{ ...statusTextStyle, color: foreground, opacity: 0.72, flexShrink: 1 }}>
             {presented.status}
           </Text>
