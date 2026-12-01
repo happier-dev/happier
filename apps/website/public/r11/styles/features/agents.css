@@ -493,7 +493,10 @@
   .ed--agents .sx[data-step="2"] .sx__scene--sub .sx__side, .ed--agents .sx[data-step="3"] .sx__scene--sub .sx__side { display: flex; animation: sx-in .36s var(--ease-out) both; }
   .ed--agents .sx__scene--sub .sx__side > :not(.sx__peek) { display: none !important; }
   .ed--agents .sx__scene--sub .sx__peek { flex: 1; height: auto; margin-top: 0; border-top: 0; }
-  .ed--agents .sx__scene--sub .sx__pfeed { justify-content: flex-end; -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 22px); mask-image: linear-gradient(to bottom, transparent 0, #000 22px); }
+  .ed--agents .sx__scene--sub .sx__pfeed { justify-content: flex-end; }
+  /* The shortened transcripts start under a full fade, so the line cut at the top dissolves instead of peeking out. */
+  .ed--agents .sx__scene--sub .aui__main > .aui-feed, .ed--agents .sx__scene--wf .aui__main > .aui-feed, .ed--agents .sx__scene--sub .sx__pfeed {
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, transparent 32px, #000 92px); mask-image: linear-gradient(to bottom, transparent 0, transparent 32px, #000 92px); }
   .ed--agents .sx[data-mode="sub"] .sx__facts li:nth-child(n+4) { display: none; }
   .ed--agents .sx__scene--wf .aui__main { flex: none; height: 380px; }
 }

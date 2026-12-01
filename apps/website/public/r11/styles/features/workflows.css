@@ -501,6 +501,7 @@
 @media (max-width: 720px) {
   .ed--workflows .wfi__sess { height: 330px; }
   .ed--workflows .wfi__sess .aui-comp, .ed--workflows .wfi__link { display: none; }
+  .ed--workflows .wfi__sess .aui-feed { -webkit-mask-image: linear-gradient(to bottom, transparent 0, transparent 32px, #000 92px); mask-image: linear-gradient(to bottom, transparent 0, transparent 32px, #000 92px); }
   .ed--workflows .wfi__graph > .wfi__node { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 10px; }
   .ed--workflows .wfi__graph > .wfi__node .wfi__nh { gap: 8px; }
 }
