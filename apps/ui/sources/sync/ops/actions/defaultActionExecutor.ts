@@ -5633,7 +5633,6 @@ type VoiceActionExecutorBinding = Readonly<{
     get widgetInputs() { return readWidgetActionDeps().widgetInputs; },
     get widgetConnectedAccountOptions() { return readWidgetActionDeps().widgetConnectedAccountOptions; },
     get widgetRefresh() { return readWidgetActionDeps().widgetRefresh; },
-    planActions: createPlanActionDeps(accountContext),
     ...(accountContext ? { actionAutomations: createUiActionAutomationPortV1(accountContext, ownedWorkflowAction?.actionAutomationChecks) } : {}),
     resolveServerProfileScopeId: resolveServerProfileScopeIdForIdentifier,
     ...(opts?.projectWorkerAction ? { projectWorkerAction: opts.projectWorkerAction }
