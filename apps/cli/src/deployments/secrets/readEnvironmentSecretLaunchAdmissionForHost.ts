@@ -139,15 +139,19 @@ function createInstalledSecretTransportForHost(input: InstalledSecretHostInput,
             if (!projected) return refuseDeploymentAuthorization('home_secret_launch_headers_refused');
             context = { ...context, externalActionExecutionAuthorization: projected };
         }
-        const projection = effectActionId ? context.externalActionExecutionAuthorization?.requesterHttpProjection : undefined;
+        const requester = context.externalActionExecutionAuthorization;
+        const projection = requester?.requesterHttpProjection;
+        const requesterEffect = 'materialization' in body && body.materialization.kind === 'review'
+            ? requester?.binding.actionId
+            : projection ? effectActionId : undefined;
         const data = 'kind' in body ? body : { ...body, proof: signMachineInstallationProof({ payload: { version: 1, machineId: input.machineId,
-            installationId: identity.installationId, accountId: projection?.accountId ?? accountId,
+            installationId: identity.installationId, accountId: (requesterEffect ? requester?.binding.accountId : undefined) ?? accountId,
             deploymentSecretLaunch: { requestBodyDigest: computeEnvironmentSecretLaunchAdmissionDigestV1(body) } },
             privateKey: identity.privateKey }) };
         const authorizationHeaders = createRequestHeaders ? await createRequestHeaders(data)
-            : projection && effectActionId ? await resolveExternalActionRequesterServerRequestHeaders({
+            : requesterEffect ? await resolveExternalActionRequesterServerRequestHeaders({
                 context, serverHttpBaseUrl: input.serverHttpBaseUrl, method: 'POST', path, body: data,
-                effectActionId }) : { Authorization: `Bearer ${input.credentials.token}` };
+                effectActionId: requesterEffect }) : { Authorization: `Bearer ${input.credentials.token}` };
         if (!authorizationHeaders) return refuseDeploymentAuthorization('home_secret_launch_headers_refused');
         const url = `${input.serverHttpBaseUrl}${path}`;
         const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authorizationHeaders };

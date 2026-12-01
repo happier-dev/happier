@@ -62,7 +62,8 @@ export function registerEnvironmentSecretLaunchAdmissionRoute(app: Fastify): voi
             || readAdmission.actionId === DEPLOYMENT_DATA_SIZE_ACTION_ID_V1)
             ? readAdmission : undefined;
         const admittedBackup = native && 'kind' in native && (native.kind === 'restore' || native.kind === 'backup') ? native : undefined;
-        if (request.authTokenKind === 'api_token' && !admittedBackup && !admittedDataQuery && !request.externalActionDeploymentChildSigner
+        const signedReview = binding && !request.validationError && !('kind' in request.body) && request.body.materialization.kind === 'review';
+        if (request.authTokenKind === 'api_token' && !signedReview && !admittedBackup && !admittedDataQuery && !request.externalActionDeploymentChildSigner
             && !(request.externalActionReviewedChildAdmission?.actionId === 'deployments.bindings.set'
                 && request.externalActionReviewedChildAdmission.environmentId === request.params.environmentId)) {
             const dataRole = !request.validationError && !('kind' in request.body) && request.body.materialization.kind === 'dataRole';

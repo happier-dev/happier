@@ -4060,6 +4060,15 @@ export function isDeploymentNativeHttpPurpose(verified: Pick<VerifiedExternalAct
     if (url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
         return root !== 'deployments.teardown' && isDeploymentWorkspaceListHttpPurpose(verified.binding.serverIdentityId, proof);
     }
+    const candidate = verified.binding.deploymentCandidatePublication;
+    if (candidate && proof.path === `/v1/deployments/environments/${encodeURIComponent(candidate.environmentId)}/secret-launch-admission`) {
+        const review = EnvironmentSecretLaunchAdmissionInputV1Schema.safeParse(proof.body);
+        return review.success && review.data.materialization.kind === 'review'
+            && review.data.serverId === verified.binding.serverIdentityId && review.data.environmentId === candidate.environmentId
+            && review.data.machineId === verified.binding.machineId && review.data.installationId === verified.binding.installationId
+            && review.data.materialization.contentArtifactId === candidate.contentArtifactId
+            && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, review.data));
+    }
     const admission = schema.safeParse(proof.body);
     if (admission.success && admission.data.serverId === verified.binding.serverIdentityId) {
         const transport = getActionSpec(root).serverTransport;

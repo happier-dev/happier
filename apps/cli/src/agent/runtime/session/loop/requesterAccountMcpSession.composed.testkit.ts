@@ -32,7 +32,7 @@ export const REQUESTER_ACCOUNT_MCP_AGENT_PLUGIN = {
 /** Home transport and vendor SDK boundaries retain the actual Session host and MCP Action invocation. */
 export async function startRequesterAccountMcpSession(input: Readonly<{
   credentials: StoredCredentials; snapshot: ActiveAccountSettingsSnapshot;
-  serverId: string; serverHttpBaseUrl: string; accountId: string; machineId: string;
+  serverId: string; serverHttpBaseUrl: string; accountId: string; custodianAccountId?: string; machineId: string;
   installationId: string; sessionId: string; happyHomeDir: string;
   pluginRuntimeRegistryLease: PluginRuntimeRegistryLease;
 }>) {
@@ -41,7 +41,7 @@ export async function startRequesterAccountMcpSession(input: Readonly<{
     serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl,
     requesterSession: { sessionId,
       attribution: { serverId: input.serverId, accountId: input.accountId, machineId: input.machineId, installationId: input.installationId },
-      machineAdmission: { custodianAccountId: input.accountId, role: 'manage' },
+      machineAdmission: { custodianAccountId: input.custodianAccountId ?? input.accountId, role: 'manage' },
     },
   });
   const readySnapshot = { ...input.snapshot,

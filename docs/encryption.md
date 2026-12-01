@@ -365,8 +365,10 @@ observe cancellation/release rather than repeat the preparation POST.
 The private `secret-launch-admission` deployment transport authenticates the
 installed receiver with its existing Ed25519 identity and an exact request-body
 signature. A new review or binding preparation uses its existing current
-Environment authority; an admitted deployment read uses installed custody and the
-active accepted operation, without re-admitting the original requester. Selected
+Environment authority. Own Server Deploy preparation carries the signed Action
+requester's authority to Home for the admitted candidate and installed receiver.
+An admitted deployment read uses installed custody and the active accepted
+operation, without re-admitting the original requester. Selected
 runtime/build membership, installation and local cancellation remain enforced.
 Query uses this transport with its signed read admission, exact Environment
 revision, serving deployment, target and installed receiver. Its `dataRole`
