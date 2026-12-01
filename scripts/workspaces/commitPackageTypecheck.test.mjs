@@ -589,6 +589,50 @@ test('the rolling pass takes its rows from a worker and never compiles on the co
   assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8').trim().split('\n').at(-1), /ROLLING-INCOMPLETE scope=packages .*incomplete=packages\/leaf/u);
 });
 
+test('rolling CLI leaves controller replay available while retaining one verifier owner', { skip: process.platform === 'win32' }, async t => {
+  const { repo, commit } = await workspace(t);
+  await commit('apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs',
+    "import { mkdirSync } from 'node:fs'; mkdirSync('node_modules', { recursive: true });");
+  await commit('scripts/workspaces/runTypeScriptCli.mjs', "console.error('[typecheck-fixture] compiler started'); process.exitCode = 3;");
+  const head = await commit('packages/leaf/src/index.ts', 'export const value = 2;\n');
+  const state = join(repo, 'state');
+  const scratch = join(repo, 'scratch');
+  const calls = join(state, 'worker-calls');
+  const launcher = join(repo, 'apps/stack/bin/hstack-exec');
+  const board = join(repo, 'scripts/board/postBoardEntry.mjs');
+  await Promise.all([mkdir(state), mkdir(scratch), mkdir(dirname(launcher), { recursive: true }), mkdir(dirname(board), { recursive: true })]);
+  // The worker-discovery boundary advertises no reachable worker. No other
+  // invocation of the executor is needed or permitted to obtain a verdict.
+  await writeFile(launcher, `#!/bin/sh\nprintf '%s\\n' "$*" >> "$FIXTURE_WORKER_CALLS"\ncase "$1" in --execution-workers-with-memory-floor=*) exit 0 ;; *) exit 99 ;; esac\n`, { mode: 0o700 });
+  await writeFile(board, '');
+  for (const scope of ['apps__server', 'apps__cli', 'apps__ui', 'broad']) {
+    await writeFile(join(state, `rolling-head-${scope}`), head + '\n');
+  }
+  const entry = fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url));
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state, P03_COMMIT_TREE_WORK_DIR: scratch, FIXTURE_WORKER_CALLS: calls };
+  const run = (...args) => spawnSync(process.execPath, [entry, ...args], { cwd: repo, env, encoding: 'utf8' });
+  const result = run('--rolling');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'), new RegExp(`ROLLING-INCOMPLETE scope=packages .*head=${head} .*worker-unavailable`));
+  assert.ok(readFileSync(calls, 'utf8').trim().split('\n').every(arg => arg === '--execution-workers-with-memory-floor=compilation'));
+  assert.equal(existsSync(join(state, 'worktree')), false, 'rolling must leave controller worktree preparation to replay');
+
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const baseTree = git('rev-parse', 'HEAD^^{tree}');
+  const path = join(state, 'results', baseTree, 'packages__leaf.prepared-declarations.json');
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, JSON.stringify({ tree: baseTree, package: 'packages/leaf', rows: [], ms: 0 }));
+  await withWorkspaceBundleLock(() => {
+    const previous = readFileSync(calls, 'utf8');
+    assert.equal(run('--rolling').status, 0);
+    assert.equal(readFileSync(calls, 'utf8'), previous, 'a concurrent rolling owner consumes the kick');
+    const replay = spawnSync(process.execPath, [entry, head], { cwd: repo, env, encoding: 'utf8', timeout: 5000 });
+    assert.equal(replay.status, 1, replay.error?.message ?? replay.stderr);
+    assert.match(replay.stdout, /^INCOHERENT .* incomplete=1 /m);
+    assert.match(replay.stderr, /\[typecheck-fixture\] compiler started/u);
+  }, { lockPath: join(state, 'worktree.lock') });
+});
+
 test('a git index lock left in the warm worktree by a killed check does not stop later passes', async t => {
   const { repo } = await workspace(t);
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();

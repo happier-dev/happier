@@ -187,7 +187,7 @@ export function commitTypecheckApps({ repo, base, tree }) {
   });
 }
 
-/** One state directory per host and repository: the warm worktree, its lock and the result cache. */
+/** One state directory per host and repository for exact-tree results, replays, and rolling verdicts. */
 export function commitPackageTypecheckStateDir(repo, env = process.env) {
   if (env.HAPPIER_COMMIT_TYPECHECK_DIR) return resolve(env.HAPPIER_COMMIT_TYPECHECK_DIR);
   const common = realpathSync(resolve(repo, gitAt(repo)(['rev-parse', '--git-common-dir']).trim()));
@@ -502,10 +502,10 @@ function setTypecheckFailure(rows, dir, code, detail) {
   }
 }
 
-export function treeTypechecker({ repo, state, env, log, compile = compileScope, bootstrap, remote = null, worktreeRev = 'HEAD', capturedWorktree }) {
-  const worktree = capturedWorktree ?? join(state, 'worktree');
+export function treeTypechecker({ repo, state, env, log, compile = compileScope, bootstrap, remote = null, worktreeRev = 'HEAD', capturedWorktree, worktreeState = state }) {
+  const worktree = capturedWorktree ?? join(worktreeState, 'worktree');
   const compileEnv = compileEnvOf(env);
-  const prepareDependencies = treeDependencyPreparer({ repo, state, env, log, bootstrap, worktreeRev });
+  const prepareDependencies = treeDependencyPreparer({ repo, state: worktreeState, env, log, bootstrap, worktreeRev });
   const timings = [];
   const judgeRows = (treeId, rows, side, dir) => {
     if (!rows) return rows;
@@ -537,15 +537,16 @@ export function treeTypechecker({ repo, state, env, log, compile = compileScope,
     }
     return { treeId, side, rows, missing };
   };
+  const store = (treeId, dir, { rows, ms }) => {
+    const path = resultCachePath(state, treeId, dir);
+    mkdirSync(resolve(path, '..'), { recursive: true });
+    const temporary = `${path}.${process.pid}.tmp`;
+    writeFileSync(temporary, JSON.stringify({ tree: treeId, package: dir, rows, ms }));
+    renameSync(temporary, path);
+  };
   const rowsAt = (treeId, packages, side = treeId.slice(0, 10)) => {
     const { rows, missing } = rowsAndMissing(treeId, packages, side);
     if (!missing.length) return rows;
-    const store = (dir, compiled) => {
-      const path = resultCachePath(state, treeId, dir);
-      mkdirSync(resolve(path, '..'), { recursive: true });
-      writeFileSync(`${path}.tmp`, JSON.stringify({ tree: treeId, package: dir, rows: compiled.rows, ms: compiled.ms }));
-      renameSync(`${path}.tmp`, path);
-    };
     if (remote) return (async () => {
       const started = Date.now();
       const fetched = await remote(treeId, missing, side);
@@ -556,7 +557,7 @@ export function treeTypechecker({ repo, state, env, log, compile = compileScope,
         const workerRows = judgeRows(treeId, fetched?.get(dir), side, dir);
         log(`[commit-package-typecheck] ${side} ${dir} worker ${(ms / 1000).toFixed(1)}s ${workerRows ? `${workerRows.length} diagnostics` : 'incomplete'}`);
         rows.set(dir, workerRows);
-        if (workerRows) store(dir, { rows: workerRows, ms });
+        if (workerRows) store(treeId, dir, { rows: workerRows, ms });
         else setTypecheckFailure(rows, dir, fetched?.failures?.get(dir)
           ?? (fetched?.get(dir) === undefined ? 'worker-unavailable' : 'worker-compile-incomplete'), fetched?.failureDetails?.get(dir));
       }
@@ -567,7 +568,7 @@ export function treeTypechecker({ repo, state, env, log, compile = compileScope,
       const bootstrapStarted = Date.now();
       if (prepareDependencies(treeId)) timings.push({ side, step: 'dependencies', ms: Date.now() - bootstrapStarted });
       const moveStarted = Date.now();
-      moveWorktree({ repo, state, log, worktreeRev }, treeId);
+      moveWorktree({ repo, state: worktreeState, log, worktreeRev }, treeId);
       timings.push({ side, step: 'move', ms: Date.now() - moveStarted });
     }
     // Exact-tree worktrees bypass command-replica preparation. Refresh this
@@ -600,7 +601,7 @@ export function treeTypechecker({ repo, state, env, log, compile = compileScope,
       log(`[commit-package-typecheck] ${side} ${dir} ${(compiled.ms / 1000).toFixed(1)}s${compiled.declarationMs === undefined ? '' : ` (declaration emit ${(compiled.declarationMs / 1000).toFixed(1)}s)`} ${compiled.rows ? `${compiled.rows.length} diagnostics` : `incomplete ${compiled.failure} ${compiled.tail?.join(' | ') ?? ''}`}`);
       const judged = judgeRows(treeId, compiled.rows, side, dir);
       rows.set(dir, judged);
-      if (judged) store(dir, compiled);
+      if (judged) store(treeId, dir, compiled);
       else {
         setTypecheckFailure(rows, dir, compiled.failureCode ?? (compiled.rows ? 'compiler-input-incomplete' : 'compiler-incomplete'), compiled.detail);
         if (compiled.output) log(`[commit-package-typecheck] ${side} ${dir} tree=${treeId} compiler output:\n${compiled.output}`);
@@ -624,13 +625,8 @@ export function treeTypechecker({ repo, state, env, log, compile = compileScope,
           const workerRows = judgeRows(entry.treeId, fetched?.get(entry.treeId)?.get(dir), entry.side, dir);
           log(`[commit-package-typecheck] ${entry.side} ${dir} worker ${(ms / 1000).toFixed(1)}s ${workerRows ? `${workerRows.length} diagnostics` : 'incomplete'}`);
           entry.rows.set(dir, workerRows);
-          if (workerRows) {
-            const path = resultCachePath(state, entry.treeId, dir);
-            mkdirSync(resolve(path, '..'), { recursive: true });
-            const temporary = `${path}.${process.pid}.tmp`;
-            writeFileSync(temporary, JSON.stringify({ tree: entry.treeId, package: dir, rows: workerRows, ms }));
-            renameSync(temporary, path);
-          } else setTypecheckFailure(entry.rows, dir, fetched?.get(entry.treeId)?.failures?.get(dir)
+          if (workerRows) store(entry.treeId, dir, { rows: workerRows, ms });
+          else setTypecheckFailure(entry.rows, dir, fetched?.get(entry.treeId)?.failures?.get(dir)
             ?? (workerRows === undefined ? 'worker-unavailable' : 'worker-compile-incomplete'), fetched?.get(entry.treeId)?.failureDetails?.get(dir));
         }
       }
@@ -681,12 +677,16 @@ export async function commitPackageTypecheck({ repo, base, tree, env = process.e
   if (!selection.packages.length) return { ...selection, skipped: true, fresh: [], incomplete: [], unavailable: [], timings: [], ms: Date.now() - started };
   const trees = { base: scope ? null : git(['rev-parse', `${base}^{tree}`]).trim(), head: git(['rev-parse', `${tree}^{tree}`]).trim() };
   const state = commitPackageTypecheckStateDir(repo, env);
-  // Rows from a worker never touch this host's warm worktree, so they need no lock on it.
-  const locked = async action => remote || env.HAPPIER_COMMIT_TYPECHECK_LOCKED === '1' ? await action()
-    : await withWorkspaceBundleLock(action, { lockPath: join(state, 'worktree.lock'), timeoutMs: null });
+  // An admitted child of the previous CLI can still be queued on the old directory during a carry.
+  const inheritedLock = env.HAPPIER_COMMIT_TYPECHECK_LOCKED;
+  const worktreeState = inheritedLock === '1' ? state : join(state, 'local-replay');
+  const lockPath = join(worktreeState, 'worktree.lock');
+  // Worker rows and cached-only comparisons do not touch the replay worktree.
+  const locked = async action => remote || cachedOnly || inheritedLock === '1' || inheritedLock === lockPath ? await action()
+    : await withWorkspaceBundleLock(action, { lockPath, timeoutMs: null });
   return await locked(async () => {
     const lockWaitMs = Date.now() - started;
-    const { rowsAtMany, timings } = treeTypechecker({ repo, state, env, log, remote });
+    const { rowsAtMany, timings } = treeTypechecker({ repo, state, env, log, remote, worktreeState });
     // A named app replay judges its selected tree even with no package diff.
     // The existing locked worktree owns preparation through compiler exit.
     if (scope) {
@@ -1293,7 +1293,7 @@ function isUnjudgedAppCheckpoint(state, scope, commit) {
  * is covered by one compile; only when that adds diagnostics does it bisect the first-parent range to
  * the commit that introduced each one, and post one board URGENT per introducing commit. The checked
  * HEAD then becomes the baseline, red or green, so a known error is reported once.
- * The caller holds the worktree lock and, when anything compiles, compiler admission.
+ * The coordinator serializes verdict writes. The exact-tree worker owns compiler admission.
  */
 export async function rollingHeadTypecheckPass({ repo, env = process.env, log = message => process.stderr.write(`${message}\n`),
   compile, bootstrap, remote, post = entry => postBoardEntry(repo, entry), scope = 'packages',
@@ -2113,13 +2113,11 @@ export function kickRollingHeadTypecheck({ repo, env = process.env }) {
   return `rolling HEAD typecheck kicked; verdicts in ${join(state, 'verdicts.log')}`;
 }
 
-let rollingOwner = false;
 function admittedCommand(repo, payload, cached, projects, className = 'compilation', judgment, launcher = fileURLToPath(new URL('../../apps/stack/bin/hstack-exec', import.meta.url))) {
   // Native Windows has no shell admission; it runs the payload directly (as the checker does).
   // The admitted argv is the admission identity: only stable arguments, so the broker sizes it from
   // this identity's recorded kernel peak; the request travels in env.
-  // The rolling owner compiles nothing here: its rows come from a worker that admits there (workerTreeRows).
-  return cached || rollingOwner || process.platform === 'win32' ? payload : [launcher,
+  return cached || process.platform === 'win32' ? payload : [launcher,
     '--heavyweight-admission', `--class=${className}`, `--machine=${process.env.HAPPIER_DEV_TARGET_EXECUTION === '1' ? 'worker' : 'local'}`,
     ...(projects ? [`--projects=${projects}`] : []),
     ...(judgment ? [`--judged-trees=${judgment.trees.join(',')}`, ...judgment.files.map(file => `--judged-file=${file}`)] : []),
@@ -2234,7 +2232,6 @@ async function rollingEntryLoads(repo) {
 
 async function rolling(repo) {
   const state = commitPackageTypecheckStateDir(repo);
-  const worktree = join(state, 'worktree');
   const scopes = ['packages', ...ROLLING_TURN_SCOPES];
   const head = () => gitAt(repo)(['rev-parse', 'HEAD']).trim();
   const recorded = scope => {
@@ -2243,10 +2240,19 @@ async function rolling(repo) {
   };
   const behind = () => scopes.filter(scope => recorded(scope) !== head());
   const payload = [process.execPath, ...process.execArgv, fileURLToPath(import.meta.url), '--compiler-admitted'];
+  // The subprocess coordinates exact-tree worker requests from the repository. It does not prepare a local worktree.
+  const workerPass = (scope, phase = 'pass') => {
+    const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_ROLLING: '1', HAPPIER_COMMIT_TYPECHECK_REPO: repo,
+      HAPPIER_COMMIT_TYPECHECK_SCOPE: scope, HAPPIER_COMMIT_TYPECHECK_PHASE: phase };
+    const result = spawnSync(payload[0], payload.slice(1), { cwd: repo, env, stdio: 'inherit' });
+    if (result.error) throw result.error;
+    return result.status;
+  };
   let maintainedScratch = false;
   for (;;) {
     let stalledHead;
     try {
+      // Keep the existing coordinator lock path so the previous verifier and fresh kicks cannot overlap.
       stalledHead = await withWorkspaceBundleLock(async () => {
         if (!maintainedScratch) {
           // This is the rolling verifier's lock, independent of every commit writer and replay.
@@ -2263,25 +2269,12 @@ async function rolling(repo) {
           },
           run: async (scope, before, current) => {
             if (scope === BROAD_SCOPE) return rollingBroadReport({ repo, recorded: before, head: current });
-            ensureWorktree(repo, worktree);
-            const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_ROLLING: '1', HAPPIER_COMMIT_TYPECHECK_REPO: repo,
-              HAPPIER_COMMIT_TYPECHECK_LOCKED: '1', HAPPIER_COMMIT_TYPECHECK_SCOPE: scope };
-            // A range with nothing to compile for this scope needs no admission slot.
-            const idle = !rollingScopeDirs({ repo, base: rollingBase(repo, before, current), head: current, scope, baseline: !before }).length;
-            const command = admittedCommand(repo, payload, idle, scope === 'packages' ? undefined : scope);
-            const result = spawnSync(command[0], command.slice(1), { cwd: worktree, env, stdio: 'inherit' });
-            if (result.error) throw result.error;
-            return result.status;
+            return workerPass(scope);
           },
           attribute: scope => {
             if (!existsSync(rollingPendingPath(state, scope))) return null;
-            ensureWorktree(repo, worktree);
-            const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_ROLLING: '1', HAPPIER_COMMIT_TYPECHECK_REPO: repo,
-              HAPPIER_COMMIT_TYPECHECK_LOCKED: '1', HAPPIER_COMMIT_TYPECHECK_SCOPE: scope, HAPPIER_COMMIT_TYPECHECK_PHASE: 'attribute' };
-            const command = admittedCommand(repo, payload, false, scope === 'packages' ? undefined : scope);
-            const result = spawnSync(command[0], command.slice(1), { cwd: worktree, env, stdio: 'inherit' });
-            if (result.error) throw result.error;
-            return result.status === 0 || result.status === TYPECHECK_ATTRIBUTION_DEFERRED_EXIT;
+            const status = workerPass(scope, 'attribute');
+            return status === 0 || status === TYPECHECK_ATTRIBUTION_DEFERRED_EXIT;
           },
         });
       }, { lockPath: join(state, 'worktree.lock'), timeoutMs: null, wait: false });
@@ -2365,7 +2358,7 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
     console.log(kickRollingHeadTypecheck({ repo }));
     return 0;
   }
-  if (argv.includes('--rolling')) { rollingOwner = true; return await rolling(repo); }
+  if (argv.includes('--rolling')) return await rolling(repo);
   if (argv.includes('--rolling-entry-loads')) return await rollingEntryLoads(repo);
   // By hand: one or more packets, each against its parent (or --base/--tree).
   const rev = spec => execFileSync('git', ['rev-parse', '--verify', spec], { cwd: repo, encoding: 'utf8' }).trim();
@@ -2401,20 +2394,22 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
     console.log(`coherent ${target.label}: ${formatCommitPackageTypecheck({ skipped: true }).join('')}`);
   if (!checked.length) return 0;
   const state = commitPackageTypecheckStateDir(repo);
-  const worktree = join(state, 'worktree');
+  const worktreeState = join(state, 'local-replay');
+  const worktree = join(worktreeState, 'worktree');
+  const lockPath = join(worktreeState, 'worktree.lock');
   // The worktree lock is taken BEFORE compiler admission and held by this parent for the admitted
   // payload's lifetime, so a queued check never holds a compiler reservation while it waits.
   return await withWorkspaceBundleLock(async () => {
     ensureWorktree(repo, worktree);
     const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_REQUEST: JSON.stringify(checked),
-      HAPPIER_COMMIT_TYPECHECK_REPO: repo, HAPPIER_COMMIT_TYPECHECK_LOCKED: '1' };
+      HAPPIER_COMMIT_TYPECHECK_REPO: repo, HAPPIER_COMMIT_TYPECHECK_LOCKED: lockPath };
     const payload = [process.execPath, ...process.execArgv, fileURLToPath(import.meta.url), '--compiler-admitted'];
     // Fully cached verdicts need no compiler and therefore no admission.
     const command = admittedCommand(repo, payload, checked.every(target => commitPackageTypecheckCached({ repo, ...target })));
     const result = spawnSync(command[0], command.slice(1), { cwd: worktree, env, stdio: 'inherit' });
     if (result.error) throw result.error;
     return result.status ?? 2;
-  }, { lockPath: join(state, 'worktree.lock'), timeoutMs: null });
+  }, { lockPath, timeoutMs: null });
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
