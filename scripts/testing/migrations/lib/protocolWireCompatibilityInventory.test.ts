@@ -213,7 +213,7 @@ test('the authoritative protocol wire compatibility inventory pins canonical run
   assert.ok(entry.proofTests.includes('apps/cli/src/daemon/actionOperations/createTrackedSessionHandoffCoordinator.test.ts'));
   assert.ok(!entry.proofTests.includes('apps/ui/sources/sync/ops/buildSessionHandoffMetadataPatch.test.ts'));
   assert.ok(!entry.proofTests.includes('apps/ui/sources/sync/ops/sessionHandoffs.test.ts'));
-  assert.ok(entry.proofTests.includes('apps/ui/sources/sync/domains/state/storageTypes.terminal.test.ts'));
+  assert.ok(entry.proofTests.includes('apps/ui/sources/sync/domains/state/warmCachePersistence.test.ts'));
 });
 
 test('the accepted compat closure inventory pins every F4 source-reality row to a terminal state', () => {

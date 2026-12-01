@@ -288,24 +288,36 @@ test('validateRpcActionCoverage does not infer generic coverage from arbitrary A
   );
 });
 
-test('validateRpcActionCoverage classifies prompt transfer control RPCs as internal transport', () => {
+test('validateRpcActionCoverage keeps retired prompt transfer control RPCs out of registration and classification', () => {
   const result = validateRpcActionCoverage();
-  const promptTransferMethods = [
+  const retiredPromptTransferMethods = [
     'daemon.promptAssets.upload.init',
     'daemon.promptAssets.upload.chunk',
     'daemon.promptAssets.upload.finalize',
     'daemon.promptAssets.upload.abort',
-    'daemon.promptAssets.download.init',
-    'daemon.promptAssets.download.chunk',
-    'daemon.promptAssets.download.finalize',
-    'daemon.promptAssets.download.abort',
     'daemon.promptRegistry.download.init',
     'daemon.promptRegistry.download.chunk',
     'daemon.promptRegistry.download.finalize',
     'daemon.promptRegistry.download.abort',
   ];
 
-  for (const method of promptTransferMethods) {
+  for (const method of retiredPromptTransferMethods) {
+    assert.equal(result.unclassifiedRpcMethods.includes(method), false, method);
+    assert.equal(result.registeredRpcMethods.includes(method), false, method);
+    assert.equal(result.internalOnlyRpcMethods.includes(method), false, method);
+    assert.equal(result.actionBoundRpcMethods.includes(method), false, method);
+  }
+});
+
+test('validateRpcActionCoverage classifies retained prompt asset downloads as internal transport', () => {
+  const result = validateRpcActionCoverage();
+  for (const method of [
+    RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_INIT,
+    RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_CHUNK,
+    RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_FINALIZE,
+    RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_ABORT,
+  ]) {
+    assert.equal(result.registeredRpcMethods.includes(method), true, method);
     assert.equal(result.unclassifiedRpcMethods.includes(method), false, method);
     assert.equal(result.internalOnlyRpcMethods.includes(method), true, method);
   }
