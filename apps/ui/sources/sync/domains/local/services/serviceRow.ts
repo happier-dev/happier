@@ -117,6 +117,11 @@ function resolveStatus(target: LocalServiceLaunchTarget, inventoryRow: LocalServ
     }
 }
 
+/** Whether this target's Services row reads Starting (the row's own status decision). */
+export function isLocalServiceStarting(target: LocalServiceLaunchTarget): boolean {
+    return resolveStatus(target, undefined) === 'starting';
+}
+
 /** Whether this target's Services row offers Start (the same decision the row's primary action makes). */
 export function canStartLocalService(target: LocalServiceLaunchTarget): boolean {
     return resolvePrimaryAction(target)?.kind === 'start';

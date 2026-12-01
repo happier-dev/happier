@@ -99,4 +99,24 @@ describe('WorktreeServiceStartControl', () => {
     expect(screen.findByTestId('database-service-start-failure')).toBeNull();
     expect(start).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps Start in place and busy while the dev server starts, and withdraws it once it runs', async () => {
+    const start = vi.fn(async () => ({ ok: true }));
+    // The launcher feed reports the start in progress: Start is no longer offered, the service is starting.
+    const starting = stoppedCapture({ state: 'starting', serviceState: 'starting', unavailableReason: undefined, actions: [] });
+    const screen = await renderScreen(
+      <InPluginPage>
+        <WorktreeServiceStartControl service={starting} start={start} />
+      </InPluginPage>,
+    );
+    expect(screen.findByTestId('database-service-start')).not.toBeNull();
+    expect(screen.findByTestId('database-service-start-spinner')).not.toBeNull();
+    await screen.update(
+      <InPluginPage>
+        <WorktreeServiceStartControl service={running} start={start} />
+      </InPluginPage>,
+    );
+    expect(screen.findByTestId('database-service-start')).toBeNull();
+    expect(start).not.toHaveBeenCalled();
+  });
 });

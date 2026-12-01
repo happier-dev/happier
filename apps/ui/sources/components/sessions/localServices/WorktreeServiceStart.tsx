@@ -5,6 +5,7 @@ import type { WorktreeServiceDatabaseTarget } from '@happier-dev/plugin-ui/hostA
 
 import { useLocalServiceLauncherStateController } from '@/sync/domains/local/services/launch/useLocalServiceLauncherState';
 import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/launch';
+import { isLocalServiceStarting } from '@/sync/domains/local/services/serviceRow';
 import { t } from '@/text';
 import { LocalServiceActionFailureNotice } from './LocalServiceActionFailureNotice';
 import { useLocalServiceActionRunner } from './localServiceActionOutcome';
@@ -38,7 +39,7 @@ export function WorktreeServiceStart({
   });
   const service = launcher.state.targetsById.get(target.source.serviceId);
   const start = wiring.handlers.onStartLauncherTarget;
-  if (!service || !service.actions.includes('start') || !start) return null;
+  if (!service || !start) return null;
   return <WorktreeServiceStartControl service={service} start={start} review={wiring.review} />;
 }
 
@@ -63,6 +64,10 @@ export function WorktreeServiceStartControl({
       isLocalServiceStateRunningV1(service.serviceState),
   });
   const failure = runner.failure;
+  // While the dev server starts, Start stays where it was pressed and spins, as on its Services row, until the page
+  // reopens on the running database; a service that neither offers Start nor is starting shows nothing here.
+  const starting = isLocalServiceStarting(service) || runner.pendingId === 'start';
+  if (!starting && !service.actions.includes('start')) return null;
   return (
     <Stack gap="medium" align="center">
       {failure?.awaitingNativeStart ? null : <Button
@@ -70,6 +75,8 @@ export function WorktreeServiceStartControl({
         title={t('common.start')}
         accessibilityLabel={t('localServices.actions.startA11y')}
         testID="database-service-start"
+        busy={starting}
+        disabled={starting}
         onPress={() =>
           runner.run({
             id: 'start',
