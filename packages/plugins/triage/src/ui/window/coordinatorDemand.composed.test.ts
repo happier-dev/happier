@@ -20,6 +20,9 @@ import type { TriageRefreshTriggerV1 } from '../../refresh/refreshEligibility.js
 import { createTriageEphemeralSharedScopeOriginFixture } from './ephemeralSharedScope.test-support.js';
 import { acquireTriageListWindow, loadMoreTriageListWindow, readTriageListWindowReadOwner, refreshTriageListWindow, type TriageListWindowHostV1 } from './mountedWindow.js';
 import { useTriageListWindowViewDemand } from './useTriageListWindowViewDemand.js';
+import { useTriageListSessionActivityV1 } from '../list/useListSessionActivity.js';
+import { TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1 } from '../../actions/sessionLinksProtocol.js';
+import { triageEntryRowKey } from '../../projection/listWindow.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -131,6 +134,16 @@ it('coalesces populated mount and host reactivation demands with one queued manu
             window.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
         });
         expect(fixture.pages.map(page => page.kind)).toEqual(['initial']);
+        // A warm, fresh window stays quiet across inactive -> active transitions.
+        await render(false);
+        await render(true);
+        expect(fixture.pages.map(page => page.kind)).toEqual(['initial']);
+        // Once a failed pass leaves the retained window stale, host reactivation
+        // reacquires and coalesces with concurrent reactivation + manual demands.
+        fixture.state.scan = async () => ({ kind: 'failed', failure: { class: 'transient', code: 'temporary' } });
+        await fixture.refresh('manual');
+        expect(fixture.store.getSnapshot().freshness).toBe('stale');
+        expect(fixture.pages).toHaveLength(2);
         await render(false);
         const held = new Promise<void>(resolve => { release = resolve; });
         fixture.state.scan = async () => {
@@ -138,15 +151,15 @@ it('coalesces populated mount and host reactivation demands with one queued manu
             return { kind: 'complete', evidence: { kind: 'walkFinished' }, observations: [present('refreshed')] };
         };
         await render(true);
-        await vi.waitFor(() => expect(fixture.pages).toHaveLength(2));
+        await vi.waitFor(() => expect(fixture.pages).toHaveLength(3));
         expect(fixture.store.getSnapshot().window?.rows).toBe(retained?.rows);
         await render(false);
         await render(true);
         const manual = [fixture.refresh('manual'), fixture.refresh('manual')];
-        expect(fixture.pages).toHaveLength(2);
+        expect(fixture.pages).toHaveLength(3);
         release();
         await Promise.all([...demands, ...manual]);
-        expect(fixture.pages.map(page => page.kind)).toEqual(['initial', 'initial', 'initial']);
+        expect(fixture.pages.map(page => page.kind)).toEqual(['initial', 'initial', 'initial', 'initial']);
         expect(fixture.store.getSnapshot().window?.rows.map(row => row.entryRef.entryId)).toEqual(['refreshed']);
         expect(fixture.store.getSnapshot().pending).toBe('idle');
     } finally {
@@ -232,4 +245,125 @@ it('publishes provider waiting health without a timer and restarts initial on th
         expect(fixture.store.getSnapshot().refreshBlocked).toBeUndefined();
         expect(fixture.store.getSnapshot().window?.rows.map(row => row.entryRef.entryId)).toEqual(['recovered']);
     } finally { fixture.dispose(); vi.useRealTimers(); }
+});
+
+it('emits 0 redundant list scans on 7a/7b and 0 redundant session-link reads on 9a across cold beside -> warm back -> click #54 -> back to list (Cut 72b)', async () => {
+    const fixture = await configuredMount();
+    const demands: Promise<void>[] = [];
+    const refresh = (trigger: TriageRefreshTriggerV1) => {
+        const pending = fixture.refresh(trigger);
+        demands.push(pending);
+        return pending;
+    };
+    let linkReadCalls = 0;
+    type StageState = Readonly<{
+        active: boolean;
+        pauseLinkReads: boolean;
+        readiness: Readonly<{ pending: boolean; ready?: boolean; revision: number }>;
+    }>;
+    let setStage!: React.Dispatch<React.SetStateAction<StageState>>;
+    const surface = defineUiSurface(() => {
+        const [stage, updateStage] = React.useState<StageState>({
+            active: false,
+            pauseLinkReads: true,
+            readiness: { pending: false, ready: true, revision: 0 },
+        });
+        setStage = updateStage;
+        const snapshot = React.useSyncExternalStore(
+            listener => fixture.store.subscribe(() => listener()),
+            () => fixture.store.getSnapshot(),
+            () => fixture.store.getSnapshot(),
+        );
+        const rows = snapshot.window?.rows ?? [];
+        const entryRefs = React.useMemo(() => rows.map(row => row.entryRef), [rows]);
+        const sourceInstanceIds = React.useMemo(
+            () => new Map(rows.map(row => [triageEntryRowKey(row.entryRef), TESTKIT_SOURCE_INSTANCE_ID] as const)),
+            [rows],
+        );
+        useTriageListWindowViewDemand(stage.active, refresh, stage.readiness, fixture.store);
+        useTriageListSessionActivityV1({
+            entryRefs,
+            sourceInstanceIds,
+            acquisition: snapshot.passes,
+            sourceAcquisitions: snapshot.sourcePasses,
+            active: stage.active,
+            pauseLinkReads: stage.pauseLinkReads,
+        });
+        return null;
+    });
+    let mount: PluginUiTestkit | undefined;
+    try {
+        await act(async () => {
+            mount = await createPluginUiTestkit({
+                identity: { instanceId: 'triage-cut72b-7a-7b-9a', mountNonce: 'initial' },
+                authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+                surfaceContext: createSurfaceContextFixture({ machineExecutionReady: true, requesterExecutionReady: true }),
+                surface,
+                adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+                handlers: {
+                    executeAction: async ({ action, input }) => {
+                        if (action === TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1) {
+                            linkReadCalls += 1;
+                            const entries = (input as { entries: Array<{ entryRef: ReturnType<typeof present>['localRef'] & { source: typeof TRIAGE_TESTKIT_SOURCE } }> }).entries;
+                            return {
+                                kind: 'entries',
+                                entries: entries.map(({ entryRef }) => ({
+                                    entryRef,
+                                    result: {
+                                        kind: 'complete',
+                                        links: [],
+                                        lanes: [{
+                                            source: entryRef.source,
+                                            sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID,
+                                            displayLabel: 'Example forge',
+                                            kindIds: [entryRef.kindId],
+                                            health: { kind: 'complete' as const },
+                                        }],
+                                    },
+                                })),
+                            };
+                        }
+                        throw new Error(`Unexpected action: ${action}`);
+                    },
+                },
+            });
+        });
+        // Stage 4: cold direct detail (#140) starts with list demand deferred (active=false),
+        // then populates desktop `beside` side list once detail settles (active -> true, pauseLinkReads=true).
+        expect(fixture.pages).toHaveLength(0);
+        await act(async () => { setStage(prev => ({ ...prev, active: true })); });
+        await Promise.all(demands);
+        expect(fixture.pages).toHaveLength(1);
+        expect(fixture.store.getSnapshot().freshness).toBe('fresh');
+        expect(fixture.store.getSnapshot().sourcePasses?.[TESTKIT_SOURCE_INSTANCE_ID]).toBe(1);
+        expect(linkReadCalls).toBe(0);
+
+        // Initial List view reads session links once for pass 1.
+        await act(async () => { setStage(prev => ({ ...prev, pauseLinkReads: false })); });
+        await vi.waitFor(() => expect(linkReadCalls).toBe(1));
+
+        // Stage 7a: warm back to list / BFCache restore (active: true -> false -> true,
+        // requester readiness drops while inactive and settles on restore).
+        await act(async () => { setStage(prev => ({ ...prev, active: false, readiness: { pending: false, ready: false, revision: 0 } })); });
+        await act(async () => { setStage(prev => ({ ...prev, active: true, readiness: { pending: false, ready: true, revision: 1 } })); });
+        await Promise.all(demands);
+        expect(fixture.pages).toHaveLength(1);
+        expect(fixture.store.getSnapshot().sourcePasses?.[TESTKIT_SOURCE_INSTANCE_ID]).toBe(1);
+        expect(linkReadCalls).toBe(1);
+
+        // Stage 7b: warm click PR #54 (pauseLinkReads -> true). Zero scans fire.
+        await act(async () => { setStage(prev => ({ ...prev, pauseLinkReads: true })); });
+        await Promise.all(demands);
+        expect(fixture.pages).toHaveLength(1);
+
+        // Stage 9a: warm back from #54 to List (pauseLinkReads -> false).
+        // Because 7a/7b did not bump sourcePasses, 0 redundant session-link reads fire.
+        await act(async () => { setStage(prev => ({ ...prev, pauseLinkReads: false })); });
+        await act(async () => { await Promise.resolve(); });
+        expect(fixture.pages).toHaveLength(1);
+        expect(linkReadCalls).toBe(1);
+    } finally {
+        await act(async () => { await mount?.dispose(); });
+        fixture.dispose();
+    }
 });

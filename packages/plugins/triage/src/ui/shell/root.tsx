@@ -56,6 +56,7 @@ import { TriageFailureLineAction, TriageListFailureStatus, TriageOutsideSourcesN
 import { TriageSourceMark } from '../list/sourceMark.js';
 import { PullRequestFailureDetails } from '../../sessions/pullRequestGlance/PullRequestReadFailure.js';
 import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
+import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
 import { selectObservationInstance, type CorpusExplicitOpenSelectionV1 } from '../../corpus/selection/selectObservationInstance.js';
 import { buildTriageEntryDetailLaunchInput, type TriageEntryDetailLaunchInputV1 } from '../../composer/entryDetailLaunchInput.js';
 import { parseCorpusSmartPolicy, type CorpusSmartPolicyV1 } from '../../corpus/query/smartPolicy.js';
@@ -2612,12 +2613,52 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     && detailRow === null
     && !readFailed
     && absentRoute === null;
+  const listViewDemandActive = surfaceActivity.active
+    && (!coldDetailCanQualifyWithoutWindow || (listVisible && !coldDetailWaitingForEntry));
   useTriageListWindowViewDemand(
-    surfaceActivity.active && (!coldDetailCanQualifyWithoutWindow || (listVisible && !coldDetailWaitingForEntry)),
+    listViewDemandActive,
     window.refresh,
     window.readiness,
     window.readOwner,
   );
+  // When a retained warm window returns to active view without a blind provider rescan,
+  // reconcile the window if durable source-instance configuration changed while inactive
+  // (when watchAccountData was unregistered). Unchanged source configuration stays silent.
+  React.useEffect(() => {
+    if (!listViewDemandActive
+      || !configuredSources.loaded
+      || configuredSources.unavailableReason !== null
+      || window.snapshot.window === undefined
+      || !window.snapshot.configuredSourcesReady
+      || window.snapshot.pending !== 'idle') {
+      return;
+    }
+    const durableById = new Map(configuredSources.sources.map(source => [source.sourceInstanceId, source.configurationRowId] as const));
+    const snapshotIds = new Set(window.snapshot.configuredSources.map(source => source.sourceInstanceId));
+    const removedOrChanged = window.snapshot.configuredSources.some(source => {
+      if (sameTriageSourceIdentity(source.source, INTERNAL_TASK_SOURCE_V1)) return false;
+      const durableRowId = durableById.get(source.sourceInstanceId);
+      return durableRowId === undefined || durableRowId !== source.configurationRowId;
+    });
+    const addedForScope = taskAudience === undefined && configuredSources.sources.some(source =>
+      source.removable !== false
+      && !sameTriageSourceIdentity(source.configured.instance.source, INTERNAL_TASK_SOURCE_V1)
+      && !snapshotIds.has(source.sourceInstanceId));
+    if (removedOrChanged || addedForScope) {
+      void window.refresh('view');
+    }
+  }, [
+    listViewDemandActive,
+    configuredSources.loaded,
+    configuredSources.sources,
+    configuredSources.unavailableReason,
+    taskAudience,
+    window.refresh,
+    window.snapshot.configuredSources,
+    window.snapshot.configuredSourcesReady,
+    window.snapshot.pending,
+    window.snapshot.window,
+  ]);
   const routedIdentity = openEntry === null || detailRow !== null ? null
     : readTriageDetailRouteIdentityV1(openEntry, readSourceDescriptor(openEntry.source), text);
   const routeDetailHeader = (entryRef: TriageEntryRefV1) => {

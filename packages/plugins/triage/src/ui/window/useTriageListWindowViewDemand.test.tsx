@@ -322,4 +322,99 @@ describe('the mounted Triage list view-demand producer', () => {
     expect(demand).toHaveBeenCalledTimes(1);
     expect(demand).toHaveBeenCalledWith('manual');
   });
+
+  it('does not rescan a warm fresh window on initial account-requester readiness settlement or BFCache/route activity regain (Cut 72b 7a -> 7b -> 9a)', async () => {
+    let snapshot: Readonly<{ pending: string; freshness: string; passes: number; window?: unknown }> = {
+      pending: 'idle',
+      freshness: 'fresh',
+      passes: 1,
+      window: { rows: [{ entryRef: { entryId: '54' } }], lanes: [], coverage: 'complete', assembledAtMs: 1 },
+    };
+    const owner = { getSnapshot: () => snapshot };
+    const demand = vi.fn(async () => {});
+
+    // 1. Fresh mount onto a warm fresh window where account-requester readiness starts
+    // `{ pending: false, ready: false, revision: 0 }` (requester readiness hardcodes pending: false)
+    // and then settles to `{ pending: false, ready: true, revision: 1 }`.
+    const harness = render({
+      active: true,
+      demand,
+      readiness: { pending: false, ready: false, revision: 0 },
+      readOwner: owner,
+    });
+    expect(demand).not.toHaveBeenCalled();
+
+    await harness.update({
+      active: true,
+      demand,
+      readiness: { pending: false, ready: true, revision: 1 },
+      readOwner: owner,
+    });
+    expect(demand).not.toHaveBeenCalled();
+
+    // 2. BFCache / route hide -> restore (7a-warm-back-to-list): active flips true -> false -> true
+    // while socket/origin reconnects (even if readiness briefly drops while inactive).
+    await harness.update({
+      active: false,
+      demand,
+      readiness: { pending: false, ready: false, revision: 1 },
+      readOwner: owner,
+    });
+    await harness.update({
+      active: true,
+      demand,
+      readiness: { pending: false, ready: true, revision: 2 },
+      readOwner: owner,
+    });
+    expect(demand).not.toHaveBeenCalled();
+
+    // 3. Pure host activity regain (active: true -> false -> true) on a warm fresh window stays silent.
+    await harness.update({
+      active: false,
+      demand,
+      readiness: { pending: false, ready: true, revision: 2 },
+      readOwner: owner,
+    });
+    await harness.update({
+      active: true,
+      demand,
+      readiness: { pending: false, ready: true, revision: 2 },
+      readOwner: owner,
+    });
+    expect(demand).not.toHaveBeenCalled();
+
+    // 4. Stale window reactivation MUST still refresh.
+    snapshot = { ...snapshot, freshness: 'stale' };
+    await harness.update({
+      active: false,
+      demand,
+      readiness: { pending: false, ready: true, revision: 2 },
+      readOwner: owner,
+    });
+    await harness.update({
+      active: true,
+      demand,
+      readiness: { pending: false, ready: true, revision: 2 },
+      readOwner: owner,
+    });
+    expect(demand).toHaveBeenCalledTimes(1);
+    expect(demand).toHaveBeenCalledWith('view');
+
+    // 5. Genuine active settled outage recovery on a fresh window MUST still refresh.
+    snapshot = { ...snapshot, freshness: 'fresh' };
+    await harness.update({
+      active: true,
+      demand,
+      readiness: { pending: false, ready: false, revision: 2 },
+      readOwner: owner,
+    });
+    await harness.update({
+      active: true,
+      demand,
+      readiness: { pending: false, ready: true, revision: 3 },
+      readOwner: owner,
+    });
+    expect(demand).toHaveBeenCalledTimes(2);
+    expect(demand).toHaveBeenLastCalledWith('manual');
+  });
 });

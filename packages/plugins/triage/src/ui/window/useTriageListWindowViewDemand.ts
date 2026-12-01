@@ -50,9 +50,14 @@ export function useTriageListWindowViewDemand(
     // Only its actual owner, activity, or admission facts produce new demand.
     const mountOrScopeChanged = !sameOwner;
     const regainedActivity = sameOwner && !preceding.active && active;
-    const recoveredFromSettledOutage = sameOwner && !preceding.readiness.pending && preceding.readiness.ready === false;
+    const recoveredFromSettledOutage = sameOwner
+      && hadObservedReady
+      && preceding.active
+      && !preceding.readiness.pending
+      && preceding.readiness.ready === false;
     const recoveredFromPending = sameOwner && preceding.readiness.pending;
-    const recoveredFromUnready = recoveredFromSettledOutage || recoveredFromPending;
+    const recoveredFromUnready = (sameOwner && !preceding.readiness.pending && preceding.readiness.ready === false)
+      || recoveredFromPending;
     const revisionAdvanced = sameOwner && readiness.revision > preceding.readiness.revision;
     const reacquire = recoveredFromUnready || revisionAdvanced;
     // A retained inactive surface must stay demand-silent. The host's active
@@ -75,13 +80,13 @@ export function useTriageListWindowViewDemand(
     const warmFreshWindow = ownerSnapshot?.window !== undefined
       && ownerSnapshot.freshness === 'fresh'
       && ownerSnapshot.sourceAdmissionPending !== true;
-    // Returning to a warm, already-populated fresh shared window on mount — whether
-    // readiness is already settled or finishes its initial pending -> ready transition
-    // right after mount — does not require an immediate duplicate provider rescan.
-    // Settled outage recovery (`ready: false -> true`), explicit Refresh, and host
-    // activity regain still refresh normally.
-    if (warmFreshWindow && !regainedActivity && !recoveredFromSettledOutage
-      && (mountOrScopeChanged || !hadObservedReady || recoveredFromPending)) {
+    // Returning to a warm, already-populated fresh shared window — whether on mount,
+    // initial readiness settlement (including account-requester readiness where pending is false),
+    // transient pending reconnect, or host activity regain (e.g. BFCache / route return) —
+    // does not require an immediate duplicate provider rescan.
+    // Genuine active settled outage recovery (`active: true, ready: false -> true`) and
+    // explicit Refresh still refresh normally.
+    if (warmFreshWindow && !recoveredFromSettledOutage) {
       return;
     }
 
