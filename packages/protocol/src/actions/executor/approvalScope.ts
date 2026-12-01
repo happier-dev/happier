@@ -6,7 +6,7 @@ import type { ActionsSettingsV1 } from '../actionSettings.js';
 import type { ActionSpec } from '../actionSpecs.js';
 import { isPresentUserHostInvocation } from '../invocationAuthority.js';
 import type { AutomationSubjectContextV1 } from '../../automations/automationSubjectV1.js';
-import { isDeploymentActionIdV1 } from '../../deployments/deploymentActionIdsV1.js';
+import { DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, isDeploymentActionIdV1 } from '../../deployments/deploymentActionIdsV1.js';
 import { MachineServiceLogsReadInputV1Schema, MachineServiceControlInputV1Schema } from '../specs/machine/services.js';
 import { MachineServiceExecInputV1Schema } from '../specs/machine/services.js';
 import { readRecord } from '../../inputs/inputRecords.js';
@@ -67,7 +67,8 @@ export async function readActionApprovalScopeAdmissionV1(args: Readonly<{
   }
   if (args.environmentOnly && !environmentScoped) return operandFacts;
   if (spec.approvalScope === 'environment' && spec.sideEffectClass === 'read' && spec.approvalPolicy?.uiConfirmation === 'direct'
-    && spec.serverTransport?.method === 'GET' && spec.executionPlacement === 'account' && !spec.executionPlacementForInput
+    && ((spec.serverTransport?.method === 'GET' && spec.executionPlacement === 'account' && !spec.executionPlacementForInput)
+      || actionId === DEPLOYMENT_DATA_SIZE_ACTION_ID_V1)
     && isDeploymentActionIdV1(actionId) && args.phase === 'prepare' && args.dispatchImmediately
     && context.surface === 'ui' && context.callerSurface === undefined && isPresentUserHostInvocation(context)
     && !context.approvalProfileId && !context.approvalProfile && !context.sessionApprovalConsents?.rows.length) {

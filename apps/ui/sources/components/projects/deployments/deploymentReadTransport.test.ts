@@ -538,6 +538,114 @@ describe('deployment scoped read transport', () => {
         } finally { await exactRead?.unmount(); accountPage?.release(); controller?.retire(); withdraw(); machineRpc?.mockRestore(); }
     });
 
+    it('reuses warm environmentDetail, emits onAdmittedPage shell without speculative workbenchTarget before slow reads, and skips duplicate environment GET on deployments.data.size', async () => {
+        const serverId = await homes.addHome({ name: 'Warm Database', serverUrl: 'https://warm-db.test',
+            serverIdentityId: 'srv_warm_db', accountId: 'account-owner', currentAccount: true, active: true });
+        const scope = { serverId, accountId: 'account-owner' };
+        const controllerMachineId = 'controller-machine';
+        const installationId = 'controller-installation';
+        const targetLink = createDeploymentTargetLinkHeaderV1({ id: 'runtime-link', environmentId: 'env-warm',
+            activeDeploymentId: 'serving-receipt', machines: [controllerMachineId],
+            members: [{ machineId: controllerMachineId, installationId, state: 'active' }] });
+        const base = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({
+            id: 'env-warm', serverId, controllerMachineId, runtimeTargetLinkId: targetLink.id }), targetLinks: [{ targetLink }] });
+        const content = { ...base.content, bindings: [createDeploymentVariableBindingV1({ name: 'POSTGRES_DB', phase: 'runtime',
+            source: { kind: 'value', value: 'draft-only' } })],
+            template: { templateRef: { sourceId: 'catalog', itemId: 'postgres', version: '17', ref: { kind: 'version' as const, version: '17' } },
+                definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` },
+                services: ['database'], data: [{ service: 'database', engine: 'postgres' as const, variables: { database: 'POSTGRES_DB' } }] } };
+        const warmDetail = { ...base, content, runtimeTargetLink: targetLink, builtInUrls: null, memberVersions: {}, secretRevisions: [] };
+        const slowSize = createDeferred<void>();
+        const slowTargets = createDeferred<void>();
+        await answerExternalActionAccountForHome(homes, serverId, { actionId: 'deployments.data.size', tokenEpoch: 0,
+            machineId: controllerMachineId, installationId,
+            execute: async value => {
+                await slowSize.promise;
+                return { ok: true, size: { service: (value as { service: string }).service, deploymentId: 'serving-receipt',
+                    size: { status: 'available', bytes: 8192, measurement: 'database_bytes', observedAtMs: 1 },
+                    growth: { status: 'unavailable', reason: 'previous_sample_required' } } };
+            } });
+        await answerExternalActionAccountForHome(homes, serverId, { actionId: 'action.invoke', tokenEpoch: 0,
+            machineId: controllerMachineId, installationId,
+            execute: async () => {
+                await slowTargets.promise;
+                return { targets: [{ target: { kind: 'deployment_service', environment: { serverId, projectSourceId: base.environment.projectSourceId,
+                    environmentId: base.environment.id }, deploymentId: 'serving-receipt', targetLinkId: targetLink.id, serviceId: 'database', database: 'happier' },
+                    label: 'happier', engine: 'postgresql', origin: { label: content.name }, capabilities: [],
+                    placement: { serverId, accountId: 'account-owner', machineId: controllerMachineId, installationId } }],
+                    completeness: { complete: true } };
+            } });
+        const listLocalId = databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1);
+        const metadata = databaseActionMetadata[DATABASE_TARGETS_LIST_ACTION_ID_V1];
+        const withdrawProjection = publishCommittedAppShellPluginUiProjection(() => ({
+            ...EMPTY_PLUGIN_UI_PROJECTION,
+            actionsById: {
+                [`${DATABASE_PLUGIN_ID_V1}/${listLocalId}`]: {
+                    ...PluginProjectedActionV2Schema.parse({
+                        title: metadata.title, dangerLevel: metadata.dangerLevel, readOnly: metadata.readOnly,
+                        placementBindings: metadata.placementBindings,
+                        ...('confirmation' in metadata ? { confirmation: metadata.confirmation } : {}),
+                        ...('confirmationWhen' in metadata ? { confirmationWhen: metadata.confirmationWhen } : {}),
+                        id: listLocalId, pluginId: DATABASE_PLUGIN_ID_V1,
+                        scopes: ['global', 'machine'], surfaces: ['ui'], execution: { target: 'daemon' },
+                        occurrenceId: `database:${listLocalId}`, available: true,
+                    }),
+                    hostOrigin: {
+                        serverId, machineId: controllerMachineId, interactionEnabled: true, phase: 'current',
+                        executionOrigin: {
+                            serverIdentityId: 'srv_warm_db',
+                            materializationRef: { machineId: controllerMachineId, pluginId: DATABASE_PLUGIN_ID_V1, materializationId: 'database-materialization' },
+                        },
+                    },
+                },
+            },
+        }));
+        const lifetime: ServerAccountScopeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const transport = createDeploymentReadTransport(lifetime);
+        const before = homes.requests.length;
+        const admittedPages: Array<{ items: Array<Record<string, unknown>> }> = [];
+        const pending = transport.listDataServicePage!(scope, { environmentId: base.environment.id, database: 'database' }, {
+            signal: new AbortController().signal,
+            environmentDetail: warmDetail,
+            onAdmittedPage: page => { admittedPages.push(page as unknown as { items: Array<Record<string, unknown>> }); },
+        });
+        try {
+            await vi.waitFor(() => expect(admittedPages).toHaveLength(1));
+            expect(admittedPages[0]).toMatchObject({
+                items: [{
+                    selected: {
+                        detail: { environment: { id: base.environment.id } },
+                        address: { kind: 'selfHosted', data: { service: 'database', engine: 'postgres' } },
+                    },
+                }],
+            });
+            expect(admittedPages[0].items[0]?.workbenchTarget).toBeUndefined();
+            expect(admittedPages[0].items[0]?.databaseSubjects).toBeUndefined();
+            expect(admittedPages[0].items[0]?.databaseSizes).toBeUndefined();
+            slowSize.resolve(undefined);
+            slowTargets.resolve(undefined);
+            const settled = await pending;
+            expect(settled, JSON.stringify({ settled, reqs: homes.requests.slice(before).map(r => `${r.method} ${r.path}`) })).toMatchObject({ ok: true, value: { items: [{
+                databaseSizes: [{ service: 'database', size: { status: 'available', bytes: 8192 } }],
+                workbenchTarget: {
+                    ok: true,
+                    value: {
+                        target: { kind: 'deployment_service', serviceId: 'database', database: 'happier', deploymentId: 'serving-receipt' },
+                        placement: { serverId, accountId: 'account-owner', machineId: controllerMachineId, installationId },
+                    },
+                },
+            }] } });
+            const envGets = homes.requests.slice(before).filter(request =>
+                request.method === 'GET' && new URL(request.path, 'https://home.invalid').pathname === `/v1/deployments/environments/${base.environment.id}`);
+            expect(envGets).toHaveLength(0);
+        } finally {
+            withdrawProjection();
+            slowSize.resolve(undefined);
+            slowTargets.resolve(undefined);
+            await pending.catch(() => {});
+        }
+    });
+
     it.each(['plain', 'e2ee'] as const)('projects %s live addresses from the serving receipt and current Domains in one batch, including latest commit facts', async mode => {
         const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-owner' })).toString('base64url')}.signature`;
         const secret = new Uint8Array(32).fill(11);

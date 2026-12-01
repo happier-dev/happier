@@ -1,7 +1,7 @@
 import { readDeploymentDatabaseSizesV1 } from '../projection/deploymentDatabaseSize.js';
 import type { DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { describe, expect, it, vi } from 'vitest';
-import { createDeploymentEnvironmentCollectionV1, createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentCollectionV1, createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { createDeploymentReadControllerV1 } from './createDeploymentReadControllerV1.js';
 import { createDeploymentHealthAggregateLeaseV1 } from '../projection/deploymentHealthAggregateLease.js';
@@ -114,6 +114,62 @@ describe('deployment demand read controller', () => {
         expect(lease.getSnapshot().value?.items[0]?.databaseSizes?.[0]?.growth)
             .toEqual({ status: 'available', bytes: 4096, fromMs: 1000, toMs: 2000 });
         lease.release(); controller.retire();
+    });
+    it('reuses a warm environment entry and publishes initial selected dataServicePage before slow enrichment settles', async () => {
+        const base = networkBoundary();
+        const environment = { ...base.environment, runtimeTargetLinkId: 'runtime-link' };
+        const runtimeLink = createDeploymentTargetLinkHeaderV1({ id: 'runtime-link', environmentId: environment.id, activeDeploymentId: 'deployment-1' });
+        const content = { ...base.environmentDetail.content, template: {
+            templateRef: { sourceId: 'catalog', itemId: 'postgres', version: '1', ref: { kind: 'version' as const, version: '1' } },
+            definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` }, services: ['postgres'],
+            data: [{ service: 'postgres', engine: 'postgres' as const }] } };
+        const detail = { ...base.environmentDetail, environment, content, targetLinks: [{ targetLink: runtimeLink }] };
+        let releaseEnrichment: (() => void) | undefined;
+        const enrichment = new Promise<void>(resolve => { releaseEnrichment = resolve; });
+        let receivedEnvironmentDetail: unknown;
+        let receivedOnAdmittedPage = false;
+        const listDataServicePage: NonNullable<DeploymentReadTransportV1['listDataServicePage']> = async (_scope, query, options) => {
+            receivedEnvironmentDetail = (options as { environmentDetail?: unknown }).environmentDetail;
+            receivedOnAdmittedPage = typeof options.onAdmittedPage === 'function';
+            const selectedItem = {
+                environment, title: 'Database', content,
+                selected: {
+                    detail: { ...detail, runtimeTargetLink: runtimeLink },
+                    address: { kind: 'selfHosted' as const, data: { service: query.database ?? 'postgres', engine: 'postgres' as const } },
+                },
+            };
+            options.onAdmittedPage?.({ items: [selectedItem], nextCursor: null });
+            await enrichment;
+            return {
+                ok: true,
+                value: {
+                    nextCursor: null,
+                    items: [{
+                        ...selectedItem,
+                        databaseSizes: [{ service: 'postgres', deploymentId: 'deployment-1',
+                            size: { status: 'available', bytes: 4096, measurement: 'database_bytes', observedAtMs: 1 },
+                            growth: { status: 'unavailable', reason: 'previous_sample_required' } }],
+                    }],
+                },
+            };
+        };
+        const readEnvironment = vi.fn(async () => ({ ok: true as const, value: detail }));
+        const controller = createDeploymentReadControllerV1({ scope, transport: { ...base.transport, readEnvironment, listDataServicePage } });
+        const envLease = controller.acquireEnvironment(environment.id, active);
+        await envLease.refresh();
+        expect(readEnvironment).toHaveBeenCalledTimes(1);
+        const dataLease = controller.acquireDataServicePage({ environmentId: environment.id, database: 'postgres' }, active);
+        await Promise.resolve();
+        expect(receivedEnvironmentDetail).toMatchObject({ environment: { id: environment.id }, runtimeTargetLink: { id: 'runtime-link' } });
+        expect(receivedOnAdmittedPage).toBe(true);
+        expect(dataLease.getSnapshot().status).toBe('ready');
+        expect(dataLease.getSnapshot().value?.items[0]?.selected?.detail.environment.id).toBe(environment.id);
+        expect(dataLease.getSnapshot().value?.items[0]?.selected?.detail.memberVersions).toBeDefined();
+        expect(dataLease.getSnapshot().value?.items[0]?.databaseSizes).toBeUndefined();
+        releaseEnrichment?.();
+        await dataLease.refresh();
+        expect(dataLease.getSnapshot().value?.items[0]?.databaseSizes?.[0]?.size).toMatchObject({ status: 'available', bytes: 4096 });
+        dataLease.release(); envLease.release(); controller.retire();
     });
     it('pages the data page by the Environments that hold databases: pages without one are read past, never shown (owner D3)', async () => {
         const base = networkBoundary();

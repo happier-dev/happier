@@ -404,27 +404,47 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             let selectedContent: Extract<ReturnType<typeof readDeploymentEnvironmentArtifactV1>, { ok: true }> | undefined;
             let selectedDataTargetBatch: Readonly<{ targetLinkId: string; artifact: ReadArtifactContentResult | undefined }> | undefined;
             const { operationalFacts, ...pageQuery } = query;
+            const warmDetail = query.environmentId !== undefined && options.environmentDetail
+                && options.environmentDetail.environment.id === query.environmentId
+                && (scope.projectSourceId === undefined || options.environmentDetail.environment.projectSourceId === scope.projectSourceId)
+                && areServerProfileIdentifiersEquivalent(options.environmentDetail.environment.serverId, scope.serverId)
+                ? options.environmentDetail : undefined;
             if (query.environmentId !== undefined) {
-                const metadata = await readEnvironmentMetadata(scope, query.environmentId, options);
-                if (!metadata.ok) return metadata;
-                selectedMetadata = metadata.value;
-                const environment = selectedMetadata.environment;
-                const matchedDataTarget = query.database !== undefined
-                    ? findSelectedDataTargetLink(query.database, selectedMetadata.targetLinks) : null;
-                const artifactIds = matchedDataTarget
-                    ? [environment.contentArtifactId, matchedDataTarget.target.contentArtifactId]
-                    : [environment.contentArtifactId];
-                const [artifact, targetLinkArtifact] = await readAccountArtifactContents(account, artifactIds, { signal: options.signal });
-                if (matchedDataTarget) {
-                    selectedDataTargetBatch = { targetLinkId: matchedDataTarget.target.id, artifact: targetLinkArtifact };
+                if (warmDetail) {
+                    const environment = warmDetail.environment;
+                    selectedMetadata = {
+                        ok: true,
+                        environment,
+                        targetLinks: warmDetail.targetLinks.map(entry => entry.targetLink),
+                        ...(warmDetail.savedSecretRevisions === undefined ? {} : { savedSecretRevisions: warmDetail.savedSecretRevisions }),
+                        ...(warmDetail.secretScope === undefined ? {} : { secretScope: warmDetail.secretScope }),
+                        ...(warmDetail.controller ? { controller: warmDetail.controller } : {}),
+                    };
+                    selectedContent = { ok: true, title: warmDetail.content.name, content: warmDetail.content };
+                    page = { items: [{ environment }], nextCursor: null };
+                    byId = new Map();
+                } else {
+                    const metadata = await readEnvironmentMetadata(scope, query.environmentId, options);
+                    if (!metadata.ok) return metadata;
+                    selectedMetadata = metadata.value;
+                    const environment = selectedMetadata.environment;
+                    const matchedDataTarget = query.database !== undefined
+                        ? findSelectedDataTargetLink(query.database, selectedMetadata.targetLinks) : null;
+                    const artifactIds = matchedDataTarget
+                        ? [environment.contentArtifactId, matchedDataTarget.target.contentArtifactId]
+                        : [environment.contentArtifactId];
+                    const [artifact, targetLinkArtifact] = await readAccountArtifactContents(account, artifactIds, { signal: options.signal });
+                    if (matchedDataTarget) {
+                        selectedDataTargetBatch = { targetLinkId: matchedDataTarget.target.id, artifact: targetLinkArtifact };
+                    }
+                    if (query.database !== undefined) {
+                        const opened = readDeploymentEnvironmentArtifactV1(environment, artifact?.status === 'fulfilled' ? artifact.value : null);
+                        if (!opened.ok) return failure(opened.error);
+                        selectedContent = opened;
+                    }
+                    page = { items: [{ environment }], nextCursor: null };
+                    byId = new Map([[environment.contentArtifactId, artifact]]);
                 }
-                if (query.database !== undefined) {
-                    const opened = readDeploymentEnvironmentArtifactV1(environment, artifact?.status === 'fulfilled' ? artifact.value : null);
-                    if (!opened.ok) return failure(opened.error);
-                    selectedContent = opened;
-                }
-                page = { items: [{ environment }], nextCursor: null };
-                byId = new Map([[environment.contentArtifactId, artifact]]);
             } else {
                 const parsed = DeploymentDataPageResultV1Schema.safeParse(await execute('deployments.data.page',
                     { ...home, projectSourceId: scope.projectSourceId, ...pageQuery }, { signal: options.signal }));
@@ -448,7 +468,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     projectSourceName: sourceNames.get(environment.projectSourceId) ?? null }];
             });
             if (operationalFacts === false) return { ok: true, value: { items: rows, nextCursor: page.nextCursor, coverage } };
-            if (options.onAdmittedPage) {
+            if (options.onAdmittedPage && query.environmentId === undefined) {
                 if (!lifetime.isCurrent()) return failure('action_account_scope_changed');
                 account.assertCurrent();
                 options.signal.throwIfAborted();
@@ -557,7 +577,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                             const measured = DeploymentDataSizeResultV1Schema.safeParse(await execute(DEPLOYMENT_DATA_SIZE_ACTION_ID_V1,
                                 { ...home, ...nativeTarget, deploymentId, service: service.service,
                                     previous: previous?.databaseSizes?.find(size => size.service === service.service) },
-                                { signal: options.signal }));
+                                { signal: options.signal, externalActionTarget: { kind: 'machine', machineId: nativeTarget.machineId } }));
                             if (measured.success) {
                                 return measured.data.ok ? measured.data.size : unavailable(measured.data.error);
                             }
@@ -569,6 +589,16 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                         }
                     }));
                 };
+                if (options.onAdmittedPage && selected && query.database !== undefined) {
+                    if (!lifetime.isCurrent()) return failure('action_account_scope_changed');
+                    account.assertCurrent();
+                    options.signal.throwIfAborted();
+                    options.onAdmittedPage({
+                        items: [{ ...item, selected }],
+                        nextCursor: page.nextCursor,
+                        ...(coverage === undefined ? {} : { coverage }),
+                    });
+                }
                 const [databaseSizes, { targets: databaseTargets, issue }] = await Promise.all([readSizes(), readTargets()]);
                 let databaseSubjectFailure = issue;
                 const descriptor = databaseTargets?.completeness.complete && databaseTargets.targets.length === 1

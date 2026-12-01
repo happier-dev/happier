@@ -160,6 +160,7 @@ export type DeploymentReadTransportV1 = Readonly<{
     listDomainPage?(scope: DeploymentReadScopeV1, query: DeploymentAccountDomainPageQueryV1, options: DeploymentReadOptionsV1): Promise<DeploymentReadResultV1<DeploymentAccountReadPageV1<DeploymentAccountDomainReadItemV1>>>;
     listDataServicePage?(scope: DeploymentReadScopeV1, query: DeploymentDataServiceQueryV1, options: DeploymentReadOptionsV1 & Readonly<{
         previousItems?: readonly DeploymentDataServiceReadItemV1[];
+        environmentDetail?: DeploymentEnvironmentReadDetailV1;
         onAdmittedPage?(page: DeploymentAccountReadPageV1<DeploymentDataServiceReadItemV1>): void;
     }>): Promise<DeploymentReadResultV1<DeploymentAccountReadPageV1<DeploymentDataServiceReadItemV1>>>;
     /** One selected Domain page, opened by the host's mode-aware Artifact owner. */

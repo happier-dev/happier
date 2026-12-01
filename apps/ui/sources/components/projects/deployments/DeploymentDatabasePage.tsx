@@ -456,6 +456,12 @@ export function DeploymentDatabasePage(
   const lastGood = ready?.history?.lastSuccessfulBackup ?? null;
   // The data-service owner resolves identity; a failed or pending read keeps the shared section in place.
   const workbenchTarget = dataRead.status === 'ready' ? dataItem?.workbenchTarget : undefined;
+  const workbenchTargetPending = dataRead.status === 'idle'
+    || dataRead.status === 'loading'
+    || (dataRead.status === 'ready'
+      && workbenchTarget === undefined
+      && dataItem?.databaseSizes === undefined
+      && dataRead.value?.coverage !== 'partial');
   const openWorkbench = () => consoleOpen.press(async () => {
     if (!lifetime || !workbenchNavigation) return { ok: false, error: 'plugin_surface_open_unavailable' };
     if (!workbenchTarget) return { ok: false, error: dataRead.failure?.code ?? 'database_target_unavailable' };
@@ -630,7 +636,7 @@ export function DeploymentDatabasePage(
               {actions && workbenchNavigation ? (
                 <Item testID={`${id}.query`} title={t('common.open')}
                   icon={<Icon name="terminal" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
-                  loading={consoleOpen.running || dataRead.status === 'idle' || dataRead.status === 'loading'}
+                  loading={consoleOpen.running || workbenchTargetPending}
                   onPress={() => { void openWorkbench(); }} />
               ) : (
                 <Item
@@ -688,7 +694,8 @@ export function DeploymentDatabasePage(
               accountLifetime={lifetime} contextSubjects={backupContext} sourceAudience={props.sourceAudience} />
           ) : database.kind === 'selfHosted' ? (
             <SubjectTriggersSectionReadState subjectKind="database"
-              status={dataItem?.databaseSubjectFailure || dataRead.status === 'unavailable' || dataRead.status === 'ready' ? 'failed' : 'loading'}
+              status={dataItem?.databaseSubjectFailure || dataRead.status === 'unavailable'
+                || (dataRead.status === 'ready' && (dataItem?.databaseSubjects !== undefined || dataRead.value?.coverage === 'partial')) ? 'failed' : 'loading'}
               // Its read failed with the database's own facts: say which, so the line is more than "couldn't load".
               reason={dataItem?.databaseSubjectFailure?.code === 'machine_unavailable'
                 || dataItem?.databaseSubjectFailure?.code === 'target_unavailable'

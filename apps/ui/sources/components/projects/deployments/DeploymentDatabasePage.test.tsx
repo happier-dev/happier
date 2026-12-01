@@ -156,6 +156,10 @@ async function renderDatabase(
     workbenchDiscoveryRefused?: boolean | (() => boolean);
     /** Read the Database subject and Workbench target through the real selected-Environment transport. */
     readDatabaseAutomations?: boolean;
+    /** Pre-warm the controller's environment entry and hold deployments.data.size on a deferred promise. */
+    warmEnvironment?: boolean;
+    deferDatabaseSize?: Promise<void>;
+    databaseRuntimeName?: string;
     countEnvironmentAcquisitions?: boolean;
     neverDeployed?: boolean;
     noRuntimeLink?: boolean;
@@ -259,6 +263,7 @@ async function renderDatabase(
           version: '17',
           service: 'postgres',
           port: 5432,
+          ...(input.databaseRuntimeName ? { variables: { database: 'POSTGRES_DB' } } : {}),
         }, ...(input.movePickerScope ? [] : [{ engine: 'mysql' as const, service: 'mysql', port: 3306 }])],
       },
     },
@@ -319,7 +324,7 @@ async function renderDatabase(
         services: input.moveDestinationWithApp ? ['app', 'postgres'] : ['postgres'], primaryService: 'postgres' },
       bindings: [
         { purpose: 'variable', phase: 'runtime', name: 'POSTGRES_USER', source: { kind: 'value', value: 'shop' } },
-        { purpose: 'variable', phase: 'runtime', name: 'POSTGRES_DB', source: { kind: 'value', value: 'shop' } },
+        { purpose: 'variable', phase: 'runtime', name: 'POSTGRES_DB', source: { kind: 'value', value: input.databaseRuntimeName ?? 'shop' } },
         createDeploymentSecretVariableBindingV1({ name: 'POSTGRES_PASSWORD', phase: 'runtime', resourceId: 'database-password', resourceRevision: 1 }),
       ],
       ownServer: { rollout: 'recreate', autoRestorePreviousRelease: true, serviceExports: input.moveDestinationUnshared ? [] : [
@@ -447,9 +452,10 @@ async function renderDatabase(
       machineId, installationId: 'installation-a', actionId: 'deployments.data.size', tokenEpoch: 0,
       failure: () => input.databaseSizeActionRefused
         ? { errorCode: 'target_unavailable', error: 'target_unavailable' } : null,
-      execute: raw => {
+      execute: async raw => {
         const operand = DeploymentActionInputSchemasV1['deployments.data.size'].parse(raw);
         effects.push({ actionId: 'deployments.data.size', input: operand });
+        if (input.deferDatabaseSize) await input.deferDatabaseSize;
         return { ok: true, size: { service: operand.service, deploymentId: operand.deploymentId,
           size: { status: 'available', bytes: 4096, measurement: 'database_bytes', observedAtMs: 1 },
           growth: { status: 'unavailable', reason: 'previous_sample_required' } } };
@@ -693,6 +699,12 @@ async function renderDatabase(
   });
   const navigate = vi.fn();
   const back = vi.fn();
+  if (input.warmEnvironment) {
+    const warmLease = controller.acquireEnvironment(environmentId, shown);
+    await warmLease.refresh();
+    expect(warmLease.getSnapshot().status, JSON.stringify(warmLease.getSnapshot())).toBe('ready');
+    warmLease.release();
+  }
   const ProjectDeploymentsView = input.linkWorkflow ? (await import('./ProjectDeploymentsBody')).ProjectDeploymentsView : null;
   const reviewedWorkflowAudiences: unknown[] = [];
   if (input.linkWorkflow) {
@@ -957,6 +969,98 @@ describe('Environment → Database → Workbench', () => {
       expect(view.screen.findByTestId('project-deployments.query.sql')).toBeNull();
     } finally { await view.dispose(); }
   });
+
+  it('renders the database header immediately on onAdmittedPage while keeping Open pending until authoritative targets settle', async () => {
+    let releaseSize: (() => void) | undefined;
+    const deferDatabaseSize = new Promise<void>(resolve => { releaseSize = resolve; });
+    const view = await renderDatabase({
+      readDatabaseAutomations: true,
+      warmEnvironment: true,
+      deferDatabaseSize,
+      databaseRuntimeName: 'draft-only',
+    });
+    try {
+      expect(await view.settle(`${page}.header`)).not.toBeNull();
+      const pendingOpenButton = await view.settle(`${page}.query`);
+      expect(pendingOpenButton).not.toBeNull();
+      expect(pendingOpenButton?.props['aria-disabled']).toBe(true);
+      expect(view.opened).toEqual([]);
+      releaseSize?.();
+      await waitForHomeGovernance(() => {
+        const button = view.screen.findByTestId(`${page}.query`);
+        expect(button).not.toBeNull();
+        expect(button?.props['aria-disabled']).not.toBe(true);
+      });
+      await view.screen.pressByTestIdAsync(`${page}.query`);
+      await waitForHomeGovernance(async () => {
+        await act(async () => {});
+        expect(view.opened).toHaveLength(1);
+      });
+      expectOpenedDatabaseConsole(view);
+      const envGets = homes.requests.filter(request =>
+        request.method === 'GET' && new URL(request.path, 'https://home.invalid').pathname === `/v1/deployments/environments/${view.scope.environment.environmentId}`);
+      expect(envGets, JSON.stringify(envGets.map(request => ({ serverId: request.serverId, path: request.path })))).toHaveLength(0);
+    } finally {
+      releaseSize?.();
+      await view.dispose();
+    }
+  });
+
+  it('shows the Workbench discovery refusal in Details without rediscovering the target', async () => {
+    const view = await renderDatabase({ readDatabaseAutomations: true, workbenchDiscoveryRefused: true });
+    const details = 'project-deployments.outcome.refused.other.details';
+    try {
+      await view.settle(`${page}.query`);
+      expect(await view.settle('subject-triggers-read-retry')).not.toBeNull();
+      const attempts = () => homes.requestsFor('/v1/actions/action.invoke');
+      const before = attempts().length;
+      await view.screen.pressByTestIdAsync(`${page}.query`);
+      expect(await view.settle(details)).not.toBeNull();
+      await view.screen.pressByTestIdAsync(details);
+      expect(view.screen.getTextContent()).toContain('plugin_service_unavailable');
+      expect(attempts()).toHaveLength(before);
+      expect(view.opened).toEqual([]);
+    } finally { await view.dispose(); }
+  });
+
+  it('opens the exact managed database through the shared Workbench', async () => {
+    const view = await renderDatabase({ managed: true, readDatabaseAutomations: true });
+    try {
+      await waitForHomeGovernance(() => {
+        expect(view.effects.filter(effect => effect.actionId === 'action.invoke')).toHaveLength(1);
+        const button = view.screen.findByTestId(`${page}.query`);
+        expect(button).not.toBeNull();
+        expect(button?.props['aria-disabled']).not.toBe(true);
+      });
+      await view.screen.pressByTestIdAsync(`${page}.query`);
+      await waitForHomeGovernance(async () => { await act(async () => {}); expect(view.opened).toHaveLength(1); });
+      expectOpenedDatabaseConsole(view);
+      expect(view.opened[0]).not.toHaveProperty('input');
+      expect(view.readRetainedReceipt).not.toHaveBeenCalled();
+      expect(view.effects.filter(effect => effect.actionId === 'action.invoke')).toEqual([
+        expect.objectContaining({ input: expect.objectContaining({ input: { scope: {
+          ...view.scope, selection: { kind: 'managed_link', targetLinkId: 'managed-database' } } } }) })]);
+    } finally { await view.dispose(); }
+  });
+
+  it('reports an unavailable exact target when the managed link has multiple databases', async () => {
+    const view = await renderDatabase({ managed: true, multipleManagedDatabases: true, readDatabaseAutomations: true });
+    try {
+      await waitForHomeGovernance(() => {
+        expect(view.effects.filter(effect => effect.actionId === 'action.invoke')).toHaveLength(1);
+        const button = view.screen.findByTestId(`${page}.query`);
+        expect(button).not.toBeNull();
+        expect(button?.props['aria-disabled']).not.toBe(true);
+      });
+      await view.screen.pressByTestIdAsync(`${page}.query`);
+      const details = 'project-deployments.outcome.refused.other.details';
+      expect(await view.settle(details)).not.toBeNull();
+      await view.screen.pressByTestIdAsync(details);
+      expect(view.screen.getTextContent()).toContain('database_target_unavailable');
+      expect(view.opened).toEqual([]);
+    } finally { await view.dispose(); }
+  });
+
 
   it('shows the Workbench discovery refusal in Details without rediscovering the target', async () => {
     const view = await renderDatabase({ readDatabaseAutomations: true, workbenchDiscoveryRefused: true });

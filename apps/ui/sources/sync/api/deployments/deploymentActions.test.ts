@@ -1752,3 +1752,80 @@ it.each(['template applied', 'template partial', 'template reviewed partial', 't
     expect(homes.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(1);
     expect(observations).toContain(`${machineId}:${ACTION_OPERATION_RPC_METHODS_V2.get}`);
 });
+
+it('scopes the knownControllerMachineId fast-path strictly to deployments.data.size when externalActionTarget matches input.machineId', async () => {
+    const writer = requireAccount();
+    const detail = createDeploymentEnvironmentDetailV1();
+    const controllerMachineId = detail.environment.controllerMachineId;
+    const dataMachineId = 'data-member-machine';
+    const spoofedMachineId = 'spoofed-machine';
+    const envPath = `/v1/deployments/environments/${detail.environment.id}`;
+    homes.answer(serverId, `GET ${envPath}`, {
+        body: { ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(item => item.targetLink) },
+    });
+    const sizeResult = {
+        ok: true as const,
+        size: {
+            service: 'postgres',
+            deploymentId: 'serving-receipt',
+            size: { status: 'available' as const, bytes: 4096, measurement: 'database_bytes' as const, observedAtMs: 1 },
+            growth: { status: 'unavailable' as const, reason: 'previous_sample_required' },
+        },
+    };
+    await answerControllerAction('deployments.data.size', dataMachineId, () => sizeResult);
+    const deps = createUiDeploymentActionDeps(writer);
+    const dataSizeInput = DeploymentActionInputSchemasV1['deployments.data.size'].parse({
+        serverId: writer.serverIdentityId,
+        environmentId: detail.environment.id,
+        deploymentId: 'serving-receipt',
+        targetLinkId: 'runtime-link',
+        machineId: dataMachineId,
+        installationId: `installation-${dataMachineId}`,
+        expectedRevision: detail.environment.revision,
+        service: 'postgres',
+    });
+
+    const countEnvGets = () => homes.requests.filter(request =>
+        request.serverId === serverId && request.method === 'GET'
+        && new URL(request.path, request.serverUrl).pathname === envPath).length;
+
+    // 1. Matching externalActionTarget.machineId === input.machineId on deployments.data.size skips readEnvironmentController.
+    const envGetsBeforeFastPath = countEnvGets();
+    const fastPath = await deps.deploymentAction!('deployments.data.size', dataSizeInput, {
+        ...uiHost, serverId, expectedAccountId: writer.accountId,
+        externalActionTarget: { kind: 'machine', machineId: dataMachineId },
+    });
+    expect(fastPath).toEqual(sizeResult);
+    expect(countEnvGets() - envGetsBeforeFastPath).toBe(0);
+    expect(homes.requestsFor('/v1/actions/deployments.data.size')).toHaveLength(1);
+
+    // 2. Mismatched externalActionTarget.machineId on deployments.data.size does NOT skip readEnvironmentController.
+    const envGetsBeforeMismatch = countEnvGets();
+    const mismatchedSize = await deps.deploymentAction!('deployments.data.size', dataSizeInput, {
+        ...uiHost, serverId, expectedAccountId: writer.accountId,
+        externalActionTarget: { kind: 'machine', machineId: spoofedMachineId },
+    });
+    expect(mismatchedSize).toMatchObject({ ok: false, errorCode: 'target_not_local' });
+    expect(countEnvGets() - envGetsBeforeMismatch).toBe(1);
+    expect(homes.requestsFor('/v1/actions/deployments.data.size')).toHaveLength(1);
+
+    // 3. Another controller-routed action never uses externalActionTarget.machineId as knownControllerMachineId.
+    const deployInput = DeploymentActionInputSchemasV1['deployments.deploy'].parse({
+        serverId: writer.serverIdentityId,
+        environmentId: detail.environment.id,
+        expectedRevision: detail.environment.revision,
+        requestKey: 'spoof-check-deploy',
+        targetLinkId: 'target',
+        expectedTargetLinkRevision: 1,
+        ...content,
+    });
+    const envGetsBeforeDeploy = countEnvGets();
+    const spoofedDeploy = await deps.deploymentAction!('deployments.deploy', deployInput, {
+        ...uiHost, serverId, expectedAccountId: writer.accountId,
+        externalActionTarget: { kind: 'machine', machineId: spoofedMachineId },
+    });
+    expect(spoofedDeploy).toMatchObject({ ok: false, errorCode: 'target_not_local' });
+    expect(countEnvGets() - envGetsBeforeDeploy).toBe(1);
+    expect(homes.requestsFor('/v1/actions/deployments.deploy')).toHaveLength(0);
+    expect(controllerMachineId).not.toBe(spoofedMachineId);
+});

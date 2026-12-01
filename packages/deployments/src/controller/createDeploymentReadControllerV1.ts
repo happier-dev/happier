@@ -308,7 +308,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         const perform = async () => {
             try {
                 const response = await entry.resource.read(abort.signal, value => {
-                    // Show admitted rows while enrichment shares this read's lifetime.
+                    // The admitted page can render while optional enrichment shares this request's lifetime.
                     if (current() && active(entry) && entry.projection.getSnapshot().value === null) {
                         publishValue(entry, value, false);
                     }
@@ -440,11 +440,26 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                     if (!read) return unavailable;
                     const prior = entries.get(key(cursor))?.projection.getSnapshot().value as DeploymentDataServiceReadPageV1 | undefined;
                     if (query.environmentId !== undefined) {
-                        const result = await read(scope, query, { signal, ...(prior ? { previousItems: prior.items } : {}) });
+                        const projectSelected = (page: DeploymentAccountReadPageV1<DeploymentDataServiceReadItemV1>) => ({
+                            ...page,
+                            items: page.items.map(({ selected, ...item }) =>
+                                selected ? { ...item, selected: { ...selected,
+                                    detail: withMemberVersions(selected.detail, selected.detail.runtimeTargetLink) } } : item),
+                        });
+                        const environmentEntry = entries.get(environmentKey(query.environmentId));
+                        const environmentDetail = environmentEntry && !environmentEntry.dirty
+                            && environmentEntry.projection.getSnapshot().status === 'ready'
+                            ? environmentEntry.projection.getSnapshot().value as DeploymentEnvironmentReadDetailV1 | null
+                            : null;
+                        const result = await read(scope, query, {
+                            signal,
+                            ...(prior ? { previousItems: prior.items } : { onAdmittedPage: page => {
+                                if (page.items.length > 0) publishInitial(projectSelected(page));
+                            } }),
+                            ...(environmentDetail ? { environmentDetail } : {}),
+                        });
                         if (!result.ok) return result;
-                        return { ...result, value: { ...result.value, items: result.value.items.map(({ selected, ...item }) =>
-                            selected ? { ...item, selected: { ...selected,
-                                detail: withMemberVersions(selected.detail, selected.detail.runtimeTargetLink) } } : item) } };
+                        return { ...result, value: projectSelected(result.value) };
                     }
                     // The Databases page lists the Environments that hold databases. Their contents are end-to-end
                     // encrypted, so the Home pages every Environment: a page of none is read past here, and a page is
