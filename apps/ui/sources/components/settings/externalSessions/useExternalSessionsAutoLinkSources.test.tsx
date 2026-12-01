@@ -7,6 +7,7 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storageStore';
+import { useSetting } from '@/sync/store/settingsReadHooks';
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -61,6 +62,31 @@ describe('useExternalSessionsAutoLinkSources', () => {
             await act(async () => storage.setState({ settingsScope: { ...account.scope, accountId: 'another-account' } }));
             await expect(remove(false)).rejects.toMatchObject({ code: 'action_account_scope_changed' });
             expect(account.settingsWrites).toHaveLength(0);
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+
+    it('removes only the selected source from both the global and Agent-detail policy views', async () => {
+        const sibling = { ...policy, machineId: 'machine-two', sourcePolicyId: `es-source-policy:v1:${'e'.repeat(64)}` };
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({ externalSessionsSettingsV1: {
+            ...externalSettings,
+            autoLinkSourcePolicies: [policy, sibling],
+        } }) });
+        try {
+            const global = await renderHook(() => useExternalSessionsAutoLinkSources({
+                rawSettings: useSetting('externalSessionsSettingsV1'), knownAgents,
+            }));
+            const scoped = await renderHook(() => useExternalSessionsAutoLinkSources({
+                rawSettings: useSetting('externalSessionsSettingsV1'), knownAgents,
+                scope: { machineId: policy.machineId, agent },
+            }));
+            expect(global.getCurrent().map(row => row.sourcePolicyId)).toEqual([policy.sourcePolicyId, sibling.sourcePolicyId]);
+            expect(scoped.getCurrent().map(row => row.sourcePolicyId)).toEqual([policy.sourcePolicyId]);
+
+            await act(async () => { await scoped.getCurrent()[0]!.setEnabled(false); });
+
+            expect(scoped.getCurrent()).toEqual([]);
+            expect(global.getCurrent().map(row => row.sourcePolicyId)).toEqual([sibling.sourcePolicyId]);
+            expect(account.persistedSettings.externalSessionsSettingsV1).toMatchObject({ autoLinkSourcePolicies: [sibling] });
         } finally { standardCleanup(); await account.dispose(); }
     });
 });
