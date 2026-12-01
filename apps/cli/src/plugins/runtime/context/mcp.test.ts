@@ -12,7 +12,7 @@ import {
 } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
 import { createSessionScopedMcpServices } from './session/services/mcp';
 
-type PermissionRequest = AgentState['requests'][string] & Readonly<{ nativeChoices?: NativePermissionChoicesV1 }>;
+type PermissionRequest = NonNullable<AgentState['requests']>[string] & Readonly<{ nativeChoices?: NativePermissionChoicesV1 }>;
 type PermissionAgentState = Omit<AgentState, 'requests'> & Readonly<{ requests: Record<string, PermissionRequest> }>;
 
 class FakePermissionSession {

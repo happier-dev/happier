@@ -1,8 +1,8 @@
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 
+import { readCanonicalPluginManifest } from '@/plugins/manifest/normalize';
 import { BUNDLED_FIRST_PARTY_PLUGIN_METADATA } from './sources/generatedBundledPluginManifests';
 import { projectAgentConnectedAccountLaunchCatalogEntry } from './agentCatalogEntryHooks';
 
@@ -17,9 +17,8 @@ describe('bundled Agent launch declaration consistency', () => {
                 activate?: ActivationModule['activate'];
             }>;
             const authored: AuthoredManifestModule = await import(`${sourceRoot}manifest.ts`);
-            const parsedManifest = parsePluginManifest(authored.PLUGIN_MANIFEST);
-            if (!parsedManifest.ok) throw new Error(`Invalid bundled manifest: ${pluginPackageId}`);
-            const manifest = parsedManifest.manifest;
+            const manifest = readCanonicalPluginManifest(authored.PLUGIN_MANIFEST);
+            if (!manifest) throw new Error(`Invalid bundled manifest: ${pluginPackageId}`);
             const module: ActivationModule = authored.activate ? { activate: authored.activate } : await import(`${sourceRoot}activate.ts`);
             const activation = await createPluginTestkit({ manifest, module });
             try {
