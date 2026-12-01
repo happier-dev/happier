@@ -38,6 +38,9 @@ export const plugin = definePlugin({
     gitSource: { guarantee: 'exactCommit', requiresPublishedCheckout: true, create: 'branchHead' },
     nativeSelectorSchema: railwaySelectorSchema, generatedDomains: true,
     logFollow: false,
+    // Railway's CLI reads the deployment every five seconds when using HTTP for its verdict.
+    // https://github.com/railwayapp/cli/blob/e158019333149d132eebd2b2cbfbd0eacd4adfd5/src/commands/up.rs#L512-L529
+    statusIntervalMs: 5_000,
     targetSchema: { type: 'object', properties: {}, additionalProperties: false },
     linkSchema: railwayLinkContentSchema,
     plans: [

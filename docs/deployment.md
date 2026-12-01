@@ -1890,7 +1890,9 @@ pending, the adapter returns `null`, leaving zero scheduled idle work. In unrele
 seeds `periodMs` from the plugin target's declared `statusIntervalMs`. Vercel,
 Cloudflare Pages and Workers declare one second: Vercel's client starts status
 polling at one second, as does Wrangler Pages' first status wait. Workers uses
-the same Cloudflare plugin declaration. This is a plugin policy, not an API
+the same Cloudflare plugin declaration. Railway declares five seconds, matching
+its [CLI's HTTP verdict fallback](https://github.com/railwayapp/cli/blob/e158019333149d132eebd2b2cbfbd0eacd4adfd5/src/commands/up.rs#L512-L529).
+This is a plugin policy, not an API
 minimum or a new global poll loop. The existing failed-receipt source alone
 observes demanded unsettled receipts; sibling outcome sources consume receipt
 invalidation. Terminal success, failure, cancellation and `outcome_unknown` end

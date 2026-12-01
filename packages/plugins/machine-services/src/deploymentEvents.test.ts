@@ -7,6 +7,7 @@ import { createDeploymentReceiptEventSourceAdapter, deploymentEventActions, depl
 
 import { PLUGIN_MANIFEST as vercel } from '../../deploy-vercel/src/manifest.js';
 import { PLUGIN_MANIFEST as cloudflare } from '../../deploy-cloudflare/src/manifest.js';
+import { PLUGIN_MANIFEST as railway } from '../../deploy-railway/src/manifest.js';
 
 const pluginId = 'happier.machine.services';
 
@@ -464,7 +465,7 @@ it.each(['deploy', 'rollback', 'promote', 'teardown'] as const)('emits the gener
 });
 
 // Provider declarations flow into enrollment's existing periodMs; the runner owns the only clock.
-it.each([vercel, cloudflare].flatMap(manifest => (manifest.contributes.deploymentTargets ?? []).flatMap(target =>
+it.each([vercel, cloudflare, railway].flatMap(manifest => (manifest.contributes.deploymentTargets ?? []).flatMap(target =>
     (['failed', 'succeeded', 'cancelled', 'outcome_unknown'] as const).map(terminal => ({ target, terminal })))))(
     'observes demanded $target.targetKind until $terminal, then has zero scheduled work', async ({ target, terminal }) => {
         const periodMs = Reflect.get(target, 'statusIntervalMs') as number | undefined;
