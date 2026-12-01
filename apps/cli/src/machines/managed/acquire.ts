@@ -864,7 +864,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
             const phaseCorrelation = { sessionId: request.committedSessionId, managedId: request.managedId };
             const holder = request.holder;
             placed = holder ? await measureSessionLaunchPhase('guest_holder_delivery', phaseCorrelation, () =>
-                ensureManagedGuestSessionHolder({ io, version: holder.version, targetId: request.managedId,
+                ensureManagedGuestSessionHolder({ io, version: holder.version,
                     ...(current.workspaceAttachment ? { platform: current.workspaceAttachment } : {}),
                     resolveArtifacts: holder.resolveArtifacts, signal: finiteSignal }))
                 : { platform: await probeManagedNativeGuestPlatform(io.exec, finiteSignal) };

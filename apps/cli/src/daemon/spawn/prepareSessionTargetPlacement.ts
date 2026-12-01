@@ -283,17 +283,6 @@ type StatCachedHostDigest = Readonly<{
 
 const HOST_DIGEST_CACHE_MAX = 256;
 const hostFileDigestCache = new Map<string, StatCachedHostDigest>();
-const VERIFIED_GUEST_CLI_CACHE_MAX = 256;
-const verifiedGuestAgentCliDirectories = new Set<string>();
-
-function rememberVerifiedGuestAgentCliDirectory(key: string): void {
-    if (verifiedGuestAgentCliDirectories.has(key)) return;
-    if (verifiedGuestAgentCliDirectories.size >= VERIFIED_GUEST_CLI_CACHE_MAX) {
-        const oldest = verifiedGuestAgentCliDirectories.values().next().value;
-        if (oldest !== undefined) verifiedGuestAgentCliDirectories.delete(oldest);
-    }
-    verifiedGuestAgentCliDirectories.add(key);
-}
 
 async function hashFileWithStat(path: string, signal: AbortSignal): Promise<Readonly<{ digest: string; size: number }>> {
     signal.throwIfAborted();
@@ -656,19 +645,8 @@ async function placeAgentCliRelease(input: Readonly<{
     const directory = posix.join(input.target.home, '.happier', 'agent-cli', listHash);
     const verifies = (dir: string) => `(${REMOTE_SHA256_FILE_FUNCTION}; cd ${q(dir)} 2>/dev/null && printf '%s' ${q(list)} | sha256_files -c >/dev/null 2>&1)`;
     const placed = posix.join(directory, release.command);
-    const guestCacheKey = `${input.target.id}\0${directory}\0${listHash}`;
     input.signal.throwIfAborted();
-    if (verifiedGuestAgentCliDirectories.has(guestCacheKey)) {
-        const sizeChecks = hashed.map(({ file, size }) => {
-            const guestFile = posix.join(directory, file);
-            return `[ "$(stat -c %s ${q(guestFile)} 2>/dev/null || stat -f %z ${q(guestFile)} 2>/dev/null)" = ${q(String(size))} ]`;
-        }).join(' && ');
-        if ((await input.target.exec(`[ -x ${q(placed)} ] && ${sizeChecks} && echo present`, input.signal)).stdout.trim() === 'present') {
-            return placed;
-        }
-        verifiedGuestAgentCliDirectories.delete(guestCacheKey);
-    } else if ((await input.target.exec(`${verifies(directory)} && echo present`, input.signal)).stdout.trim() === 'present') {
-        rememberVerifiedGuestAgentCliDirectory(guestCacheKey);
+    if ((await input.target.exec(`${verifies(directory)} && echo present`, input.signal)).stdout.trim() === 'present') {
         return placed;
     }
     const staged = `${directory}.${input.sessionKey}.staged`;
@@ -697,7 +675,6 @@ async function placeAgentCliRelease(input: Readonly<{
         }
         throw error;
     }
-    rememberVerifiedGuestAgentCliDirectory(guestCacheKey);
     return placed;
 }
 

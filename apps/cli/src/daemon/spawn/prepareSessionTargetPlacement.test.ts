@@ -561,6 +561,8 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
         try {
             expect(existsSync(sessions)).toBe(false);
             await start('active-1', first.onSessionEnd);
+            // Wait for active-1's async post-launch sweep to finish before creating fixture dirs.
+            await Promise.all(exec.mock.results.map(r => r.value));
             const firstSetupCalls = exec.mock.calls.length;
             const activeHome = join(sessions, 'active-1', 'agent-home');
             expect((await stat(activeHome)).mode & 0o777).toBe(0o700);
@@ -919,8 +921,8 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
             .rejects.toMatchObject({ code: 'agent_cli_target_unavailable' });
     });
 
-    it('A2: skips guest sha256_files on warm Agent CLI reuse and invalidates when host file changes', async () => {
-        const { guest, target, channels } = await localGuest();
+    it('F8/A2: rejects same-length altered guest CLI binary on warm reuse and invalidates host stat-keyed digest when host file changes', async () => {
+        const { target, channels } = await localGuest();
         const hostDir = await mkdtemp(join(tmpdir(), 'stl-a2-')); directories.push(hostDir);
         const command = join(hostDir, 'agent-bin');
         const elf = (fill: number, size = 128) => {
@@ -931,17 +933,10 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
             buf.writeUInt16LE(target.platform.arch === 'arm64' ? 0xb7 : 0x3e, 18);
             return buf;
         };
-        await writeFile(command, elf(1, 128));
-        const execCommands: string[] = [];
-        const trackedTarget = {
-            ...target,
-            exec: (cmd: string, signal?: AbortSignal) => {
-                execCommands.push(cmd);
-                return target.exec(cmd, signal);
-            },
-        };
+        const originalBytes = elf(1, 128);
+        await writeFile(command, originalBytes);
         const base = {
-            target: trackedTarget,
+            target,
             runnerEnvironment: {},
             materializedRoot: null,
             requestAuthMaterializedRoot: null,
@@ -951,20 +946,29 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
             onSessionEnd: () => undefined,
         };
         const first = await deliverSessionTargetLaunch({ ...base, sessionKey: 'a2-cold' });
+        const placed = first.executables[command]!;
         const coldChannels = channels.length;
-        const warmStart = execCommands.length;
 
+        // Warm reuse with intact guest bytes does not re-upload.
         const second = await deliverSessionTargetLaunch({ ...base, sessionKey: 'a2-warm' });
-        expect(second.executables[command]).toBe(first.executables[command]);
+        expect(second.executables[command]).toBe(placed);
         expect(channels).toHaveLength(coldChannels);
-        const warmCliHashExecs = execCommands.slice(warmStart).filter(cmd => cmd.includes('sha256_files'));
-        expect(warmCliHashExecs).toHaveLength(0);
+
+        // F8: Mutate reused guest binary to different bytes of the EXACT SAME byte length (keeping +x).
+        const tamperedSameLength = elf(9, originalBytes.length);
+        expect(tamperedSameLength.length).toBe(originalBytes.length);
+        await writeFile(placed, tamperedSameLength, { mode: 0o700 });
+
+        const repaired = await deliverSessionTargetLaunch({ ...base, sessionKey: 'a2-f8-repaired' });
+        expect(repaired.executables[command]).toBe(placed);
+        expect(channels).toHaveLength(coldChannels + 1);
+        expect(await readFile(placed)).toEqual(originalBytes);
 
         // Changing host binary size/mtime must invalidate the stat-keyed host digest cache.
         await writeFile(command, elf(2, 192));
         const third = await deliverSessionTargetLaunch({ ...base, sessionKey: 'a2-updated' });
-        expect(third.executables[command]).not.toBe(first.executables[command]);
-        expect(channels).toHaveLength(coldChannels + 1);
+        expect(third.executables[command]).not.toBe(placed);
+        expect(channels).toHaveLength(coldChannels + 2);
     }, 60_000);
 
     it('A3: batches guest credential files into 1 tar channel call and runs ended-session sweep off the launch critical path', async () => {

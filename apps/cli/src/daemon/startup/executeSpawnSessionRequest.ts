@@ -1246,6 +1246,17 @@ export async function executeSpawnSessionRequest(
                 sessionTargetPlacementPromise,
                 connectedServicesPromise,
             ]);
+            let connectedServiceCleanupHandledByChildEnv = false;
+            if (connectedServices.ok && connectedServices.auth?.cleanupOnFailure) {
+                const cleanupOnFailure = connectedServices.auth.cleanupOnFailure;
+                launchResourceScope.register({
+                    onFailure: async () => {
+                        if (connectedServiceCleanupHandledByChildEnv) return;
+                        await cleanupOnFailure();
+                    },
+                    onExit: () => undefined,
+                });
+            }
             if (connectedServices.ok && connectedServices.auth?.materializationPurposeLease) {
                 launchResourceScope.register({
                     onFailure: () => connectedServices.auth?.materializationPurposeLease?.dispose(),
@@ -1539,6 +1550,7 @@ export async function executeSpawnSessionRequest(
             if (!childEnvironment.ok) {
                 return await refuseSpawn(childEnvironment.result);
             }
+            connectedServiceCleanupHandledByChildEnv = true;
             // Resolve/validate the Agent early, but write its private launch
             // carrier only after the Account owner has materialized exact refs.
             const runnerAgentSessionBootstrap = runnerAgentSessionDescriptor

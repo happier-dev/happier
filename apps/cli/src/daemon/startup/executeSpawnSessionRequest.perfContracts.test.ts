@@ -356,4 +356,44 @@ describe('executeSpawnSessionRequest perf contracts (A4 & A9)', () => {
     expect(result).toEqual({ type: 'success', sessionId: 'session-1' });
     expect(beforeSessionRunnerLaunch).toHaveBeenCalledTimes(1);
   });
+
+  it('F18: invokes connected-service materialization cleanupOnFailure when parallel target placement refuses', async () => {
+    const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
+    const disposePurposeLease = vi.fn(async () => {});
+    const cleanupOnFailure = vi.fn(async () => {});
+
+    hoisted.prepareSessionTargetPlacement.mockResolvedValueOnce({
+      ok: false,
+      result: {
+        type: 'error',
+        errorCode: 'SPAWN_VALIDATION_FAILED',
+        errorMessage: 'target-placement-refused',
+      },
+    });
+
+    hoisted.prepareDaemonConnectedServices.mockImplementationOnce(async (input: { options: Record<string, unknown> }) => ({
+      ok: true,
+      options: input.options,
+      auth: {
+        materializationPurposeLease: { dispose: disposePurposeLease },
+        cleanupOnFailure,
+        cleanupOnExit: vi.fn(async () => {}),
+      },
+      materializationIdentity: null,
+      effectiveBindings: null,
+      materializationKey: null,
+      authSessionId: null,
+      qualifiedPurposeBindingSnapshot: null,
+    }));
+
+    const result = await executeSpawnSessionRequest(
+      buildBaseParams({
+        managedTargetPlacement: { managedId: 'managed-f18' },
+      }) as never,
+    );
+
+    expect(result).toMatchObject({ type: 'error', errorMessage: 'target-placement-refused' });
+    expect(disposePurposeLease).toHaveBeenCalledTimes(1);
+    expect(cleanupOnFailure).toHaveBeenCalledTimes(1);
+  });
 });

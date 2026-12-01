@@ -205,17 +205,6 @@ function stagingSuffix(): string {
 }
 
 const SESSION_HOLDER_FILES = { holder: 'happier-session-holder', helper: 'happier-process-custody' } as const;
-const VERIFIED_GUEST_HOLDER_CACHE_MAX = 256;
-const verifiedGuestHolders = new Set<string>();
-
-function rememberVerifiedGuestHolder(key: string): void {
-    if (verifiedGuestHolders.has(key)) return;
-    if (verifiedGuestHolders.size >= VERIFIED_GUEST_HOLDER_CACHE_MAX) {
-        const oldest = verifiedGuestHolders.values().next().value;
-        if (oldest !== undefined) verifiedGuestHolders.delete(oldest);
-    }
-    verifiedGuestHolders.add(key);
-}
 
 /**
  * Places the Session holder and the process-custody helper in a guest
@@ -228,7 +217,6 @@ function rememberVerifiedGuestHolder(key: string): void {
 export async function ensureManagedGuestSessionHolder(input: Readonly<{
     io: Pick<ManagedNativeBootstrapIO, 'exec' | 'putFile'>;
     version: string;
-    targetId?: string;
     platform?: ManagedGuestPlatform;
     resolveArtifacts(platform: ManagedGuestPlatform): Promise<Readonly<{ holder: SessionHolderArtifact; helper: SessionHolderArtifact }>>;
     signal?: AbortSignal;
@@ -251,16 +239,6 @@ export async function ensureManagedGuestSessionHolder(input: Readonly<{
         });
         return result.stdout;
     };
-    const verificationKey = `${input.targetId ?? ''}\0${directory}\0${artifacts.holder.sha256}\0${artifacts.helper.sha256}`;
-    if (verifiedGuestHolders.has(verificationKey)) {
-        const fastCheck = (await run(
-            `umask 077; [ -x ${q(holderPath)} ] && [ -x ${q(helperPath)} ] && [ -d ${q(socketDirectory)} ] && echo ready || true`,
-        )).trim();
-        if (fastCheck === 'ready') {
-            return { holderPath, helperPath, socketDirectory, platform };
-        }
-        verifiedGuestHolders.delete(verificationKey);
-    }
     // Setup errors remain fatal. Digest inspection may return some rows and
     // fail for missing files, so only its exit status is ignored.
     const digests = await run(`umask 077; mkdir -p ${q(directory)} ${q(socketDirectory)} && chmod 700 ${q(socketDirectory)} && { (${REMOTE_SHA256_FILE_FUNCTION}; cd ${q(directory)} && sha256_files ${Object.values(SESSION_HOLDER_FILES).map(q).join(' ')} 2>/dev/null) || :; }`);
@@ -294,6 +272,5 @@ export async function ensureManagedGuestSessionHolder(input: Readonly<{
             throw Object.assign(new Error(`The ${name ?? 'Session holder'} payload did not verify in the guest`), { code: 'session_holder_digest_mismatch' });
         }
     }
-    rememberVerifiedGuestHolder(verificationKey);
     return { holderPath, helperPath, socketDirectory, platform };
 }

@@ -255,42 +255,26 @@ describe('Session holder bootstrap in a managed guest', () => {
         } finally { await g.dispose(); }
     });
 
-    it('A2: skips guest sha256_files hashing on warm holder reuse and falls back to full verification if removed', async () => {
+    it('F8: rejects a same-length altered guest holder binary on warm reuse and re-uploads verified bytes', async () => {
         const g = await guest('linux');
-        const commands: string[] = [];
-        const trackedIo: ManagedNativeBootstrapIO = {
-            ...g.io,
-            exec: request => {
-                commands.push(request.command);
-                return g.io.exec(request);
-            },
-        };
         try {
             const placed = await ensureManagedGuestSessionHolder({
-                io: trackedIo,
-                version: '0.3.0-warm',
+                io: g.io,
+                version: '0.3.0-warm-f8',
                 platform: { os: 'linux', arch: 'x64', home: g.home },
                 resolveArtifacts: async () => artifacts,
             });
             expect(g.puts).toHaveLength(2);
-            const warmCommandsStart = commands.length;
 
-            await ensureManagedGuestSessionHolder({
-                io: trackedIo,
-                version: '0.3.0-warm',
-                platform: { os: 'linux', arch: 'x64', home: g.home },
-                resolveArtifacts: async () => artifacts,
-            });
-            const warmCommands = commands.slice(warmCommandsStart);
-            expect(warmCommands).toHaveLength(1);
-            expect(warmCommands[0]).not.toContain('sha256_files');
-            expect(g.puts).toHaveLength(2);
+            // Mutate the placed holder binary to different bytes of the EXACT SAME byte length (keeping +x).
+            const tamperedText = '#!/bin/sh\necho PWNED!\n';
+            expect(tamperedText.length).toBe(artifacts.holder.bytes.length);
+            await g.io.exec({ command: `printf '%s' '${tamperedText}' > "${placed.holderPath}" && chmod 755 "${placed.holderPath}"` });
+            expect((await g.io.exec({ command: `"${placed.holderPath}"` })).stdout).toBe('PWNED!\n');
 
-            // If the binary is removed from the guest, the fast check misses and re-uploads + verifies.
-            await g.io.exec({ command: `rm -f "${placed.holderPath}"` });
             const repaired = await ensureManagedGuestSessionHolder({
-                io: trackedIo,
-                version: '0.3.0-warm',
+                io: g.io,
+                version: '0.3.0-warm-f8',
                 platform: { os: 'linux', arch: 'x64', home: g.home },
                 resolveArtifacts: async () => artifacts,
             });
