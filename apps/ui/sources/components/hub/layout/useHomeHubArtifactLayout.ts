@@ -88,35 +88,33 @@ function useHomeHubAccountStore(enabled = true) {
             const artifactId = buildHomeHubArtifactIdV1(scope.accountId);
             mounted = { ...domain, isCurrent, retain() {
                 if (++references === 1) {
-                    let pendingObserved: Readonly<{ headerVersion: number; bodyVersion?: number }> | 'force' | null = null;
+                    let forceRefresh = false;
                     const invalidation = new InvalidateSync(async () => {
-                        const observed = pendingObserved;
-                        pendingObserved = null;
+                        const force = forceRefresh;
+                        forceRefresh = false;
                         if (!isCurrent()) return;
-                        if (observed && observed !== 'force' && domain.holdsRevision(observed)) return;
+                        if (!force) {
+                            const current = storage.getState().artifacts[artifactId];
+                            if (current && domain.holdsRevision({ headerVersion: current.headerVersion, bodyVersion: current.bodyVersion })) return;
+                        }
                         await domain.refresh();
                     });
-                    const invalidate = (observed: Readonly<{ headerVersion: number; bodyVersion?: number }> | 'force' = 'force') => {
+                    const invalidate = (force = false) => {
                         if (!isCurrent()) return;
-                        if (observed === 'force' || pendingObserved === 'force') pendingObserved = 'force';
-                        else if (!pendingObserved || observed.headerVersion > pendingObserved.headerVersion
-                            || (observed.bodyVersion !== undefined && (pendingObserved.bodyVersion === undefined || observed.bodyVersion > pendingObserved.bodyVersion))) {
-                            pendingObserved = observed;
-                        }
+                        if (force) forceRefresh = true;
                         invalidation.invalidate();
                     };
                     const unsubscribe = storage.subscribe((state, previous) => {
                         if (!isCurrent() || state.artifacts === previous.artifacts) return;
                         const next = state.artifacts[artifactId], old = previous.artifacts[artifactId];
                         if (next === old) return;
-                        if (next && domain.holdsRevision({ headerVersion: next.headerVersion, bodyVersion: next.bodyVersion })) return;
-                        invalidate(next ? { headerVersion: next.headerVersion, bodyVersion: next.bodyVersion } : 'force');
+                        invalidate(!next);
                     }, { artifacts: [artifactId] });
                     // The layout Artifact's changes while away arrive through the changes catch-up into
                     // `storage` above; a reconnect re-reads only a layout whose last read did not succeed.
-                    const reconnect = apiSocket.onReconnected(() => { if (domain.getSnapshot().status !== 'ready') invalidate('force'); });
+                    const reconnect = apiSocket.onReconnected(() => { if (domain.getSnapshot().status !== 'ready') invalidate(true); });
                     detach = () => { invalidation.stop(); unsubscribe(); reconnect(); };
-                    invalidate('force');
+                    invalidate(true);
                 }
                 return () => { if (references > 0 && --references === 0) { detach?.(); detach = null; } };
             } };

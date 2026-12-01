@@ -22,6 +22,7 @@ import type {
     WorkflowRunStateV1,
     WorkflowRunSummaryV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowRunIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
 
 import { callWorkflowAction } from './callWorkflowAction';
 import { WorkflowActionError } from './workflowActionError';
@@ -273,8 +274,12 @@ export async function summarizeWorkflowCombinedRuns(params: Readonly<{
 export const WORKFLOW_RUN_LIST_FILTERS = ['all', 'active', 'attention'] as const;
 export type WorkflowRunListFilterId = (typeof WORKFLOW_RUN_LIST_FILTERS)[number] | `automation:${string}` | `trigger:${string}` | `destination:${string}` | `under:${string}` | `exact:${string}` | `session-origin:${string}` | `session-destination:${string}` | `discussion-origin:${string}`;
 
+export function filterValidWorkflowRunIds(runIds: readonly string[]): string[] {
+    return [...new Set(runIds.filter(id => WorkflowRunIdV1Schema.safeParse(id).success))].sort();
+}
+
 export function exactWorkflowRunWindowId(runIds: readonly string[]): `exact:${string}` {
-    return `exact:${JSON.stringify([...new Set(runIds)].sort())}`;
+    return `exact:${JSON.stringify(filterValidWorkflowRunIds(runIds))}`;
 }
 
 /**

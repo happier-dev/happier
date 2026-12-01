@@ -16,7 +16,7 @@ import { useSessionListSelectionState } from '@/hooks/session/useSessionListSele
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { buildSessionListFilterQueryHomes } from '@/components/sessions/shell/search/sessionListViewFilters';
 import { useWorkflowDefinitionLibrary, useWorkflowRunWindow, type WorkflowLibraryDefinition } from '@/components/workflows/library/workflowLibraryReads';
-import { exactWorkflowRunWindowId } from '@/sync/domains/workflows/workflowRunListActions';
+import { exactWorkflowRunWindowId, filterValidWorkflowRunIds } from '@/sync/domains/workflows/workflowRunListActions';
 import { useWorkflowLibrarySummaries, type WorkflowLibraryRunSummary } from '@/components/workflows/library/useWorkflowLibrarySummaries';
 import { formatWorkflowDefinitionContentUnavailableReason, formatWorkflowDefinitionLibraryTitle } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -549,9 +549,9 @@ function useBoardFacts(membership: BoardMembership, homes: BoardHomes, enabled =
     }, [members, membership.taskItems, homes.isHomeMounted]);
     const hasMachines = members.some((member) => member.available && member.ref.kind === 'machine');
     const runIds = React.useMemo(
-        () => members.filter((member) => member.available && member.ref.kind === 'workflow_run'
+        () => filterValidWorkflowRunIds(members.filter((member) => member.available && member.ref.kind === 'workflow_run'
             && homes.activeServerId !== null && areServerProfileIdentifiersEquivalent(homes.activeServerId, member.ref.qualifiedId.serverId))
-            .map((member) => member.ref.qualifiedId.id),
+            .map((member) => member.ref.qualifiedId.id)),
         [members, homes.activeServerId],
     );
     const workflowIds = React.useMemo(

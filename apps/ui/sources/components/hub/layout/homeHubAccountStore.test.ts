@@ -162,4 +162,45 @@ describe('mounted Home Account Artifact projection', () => {
         expect(await owner.read()).toEqual(acknowledged.layout);
         expect(store.getSnapshot()).toBe(acknowledged);
     });
+
+    it('does not advance heldRevision when a read races a local write and is discarded (SECURITY-51 L2)', async () => {
+        const { transport, owner } = fixture();
+        await owner.apply({ kind: 'visibility', sectionId: 'setup', hidden: true });
+        let finishRead!: () => void;
+        let readStarted!: () => void;
+        const readGate = new Promise<void>(resolve => { finishRead = resolve; });
+        const readEntered = new Promise<void>(resolve => { readStarted = resolve; });
+        let intercept = false;
+        const racingTransport: HomeHubArtifactTransportV1 = {
+            ...transport,
+            read: async (id, options) => {
+                if (intercept) {
+                    intercept = false;
+                    readStarted();
+                    await readGate;
+                }
+                return transport.read(id, options);
+            },
+        };
+        const store = createHomeHubAccountStore({
+            accountId: 'one',
+            transport: racingTransport,
+            isCurrent: () => true,
+            execute: async intent => (await owner.apply(intent)).layout,
+        });
+        await store.refresh();
+        expect(store.holdsRevision({ headerVersion: 1, bodyVersion: 1 })).toBe(true);
+
+        // Start a refresh that will see R2 (headerVersion: 2, bodyVersion: 2), then race it with a local write.
+        intercept = true;
+        const racingRefresh = store.refresh();
+        await readEntered;
+        await store.dispatch({ kind: 'setup_visibility', stepId: 'addMachine', hidden: true });
+        finishRead();
+        await racingRefresh;
+
+        // Because the read was discarded (before !== writes), heldRevision must NOT have advanced to R2.
+        expect(store.holdsRevision({ headerVersion: 2, bodyVersion: 2 })).toBe(false);
+        expect(store.holdsRevision({ headerVersion: 2 })).toBe(false);
+    });
 });

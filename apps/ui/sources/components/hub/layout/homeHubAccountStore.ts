@@ -42,14 +42,12 @@ export function createHomeHubAccountStore(input: Readonly<{
         state = next;
         for (const listener of listeners) listener();
     };
+    let readRevision: Readonly<{ headerVersion: number; bodyVersion: number }> | null = null;
     const reader = createHomeHubArtifactPortV1(input.transport, {
         accountId: input.accountId,
         shouldContinue: input.isCurrent,
         onLayout: (_layout, revision) => {
-            if (!revision) return;
-            if (!heldRevision || revision.headerVersion > heldRevision.headerVersion || revision.bodyVersion > heldRevision.bodyVersion) {
-                heldRevision = revision;
-            }
+            readRevision = revision ?? null;
         },
     });
     const errorCode = (error: unknown) => error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'home_hub_unavailable';
@@ -57,12 +55,20 @@ export function createHomeHubAccountStore(input: Readonly<{
         if (!input.isCurrent()) return Promise.resolve();
         if (refreshing) return refreshing;
         const before = writes;
+        readRevision = null;
         refreshing = reader.read().then(layout => {
-            if (before === writes) set({ layout, status: state.failedIntent ? 'error' : 'ready', hasSnapshot: true,
-                isWriting: state.isWriting, pendingIntents: state.pendingIntents,
-                ...(state.failedIntent ? { failedIntent: state.failedIntent, errorCode: state.errorCode } : {}) });
+            const revision = readRevision;
+            if (before === writes) {
+                if (input.isCurrent() && revision
+                    && (!heldRevision || revision.headerVersion > heldRevision.headerVersion || revision.bodyVersion > heldRevision.bodyVersion)) {
+                    heldRevision = revision;
+                }
+                set({ layout, status: state.failedIntent ? 'error' : 'ready', hasSnapshot: true,
+                    isWriting: state.isWriting, pendingIntents: state.pendingIntents,
+                    ...(state.failedIntent ? { failedIntent: state.failedIntent, errorCode: state.errorCode } : {}) });
+            }
         }, error => { if (before === writes) set({ ...state, status: 'error', errorCode: errorCode(error) }); })
-            .finally(() => { refreshing = null; });
+            .finally(() => { readRevision = null; refreshing = null; });
         return refreshing;
     };
     const dispatch = (intent: HomeHubLayoutIntent, options?: Readonly<{ rethrow?: boolean }>) => {

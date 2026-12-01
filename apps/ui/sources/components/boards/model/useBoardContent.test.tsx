@@ -1182,4 +1182,57 @@ describe('Board shared Run filter membership', () => {
         expect(requestedFilters).toHaveLength(1);
         expect(requestedFilters[0]?.runIds).toEqual(['missing-run-2', 'picked-run-1']);
     });
+
+    it('settles invalid workflow_run ref ids (non-NFC or >191 bytes) as unavailable with 0 workflow-storage requests and filters mixed lists (SECURITY-51 M1)', async () => {
+        const serverId = homes.activeServerId!;
+        const nonNfcRunId = 'e\u0301-run';
+        const overlongRunId = 'r'.repeat(200);
+        const requestedFilters: Array<Record<string, unknown>> = [];
+        const validRun = createWorkflowRunSummaryFixture({ id: 'valid-run-1', startedBy: 'user' });
+        const validPage = await boardRunStoragePage([validRun]);
+        runAnswer.mockImplementation(input => {
+            const req = (input && typeof input === 'object' && 'request' in input
+                ? (input as { request?: Record<string, unknown> }).request : undefined) ?? {};
+            requestedFilters.push(req);
+            return { body: validPage };
+        });
+
+        const invalidRefs = [
+            { kind: 'workflow_run' as const, qualifiedId: { serverId, id: nonNfcRunId } },
+            { kind: 'workflow_run' as const, qualifiedId: { serverId, id: overlongRunId } },
+        ];
+        const invalidMembership = {
+            members: invalidRefs.map(ref => ({ key: buildWorkBoardItemKeyV1(ref), ref, picked: true, sourced: false, available: true })),
+            complete: true,
+        };
+        const invalidHook = await renderHook(() => useBoardCards(invalidMembership, homes));
+        try {
+            await waitForHomeGovernance(() => {
+                expect(invalidHook.getCurrent()).toHaveLength(2);
+                expect(invalidHook.getCurrent().every(card =>
+                    card.availability === 'content_unavailable' && card.unavailableReason === t('boards.card.missing'))).toBe(true);
+            });
+            expect(requestedFilters).toHaveLength(0);
+        } finally { await invalidHook.unmount(); }
+
+        const mixedRefs = [
+            { kind: 'workflow_run' as const, qualifiedId: { serverId, id: validRun.id } },
+            { kind: 'workflow_run' as const, qualifiedId: { serverId, id: nonNfcRunId } },
+        ];
+        const mixedMembership = {
+            members: mixedRefs.map(ref => ({ key: buildWorkBoardItemKeyV1(ref), ref, picked: true, sourced: false, available: true })),
+            complete: true,
+        };
+        const mixedHook = await renderHook(() => useBoardCards(mixedMembership, homes));
+        try {
+            await waitForHomeGovernance(() => {
+                const cards = mixedHook.getCurrent();
+                expect(cards).toHaveLength(2);
+                expect(cards[0]?.availability).toBe('ready');
+                expect(cards[1]).toMatchObject({ availability: 'content_unavailable', unavailableReason: t('boards.card.missing') });
+            });
+            expect(requestedFilters).toHaveLength(1);
+            expect(requestedFilters[0]?.runIds).toEqual([validRun.id]);
+        } finally { await mixedHook.unmount(); }
+    });
 });
