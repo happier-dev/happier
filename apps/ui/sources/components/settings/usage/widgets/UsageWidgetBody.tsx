@@ -21,7 +21,8 @@ import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveU
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { UsageWidgetBodyModel } from '../useUsageWidgetResource';
 import { UsagePeriodSummaryWidget } from './UsagePeriodSummaryWidget';
-import { UsageCostFactsReading, UsageCostFactsWidget } from './UsageCostFactsWidget';
+import { UsageCostFactsReading } from './UsageCostFactsReading';
+import { UsageCostFactsWidget } from './UsageCostFactsWidget';
 import { UsageFlowWidget } from './UsageFlowWidget';
 import { UsageEfficiencyWidget } from './UsageEfficiencyWidget';
 import { UsageBreakdownsWidget } from './UsageBreakdownsWidget';

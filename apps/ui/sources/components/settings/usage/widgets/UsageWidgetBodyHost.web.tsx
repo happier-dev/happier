@@ -5,6 +5,7 @@ import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { t } from '@/text';
 
+import { UsageCostFactsReading } from './UsageCostFactsReading';
 import { usageBodyOccurrence, useUsageBodyRememberedHeight } from './usageBodyHeightMemory';
 
 // Keep the widget catalog lightweight until an actual Usage occurrence mounts.
@@ -13,7 +14,7 @@ const Content = retryableLazy(async () => ({
 }));
 
 export const UsageWidgetBody = React.memo((props: React.ComponentProps<typeof Content>) => (
-    <React.Suspense fallback={<UsageBodyLoadingRoom serverId={props.serverId} testID={props.testID} />}>
+    <React.Suspense fallback={<UsageBodyLoadingRoom id={props.id} serverId={props.serverId} testID={props.testID} />}>
         <Content {...props} />
     </React.Suspense>
 ));
@@ -23,12 +24,15 @@ export const UsageWidgetBody = React.memo((props: React.ComponentProps<typeof Co
  * holds the same loading rows the body's own first read draws, never a centred spinner card of a fixed height that
  * every card shares and then leaves (USAGE-DESIGN-PASS-57 #6).
  */
-function UsageBodyLoadingRoom(props: Readonly<{ serverId: string; testID: string }>) {
+function UsageBodyLoadingRoom(props: Pick<React.ComponentProps<typeof Content>, 'id' | 'serverId' | 'testID'>) {
     const remembered = useUsageBodyRememberedHeight(usageBodyOccurrence(props.serverId, props.testID));
-    const rows = <ItemLoadStateRows testID={`${props.testID}.loading`} state={LOADING} rows={3} lines={2} shape="list"
-        accessibilityLabel={t('usage.board.page.loading')} />;
-    if (remembered === null) return rows;
-    return <View style={{ height: remembered, overflow: 'hidden' }}>{rows}</View>;
+    const testID = `${props.testID}.loading`;
+    const placeholder = props.id === 'usage_cost_facts' ? <UsageCostFactsReading testID={testID} /> : (
+        <ItemLoadStateRows testID={testID} state={LOADING} rows={3} lines={2} shape="list"
+            accessibilityLabel={t('usage.board.page.loading')} />
+    );
+    if (remembered === null) return placeholder;
+    return <View style={{ height: remembered, overflow: 'hidden' }}>{placeholder}</View>;
 }
 
 const LOADING = Object.freeze({ kind: 'loading' as const });

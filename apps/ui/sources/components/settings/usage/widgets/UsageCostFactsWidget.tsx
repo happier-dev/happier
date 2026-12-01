@@ -6,8 +6,6 @@ import { ChartDatum, formatHappierDataValue, HappierDataMetric } from '@happier-
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 import { getPreferredLanguage, t } from '@/text';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
-import { useRegisterUsageBodyReadingPlaceholder } from './usageBodyHeightMemory';
 import {
   UsageBodyInsufficient,
   UsageCoverageLine,
@@ -204,38 +202,8 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   );
 }
 
-/** Room for a line whose words arrive with the read: drawn nowhere, it only holds the line. */
-const HELD_LINE = '\u00a0';
-
-/** Hold the lead, note and prices line while reading. The returned facts determine the money grid. */
-export function UsageCostFactsReading(props: Readonly<{ testID: string }>) {
-  const chartTheme = useUsagePluginTheme();
-  useRegisterUsageBodyReadingPlaceholder();
-  const loadingLabel = t('usage.board.page.loading');
-  return (
-    <View
-      style={styles.body}
-      testID={props.testID}
-      accessible
-      accessibilityRole="progressbar"
-      role="progressbar"
-      accessibilityLabel={loadingLabel}
-      aria-label={loadingLabel}
-      accessibilityState={{ busy: true }}
-      aria-busy
-    >
-      <HappierDataMetric theme={chartTheme} size="hero" pending decorative label={t('usage.cost')} value={0} caption={HELD_LINE} />
-      <View aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-        <UsageBodyNote testID={`${props.testID}.note`}>{HELD_LINE}</UsageBodyNote>
-      </View>
-      <View style={styles.pricesRoom} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants" />
-    </View>
-  );
-}
-
 const styles = StyleSheet.create((theme) => ({
   body: { gap: 16 },
-  pricesRoom: { minHeight: HAPPIER_PAGE_METRICS.smallControlHeightPx },
   grid: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 24, rowGap: 18 },
   // Two figures share a phone row (lab d2views P, 2×2): two bases and the gap fit a 390 px sheet's column.
   cell: { flexGrow: 1, flexBasis: 128, minWidth: 0 },

@@ -70,7 +70,8 @@ const { WidgetAreaLayoutBar } =
   await import('@/components/widgets/area/WidgetAreaLayoutBar');
 const { UsageFilterBar } = await import('./UsageFilterBar');
 const { UsageWidgetPage } = await import('./UsageWidgetPage');
-const { UsageCostFactsReading, UsageCostFactsWidget } = await import('./widgets/UsageCostFactsWidget');
+const { UsageCostFactsReading } = await import('./widgets/UsageCostFactsReading');
+const { UsageCostFactsWidget } = await import('./widgets/UsageCostFactsWidget');
 const { UsageScoreBody } = await import('./widgets/UsageChartStyleBodies');
 const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
 const { UsageBodyReadFailed, UsageCoverageLine, usageSourceTitle } = await import('./widgets/usageBodyKit');
@@ -331,7 +332,7 @@ it.each([390, 1440])('holds the Cost facts lead during the first read and announ
       .some(line => line.props.testID === 'usage-page.header.reading')).toBe(true));
     const pending = () => phone.findAllByType(HappierDataMetric).filter(metric => metric.props.pending === true);
     await waitForHomeGovernance(() => expect(pending().length).toBeGreaterThan(0));
-    // Hold the lead while the money facts are unknown. The remembered room also contains the note and prices.
+    // The placeholder holds a figure while the money facts are unknown.
     expect(pending().map(metric => metric.props.size)).toEqual(['hero']);
     const loading = phone.findByType(UsageCostFactsReading);
     const announcements = findAllHostTestInstances(loading, ({ props }) => {
