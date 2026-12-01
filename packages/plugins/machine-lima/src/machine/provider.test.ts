@@ -106,8 +106,11 @@ describe('public Lima native leaf', () => {
     } });
     const acquired = await provider.acquire({ managedId, launch: selected });
     expect(acquired).toMatchObject({ kind: 'bound', resource: { value: target } });
-    // Observe absence, the allocated guest, and the completed restart once each.
-    expect(reads.filter(args => args[0] === 'list' && args.at(-1) === target.instance)).toHaveLength(3);
+    // Prepared acquire observes the base, destination absence and cloned
+    // identity. The next fresh running probe belongs to bootstrap.
+    expect(reads.filter(args => args[0] === 'list').map(args => args.at(-1))).toEqual(prepared
+      ? [base.instance, target.instance, target.instance]
+      : [target.instance, target.instance, target.instance]);
     expect(await provider.reconcile({ managedId, launch: selected })).toMatchObject({ kind: 'bound', resource: { value: target } });
     expect(await provider.exec(target, ['true'])).toMatchObject({ exitCode: 0 });
     expect(await provider.stream(target, ['true'])).toBe('channel');
@@ -116,6 +119,41 @@ describe('public Lima native leaf', () => {
     expect(await provider.power(target, 'start')).toEqual({ kind: 'confirmed' });
     expect(await provider.destroy(target)).toEqual({ kind: 'confirmed' });
   });
+
+  it.each(['stopped', 'deleted', 'replaced'] as const)(
+    'refuses a %s target at guest IO after a successful prepared acquire', async change => {
+      const operationId = 'effect-boundary-base';
+      const selected = { ...launch, preparedBase: { operationId } };
+      const target = limaAcquisitionResource(selected, managedId);
+      const base = limaAcquisitionResource(launch, `prepare:${operationId}`);
+      let cloned = false;
+      let status = 'Stopped';
+      let changed = false;
+      const { executor, effects } = processBoundary(args => {
+        if (args[0] === 'clone') cloned = true;
+        if (args[0] === 'restart') status = 'Running';
+        if (args[0] !== 'list') return { exitCode: 0 };
+        const isBase = args.at(-1) === base.instance;
+        if (!isBase && (!cloned || changed && change === 'deleted')) return { exitCode: 0, out: '' };
+        const observed = isBase ? base : target;
+        return { exitCode: 0, out: JSON.stringify({ ...native,
+          name: changed && change === 'replaced' ? 'neighbor' : observed.instance,
+          dir: `${observed.store}/${observed.instance}`,
+          status: isBase || changed && change === 'stopped' ? 'Stopped' : status,
+          config: { ...native.config, ...(isBase ? { message: limaPreparationMessage(operationId) } : {}) },
+        }) };
+      });
+      const provider = createLimaProvider({ ...executor, channel: async () => { throw new Error('opened stale guest'); } });
+      expect(await provider.acquire({ managedId, launch: selected })).toMatchObject({ kind: 'bound' });
+      await expect(provider.bootstrap(target)).resolves.toMatchObject({ kind: 'native' });
+      changed = true;
+
+      const code = change === 'replaced' ? 'LIMA_IDENTITY_MISMATCH' : 'LIMA_GUEST_UNAVAILABLE';
+      await expect(provider.exec(target, ['true'])).rejects.toMatchObject({ code });
+      await expect(provider.stream(target, ['true'])).rejects.toMatchObject({ code });
+      await expect(provider.putFile(target, '/tmp/payload', new Uint8Array())).rejects.toMatchObject({ code });
+      expect(effects.map(args => args[0])).toEqual(['clone', 'restart']);
+    });
 
   it.each(['exec', 'stream', 'putFile', 'power', 'destroy'] as const)('%s inspects native identity only at the shared effect boundary', async role => {
     let status = 'Running';

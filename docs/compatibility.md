@@ -834,18 +834,25 @@ Launch or setup changes still select a cold launch. The optional encrypted
 a supplier CLI identity change. Outside fresh Lima Session placement, a refusal
 leaves the selected warm launch and CLI replacement in place.
 
-Fresh Lima Session sandboxes reuse a current prepared image by default. If the
-image is missing, stale, failed or still building, the Session starts cold and
-continues independently of Prepare. The controller schedules background Prepare
-after the first cold acquisition and after the image becomes stale. Machine
-activity shows the preset name and the build outcome. Image storage follows
+Fresh Lima Session sandboxes reuse a current prepared image by default. If
+the preset has no usable prepared image recorded, the Session starts cold and
+continues independently of Prepare. For a selected prepared image, Lima checks
+the native base at clone time and refuses acquisition if the base is absent,
+incomplete or has different creation facts. The controller schedules
+background Prepare after the first cold acquisition and after the image
+becomes stale. Machine activity shows the preset name and the build outcome.
+Image storage follows
 the existing machine-resources policy. Turn off **Keep an image ready** in the
 preset to disable both prepared clones and background builds.
 
 The Home signs Prepare for the Session starter’s current Manage access and the
 exact preset revision. The approval policy admits this background build when
-the selected provisioner and options describe a local, unbilled build. Remote
-or billed builds and explicit approval requirements use interactive review.
+the selected provisioner and options describe a local, unbilled build and the
+Account approval settings are available and permit unattended execution.
+Detached background Prepare refuses remote or billed builds and builds that
+require approval, including an explicit Ask. It opens no review modal, and the
+Session continues cold.
+Manual Prepare still uses interactive review when approval is required.
 If the requester or preset changes, or Manage access is lost before admission,
 the Session continues cold. A controller holding only the existing codec can
 use a current image. A new Prepare requires the requester’s sign-in.

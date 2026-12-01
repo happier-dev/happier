@@ -204,6 +204,7 @@ describe('Session-target authority for managed provider channel roles', () => {
             const launch = { provider, schemaVersion: 1, name: 'Admitted name', choices: { name: 'local' } };
             const artifact = (name: string) => ({ contributionRef: provider, schemaVersion: 1, value: { launch: { name } } });
             let inspectedArtifact = artifact('old-image');
+            let preparationInspectCalls = 0;
             const nativeOperationRef = { contributionRef: provider, schemaVersion: 1, value: { claimId: 'native-image' } };
             const refusal = scenario === 'unknown-image' ? 'native_observation_unavailable'
                 : scenario === 'refused-image' ? 'native_authorization_failed' : undefined;
@@ -217,6 +218,7 @@ describe('Session-target authority for managed provider channel roles', () => {
                 options: { base: { launch: launch.choices, nativeFacts: { preparationGuest: guest } },
                     dimensions: { size: [], image: [], location: [], network: [], duration: [] } },
                 preparationInspect: (): JsonValue => {
+                    preparationInspectCalls++;
                     if (scenario === 'failed-image') return { kind: 'failed', code: 'snapshot_inactive', nativeOperationRef };
                     if (scenario === 'absent-image') return { kind: 'absent' };
                     if (scenario === 'unknown-image') return { kind: 'unknown', code: 'native_observation_unavailable', nativeOperationRef };
@@ -463,6 +465,7 @@ describe('Session-target authority for managed provider channel roles', () => {
             if (lima) {
                 expect(result.ok, JSON.stringify(result)).toBe(true);
                 expect(acquired[0]).toMatchObject({ launch: { name: scenario === 'lima-ready' ? 'old-image' : 'local' } });
+                if (scenario === 'lima-ready') expect(preparationInspectCalls).toBe(0);
                 if (!schedules) {
                     expect(prepareAdmissions).toHaveLength(0);
                     return;

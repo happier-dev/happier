@@ -710,18 +710,33 @@ describe('WorkspaceSyncController', () => {
       await rm(fixture, { recursive: true, force: true });
     }
   });
-  it('stages a reviewed spoke source through its own link for hub and sibling destinations', async () => {
+  it.each(['cached', 'cache-misses', 'missing-before-error', 'error-before-missing'] as const)(
+    'resolves a reviewed spoke source through the linked set (%s)',
+    async statusSource => {
     const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-resolution-spoke-'));
     const hubRoot = join(fixture, 'hub');
     await mkdir(hubRoot);
     const second = { ...definition, relationshipId: 'r2', betaWorkspaceRefId: 'c' };
     const chosen = { kind: 'file' as const, digest: createHash('sha1').update('from-c').digest('hex'), executable: false, size: 6 };
     const stages: Array<{ sourceRelationshipId: string; relationshipId: string; targetWorkspaceRefId: string }> = [];
+    let readsInFlight = 0;
+    let peakReadsInFlight = 0;
+    const failure = new Error('status read failed');
+    const get = vi.fn(async (id: string) => {
+      peakReadsInFlight = Math.max(peakReadsInFlight, ++readsInFlight);
+      await Promise.resolve();
+      readsInFlight--;
+      if (statusSource === 'missing-before-error' || statusSource === 'error-before-missing') {
+        if (id === (statusSource === 'missing-before-error' ? 'r1' : 'r2')) return null;
+        throw failure;
+      }
+      return { ...status, relationshipId: id };
+    });
+    const pause = vi.fn(async (id: string) => ({ ...status, relationshipId: id, state: 'paused' as const }));
     const controller = new WorkspaceSyncController({
       adapter: completeAdapter({
         ensure: vi.fn(async (item) => ({ ...status, relationshipId: item.relationshipId })),
-        get: vi.fn(async (id) => ({ ...status, relationshipId: id })),
-        pause: vi.fn(async (id) => ({ ...status, relationshipId: id, state: 'paused' as const })),
+        get, pause,
         resume: vi.fn(async (id) => ({ ...status, relationshipId: id })),
         flush: vi.fn(async (id) => ({ ...status, relationshipId: id })),
       }),
@@ -738,16 +753,37 @@ describe('WorkspaceSyncController', () => {
         stages.push({ sourceRelationshipId, relationshipId, targetWorkspaceRefId });
       },
       applyStagedConflictResolutionAtTarget: async () => ({ status: 'installed' }),
+      resolveAllRelationshipDefinitions: async () => [definition, second],
     });
     try {
-      await controller.ensure(definition);
-      await controller.ensure(second);
-      const result = await controller.resolveConflict({
+      if (statusSource === 'cached') {
+        await controller.ensure(definition);
+        await controller.ensure(second);
+      }
+      get.mockClear();
+      peakReadsInFlight = 0;
+      const resolution = controller.resolveConflict({
         controllerMachineId: 'm1', hubWorkspaceRefId: 'a', path: 'value.bin',
         source: { workspaceRefId: 'c', expected: chosen },
         targets: [{ workspaceRefId: 'a', expected: { kind: 'missing' } }, { workspaceRefId: 'b', expected: { kind: 'missing' } }],
         relationshipIds: ['r1', 'r2'], strategy: 'use_source',
       }, undefined, 'approval-spoke');
+      const result = statusSource === 'error-before-missing'
+        ? await expect(resolution).rejects.toBe(failure)
+        : await resolution;
+      if (statusSource === 'missing-before-error') {
+        expect(result).toMatchObject({ endpoints: [
+          { workspaceRefId: 'a', status: 'failed', errorCode: 'relationship_not_ready' },
+          { workspaceRefId: 'b', status: 'failed', errorCode: 'relationship_not_ready' },
+        ] });
+      }
+      expect(peakReadsInFlight).toBe(statusSource === 'cached' ? 0 : 2);
+      expect(get.mock.calls).toEqual(statusSource === 'cached' ? [] : [['r1', undefined], ['r2', undefined]]);
+      if (statusSource === 'error-before-missing' || statusSource === 'missing-before-error') {
+        expect(pause).not.toHaveBeenCalled();
+        return;
+      }
+      expect(pause.mock.calls).toEqual([['r1', undefined], ['r2', undefined]]);
       expect(stages).toEqual([
         { sourceRelationshipId: 'r2', relationshipId: 'r1', targetWorkspaceRefId: 'a' },
         { sourceRelationshipId: 'r2', relationshipId: 'r1', targetWorkspaceRefId: 'b' },

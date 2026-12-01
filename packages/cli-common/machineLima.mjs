@@ -177,7 +177,7 @@ export async function getLimaStatus(options) {
     : { exists: false, status: 'Absent', instance: null };
 }
 
-export async function changeLimaPower({ executor, instance: rawInstance, store, intent, force = false, observedInstance }) {
+export async function changeLimaPower({ executor, instance: rawInstance, store, intent, force = false, observedInstance, confirmFromRestart = false }) {
   const instance = validateLimaInstanceName(rawInstance);
   if (intent !== 'start' && intent !== 'stop') throw limaError('LIMA_UNSUPPORTED_INTENT', 'unsupported native power operation');
   const options = { executor, instance, store };
@@ -193,6 +193,9 @@ export async function changeLimaPower({ executor, instance: rawInstance, store, 
   const result = await runLimaCommand({ executor, store, instance, interactive: true,
     args: [operation, ...(intent === 'stop' && force ? ['--force'] : []), instance] });
   if (result.exitCode !== 0) throw limaError('LIMA_POWER_UNKNOWN', `native ${intent} did not confirm success`);
+  // Lima's awaited restart reports startup from the host agent. A prepared
+  // acquire can use that result because bootstrap checks the current guest again.
+  if (intent === 'start' && confirmFromRestart) return { changed: true, status: 'Running' };
   const observed = await getLimaStatus(options);
   return { changed: true, status: observed.status };
 }

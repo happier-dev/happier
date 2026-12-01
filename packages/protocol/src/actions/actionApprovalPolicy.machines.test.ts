@@ -17,6 +17,20 @@ describe('unattended Machine preset preparation', () => {
     target: { kind: 'machine', machineId: 'controller' } };
   const local = { location: 'local', stoppedBilling: 'not-billed' } as const;
 
+  it('refuses unattended preparation when Account approval settings are unavailable', () => {
+    const decision = resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), input,
+      context: { surface: 'agent', authority: 'account_automation',
+        externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({
+          v: 1, token: 'home-signed-child', binding,
+        }) },
+      unattendedPresetPreparation: { accountId: 'requester', installationId: 'installation',
+        input, provisionerBilling: local, placement: 'controller-local', prices: [] },
+    });
+    expect(decision).toMatchObject({
+      required: true, unattendedPresetPreparation: { kind: 'interactive_approval_required' },
+    });
+  });
+
   it.each([
     ['local', local, 'controller-local', [], binding, 'unattended_local_preset_preparation'],
     ['cloud', { ...local, location: 'cloud' }, 'controller-local', [], binding, 'interactive_approval_required'],
@@ -28,7 +42,7 @@ describe('unattended Machine preset preparation', () => {
   ] as const)('routes %s at the canonical approval owner', (_case, billing, placement, prices, admitted, kind) => {
     const evidence = { accountId: 'requester', installationId: 'installation', input,
       provisionerBilling: billing, placement, prices };
-    const args = { actionId, spec: getActionSpec(actionId), input,
+    const args = { actionId, spec: getActionSpec(actionId), input, settings: normalizeActionsSettingsV1({ v: 1 }),
       context: { surface: 'agent', authority: 'account_automation',
         externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({
           v: 1, token: 'home-signed-child', binding: admitted,

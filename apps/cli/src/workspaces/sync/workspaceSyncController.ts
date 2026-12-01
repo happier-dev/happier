@@ -2309,16 +2309,24 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
             }
           }
         }
+        const priorReads = await Promise.all(set.relationships.map(async ({ relationshipId }) => {
+          try {
+            return { relationshipId, status: this.statuses.get(relationshipId) ?? await this.adapter.get(relationshipId, signal) };
+          } catch (error) {
+            return { relationshipId, error };
+          }
+        }));
         const priorById = new Map<string, WorkspaceSyncStatusV1>();
-        for (const relationship of set.relationships) {
-          const prior = this.statuses.get(relationship.relationshipId) ?? await this.adapter.get(relationship.relationshipId, signal);
-          if (!prior) {
+        // Keep the first missing status or read error in relationship order.
+        for (const read of priorReads) {
+          if ('error' in read) throw read.error;
+          if (!read.status) {
             for (const plan of staged) outcomes.set(plan.target.workspaceRefId, {
               workspaceRefId: plan.target.workspaceRefId, status: 'failed', errorCode: 'relationship_not_ready',
             });
             return;
           }
-          priorById.set(relationship.relationshipId, prior);
+          priorById.set(read.relationshipId, read.status);
         }
         const pausedByResolution = new Set<string>();
         try {

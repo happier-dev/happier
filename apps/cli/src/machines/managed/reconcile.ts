@@ -662,7 +662,8 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
         params.input.runtimeRegistry.contributes.machineProvisioners, params.machine.launch);
     const presetContent = params.hydrator?.readPresetDefinition(params.machine);
     const preparationEnabled = readManagedMachinePresetPreparationPreferenceV1(presetContent?.launch?.provider, presetContent?.preparation)?.enabled;
-    const backgroundLima = params.options.freshSession === true && isLimaPreparedDefaultV1(presetContent?.launch?.provider);
+    const limaPreparation = isLimaPreparedDefaultV1(presetContent?.launch?.provider);
+    const backgroundLima = params.options.freshSession === true && limaPreparation;
     let schedulePreparation: (() => void) | undefined;
     let credentialConfigurations = params.credentialConfigurations;
     if (params.action !== 'machines.managed.inspect' && params.machine.allocation === 'unsubmitted'
@@ -739,21 +740,29 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
                             const preparedLaunch = readMachineProvisionerPreparedLaunchV1({ provisioner: retainedProvisioner.identity,
                                 descriptor: retainedProvisioner.definition, artifact: decision.artifact });
                             if (preparedLaunch.success) {
-                                const prepared = content.prepared!;
-                                const observation = MachineProvisionerPreparationInspectResultV1Schema.parse(await native.invoke('preparationInspect',
-                                    prepared.nativeOperationRef ? { nativeOperation: prepared.nativeOperationRef }
-                                        : { operationId: prepared.operationId, launch: prepared.binding.configuration.launch.choices }));
-                                if (observation.kind === 'unknown') {
-                                    throw new ManagedMachineControllerError(observation.code, undefined,
-                                        observation.nativeCause ? { kind: 'managedNative', nativeCause: observation.nativeCause } : undefined);
+                                // Lima acquire verifies the retained base immediately before clone.
+                                // Other providers still resolve their native artifact before acquisition.
+                                let choices = limaPreparation ? preparedLaunch.data : undefined;
+                                if (!limaPreparation) {
+                                    const prepared = content.prepared!;
+                                    const observation = MachineProvisionerPreparationInspectResultV1Schema.parse(await native.invoke('preparationInspect',
+                                        prepared.nativeOperationRef ? { nativeOperation: prepared.nativeOperationRef }
+                                            : { operationId: prepared.operationId, launch: prepared.binding.configuration.launch.choices }));
+                                    if (observation.kind === 'unknown') {
+                                        throw new ManagedMachineControllerError(observation.code, undefined,
+                                            observation.nativeCause ? { kind: 'managedNative', nativeCause: observation.nativeCause } : undefined);
+                                    }
+                                    if (observation.kind === 'pending') throw new ManagedMachineControllerError('native_observation_unavailable');
+                                    if (observation.kind === 'ready') {
+                                        const currentLaunch = readMachineProvisionerPreparedLaunchV1({ provisioner: retainedProvisioner.identity,
+                                            descriptor: retainedProvisioner.definition, artifact: observation.artifact });
+                                        if (!currentLaunch.success) throw new ManagedMachineControllerError('provider_unavailable');
+                                        choices = currentLaunch.data;
+                                    }
                                 }
-                                if (observation.kind === 'pending') throw new ManagedMachineControllerError('native_observation_unavailable');
-                                if (observation.kind === 'ready') {
-                                    const currentLaunch = readMachineProvisionerPreparedLaunchV1({ provisioner: retainedProvisioner.identity,
-                                        descriptor: retainedProvisioner.definition, artifact: observation.artifact });
-                                    if (!currentLaunch.success) throw new ManagedMachineControllerError('provider_unavailable');
+                                if (choices !== undefined) {
                                     // Retained launch wire values use the canonical mutable JSON vocabulary.
-                                    launch = { ...launch, choices: PluginJsonValueV2Schema.parse(currentLaunch.data) };
+                                    launch = { ...launch, choices: PluginJsonValueV2Schema.parse(choices) };
                                     preparationExecution = { launch, binaryPath: decision.binaryPath,
                                         ...(decision.updateCli ? { updateCli: decision.updateCli } : {}),
                                         ...(decision.deferredSetup === undefined ? {} : { deferredSetup: decision.deferredSetup }) };

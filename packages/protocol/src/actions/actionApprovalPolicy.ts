@@ -392,7 +392,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   const unattendedPresetPreparation = args.actionId === MACHINE_PRESET_PREPARE_ACTION_ID_V1
     && args.unattendedPresetPreparation && !args.approvalReplay
     ? resolveUnattendedPresetPreparationPolicyV1(args.context?.externalActionExecutionAuthorization, args.unattendedPresetPreparation, args.input,
-      Boolean(args.explicitApprovalRequest || deciderRequirement || args.requiredByPolicy || args.reviewRequired
+      Boolean(!args.settings || args.explicitApprovalRequest || deciderRequirement || args.requiredByPolicy || args.reviewRequired
         || args.childReviewRequired || args.inputRequired || settings &&
           readExplicitActionApprovalPreferenceV1(policyActionId, settings, args.context, args.approvalScope) === true))
     : undefined;
