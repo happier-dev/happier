@@ -1,6 +1,6 @@
 import * as React from 'react';
-import type { PressableProps, View as NativeView } from 'react-native';
-import { act } from 'react-test-renderer';
+import { StyleSheet, type PressableProps, type View as NativeView } from 'react-native';
+import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { presentCollectionFilterValues, readMountedCollectionFilter } from '@/dev/testkit/harness/collectionFilterDriver';
 
@@ -540,13 +540,23 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         const reads = discussionApi.list.mock.calls.length;
         vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
         try {
+            const filterTrigger = 'discussions-column-space-filter-open';
+            const filterVisible = () => {
+                const trigger = screen.findHostByTestId(filterTrigger);
+                if (!trigger) return false;
+                for (let node: ReactTestInstance | null = trigger; node; node = node.parent) {
+                    if (StyleSheet.flatten(node.props.style)?.display === 'none') return false;
+                }
+                return true;
+            };
             // A main screen's filter button ends its search field (as Sessions' funnel does), not the title row;
             // the title row keeps the magnifier and the "+".
-            expect(screen.findByTestId('discussions-column-space-filter-open')).toBeNull();
+            expect(filterVisible()).toBe(false);
             expect(screen.findByTestId('session-discussion-new:header')).not.toBeNull();
             await screen.pressByTestIdAsync('discussions-column-search:toggle');
-            const editor = () => readMountedCollectionFilter(screen.root, 'discussions-column-space-filter-open');
-            await presentCollectionFilterValues(screen.root, 'discussions-column-space-filter-open', 'state');
+            expect(filterVisible()).toBe(true);
+            const editor = () => readMountedCollectionFilter(screen.root, filterTrigger);
+            await presentCollectionFilterValues(screen.root, filterTrigger, 'state');
             const options = () => editor().model.availableFields.find((field: { id: string }) => field.id === 'state').valueOptions;
             expect(options()).toEqual(expect.arrayContaining([
                 expect.objectContaining({ value: 'active', count: 2 }), expect.objectContaining({ value: 'archived', count: 1 }),
