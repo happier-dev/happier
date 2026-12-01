@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 
@@ -24,6 +24,27 @@ afterEach(() => {
 });
 
 describe('runtimeFetch', () => {
+    describe('override cleanup', () => {
+        let retainedFetch: typeof import('./runtimeFetch').runtimeFetch;
+
+        afterAll(async () => {
+            vi.stubGlobal('fetch', async () => new Response(null, { status: 204 }));
+            try {
+                expect((await retainedFetch('https://example.test')).status).toBe(204);
+            } finally {
+                vi.unstubAllGlobals();
+            }
+        });
+
+        it('clears the override from retained imports after invalidating the module cache', async () => {
+            const { runtimeFetch, setRuntimeFetch } = await import('./runtimeFetch');
+            retainedFetch = runtimeFetch;
+            setRuntimeFetch(async () => new Response(null, { status: 201 }));
+            expect((await runtimeFetch('https://example.test')).status).toBe(201);
+            vi.resetModules();
+        });
+    });
+
     it.each(['ready', 'cancelled'] as const)('acknowledges server issuance only when the selected runtime fetch is invoked (%s)', async (outcome) => {
         vi.resetModules();
         vi.doMock('react-native', async () => {
@@ -300,6 +321,7 @@ describe('runtimeFetch', () => {
     });
 
     it.each(['ios', 'android'] as const)('returns manual native responses on %s', async (platformOS) => {
+        vi.resetModules();
         vi.doMock('react-native', async () => {
             const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
             return await createReactNativeNativeMock({ platformOS });

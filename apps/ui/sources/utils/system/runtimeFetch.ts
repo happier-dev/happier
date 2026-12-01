@@ -63,6 +63,9 @@ const defaultRuntimeFetch = async (input: RequestInfo | URL, init?: RequestInit,
 let activeRuntimeFetch = defaultRuntimeFetch;
 
 export function setRuntimeFetch(next: RuntimeFetch): void {
+    // Register the instance that received the override even if a test clears its module cache.
+    (globalThis as unknown as { [key: symbol]: Map<string, () => void> | undefined })[Symbol.for('happier.vitest.testResets')]
+        ?.set('runtimeFetch', resetRuntimeFetch);
     activeRuntimeFetch = (input, init, onIssued) => {
         throwIfAborted(init?.signal ?? undefined);
         onIssued?.();

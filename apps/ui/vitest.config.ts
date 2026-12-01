@@ -24,11 +24,13 @@ const resolve = (...paths: string[]) => resolvePath(packageRoot, ...paths);
 // `getActiveServerSnapshot()` readers rely on (4cb6c60bd1 made source builds seed none).
 // Read it from the build owner rather than copying it; a suite exercising an
 // unconfigured source build stubs EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON to ''.
-const officialBuildDefaultProfileJson = (() => {
+function readOfficialBuildDefaultProfileJson() {
     const value: unknown = JSON.parse(readFileSync(resolve('./eas.json'), 'utf8'))?.build?.base?.env?.EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON;
     if (typeof value !== 'string' || !value.trim()) throw new Error('eas.json build.base has no EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON');
     return value;
-})();
+}
+
+let uiTestEnvironment: Record<string, string> | undefined;
 
 // Opt-in browser gates use Metro's two Voice mic source choices without
 // async vi.mock factories that self-wait through the real UI import cycle.
@@ -157,12 +159,15 @@ export default defineConfig({
                     ...(useNativePlatform ? [/expo-secure-store/, /expo-crypto/, /react-native-quick-base64/] : [])],
             },
         },
-        env: {
-            ...createTestHomeEnvironment().env,
-            EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON: officialBuildDefaultProfileJson,
-            HAPPIER_FEATURE_POLICY_ENV: '',
-            NODE_ENV: 'test',
-            VITEST_UI_SOURCES_DIR: resolve('./sources'),
+        get env() {
+            // CLI tests reuse platform resolution without allocating a second test Home.
+            return uiTestEnvironment ??= {
+                EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON: readOfficialBuildDefaultProfileJson(),
+                ...createTestHomeEnvironment().env,
+                HAPPIER_FEATURE_POLICY_ENV: '',
+                NODE_ENV: 'test',
+                VITEST_UI_SOURCES_DIR: resolve('./sources'),
+            };
         },
         setupFiles: [resolve('../../scripts/testing/vitestHomeSetup.mjs'), resolve('./sources/dev/vitestSetup.ts')],
         sequence: { setupFiles: 'list' },

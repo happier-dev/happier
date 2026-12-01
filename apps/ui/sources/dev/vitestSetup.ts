@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeEach, vi } from 'vitest';
 import { installVitestRnShim, loadVitestModuleForNodeRequire } from './vitestRnShim';
 import { getVitestNodeBuiltin } from './vitestNodeBuiltins';
 import { standardCleanup } from './testkit/cleanup/standardCleanup';
+import { resetPersistentUiStateForTest } from './testkit/cleanup/persistentUiState';
 import { createReanimatedModuleMock } from './testkit/mocks/reanimated';
 import { createReactNavigationNativeMock } from './testkit/mocks/reactNavigation';
 import { installShippedNativeFrameScheduler } from './testkit/legend/shippedNativeLegendRuntime';
@@ -304,7 +305,7 @@ beforeEach(async () => {
 
     // Device isolation includes keyed projections, not just their physical backing.
     // The testkit resets the native boundary without opening an unused adapter.
-    await (await import('./testkit/cleanup/persistentUiState')).resetPersistentUiStateForTest();
+    await resetPersistentUiStateForTest();
     asyncStorageBacking.clear();
     secureStoreBacking.clear();
     localStorageBacking.clear();
@@ -336,7 +337,7 @@ beforeEach(async () => {
     }
 });
 
-afterEach(async () => {
+afterEach(() => {
     // Ensure fake timers never leak across tests (even when a test fails mid-flight).
     vi.useRealTimers();
 
@@ -345,11 +346,8 @@ afterEach(async () => {
     // exiting and hang the suite.
     standardCleanup();
 
-    // Tests may override `runtimeFetch` via `setRuntimeFetch(...)`. Reset it after each test to
-    // prevent cross-test pollution (module state can persist across files in the same Vitest fork).
-    // Load lazily to preserve the suite's platform setup. Transport mocks need not export cleanup.
-    const { resetRuntimeFetch } = await vi.importActual<typeof import('@/utils/system/runtimeFetch')>('@/utils/system/runtimeFetch');
-    resetRuntimeFetch();
+    testResetsForTests.get('runtimeFetch')?.();
+    testResetsForTests.delete('runtimeFetch');
 
     // Many tests use `vi.stubGlobal('fetch', ...)` and other globals. Ensure they don't leak across
     // test files (Vitest workers may reuse the same global between sequential test files).
