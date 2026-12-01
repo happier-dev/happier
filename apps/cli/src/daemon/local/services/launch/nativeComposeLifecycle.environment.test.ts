@@ -185,8 +185,8 @@ describe('Environment project native activation', () => {
                 ...(allExcluded ? [{ service: 'web', participates: false }] : [])] }) });
         const project = createProject();
         const activate = async (owner: typeof project) => {
-            const render = await owner.render();
             const before = engineIdentifications;
+            const render = await owner.render();
             try {
                 return await machineNativeEffectAdmission.run({ operation: { operationId: 'generation-proof', kind: 'deploy' }, keys: render.keys },
                     context => owner.activate({ render, context }));
@@ -767,5 +767,225 @@ describe('Environment project native activation', () => {
             current = false;
             await expect(project.render()).rejects.toThrow();
         } finally { await rm(root, { recursive: true, force: true }); }
+    });
+
+    it('reuses the fresh render capture in activate without re-running render while still re-rendering stale, modified, or foreign renders', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-render-dedup-'));
+        const source = { environmentId: 'env', environmentInstanceId: 'instance-dedup', deploymentId: 'deploy', machineId: 'machine',
+            installationId: 'installation', rootPath: root, manifestFingerprint: 'manifest', async assertCurrent() {}, async commit() {}, async abort() {} };
+        const config = JSON.stringify({ os: 'linux', architecture: 'amd64', config: {} });
+        const configDigest = `sha256:${createHash('sha256').update(config).digest('hex')}`;
+        const manifestDigest = `sha256:${'d'.repeat(64)}`;
+        const images = [{ service: 'web', platform: 'linux/amd64', configDigest, manifestDigest }];
+        const model = { services: { web: { image: 'example/web:1', healthcheck: { disable: true } } } };
+        await writeFile(join(root, 'compose.yaml'), JSON.stringify(model));
+        const exec = createStablePluginExecService({ signal: new AbortController().signal,
+            isOccurrenceCurrent: () => true, resolveExecutable: async () => ({ command: '/docker' }), resolvePath: async () => root,
+            systemTools: { async resolve(request) { return { grantId: 'docker-fixture', toolId: request.toolId, displayName: 'Docker fixture', source: 'system', executablePath: '/docker', launch: { kind: 'binary', executablePath: '/docker' } }; } } });
+        const envPort = createDeploymentExecEnvPortForHost({ source, phase: 'runtime', signal: new AbortController().signal,
+            isCurrent: () => true, async prepare() { return { env: { HOME: root }, secretValues: [], refs: [], async recheck() {}, dispose() {} }; } });
+        const configBoundary = await createNativeConfigBoundary(root);
+        let dockerVersions = 0;
+        let dockerInfos = 0;
+        let composeVersions = 0;
+        let composeConfigs = 0;
+        let activated = false;
+        const io: ProjectNativeToolchainIo = {
+            async resolveTool() { return { executablePath: '/docker', version: 'fixture' }; },
+            async run(request) {
+                const args = request.args;
+                if (args[0] === 'version') { dockerVersions++; return { exitCode: 0, stdout: 'linux/amd64' }; }
+                if (args[0] === 'compose' && args[1] === 'version') { composeVersions++; return { exitCode: 0, stdout: '2.39.4' }; }
+                if (args[0] === 'info') { dockerInfos++; return { exitCode: 0, stdout: JSON.stringify({ ID: 'dedup-engine', OperatingSystem: 'Linux' }) }; }
+                if (args.includes('config')) { composeConfigs++; return configBoundary(request); }
+                if (args.includes('up')) { activated = true; return { exitCode: 0, stdout: '' }; }
+                if (args.includes('save')) {
+                    await writeFile(join(root, `${configDigest.slice(7)}.json`), config);
+                    await writeFile(join(root, 'manifest.json'), JSON.stringify([{ Config: `${configDigest.slice(7)}.json`, Layers: [] }]));
+                    await createTar({ file: args[args.indexOf('--output') + 1], cwd: root }, [`${configDigest.slice(7)}.json`, 'manifest.json']);
+                    return { exitCode: 0, stdout: '' };
+                }
+                if (args.includes('ps')) return { exitCode: 0, stdout: activated ? 'a'.repeat(64) : '' };
+                if (args.includes('inspect') && args.includes('container')) {
+                    return { exitCode: 0, stdout: JSON.stringify([{
+                        Id: 'a'.repeat(64), Image: manifestDigest,
+                        Config: { Labels: { 'com.docker.compose.project': `happier-${createHash('sha256').update('instance-dedup').digest('hex')}`,
+                            'com.docker.compose.service': 'web' } },
+                        State: { Status: 'running', ExitCode: 0 }, RestartCount: 0,
+                    }]) };
+                }
+                return { exitCode: 0, stdout: JSON.stringify([{ Id: manifestDigest }]) };
+            },
+        };
+        const makeProject = () => createNativeComposeLifecycle({ kind: 'environmentProject', exec, envPort, source,
+            files: ['compose.yaml'], services: ['web'], images, io, async settleNative() {} });
+        const freshProject = makeProject();
+        const staleProject = makeProject();
+        const modifiedProject = makeProject();
+        const foreignProject = makeProject();
+        try {
+            // 1. Fresh render immediately followed by activate runs render commands once total.
+            const freshRender = await freshProject.render();
+            expect({ dockerVersions, dockerInfos, composeVersions, composeConfigs }).toEqual({
+                dockerVersions: 1, dockerInfos: 1, composeVersions: 1, composeConfigs: 4,
+            });
+            const freshActivated = await machineNativeEffectAdmission.run(
+                { operation: { operationId: 'dedup-fresh', kind: 'deploy' }, keys: freshRender.keys },
+                context => freshProject.activate({ render: freshRender, context }),
+            );
+            expect(freshActivated.services).toEqual(['web']);
+            expect({ dockerVersions, dockerInfos, composeVersions, composeConfigs }).toEqual({
+                dockerVersions: 1, dockerInfos: 1, composeVersions: 1, composeConfigs: 7,
+            });
+
+            // 2. Foreign render from another instance is still refused without reusing anything.
+            await expect(machineNativeEffectAdmission.run(
+                { operation: { operationId: 'dedup-foreign', kind: 'deploy' }, keys: freshRender.keys },
+                context => foreignProject.activate({ render: freshRender, context }),
+            )).rejects.toMatchObject({ details: { reason: 'deployment_generation_unavailable' } });
+
+            // 3. Stale render (superseded by a second render on the same instance) still re-renders.
+            const firstStale = await staleProject.render();
+            await staleProject.render();
+            const beforeStaleActivate = { dockerVersions, dockerInfos, composeVersions, composeConfigs };
+            activated = false;
+            await machineNativeEffectAdmission.run(
+                { operation: { operationId: 'dedup-stale', kind: 'deploy' }, keys: firstStale.keys },
+                context => staleProject.activate({ render: firstStale, context }),
+            );
+            expect(dockerVersions - beforeStaleActivate.dockerVersions).toBe(1);
+            expect(dockerInfos - beforeStaleActivate.dockerInfos).toBe(1);
+            expect(composeVersions - beforeStaleActivate.composeVersions).toBe(1);
+            expect(composeConfigs - beforeStaleActivate.composeConfigs).toBe(7);
+
+            // 4. Modified compose file between render() and activate() falls back and refuses with deployment_input_changed.
+            const beforeModify = await modifiedProject.render();
+            await writeFile(join(root, 'compose.yaml'), JSON.stringify({
+                services: { web: { image: 'example/web:2', healthcheck: { disable: true } } },
+            }));
+            await expect(machineNativeEffectAdmission.run(
+                { operation: { operationId: 'dedup-modified', kind: 'deploy' }, keys: beforeModify.keys },
+                context => modifiedProject.activate({ render: beforeModify, context }),
+            )).rejects.toMatchObject({ details: { reason: 'deployment_input_changed' } });
+        } finally {
+            await Promise.all([freshProject.dispose(), staleProject.dispose(), modifiedProject.dispose(), foreignProject.dispose()]);
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('enforces single-use, signal abort, dispose, and expectedEngineId/nativeGeneration guards on render reuse', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-render-dedup-edges-'));
+        const source = { environmentId: 'env', environmentInstanceId: 'instance-dedup-edges', deploymentId: 'deploy', machineId: 'machine',
+            installationId: 'installation', rootPath: root, manifestFingerprint: 'manifest', async assertCurrent() {}, async commit() {}, async abort() {} };
+        const config = JSON.stringify({ os: 'linux', architecture: 'amd64', config: {} });
+        const configDigest = `sha256:${createHash('sha256').update(config).digest('hex')}`;
+        const manifestDigest = `sha256:${'d'.repeat(64)}`;
+        const images = [{ service: 'web', platform: 'linux/amd64', configDigest, manifestDigest }];
+        const model = { services: { web: { image: 'example/web:1', healthcheck: { disable: true } } } };
+        await writeFile(join(root, 'compose.yaml'), JSON.stringify(model));
+        const exec = createStablePluginExecService({ signal: new AbortController().signal,
+            isOccurrenceCurrent: () => true, resolveExecutable: async () => ({ command: '/docker' }), resolvePath: async () => root,
+            systemTools: { async resolve(request) { return { grantId: 'docker-fixture', toolId: request.toolId, displayName: 'Docker fixture', source: 'system', executablePath: '/docker', launch: { kind: 'binary', executablePath: '/docker' } }; } } });
+        const envPort = createDeploymentExecEnvPortForHost({ source, phase: 'runtime', signal: new AbortController().signal,
+            isCurrent: () => true, async prepare() { return { env: { HOME: root }, secretValues: [], refs: [], async recheck() {}, dispose() {} }; } });
+        const configBoundary = await createNativeConfigBoundary(root);
+        let dockerVersions = 0;
+        let dockerInfos = 0;
+        let composeVersions = 0;
+        let composeConfigs = 0;
+        let upCalls = 0;
+        let hasRunningContainer = false;
+        let restartCount = 0;
+        const io: ProjectNativeToolchainIo = {
+            async resolveTool() { return { executablePath: '/docker', version: 'fixture' }; },
+            async run(request) {
+                const args = request.args;
+                if (args[0] === 'version') { dockerVersions++; return { exitCode: 0, stdout: 'linux/amd64' }; }
+                if (args[0] === 'compose' && args[1] === 'version') { composeVersions++; return { exitCode: 0, stdout: '2.39.4' }; }
+                if (args[0] === 'info') { dockerInfos++; return { exitCode: 0, stdout: JSON.stringify({ ID: 'dedup-engine', OperatingSystem: 'Linux' }) }; }
+                if (args.includes('config')) { composeConfigs++; return configBoundary(request); }
+                if (args.includes('up')) { upCalls++; hasRunningContainer = true; return { exitCode: 0, stdout: '' }; }
+                if (args.includes('save')) {
+                    await writeFile(join(root, `${configDigest.slice(7)}.json`), config);
+                    await writeFile(join(root, 'manifest.json'), JSON.stringify([{ Config: `${configDigest.slice(7)}.json`, Layers: [] }]));
+                    await createTar({ file: args[args.indexOf('--output') + 1], cwd: root }, [`${configDigest.slice(7)}.json`, 'manifest.json']);
+                    return { exitCode: 0, stdout: '' };
+                }
+                if (args.includes('ps')) return { exitCode: 0, stdout: hasRunningContainer ? 'a'.repeat(64) : '' };
+                if (args.includes('inspect') && args.includes('container')) {
+                    return { exitCode: 0, stdout: JSON.stringify([{
+                        Id: 'a'.repeat(64), Image: manifestDigest,
+                        Config: { Labels: { 'com.docker.compose.project': `happier-${createHash('sha256').update('instance-dedup-edges').digest('hex')}`,
+                            'com.docker.compose.service': 'web' } },
+                        State: { Status: 'running', ExitCode: 0 }, RestartCount: restartCount,
+                    }]) };
+                }
+                return { exitCode: 0, stdout: JSON.stringify([{ Id: manifestDigest }]) };
+            },
+        };
+        const makeProject = (expectedEngineId?: string) => createNativeComposeLifecycle({ kind: 'environmentProject', exec, envPort, source,
+            files: ['compose.yaml'], services: ['web'], images, io, async settleNative() {},
+            ...(expectedEngineId ? { expectedEngineId } : {}) });
+        const abortedProject = makeProject();
+        const disposedProject = makeProject();
+        const repeatedProject = makeProject();
+        const generationProject = makeProject('dedup-engine');
+        try {
+            // 1. Aborted signal rejects before activation without running up.
+            const abortedRender = await abortedProject.render();
+            const controller = new AbortController();
+            controller.abort();
+            await expect(machineNativeEffectAdmission.run(
+                { operation: { operationId: 'dedup-aborted', kind: 'deploy' }, keys: abortedRender.keys },
+                context => abortedProject.activate({ render: abortedRender, context, signal: controller.signal }),
+            )).rejects.toMatchObject({ details: { reason: 'deployment_source_unavailable' } });
+            expect(upCalls).toBe(0);
+
+            // 2. dispose() before activate() rejects without reusing the capture or running up.
+            const disposedRender = await disposedProject.render();
+            await disposedProject.dispose();
+            await expect(machineNativeEffectAdmission.run(
+                { operation: { operationId: 'dedup-disposed', kind: 'deploy' }, keys: disposedRender.keys },
+                context => disposedProject.activate({ render: disposedRender, context }),
+            )).rejects.toMatchObject({ details: { reason: 'deployment_source_unavailable' } });
+            expect(upCalls).toBe(0);
+
+            // 3. Single-use reuse: prepareRuntimeImages consumes the fresh capture; a subsequent activate re-renders,
+            // and a repeated activate after activation is refused.
+            const repeatedRender = await repeatedProject.render();
+            const afterRepeatedRender = { dockerVersions, dockerInfos, composeVersions, composeConfigs };
+            await machineNativeEffectAdmission.run(
+                { operation: { operationId: 'dedup-prepare-then-activate', kind: 'deploy' }, keys: repeatedRender.keys },
+                async context => {
+                    await repeatedProject.prepareRuntimeImages({ render: repeatedRender, context });
+                    expect({ dockerVersions, dockerInfos, composeVersions, composeConfigs }).toEqual(afterRepeatedRender);
+                    await repeatedProject.activate({ render: repeatedRender, context });
+                    expect(dockerVersions - afterRepeatedRender.dockerVersions).toBe(1);
+                    expect(dockerInfos - afterRepeatedRender.dockerInfos).toBe(1);
+                    expect(composeVersions - afterRepeatedRender.composeVersions).toBe(1);
+                    expect(composeConfigs - afterRepeatedRender.composeConfigs).toBeGreaterThanOrEqual(4);
+                    await expect(repeatedProject.activate({ render: repeatedRender, context }))
+                        .rejects.toMatchObject({ details: { reason: 'deployment_generation_unavailable' } });
+                },
+            );
+
+            // 4. expectedEngineId disables reuse so a nativeGeneration restart between render() and activate() fails closed.
+            hasRunningContainer = true;
+            restartCount = 0;
+            const generationRender = await generationProject.render();
+            restartCount = 1;
+            const beforeGenerationActivate = { dockerVersions, dockerInfos, composeVersions, composeConfigs };
+            await expect(machineNativeEffectAdmission.run(
+                { operation: { operationId: 'dedup-generation-changed', kind: 'deploy' }, keys: generationRender.keys },
+                context => generationProject.activate({ render: generationRender, context }),
+            )).rejects.toMatchObject({ details: { reason: 'deployment_input_changed' } });
+            expect(dockerVersions - beforeGenerationActivate.dockerVersions).toBe(1);
+            expect(dockerInfos - beforeGenerationActivate.dockerInfos).toBe(1);
+            expect(composeVersions - beforeGenerationActivate.composeVersions).toBe(1);
+            expect(composeConfigs - beforeGenerationActivate.composeConfigs).toBe(4);
+        } finally {
+            await Promise.all([abortedProject.dispose(), disposedProject.dispose(), repeatedProject.dispose(), generationProject.dispose()]);
+            await rm(root, { recursive: true, force: true });
+        }
     });
 });

@@ -67,6 +67,7 @@ import { createDaemonHostResourceRead } from '@/rpc/handlers/daemonHostResourceR
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { PluginAvailabilityIntentReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { callExactMachineRpc, readMachineRpcRequestDisposition } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
@@ -576,7 +577,8 @@ describe('installed deployment storage and target composition', () => {
         } });
     });
 
-    it.each(['plain', 'e2ee'] as const)('projects failure and cancellation facts from %s content without reopening metadata', async mode => {
+    it.each([['plain', 'native'], ['e2ee', 'native'], ['plain', 'account'], ['e2ee', 'account']] as const)(
+        'projects failure and cancellation facts from %s content through the %s reader without reopening metadata', async (mode, entry) => {
         const receipt = createDeploymentReceiptDetailV1();
         receipt.content.failure = { phase: 'build', code: 'build_failed',
             failureCause: { phase: 'deployment.native.build.build_failed', errorClass: 'Error',
@@ -595,6 +597,8 @@ describe('installed deployment storage and target composition', () => {
         vi.spyOn(axios, 'get').mockImplementation(async url => {
             const path = new URL(url).pathname;
             if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
+            if (path === '/v1/account/encryption/currentness') return { status: 200,
+                data: createAccountEncryptionCurrentnessFixture({ mode }) };
             expect(path).toBe(`/v1/artifacts/${receipt.deployment.contentArtifactId}`);
             contentReads++;
             if (!available) return { status: 404, data: {} };
@@ -610,13 +614,22 @@ describe('installed deployment storage and target composition', () => {
             expect(new URL(request.url!).searchParams.has('projection')).toBe(false);
             return { status: 200, data: { ok: true, deployment, cancellable: false } };
         });
-        const deps = createDaemonDeploymentActionDeps({ credentials, serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: 'machine-a',
+        const native = createDaemonDeploymentActionDeps({ credentials, serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: 'machine-a',
             resolveRequesterIdentity: resolveOwnerRequesterIdentity,
             runtime: { async acquire() { throw new Error('Receipt read cannot acquire deployment runtime'); } } });
+        // SDK background services use this Account reader; private receipt
+        // projections must agree with the Machine ingress's native reader.
+        const deps = entry === 'native' ? native : createCliActionDeps({ token, credentials,
+            sessionId: 'receipt-session', mode: 'plain', ctx: null,
+            serverId: 'home', serverHttpBaseUrl: 'https://home.test' });
         const input = { serverId: 'home', environmentId: receipt.deployment.environmentId, deploymentId: receipt.deployment.id };
         await expect(deps.deploymentAction('deployments.receipts.get', input, {})).resolves.toEqual({ ok: true, deployment, cancellable: false });
         expect(contentReads).toBe(0);
         deployment = { ...deployment, state: 'failed' };
+        await expect(deps.deploymentAction('deployments.receipts.get', input, {})).resolves.toMatchObject({
+            ok: true, failureSummary: { phase: 'build', code: 'build_failed',
+                requiredFact: 'verified_root_requester', remedy: 'retry_original_request' },
+        });
         const source = receipt.content.sourceIntent;
         if (source.kind !== 'repository') throw new Error('Expected repository receipt fixture');
         const failed = DeploymentReceiptGetResultV1Schema.parse(await deps.deploymentAction('deployments.receipts.get',
@@ -628,8 +641,8 @@ describe('installed deployment storage and target composition', () => {
             failure: receipt.content.failure,
         } });
         expect(JSON.stringify(failed)).not.toContain('sourceIntent');
-        expect(contentReads).toBe(1);
-        expect(metadata).toHaveBeenCalledTimes(2);
+        expect(contentReads).toBe(2);
+        expect(metadata).toHaveBeenCalledTimes(3);
         deployment = { ...deployment, state: 'running' };
         content = { ...receipt.content, machineResults: receipt.content.machineResults.map(result => ({ ...result,
             activation: 'pending', incumbentStopped: true })) };
@@ -639,8 +652,8 @@ describe('installed deployment storage and target composition', () => {
         content = { ...receipt.content, machineResults: receipt.content.machineResults.map(result => ({ ...result,
             activation: 'pending', incumbentStopped: false })) };
         await expect(deps.deploymentAction('deployments.receipts.get', input, {})).resolves.not.toHaveProperty('cancellationConsequence');
-        expect(contentReads).toBe(3);
-        expect(metadata).toHaveBeenCalledTimes(4);
+        expect(contentReads).toBe(4);
+        expect(metadata).toHaveBeenCalledTimes(5);
         deployment = { ...deployment, state: 'failed' };
         content = { ...receipt.content, failure: { phase: 'send', code: 'plugin_action_execution_failed' } };
         await expect(deps.deploymentAction('deployments.receipts.get', input, {}))
@@ -658,7 +671,7 @@ describe('installed deployment storage and target composition', () => {
         deployment = { ...deployment, environmentId: 'another-environment' };
         await expect(deps.deploymentAction('deployments.receipts.get', input, {}))
             .resolves.toMatchObject({ ok: false, errorCode: 'target_mismatch' });
-        expect(contentReads).toBe(7);
+        expect(contentReads).toBe(8);
     });
     it('uses signed PAT HTTP authority for keyless health, logs and detach while retaining content custody', async () => {
         const homeDir = await mkdtemp(join(tmpdir(), 'happier-keyless-deployment-'));
@@ -3186,6 +3199,14 @@ describe('installed deployment storage and target composition', () => {
                     expect(module.readObservationCount()).toBe(2); // Direct Action + finite Resource read, none per followed page.
                     expect(module.readRuntimeWatchCounts()).toEqual({ opened: 1, disposed: 1 });
                 } finally { watches.retire(); }
+                // RECEIPT-SETTLE-1115: a compact platform log Resource names no Machine; the answering Machine serves it,
+                // and an explicit selector for another Machine still refuses before execution.
+                const compact = { ...reference, input: { serverId: 'home', environmentId: receipt.environmentId,
+                    deploymentId: receipt.id, kind: 'runtime' as const } };
+                await expect(hostRead.read(compact, 'machine-a', resourceContext)).resolves.toMatchObject({ value: {
+                    kind: 'page', page: { sourceRevision: 'existing-provider-deployment', text: 'Runtime ready\n' } } });
+                await expect(hostRead.read({ ...reference, input: { ...reference.input, machineId: 'machine-b' } }, 'machine-a',
+                    resourceContext)).rejects.toMatchObject({ code: 'machine_target_mismatch' });
                 expect(nativeReads).toBe(0);
                 expect(transitionWrites).toBe(0);
                 return;
@@ -5658,7 +5679,7 @@ describe('installed deployment storage and target composition', () => {
             }
             if (storedPreparation || selection.startsWith('machine Use')) {
                 if (teamReceiptHistory) {
-                    environment.environment.capabilities = { role: 'deployer', read: true, deploy: true,
+                    environment.environment.capabilities = { role: 'deployer', read: true, deploy: true, editData: false,
                         manage: false, manageBindings: false, manageTargets: false, delete: false };
                 }
                 const document = JSON.stringify({ services: { app: { image: image.registryReference,
@@ -6709,5 +6730,157 @@ describe('installed deployment storage and target composition', () => {
         }, context: ownerContext })).resolves.toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
         expect(acquisitions).toBe(0);
         expect(writes).not.toHaveBeenCalled();
+    });
+
+    it('skips redundant target.review on approvedActionReplay when nativeCandidate.ownServer is already sealed', async () => {
+        const environment = createDeploymentEnvironmentDetailV1();
+        environment.environment.owner = { kind: 'account', accountId: 'owner' };
+        const link = environment.targetLinks[0].targetLink;
+        delete link.activeDeploymentId;
+        const receipt = createDeploymentReceiptDetailV1();
+        receipt.content = { ...receipt.content, ownServer: { approvedInputBasis: OwnServerDeploymentInputBasisV1Schema.parse({
+            v: 1, environmentId: environment.environment.id, environmentRevision: environment.environment.revision,
+            targetLinkId: link.id, targetLinkRevision: link.revision, sourceIntent: receipt.content.sourceIntent,
+            manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'replay-test', toolVersion: '2.40.1',
+            services: ['app'], profiles: [], bindings: [], images: receipt.content.images,
+            ownServer: environment.content.ownServer, members: link.members.map(({ machineId, installationId }) => ({ machineId, installationId })),
+        }) } };
+        const documents = new Map<string, Record<string, unknown>>();
+        const put = (id: string, artifactKind: string, content: unknown) => documents.set(id, {
+            id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
+            encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            header: encodePlainArtifactStoredContent({ kind: artifactKind, title: 'Replay' }),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(content) }),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        });
+        put(environment.environment.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, environment.content);
+        put(link.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, {});
+        put(receipt.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, receipt.content);
+        const handleGet = async (url: string) => {
+            const pathname = new URL(url, 'https://home.test').pathname;
+            if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+            if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+            if (pathname === `/v1/deployments/environments/${environment.environment.id}`) {
+                return { status: 200, data: { ok: true, environment: environment.environment, secretScope: environment.secretScope, targetLinks: environment.targetLinks.map(item => item.targetLink) } };
+            }
+            const artifactId = pathname.startsWith('/v1/artifacts/') ? pathname.slice('/v1/artifacts/'.length) : undefined;
+            if (artifactId && documents.has(artifactId)) return { status: 200, data: documents.get(artifactId) };
+            throw new Error(`Unexpected HTTP read: ${url}`);
+        };
+        vi.spyOn(axios, 'get').mockImplementation(async url => handleGet(url));
+        vi.spyOn(axios, 'request').mockImplementation(async config => {
+            const method = String(config.method ?? 'GET').toUpperCase();
+            const url = String(config.url ?? '');
+            const pathname = new URL(url, 'https://home.test').pathname;
+            if (method === 'GET') return handleGet(url);
+            if (method === 'POST' && pathname === '/v1/artifacts/batch') {
+                const ids = Array.isArray((config.data as { ids?: unknown })?.ids) ? (config.data as { ids: string[] }).ids : [];
+                return { status: 200, data: { items: ids.map(id => documents.get(id)).filter(Boolean) } };
+            }
+            throw new Error(`Unexpected HTTP request: ${method} ${url}`);
+        });
+        const writes = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            if (url.endsWith('/v1/artifacts/batch')) {
+                const ids = Array.isArray((body as { ids?: unknown })?.ids) ? (body as { ids: string[] }).ids : [];
+                return { status: 200, data: { items: ids.map(id => documents.get(id)).filter(Boolean) } };
+            }
+            throw new Error(`Unexpected HTTP write: ${url}`);
+        });
+        let acquisitions = 0;
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+        const deps = createDaemonDeploymentActionDeps({
+            credentials: { token, encryption: null },
+            serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: 'machine-a',
+            runtime: { async acquire() { acquisitions++; throw new Error('Approved replay must not re-run target.review'); } },
+        });
+        const input = {
+            serverId: 'home', environmentId: environment.environment.id, expectedRevision: environment.environment.revision,
+            targetLinkId: link.id, expectedTargetLinkRevision: link.revision, requestKey: 'replay-request',
+            contentArtifactId: receipt.deployment.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1,
+        };
+        const carriedReview = { environment: { id: environment.environment.id, name: environment.content.name } };
+        await expect(deps.prepareDeploymentAction({
+            actionId: 'deployments.deploy', input,
+            context: { ...ownerContext, approvedActionReplay: { artifactId: 'approval-1', deploymentReview: carriedReview } },
+        })).resolves.toEqual({ input, preview: carriedReview });
+        expect(acquisitions).toBe(0);
+
+        // Omitting deploymentReview must fall through to target.review instead of fabricating `{}`.
+        await expect(deps.prepareDeploymentAction({
+            actionId: 'deployments.deploy', input,
+            context: { ...ownerContext, approvedActionReplay: { artifactId: 'approval-1' } },
+        })).resolves.toMatchObject({ ok: false });
+        expect(acquisitions).toBe(1);
+
+        // Mismatched deploymentRolloutIdentity.actionId must fall through to target.review.
+        await expect(deps.prepareDeploymentAction({
+            actionId: 'deployments.deploy', input,
+            context: {
+                ...ownerContext,
+                approvedActionReplay: {
+                    artifactId: 'approval-1',
+                    deploymentReview: carriedReview,
+                    deploymentRolloutIdentity: { actionId: 'deployments.rollback', input: {} },
+                },
+            },
+        })).resolves.toMatchObject({ ok: false });
+        expect(acquisitions).toBe(2);
+
+        // Stale expectedRevision or expectedTargetLinkRevision must fail closed with deployment_conflict.
+        await expect(deps.prepareDeploymentAction({
+            actionId: 'deployments.deploy',
+            input: { ...input, expectedRevision: environment.environment.revision + 1 },
+            context: { ...ownerContext, approvedActionReplay: { artifactId: 'approval-1', deploymentReview: carriedReview } },
+        })).resolves.toMatchObject({
+            ok: false, errorCode: 'deployment_conflict', effectAttempted: false,
+            details: {
+                serverId: 'home', environmentId: environment.environment.id, targetLinkId: link.id,
+                requiredFact: 'currentEnvironmentRevision', currentEnvironmentRevision: environment.environment.revision,
+                remedy: expect.any(String),
+            },
+        });
+        await expect(deps.prepareDeploymentAction({
+            actionId: 'deployments.deploy',
+            input: { ...input, expectedTargetLinkRevision: link.revision + 1 },
+            context: { ...ownerContext, approvedActionReplay: { artifactId: 'approval-1', deploymentReview: carriedReview } },
+        })).resolves.toMatchObject({
+            ok: false, errorCode: 'deployment_conflict', effectAttempted: false,
+            details: {
+                serverId: 'home', environmentId: environment.environment.id, targetLinkId: link.id,
+                requiredFact: 'currentEnvironmentRevision', currentEnvironmentRevision: environment.environment.revision,
+                remedy: expect.any(String),
+            },
+        });
+        expect(acquisitions).toBe(2);
+
+        // Non-member host.machineId must be refused by admitOwnServerDeploymentTargetLink.
+        let nonMemberAcquisitions = 0;
+        const nonMemberDeps = createDaemonDeploymentActionDeps({
+            credentials: { token, encryption: null },
+            serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: 'machine-other',
+            runtime: { async acquire() { nonMemberAcquisitions++; throw new Error('Non-member host must be refused before target.review'); } },
+        });
+        await expect(nonMemberDeps.prepareDeploymentAction({
+            actionId: 'deployments.deploy', input,
+            context: { ...ownerContext, approvedActionReplay: { artifactId: 'approval-1', deploymentReview: carriedReview } },
+        })).resolves.toMatchObject({ ok: false, errorCode: 'action_forbidden' });
+        expect(nonMemberAcquisitions).toBe(0);
+
+        // Mismatched approvedInputBasis must fall through to target.review.
+        put(receipt.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, {
+            ...receipt.content,
+            ownServer: {
+                approvedInputBasis: OwnServerDeploymentInputBasisV1Schema.parse({
+                    ...receipt.content.ownServer!.approvedInputBasis,
+                    environmentId: 'environment-other',
+                }),
+            },
+        });
+        await expect(deps.prepareDeploymentAction({
+            actionId: 'deployments.deploy', input,
+            context: { ...ownerContext, approvedActionReplay: { artifactId: 'approval-1', deploymentReview: carriedReview } },
+        })).resolves.toMatchObject({ ok: false });
+        expect(acquisitions).toBe(3);
+        expect(writes.mock.calls.filter(([url]) => !String(url).endsWith('/v1/artifacts/batch'))).toEqual([]);
     });
 });

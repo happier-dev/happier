@@ -969,6 +969,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         localImages: ReadonlyMap<string, Readonly<{ reference: string; config: Record<string, unknown> }>>;
         prepared?: Readonly<{ render: NativeComposeProjectRender; context: MachineNativeEffectContext }> };
     const renderedCaptures = new WeakMap<NativeResticCommandInput['render'], RenderCapture>();
+    let lastRendered: NativeComposeProjectRender | undefined;
     let root: string | undefined;
     let closed = false;
     let activation: NativeComposeActivatedProject | undefined;
@@ -1270,6 +1271,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
     const render = async (options?: Parameters<NativeComposeEnvironmentProject['render']>[0],
         previous?: NativeComposeProjectRender): Promise<NativeComposeProjectRender> => {
         const signal = options?.signal;
+        lastRendered = undefined;
         await assertCurrent(signal);
         runtimePlatform = normalizeNativeComposePlatform((await run(['version', '--format', '{{.Server.Os}}/{{.Server.Arch}}'], signal)).stdout.trim());
         if (!/^[a-z0-9]+\/[a-z0-9_]+(?:\/[a-zA-Z0-9_.-]+)?$/u.test(runtimePlatform)) return nativeRefusal('deployment_platform_unavailable');
@@ -1425,6 +1427,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
             if (options?.purpose === 'serviceCommand') assertCandidateServiceSupported(model, result, options.service);
             renderedCaptures.set(result, { model, unresolvedModel: structuredClone(normalized), composeArgs, identity, localImages, telemetryProjection,
                 ...(options?.purpose === 'serviceCommand' ? { commandService: options.service } : {}) });
+            lastRendered = result;
             return result;
         } finally { await actualLaunch.release(); }
     };
@@ -1452,12 +1455,33 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         if (rendered.sharedData?.seeds.some(seed => seed.services.includes(service)))
             return candidateRefusal('candidate_shared_data_not_prepared');
     };
+    const canReuseRenderedCapture = async (rendered: NativeComposeProjectRender, signal?: AbortSignal) => {
+        if (rendered !== lastRendered) return false;
+        lastRendered = undefined;
+        if (input.expectedEngineId !== undefined) return false;
+        await assertCurrent(signal);
+        if (input.railpack) return true;
+        if (rendered.basis.configInputDigests.length !== files.length) return false;
+        for (let index = 0; index < files.length; index++) {
+            const file = files[index]!;
+            const expected = rendered.basis.configInputDigests[index];
+            if (!expected || expected.path !== file) return false;
+            const bytes = await readNativeComposeSourceBytes(input.source.rootPath, file);
+            const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+            if (digest !== expected.digest) return false;
+        }
+        assertOpen(signal);
+        return true;
+    };
     const prepareRuntimeRender = async (request: Parameters<NativeComposeEnvironmentProject['activate']>[0]) => {
         if (activation || !renderedCaptures.has(request.render)) return nativeRefusal('deployment_generation_unavailable');
         const service = renderedCaptures.get(request.render)!.commandService;
-        const current = await render(service === undefined ? (request.signal ? { signal: request.signal } : undefined)
-            : { purpose: 'serviceCommand', service, ...(request.signal ? { signal: request.signal } : {}) }, request.render);
-        if (JSON.stringify(current.basis) !== JSON.stringify(request.render.basis)) return nativeRefusal('deployment_input_changed');
+        const reused = await canReuseRenderedCapture(request.render, request.signal);
+        const current = reused
+            ? request.render
+            : await render(service === undefined ? (request.signal ? { signal: request.signal } : undefined)
+                : { purpose: 'serviceCommand', service, ...(request.signal ? { signal: request.signal } : {}) }, request.render);
+        if (!reused && JSON.stringify(current.basis) !== JSON.stringify(request.render.basis)) return nativeRefusal('deployment_input_changed');
         const authority = { context: request.context };
         const capture = renderedCaptures.get(current)!;
         const { identity } = capture;
@@ -2107,6 +2131,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         async dispose() {
             if (closed) return;
             closed = true;
+            lastRendered = undefined;
             if (activation) await activation.dispose();
             else await removeDirectory();
         },

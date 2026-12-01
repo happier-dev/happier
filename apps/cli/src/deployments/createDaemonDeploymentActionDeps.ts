@@ -132,7 +132,8 @@ import { createOwnServerDeploymentTargetForHost, type OwnServerDeploymentRuntime
     type OwnServerDeploymentTransition, type OwnServerDeploymentTargetHostInput,
     type OwnServerDeploymentReview, type OwnServerDeploymentReviewRequest } from './targets/ownServer/ownServerDeploymentTarget';
 import { DEFAULT_OWN_SERVER_DEPLOYMENT_ON_FAILURE, prepareOwnServerDeploymentCandidate } from './targets/ownServer/prepareCandidate';
-import { requireOwnServerDeploymentBuildMachine } from './targets/ownServer/ownServerTargetAdmission';
+import { admitOwnServerDeploymentTargetLink, requireOwnServerDeploymentBuildMachine } from './targets/ownServer/ownServerTargetAdmission';
+import { normalizeNativeComposePlatform } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
 import { assertReviewedDeploymentSource } from './reviewedSource';
 import { createDaemonDeploymentChildExecutor, readDeploymentChildResult as readChildResult } from './deploymentChild';
 import { projectDeploymentTransitionOutcomeUnknownForHost, projectDeploymentTransitionResultForHost } from './deploymentTransitionResult';
@@ -2920,6 +2921,53 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         authorizationHeaders: candidateArtifactAuthorization(request.context) } }));
                     effectInput = { ...effectInput, contentArtifactId: effective.artifactId,
                         contentHeaderVersion: effective.revision.headerVersion, contentBodyVersion: effective.revision.bodyVersion };
+                }
+                if (replayingDeployment && nativeCandidate.ownServer) {
+                    if (!reviewedReentry && (environment.environment.revision !== request.input.expectedRevision
+                        || selectedLink.revision !== request.input.expectedTargetLinkRevision)) {
+                        const conflict = failure('deployment_conflict', new Error('deployment_conflict'));
+                        return { ...conflict, effectAttempted: false,
+                            details: { serverId: host.serverId, environmentId: request.input.environmentId,
+                                targetLinkId: request.input.targetLinkId, requiredFact: 'currentEnvironmentRevision',
+                                currentEnvironmentRevision: environment.environment.revision,
+                                remedy: 'Review again against the current Environment revision before approving the deployment.' } };
+                    }
+                    admitOwnServerDeploymentTargetLink(selectedLink, host.machineId, environment.environment.controllerMachineId);
+                    const replay = request.context.approvedActionReplay;
+                    const basis = nativeCandidate.ownServer.approvedInputBasis;
+                    const effectiveEnvironmentContent = candidateEnvironmentContent ?? environment.content;
+                    const expectedBuildMachineId = environment.environment.buildMachineId
+                        ?? (request.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 ? environment.environment.controllerMachineId : undefined);
+                    const carriedReview = replay?.deploymentReview;
+                    const reviewRecord = isRecord(carriedReview) ? carriedReview : null;
+                    const matchesCarriedReview = carriedReview !== undefined
+                        && (promotionReview
+                            ? reviewRecord !== null && 'deployment' in reviewRecord
+                                && isDeepStrictEqual(reviewRecord.promotion, normalizeStrictJsonValue(promotionReview))
+                            : request.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1
+                                ? reviewRecord !== null && reviewRecord.rollbackData === ('restoreBackupId' in request.input && request.input.restoreBackupId ? 'restoreBackup' : 'keep')
+                                : true);
+                    const matchesBasis = basis.environmentId === environment.environment.id
+                        && basis.environmentRevision === request.input.expectedRevision
+                        && basis.targetLinkId === selectedLink.id
+                        && basis.targetLinkRevision === selectedLink.revision
+                        && isDeepStrictEqual(basis.sourceIntent, content.sourceIntent)
+                        && isDeepStrictEqual(basis.images, content.images)
+                        && isDeepStrictEqual(basis.bindings, effectiveEnvironmentContent.bindings)
+                        && isDeepStrictEqual(basis.ownServer, effectiveEnvironmentContent.ownServer)
+                        && isDeepStrictEqual(basis.members, selectedLink.members.map(({ machineId, installationId }) => ({ machineId, installationId })))
+                        && isDeepStrictEqual(content.machines, selectedLink.machines)
+                        && content.buildMachineId === expectedBuildMachineId
+                        && (!content.services || basis.services.every(service => content.services!.includes(service)))
+                        && (!usesCapturedPromotionSource(request.actionId, environment.environment.protection)
+                            || (basis.servicePlatforms !== undefined
+                                && basis.servicePlatforms.every(pair => content.images.some(image => image.service === pair.service
+                                    && normalizeNativeComposePlatform(image.platform) === normalizeNativeComposePlatform(pair.platform)))));
+                    if (typeof replay?.artifactId === 'string' && replay.artifactId.length > 0
+                        && (replay.deploymentRolloutIdentity === undefined || replay.deploymentRolloutIdentity.actionId === request.actionId)
+                        && matchesCarriedReview && matchesBasis) {
+                        return { input: effectInput, preview: carriedReview };
+                    }
                 }
                 const reviewed = await target.review({ ...request, input: effectInput, content, environment,
                     ...(candidateEnvironmentContent ? { candidateEnvironmentContent } : {}) });
