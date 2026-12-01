@@ -15,7 +15,7 @@ import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useListPresentation } from '@/components/ui/lists/listPresentation';
-import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
+import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -308,9 +308,9 @@ function NotifyOnceRow(props: Readonly<{
 }
 
 const styles = StyleSheet.create((theme) => ({
-    // The divider stands on the rows' edges, like the hairlines between them.
-    divider: { marginHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx, marginVertical: theme.space.s4 },
-    links: { gap: theme.space.s4, paddingTop: theme.space.s4 },
+    // The divider stands on the panel's one text edge (the menu rows'), with the same pause above and below it.
+    divider: { marginHorizontal: MENU_ROW_METRICS.paddingHorizontalPx, marginVertical: theme.space.s8 },
+    links: { gap: theme.space.s4, paddingTop: theme.space.s8 },
     note: {
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,

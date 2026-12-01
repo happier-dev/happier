@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
+import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
 import { ModalCardHeader } from '@/modal/components/card';
@@ -64,6 +65,8 @@ export function FollowEditorPanel(
             edgeFades={{ top: true, bottom: true }}
             header={
               <ModalCardHeader
+                // A floating panel's header, rows, links and footer share the menu's one text edge (D8).
+                inset="menu"
                 leading={props.mark}
                 title={props.title}
                 subtitle={props.subtitle}
@@ -90,9 +93,9 @@ export function FollowEditorPanel(
 
 const styles = StyleSheet.create((theme) => ({
   body: { paddingBottom: theme.space.s8 },
-  // The dialogs' footer inset (`ModalCardFrame`), so the actions sit where a dialog's do.
+  // On the panel's one text edge (the menu's), so the footer's first action starts under the header and the rows.
   footer: {
-    paddingHorizontal: theme.space.s16,
+    paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx,
     paddingVertical: theme.space.s12,
   },
 }));

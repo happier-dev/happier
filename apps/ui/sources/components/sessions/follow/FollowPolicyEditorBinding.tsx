@@ -3,7 +3,11 @@ import { FollowPolicyEditor, type FollowPolicyEditorDelivery, type FollowPolicyE
 import type { FollowPolicyEditorEditV1, FollowPolicyEditorModelV1 } from '@happier-dev/protocol/sessions/follow/followPolicyEditorV1';
 import type { FollowEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 
+import { HappierColumnEdgeContext } from '@happier-dev/plugin-ui/presentation';
+
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
+import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useListPresentation } from '@/components/ui/lists/listPresentation';
 
@@ -41,12 +45,18 @@ export function FollowPolicyEditorBinding(props: Readonly<{
 /**
  * The shared level editor where its host mounts it. On a page the scope sits outside the bare section, so the
  * public sections take the column's own inset once. A popover has no column edge: there the public sections draw
- * their own inset, level with the sheets and the footer, and a bare section around them would inset them twice.
+ * their own inset on the panel's one text edge (the menu's, D8), level with its header, rows and footer, and a
+ * bare section around them would inset them twice.
  * Personal Follow and Session sources place the editor through this one wrapper.
  */
 export function FollowPolicySection(props: Readonly<{ children: React.ReactNode }>) {
     const onPage = useListPresentation() === 'page';
     return <CoreCollectionScope>
-        {onPage ? <ItemGroup surface="none">{props.children}</ItemGroup> : props.children}
+        {onPage ? <ItemGroup surface="none">{props.children}</ItemGroup> : (
+            <HappierColumnEdgeContext.Provider value={FLOATING_PANEL_DRAWN_EDGE_PX}>{props.children}</HappierColumnEdgeContext.Provider>
+        )}
     </CoreCollectionScope>;
 }
+
+/** The part of a page row's inset a floating panel's narrower text edge (the menu's) already accounts for. */
+const FLOATING_PANEL_DRAWN_EDGE_PX = PAGE_LIST_METRICS.rowPaddingHorizontalPx - MENU_ROW_METRICS.paddingHorizontalPx;
