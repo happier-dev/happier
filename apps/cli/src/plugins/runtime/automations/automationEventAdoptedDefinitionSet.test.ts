@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { runCheckpointedPluginEventObserverV1, type BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import type { HostEventEnvelope } from '@happier-dev/plugin-sdk/events';
-import { admitCheckpointedPluginEventObservationV1 } from '@happier-dev/plugin-sdk/events';
+import {
+  admitCheckpointedPluginEventObservationForSourcesV1,
+  admitCheckpointedPluginEventObservationV1,
+} from '@happier-dev/plugin-sdk/events';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { AutomationEventSourcesListInputV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import {
@@ -346,6 +349,89 @@ describe('createAutomationEventAdoptedDefinitionSetV1', () => {
     expect(owner.readPublicProjection({ definitions: [stored[1]!] })).toMatchObject({
       kind: 'available', definitions: [{ triggerId: stored[1]!.triggerId }],
     });
+  });
+
+  it('serves an exact pair of sourceInstanceIds in one revision-stable query without duplicates and skips payload build when empty', async () => {
+    const stored = [storedDefinition(1), storedDefinition(2), storedDefinition(3)];
+    const sourceByTrigger = new Map([
+      [stored[0]!.triggerId, 'machine-wide'],
+      [stored[1]!.triggerId, 'database-exact'],
+      [stored[2]!.triggerId, 'other-database'],
+    ]);
+    const owner = createAutomationEventAdoptedDefinitionSetV1({
+      caller, transport: { kind: 'checkpointedPull' }, occurrenceSignal: new AbortController().signal,
+      isOccurrenceCurrent: () => true, revalidateCallerMaterialization: async () => true,
+      resolveAccountEncryption: async () => PLAIN_ACCOUNT_ENCRYPTION,
+      readStoredDefinitions: async () => page('7', stored, null),
+      projectStoredDefinition: async ({ storedDefinition: definition }) => {
+        const projected = projectStoredDefinition(definition);
+        return projected === null ? null : {
+          ...projected,
+          sourceInstanceId: sourceByTrigger.get(definition.triggerId) ?? projected.sourceInstanceId,
+        };
+      },
+    });
+    await owner.refresh();
+
+    let listCalls = 0;
+    let buildCalls = 0;
+    const admitted: unknown[] = [];
+    const context = {
+      signal: new AbortController().signal,
+      services: {
+        actions: {
+          async execute(id: string, input: unknown) {
+            if (id === 'automation.event.sources.list') {
+              listCalls += 1;
+              return await owner.listPublicProjection({
+                accountId: 'account-1',
+                input: AutomationEventSourcesListInputV1Schema.parse(input),
+              });
+            }
+            if (id === 'automation.event.admit') {
+              admitted.push(input);
+              const parsed = input as { definitions: unknown[] };
+              return { results: parsed.definitions.map(() => ({ kind: 'observed', checkpointSafe: true })) };
+            }
+            return {};
+          },
+        },
+      },
+    } as unknown as PluginInvocationContext;
+
+    const emptyResult = await admitCheckpointedPluginEventObservationForSourcesV1({
+      eventRef: stored[0]!.eventRef,
+      sourceInstanceIds: ['unarmed-machine', 'unarmed-database'],
+      sourceContractVersion: 1,
+      buildObservation: () => {
+        buildCalls += 1;
+        return { occurrenceId: 'empty', occurredAt: 1, observationReceivedAt: 1, observedDelta: 1, payload: {} };
+      },
+    }, context);
+    expect(emptyResult).toEqual({ kind: 'checkpointSafe' });
+    expect({ listCalls, buildCalls, admitted: admitted.length }).toEqual({ listCalls: 1, buildCalls: 0, admitted: 0 });
+
+    const matchedResult = await admitCheckpointedPluginEventObservationForSourcesV1({
+      eventRef: stored[0]!.eventRef,
+      sourceInstanceIds: ['machine-wide', 'database-exact', 'machine-wide'],
+      sourceContractVersion: 1,
+      buildObservation: () => {
+        buildCalls += 1;
+        return { occurrenceId: 'matched', occurredAt: 2, observationReceivedAt: 2, observedDelta: 1, payload: { ok: true } };
+      },
+    }, context);
+    expect(matchedResult.kind).toBe('checkpointSafe');
+    expect(matchedResult.admissions?.map(entry => entry.observation.sourceInstanceId)).toEqual([
+      'machine-wide',
+      'database-exact',
+    ]);
+    expect({ listCalls, buildCalls }).toEqual({ listCalls: 2, buildCalls: 1 });
+    expect(admitted).toEqual([expect.objectContaining({
+      definitions: [
+        expect.objectContaining({ triggerId: stored[0]!.triggerId }),
+        expect.objectContaining({ triggerId: stored[1]!.triggerId }),
+      ],
+    })]);
   });
 
   it('forwards only server-classified checkpoint retirements at the exact refreshed revision', async () => {

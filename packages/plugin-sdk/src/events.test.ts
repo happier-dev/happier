@@ -554,4 +554,100 @@ describe('EventsService contract', () => {
         expectTypeOf<PluginEventAutomationHistoryGapResetActionResultV1>()
             .toEqualTypeOf<CanonicalPluginEventAutomationHistoryGapResetActionResultV1>();
     });
+
+    it('queries a pair of exact sources in one catalog call and skips building payload when empty', async () => {
+        const listRequests: unknown[] = [];
+        const admitRequests: unknown[] = [];
+        const reports: unknown[] = [];
+        let matchedDefinitions: ReturnType<typeof sourceDefinition>[] = [];
+        let buildCount = 0;
+
+        const context = {
+            signal: new AbortController().signal,
+            services: {
+                actions: {
+                    async execute(actionId: string, input: unknown) {
+                        if (actionId === 'automation.event.sources.list') {
+                            listRequests.push(input);
+                            return { kind: 'page', revision: '9', definitions: matchedDefinitions, nextCursor: null };
+                        }
+                        if (actionId === 'automation.event.admit') {
+                            admitRequests.push(input);
+                            return {
+                                results: matchedDefinitions.map((_, index) => ({
+                                    kind: 'admitted',
+                                    runId: `run-${index + 1}`,
+                                    checkpointSafe: true,
+                                })),
+                            };
+                        }
+                        if (actionId === 'automation.event.source.status.report') {
+                            reports.push(input);
+                            return {};
+                        }
+                        throw new Error(`Unexpected Action ${actionId}`);
+                    },
+                },
+            },
+        } as unknown as PluginInvocationContext;
+
+        const eventRef = { pluginId: 'com.example.events', localId: 'message-received' };
+        const buildObservation = () => {
+            buildCount += 1;
+            return {
+                occurrenceId: 'occurrence-1',
+                occurredAt: 100,
+                observationReceivedAt: 101,
+                observedDelta: 1 as const,
+                payload: { built: true },
+            };
+        };
+
+        await expect(publicEvents.admitCheckpointedPluginEventObservationForSourcesV1({
+            eventRef,
+            sourceInstanceIds: ['source:machine', 'source:database', 'source:machine'],
+            sourceContractVersion: 2,
+            buildObservation,
+        }, context)).resolves.toEqual({ kind: 'checkpointSafe' });
+
+        expect(listRequests).toEqual([{
+            transport: { kind: 'checkpointedPull' },
+            source: {
+                eventRef,
+                sourceInstanceIds: ['source:machine', 'source:database'],
+                sourceContractVersion: 2,
+            },
+        }]);
+        expect(buildCount).toBe(0);
+        expect(admitRequests).toHaveLength(0);
+        expect(reports).toHaveLength(0);
+
+        const machineDef = { ...sourceDefinition('trigger-machine'), sourceInstanceId: 'source:machine', sourceContractVersion: 2 };
+        const dbDef = { ...sourceDefinition('trigger-db'), sourceInstanceId: 'source:database', sourceContractVersion: 2 };
+        matchedDefinitions = [machineDef, dbDef];
+
+        const disposition = await publicEvents.admitCheckpointedPluginEventObservationForSourcesV1({
+            eventRef,
+            sourceInstanceIds: ['source:machine', 'source:database'],
+            sourceContractVersion: 2,
+            buildObservation,
+        }, context);
+
+        expect(disposition.kind).toBe('checkpointSafe');
+        expect(disposition.admissions?.map(entry => entry.observation.sourceInstanceId)).toEqual([
+            'source:machine',
+            'source:database',
+        ]);
+        expect(listRequests).toHaveLength(2);
+        expect(buildCount).toBe(1);
+        expect(admitRequests).toEqual([expect.objectContaining({
+            eventRef,
+            occurrenceId: 'occurrence-1',
+            payload: { built: true },
+            definitions: [
+                expect.objectContaining({ triggerId: 'trigger-machine' }),
+                expect.objectContaining({ triggerId: 'trigger-db' }),
+            ],
+        })]);
+    });
 });

@@ -15,8 +15,9 @@ export type AutomationEventsActionInputById = {
         };
         source?: undefined | {
             eventRef: ActionDtoShape_ced0351403049665;
-            sourceInstanceId: string;
             sourceContractVersion: number;
+            sourceInstanceId?: string | undefined;
+            sourceInstanceIds?: string[] | undefined;
         };
         pageSize?: number | undefined;
         cursor?: string | undefined;

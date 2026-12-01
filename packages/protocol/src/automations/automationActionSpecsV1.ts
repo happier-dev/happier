@@ -206,9 +206,32 @@ export const AutomationEventSourcesListInputV1Schema = lazyZodSchema(() => z.str
   // Occurrence admission selects at the adopted query owner; omission lists the catalog.
   source: z.optional(z.strictObject({
     eventRef: asProtocolZod(AutomationQualifiedPluginContributionRefV1Schema),
-    sourceInstanceId: AutomationEventSourceInstanceIdV1Schema,
+    sourceInstanceId: z.optional(AutomationEventSourceInstanceIdV1Schema),
+    sourceInstanceIds: z.optional(
+      z.array(AutomationEventSourceInstanceIdV1Schema).check(
+        z.minLength(1),
+        z.maxLength(MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE),
+      ),
+    ),
     sourceContractVersion: POSITIVE_SAFE_INTEGER_SCHEMA,
-  })),
+  }).check(z.superRefine((source, context) => {
+    const normalized = normalizeAutomationEventSourcesListSourceInstanceIdsV1(source);
+    if (normalized.length === 0) {
+      context.addIssue({
+        code: "custom",
+        path: ['sourceInstanceIds'],
+        message: 'Exact source selection requires sourceInstanceId or sourceInstanceIds',
+      });
+      return;
+    }
+    if (normalized.length > MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE) {
+      context.addIssue({
+        code: "custom",
+        path: ['sourceInstanceIds'],
+        message: `Exact source selection cannot exceed ${MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE} distinct sourceInstanceIds`,
+      });
+    }
+  }))),
   pageSize: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE)), MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE),
   cursor: z.optional(OPAQUE_CURSOR_SCHEMA),
   knownRevision: zMini.optional(UNSIGNED_DECIMAL_BIGINT_SCHEMA),
@@ -251,6 +274,30 @@ export const AutomationEventSourcesListInputV1Schema = lazyZodSchema(() => z.str
   }
 })));
 export type AutomationEventSourcesListInputV1 = z.infer<typeof AutomationEventSourcesListInputV1Schema>;
+
+/**
+ * Normalizes and deduplicates the exact source-instance filter in deterministic
+ * first-seen order so single-source and multi-source callers share one owner.
+ */
+export function normalizeAutomationEventSourcesListSourceInstanceIdsV1(
+  source: Readonly<{
+    sourceInstanceId?: string | undefined;
+    sourceInstanceIds?: readonly string[] | undefined;
+  }>,
+): readonly string[] {
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  const add = (id: string | undefined) => {
+    if (id === undefined || seen.has(id)) return;
+    seen.add(id);
+    unique.push(id);
+  };
+  add(source.sourceInstanceId);
+  if (source.sourceInstanceIds !== undefined) {
+    for (const id of source.sourceInstanceIds) add(id);
+  }
+  return unique;
+}
 
 export const AutomationEventSourcesListResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({

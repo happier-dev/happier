@@ -2141,6 +2141,8 @@
 | `./events` | `PluginEventEmitResult` | type | daemon |
 | `./events` | `PluginEventEnvelope` | type | any |
 | `./events` | `PluginEventHandler` | type | any |
+| `./events` | `PluginEventMultiSourceObservationV1` | type | any |
+| `./events` | `PluginEventObservationEvidenceV1` | type | any |
 | `./events` | `PluginEventObservationScopeV1` | type | any |
 | `./events` | `PluginEventObservationV1` | type | any |
 | `./events` | `PluginEventSourceConnectionStatusProjectionV1` | type | any |
@@ -2154,6 +2156,7 @@
 | `./events` | `WorktreeCreatedEventV1ProtocolSchema` | value | any |
 | `./events` | `WorktreeRemovedEventV1` | type | any |
 | `./events` | `WorktreeRemovedEventV1ProtocolSchema` | value | any |
+| `./events` | `admitCheckpointedPluginEventObservationForSourcesV1` | value | any |
 | `./events` | `admitCheckpointedPluginEventObservationV1` | value | any |
 | `./events` | `admitDurablePushPluginEventObservationV1` | value | any |
 | `./events` | `admitSessionSocketPluginEventObservationV1` | value | any |

@@ -3,7 +3,7 @@ import { projectPluginAutomationSubjectsV1 } from '@happier-dev/protocol/automat
 import { automationSubjectMatchesV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 
 import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventStoredDefinitionsReadResultV1Schema, evaluateAutomationEventFilterV1, isAutomationEventObservationFreshV1, isSameAutomationEventDeclarationReleaseV1 } from '@happier-dev/protocol/automations/event';
-import { AutomationEventAdmitInputV1Schema, AutomationEventSourceDefinitionV1Schema, AutomationEventSourcesListInputV1Schema, AutomationEventSourcesListResultV1Schema, MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE, isAutomationEventSourcesListPageProgressingV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
+import { AutomationEventAdmitInputV1Schema, AutomationEventSourceDefinitionV1Schema, AutomationEventSourcesListInputV1Schema, AutomationEventSourcesListResultV1Schema, MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE, isAutomationEventSourcesListPageProgressingV1, normalizeAutomationEventSourcesListSourceInstanceIdsV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { PluginEventAutomationHistoryGapResetActionInputV1Schema } from '@happier-dev/protocol/automations/event-history-gap-reset-action';
 import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -229,9 +229,45 @@ function publicProjectionDefinitionKeyDigest(
     .digest('base64url');
 }
 
-function observationSourceKey(source: NonNullable<AutomationEventSourcesListInputV1['source']>): string {
+function observationSourceKey(source: Readonly<{
+  eventRef: Readonly<{ pluginId: string; localId: string }>;
+  sourceInstanceId: string;
+  sourceContractVersion: number;
+}>): string {
   return JSON.stringify([source.eventRef.pluginId, source.eventRef.localId,
     source.sourceInstanceId, source.sourceContractVersion]);
+}
+
+function selectSourceDefinitions(
+  snapshot: AdoptedSnapshot,
+  source: NonNullable<AutomationEventSourcesListInputV1['source']>,
+): readonly AutomationEventAdoptedDefinitionV1[] {
+  const sourceInstanceIds = normalizeAutomationEventSourcesListSourceInstanceIdsV1(source);
+  if (sourceInstanceIds.length === 0) return [];
+  if (sourceInstanceIds.length === 1) {
+    return snapshot.definitionsBySource.get(observationSourceKey({
+      eventRef: source.eventRef,
+      sourceInstanceId: sourceInstanceIds[0]!,
+      sourceContractVersion: source.sourceContractVersion,
+    })) ?? [];
+  }
+  const selected: AutomationEventAdoptedDefinitionV1[] = [];
+  const seenStableKeys = new Set<string>();
+  for (const sourceInstanceId of sourceInstanceIds) {
+    const definitions = snapshot.definitionsBySource.get(observationSourceKey({
+      eventRef: source.eventRef,
+      sourceInstanceId,
+      sourceContractVersion: source.sourceContractVersion,
+    }));
+    if (definitions === undefined) continue;
+    for (const definition of definitions) {
+      const stableKey = definitionStableKey(definition);
+      if (seenStableKeys.has(stableKey)) continue;
+      seenStableKeys.add(stableKey);
+      selected.push(definition);
+    }
+  }
+  return selected;
 }
 
 function encodePublicProjectionCursor(cursor: PublicProjectionCursor): string {
@@ -1139,7 +1175,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
       );
 
       const sourceDefinitions = request.input.source === undefined ? snapshot.definitions
-        : snapshot.definitionsBySource.get(observationSourceKey(request.input.source)) ?? [];
+        : selectSourceDefinitions(snapshot, request.input.source);
       const projectionDefinitions = params.transport.kind === 'durablePush' && request.webhookInvocationReference !== undefined
         ? sourceDefinitions.filter((definition) => matchesDurableWebhookInvocation({
           definition,

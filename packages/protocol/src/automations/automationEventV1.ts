@@ -201,6 +201,7 @@ export {
   AutomationEventSourcesListResultV1Schema,
   AutomationEventSourcesListTransportV1Schema,
   isAutomationEventSourcesListPageProgressingV1,
+  normalizeAutomationEventSourcesListSourceInstanceIdsV1,
   AutomationEventSourceStatusCodeV1Schema,
   AutomationEventSourceStatusReportResultV1Schema,
   AutomationEventSourceStatusReportV1Schema,

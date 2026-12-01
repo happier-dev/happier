@@ -36,6 +36,8 @@ export type { PluginEventHandler } from '../activation.js';
 export type { PluginEvents } from '../events.js';
 export type {
     PluginEventDispositionV1,
+    PluginEventMultiSourceObservationV1,
+    PluginEventObservationEvidenceV1,
     PluginEventObservationScopeV1,
     PluginEventObservationV1,
     PluginEventSourceConnectionStatusProjectionV1,
@@ -44,6 +46,7 @@ export type {
 } from '../eventAutomation.js';
 export {
     admitDurablePushPluginEventObservationV1,
+    admitCheckpointedPluginEventObservationForSourcesV1,
     admitCheckpointedPluginEventObservationV1,
     admitSessionSocketPluginEventObservationV1,
     isAutomationEventSourcesListPageProgressingV1,

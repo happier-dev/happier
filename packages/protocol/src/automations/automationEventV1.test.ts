@@ -55,6 +55,7 @@ import {
   evaluateAutomationEventFilterV1,
   isAutomationEventObservationFreshV1,
   isAutomationEventSourcesListPageProgressingV1,
+  normalizeAutomationEventSourcesListSourceInstanceIdsV1,
   validateAutomationEventFilterAgainstPayloadSchemaV1,
 } from './automationEventV1.js';
 import { compilePluginJsonSchema } from '../plugins/actions/jsonSchemaValidation.js';
@@ -854,6 +855,51 @@ describe('Automation event V1 contracts', () => {
       definitions: [],
       nextCursor: null,
     })).toBe(true);
+  });
+
+  it('supports bounded exact multi-source filtering while keeping single-source callers valid', () => {
+    const eventRef = { pluginId: 'com.acme.database', localId: 'finding-observed' };
+    expect(AutomationEventSourcesListInputV1Schema.safeParse({
+      transport: { kind: 'checkpointedPull' },
+      source: { eventRef, sourceInstanceId: 'machine-wide', sourceContractVersion: 2 },
+    }).success).toBe(true);
+    const multi = AutomationEventSourcesListInputV1Schema.parse({
+      transport: { kind: 'checkpointedPull' },
+      source: { eventRef, sourceInstanceIds: ['machine-wide', 'database-exact', 'machine-wide'], sourceContractVersion: 2 },
+    });
+    expect(normalizeAutomationEventSourcesListSourceInstanceIdsV1(multi.source!)).toEqual([
+      'machine-wide',
+      'database-exact',
+    ]);
+    const combined = AutomationEventSourcesListInputV1Schema.parse({
+      transport: { kind: 'checkpointedPull' },
+      source: {
+        eventRef,
+        sourceInstanceId: 'machine-wide',
+        sourceInstanceIds: ['database-exact', 'machine-wide'],
+        sourceContractVersion: 2,
+      },
+    });
+    expect(normalizeAutomationEventSourcesListSourceInstanceIdsV1(combined.source!)).toEqual([
+      'machine-wide',
+      'database-exact',
+    ]);
+    expect(AutomationEventSourcesListInputV1Schema.safeParse({
+      transport: { kind: 'checkpointedPull' },
+      source: { eventRef, sourceContractVersion: 2 },
+    }).success).toBe(false);
+    expect(AutomationEventSourcesListInputV1Schema.safeParse({
+      transport: { kind: 'checkpointedPull' },
+      source: { eventRef, sourceInstanceIds: [], sourceContractVersion: 2 },
+    }).success).toBe(false);
+    expect(AutomationEventSourcesListInputV1Schema.safeParse({
+      transport: { kind: 'checkpointedPull' },
+      source: {
+        eventRef,
+        sourceInstanceIds: Array.from({ length: 501 }, (_, index) => `source-${index}`),
+        sourceContractVersion: 2,
+      },
+    }).success).toBe(false);
   });
 
   it('keeps the exact-machine stored-definition hop strict and envelope-only', () => {
