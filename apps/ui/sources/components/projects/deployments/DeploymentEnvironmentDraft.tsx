@@ -8,6 +8,7 @@ import { MachineCreationContinuation, type MachineCreationContinuationDraft } fr
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ActionConfirmationReviewFacts } from '@/components/approvals/ActionConfirmationReview';
 import { DeploymentCreationReviewFacts, type DeploymentCreationReviewPlan } from '@/components/approvals/ApprovalReviewFacts';
 import { useInStepActionConfirmation } from '@/components/approvals/useInStepActionConfirmation';
@@ -349,6 +350,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     );
     const [saving, setSaving] = React.useState(false);
     const [prepared, setPrepared] = React.useState<PreparedCreate | null>(null);
+    const [steppedReview, setSteppedReview] = React.useState<CreatePreparation['review']>(null);
     // The review step is also the controller's confirmation host: its carried review shows here and Create answers it.
     const stepConfirmation = useInStepActionConfirmation();
     const { answer: answerStepConfirmation, confirm: stepConfirm } = stepConfirmation;
@@ -520,6 +522,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     // A prepared run carries the exact operands it was prepared from; any edit makes it stale.
     React.useEffect(() => {
       setPrepared(null);
+      setSteppedReview(null);
       answerStepConfirmation(false);
     }, [answerStepConfirmation, projectSelection, name, chosen?.id, branch, composePath, composeDocument, imageName, imagePort, folderPath, folderEnvFiles, storedDefinition, domainChoices, templateChoices, production, deployerMode, deployerPrincipals, retention, onPlatform, copyChoices, platformProvider, provisionDrafts, repositoryBuild, railpackFields, railpackBuilder?.id]);
     // A folder reads home-relative on its own Machine, as Open and the path browser show it.
@@ -617,6 +620,7 @@ export const DeploymentEnvironmentDraft = React.memo(
             setPrepared({ review: next.review, run: next.run });
             return;
           }
+          setSteppedReview(next.review);
           run = next.run;
         }
         const created = await run();
@@ -680,6 +684,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         }
         setRefusal(createdEnvironment && outcome.kind === 'refused' ? refusedPlatformLink(outcome, createdEnvironment) : outcome);
       } finally {
+        setSteppedReview(null);
         setSaving(false);
       }
     };
@@ -1014,10 +1019,22 @@ export const DeploymentEnvironmentDraft = React.memo(
     // The account this platform acts through, once Configure has named it: Review says which of its plans it is on.
     const platformAccount = onPlatform ? readPreparedPlatformAccount(platformProvider) : null;
     const authoredCompose = definitionKind === 'compose' && !props.copyFrom && !hasCatalogApp ? composeDocument : undefined;
+    // Stepped fresh Compose pre-publishes its contentArtifactId in mode: 'preview', so the committed confirmation's
+    // preview omits deploymentReview. Carry the preview's review into the confirmation so creation facts and live
+    // port/container_name collision checks stay intact.
+    const stepReviewPreview = React.useMemo(() => {
+      if (!stepReview || !steppedReview || stepReview.actionId !== DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) {
+        return stepReview?.preview;
+      }
+      const record = readRecord(stepReview.preview);
+      return record.deploymentReview !== undefined
+        ? stepReview.preview
+        : { ...record, deploymentReview: steppedReview };
+    }, [stepReview, steppedReview]);
     const reviewFacts = stepReview ? (
             <ActionConfirmationReviewFacts actionId={stepReview.actionId} actionArgs={stepReview.actionArgs}
               summaryPlacement="host" authoredCompose={authoredCompose}
-              preview={stepReview.preview} serverId={props.lifetime?.scope.serverId ?? null}
+              preview={stepReviewPreview} serverId={props.lifetime?.scope.serverId ?? null}
               testID="project-deployments.draft.confirmation" />
           ) : prepared ? (
             <DeploymentCreationReviewFacts review={prepared.review} serverId={props.lifetime?.scope.serverId ?? null}

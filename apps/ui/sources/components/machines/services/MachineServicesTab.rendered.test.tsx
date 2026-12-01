@@ -1518,4 +1518,26 @@ describe('Add review → declared ports (#4)', () => {
             expect(selections).toContainEqual(expect.objectContaining({ preflight: { ports: [], nativeNames: [], displayNames: ['harbor'] } }));
         } finally { await screen.unmount(); }
     });
+
+    it('still warns about a matching live container_name on deployments.environments.create confirmation when preview omits deploymentReview', async () => {
+        const selections: unknown[] = [];
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [service('cedar-ridge-harbor')] }),
+            'machines.services.list', (value, reference) => { selections.push(reference.input); return value; });
+        const { ActionConfirmationReviewFacts } = await import('@/components/approvals/ActionConfirmationReview');
+        const screen = await renderScreen(
+            <ActionConfirmationReviewFacts
+                actionId="deployments.environments.create"
+                actionArgs={{ controllerMachineId: machineId, contentArtifactId: 'reviewed-content' }}
+                preview={{ summary: 'Review Compose creation' }}
+                authoredCompose="services: { web: { container_name: cedar-ridge-harbor } }"
+                serverId={serverId}
+                testID="confirm-compose"
+            />,
+        );
+        try {
+            await vi.waitFor(async () => { await flushHookEffects(); expect(screen.findByTestId('confirm-compose.ports.clash')).not.toBeNull(); });
+            expect(screen.getTextContent()).toContain('cedar-ridge-harbor');
+            expect(selections).toContainEqual(expect.objectContaining({ preflight: { ports: [], nativeNames: [], displayNames: ['cedar-ridge-harbor'] } }));
+        } finally { await screen.unmount(); }
+    });
 });

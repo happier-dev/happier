@@ -11,9 +11,13 @@ import { HandoffTargetReplacementApprovalV1Schema, type HandoffTargetReplacement
 import { DeploymentEnvironmentCreationReviewV1Schema, type DeploymentEnvironmentCreationReviewV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentTemplateInstantiationReviewV1Schema, type DeploymentTemplateInstantiationReviewV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { DeploymentDomainNativeSetupReviewV1Schema, type DeploymentDomainNativeSetupReviewV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
-import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import {
+  DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1,
+  DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1,
+} from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { ArtifactEditProposalReview } from '@/components/artifacts/ArtifactEditProposal';
 import { renderDeploymentCreationDefaultsRows } from '@/components/projects/deployments/DeploymentCreationDefaultsRows';
 import { MACHINE_DEPLOYMENT_ROLES, machineServiceDisplayName } from '@/components/machines/services/machineServicesPresentation';
@@ -157,7 +161,11 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
     </ItemGroup> : null}
     {template ? <DeploymentTemplateFacts review={template} serverId={serverId ?? null} testID={`${testID}.template`} /> : null}
     {creation ? <DeploymentCreationReviewFacts review={creation} authoredCompose={props.authoredCompose}
-      serverId={serverId} testID={`${testID}.creation-review`} /> : null}
+      serverId={serverId} testID={`${testID}.creation-review`} />
+      : actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 && props.authoredCompose
+        ? <DeploymentAddPortsFacts document={props.authoredCompose} serverId={serverId}
+          machineId={readDeploymentCreateMachineId(actionArgs, serverId)} testID={`${testID}.ports`} />
+        : null}
     {computer ? <ItemGroup title={t('computerUse.approval.sectionTitle')}><SectionContentRow>
       <ComputerActionApprovalCard presentation={computer} titled serverId={serverId} onChooseTarget={props.onChooseComputerTarget}
         media={<ComputerApprovalCapture presentation={computer} serverId={serverId} testID={`${testID}.computer-action-crop`} />} />
@@ -177,6 +185,23 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
     <ApprovalIncludedSteps preview={preview} serverId={serverId} testID={`${testID}.included-steps`}
       placement={environmentUpdate?.previewTemplate !== undefined ? 'technical' : 'section'} />
   </>;
+}
+
+function readDeploymentCreateMachineId(actionArgs: unknown, serverId: string | null): string | null {
+  const args = readRecord(actionArgs);
+  if (typeof args.serverId === 'string' && args.serverId.length > 0 && serverId
+    && !areServerProfileIdentifiersEquivalent(args.serverId, serverId)) {
+    return null;
+  }
+  const firstLink = readRecord(args.firstTargetLink);
+  const machines = Array.isArray(firstLink.machines) ? firstLink.machines : [];
+  const first = readRecord(machines[0]);
+  if (typeof first.machineId === 'string' && first.machineId.length > 0) {
+    return first.machineId;
+  }
+  return typeof args.controllerMachineId === 'string' && args.controllerMachineId.length > 0
+    ? args.controllerMachineId
+    : null;
 }
 
 function DomainSetupMachineRow({ machine, serverId, testID }: Readonly<{

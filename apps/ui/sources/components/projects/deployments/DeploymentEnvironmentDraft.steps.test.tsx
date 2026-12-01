@@ -754,6 +754,154 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       storage.setState(previous);
     }
   });
+
+  it('retains the preview review on stepped fresh Compose confirmation so live container_name collision checks still mount when preview lacks deploymentReview', async () => {
+    const serverId = await homes.addHome({
+      name: 'Deploy compose review',
+      serverUrl: 'https://draft-steps-compose-review.test',
+      accountId: 'alice',
+      serverIdentityId: `srv_${'c'.repeat(32)}`,
+      currentAccount: true,
+    });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const document = 'services:\n  web:\n    image: nginx:stable\n    container_name: cedar-ridge-harbor\n';
+    const authored: Record<string, unknown>[] = [];
+    const committed: unknown[] = [];
+    const frames: DeploymentDraftFrame[] = [];
+    const reviewDigest = 'C'.repeat(43);
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources', {
+        body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } },
+      });
+      await answerExternalActionAccountForHome(homes, serverId, {
+        machineId: 'runtime',
+        installationId: 'runtime-installation',
+        actionId: 'machines.setup.plan',
+        tokenEpoch: 0,
+        requesterInvocation: 'none',
+        execute: () => ({
+          targets: [{ homeId: `srv_${'c'.repeat(32)}`, machineId: 'runtime', plan: {
+            desiredRevision: 0, sources: [{ kind: 'direct', setup: { items: [DEPLOY_HOST_DOCKER_ITEM] } }],
+            exclusions: [], support: [{ sourceIndex: 0, itemIndex: 0, status: 'satisfied' }],
+          } }],
+          review: { machineId: 'runtime', machines: [{ machineId: 'runtime', online: true }] },
+        }),
+      });
+      await answerExternalActionAccountForHome(homes, serverId, {
+        machineId: 'runtime',
+        installationId: 'runtime-installation',
+        actionId: 'deployments.environments.create',
+        tokenEpoch: 0,
+        execute: (input, context) => {
+          if (typeof input === 'object' && input !== null && 'mode' in input) {
+            const intent = DeploymentEnvironmentCreateIntentInputV1Schema.parse(input);
+            authored.push(intent);
+            const { mode: _mode, name: _name, definition: _definition, firstTargetLink: _link, ...selectors } = intent;
+            return DeploymentEnvironmentCreatePreviewV1Schema.parse({
+              kind: 'preview',
+              input: {
+                ...selectors,
+                controllerMachineId: 'runtime',
+                contentArtifactId: 'reviewed-content',
+                contentHeaderVersion: 1,
+                contentBodyVersion: 1,
+              },
+              review: {
+                creationDefaults: {
+                  values: { controllerMachineId: 'runtime', buildMachineId: 'runtime', retainPreviousDeployments: 1 },
+                  sources: { controllerMachineId: 'builtin', buildMachineId: 'builtin', retainPreviousDeployments: 'builtin' },
+                },
+              },
+            });
+          }
+          const parsed = DeploymentEnvironmentCreateInputV1Schema.parse(input);
+          if (context.invocation.presentUserConfirmation?.reviewDigest !== reviewDigest) {
+            return { reviewInput: parsed };
+          }
+          committed.push(parsed);
+          return {
+            ok: true,
+            environmentId: 'created-environment',
+            projectSourceId: 'created-project',
+            revision: 1,
+            runtimeTargetLinkId: 'runtime-link',
+          };
+        },
+        failure: value => typeof value === 'object' && value !== null && 'reviewInput' in value
+          ? {
+              errorCode: 'action_interactive_review_required',
+              error: 'action_interactive_review_required',
+              details: { review: { actionArgs: value.reviewInput, preview: { summary: 'Review Compose creation' } }, reviewDigest },
+            }
+          : null,
+      });
+      await publishMachineInventoryForTest(account.accountLifetime.scope, [
+        createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() }),
+      ]);
+      const actions = {
+        ...createDeploymentActions(account.accountLifetime),
+        deploy: async (input: Parameters<ReturnType<typeof createDeploymentActions>['deploy']>[0]) => ({
+          ok: true as const,
+          environmentId: input.environmentId,
+          revision: 1,
+          deploymentId: 'first-deploy',
+          deploymentRevision: 1,
+          state: 'succeeded' as const,
+        }),
+      };
+      function SteppedComposeDraft() {
+        const projectChoice = useDeploymentProjectChoice({ lifetime: account.accountLifetime, initiallyNew: true });
+        return (
+          <DeploymentEnvironmentDraft
+            lifetime={account.accountLifetime}
+            sourceId={null}
+            projectChoice={projectChoice}
+            definitionKind="compose"
+            initialTargetKey={OWN_SERVER_DEPLOYMENT_TARGET_V1.id}
+            phone={false}
+            actions={actions}
+            steps={{ onFrame: frame => { frames.push(frame); }, onExit: () => {} }}
+            onApprovalRequested={() => {}}
+            onSaved={() => {}}
+            onDiscard={() => {}}
+          />
+        );
+      }
+      const screen = await renderScreen(<SteppedComposeDraft />);
+      const frame = () => frames[frames.length - 1]!;
+      const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+      await settle(() => expect(frame().primary.disabled).toBe(false));
+      await act(async () => frame().press());
+      await settle(() => expect(frame().step).toBe('configure'));
+      await act(async () => field(screen, 'project-deployments.draft.project.newName').props.onChangeText('Operations'));
+      await act(async () => field(screen, 'project-deployments.draft.composeDocument').props.onChangeText(document));
+      await settle(() => expect(frame().primary.disabled).toBe(false));
+
+      await act(async () => frame().press());
+      const { DeploymentAddPortsFacts } = await import('@/components/approvals/DeploymentAddPortsFacts');
+      await settle(() => {
+        expect(screen.findByTestId('project-deployments.draft.confirmation.creation-review')).not.toBeNull();
+        expect(screen.findByTestId('project-deployments.draft.confirmation.creation-review.ports')).not.toBeNull();
+      });
+      expect(screen.findAllByType(DeploymentAddPortsFacts)).toHaveLength(1);
+      expect(screen.findAllByType(DeploymentAddPortsFacts)[0]!.props).toMatchObject({
+        document,
+        serverId,
+        machineId: 'runtime',
+      });
+      expect(screen.getTextContent()).toContain('cedar-ridge-harbor');
+
+      await act(async () => frame().press());
+      await settle(() => expect(committed).toHaveLength(1));
+      expect(authored).toHaveLength(1);
+      await screen.unmount();
+    } finally {
+      standardCleanup();
+      account.dispose();
+      storage.setState(previous);
+    }
+  });
 });
 
 function field(screen: Awaited<ReturnType<typeof renderScreen>>, id: string) {
