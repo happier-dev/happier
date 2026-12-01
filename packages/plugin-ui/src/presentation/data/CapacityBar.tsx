@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { Animated, Easing, View } from 'react-native';
+import { Animated, Easing, Platform, View } from 'react-native';
 import type { HappierUiTheme } from '../../environment/types.js';
 import { useOptionalHappierUiAccessibility } from '../../environment/context.js';
 import { HappierProgress, resolveHappierProgressPercentage } from '../content/Foundation.js';
@@ -70,6 +70,8 @@ function EasedMeterFill(props: Readonly<{ theme: HappierUiTheme; percentage: num
   const reducedMotion = accessibility?.reducedMotion === true || (props.reducedMotion ?? accessibility?.reducedMotion ?? true);
   const width = useRef(new Animated.Value(props.percentage)).current;
   const tone = useRef(new Animated.Value(1)).current;
+  const webView = useRef<View>(null);
+  const initialWebPaint = useRef({ width: `${props.percentage}%` as `${number}%`, backgroundColor: props.color }).current;
   // Keep the committed pair; a new colour fades from the last target.
   const pair = useRef({ from: props.color, to: props.color });
   const from = pair.current.to !== props.color ? pair.current.to : pair.current.from;
@@ -103,6 +105,33 @@ function EasedMeterFill(props: Readonly<{ theme: HappierUiTheme; percentage: num
     width: width.interpolate({ inputRange: [0, 100], outputRange: ['0%', '100%'], extrapolate: 'clamp' }),
     backgroundColor: from === to ? to : tone.interpolate({ inputRange: [0, 1], outputRange: [from, to] }),
   }), [from, props.theme.radii.pill, to, tone, width]);
+  useLayoutEffect(() => {
+    if (Platform.OS !== 'web') return;
+    // RNW exposes the DOM element through View's native-typed ref.
+    const element = webView.current as (View & { style: CSSStyleDeclaration }) | null;
+    // RNW Animated.View schedules a React update for every JS-driven frame.
+    // Keep Animated's timing/interpolation, but paint the host view directly.
+    const widthListener = width.addListener(({ value }) => {
+      if (element) element.style.width = `${value}%`;
+    });
+    const color = style.backgroundColor;
+    if (element) element.style.backgroundColor = reducedMotion ? to : from;
+    // RNW interpolation nodes only receive notifications while attached to an
+    // Animated.View. Subscribe to the source and read its real interpolation.
+    const colorListener = typeof color === 'string' ? undefined : tone.addListener(() => {
+      const interpolation = color as typeof color & { __getValue(): string };
+      if (element) element.style.backgroundColor = interpolation.__getValue();
+    });
+    return () => {
+      width.removeListener(widthListener);
+      if (colorListener !== undefined) tone.removeListener(colorListener);
+    };
+  }, [style, reducedMotion, from, to, width, tone]);
+  if (Platform.OS === 'web') return (
+    <View ref={webView} testID={props.testID} style={{ ...style, ...initialWebPaint }}>
+      {props.hatched ? <HappierDataHatch theme={props.theme} /> : null}
+    </View>
+  );
   return (
     <Animated.View testID={props.testID} style={style}>
       {props.hatched ? <HappierDataHatch theme={props.theme} /> : null}

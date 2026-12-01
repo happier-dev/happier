@@ -1,4 +1,4 @@
-import { act } from 'react';
+import { act, Profiler } from 'react';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { SURFACE_CONTEXT_THEME_FIXTURE as theme } from '../../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
@@ -36,6 +36,42 @@ describe('an animated capacity meter (lab rv: 600 ms value ease, 320 ms tone cro
       testID="meter"
     />
   );
+
+  it('draws animation frames without React commits, including retargeting and reduced motion', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] });
+    let commits = 0;
+    const measured = (value: number, reducedMotion = false, color = theme.colors.text) =>
+      <Profiler id="capacity" onRender={() => { commits += 1; }}>{bar(value, color, reducedMotion)}</Profiler>;
+    const mount = mountThroughReactNativeWeb(measured(20));
+    const frames = async (count: number) => {
+      // Separate acts prevent React batching every simulated frame into one commit.
+      for (let frame = 0; frame < count; frame += 1) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(16); });
+      }
+    };
+    try {
+      await mount.render(measured(80));
+      const start = commits;
+      await frames(10);
+      const drawn = widthOf(mount.container);
+      expect(drawn).toBeGreaterThan(20);
+      expect(drawn).toBeLessThan(80);
+      await mount.render(measured(30, false, theme.colors.warning));
+      expect(widthOf(mount.container)).toBeCloseTo(drawn, 5);
+      await frames(45);
+      expect(widthOf(mount.container)).toBeCloseTo(30, 0);
+      console.info('CapacityBar animation commits:', commits - start);
+      expect(commits - start).toBeLessThanOrEqual(1); // The explicit retarget render only.
+      await mount.render(measured(90));
+      await frames(5);
+      await mount.render(measured(50, true));
+      expect(widthOf(mount.container)).toBe(50);
+      const reduced = commits;
+      await frames(45);
+      expect(commits).toBe(reduced);
+      expect(widthOf(mount.container)).toBe(50);
+    } finally { mount.unmount(); vi.useRealTimers(); }
+  });
 
   it('eases from where it is to each new value and settles there, retargeting mid-way', async () => {
     const mount = mountThroughReactNativeWeb(bar(20, theme.colors.text));
