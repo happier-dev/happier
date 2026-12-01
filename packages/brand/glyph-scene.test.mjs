@@ -193,9 +193,45 @@ test('the Loading mark breathes visibly within a short load, in step with the br
     const radius = (t) => scene(t)[0].geometry.R;
     // Most loads last two or three seconds: the mark must already have grown noticeably by then.
     assert.ok(radius(1.2) > radius(0) * 1.025, `grown ${(radius(1.2) / radius(0) - 1) * 100}% at 1.2 s`);
-    assert.ok(radius(loadingMarkBreathS / 2) > radius(0) * 1.05);
     assert.ok(Math.abs(radius(loadingMarkBreathS) - radius(0)) < 1e-9);
     assert.equal(PLANET_BREATH_SECONDS % loadingMarkBreathS, 0);
+});
+
+test('the Loading mark breathes by two glyph cells each way, at any size', async () => {
+    const { createLoadingMarkScene, loadingMarkBreathS, loadingMarkSize, loadingMarkRadius } = await import('./glyph-scene.mjs');
+    const pitch = [8, 16];
+    for (const R of [loadingMarkRadius, 150]) {
+        const origin = { cx: loadingMarkSize / 2, cy: loadingMarkSize / 2, R };
+        const scene = createLoadingMarkScene();
+        const radius = (t) => scene(t, origin)[0].geometry.R;
+        assert.equal(radius(0), R, 'the Still frame is the breath at rest');
+        // The mark spans 2R each way: between rest and the top of the breath it gains columns and rows on the pitch.
+        const gain = 2 * (radius(loadingMarkBreathS / 2) - radius(0));
+        const columns = gain / pitch[0], rows = gain / pitch[1];
+        assert.ok(Math.abs(Math.sqrt(columns * rows) - 2) < 0.01, `R ${R}: ${columns.toFixed(2)} columns, ${rows.toFixed(2)} rows`);
+        // Smooth: no step between nearby frames larger than a fraction of a pixel.
+        for (let t = 0; t < loadingMarkBreathS; t += 1 / 60) assert.ok(Math.abs(radius(t + 1 / 60) - radius(t)) < 0.25);
+    }
+});
+
+test('the Loading mark\'s own lattice reads above its halo: more present, and a touch whiter in dark', async () => {
+    const { createLoadingMarkScene, loadingMarkSize, loadingMarkRadius } = await import('./glyph-scene.mjs');
+    const origin = { cx: loadingMarkSize / 2, cy: loadingMarkSize / 2, R: loadingMarkRadius };
+    const mean = (values) => values.reduce((sum, value) => sum + value, 0) / values.length;
+    for (const theme of ['light', 'dark']) {
+        const still = loadingDraw(createLoadingMarkScene()(0), loadingMarkSize, 0, theme);
+        const dots = spritesOf(still, (tile) => tile === glyphLatticeTile);
+        const body = dots.filter(({ x, y }) => markDepth(origin, x, y) > 0.08);
+        const halo = dots.filter(({ x, y }) => { const depth = markDepth(origin, x, y); return depth < -0.02 && depth > -0.4; });
+        assert.ok(body.length > 50 && halo.length > 50, `${theme}: ${body.length} body dots, ${halo.length} halo dots`);
+        const bodyAlpha = mean(body.map(({ alpha }) => alpha)), haloAlpha = mean(halo.map(({ alpha }) => alpha));
+        assert.ok(bodyAlpha > haloAlpha * 1.3, `${theme}: body dots ${bodyAlpha.toFixed(0)} vs halo ${haloAlpha.toFixed(0)}`);
+        if (theme === 'dark') {
+            // Whiter: the least channel of a body dot lifts toward white, the halo keeps its colour.
+            const floor = (list) => mean(list.map(({ rgb }) => Math.min(...rgb)));
+            assert.ok(floor(body) > floor(halo) + 25, `dark: body floor ${floor(body).toFixed(0)} vs halo ${floor(halo).toFixed(0)}`);
+        }
+    }
 });
 
 test('a body without a mark is the disc: `mark: 0` draws the default planet byte for byte', async () => {

@@ -137,7 +137,7 @@ export function planetRetypeLevel(i: number, j: number, level: number, seconds: 
 export const loadingMarkDecodeS: number;
 /** The Loading mark's breath period and depth. */
 export const loadingMarkBreathS: number;
-export const loadingMarkBreathScale: number;
+export const loadingMarkBreathCells: number;
 /** How many digits gather into the Loading mark. */
 export const loadingGatheringDigits: number;
 export type LoadingGatheringFlight = Readonly<{

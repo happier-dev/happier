@@ -41,11 +41,15 @@ const loadingMarkLight = (([x, y, z]) => { const n = Math.hypot(x, y, z); return
 /** How long the mark takes to decode in behind the front when nothing was on screen before it. */
 export const loadingMarkDecodeS = 0.8;
 /**
- * The Loading mark's breath: twice the brand's calm cycle and a little deeper, so it reads as breathing within the
- * two or three seconds most loads last.
+ * The Loading mark's breath: twice the brand's calm cycle, so it reads as breathing within the two or three seconds
+ * most loads last, and deep enough to read in glyphs: at the top of the breath the mark stands two cells larger each
+ * way than at rest, whatever its size.
  */
 export const loadingMarkBreathS = PLANET_BREATH_SECONDS / 2;
-export const loadingMarkBreathScale = 0.06;
+export const loadingMarkBreathCells = 2;
+// The mark spans 2R each way, so a radius gain of ΔR adds 2ΔR / pitch cells on each axis. On the tall glyph pitch a
+// column is half a row, so the two are taken together (their geometric mean): about 2.8 columns and 1.4 rows.
+const loadingMarkBreathRadius = loadingMarkBreathCells * Math.sqrt(glyphPitch[0] * glyphPitch[1]) / 2;
 /** How many digits gather into the Loading mark, each on its own cycle. */
 export const loadingGatheringDigits = 22;
 const gatheringPeriodS = 3.2;
@@ -88,7 +92,7 @@ export function createLoadingMarkScene() {
         const start = decodeFromS ?? 0;
         const since = Math.max(0, seconds - start);
         const breath = planetBreathAt(since * PLANET_BREATH_SECONDS / loadingMarkBreathS);
-        const R = origin.R * (1 + loadingMarkBreathScale * breath);
+        const R = origin.R + loadingMarkBreathRadius * breath;
         for (let index = 0; index < loadingGatheringDigits; index++) {
             const at = index * 8;
             const { offsetS, periodS } = loadingGatheringFlight(index, 0, origin, R);
@@ -238,6 +242,12 @@ export const glyphLatticeTile = glyphPlanetDigitFirstTile + 10;
 export const glyphLatticeRadius = 1.44;
 const latticePitch = 4;
 const glyphWash = 0.16;
+// The mark's own body reads a step above the halo around it: its wash and lattice dots more present than the halo's
+// dots, and in dark a touch whiter, so the shape stands out from the glow while its glyphs stay on top.
+const markBodyWash = 0.19;
+const markBodyDots = 1.4;
+const markBodyLift = { dark: 0.2, light: 0 };
+const markWashLift = { dark: 0.08, light: 0 };
 const haloReach = 1.8;
 const glyphFieldInk = { light: [140, 135, 143], dark: [107, 105, 120] };
 
@@ -293,7 +303,12 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
         const peak = Math.max(rgb[0], rgb[1], rgb[2]);
         for (let c = 0; c < 3; c++) dot[c] = theme === 'light' ? Math.round(clamp(peak - (peak - rgb[c]) * 1.4, 0, 255)) : rgb[c];
     };
-    const ink = [0, 0, 0], dot = [0, 0, 0], at = [0, 0];
+    const ink = [0, 0, 0], dot = [0, 0, 0], bodyDot = [0, 0, 0], at = [0, 0];
+    const bodyLift = (markBodyLift[theme] ?? markBodyLift.dark) * mark, washLift = (markWashLift[theme] ?? markWashLift.dark) * mark;
+    const liftedDot = () => {
+        for (let c = 0; c < 3; c++) bodyDot[c] = Math.round(mix(dot[c], 255, bodyLift));
+        return bodyDot;
+    };
     const faint = soft ? 0.85 : 0.3;
     const add = (x, y, glyph, colour, alpha) => {
         const r = cells.ramp++;
@@ -333,8 +348,9 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
                     const limbSample = (1 - 0.5 / (R * dpr)) / distance;
                     bodyRgb = shadeAt(sx * limbSample, sy * limbSample, i, j).rgb;
                 }
+                if (washLift > 0) bodyRgb = bodyRgb.map((channel) => Math.round(mix(channel, 255, washLift)));
                 rgba.set(bodyRgb, n * 4);
-                cells.wash[n] = glyphWash * appearance;
+                cells.wash[n] = mix(glyphWash, markBodyWash, mark) * appearance;
             }
             const amount = shade.light * sideLight(sx, sy, distance);
             // A phone cell crossing the circle, or any cell crossing the mark's outline, contains surface and halo
@@ -345,20 +361,25 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
             latticeInk(shade.rgb);
             const left = i * cell[0] / dpr, top = j * cell[1] / dpr;
             const dotAlpha = Math.round(255 * clamp(base * faint));
+            const bodyDotAlpha = Math.round(255 * clamp(base * faint * mix(1, markBodyDots, mark)));
             if (dotAlpha > 0) {
                 for (let dy = Math.ceil(top / latticePitch - 0.5); (dy + 0.5) * latticePitch < top + cell[1] / dpr; dy++) {
                     for (let dx = Math.ceil(left / latticePitch - 0.5); (dx + 0.5) * latticePitch < left + cell[0] / dpr; dx++) {
                         const dotX = (dx + 0.5) * latticePitch, dotY = (dy + 0.5) * latticePitch;
                         const threshold = BAYER[(dy & 3) * 4 + (dx & 3)] + 0.02;
+                        let within = inside;
                         if (crossesLimb) {
                             const dotFx = (dotX - cx) / R, dotFy = (dotY - cy) / R;
-                            const [x, y] = spherePoint(dotFx, dotFy, outlineDepth(dotFx, dotFy, mark), mark, at);
+                            const dotDepth = outlineDepth(dotFx, dotFy, mark);
+                            const [x, y] = spherePoint(dotFx, dotFy, dotDepth, mark, at);
                             const sample = shadeAt(x, y, dx, dy);
                             const dotLight = sample.light * sideLight(x, y, Math.hypot(x, y));
                             if (dotLight < 0.04 || dotLight <= threshold) continue;
                             latticeInk(sample.rgb);
+                            within = dotDepth > 0;
                         } else if (amount <= threshold) continue;
-                        add(dotX * dpr, dotY * dpr, glyphLatticeTile, dot, dotAlpha);
+                        if (mark > 0 && within) add(dotX * dpr, dotY * dpr, glyphLatticeTile, liftedDot(), bodyDotAlpha);
+                        else add(dotX * dpr, dotY * dpr, glyphLatticeTile, dot, dotAlpha);
                     }
                 }
             }

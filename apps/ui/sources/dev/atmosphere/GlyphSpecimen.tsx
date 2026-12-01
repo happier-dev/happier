@@ -44,8 +44,8 @@ export default function GlyphSpecimen() {
         if (moment === 'ripple') return [sessionRippleLayer(options, seconds * 1000, {
             width: pane.width, theme: palette, reducedMotion: false,
         })];
-        // The Loading mark's first live frame, in its own box: the source of the launch posters.
-        if (moment === 'launch') return loadingFrame(0);
+        // The Loading mark's first live frame, in its own box: the source of the launch posters. `at` samples its breath.
+        if (moment === 'launch') return loadingFrame(at === undefined ? 0 : seconds);
         if (moment === 'loading') {
             const target = { kind: 'planet', layer: planetGlyphLayer(options), pane } as const;
             const phase = loadingMarkPhase(seconds, seconds < 1 ? null : 1, { reducedMotion: false, toPlanet: true });
