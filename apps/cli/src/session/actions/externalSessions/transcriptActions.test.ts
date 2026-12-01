@@ -412,7 +412,7 @@ describe('external session transcript actions', () => {
     });
   });
 
-  it('applies zero source items when the encrypted request cursor derives a stale binding identity', async () => {
+  it('returns a gap without reading any items when only the cursor binding is stale', async () => {
     const binding = {
       v: 1 as const,
       machineId: 'machine-1',
@@ -441,7 +441,7 @@ describe('external session transcript actions', () => {
     }, secureRefreshContext)).resolves.toEqual({
       v: 1,
       binding,
-      result: { outcome: 'source_replaced' },
+      result: { outcome: 'gap_or_cursor_expired' },
     });
     expect(resolveExternalSessionSurfaceOpsMock).not.toHaveBeenCalled();
   });

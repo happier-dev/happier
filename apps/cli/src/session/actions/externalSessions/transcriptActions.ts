@@ -145,10 +145,16 @@ export async function executeExternalSessionTranscriptReadAfterAction(
             });
         }
         if (!externalSessionTranscriptRefreshBindingsEqualV1(request.binding, current.binding)) {
+            // A wake can race the viewer applying its previous read. A stale
+            // cursor commitment allows bounded recovery through the same link.
+            const sameSource = externalSessionTranscriptRefreshBindingsEqualV1(request.binding, {
+                ...current.binding,
+                cursorIdentity: request.binding.cursorIdentity,
+            });
             return ExternalSessionTranscriptRefreshReadAfterResponseV1Schema.parse({
                 v: 1,
                 binding: request.binding,
-                result: { outcome: 'source_replaced' },
+                result: { outcome: sameSource ? 'gap_or_cursor_expired' : 'source_replaced' },
             });
         }
         // Bounded reads retain the admitted source and response binding.

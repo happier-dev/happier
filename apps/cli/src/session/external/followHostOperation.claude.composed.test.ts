@@ -210,7 +210,6 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
   // These two publishers cross Home persistence; no internal owner is mocked.
   const manager = createExternalSessionFollowLeaseManager({ writeFollowStatus: async () => {} });
   const projection = createExternalSessionObservationDaemonProjection({ publishField: async () => {},
-    ...(kind === 'viewer_invalidation' ? { watchFile: () => () => {} } : {}),
     requestTranscriptRefresh: input => manager.requestTranscriptRefresh(input),
     isTranscriptRefreshDemanded: input => manager.hasTranscriptDemand(input) });
   const operation = createExternalSessionFollowHostOperation({ machineId: 'machine', followLeaseManager: manager,
@@ -242,35 +241,33 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
       if (kind === 'viewer_invalidation') {
         const { executeExternalSessionAttachAction } = await import('@/session/actions/externalSessions/followLeaseActions');
         const { executeExternalSessionTranscriptReadAfterAction } = await import('@/session/actions/externalSessions/transcriptActions');
-        const { resolveOccurrenceBoundExternalSessionFollowSurface } = await import('@/session/actions/externalSessions/providerOpsResolution');
         const { readOrCreateDeviceLocalSecretStorage } = await import('@/daemon/deviceLocalSecretStorage');
         const { createExternalSessionOperationExclusion } = await import('./operationExclusion');
         const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: join(root, 'refresh-key.json') });
-        const { resource } = await resolveOccurrenceBoundExternalSessionFollowSurface('claude', loaded.session.linkGeneration);
         const initial = await surface.providerOps.pageTranscript({
           source: surface.source, remoteSessionId, direction: 'older', maxBytes: 64_000, maxItems: 200,
         });
         if (!initial.tailCursor) throw new Error('Claude did not establish the viewer cursor');
         const cursor = initial.tailCursor;
         const emitted: ExternalSessionTranscriptInvalidationV1[] = [];
-        const attached = await executeExternalSessionAttachAction({
-          sessionId, machineId: 'machine', agentId: 'claude', remoteSessionId, source: surface.source, acceptedTailCursor: cursor,
-        }, {
+        const target = { sessionId, machineId: 'machine', agentId: 'claude', remoteSessionId, source: surface.source };
+        const context = {
           deviceLocalSecretStorage,
           followLeaseManager: manager,
           observationProjection: projection,
           operationExclusion: createExternalSessionOperationExclusion({ activeServerDir: root, ownerId: 'fixture' }),
           operationProgress: { activeServerDir: root, publish: async () => {} },
-          emitExternalSessionTranscriptUpdate: (event) => { emitted.push(event); },
-        });
+          emitExternalSessionTranscriptUpdate: (event: ExternalSessionTranscriptInvalidationV1) => { emitted.push(event); },
+        };
+        const attached = await executeExternalSessionAttachAction({ ...target, acceptedTailCursor: cursor }, context);
         expect(attached).toMatchObject({ ok: true, acceptedTailCursor: cursor });
+        if (!attached.ok) throw new Error('Viewer follow could not be attached');
         const readsBeforeAppend = http.mock.calls.length;
         await appendFile(nativePath, JSON.stringify({
           type: 'user', uuid: 'native-user-new', sessionId: remoteSessionId, timestamp: new Date().toISOString(),
           parentUuid: 'native-answer', message: { role: 'user', content: 'next prompt' },
         }) + '\n');
-        await expect(manager.requestTranscriptRefresh({ sessionId, resource })).resolves.toMatchObject({ requested: true });
-        expect(emitted).toHaveLength(1);
+        await vi.waitFor(() => expect(emitted.length).toBeGreaterThan(0));
         const request = { v: 1, binding: emitted[0]!.binding, cursor };
         const response = await executeExternalSessionTranscriptReadAfterAction(request, { deviceLocalSecretStorage });
         expect(response).toMatchObject({ binding: request.binding, result: { outcome: 'advanced', hasMore: false } });
@@ -278,21 +275,46 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
           .toEqual(['/v1/account/encryption/currentness', `/v2/sessions/${sessionId}`]);
         // A dropped reply does not move the viewer's applied cursor.
         await expect(executeExternalSessionTranscriptReadAfterAction(request, { deviceLocalSecretStorage })).resolves.toEqual(response);
-        // An older wake can arrive after the viewer has applied the first ordinary append.
+        // The next native append races the viewer's update of its admitted cursor.
+        const beforeSecondAppend = emitted.length;
         await appendFile(nativePath, JSON.stringify({
           type: 'user', uuid: 'native-user-newer', sessionId: remoteSessionId, timestamp: new Date().toISOString(),
           parentUuid: 'native-user-new', message: { role: 'user', content: 'another prompt' },
         }) + '\n');
-        await expect(manager.requestTranscriptRefresh({ sessionId, resource })).resolves.toMatchObject({ requested: true });
-        expect(emitted).toHaveLength(2);
+        await vi.waitFor(() => expect(emitted.length).toBeGreaterThan(beforeSecondAppend));
         const { ExternalSessionTranscriptRefreshReadAfterResponseV1Schema } = await import('@happier-dev/protocol/sessions/external/secureRefreshV1');
         const { result } = ExternalSessionTranscriptRefreshReadAfterResponseV1Schema.parse(response);
         expect(result.outcome).toBe('advanced');
         if (result.outcome !== 'advanced') throw new Error('First append did not advance');
-        const staleRequest = { v: 1, binding: emitted[1]!.binding, cursor: result.nextCursor };
+        const staleRequest = { v: 1, binding: emitted[beforeSecondAppend]!.binding, cursor: result.nextCursor };
         expect(staleRequest.binding).toEqual(request.binding);
         await expect(executeExternalSessionTranscriptReadAfterAction(staleRequest, { deviceLocalSecretStorage })).resolves.toEqual({
-          v: 1, binding: staleRequest.binding, result: { outcome: 'source_replaced' },
+          v: 1, binding: staleRequest.binding, result: { outcome: 'gap_or_cursor_expired' },
+        });
+        const recovered = await surface.providerOps.pageTranscript({
+          source: surface.source, remoteSessionId, direction: 'older', maxBytes: 64_000, maxItems: 200,
+        });
+        expect(recovered.items).toEqual(expect.arrayContaining([
+          expect.objectContaining({ raw: { role: 'user', content: { type: 'text', text: 'another prompt' } } }),
+        ]));
+        if (!recovered.tailCursor) throw new Error('Claude recovery did not establish the viewer cursor');
+        const recoveredCursor = recovered.tailCursor;
+        await expect(executeExternalSessionAttachAction({
+          ...target, leaseId: attached.leaseId, acceptedTailCursor: recoveredCursor,
+        }, context)).resolves.toMatchObject({ ok: true, renewed: true, acceptedTailCursor: recoveredCursor });
+        const beforeThirdAppend = emitted.length;
+        await appendFile(nativePath, JSON.stringify({
+          type: 'user', uuid: 'native-user-successor', sessionId: remoteSessionId, timestamp: new Date().toISOString(),
+          parentUuid: 'native-user-newer', message: { role: 'user', content: 'successor prompt' },
+        }) + '\n');
+        await vi.waitFor(() => expect(emitted.length).toBeGreaterThan(beforeThirdAppend));
+        const successor = await executeExternalSessionTranscriptReadAfterAction({
+          v: 1, binding: emitted[beforeThirdAppend]!.binding, cursor: recoveredCursor,
+        }, { deviceLocalSecretStorage });
+        expect(successor).toMatchObject({
+          result: { outcome: 'advanced', items: [
+            { raw: { role: 'user', content: { type: 'text', text: 'successor prompt' } } },
+          ] },
         });
         return;
       }
