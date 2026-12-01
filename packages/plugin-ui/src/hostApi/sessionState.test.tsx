@@ -249,8 +249,16 @@ describe('useSessionStates', () => {
       await act(async () => { watch?.({ version: 1, subscriptionId: 'first-watch', kind: 'invalidated', digest: 'idle' }); });
       await vi.waitFor(() => expect(current?.sessions.get('first')?.state?.workStatus.bucket).toBe('idle'));
 
+      const beforeExpansion = sessionReads;
+      await act(async () => { tree.update(view(['first', 'second'])); });
+      await vi.waitFor(() => expect(current?.sessions.get('second')?.status).toBe('missing'));
+      expect(sessionReads - beforeExpansion).toBe(1);
+      expect(watchers.get('first')).toBe(watch);
+
+      const beforeContraction = sessionReads;
       await act(async () => { tree.update(view(['second'])); });
       await vi.waitFor(() => expect(current?.sessions.get('second')?.status).toBe('missing'));
+      expect(sessionReads - beforeContraction).toBe(0);
       expect(current?.sessions.has('first')).toBe(false);
       expect(watchers.has('first')).toBe(false);
       // A retired host callback cannot leak the prior row's activity into the new window.
