@@ -323,7 +323,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ ! -f apps/website/scripts/export-store.mjs ]; then exit 0; fi
-          run_id=$(gh run list --workflow refresh-website-store.yml --branch "$REFRESH_BRANCH" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          run_id=$(gh run list --workflow refresh-website-store.yml --branch "$REFRESH_BRANCH" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null || true)
           if [ -n "$run_id" ]; then
             gh run download "$run_id" --name website-store-v1 --dir apps/website/public/r11/data/store
           else
