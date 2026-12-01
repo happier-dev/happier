@@ -11,6 +11,7 @@ import { actionSpecToActionDefinitionV1 } from './actionCatalog.js';
 import { getActionSpec, PUBLIC_ACTION_OUTPUT_SCHEMAS, resolveActionExecutionPlacementForInput } from './actionSpecs.js';
 import { reviewStartExecutionRunCompletion } from './specs/executionRunCompletion.js';
 import { ActionIdSchema, WorkflowActionIdV1Schema } from './actionIds.js';
+import { DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import type { MachinesAgentsListInput } from '../capabilities/machineAgentInventory.js';
 import { getActionRequiredServerFeatureId } from './actionRequiredServerFeature.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
@@ -493,6 +494,20 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(result).toMatchObject({ ok: true, result: { options: [
       { value: 'new', label: 'Build box · 7be4', description: 'Online' },
       { value: 'away', label: 'Laptop', description: 'Offline' },
+    ] } });
+  });
+  it('offers an agent the installed Machine reference that a deployment Link accepts', async () => {
+    const executor = createActionExecutor({ ...createDeps(), machinesList: async () => ({ items: [
+      { serverId: 'home', machineId: 'selected', installationId: 'current-installation', label: 'Build box', presence: 'online' },
+      { serverId: 'home', machineId: 'pending', label: 'Installing', presence: 'online' },
+      { serverId: 'home', machineId: 'replaced', installationId: 'old-installation', replacedByMachineId: 'selected' },
+    ] }) });
+    const context = { surface: 'agent' as const, serverId: 'home' };
+    const result = await executor.execute('action.options.resolve', {
+      actionId: DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, fieldPath: 'machines',
+    }, context);
+    expect(result).toMatchObject({ ok: true, result: { options: [
+      { value: [{ machineId: 'selected', installationId: 'current-installation' }], label: 'Build box' },
     ] } });
   });
   it('offers the Account checkouts as stable complete refs, named with their machine, through the typed Checkout input', async () => {

@@ -16,6 +16,7 @@ import { isDeploymentNativeReadActionIdV1 } from '../../deployments/deploymentRe
 import { DEPLOYMENT_BACKUP_CONFIGURE_INTENT_OPTIONS_V1 } from '../../deployments/deploymentBackupConfigureV1.js';
 import { isDeploymentAccountPageActionIdV1 } from '../../deployments/deploymentActionIdsV1.js';
 import { declareDeploymentPreparationScopeV1 } from './deploymentPreparationScope.js';
+import { DEPLOYMENT_TARGET_MACHINES_OPTIONS_SOURCE_ID_V1 } from '../../deployments/deploymentEnvironmentCreateV1.js';
 import { createDeploymentReadScopeV1, DEPLOYMENT_DATA_ROLE_CHILD_METADATA_READS_V1,
   DEPLOYMENT_DOMAIN_DISCOVERY_CHILD_METADATA_READS_V1, DEPLOYMENT_DOMAIN_DNS_CHILD_METADATA_READS_V1 } from './deploymentReadScope.js';
 
@@ -280,6 +281,11 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
           { path: 'buildMachineId', title: 'Explicit builder choice', widget: 'text' as const },
           { path: 'retainPreviousDeployments', title: 'Explicit retained-release count', widget: 'number' as const },
           { path: 'firstTargetLink', title: 'First own-server target and prepared content', widget: 'json' as const }] : []),
+      ...(id === deploymentActionIds.DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 ? [{
+        path: 'machines', title: 'Own Server runtime Machines', widget: 'json' as const,
+        description: 'Resolve choices to get an installed Machine reference. Use the returned array for one Machine or combine its entries for several. Use an empty array for provider targets.',
+        optionsSourceId: DEPLOYMENT_TARGET_MACHINES_OPTIONS_SOURCE_ID_V1,
+      }] : []),
       ...(id === deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1 ? [{ path: 'targetLinkId', title: 'Deployment target', widget: 'text' as const, required: true }] : []),
       ...(id === deploymentActionIds.DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 ? [
         { path: 'content', title: 'Authored Domain routing', widget: 'json' as const },

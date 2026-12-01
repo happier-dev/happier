@@ -72,6 +72,7 @@ export const DeploymentEnvironmentCreateInputV1Schema = lazyZodSchema(() => z.ex
 export const DeploymentTargetLinkMachineV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: DeploymentIdentifierV1Schema, installationId: DeploymentIdentifierV1Schema,
 }));
+export const DEPLOYMENT_TARGET_MACHINES_OPTIONS_SOURCE_ID_V1 = 'deployments.targets.machines.available';
 export const DeploymentTargetMachinesV1Schema = lazyZodSchema(() => z.array(DeploymentTargetLinkMachineV1Schema).check(
   z.refine(machines => new Set(machines.map(machine => machine.machineId)).size === machines.length,
     { message: 'Runtime Machines must be unique.' })));

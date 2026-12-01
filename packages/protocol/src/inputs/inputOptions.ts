@@ -26,6 +26,7 @@ import { inputTypeOptionsSourceId, parseInputTypeOptionsSourceId, SESSION_ID_INP
 import { resolveInputTypeOptions, narrowInputFieldOptions, type InputTypeOptionsQueryV1 } from './inputTypeRuntime.js';
 import type { InputOption, InputFieldHint, InputOptionsEmptyAction } from './inputFields.js';
 import type { InputOptionsConsumerV1 } from './inputOptionsConsumer.js';
+import { DEPLOYMENT_TARGET_MACHINES_OPTIONS_SOURCE_ID_V1, DeploymentTargetLinkMachineV1Schema } from '../deployments/deploymentEnvironmentCreateV1.js';
 import { VoiceTrackedSessionAddressV1Schema } from '../sessions/follow/voiceTrackedSessionAddressV1.js';
 import { parseSessionAwarenessListResultV1 } from '../sessions/awareness/action.js';
 import { SESSION_LIST_PAGE_MAX_LIMIT } from '../sessions/listing/query.js';
@@ -520,7 +521,7 @@ export async function resolveInputOptions(params: Readonly<{
     return { ok: true, result: options };
   }
 
-  if (optionsSourceId === 'host-input:machine') {
+  if (optionsSourceId === 'host-input:machine' || optionsSourceId === DEPLOYMENT_TARGET_MACHINES_OPTIONS_SOURCE_ID_V1) {
     const selectedServerId = readNonEmptyString(ctx.serverId);
     if (!selectedServerId) return { ok: false, errorCode: 'server_not_selected', error: 'server_not_selected' };
     if (!deps.machinesList) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:machines.list' };
@@ -533,7 +534,14 @@ export async function resolveInputOptions(params: Readonly<{
       const target = MachineTargetV1Schema.safeParse({ serverId: readNonEmptyString(machine.serverId) ?? selectedServerId,
         machineId: readNonEmptyString(machine.machineId) ?? readNonEmptyString(machine.id) });
       if (!target.success || !sameHome(target.data.serverId, selectedServerId)) return 'invalid';
-      return { value: target.data, label: readNonEmptyString(machine.label) ?? target.data.machineId };
+      const label = readNonEmptyString(machine.label) ?? target.data.machineId;
+      if (optionsSourceId === DEPLOYMENT_TARGET_MACHINES_OPTIONS_SOURCE_ID_V1) {
+        const installed = DeploymentTargetLinkMachineV1Schema.safeParse({
+          machineId: target.data.machineId, installationId: machine.installationId,
+        });
+        return installed.success ? { value: [installed.data], label } : null;
+      }
+      return { value: target.data, label };
     });
     if (!options) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
     return { ok: true, result: options };
