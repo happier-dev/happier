@@ -1482,7 +1482,14 @@ export type PluginUiClientDragSourceRegistration = Readonly<{
 }>;
 
 export type PluginUiClientWorkItemsRegistration = Readonly<{
-    registration: PluginUiClientExecutableRegistration; pluginVersion: string; runtime: PluginWorkItemsRuntime;
+    registration: PluginUiClientExecutableRegistration;
+    pluginVersion: string;
+    read(request: Readonly<{ serverId: string; itemIds: readonly string[]; sessionIds?: readonly string[] }>,
+        context: Parameters<PluginWorkItemsRuntime['resolve']>[1]): Promise<Readonly<{
+            discovery: Awaited<ReturnType<NonNullable<PluginWorkItemsRuntime['findLinked']>>>;
+            resolved: Awaited<ReturnType<PluginWorkItemsRuntime['resolve']>>;
+        }>>;
+    watch?: PluginWorkItemsRuntime['watch'];
 }>;
 
 /** Reads and watches stay inside the exact admitted client activation lifetime. */
@@ -1502,23 +1509,29 @@ export function resolvePluginUiClientWorkItemsRegistration(input: Readonly<{
             throw new Error('Work items read must use its admitted Home');
         }
     };
-    const invoke = async <T>(serverId: string, signal: AbortSignal, run: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+    const read: PluginUiClientWorkItemsRegistration['read'] = async ({ serverId, sessionIds, itemIds }, context) => {
         assertCurrent();
         assertHome(serverId);
-        const merged = mergeAbortSignals([signal, registration.lifecycle.signal]);
+        const merged = mergeAbortSignals([context.signal, registration.lifecycle.signal]);
         try {
             throwIfAborted(merged.signal);
-            const result = await run(merged.signal);
+            // Discovery and resolution are one read. Keep their context and lifetime identical.
+            const readContext = { ...context, signal: merged.signal };
+            const discovery = sessionIds?.length && captured.findLinked
+                ? await captured.findLinked({ serverId, sessionIds: [...sessionIds] }, readContext)
+                : { itemIds: [], complete: true };
+            assertCurrent();
+            throwIfAborted(merged.signal);
+            const ids = [...new Set([...itemIds, ...discovery.itemIds])];
+            const resolved = ids.length > 0 ? await captured.resolve({ serverId, itemIds: ids }, readContext) : {};
             throwIfAborted(merged.signal);
             assertCurrent();
-            return result;
+            return { discovery, resolved };
         } finally { merged.dispose(); }
     };
-    const findLinked = captured.findLinked;
     const watch = captured.watch;
-    const runtime = Object.freeze<PluginWorkItemsRuntime>({
-        resolve: (request, context) => invoke(request.serverId, context.signal, signal => captured.resolve(request, { ...context, signal })),
-        ...(findLinked ? { findLinked: (request: Parameters<typeof findLinked>[0], context: Parameters<typeof findLinked>[1]) => invoke(request.serverId, context.signal, signal => findLinked(request, { ...context, signal })) } : {}),
+    return Object.freeze<PluginUiClientWorkItemsRegistration>({
+        registration, pluginVersion: input.source.pluginVersion, read,
         ...(watch ? { watch: (request: Parameters<typeof watch>[0], onChange: () => void, context: Parameters<typeof watch>[2]) => {
             assertCurrent();
             assertHome(request.serverId);
@@ -1542,7 +1555,6 @@ export function resolvePluginUiClientWorkItemsRegistration(input: Readonly<{
             return stop;
         } } : {}),
     });
-    return Object.freeze({ registration, pluginVersion: input.source.pluginVersion, runtime });
 }
 export function resolvePluginUiClientDragSourceRegistration(input: Readonly<{
     source: PluginProjectedDragSourceEntryV1 & Partial<PluginMachineExecutionOriginV1>;

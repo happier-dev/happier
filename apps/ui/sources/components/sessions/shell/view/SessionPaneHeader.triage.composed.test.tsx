@@ -211,6 +211,8 @@ it.each([false, true])('exposes the linked Task on the direct Session route (dif
         homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
 
         const session = createSessionFixture({ id: sessionId, serverId, active: true, metadata: { path: '/fixture', host: 'test-host' } });
+        const taskReads = () => homes.requests.filter(request => request.method === 'GET' && request.path === '/v1/tasks').length;
+        const readsBeforeMount = taskReads();
         const header = resolveSessionViewHeaderProps({
             isDataReady: true, session, sessionId, paneScopeId: 'pane-1', windowWidth: 1440,
             taskSession: { sessionId, scope: account.scope },
@@ -268,8 +270,7 @@ it.each([false, true])('exposes the linked Task on the direct Session route (dif
                     const owner = createBoardTaskActionContext({ source, registration: reader.registration,
                         signal: new AbortController().signal, accountLifetime: account });
                     try {
-                        const discovery = await reader.runtime.findLinked({ serverId, sessionIds: [sessionId] }, owner.context);
-                        const resolved = await reader.runtime.resolve({ serverId, itemIds: discovery.itemIds }, owner.context);
+                        const { discovery, resolved } = await reader.read({ serverId, sessionIds: [sessionId], itemIds: [] }, owner.context);
                         result = { complete: discovery.complete, discovered: discovery.itemIds.length, resolved: Object.keys(resolved).length,
                             withPage: Object.values(resolved).filter(item => item?.page).length };
                     } catch (failure) {
@@ -290,11 +291,15 @@ it.each([false, true])('exposes the linked Task on the direct Session route (dif
             await layout('session-header-task-links', 246);
             await layout('session-header-title-row', 545);
             await waitForTaskChip();
+            const readsBeforeFold = taskReads();
             await layout('session-header-title-row', 192);
             expect(screen.findAllByTestId('session-header-task-links')).toHaveLength(0);
             await act(async () => { screen.findByType(DropdownMenu).props.onOpenChange(true); });
             await vi.waitFor(() => expect(screen.findByType(DropdownMenu).props.items).toContainEqual(
                 expect.objectContaining({ id: expect.stringMatching(/^header\.task:/), title: expect.stringContaining(title) })));
+            // A new Account can invalidate once when the Work Items watch meets a cold Collection writer.
+            expect(readsBeforeFold - readsBeforeMount).toBeLessThanOrEqual(2);
+            expect(taskReads() - readsBeforeFold).toBe(0);
         } finally { await screen.unmount(); }
     } finally {
         intentsReady.resolve();

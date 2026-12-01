@@ -68,16 +68,15 @@ export function subscribeBoardTaskItems(input: Parameters<typeof readBoardTaskIt
     const stops: (() => void)[] = [];
     for (const source of input.sources) {
         const registration = resolvePluginUiClientWorkItemsRegistration({ source, platform: input.platform, reader: input.reader });
-        const runtime = registration?.runtime;
         const itemIds = input.refs.filter(ref => ref.kind === 'task' && ref.pluginId === source.pluginId
             && areServerProfileIdentifiersEquivalent(ref.qualifiedId.serverId, input.serverId)).map(ref => ref.qualifiedId.id);
         if (itemIds.length === 0 && input.sessions.length === 0) continue;
         states.set(source, { pending: null, again: false, result: null });
         try {
-            if (runtime?.watch && registration) {
+            if (registration?.watch) {
                 const owner = createBoardTaskActionContext({ ...input, source, registration: registration.registration });
                 try {
-                    const stop = runtime.watch({ serverId: input.serverId, itemIds,
+                    const stop = registration.watch({ serverId: input.serverId, itemIds,
                         sessionIds: input.sessions.map(session => session.sessionId) }, () => { void refreshSource(source); }, owner.context);
                     stops.push(() => { try { stop(); } finally { owner.dispose(); } });
                 } catch (error) { owner.dispose(); throw error; }
@@ -138,14 +137,11 @@ export async function readBoardTaskItems(input: Readonly<{
         let owner: ReturnType<typeof createBoardTaskActionContext> | undefined;
         try {
             owner = createBoardTaskActionContext({ ...input, source, registration: registration.registration });
-            const discovery = sessionIds.length > 0 && registration.runtime.findLinked
-                ? await registration.runtime.findLinked({ serverId: input.serverId, sessionIds }, owner.context)
-                : { itemIds: [], complete: true };
+            const { discovery, resolved } = await registration.read({ serverId: input.serverId, sessionIds,
+                itemIds: selected.map(ref => ref.qualifiedId.id) }, owner.context);
             result.complete = discovery.complete;
             const linked = discovery.itemIds;
             const ids = [...new Set([...selected.map(ref => ref.qualifiedId.id), ...linked])];
-            if (ids.length === 0) return result;
-            const resolved = await registration.runtime.resolve({ serverId: input.serverId, itemIds: ids }, owner.context);
             input.signal.throwIfAborted();
             for (const id of ids) {
                 const item = resolved[id] ?? null;

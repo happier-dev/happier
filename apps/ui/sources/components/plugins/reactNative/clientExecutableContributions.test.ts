@@ -582,11 +582,11 @@ describe('generic client executable contribution registration', () => {
         if (!resolved) throw new Error('Expected committed Work Items registration');
         const owner = createBoardTaskActionContext({ source, registration: resolved.registration, signal: visit.signal });
         let changes = 0;
-        const stop = resolved.runtime.watch?.({ serverId: authority.serverId, itemIds: ['known'] }, () => { changes++; }, owner.context);
+        const stop = resolved.watch?.({ serverId: authority.serverId, itemIds: ['known'] }, () => { changes++; }, owner.context);
         invalidation?.();
         expect(changes).toBe(1);
-        expect(await resolved.runtime.resolve({ serverId: authority.serverId, itemIds: ['known', 'unknown'] }, owner.context)).toEqual({ known: { title: 'Live issue', category: 'started', linkedSessions: [] }, unknown: null });
-        await expect(resolved.runtime.resolve({ serverId: 'foreign-home', itemIds: ['known'] }, owner.context)).rejects.toThrow();
+        expect((await resolved.read({ serverId: authority.serverId, itemIds: ['known', 'unknown'] }, owner.context)).resolved).toEqual({ known: { title: 'Live issue', category: 'started', linkedSessions: [] }, unknown: null });
+        await expect(resolved.read({ serverId: 'foreign-home', itemIds: ['known'] }, owner.context)).rejects.toThrow();
         expect(resolvePluginUiClientWorkItemsRegistration({ source: { ...source, id: 'unknown.plugin/work-items', pluginId: 'unknown.plugin' }, platform: 'web', reader: index })).toBeNull();
         expect(resolvePluginUiClientWorkItemsRegistration({ source: { ...source, occurrenceId: 'retired' }, platform: 'web', reader: index })).toBeNull();
         expect(resolvePluginUiClientWorkItemsRegistration({ source, platform: 'ios', reader: index })).toBeNull();
@@ -599,7 +599,7 @@ describe('generic client executable contribution registration', () => {
         expect(cleanupCount).toBe(1);
         expect(watchSignal?.aborted).toBe(true);
         expect(resolvePluginUiClientWorkItemsRegistration({ source, platform: 'web', reader: index })).toBeNull();
-        await expect(resolved.runtime.resolve({ serverId: authority.serverId, itemIds: ['known'] }, owner.context)).rejects.toThrow();
+        await expect(resolved.read({ serverId: authority.serverId, itemIds: ['known'] }, owner.context)).rejects.toThrow();
         owner.dispose(); visit.abort();
         await retiring;
     });

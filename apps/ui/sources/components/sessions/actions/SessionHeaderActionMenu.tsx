@@ -166,7 +166,7 @@ import {
 import { getSessionActionMetadata, resolveSessionActionTitle } from './sessionActionMetadata';
 import { useOpenSessionComputerScreen } from '@/components/computer/useOpenSessionComputerScreen';
 import { useOpenSessionSimulatorPreview } from '@/components/sessions/simulator/useOpenSessionSimulatorPreview';
-import { SESSION_HEADER_TASK_MENU_ID_PREFIX, useSessionHeaderTaskLinks, type SessionHeaderTaskSession } from '@/components/sessions/shell/view/SessionHeaderTaskLinks';
+import { NO_SESSION_HEADER_TASK_LINKS, SESSION_HEADER_TASK_MENU_ID_PREFIX, useSessionHeaderTaskLinks } from '@/components/sessions/shell/view/SessionHeaderTaskLinks';
 import { SessionHeaderOptionalEntriesFoldedContext } from '@/components/sessions/shell/view/sessionHeaderTitleCompact';
 import { buildSessionMenuCommands } from './sessionMenuCommands';
 import {
@@ -242,8 +242,6 @@ type SessionHeaderActionMenuProps = Readonly<{
   destinationsInMenu?: boolean;
   /** A header control that sits just before the ⋯ (the no-rail (i)), after Follow (lab cshead H1p). */
   beforeMenu?: React.ReactNode;
-  /** The Session's linked Tasks: rows here while the header's measured fit folds them out of the facts line. */
-  taskSession?: SessionHeaderTaskSession;
 }>;
 
 function readCurrentSessionForOpenMenu(sessionId: string, fallback: Session): Session {
@@ -381,7 +379,6 @@ function didSessionHeaderActionMenuPropsChange(
   if (prev.destinationsInMenu !== next.destinationsInMenu) return true;
   // The header's resolved props are cached, so this element changes only with the header's own facts.
   if (prev.beforeMenu !== next.beforeMenu) return true;
-  if (prev.taskSession !== next.taskSession) return true;
   if (prev.session.serverId !== next.session.serverId) return true;
   if (!areSessionActionMenuMetadataSemanticallyEqual(prev.session, next.session)) return true;
   if (prev.session.active !== next.session.active) return true;
@@ -684,7 +681,8 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
   // Rows mount on first open and stay: later opens list the Tasks at once, as the chip form would. Only a
   // folded header lists them; otherwise its facts line carries them as chips.
   const tasksFolded = React.useContext(SessionHeaderOptionalEntriesFoldedContext);
-  const taskLinks = useSessionHeaderTaskLinks(tasksFolded ? props.taskSession ?? null : null);
+  const headerTaskLinks = useSessionHeaderTaskLinks();
+  const taskLinks = tasksFolded ? headerTaskLinks : NO_SESSION_HEADER_TASK_LINKS;
   const actions = React.useMemo(() => {
     if (!actionsPresented) return NO_MENU_ROWS;
     const actionItems: DropdownMenuItem[] = listActionSpecs()

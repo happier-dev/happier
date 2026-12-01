@@ -31,7 +31,7 @@ import { useSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
 import { SessionHeaderOptionalEntriesFoldedContext, SessionHeaderTitleAccessoryCompactContext, shouldFoldSessionHeaderIconActions } from './sessionHeaderTitleCompact';
-import { SessionHeaderTaskLinks, type SessionHeaderTaskSession } from './SessionHeaderTaskLinks';
+import { SessionHeaderTaskLinks, SessionHeaderTaskLinksProvider, type SessionHeaderTaskSession } from './SessionHeaderTaskLinks';
 
 export type SessionPaneHeaderProps = Readonly<{
     title: string;
@@ -85,9 +85,10 @@ export type SessionPaneHeaderProps = Readonly<{
 export const SessionPaneHeader = React.memo(function SessionPaneHeader(props: SessionPaneHeaderProps) {
     // Test IDs follow screen focus (one mounted Session screen carries them). Only a header with Back reads
     // that here, for the band's Back; every other ID is set by the node that carries it.
-    return props.showBackButton !== false && props.onBackPress
+    const header = props.showBackButton !== false && props.onBackPress
         ? <SessionPaneHeaderWithBack {...props} />
         : <SessionPaneHeaderBand {...props} backTestID={undefined} />;
+    return <SessionHeaderTaskLinksProvider taskSession={props.taskSession}>{header}</SessionHeaderTaskLinksProvider>;
 });
 
 function SessionPaneHeaderWithBack(props: SessionPaneHeaderProps) {
@@ -178,7 +179,7 @@ const SessionPaneHeaderBand = React.memo(function SessionPaneHeaderBand(props: S
                     ) : null}
                     {props.sandbox}
                     {props.lineage}
-                    {props.taskSession ? <SessionHeaderTaskLinks taskSession={props.taskSession} folded={tasksFolded} onWidth={reportTaskChips} /> : null}
+                    {props.taskSession ? <SessionHeaderTaskLinks folded={tasksFolded} onWidth={reportTaskChips} /> : null}
                     {props.badges?.map((badge, index) => (
                         <SessionHeaderBadge key={`${badge}:${index}`} label={badge} index={index} />
                     ))}

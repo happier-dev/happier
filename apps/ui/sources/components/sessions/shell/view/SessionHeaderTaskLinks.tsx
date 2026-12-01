@@ -21,6 +21,8 @@ const NO_PRESENCE_SUBSCRIPTION = () => () => {};
 
 export type SessionHeaderTaskSession = Readonly<{ sessionId: string; scope: ServerAccountScope }>;
 export type SessionHeaderTaskLink = Readonly<{ key: string; title: string; href: string }>;
+export const NO_SESSION_HEADER_TASK_LINKS: readonly SessionHeaderTaskLink[] = Object.freeze([]);
+const SessionHeaderTaskLinksContext = React.createContext(NO_SESSION_HEADER_TASK_LINKS);
 
 /** Menu row ids for linked Tasks folded into the header's ⋯ (a phone header): `header.task:<item key>`. */
 export const SESSION_HEADER_TASK_MENU_ID_PREFIX = 'header.task:';
@@ -30,19 +32,19 @@ export const SESSION_HEADER_TASK_MENU_ID_PREFIX = 'header.task:';
  * the same live Work Items owner as Boards; the header chip and the folded ⋯ rows both read this, only while
  * the Session is presented (outside a Session view it reads nothing).
  */
-export function useSessionHeaderTaskLinks(taskSession: SessionHeaderTaskSession | null): readonly SessionHeaderTaskLink[] {
+function usePresentedSessionTaskLinks(taskSession: SessionHeaderTaskSession | undefined): readonly SessionHeaderTaskLink[] {
     const presence = useOptionalSessionSurfacePresenceSignal();
     const readPresented = () => presence?.get().presented === true;
     const enabled = React.useSyncExternalStore(presence?.subscribe ?? NO_PRESENCE_SUBSCRIPTION, readPresented, readPresented);
     const scope = taskSession?.scope;
-    const inAppScope = useAppShellPluginUiProjection(view => scope !== undefined && areServerAccountScopesEqual(view.accountLifetime?.scope, scope), enabled);
     const serverId = scope?.serverId ?? null;
-    const sessionId = taskSession?.sessionId ?? null;
+    const sessionId = taskSession?.sessionId;
+    const inAppScope = useAppShellPluginUiProjection(view => scope !== undefined && areServerAccountScopesEqual(view.accountLifetime?.scope, scope), enabled);
     const sessions = React.useMemo<readonly BoardItemRefV1[]>(() => serverId && sessionId ? [
         { kind: 'session', qualifiedId: { id: sessionId, serverId } },
     ] : NO_PICKED_TASKS, [serverId, sessionId]);
-    const tasks = useBoardTaskItems(serverId, NO_PICKED_TASKS, sessions, enabled && inAppScope && sessionId !== null);
-    return React.useMemo(() => tasks.linkedRefs.flatMap((ref): SessionHeaderTaskLink[] => {
+    const tasks = useBoardTaskItems(serverId, NO_PICKED_TASKS, sessions, enabled && inAppScope && sessionId !== undefined);
+    return React.useMemo(() => tasks.linkedRefs.length === 0 ? NO_SESSION_HEADER_TASK_LINKS : tasks.linkedRefs.flatMap((ref): SessionHeaderTaskLink[] => {
         if (ref.kind !== 'task') return [];
         const key = buildWorkBoardItemKeyV1(ref);
         const task = tasks.items.get(key);
@@ -53,16 +55,26 @@ export function useSessionHeaderTaskLinks(taskSession: SessionHeaderTaskSession 
     }), [tasks.items, tasks.linkedRefs]);
 }
 
+export function SessionHeaderTaskLinksProvider({ taskSession, children }: React.PropsWithChildren<Readonly<{
+    taskSession: SessionHeaderTaskSession | undefined;
+}>>) {
+    const links = usePresentedSessionTaskLinks(taskSession);
+    return <SessionHeaderTaskLinksContext.Provider value={links}>{children}</SessionHeaderTaskLinksContext.Provider>;
+}
+
+export function useSessionHeaderTaskLinks(): readonly SessionHeaderTaskLink[] {
+    return React.useContext(SessionHeaderTaskLinksContext);
+}
+
 /**
  * The chips in the facts line. Folded (the header's fit), they draw nothing and the ⋯ lists them; drawn, they
  * report their whole width so the header can judge the fit. Width is reported only from a visible layout.
  */
-export const SessionHeaderTaskLinks = React.memo(function SessionHeaderTaskLinks({ taskSession, folded, onWidth }: Readonly<{
-    taskSession: SessionHeaderTaskSession;
+export const SessionHeaderTaskLinks = React.memo(function SessionHeaderTaskLinks({ folded, onWidth }: Readonly<{
     folded: boolean;
     onWidth: (widthPx: number) => void;
 }>) {
-    const links = useSessionHeaderTaskLinks(taskSession);
+    const links = useSessionHeaderTaskLinks();
     const testID = useOptionalSessionScreenTestId('session-header-task-links');
     const onLayout = (event: LayoutChangeEvent) => {
         const width = readHappierVisibleLayoutWidth(event.nativeEvent.layout.width);

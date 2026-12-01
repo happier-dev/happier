@@ -435,7 +435,6 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
                     destinationsInMenu={destinationsInMenu}
                     // Session details live in the rail's Info tab; without a visible rail the header keeps (i), before ⋯.
                     beforeMenu={destinationsInMenu ? <SessionHeaderInfoButton onPress={openSessionInfo} /> : null}
-                    taskSession={input.taskSession}
                 />
             </SessionHeaderActionsRow>
         ),
