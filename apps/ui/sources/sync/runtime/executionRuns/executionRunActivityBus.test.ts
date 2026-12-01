@@ -125,6 +125,35 @@ describe('executionRunActivityBus', () => {
         } finally { unsubscribe(); }
     });
 
+    it('applies admitted live Run rows without refetching the list and reads again on reconnect', async () => {
+        const address = { serverId: 'live-roster-home', sessionId: 'session' };
+        const read = vi.fn(async () => []);
+        const unsubscribe = subscribeRunningExecutionRunRoster(address, () => {}, read, () => true);
+        const run = ExecutionRunPublicStateSchema.parse({
+            runId: 'run-one', callId: 'call-one', sidechainId: 'sidechain-one', intent: 'review',
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only',
+            retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+            status: 'running', startedAtMs: 123,
+        });
+        const push = (state: unknown) => notifyExecutionRunActivityFromUpdate(address.serverId, {
+            type: 'execution-run-updated', sessionId: address.sessionId, run: state,
+        });
+        try {
+            await vi.waitFor(() => expect(readRunningExecutionRunRosterSnapshot(address).loading).toBe(false));
+            push(run);
+            expect(read).toHaveBeenCalledTimes(1);
+            const active = readRunningExecutionRunRosterSnapshot(address);
+            expect(active).toMatchObject({ hasRuns: true, runs: [run] });
+            push({ ...run });
+            expect(readRunningExecutionRunRosterSnapshot(address)).toBe(active);
+            push({ ...run, status: 'succeeded', finishedAtMs: 456 });
+            expect(readRunningExecutionRunRosterSnapshot(address)).toMatchObject({ hasRuns: true, runs: [] });
+            expect(read).toHaveBeenCalledTimes(1);
+            notifyExecutionRunActivityReconnect(address.serverId);
+            await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+        } finally { unsubscribe(); }
+    });
+
     it('wakes only the exact Machine demand and catches it up on its Home reconnect', () => {
         const own = vi.fn();
         const otherHome = vi.fn();

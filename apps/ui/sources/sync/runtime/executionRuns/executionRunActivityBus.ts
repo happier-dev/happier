@@ -3,8 +3,9 @@ import {
     sessionAddressKey,
     type SessionAddress,
 } from '@/sync/domains/session/sessionAddress';
-import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunSessionUpdateStateSchema, type ExecutionRunPublicState, type ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunMachineActivityEphemeralV1Schema } from '@happier-dev/protocol/execution/runs/activityV1';
+import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeAccountChange, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
@@ -13,12 +14,15 @@ import { subscribeHomeAccountChange, subscribeHomeCredentialChange } from '@/syn
  *
  * `runId` is present when the producer observed one exact Run — the wire
  * `execution-run-updated` ephemeral carries the Run, and every Run mutation
- * names its target. A Session-level consumer ignores it; a surface mounted on
- * one exact Run uses it so a sibling Run's activity does not refetch it. `null`
- * means "unknown", and every listener then refreshes.
+ * names its target. One-Run consumers ignore sibling activity. `null` means the
+ * notification requires address-level catch-up.
  */
 export type ExecutionRunActivityNotification = Readonly<{
     runId: string | null;
+    /** Sanitized state from a validated Session socket update. */
+    state?: ExecutionRunSessionUpdateState;
+    /** Only a validated Session socket update can prove terminal settlement. */
+    terminal?: true;
 }>;
 
 type Listener = (notification: ExecutionRunActivityNotification) => void;
@@ -148,9 +152,27 @@ export function subscribeRunningExecutionRunRoster(
         };
         roster = created;
         rostersBySessionAddress.set(key, created);
-        // Subscribe before reading so an event during the baseline schedules
-        // one follow-up read rather than disappearing into the baseline gap.
-        const unsubscribeActivity = subscribeExecutionRunActivity(address, () => refreshRoster(key, created));
+        const unsubscribeActivity = subscribeExecutionRunActivity(address, ({ state }) => {
+            // An unsequenced frame cannot establish the ordering of an
+            // outstanding List response. Catch up across that boundary.
+            if (!state || created.request || created.snapshot.failed || receivesLiveRunActivity?.() !== true) {
+                refreshRoster(key, created);
+                return;
+            }
+            const previous = created.snapshot.runs;
+            const index = previous.findIndex(run => run.runId === state.runId);
+            const runs = previous.slice();
+            if (state.status !== 'running') {
+                if (index >= 0) runs.splice(index, 1);
+            } else if (index >= 0 && previous[index]?.startedAtMs === state.startedAtMs) {
+                runs[index] = state;
+            } else {
+                if (index >= 0) runs.splice(index, 1);
+                runs.push(state);
+                runs.sort((left, right) => right.startedAtMs - left.startedAtMs || left.runId.localeCompare(right.runId));
+            }
+            publishRoster(created, { loading: false, failed: false }, runs, true);
+        });
         const unsubscribeCatchUp = subscribeHomeAccountChange((event) => {
             // Exact unrelated pages cannot change this Session's admission.
             // Own-Session and coarse wakes may change access/publication, even
@@ -212,8 +234,8 @@ export function notifyExecutionRunActivity(
 }
 
 /**
- * Both Home sockets normalize content-free invalidation hints here. Do not
- * accept pushed Run state into the roster: its list reader owns that parsing.
+ * Both Home sockets normalize Run activity here. Machine activity carries
+ * identity only. Session updates can carry sanitized Run state.
  */
 export function notifyExecutionRunActivityFromUpdate(
     serverId: string | null | undefined,
@@ -232,7 +254,11 @@ export function notifyExecutionRunActivityFromUpdate(
     const run = 'run' in update ? update.run : null;
     const runId = run && typeof run === 'object' && 'runId' in run && typeof run.runId === 'string'
         ? run.runId.trim() || null : null;
-    notifyExecutionRunActivity(address, { runId });
+    if (!listenersByAddress.has(activityAddressKey(address))) return;
+    const parsed = ExecutionRunSessionUpdateStateSchema.safeParse(run);
+    const state = parsed.success && parsed.data.runId === runId ? parsed.data : undefined;
+    notifyExecutionRunActivity(address, { runId, ...(state ? { state } : {}),
+        ...(state && isExecutionRunTerminalStatus(state.status) ? { terminal: true } : {}) });
 }
 
 /** Ephemerals have no replay cursor: every connection catches up demanded addresses. */
