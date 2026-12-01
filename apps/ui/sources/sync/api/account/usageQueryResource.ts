@@ -1,5 +1,5 @@
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { readUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
+import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { projectUsageAnalyticsResponseDemand } from '@happier-dev/protocol/usage/usageLeaderProjection';
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -99,7 +99,7 @@ import { canReadUnconvertedSessionHistory, createUsageHistoryEvidenceAdmission, 
     readsUnconvertedTranscriptsOnOpen,
     openUsageHistorySummaries, projectUsageHistoryTranscript, readUsageHistoryTranscript, UsageHistoryEntry } from '@happier-dev/protocol/usage/usageHistoryRead';
 import { readUsageHistoryFailure, UsageHistoryResponseHttpError } from './usageHistoryReadState';
-import { canRetryUsageCoverageFailure, usagePageReadFamily } from './usageReadFailure';
+import { canRetryUsageCoverageFailure, createUsageHomeHttpReadError, usagePageReadFamily } from './usageReadFailure';
 import type { UsageCoachSuppressionStateV1 } from '@happier-dev/protocol/usage/coach/coachActions';
 import { openUsageCompactInput, persistUsageCompactInput } from './usageCompactInput';
 
@@ -324,15 +324,9 @@ export async function readUiUsageModelPrices(context: UsageQueryAccountContext, 
     const cancellation = mergeAbortSignals([signal, abort.signal]);
     const consume = async (response: Response) => {
         if (!response.ok) {
-            if (response.status === 403 || response.status === 503) {
-                const refusal = readUsageHomeHttpFailure(response.status, await response.json().catch(() => null));
-                if (refusal) throw createActionExecuteFailureError(refusal);
-            }
-            throw new HappyError('Model price catalog unavailable', false, {
-                status: response.status, kind: response.status === 401 || response.status === 403 ? 'auth' : 'config',
-                code: response.status === 401 || response.status === 403 ? 'denied'
-                    : [404, 405, 501].includes(response.status) ? 'unsupported' : 'usage_prices_read_failed',
-            });
+            const body: unknown = await response.json().catch(() => null);
+            throw createUsageHomeHttpReadError(response.status, classifyUsageHomeHttpFailure(response.status, body),
+                'Model price catalog unavailable', 'usage_prices_read_failed');
         }
         return UsageModelPriceCatalogSchema.parse(await response.json());
     };

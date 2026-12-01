@@ -36,3 +36,30 @@ export function readUsageHomeHttpFailure(status: number, data: unknown): ActionE
   const { errorCode } = readUnexpectedActionErrorDiagnosticV1({ response: { status, data } });
   return errorCode ? { ok: false, errorCode, error: errorCode } : null;
 }
+
+
+/** Classify the Home read once; route adapters supply only the fallback operation error. */
+export function classifyUsageHomeHttpFailure(
+  status: number,
+  data: unknown,
+  options?: Readonly<{ route: 'accounting' }>,
+): Readonly<{
+  refusal: ActionExecuteFailure | null;
+  errorCode: 'denied' | 'unsupported' | undefined;
+  kind: 'auth' | 'config' | 'server';
+  retryable: boolean;
+}> {
+  const refusal = readUsageHomeHttpFailure(status, data);
+  const authority = status === 401 || status === 403;
+  const missingSession = options?.route === 'accounting' && status === 404
+    && data !== null && typeof data === 'object' && 'error' in data
+    && (data.error === 'not_found' || data.error === 'Session not found');
+  const unsupported = !missingSession && (status === 404 || status === 405 || status === 501);
+  const retryable = !unsupported && (status === 408 || status === 429 || status >= 500);
+  return {
+    refusal,
+    errorCode: authority || missingSession ? 'denied' : unsupported ? 'unsupported' : undefined,
+    kind: authority ? 'auth' : retryable ? 'server' : 'config',
+    retryable,
+  };
+}

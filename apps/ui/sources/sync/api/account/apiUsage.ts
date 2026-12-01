@@ -1,3 +1,4 @@
+import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { createUsageHomeHttpReadError } from './usageReadFailure';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { backoff } from '@/utils/timing/time';
@@ -156,23 +157,13 @@ export async function queryUsage(
         const consume = async (response: Response) => {
             if (!response.ok) {
                 const body: unknown = await response.json().catch(() => null);
-                const refusal = createUsageHomeHttpReadError(response.status, body);
-                if (refusal) throw refusal;
-                const message = body && typeof body === 'object' && 'error' in body && typeof body.error === 'string'
-                    ? body.error : 'Failed to query usage';
-
-                if (response.status === 404 && !options?.analyticsRequest && !params.focus && message !== 'Session not found') {
+                const failure = classifyUsageHomeHttpFailure(response.status, body, { route: 'accounting' });
+                const message = readUsageErrorMessage(body);
+                if (!failure.refusal && response.status === 404 && !options?.analyticsRequest && !params.focus && message !== 'Session not found') {
                     return await queryLegacyUsage(credentials, params, requestUsage);
                 }
-                if (response.status === 404 && params.sessionId) {
-                    throw new HappyError('Session not found', false, { status: 404, kind: 'config' });
-                }
-                if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
-                    const authorityRefused = response.status === 401 || response.status === 403;
-                    throw new HappyError(message, false, { status: response.status, kind: authorityRefused ? 'auth' : 'config',
-                        ...(options?.analyticsRequest && authorityRefused ? { code: 'denied' } : {}) });
-                }
-                throw new Error(`Failed to query usage: ${response.status}`);
+                throw createUsageHomeHttpReadError(response.status, failure,
+                    response.status === 404 && params.sessionId ? 'Session not found' : message, 'usage_query_failed');
             }
 
             const data: unknown = await response.json();
@@ -197,6 +188,11 @@ export async function queryUsageAnalytics(
     return await queryUsage(credentials, {}, { ...options, analyticsRequest: request });
 }
 
+function readUsageErrorMessage(body: unknown): string {
+    return body && typeof body === 'object' && 'error' in body && typeof body.error === 'string'
+        ? body.error : 'Failed to query usage';
+}
+
 async function queryLegacyUsage(
     credentials: AuthCredentials,
     params: UsageQueryParams,
@@ -218,18 +214,9 @@ async function queryLegacyUsage(
     }, { includeAuth: false, recoveryRead: 'unbounded' });
 
     if (!response.ok) {
-        if (response.status === 404 && params.sessionId) {
-            throw new HappyError('Session not found', false, { status: 404, kind: 'config' });
-        }
-
-        let message = 'Failed to query usage';
-        try {
-            const error = await response.json();
-            if (error?.error) message = error.error;
-        } catch {
-            // ignore
-        }
-        throw new HappyError(message, false, { status: response.status, kind: response.status === 401 || response.status === 403 ? 'auth' : 'config' });
+        const body: unknown = await response.json().catch(() => null);
+        throw createUsageHomeHttpReadError(response.status, classifyUsageHomeHttpFailure(response.status, body, { route: 'accounting' }),
+            response.status === 404 && params.sessionId ? 'Session not found' : readUsageErrorMessage(body), 'usage_query_failed');
     }
 
     const data = await response.json() as {

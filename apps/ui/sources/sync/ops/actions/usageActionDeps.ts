@@ -1,7 +1,7 @@
 import { publishUsageHistoryOperationProgress } from '@happier-dev/protocol/usage/usageHistoryRead';
 import { USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { readUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
+import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import type { UsageActionPorts } from '@happier-dev/protocol/actions/executor/usageActions';
 import type { UsageQueryBatchResult } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -19,14 +19,11 @@ type PublicProfileRead = Awaited<ReturnType<NonNullable<UsageActionPorts['readPu
 const publicProfileReads = createScopedResolutionSingleFlight<PublicProfileRead>();
 
 async function consumePublicProfile(response: Response): Promise<PublicProfileRead> {
-  if ([404, 405, 501].includes(response.status)) return { kind: 'unavailable' };
   if (!response.ok) {
-    if (response.status === 403 || response.status === 503) {
-      const refusal = readUsageHomeHttpFailure(response.status, await response.json().catch(() => null));
-      if (refusal) return refusal;
-    }
-    return { ok: false, errorCode: response.status === 401 || response.status === 403 ? 'denied' : 'public_profile_read_failed',
-      error: 'public_profile_read_failed' };
+    const { refusal, errorCode } = classifyUsageHomeHttpFailure(response.status, await response.json().catch(() => null));
+    if (refusal) return refusal;
+    if (errorCode === 'unsupported') return { kind: 'unavailable' };
+    return { ok: false, errorCode: errorCode ?? 'public_profile_read_failed', error: 'public_profile_read_failed' };
   }
   const result = PublicProfileReadResultV1Schema.safeParse(await response.json());
   return result.success ? result.data : { ok: false, errorCode: 'public_profile_result_invalid', error: 'public_profile_result_invalid' };

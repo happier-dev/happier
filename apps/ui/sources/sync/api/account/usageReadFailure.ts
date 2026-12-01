@@ -1,4 +1,4 @@
-import { readUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
+import type { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { HappyError } from '@/utils/errors/errors';
 import { readUsageAuthorityRefusalCode, USAGE_COACH_PREFERENCES_READ_SOURCE, type UsageQuerySourceState } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 
@@ -45,15 +45,16 @@ export function canRetryUsageCoverageFailure(state: UsageQuerySourceState): bool
     return !usageScopeRefusalCode(state) && isUsageCoverageFailure(state);
 }
 
-export function createUsageHomeHttpReadError(status: number, body: unknown) {
-    const failure = readUsageHomeHttpFailure(status, body);
-    if (!failure) return null;
-    return Object.assign(new HappyError(failure.error, status === 503, {
-        status,
-        kind: status === 403 ? 'auth' : 'server',
-        code: failure.errorCode,
-        details: failure.details,
-        failureCause: failure.failureCause,
-        requestId: failure.requestId,
-    }), failure, { retryable: status === 503 });
+export function createUsageHomeHttpReadError(status: number, classification: ReturnType<typeof classifyUsageHomeHttpFailure>,
+    message: string, fallbackCode?: string) {
+    const { refusal, errorCode, kind, retryable } = classification;
+    const failure = new HappyError(refusal?.error ?? message, retryable, {
+        status, kind,
+        code: refusal?.errorCode ?? errorCode ?? fallbackCode,
+        details: refusal?.details,
+        failureCause: refusal?.failureCause,
+        requestId: refusal?.requestId,
+        effectAttempted: refusal?.effectAttempted,
+    });
+    return Object.assign(failure, refusal, { retryable });
 }

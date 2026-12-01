@@ -145,6 +145,7 @@ it.each([
     { body: { error: 'database_transaction_timeout', statusCode: 503 }, status: 503, code: 'database_transaction_timeout' },
     { body: { error: 'upstream_error' }, status: 503, code: 'upstream_error' },
     { body: {}, status: 403, code: 'denied' },
+    { body: { error: 'not_found' }, status: 404, code: 'unsupported' },
 ])('preserves a whole-response $code from Home accounting batch', async ({ body, status, code }) => {
     const transport: CapturedServerReadTransport = { key: 'home-accounting', async read(_path, _init, _options, consume) {
         return consume(Response.json(body, { status }));

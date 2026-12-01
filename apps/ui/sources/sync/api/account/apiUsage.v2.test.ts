@@ -67,6 +67,17 @@ describe('apiUsage v2 analytics query', () => {
             ...('details' in body ? { details: body.details } : {}) });
     });
 
+    it.each([
+        { status: 404, body: {}, code: 'unsupported', canTryAgain: false },
+        { status: 404, body: { error: 'Session not found' }, code: 'denied', canTryAgain: false },
+        { status: 429, body: {}, code: 'usage_query_failed', canTryAgain: true },
+    ])('classifies untyped accounting status $status with $code', async ({ status, body, code, canTryAgain }) => {
+        const { queryUsageAnalytics } = await import('./apiUsage');
+        await expect(queryUsageAnalytics(credentials, UsageAnalyticsQueryRequestSchema.parse({}), {
+            request: async () => Response.json(body, { status }),
+        })).rejects.toMatchObject({ status, code, canTryAgain });
+    });
+
     it('refuses unsupported filter clauses rather than returning unfiltered HTTP facts', async () => {
         const { queryUsage } = await import('./apiUsage');
         await expect(queryUsage(credentials, { focus: { dimension: 'unsupported', key: 'private' } }, {
