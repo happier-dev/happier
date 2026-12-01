@@ -39,6 +39,34 @@ it('gives a retired mounted invocation a generated Request ID without dispatchin
             details: { reason: 'client_account_scope_changed' } });
 });
 
+it('allocates no cancellation controllers for idle mounted Action controls', async () => {
+    const scope = await account.restore({ machines: [], currentAccount: true });
+    const first = await renderHook(() => useMountedActionExecution(scope));
+    await vi.waitFor(() => expect(first.getCurrent().ready).toBe(true));
+    const NativeAbortController = globalThis.AbortController;
+    let allocations = 0;
+    vi.stubGlobal('AbortController', class extends NativeAbortController {
+        constructor() {
+            super();
+            allocations++;
+        }
+    });
+    onTestFinished(() => vi.unstubAllGlobals());
+    const controls = await renderHook(() => [
+        useMountedActionExecution(scope),
+        useMountedActionExecution(scope),
+        useMountedActionExecution(scope),
+    ]);
+    expect(controls.getCurrent().map(control => control.ready)).toEqual([true, true, true]);
+    expect(allocations).toBe(0);
+    const signal = controls.getCurrent()[0]!.getSignal();
+    expect(signal.aborted).toBe(false);
+    expect(allocations).toBe(1);
+    await controls.unmount();
+    expect(signal.aborted).toBe(true);
+    await first.unmount();
+});
+
 it('re-renders with ready === true when a retained surface replays its effect after cleanup aborted the controller', async () => {
     const scope = await account.restore({ machines: [], currentAccount: true });
     let latest: ReturnType<typeof useMountedActionExecution> | undefined;
