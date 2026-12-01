@@ -262,6 +262,8 @@ test('server releases admit the focused MySQL contract and stable platform evide
   assert.equal(platformGate.with.run_self_host_daemon, true);
 
   assert.deepEqual(admission.needs, ['plan', 'admit_release_notes']);
+  // admit-release.mjs owns the CI gate (including the maintainer waiver); the job condition must not re-decide it.
+  assert.doesNotMatch(String(admission.if), /shared_ci_result/);
   const admissionScript = admission.steps.map((step) => step.run ?? '').join('\n');
   assert.match(admissionScript, /admit-release\.mjs/);
   const admissionStep = admission.steps.find((step) => String(step.name).includes('risk-selected publication admission'));

@@ -554,7 +554,7 @@ jobs:
   release_admission:
     name: Admit release mutation and publication
     needs: [plan, admit_release_notes]
-    if: ${{ always() && inputs.dry_run != true && needs.plan.result == 'success' && inputs.shared_ci_result == 'success' && needs.admit_release_notes.result == 'success' }}
+    if: ${{ always() && inputs.dry_run != true && needs.plan.result == 'success' && needs.admit_release_notes.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
