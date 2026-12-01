@@ -19,60 +19,47 @@ function isTailscaleHostname(hostname: string | null): boolean {
     return hostname.endsWith('.ts.net');
 }
 
-function resolveTailscaleInstallUrl(platformOs: string): string {
-    switch (platformOs) {
-        case 'ios':
-            return 'https://tailscale.com/download/ios';
-        case 'android':
-            return 'https://tailscale.com/download/android';
-        default:
-            return 'https://tailscale.com/download';
-    }
-}
-
-function resolveTailscaleRemediation(
+async function resolveTailscaleRemediation(
     params: EndpointReachabilityRemediationParams,
-): EndpointReachabilityRemediation | null {
-    if (params.readiness.status !== 'server_unreachable') {
+): Promise<EndpointReachabilityRemediation | null> {
+    if (!params.isDesktopShell || params.readiness.status !== 'server_unreachable' || params.readiness.failure) {
         return null;
     }
 
-    const platformOs = String(params.platformOs ?? '').trim().toLowerCase();
-    if (params.isDesktopShell) {
-        return {
-            kind: 'tailscale_unreachable',
-            provider: 'tailscale',
-            titleKey: 'server.reachabilityRemediation.tailscale.title',
-            bodyKey: 'server.reachabilityRemediation.tailscale.desktopBody',
-            actions: [
-                {
-                    id: 'prepare_tailscale',
-                    kind: 'callback',
-                    labelKey: 'server.reachabilityRemediation.tailscale.desktopPrepareAction',
-                    callbackSlot: 'tailscale.ensureReady',
-                },
-                {
-                    id: 'retry',
-                    kind: 'retry',
-                    labelKey: 'common.retry',
-                },
-            ],
-        };
+    try {
+        const [{ getDefaultSystemTaskRunner, waitForSystemTaskResult }, { SYSTEM_TASK_PROTOCOL_VERSION },
+            { createTailscaleEnsureReadyTaskSpec }] = await Promise.all([
+            import('@/components/systemTasks'),
+            import('@happier-dev/protocol/system/tasks/spec'),
+            import('@happier-dev/protocol/system/tasks/tailscaleEnsureReadyTaskContract'),
+        ]);
+        if (params.signal?.aborted) return null;
+        const runner = getDefaultSystemTaskRunner();
+        const taskId = await runner.start({
+            ...createTailscaleEnsureReadyTaskSpec({ installPolicy: 'skip', loginPolicy: 'skip' }),
+            protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
+        });
+        const result = await waitForSystemTaskResult(runner, taskId, { signal: params.signal });
+        // Only offer the action for a problem that the install/sign-in task can fix.
+        if (result.ok || (result.error.code !== 'tailscale_not_installed' && result.error.code !== 'tailscale_login_required')) {
+            return null;
+        }
+    } catch {
+        // Without a local diagnosis, the caller retains the original Home failure.
+        return null;
     }
 
     return {
         kind: 'tailscale_unreachable',
         provider: 'tailscale',
         titleKey: 'server.reachabilityRemediation.tailscale.title',
-        bodyKey: platformOs === 'web'
-            ? 'server.reachabilityRemediation.tailscale.webBody'
-            : 'server.reachabilityRemediation.tailscale.nativeBody',
+        bodyKey: 'server.reachabilityRemediation.tailscale.desktopBody',
         actions: [
             {
-                id: 'install_tailscale',
-                kind: 'external-url',
-                labelKey: 'server.reachabilityRemediation.tailscale.installAction',
-                url: resolveTailscaleInstallUrl(platformOs),
+                id: 'prepare_tailscale',
+                kind: 'callback',
+                labelKey: 'server.reachabilityRemediation.tailscale.desktopPrepareAction',
+                callbackSlot: 'tailscale.ensureReady',
             },
             {
                 id: 'retry',

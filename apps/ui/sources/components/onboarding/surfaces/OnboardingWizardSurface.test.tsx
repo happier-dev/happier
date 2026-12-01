@@ -67,6 +67,7 @@ const modalConfirmMock = vi.hoisted(() => vi.fn(async (_title?: string, _message
 const runtimeFetchMock = vi.hoisted(() => vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>());
 const nativeTaskScene = vi.hoisted(() => ({
     nextResult: null as import('@happier-dev/protocol/system/tasks/spec').SystemTaskResult | null,
+    inspectionResult: null as import('@happier-dev/protocol/system/tasks/spec').SystemTaskResult | null,
     specs: [] as Array<import('@happier-dev/protocol/system/tasks/spec').SystemTaskSpec & { taskId: string }>,
     /** The relay access provider the fixture's OS has been configured with (what a configure task persists). */
     relayAccessSelection: null as RelayAccessConfig | null,
@@ -207,7 +208,11 @@ nativeTasks.bridge.subscribe.mockImplementation(async (taskId, listener) => {
         : spec?.kind === 'relay.access.status.v1' ? relayAccessSnapshot(nativeTaskScene.relayAccessSelection)
         : spec?.kind === 'local.ssh.discoverConfiguredHosts.v1' ? { hosts: [] }
         : null;
-    const result = spec?.kind === 'tailscale.ensureReady.v1' ? nativeTaskScene.nextResult : null;
+    const inspection = spec?.params && typeof spec.params === 'object'
+        && 'installPolicy' in spec.params && spec.params.installPolicy === 'skip';
+    const result = spec?.kind === 'tailscale.ensureReady.v1'
+        ? inspection ? nativeTaskScene.inspectionResult : nativeTaskScene.nextResult
+        : null;
     if (result || data) queueMicrotask(() => nativeTasks.emitResult(taskId,
         result ? { ...result, taskId } : { protocolVersion: 1, taskId, ok: true, data },
     ));
@@ -372,6 +377,7 @@ describe('OnboardingWizardSurface', () => {
         await loadSyncSingletonForTests();
         clearPendingSetupIntent();
         nativeTaskScene.nextResult = null;
+        nativeTaskScene.inspectionResult = null;
         nativeTaskScene.relayAccessSelection = null;
         nativeTaskScene.specs.length = 0;
         nativeTasks.bridge.start.mockClear();
@@ -2345,6 +2351,12 @@ describe('OnboardingWizardSurface', () => {
                 ? previousFetchImpl(input, init)
                 : new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
         });
+        nativeTaskScene.inspectionResult = {
+            protocolVersion: 1,
+            taskId: 'inspect_tailscale',
+            ok: false,
+            error: { code: 'tailscale_not_installed', message: 'Tailscale is not installed' },
+        };
         nativeTaskScene.nextResult = {
             protocolVersion: 1,
             taskId: 'task_prepare_tailscale_1',
@@ -2422,7 +2434,7 @@ describe('OnboardingWizardSurface', () => {
         await flushHookEffects({ cycles: 4, turns: 4 });
 
         await vi.waitFor(() => expect(screen.findByTestId('onboarding-wizard-confirmSwitchRelay')).toBeTruthy());
-        expect(screen.findByTestId('server-settings-add-reachability-remediation')).toBeTruthy();
+        await vi.waitFor(() => expect(screen.findByTestId('server-settings-add-reachability-remediation')).toBeTruthy());
         expect(screen.findByTestId('onboarding-wizard-primary')?.props.disabled).toBe(true);
 
         relayReachable = true;
@@ -2633,7 +2645,13 @@ describe('OnboardingWizardSurface', () => {
         runtimeFetchMock.mockImplementation(previousFetchImpl ?? (async (input: RequestInfo | URL, init?: RequestInit) => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })));
     });
 
-    it('shows desktop tailscale remediation when a typed tailscale relay is unreachable', async () => {
+    it('keeps the Home failure when local Tailscale is already ready', async () => {
+        nativeTaskScene.inspectionResult = {
+            protocolVersion: 1,
+            taskId: 'inspect_tailscale',
+            ok: true,
+            data: { tailscaleInstalled: true, tailscaleLoggedIn: true, authUrl: null },
+        };
         const previousFetchImpl = runtimeFetchMock.getMockImplementation();
         runtimeFetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
             const url = String(input);
@@ -2676,15 +2694,17 @@ describe('OnboardingWizardSurface', () => {
             screen.findByTestId('already-use-happier.home-address')!.props.onChangeText?.('https://typed-relay.example.ts.net');
         });
         await pressOnboarding(screen, 'already-use-happier.home-connect');
-        await vi.waitFor(() => expect(screen.findByTestId('server-settings-add-reachability-remediation')).toBeTruthy());
-
-        expect(screen.findByTestId('server-settings-add-reachability-remediation')).toBeTruthy();
-        expect(screen.findByTestId('server-settings-add-remediation-action-prepare_tailscale')).toBeTruthy();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Health check returned 404'));
+        expect(screen.findByTestId('server-settings-add-remediation-action-prepare_tailscale')).toBeFalsy();
+        expect(nativeTaskScene.specs).toContainEqual(expect.objectContaining({
+            kind: 'tailscale.ensureReady.v1',
+            params: { installPolicy: 'skip', loginPolicy: 'skip', mode: 'normalUser' },
+        }));
 
         runtimeFetchMock.mockImplementation(previousFetchImpl ?? (async (input: RequestInfo | URL, init?: RequestInit) => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })));
     });
 
-    it('shows web tailscale install guidance when a typed tailscale relay is unreachable', async () => {
+    it('reports the unreachable Home on web without local Tailscale evidence', async () => {
         reactNativeMockState.os = 'web';
 
         const previousFetchImpl = runtimeFetchMock.getMockImplementation();
@@ -2729,16 +2749,13 @@ describe('OnboardingWizardSurface', () => {
             screen.findByTestId('already-use-happier.home-address')!.props.onChangeText?.('https://typed-relay.example.ts.net');
         });
         await pressOnboarding(screen, 'already-use-happier.home-connect');
-        await vi.waitFor(() => expect(screen.findByTestId('server-settings-add-reachability-remediation')).toBeTruthy());
-
-        expect(screen.findByTestId('server-settings-add-reachability-remediation')).toBeTruthy();
-        expect(screen.findByTestId('server-settings-add-remediation-action-install_tailscale')).toBeTruthy();
-        expect(screen.findAllByTestId('server-settings-add-remediation-action-prepare_tailscale')).toHaveLength(0);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Health check returned 404'));
+        expect(screen.findByTestId('server-settings-add-reachability-remediation')).toBeFalsy();
 
         runtimeFetchMock.mockImplementation(previousFetchImpl ?? (async (input: RequestInfo | URL, init?: RequestInit) => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })));
     });
 
-    it('shows native tailscale install guidance when a typed tailscale relay is unreachable', async () => {
+    it('reports the unreachable Home on native without local Tailscale evidence', async () => {
         reactNativeMockState.os = 'ios';
 
         const previousFetchImpl = runtimeFetchMock.getMockImplementation();
@@ -2783,11 +2800,8 @@ describe('OnboardingWizardSurface', () => {
             screen.findByTestId('already-use-happier.home-address')!.props.onChangeText?.('https://typed-relay.example.ts.net');
         });
         await pressOnboarding(screen, 'already-use-happier.home-connect');
-        await vi.waitFor(() => expect(screen.findByTestId('server-settings-add-reachability-remediation')).toBeTruthy());
-
-        expect(screen.findByTestId('server-settings-add-reachability-remediation')).toBeTruthy();
-        expect(screen.findByTestId('server-settings-add-remediation-action-install_tailscale')).toBeTruthy();
-        expect(screen.findAllByTestId('server-settings-add-remediation-action-prepare_tailscale')).toHaveLength(0);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Health check returned 404'));
+        expect(screen.findByTestId('server-settings-add-reachability-remediation')).toBeFalsy();
 
         runtimeFetchMock.mockImplementation(previousFetchImpl ?? (async (input: RequestInfo | URL, init?: RequestInit) => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })));
     });

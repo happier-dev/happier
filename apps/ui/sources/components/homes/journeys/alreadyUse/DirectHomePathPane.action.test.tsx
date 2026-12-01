@@ -38,6 +38,7 @@ it.each([true, false])('checks signed-in Action admission before probing (disabl
     const screen = await renderScreen(<DirectHomePathPane initialAddress={address} onHomeConnected={() => {}} onLeave={() => {}} />);
     await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.home-connect')?.props.accessibilityState?.disabled).toBe(false));
     await screen.pressByTestIdAsync('already-use-happier.home-connect');
-    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t(disabled ? 'errors.operationFailed' : 'homesJourneys.homeUnreachable')));
-    expect(probes).toEqual(disabled ? [] : ['/health']);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(disabled
+        ? t('errors.operationFailed') : 'Health check returned 404'));
+    expect(probes.sort()).toEqual(disabled ? [] : ['/health', '/v1/features']);
 });

@@ -950,24 +950,35 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         return null;
     }, [confirmSwitchRelayEndpointForReadiness, relayEnterUrlEndpointForReadiness, relaySwitchDecision, stepId]);
 
-    const activeReachabilityRemediation = React.useMemo<EndpointReachabilityRemediation | null>(() => {
-        if (!activeReachabilityRemediationEndpoint) {
-            return null;
-        }
-        const readiness = relayReadinessByEndpoint.get(activeReachabilityRemediationEndpoint);
-        if (!readiness?.probeResult) {
-            return null;
-        }
-        if (readiness.probeResult.status === 'ready') {
-            return null;
-        }
-        return resolveEndpointReachabilityRemediation({
+    const activeProbe = activeReachabilityRemediationEndpoint
+        ? relayReadinessByEndpoint.get(activeReachabilityRemediationEndpoint)?.probeResult
+        : undefined;
+    const [diagnosedRemediation, setDiagnosedRemediation] = React.useState<{
+        endpoint: string;
+        probe: NonNullable<typeof activeProbe>;
+        remediation: EndpointReachabilityRemediation;
+    } | null>(null);
+    React.useEffect(() => {
+        if (!activeReachabilityRemediationEndpoint || !activeProbe || activeProbe.status === 'ready') return;
+        const controller = new AbortController();
+        void resolveEndpointReachabilityRemediation({
             endpointUrl: activeReachabilityRemediationEndpoint,
-            readiness: readiness.probeResult,
-            platformOs: Platform.OS,
+            readiness: activeProbe,
             isDesktopShell: props.isDesktopShell,
+            signal: controller.signal,
+        }).then((remediation) => {
+            if (controller.signal.aborted) return;
+            setDiagnosedRemediation(remediation
+                ? { endpoint: activeReachabilityRemediationEndpoint, probe: activeProbe, remediation }
+                : null);
         });
-    }, [activeReachabilityRemediationEndpoint, props.isDesktopShell, relayReadinessByEndpoint]);
+        return () => controller.abort();
+    }, [activeReachabilityRemediationEndpoint, activeProbe, props.isDesktopShell]);
+    const activeReachabilityRemediation = diagnosedRemediation
+        && diagnosedRemediation.endpoint === activeReachabilityRemediationEndpoint
+        && diagnosedRemediation.probe === activeProbe
+        ? diagnosedRemediation.remediation
+        : null;
 
     const isActiveReachabilityRemediationPending = React.useMemo(() => {
         if (!activeReachabilityRemediationEndpoint) {

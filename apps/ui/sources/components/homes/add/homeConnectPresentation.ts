@@ -58,7 +58,7 @@ export function homeConnectFailureMessage(result: ConnectHomeAtAddressResult): s
         case 'identity_mismatch':
             return t('errors.homeIdentityMismatch', { home: result.home });
         case 'unreachable':
-            return t('homesJourneys.homeUnreachable');
+            return result.cause?.errorMessage ?? t('homesJourneys.homeUnreachable');
         default:
             return t('errors.operationFailed');
     }

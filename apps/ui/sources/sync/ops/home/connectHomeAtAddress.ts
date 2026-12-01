@@ -1,5 +1,3 @@
-import { Platform } from 'react-native';
-
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 
 import {
@@ -19,7 +17,7 @@ import {
 } from '@/sync/domains/server/serverProfiles';
 import { canonicalizeServerUrl, createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { isInsecureRemoteHttpServerUrl } from '@/sync/domains/server/url/serverUrlClassification';
-import { createEndpointReadinessProbe, isWebMixedContentBlocked } from '@/sync/runtime/connectivity/createEndpointReadinessProbe';
+import { createEndpointReadinessProbe, isWebMixedContentBlocked, type EndpointReadinessProbeResult } from '@/sync/runtime/connectivity/createEndpointReadinessProbe';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 
@@ -37,7 +35,11 @@ export type ConnectHomeAtAddressInput = Readonly<{
 export type ConnectHomeAtAddressResult =
     | Readonly<{ kind: 'invalid_address' | 'declined' | 'mixed_content' }>
     | Readonly<{ kind: 'identity_mismatch'; home: string }>
-    | Readonly<{ kind: 'unreachable'; remediation: EndpointReachabilityRemediation | null }>
+    | Readonly<{
+        kind: 'unreachable';
+        remediation: EndpointReachabilityRemediation | null;
+        cause?: Exclude<EndpointReadinessProbeResult, { status: 'ready' }>;
+    }>
     | Readonly<{ kind: 'connected'; profile: ServerProfile }>;
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
@@ -66,9 +68,10 @@ export async function connectHomeAtAddress(input: ConnectHomeAtAddressInput): Pr
     const speculativeProbe = new AbortController();
     const featureSignal = mergeAbortSignals([input.signal, speculativeProbe.signal]);
     const probes: { features?: ReturnType<typeof probeServerFeaturesAtUrl> } = {};
-    let snapshot: Awaited<ReturnType<typeof probeServerFeaturesAtUrl>>;
+    let readiness: EndpointReadinessProbeResult;
+    let snapshot: Awaited<ReturnType<typeof probeServerFeaturesAtUrl>> | undefined;
     try {
-        const readiness = await createEndpointReadinessProbe({
+        readiness = await createEndpointReadinessProbe({
             endpoint: enteredUrl,
             token: null,
             purpose: 'home_address_connection',
@@ -85,28 +88,28 @@ export async function connectHomeAtAddress(input: ConnectHomeAtAddressInput): Pr
             },
         })();
         throwIfAborted(input.signal);
-        if (readiness.status === 'retry_later' && readiness.blockedBy === 'mixed_content') {
-            return { kind: 'mixed_content' };
+        if (readiness.status === 'ready') {
+            snapshot = await probes.features;
+            throwIfAborted(input.signal);
         }
-        if (readiness.status !== 'ready') {
-            return {
-                kind: 'unreachable',
-                remediation: resolveEndpointReachabilityRemediation({
-                    endpointUrl: enteredUrl,
-                    readiness,
-                    platformOs: Platform.OS,
-                    isDesktopShell: isDesktopHost(),
-                }),
-            };
-        }
-
-        snapshot = (await probes.features) ?? { status: 'error', reason: 'network' };
-        throwIfAborted(input.signal);
     } finally {
         speculativeProbe.abort();
         featureSignal.dispose();
     }
-    if (snapshot.status !== 'ready') return { kind: 'unreachable', remediation: null };
+    if (readiness.status === 'retry_later' && readiness.blockedBy === 'mixed_content') {
+        return { kind: 'mixed_content' };
+    }
+    if (readiness.status !== 'ready') {
+        const remediation = await resolveEndpointReachabilityRemediation({
+            endpointUrl: enteredUrl,
+            readiness,
+            isDesktopShell: isDesktopHost(),
+            signal: input.signal,
+        });
+        throwIfAborted(input.signal);
+        return { kind: 'unreachable', remediation, cause: readiness };
+    }
+    if (snapshot?.status !== 'ready') return { kind: 'unreachable', remediation: null };
     const advertisedUrl = canonicalizeServerUrl(snapshot.features.capabilities.server?.canonicalServerUrl ?? '');
     const learnedIdentity = snapshot.serverIdentityId
         ?? snapshot.features.capabilities.serverIdentity?.serverIdentityId

@@ -14,12 +14,6 @@ export type EndpointReachabilityRemediationAction = Readonly<
         labelKey: 'common.retry';
     }
     | {
-        id: 'install_tailscale';
-        kind: 'external-url';
-        labelKey: 'server.reachabilityRemediation.tailscale.installAction';
-        url: string;
-    }
-    | {
         id: 'prepare_tailscale';
         kind: 'callback';
         labelKey: 'server.reachabilityRemediation.tailscale.desktopPrepareAction';
@@ -37,12 +31,9 @@ export type EndpointReachabilityRemediation = Readonly<{
 
 export type EndpointReachabilityRemediationParams = Readonly<{
     endpointUrl: string;
-    readiness: Readonly<{
-        status: ReachabilityFailureStatus;
-        errorMessage?: string | null;
-    }>;
-    platformOs?: string;
+    readiness: Extract<ReadinessProbeResult, { status: ReachabilityFailureStatus }>;
     isDesktopShell?: boolean;
+    signal?: AbortSignal;
 }>;
 
 export type EndpointReachabilityRemediationProviderId = EndpointReachabilityRemediation['provider'];
@@ -52,5 +43,5 @@ export type EndpointReachabilityRemediationDefinition = Readonly<{
     matchesEndpoint: (endpointUrl: string) => boolean;
     resolveRemediation: (
         params: EndpointReachabilityRemediationParams,
-    ) => EndpointReachabilityRemediation | null;
+    ) => Promise<EndpointReachabilityRemediation | null>;
 }>;

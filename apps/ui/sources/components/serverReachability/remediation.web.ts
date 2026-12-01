@@ -1,7 +1,7 @@
 export {
     getEndpointReachabilityProvider,
     resolveEndpointReachabilityRemediation,
-} from './remediation/resolveEndpointReachabilityRemediation.web.ts';
+} from './remediation/resolveEndpointReachabilityRemediation.ts';
 export type {
     EndpointReachabilityRemediation,
     EndpointReachabilityRemediationAction,

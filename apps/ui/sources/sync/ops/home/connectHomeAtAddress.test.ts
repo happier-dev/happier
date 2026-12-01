@@ -193,11 +193,15 @@ describe('connectHomeAtAddress', () => {
         expect(profileFacts()).toEqual(before);
     });
 
-    it('returns unreachable without saving, with the owning remediation when applicable', async () => {
+    it('retains the Home readiness cause without saving an unreachable address', async () => {
         const { operation, before, profileFacts } = await owner();
         boundary.fetch.mockImplementation(async () => response(404));
         expect(await operation.connectHomeAtAddress(input({ serverUrl: 'https://home.tailnet.ts.net' })))
-            .toMatchObject({ kind: 'unreachable', remediation: { kind: 'tailscale_unreachable' } });
+            .toMatchObject({
+                kind: 'unreachable',
+                remediation: null,
+                cause: { status: 'server_unreachable', errorMessage: 'Health check returned 404' },
+            });
         expect(profileFacts()).toEqual(before);
     });
 

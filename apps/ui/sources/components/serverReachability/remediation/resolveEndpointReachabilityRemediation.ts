@@ -21,9 +21,9 @@ export function getEndpointReachabilityProvider(
     return reachabilityRemediationDefinitions.find((definition) => definition.matchesEndpoint(endpointUrl))?.providerId ?? null;
 }
 
-export function resolveEndpointReachabilityRemediation(
+export async function resolveEndpointReachabilityRemediation(
     params: EndpointReachabilityRemediationParams,
-): EndpointReachabilityRemediation | null {
+): Promise<EndpointReachabilityRemediation | null> {
     const definition = reachabilityRemediationDefinitions.find((candidate) => candidate.matchesEndpoint(params.endpointUrl));
     if (!definition) {
         return null;
