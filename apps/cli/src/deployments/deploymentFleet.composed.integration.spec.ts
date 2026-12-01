@@ -139,7 +139,7 @@ describe('Add/Remove server through public Workflows and Actions', () => {
     it.each(['failed', 'unknown', 'running'] as const)('retains custody without replacement after %s teardown', async outcome => {
         const f = fixture('remove', { outcome });
         expect(await f.run(), f.diagnostics()).toMatchObject({ state: outcome === 'unknown' ? 'outcome_uncertain'
-            : outcome === 'running' ? 'waiting_for_review' : 'failed' });
+            : outcome === 'running' ? 'waiting_for_review' : 'interrupted' });
         expect(f.calls.map(call => call.id)).toEqual(['deployments.teardown']);
         const settled = [...f.calls];
         await f.run();
