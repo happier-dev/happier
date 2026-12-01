@@ -63,7 +63,8 @@ import { useSessionSectionMenu } from '@/components/sessions/organization/useSes
 import { useSessionSectionDraftController } from '@/components/sessions/organization/useSessionSectionDraft';
 import { resolveSessionSectionDisplayTitle } from '@/sync/domains/session/organization/sections';
 import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE, useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
-import { HAPPIER_COLLECTION_LIST_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, HappierPressable, resolveHappierCollectionTreeChildIndentPx } from '@happier-dev/plugin-ui/presentation';
+import { resolveSessionListTreeLevel } from './sessionListTreeLevel';
 import type { SessionListProjectHeaderMachineDetail } from './sessionListProjectHeaderViewModels';
 
 
@@ -780,8 +781,11 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
     const sectionKey = props.item.folderId ?? props.title;
     const headerTestId = `session-folder-header-${sectionKey}`;
     const touchPrimary = useHappierTouchPrimaryPointer(Platform.OS);
+    // A Project's folder stands one tree step in per level; a person's section stays on the column's text edge.
+    const treeIndentPx = resolveSessionListTreeLevel(props.item) * resolveHappierCollectionTreeChildIndentPx();
     return (
-        <View ref={dropRegistration.ref} onLayout={dropRegistration.onLayout} collapsable={false}>
+        <View ref={dropRegistration.ref} onLayout={dropRegistration.onLayout} collapsable={false}
+            style={treeIndentPx > 0 ? { paddingLeft: treeIndentPx } : undefined}>
             <CollectionListGroupLabel
                 testID={headerTestId}
                 title={displayTitle}

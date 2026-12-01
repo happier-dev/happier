@@ -225,6 +225,8 @@ export type SessionItemBaseProps = Readonly<{
     compactMinimal?: boolean;
     /** Level under a lead in the `manager` tree (ORC §3.8); 0 or absent draws the row at its own level. */
     reportsDepth?: number;
+    /** Tree steps from the list's folders (`resolveSessionListTreeLevel`): a Project group's row stands one step in. */
+    treeLevel?: number;
     /** A lead whose reports are nested under it in this list: their fold state (lab `b-launch N`). */
     reportsDisclosure?: 'collapsed' | 'expanded';
     /** Writes the explicit local fold choice for the lead's list node. */
@@ -586,6 +588,7 @@ const SessionItemContent = React.memo(
         compact,
         compactMinimal,
         reportsDepth,
+        treeLevel,
         reportsDisclosure,
         onSetReportsCollapsed,
         onMoveToFolder,
@@ -1313,6 +1316,8 @@ const SessionItemContent = React.memo(
             .filter(Boolean).join(', ');
         const rowIsWorking = workStatus.bucket === 'working';
         const normalizedReportsDepth = Math.min(Math.max(Math.trunc(reportsDepth ?? 0), 0), 3);
+        // The folder steps and the report steps are one gutter: a report under a lead in a Project stands one step past it.
+        const treeIndentSteps = Math.max(Math.trunc(treeLevel ?? 0), 0) + normalizedReportsDepth;
         const reportsCollapsed = reportsDisclosure === 'collapsed';
         const liveReportCount = readSessionLiveManagedSessionCountV1(resolvedSession.managedSessions);
         // One count for any Session (the lead's reports chip drawing): after the title on one-line rows, at the end of
@@ -1716,14 +1721,16 @@ const SessionItemContent = React.memo(
                             ]}
                         />
                     ) : null}
-                    {normalizedReportsDepth > 0 ? (
+                    {treeIndentSteps > 0 ? (
                         <View
-                            testID={`session-list-item-reports-gutter-${occurrenceTestId}`}
+                            testID={normalizedReportsDepth > 0
+                                ? `session-list-item-reports-gutter-${occurrenceTestId}`
+                                : `session-list-item-tree-indent-${occurrenceTestId}`}
                             accessibilityElementsHidden
                             importantForAccessibility="no-hide-descendants"
-                            style={[styles.reportsGutter, { width: normalizedReportsDepth * resolveHappierCollectionTreeChildIndentPx() }]}
+                            style={[styles.reportsGutter, { width: treeIndentSteps * resolveHappierCollectionTreeChildIndentPx() }]}
                         >
-                            <View style={styles.reportsConnector} />
+                            {normalizedReportsDepth > 0 ? <View style={styles.reportsConnector} /> : null}
                         </View>
                     ) : null}
                     {reportsDisclosureControl}

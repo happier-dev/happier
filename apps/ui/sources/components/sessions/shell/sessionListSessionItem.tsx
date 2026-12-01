@@ -22,6 +22,7 @@ import type {
 import type { SessionItemProps } from './SessionItem';
 import { useSessionListOrganizeMode } from './organize/SessionListOrganizeMode';
 import { SessionListAttentionInteractionContext } from './useSessionListAttentionInteraction';
+import { resolveSessionListTreeLevel } from './sessionListTreeLevel';
 
 type SessionListSessionItemProps = Readonly<{
     item: Extract<SessionListIndexItem, { type: 'session' }>;
@@ -126,6 +127,7 @@ export function SessionListSessionItem(props: SessionListSessionItemProps) {
             selected={rowViewModel.selected}
             variant={props.item.variant}
             reportsDepth={props.item.reportsDepth}
+            treeLevel={resolveSessionListTreeLevel(props.item)}
             reportsDisclosure={props.item.reportsParent ? (props.item.reportsCollapsed ? 'collapsed' : 'expanded') : undefined}
             onSetReportsCollapsed={props.item.reportsParent ? props.onSetReportsCollapsed : undefined}
             secondaryLineMode={rowViewModel.secondaryLineMode}

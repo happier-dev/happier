@@ -57,6 +57,8 @@ export type WorkflowRunItemProps = Readonly<{
     density?: SessionListRowDensity;
     selected?: boolean;
     reportsDepth?: number;
+    /** Tree steps from the Sessions list's folders (`resolveSessionListTreeLevel`), before any report step. */
+    treeLevel?: number;
     /** Opened habit History only; collection/trigger summary rows never request result bodies. */
     includeResult?: boolean;
     /** History supplies captured-Home people for its admitted rows. */
@@ -273,7 +275,8 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
             accessibilityLabel={[name, word, context, starterLabel, editedBy].filter(Boolean).join('. ')}
             onPress={() => router.push(runRoute as never)} />
     );
-    return <View testID={`workflow-run-sheet:${props.runId}`} style={[bareSectionRow ? sectionRowBleed : styles.row, depth > 0 ? { paddingLeft: depth * resolveHappierCollectionTreeChildIndentPx() } : null]}>
+    const indentSteps = Math.max(Math.trunc(props.treeLevel ?? 0), 0) + depth;
+    return <View testID={`workflow-run-sheet:${props.runId}`} style={[bareSectionRow ? sectionRowBleed : styles.row, indentSteps > 0 ? { paddingLeft: indentSteps * resolveHappierCollectionTreeChildIndentPx() } : null]}>
         <View style={depth > 0 ? styles.guide : null}>
             <CollectionRowContent density={rowDensity} touchCompact={readablePhone} textScale={fontScale}
                 selected={props.selected} hovered={hovered} style={bareSectionRow ? styles.bareSectionRow : undefined}

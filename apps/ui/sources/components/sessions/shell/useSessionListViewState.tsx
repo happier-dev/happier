@@ -6,6 +6,7 @@ import {
 } from '@/sync/domains/session/sessionAddress';
 import * as React from 'react';
 import { SessionListOlderSessionsRow } from './SessionListOlderSessionsRow';
+import { resolveSessionListTreeLevel } from './sessionListTreeLevel';
 import { useSessionListSurfaceDataActiveSignal } from './surface/sessionListSurfaceDataActive';
 import { usePaneRegionFocusBoundary } from '@/components/appShell/panes/paneRegion';
 import { readSessionLastFocusedAt, useSessionMruOrder } from '@/sync/domains/session/navigation/recentSessions';
@@ -2347,7 +2348,7 @@ export function useSessionListViewStateFromPaneState(
             runId={item.runId} serverId={item.serverId}
             density="minimal"
             selected={effectivePathname === `/workflows/runs/${encodeURIComponent(item.runId)}`}
-            reportsDepth={item.reportsDepth} statusWords={sessionListStatusWords === true}
+            reportsDepth={item.reportsDepth} treeLevel={resolveSessionListTreeLevel(item)} statusWords={sessionListStatusWords === true}
             activeColorMode={normalizeSessionListActiveColorMode(sessionListActiveColorMode)}
             kindMark={runsAmongSessions} />
     ), [effectivePathname, rowViewport, runsAmongSessions, sessionListActiveColorMode, sessionListStatusWords]);
