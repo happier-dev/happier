@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join, posix, resolve } from 'node:path';
 
 import {
+  makeExternalSessionHistoricalImportLocalId,
   projectExternalSessionOperationSharedPresentationV1,
   type ExternalSessionOperationProgressV1,
   type ExternalSessionOperationSharedPresentationV1,
@@ -10,6 +11,12 @@ import {
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 
+import {
+  resolveExternalSessionOperationAccountScope,
+  resolveExternalSessionOperationRecordsDirectory,
+  resolveExternalSessionOperationStagingDirectory,
+  type ExternalSessionOperationAccountScope,
+} from '../../../../apps/cli/src/session/actions/externalSessions/operationRecordStore';
 import { createTestAuth } from '../../src/testkit/auth';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import {
@@ -54,7 +61,8 @@ const run = createRunDirs({ runLabel: 'core' });
 const suiteDbProvider = resolveTestDbProvider(process.env, {
   fallbackProvider: 'sqlite',
 });
-const transcriptRowCount = 1_001;
+const transcriptMessageCount = 1_000;
+const transcriptRowCount = transcriptMessageCount + 1; // The root also projects a SubAgent spawn.
 const childThreadId = '22222222-2222-2222-2222-222222222222';
 
 type JsonRecord = Record<string, unknown>;
@@ -70,36 +78,10 @@ type PrivatePublicationEvidence = Readonly<{
   publishedThroughServerSeq: number;
 }>;
 
-type InitialStartSettlement =
-  | Readonly<{ kind: 'returned'; result: unknown }>
-  | Readonly<{ kind: 'failed'; error: unknown }>;
-
-class EarlyMaterializeStartSettlementError extends Error {}
 class UnexpectedMaterializeRecoveryStateError extends Error {}
 
 function isRecord(value: unknown): value is JsonRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function describeUnknown(value: unknown): string {
-  if (value instanceof Error) return value.message;
-  try {
-    return JSON.stringify(value) ?? String(value);
-  } catch {
-    return String(value);
-  }
-}
-
-function assertInitialStartPending(
-  settlement: InitialStartSettlement | null,
-): void {
-  if (settlement === null) return;
-  const detail = settlement.kind === 'returned'
-    ? describeUnknown(settlement.result)
-    : describeUnknown(settlement.error);
-  throw new EarlyMaterializeStartSettlementError(
-    `Materialize Start settled before a durable running/importing batch was observed (${settlement.kind}: ${detail}).`,
-  );
 }
 
 function jsonlLine(value: unknown): string {
@@ -125,16 +107,17 @@ function buildCodexRolloutTranscripts(params: Readonly<{
   const baseMs = Date.UTC(2026, 6, 28, 0, 0, 0);
   const timestamp = (offsetMs: number): string =>
     new Date(baseMs + offsetMs).toISOString();
-  const rootLines = [
-    jsonlLine({
-      type: 'session_meta',
+  const rootSessionMetadata = jsonlLine({
+    type: 'session_meta',
+    timestamp: timestamp(0),
+    payload: {
+      id: params.remoteSessionId,
       timestamp: timestamp(0),
-      payload: {
-        id: params.remoteSessionId,
-        timestamp: timestamp(0),
-        cwd: '/tmp/materialize-restart-project',
-      },
-    }),
+      cwd: '/tmp/materialize-restart-project',
+    },
+  });
+  const rootLines = [
+    rootSessionMetadata,
     jsonlLine({
       type: 'event_msg',
       timestamp: timestamp(1),
@@ -172,13 +155,21 @@ function buildCodexRolloutTranscripts(params: Readonly<{
       },
     }),
   ];
+  const expectedImportId = (file: string, offset: number): string =>
+    makeExternalSessionHistoricalImportLocalId({
+      agentId: 'codex',
+      remoteSessionId: params.remoteSessionId,
+      directItemId: `codex:${file}:${String(offset).padStart(12, '0')}:000`,
+    });
   let rootOffsetBytes = Buffer.byteLength(rootLines.join(''), 'utf8');
   let childOffsetBytes = Buffer.byteLength(childLines.join(''), 'utf8');
-  const expectedLocalIds: string[] = [];
-  const expectedSidechainIds: Array<string | null> = [];
-  const expectedMessageRoles: Array<'user' | 'agent' | 'event'> = [];
+  const expectedLocalIds = [
+    expectedImportId(params.rootFileRelPath, Buffer.byteLength(rootSessionMetadata, 'utf8')),
+  ];
+  const expectedSidechainIds: Array<string | null> = [null];
+  const expectedMessageRoles: Array<'user' | 'agent' | 'event'> = ['event'];
 
-  for (let index = 0; index < transcriptRowCount; index += 1) {
+  for (let index = 0; index < transcriptMessageCount; index += 1) {
     const marker = rowMarker(index);
     const rowKind = index % 3;
     const isChildStream = rowKind === 1;
@@ -206,24 +197,12 @@ function buildCodexRolloutTranscripts(params: Readonly<{
             },
     });
     if (!isChildStream) {
-      expectedLocalIds.push(
-        'history:codex:'
-          + params.rootFileRelPath
-          + ':'
-          + String(rootOffsetBytes).padStart(12, '0')
-          + ':000',
-      );
+      expectedLocalIds.push(expectedImportId(params.rootFileRelPath, rootOffsetBytes));
       rootLines.push(line);
       rootOffsetBytes += Buffer.byteLength(line, 'utf8');
       expectedSidechainIds.push(null);
     } else {
-      expectedLocalIds.push(
-        'history:codex:'
-          + params.childFileRelPath
-          + ':'
-          + String(childOffsetBytes).padStart(12, '0')
-          + ':000',
-      );
+      expectedLocalIds.push(expectedImportId(params.childFileRelPath, childOffsetBytes));
       childLines.push(line);
       childOffsetBytes += Buffer.byteLength(line, 'utf8');
       expectedSidechainIds.push(params.childThreadId);
@@ -317,7 +296,7 @@ function privatePublicationEvidence(
 }
 
 async function readDurableOperationReceiptEvidence(params: Readonly<{
-  activeServerDir: string;
+  accountScope: ExternalSessionOperationAccountScope;
   operationId: string;
 }>): Promise<ReturnType<
   typeof readExternalSessionOperationTerminalReceipt
@@ -325,12 +304,12 @@ async function readDurableOperationReceiptEvidence(params: Readonly<{
   const operationKey = createHash('sha256')
     .update(params.operationId, 'utf8')
     .digest('hex');
-  const serialized = await readFile(join(
-    params.activeServerDir,
-    'external-session-operations',
-    'records',
-    `${operationKey}.json`,
-  ), 'utf8');
+  const recordsDirectory = await resolveExternalSessionOperationRecordsDirectory(
+    params.accountScope.activeServerDir,
+    params.operationId,
+    params.accountScope,
+  );
+  const serialized = await readFile(join(recordsDirectory, `${operationKey}.json`), 'utf8');
   return readExternalSessionOperationTerminalReceipt(
     JSON.parse(serialized) as unknown,
   );
@@ -434,18 +413,18 @@ async function fetchPlainSessionOperationProgressV2(params: Readonly<{
 }
 
 async function readStagingAcknowledgement(params: Readonly<{
-  activeServerDir: string;
+  accountScope: ExternalSessionOperationAccountScope;
   operationId: string;
 }>): Promise<StagingAcknowledgement | null> {
   const operationKey = createHash('sha256')
     .update(params.operationId, 'utf8')
     .digest('hex');
-  const manifestPath = join(
-    params.activeServerDir,
-    'external-session-operation-staging',
-    operationKey,
-    'manifest.json',
+  const stagingDirectory = await resolveExternalSessionOperationStagingDirectory(
+    params.accountScope.activeServerDir,
+    params.operationId,
+    params.accountScope,
   );
+  const manifestPath = join(stagingDirectory, operationKey, 'manifest.json');
   let manifestText: string;
   try {
     manifestText = await readFile(manifestPath, 'utf8');
@@ -459,19 +438,22 @@ async function readStagingAcknowledgement(params: Readonly<{
     return null;
   }
   if (!isRecord(parsed) || parsed.operationId !== params.operationId) return null;
-  if (!Array.isArray(parsed.groups)) return null;
-  const acknowledged = parsed.groups
-    .filter((group): group is JsonRecord =>
-      isRecord(group)
-      && group.state === 'acknowledged'
-      && typeof group.acceptedThroughServerSeq === 'number'
-      && Number.isSafeInteger(group.acceptedThroughServerSeq)
-      && group.acceptedThroughServerSeq >= 0,
-    )
-    .map((group) => group.acceptedThroughServerSeq as number);
-  if (acknowledged.length === 0) return null;
+  // Read the committed header without letting the staging store repair it.
+  const summary = parsed.summary;
+  if (!isRecord(summary)) return null;
+  const { acknowledgedGroupCount, acceptedThroughServerSeq } = summary;
+  if (
+    typeof acknowledgedGroupCount !== 'number'
+    || !Number.isSafeInteger(acknowledgedGroupCount)
+    || acknowledgedGroupCount <= 0
+    || typeof acceptedThroughServerSeq !== 'number'
+    || !Number.isSafeInteger(acceptedThroughServerSeq)
+    || acceptedThroughServerSeq < 0
+  ) {
+    return null;
+  }
   return {
-    acceptedThroughServerSeq: Math.max(...acknowledged),
+    acceptedThroughServerSeq,
     manifestText,
   };
 }
@@ -566,14 +548,14 @@ describe('core e2e: External Sessions Codex materialize restart recovery', () =>
     const remoteSessionId = '11111111-1111-1111-1111-111111111111';
     const rootRolloutFileName = 'rollout-2026-07-28T00-00-00-' + remoteSessionId + '.jsonl';
     const childRolloutFileName = 'rollout-2026-07-28T00-00-01-' + childThreadId + '.jsonl';
-    const rootRolloutFileRelPath = join(
+    const rootRolloutFileRelPath = posix.join(
       'sessions',
       '2026',
       '07',
       '28',
       rootRolloutFileName,
     );
-    const childRolloutFileRelPath = join(
+    const childRolloutFileRelPath = posix.join(
       'sessions',
       '2026',
       '07',
@@ -592,10 +574,10 @@ describe('core e2e: External Sessions Codex materialize restart recovery', () =>
       rootFileRelPath: rootRolloutFileRelPath,
       childFileRelPath: childRolloutFileRelPath,
     });
-    const expectedMarkers = Array.from(
-      { length: transcriptRowCount },
+    const expectedMarkers = [null, ...Array.from(
+      { length: transcriptMessageCount },
       (_, index) => rowMarker(index),
-    );
+    )];
     const expectedLocalIds = codexRolloutTranscripts.expectedLocalIds;
     const expectedSidechainIds = codexRolloutTranscripts.expectedSidechainIds;
     const expectedMessageRoles = codexRolloutTranscripts.expectedMessageRoles;
@@ -673,6 +655,11 @@ describe('core e2e: External Sessions Codex materialize restart recovery', () =>
       auth,
       mode: 'tokenOnly',
     });
+    const accountScope = resolveExternalSessionOperationAccountScope(
+      join(daemonHomeDir, 'servers', seeded.serverId),
+      seeded.token,
+    );
+    if (!accountScope) throw new Error('Expected the daemon fixture to resolve its operation Account.');
     const daemonEnv = {
       ...process.env,
       ...buildPreAttestedExternalSessionLiveEnv(),
@@ -813,18 +800,10 @@ describe('core e2e: External Sessions Codex materialize restart recovery', () =>
         targetRuntimeMode: null,
       };
 
-      let initialStartSettlement: InitialStartSettlement | null = null;
-      void machineRpc.call(
+      const start = await machineRpc.call(
         route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_MATERIALIZE_START),
         { request },
         180_000,
-      ).then(
-        (result) => {
-          initialStartSettlement = { kind: 'returned', result };
-        },
-        (error: unknown) => {
-          initialStartSettlement = { kind: 'failed', error };
-        },
       );
 
       const committedPresentation = await withTimeoutMs({
@@ -832,7 +811,13 @@ describe('core e2e: External Sessions Codex materialize restart recovery', () =>
         timeoutMs: 120_000,
         label: 'committed bounded materialize progress response to reach proxy latch',
       });
-      assertInitialStartPending(initialStartSettlement);
+      expect(unwrapDataKeyRpcResult(start, 'materialize Start admission'))
+        .toEqual(expect.objectContaining({
+          ok: true,
+          progress: expect.objectContaining({
+            operationId: committedPresentation.operationId,
+          }),
+        }));
       const [committedPartial, committedProgress] = await Promise.all([
         fetchSessionV2(server.baseUrl, auth.token, sessionId),
         fetchPlainSessionOperationProgressV2({
@@ -843,7 +828,7 @@ describe('core e2e: External Sessions Codex materialize restart recovery', () =>
       ]);
       const committedStaging = committedProgress
         ? await readStagingAcknowledgement({
-            activeServerDir: join(daemonHomeDir, 'servers', seeded.serverId),
+            accountScope,
             operationId: committedProgress.operationId,
           })
         : null;
@@ -861,7 +846,17 @@ describe('core e2e: External Sessions Codex materialize restart recovery', () =>
           !== committedAcceptedThrough
         || committedStaging?.acceptedThroughServerSeq !== committedAcceptedThrough
       ) {
-        throw new Error('Proxy latch did not preserve the committed importing checkpoint.');
+        throw new Error(`Proxy latch checkpoint mismatch: ${JSON.stringify({
+          storage: committedPartial.currentStorageState,
+          acceptedThrough: committedAcceptedThrough,
+          status: committedProgress?.status,
+          phase: committedProgress?.phase,
+          operationMatches: committedProgress?.operationId === committedPresentation.operationId,
+          revision: committedProgress?.revision,
+          latchedRevision: committedPresentation.revision,
+          progressAcceptedThrough: committedProgress?.checkpoint.acceptedThroughServerSeq,
+          stagingAcceptedThrough: committedStaging?.acceptedThroughServerSeq,
+        })}`);
       }
       const replacement = await replaceTestDaemonWithoutStoppingSessions({
         testDir,
@@ -1001,7 +996,7 @@ describe('core e2e: External Sessions Codex materialize restart recovery', () =>
       expect(passiveRowsBeforeLocalIds.slice(0, durableCommittedAcceptedThrough))
         .toEqual(committedPartialLocalIds);
       const passiveStagingBefore = await readStagingAcknowledgement({
-        activeServerDir: join(daemonHomeDir, 'servers', seeded.serverId),
+        accountScope,
         operationId: awaiting.operationId,
       });
       if (!passiveStagingBefore) {
@@ -1163,7 +1158,7 @@ describe('core e2e: External Sessions Codex materialize restart recovery', () =>
       expect({
         checkpoint: passiveProgress?.checkpoint,
         stagingManifest: (await readStagingAcknowledgement({
-          activeServerDir: join(daemonHomeDir, 'servers', seeded.serverId),
+          accountScope,
           operationId: awaiting.operationId,
         }))?.manifestText,
         session: {
@@ -1326,7 +1321,7 @@ describe('core e2e: External Sessions Codex materialize restart recovery', () =>
           sessionId,
         })).toEqual([]);
         expect(await readStagingAcknowledgement({
-          activeServerDir: join(daemonHomeDir, 'servers', seeded.serverId),
+          accountScope,
           operationId: awaiting.operationId,
         })).toBeNull();
         expect(await readPrivateServerEvidence({
@@ -1343,6 +1338,14 @@ describe('core e2e: External Sessions Codex materialize restart recovery', () =>
           historicalJobAcceptedThroughServerSeq: null,
         });
 
+        const discardedReceipt = await readDurableOperationReceiptEvidence({
+          accountScope,
+          operationId: awaiting.operationId,
+        });
+        expect(discardedReceipt).toMatchObject({
+          reference: { sessionId, operationId: awaiting.operationId, revision: discardRevision },
+          presentation: { status: 'discarded' },
+        });
         const duplicateDiscard = await machineRpc.call(
           route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_DISCARD),
           {
@@ -1354,7 +1357,14 @@ describe('core e2e: External Sessions Codex materialize restart recovery', () =>
         expect(unwrapDataKeyRpcResult(
           duplicateDiscard,
           'duplicate completed materialize Discard',
-        )).toEqual(discardResult);
+        )).toEqual({
+          ok: false,
+          error: expect.objectContaining({ code: 'invalid_state' }),
+        });
+        expect(await readDurableOperationReceiptEvidence({
+          accountScope,
+          operationId: awaiting.operationId,
+        })).toEqual(discardedReceipt);
         return;
       }
 
@@ -1435,7 +1445,6 @@ describe('core e2e: External Sessions Codex materialize restart recovery', () =>
         acceptedThroughServerSeq: null,
         publishedThroughServerSeq: transcriptRowCount,
         materializedThroughSourceAt: expect.any(Number),
-        pendingCount: 0,
       }));
       expect(finalSession).not.toHaveProperty('materializationPublicationId');
 
@@ -1458,13 +1467,8 @@ describe('core e2e: External Sessions Codex materialize restart recovery', () =>
       expect(rows.map(publicRowMessageRole)).toEqual(expectedMessageRoles);
       expect(localIds.slice(0, passiveAcceptedThrough))
         .toEqual(passiveRowsBeforeLocalIds);
-      const activeServerDir = join(
-        daemonHomeDir,
-        'servers',
-        seeded.serverId,
-      );
       const durableReceipt = await readDurableOperationReceiptEvidence({
-        activeServerDir,
+        accountScope,
         operationId: awaiting.operationId,
       });
       expect(durableReceipt).toEqual({
@@ -1478,13 +1482,12 @@ describe('core e2e: External Sessions Codex materialize restart recovery', () =>
             completedProgress,
           ),
         persistedKeys: [
-          'terminalAtMs',
           'durableIdempotencyKey',
-          'expiresAtMs',
           'idempotencyIntentDigest',
           'presentation',
           'recordKind',
           'reference',
+          'terminalAtMs',
           'v',
         ],
       });
@@ -1541,7 +1544,6 @@ describe('core e2e: External Sessions Codex materialize restart recovery', () =>
         acceptedThroughServerSeq: finalSession.acceptedThroughServerSeq,
         publishedThroughServerSeq: finalSession.publishedThroughServerSeq,
         materializedThroughSourceAt: finalSession.materializedThroughSourceAt,
-        pendingCount: 0,
       }));
       expect(duplicateFinalSession).not.toHaveProperty(
         'materializationPublicationId',
@@ -1577,7 +1579,7 @@ describe('core e2e: External Sessions Codex materialize restart recovery', () =>
       });
       expect(duplicateRows.map((row) => row.localId)).toEqual(localIds);
       expect(await readStagingAcknowledgement({
-        activeServerDir,
+        accountScope,
         operationId: awaiting.operationId,
       })).toBeNull();
 
