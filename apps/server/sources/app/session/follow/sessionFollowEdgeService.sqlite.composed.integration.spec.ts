@@ -10,6 +10,7 @@ import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessi
 import { db } from '@/storage/db';
 import { encodeSessionMessageContentForStorage, toPrismaSessionMessageStoredContent } from '@/storage/sessionMessageContent';
 import { inTx, type Tx } from '@/storage/inTx';
+import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { transitionSessionArchiveStateInTx } from '@/app/session/archive/transitionSessionArchiveStateInTx';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
@@ -834,6 +835,42 @@ describe('SessionFollowEdge service', () => {
             wakeAdmission };
         expect(await inTx(tx => observeSessionFollowForDestinationInTx(tx, input)))
             .toMatchObject({ wakeAdmission: { status: 'allowed' } });
+        if (crossAccount) {
+            for (let i = 0; i < 7; i += 1) {
+                const foreignSource = await createSession(sourceOwner.id);
+                await grantAccess(foreignSource, owner.id, 'view');
+                expect(await setSessionFollowSource({ policy: { preset: 'everything' }, accountId: owner.id,
+                    sourceSessionId: foreignSource.id, destinationSessionId: destination.id })).toMatchObject({ ok: true });
+                await db.session.update({ where: { id: foreignSource.id }, data: { seq: 1 } });
+            }
+            const pending = (await inTx(tx => observeSessionFollowForDestinationInTx(tx, {
+                principal: runtimePrincipal(owner.id), destinationSessionId: destination.id,
+            }))).observations;
+            const requested = pending.flatMap(row => 'sourceSessionId' in row && !('kind' in row) && row.relation === 'follower'
+                ? [{ policy: row.policy, sourceSessionId: row.sourceSessionId, relation: row.relation,
+                    expected: row.delivered, consumed: row.observed }] : []);
+            expect(requested).toHaveLength(8);
+            const client = await createDbMaintenanceClient('sqlite', undefined, { log: [{ emit: 'event', level: 'query' }] });
+            const reads = { sourceFacts: 0, receiverRoot: 0 };
+            onDbClientQuery(client, ({ query }) => {
+                const [projection = '', conditions = ''] = query.split(/\bWHERE\b/i);
+                if (/\bFROM\s+(?:`[^\s]+`\.)?`Session`/i.test(projection) && projection.includes('`accountId`')
+                    && projection.includes('`latestTurnId`') && !projection.includes('`archivedAt`')) reads.sourceFacts += 1;
+                if (/\bFROM\s+(?:`[^\s]+`\.)?`SessionMessage`/i.test(projection)
+                    && projection.includes('`autonomousExchangeRootLocalId`') && conditions.includes('`targetExecutionRunId`')
+                    && /ORDER BY.*?`seq` DESC/i.test(conditions)) reads.receiverRoot += 1;
+            });
+            try {
+                const eventLocalId = deriveSessionFollowWakeEventLocalIdV1({ destinationSessionId: destination.id,
+                    publisherGeneration: (await loadPublisherGeneration(destination.id)).toString(), observations: requested });
+                const checked = await client.$transaction(tx => observeSessionFollowForDestinationInTx(tx, { ...input,
+                    wakeAdmission: { ...wakeAdmission, eventLocalId, observations: requested } }));
+                expect(checked).toMatchObject({ wakeAdmission: { status: 'allowed' } });
+                expect(reads).toEqual({ sourceFacts: 1, receiverRoot: 1 });
+            } finally {
+                await client.$disconnect();
+            }
+        }
         const origin = discussion ? { serverId: 'origin-home', discussionId: 'origin-discussion' } : null;
         const result = await inTx(tx => observeSessionFollowForDestinationInTx(tx, input));
         expect(SessionFollowObservePendingResponseV1Schema.parse({ ok: true, v: 1, sessionId: destination.id,

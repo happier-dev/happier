@@ -1313,8 +1313,6 @@ async function readFollowWakeAdmissionInTx(tx: Tx, input: Readonly<{
     } catch {
         return unavailableWake('session.follow.observation_normalization');
     }
-    let commonRoot: AutonomousExchangeRoot | null = null;
-    let needsReceiverRoot = false;
     for (const observation of observations) {
         const pending = input.pending.find(row => row.sourceSessionId === observation.sourceSessionId
             && row.relation === (observation.relation ?? 'follower'));
@@ -1328,21 +1326,36 @@ async function readFollowWakeAdmissionInTx(tx: Tx, input: Readonly<{
                 observed: pending.observed, consumed: observation.consumed, current: pending.observed })) {
             return unavailableWake('session.follow.observation_membership');
         }
-        const source = await tx.session.findUnique({ where: { id: observation.sourceSessionId },
-            select: { accountId: true, latestTurnId: true } });
+    }
+
+    const sources = new Map<string, { accountId: string; latestTurnId: string | null }>();
+    const sourceIds = [...new Set(observations.map(observation => observation.sourceSessionId))];
+    for (const ids of portableQueryChunks({ values: sourceIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.session.findMany({ where: { id: { in: [...ids] } },
+            select: { id: true, accountId: true, latestTurnId: true } });
+        for (const row of rows) sources.set(row.id, row);
+    }
+
+    let commonRoot: AutonomousExchangeRoot | null = null;
+    let receiverRoot: AutonomousExchangeRoot | null | undefined;
+    let needsReceiverRoot = false;
+    for (const observation of observations) {
+        const source = sources.get(observation.sourceSessionId);
         if (!source) return unavailableWake('session.follow.source_session');
         if (source.accountId !== input.destinationAccountId) {
-            const localRoot = await readReceiverAutonomousExchangeRootInTx(tx, {
-                accountId: input.destinationAccountId, sessionId: input.destinationSessionId,
-            });
-            if (!localRoot) {
+            if (receiverRoot === undefined) {
+                receiverRoot = await readReceiverAutonomousExchangeRootInTx(tx, {
+                    accountId: input.destinationAccountId, sessionId: input.destinationSessionId,
+                });
+            }
+            if (!receiverRoot) {
                 // The first protected incoming Pending input becomes the
                 // receiver-local root at admission, not during observation.
                 needsReceiverRoot = true;
                 continue;
             }
-            if (commonRoot && (commonRoot.sessionId !== localRoot.sessionId || commonRoot.localId !== localRoot.localId)) return unavailableWake('session.follow.receiver_root_conflict');
-            commonRoot = localRoot;
+            if (commonRoot && (commonRoot.sessionId !== receiverRoot.sessionId || commonRoot.localId !== receiverRoot.localId)) return unavailableWake('session.follow.receiver_root_conflict');
+            commonRoot = receiverRoot;
             continue;
         }
         const changedInputs = observation.consumed.transcriptSeq > observation.expected.transcriptSeq
