@@ -519,22 +519,9 @@ export function createSessionListQueryHomeController(params: Readonly<{
                             continue;
                         }
                     }
-                    // Exact server admission may reject an entire candidate window.
-                    // Fill only this requested visible page, retaining both independent
-                    // cursors; exhaustion is a cursor fact, never a short-row heuristic.
-                    if (!complete && plan.source.kind === 'query'
-                        && pageIds.size < pageLimit) {
-                        if (operation !== 'attention' && hasNext && nextCursor) {
-                            operation = 'ordinary';
-                            requestedCursor = nextCursor;
-                            continue;
-                        }
-                        if (attentionHasNext && attentionNextCursor) {
-                            operation = 'attention';
-                            requestedAttentionCursor = attentionNextCursor;
-                            continue;
-                        }
-                    }
+                    // A progressive read is one candidate window per demand (P03 ORCH ruling 2026-12-01). Server
+                    // admission may leave a window short or empty; both cursors are retained, so the surface
+                    // offers more (scroll, Load more, Search older) instead of walking the corpus to fill a page.
                     // Each page's retirement fence stays live until the whole relation commits.
                     // An equal replacement keeps the published membership identity, so a background
                     // refetch never re-publishes unchanged membership to its consumers.

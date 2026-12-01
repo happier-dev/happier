@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
+// The app entry creates the store before any listing module; this suite loads in the same order.
+import { storage } from '@/sync/domains/state/storageStore';
 
 import {
     createSessionListQueryHomeController,
@@ -14,7 +16,6 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 import { subscribeSessionListQueryHomeInvalidation } from './sessionListQueryInvalidation';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { captureSessionListRetirementFence, wasSessionRetiredSinceFence } from '@/sync/store/domains/sessions';
-import { storage } from '@/sync/domains/state/storageStore';
 import { isSessionListQueryHomeCoverageComplete } from './sessionListHomeObservation';
 import { resolveSessionListQueryPresentation } from './sessionListIndexPresentation';
 
@@ -69,7 +70,9 @@ function result(
 }
 
 describe('SessionListQueryHomeController', () => {
-    it('fills a visible query page through empty and short candidate continuations', async () => {
+    // P03 ORCH ruling 2026-12-01 10:50Z: a first view reads one candidate window; every further window is a demand
+    // (scroll, Load more, Search older). Filling a page through sparse windows drained whole corpora at boot.
+    it('reads one candidate window for a first view and the next window only on demand', async () => {
         const requests: SessionListQueryPageRequest[] = [];
         const controller = createSessionListQueryHomeController({ serverId: 'home-a', fetchPage: async request => {
             requests.push(request);
@@ -78,23 +81,32 @@ describe('SessionListQueryHomeController', () => {
             return result(['b', 'c'], { nextCursor: 'window-3', hasNext: true });
         } });
         try {
-            await controller.update({ query: { ...QUERY_ORDINARY, limit: 3 }, selected: true, online: true, supported: true });
-            expect(controller.getSnapshot().addresses.map(address => address.sessionId)).toEqual(['a', 'b', 'c']);
-            expect(controller.getSnapshot()).toMatchObject({ phase: 'ready', nextCursor: 'window-3', hasNext: true });
-            expect(requests.map(request => request.cursor)).toEqual([undefined, 'window-1', 'window-2']);
+            const input = { query: { ...QUERY_ORDINARY, limit: 3 }, selected: true, online: true, supported: true } as const;
+            await controller.update(input);
+            expect(requests.map(request => request.cursor)).toEqual([undefined]);
+            // An empty window with more behind it is "more available", not an empty corpus.
+            expect(controller.getSnapshot()).toMatchObject({ phase: 'ready', addresses: [], nextCursor: 'window-1', hasNext: true });
+            // Re-applying the same first view is not a new demand.
+            await controller.update(input);
+            expect(requests).toHaveLength(1);
+            await controller.loadNext();
+            expect(requests.map(request => request.cursor)).toEqual([undefined, 'window-1']);
+            expect(controller.getSnapshot().addresses.map(address => address.sessionId)).toEqual(['a']);
+            expect(controller.getSnapshot()).toMatchObject({ phase: 'ready', nextCursor: 'window-2', hasNext: true });
         } finally { controller.dispose(); }
     });
 
-    it('terminates an entirely quiet candidate walk only when its cursor is exhausted', async () => {
-        let remaining = 3;
-        const controller = createSessionListQueryHomeController({ serverId: 'home-a', fetchPage: async () => {
-            remaining -= 1;
-            return result([], { nextCursor: remaining ? `window-${remaining}` : null, hasNext: remaining > 0 });
+    it('costs one request per demand on an entirely quiet corpus, never a walk to exhaustion', async () => {
+        let requests = 0;
+        const controller = createSessionListQueryHomeController({ serverId: 'home-a', fetchPage: async request => {
+            requests += 1;
+            const index = Number(request.cursor ?? 0) + 1;
+            return result([], { nextCursor: index < 24 ? String(index) : null, hasNext: index < 24 });
         } });
         try {
             await controller.update({ query: { ...QUERY_ORDINARY, limit: 3 }, selected: true, online: true, supported: true });
-            expect(remaining).toBe(0);
-            expect(controller.getSnapshot()).toMatchObject({ phase: 'ready', addresses: [], hasNext: false, nextCursor: null });
+            expect(requests).toBe(1);
+            expect(controller.getSnapshot()).toMatchObject({ phase: 'ready', addresses: [], hasNext: true, nextCursor: '1' });
         } finally { controller.dispose(); }
     });
 
@@ -1675,7 +1687,7 @@ describe('SessionListQueryHomeController', () => {
         expect(requests.every((request) => request.attentionCursor === undefined)).toBe(true);
     });
 
-    it('asks only for the remaining visible rows across both short-page continuation families', async () => {
+    it('reads one full visible page per demand across both continuation families', async () => {
         const requests: SessionListQueryPageRequest[] = [];
         const controller = createSessionListQueryHomeController({
             serverId: 'home-a',
@@ -1700,7 +1712,8 @@ describe('SessionListQueryHomeController', () => {
         await controller.loadNext();
 
         expect(requests).toHaveLength(3);
-        expect(requests.map((request) => request.limit)).toEqual([12, 11, 10]);
+        // Each demand is one window of the caller's page size; a short window does not shrink the next one.
+        expect(requests.map((request) => request.limit)).toEqual([12, 12, 12]);
         expect(requests.map((request) => (
             request.source.kind === 'query' ? request.source.body.limit : null
         ))).toEqual([12, 12, 12]);
