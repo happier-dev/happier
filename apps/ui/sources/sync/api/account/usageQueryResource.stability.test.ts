@@ -651,13 +651,19 @@ it('preserves an unchanged batched slice across Resource revisions without shari
     // must not turn unknown profile scope into new source state mid-comparison.
     storage.setState({ profileScope: captured.accountLifetime.scope,
         profile: AccountProfileSchema.parse({ id: captured.accountLifetime.scope.accountId }) });
+    const { sync } = await import('@/sync/sync');
+    await sync.awaitBootstrapForegroundAcquisition();
+    await flushHookEffects({ cycles: 20 });
     const entry = getUsageQueryResourceStore(captured).getEntry(reference);
     const release = entry.subscribe(() => {}, false);
     const readReady = async () => {
+        // Activity can finish in a progressive publication. Compare the
+        // settled revisions the Resource itself uses as its reuse baseline.
         await expect.poll(() => {
-            const content = entry.getSnapshot().value;
-            return content !== undefined && decodeUsageQueryResource(content).results.every(slice =>
-                slice.sources.some(source => source.source === 'how_you_work' && source.status !== 'pending'));
+            const snapshot = entry.getSnapshot();
+            return snapshot.pending === 'idle' && snapshot.value !== undefined
+                && decodeUsageQueryResource(snapshot.value).results.every(slice =>
+                    slice.sources.some(source => source.source === 'how_you_work' && source.status !== 'pending'));
         }).toBe(true);
         return decodeUsageQueryResource(entry.getSnapshot().value!);
     };
@@ -667,7 +673,6 @@ it('preserves an unchanged batched slice across Resource revisions without shari
         const siblingKey = getUsageQueryKey(queries[1]);
         const beforeFirst = before.results.find(slice => slice.key === firstKey)!;
         const beforeSibling = before.results.find(slice => slice.key === siblingKey)!;
-        await expect.poll(() => entry.getSnapshot().pending).toBe('idle');
         changedCount = 2;
         await entry.refresh();
         const after = await readReady();

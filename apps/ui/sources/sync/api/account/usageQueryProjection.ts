@@ -330,7 +330,7 @@ function projectChangedUsageQueryBatch(input: UsageQueryProjectionInput, account
         })),
         sources: quota.sources,
     }, bundledUsageModelPriceCatalog);
-    const preferredDetails = applyCoachPreferences(batch, howYouWork ?? [], context.accountLifetime.scope, mcpCatalog, input.coachSuppressions, previous);
+    const preferredDetails = applyCoachPreferences(batch, howYouWork ?? [], context.accountLifetime.scope, mcpCatalog, input.coachSuppressions, priorSlices);
     const preferred = { ...preferredDetails, results: preferredDetails.results.map(projectUsageQueryProfileEvidence) };
     return { ...preferred, results: preferred.results.map(rawSlice => {
         const slice = projectAccountingDelivery(rawSlice, accounting, priorSlices.get(rawSlice.key), accountingNowMs);
@@ -377,7 +377,7 @@ export function projectRetainedUsageActivity(
             work: work && [work], howYouWork: [snapshot],
             howYouWorkProgress: new Map([[prior.key, { pending: false, sources: phases }]]),
         }, bundledUsageModelPriceCatalog);
-        answer = applyCoachPreferences(batch, [snapshot], scope, undefined, suppressions, undefined).results[0]!;
+        answer = applyCoachPreferences(batch, [snapshot], scope, undefined, suppressions).results[0]!;
     }
     const isActivity = (source: UsageQuerySourceState) => source.source === 'how_you_work'
         || source.source === 'how_you_work:sessions' || source.source === 'how_you_work:transcripts';
@@ -399,22 +399,24 @@ export function projectRetainedUsageActivity(
 
 function applyCoachPreferences(batch: UsageQueryBatchResult, howYouWork: readonly HowYouWorkReadSnapshot[],
     scope: ServerAccountScope, mcpCatalog: McpServerCatalogSnapshotV1 | undefined,
-    suppressions: UsageCoachSuppressionStateV1 | undefined, previous: UsageQueryBatchResult | undefined): UsageQueryBatchResult {
+    suppressions: UsageCoachSuppressionStateV1 | undefined, priorSlices?: ReadonlyMap<string, UsageQueryResultSlice>): UsageQueryBatchResult {
     const openedByQuery = new Map(howYouWork.map(snapshot => [getUsageQueryKey(snapshot.query), snapshot]));
     const nowMs = Date.now();
     const results = batch.results.map(slice => {
         const opened = openedByQuery.get(slice.key);
         if (!slice.coach) return slice;
+        const previous = priorSlices?.get(slice.key)?.coach;
         // Accounting can publish before the separate dismissal read settles.
         // Retain only the already-suppressed answer for this exact query.
-        if (!suppressions) return { ...slice, coach: previous?.results.find(prior => prior.key === slice.key)?.coach };
+        if (!suppressions) return { ...slice, coach: previous };
         const proposals = !opened?.detail || opened.detail.status === 'unknown' ? [] : buildUsageCoachRemedies({ findings: slice.coach.findings.filter(finding => finding.remedy === null),
             composition: opened.detail.coach?.composition ?? [], sessions: opened.sessions,
             mcpUsage: opened.detail.coach?.detail?.mcpUsage ?? [], ...(mcpCatalog ? { mcpCatalog } : {}),
             serverId: scope.serverId, accountId: scope.accountId });
         const coach = proposals.length === 0 ? slice.coach : admitUsageCoachRemedies(slice.coach,
             [...(opened?.detail?.coach?.admittedRemedies ?? []), ...proposals]);
-        const preferred = applyUsageCoachPreferences(coach, suppressions, nowMs);
+        // Retain the published Coach value after applying the UI remedies and preferences.
+        const preferred = retainIfEqual(previous, applyUsageCoachPreferences(coach, suppressions, nowMs));
         return preferred === slice.coach ? slice : { ...slice, coach: preferred };
     });
     return results.every((slice, index) => slice === batch.results[index]) ? batch : { ...batch, results };
