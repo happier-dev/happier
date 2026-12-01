@@ -1766,6 +1766,33 @@ describe('Database workbench surfaces', () => {
     }
   });
 
+  it('names the database in the phone navigation bar while only the rail is visible', async () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(390);
+    const published: Array<string | undefined> = [];
+    // A phone stack header shows the page title, so the rail leaves the name to it (lab tablesp).
+    const phoneChrome = { showsTitle: true, publishTitle: (title: string | undefined) => { published.push(title); } };
+    const executeAction = vi.fn(daemonAnswers([descriptor]));
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'phone-root-title', mountNonce: 'phone-root-title' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <HappierPageChromeProvider chrome={phoneChrome}>{renderPage(context)}</HappierPageChromeProvider>,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction },
+    });
+    try {
+      await fixture.findByRole('button', { name: 'invoices' });
+      await vi.waitFor(() => expect(published.at(-1)).toBe('billing_dev'));
+      expect(executeAction.mock.calls.filter(([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)))
+        .toHaveLength(0);
+    } finally {
+      await fixture.dispose();
+      width.mockRestore();
+    }
+  });
+
   it('restores the saved database and relation on a cold page and keeps the database in the URL', async () => {
     const executeAction = daemonAnswers([descriptor], true);
     const watchResource = vi.fn(connectionResourceHandlers().watchResource);

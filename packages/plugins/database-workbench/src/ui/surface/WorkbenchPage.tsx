@@ -92,9 +92,11 @@ export function WorkbenchMain(props: Readonly<{
   const [reviewing, setReviewing] = React.useState(false);
   const closeReview = React.useCallback(() => setReviewing(false), []);
   const openReview = React.useCallback(() => setReviewing(true), []);
+  const label = useWorkbenchInstance().target(props.targetKey).label;
   // The root on a phone presents only the rail. The explicit Overview route and
-  // the wide split still own the Size tile and its stats read.
-  if (props.root && layout?.mode !== 'split') return null;
+  // the wide split still own the Size tile and its stats read. The page still names the
+  // database: the navigation bar shows its header's title, and the rail leaves the name to it.
+  if (props.root && layout?.mode !== 'split') return <PageHeader title={label} />;
   const relation = location.relation;
   if (location.mode === 'console')
     return <DatabaseConsole targetKey={props.targetKey} scope={props.scope} />;

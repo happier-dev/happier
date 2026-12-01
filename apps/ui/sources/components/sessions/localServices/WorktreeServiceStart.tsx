@@ -1,9 +1,12 @@
 import * as React from 'react';
 import { Button, Stack } from '@happier-dev/plugin-ui';
+import { isLocalServiceStateRunningV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { WorktreeServiceDatabaseTarget } from '@happier-dev/plugin-ui/hostApi';
 
 import { useLocalServiceLauncherStateController } from '@/sync/domains/local/services/launch/useLocalServiceLauncherState';
+import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/launch';
 import { t } from '@/text';
+import { LocalServiceActionFailureNotice } from './LocalServiceActionFailureNotice';
 import { useLocalServiceActionRunner } from './localServiceActionOutcome';
 import { useLocalServiceEntryActions } from './useLocalServiceEntryActions';
 
@@ -33,13 +36,36 @@ export function WorktreeServiceStart({
     onRefresh: launcher.refresh,
     testID: 'database-service-start',
   });
-  const runner = useLocalServiceActionRunner();
   const service = launcher.state.targetsById.get(target.source.serviceId);
   const start = wiring.handlers.onStartLauncherTarget;
   if (!service || !service.actions.includes('start') || !start) return null;
+  return <WorktreeServiceStartControl service={service} start={start} review={wiring.review} />;
+}
+
+/**
+ * The Start button for one launcher target, with that Start's whole visible outcome, on the Services row's contract:
+ * a failure reads in place under the button, never in a dialog over the page, and a Start whose acknowledgement was
+ * lost waits for the managed service to be seen running (the database page reopens then) instead of saying "Unknown".
+ */
+export function WorktreeServiceStartControl({
+  service,
+  start,
+  review,
+}: Readonly<{
+  service: LocalServiceLaunchTarget;
+  start: (service: LocalServiceLaunchTarget) => Promise<unknown>;
+  review?: React.ReactNode;
+}>) {
+  const runner = useLocalServiceActionRunner({
+    presentation: 'inline',
+    observedNativeBinding:
+      service.sourceClass?.kind === 'managed_service' &&
+      isLocalServiceStateRunningV1(service.serviceState),
+  });
+  const failure = runner.failure;
   return (
     <Stack gap="medium" align="center">
-      <Button
+      {failure?.awaitingNativeStart ? null : <Button
         variant="primary"
         title={t('common.start')}
         accessibilityLabel={t('localServices.actions.startA11y')}
@@ -55,8 +81,15 @@ export function WorktreeServiceStart({
             action: () => start(service),
           })
         }
-      />
-      {wiring.review}
+      />}
+      {failure ? (
+        <LocalServiceActionFailureNotice
+          testID="database-service-start-failure"
+          failure={failure}
+          onDismiss={runner.dismissFailure}
+        />
+      ) : null}
+      {review}
     </Stack>
   );
 }
