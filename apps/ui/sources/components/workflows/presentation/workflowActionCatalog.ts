@@ -49,11 +49,11 @@ function readPrimaryOperand(automation: ActionDiscoveryDefinitionSummaryV1['auto
     return kind === undefined || kind === 'plugin' ? undefined : { kind: { kind } as AutomationSubjectKind };
 }
 
-/** A saved host Action can use its installed form declaration while discovery is unavailable. */
-export function findWorkflowActionSpec(actionId: string, catalog: readonly WorkflowActionSpec[] = listWorkflowStepActionSpecs(),
+/** A saved host Action can read its own form without constructing the picker catalogue. */
+export function findWorkflowActionSpec(actionId: string, catalog?: readonly WorkflowActionSpec[],
     options?: Readonly<{ authored: true }>): WorkflowActionSpec | null {
-    const discovered = catalog.find((spec) => spec.id === actionId);
-    if (discovered || !options?.authored) return discovered ?? null;
+    const discovered = catalog?.find((spec) => spec.id === actionId);
+    if (discovered || (catalog && !options?.authored)) return discovered ?? null;
     const declaration = findActionSpec(actionId);
     return declaration ? projectWorkflowHostActionSpecs([declaration])[0] ?? null : null;
 }
