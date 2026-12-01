@@ -2443,7 +2443,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
               return await dispatchOriginalAccountAction({ actionId: parsedActionId.data,
                 input: admittedInput,
                 requestId: context.actionRequestId ?? randomUUID(), target, credentials,
-                ...(ordinary && spec.originalExecution?.sessionReceiver === 'linked_source_machine'
+                ...((ordinary || pairedTerminal) && spec.originalExecution?.sessionReceiver === 'linked_source_machine'
                   ? { sessionMachineId: sessionDispatch.machineId } : {}),
                 serverHttpBaseUrl: resolveActionServerApiUrl(), serverIdentityId: context.serverIdentityId,
                 ...(originalContext.authority ? { authority: originalContext.authority } : {}),

@@ -6,6 +6,7 @@ import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol
 import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID as actionId } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { AUTH_TOKEN_KIND_AUTHORITIES } from '@happier-dev/protocol/auth/authToken';
 import { ExternalSessionTranscriptReadAfterResponseSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
@@ -26,18 +27,20 @@ afterEach(() => {
 });
 afterAll(() => pluginReloadController.shutdown());
 
-it.each(['owner', 'other-person', 'matching-native-record', 'different-native-record'])('scopes readAfter to the selected linked Session (%s)', async scenario => {
+it.each(['owner', 'owner-terminal', 'other-person', 'matching-native-record', 'different-native-record'])('scopes readAfter to the selected linked Session (%s)', async scenario => {
     const home = 'https://external-read-after.test';
     await withConfiguredDaemonTestHome({ prefix: 'external-read-after-', env: { HAPPIER_SERVER_URL: home } }, async ({ homeDir }) => {
         const accountId = scenario === 'other-person' ? 'other-person' : 'owner';
         const machineId = 'source-machine';
         const sessionId = 'c123456789012345678901234';
         const serverIdentityId = 'srv_home';
-        const authentication = { kind: 'account', tokenEpoch: 4 } as const;
+        const kind = scenario === 'owner-terminal' ? 'terminal' : 'account';
+        const authority = AUTH_TOKEN_KIND_AUTHORITIES[kind];
+        const authentication = { kind, tokenEpoch: 4 } as const;
         const ownerSecret = new Uint8Array(32).fill(17);
         const secret = accountId === 'owner' ? ownerSecret : new Uint8Array(32).fill(18);
         const token = 'fixture.' + Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 4,
-            provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url') + '.signature';
+            provenance: { v: 1, kind, authority } })).toString('base64url') + '.signature';
         const credentials = { token, credentialProvenance: 'stored_session' as const, encryption: { type: 'legacy' as const, secret } };
         const material = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) };
         const source = { machineId, agentId: 'codex', remoteSessionId: 'native-session',
@@ -74,7 +77,7 @@ it.each(['owner', 'other-person', 'matching-native-record', 'different-native-re
             }
             throw new Error(`Unexpected Home read: ${path}`);
         });
-        const runtime = scenario === 'owner' || scenario === 'matching-native-record'
+        const runtime = scenario === 'owner' || scenario === 'owner-terminal' || scenario === 'matching-native-record'
             ? await createAdmittedPluginRuntimeFixture({ happyHomeDir: homeDir,
                 controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.codex'] } })
             : null;
@@ -127,7 +130,9 @@ it.each(['owner', 'other-person', 'matching-native-record', 'different-native-re
             const result = await executeExternalAction({
                 actionId, envelope, currentMachineId: machineId, currentAccountId: 'owner',
                 currentInstallationId: installationId, currentServerId: serverIdentityId,
-                principal: { accountId, authentication, authority: 'present_user' },
+                principal: kind === 'terminal'
+                    ? { accountId, authentication: { ...authentication, kind }, authority: 'account_automation' }
+                    : { accountId, authentication: { ...authentication, kind }, authority: 'present_user' },
                 executionAuthorization: authorization, externalActionMachineRequestPrivateKey: installation.secretKey,
                 verifyExecutionAuthorization: async request => {
                     expect(request).toMatchObject({ authorization, effectActionId: actionId, target });

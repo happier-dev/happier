@@ -7,6 +7,7 @@ import { createExternalActionDaemonDispatchResponseV1, ExternalActionExecutionAu
     prepareExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { AUTH_TOKEN_KIND_AUTHORITIES } from '@happier-dev/protocol/auth/authToken';
 
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -16,7 +17,7 @@ import { db } from '@/storage/db';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 
-it('signs the exact cold linked Session and delivers to its requesting Account Machine only', async () => {
+it.each(['account', 'terminal'] as const)('signs the exact cold linked Session for a %s credential and only its owner Machine', async kind => {
     const harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-linked-session-placement-', initAuth: true,
         env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '' } });
     const app = createAuthenticatedTestApp({ authentication: 'real' });
@@ -25,7 +26,7 @@ it('signs the exact cold linked Session and delivers to its requesting Account M
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const other = await db.account.create({ data: { encryptionMode: 'plain' } });
         const token = await auth.createToken(account.id, undefined,
-            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            { signIn: { none: 'readiness' }, kind, authority: AUTH_TOKEN_KIND_AUTHORITIES[kind] });
         const createMachine = (accountId: string) => db.machine.create({ data: {
             id: crypto.randomUUID(), accountId, metadata: encodePlainMachineStoredContent({}),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), installationId: crypto.randomUUID(),
@@ -70,7 +71,7 @@ it('signs the exact cold linked Session and delivers to its requesting Account M
         expect(result.statusCode, result.body).toBe(200);
         expect(result.json(), result.body).toMatchObject({ execution: { ok: true, result: { nextCursor: 'advanced' } } });
         expect(received).toHaveLength(1);
-        expect(received[0]?.binding).toMatchObject({ accountId: account.id, machineId: machine.id,
+        expect(received[0]?.binding).toMatchObject({ accountId: account.id, authentication: { kind }, machineId: machine.id,
             installationId: machine.installationId, target: { kind: 'session', sessionId: link.id } });
         expect(publisher).not.toHaveBeenCalled();
         expect((await run(otherLink.id, machine.id)).json()).toMatchObject({ execution: { ok: false } });
@@ -78,7 +79,9 @@ it('signs the exact cold linked Session and delivers to its requesting Account M
         expect((await run(link.id, otherMachine.id)).json()).toMatchObject({ execution: { ok: false } });
         expect(received).toHaveLength(1);
         const binding = received[0]!.binding;
-        expect(await verifyCurrentExternalActionPrincipal(binding)).toMatchObject({ accountId: account.id });
+        expect(await verifyCurrentExternalActionPrincipal(binding)).toMatchObject({
+            accountId: account.id, authentication: { kind }, authority: AUTH_TOKEN_KIND_AUTHORITIES[kind],
+        });
         await db.machine.update({ where: { id: machine.id }, data: { revokedAt: new Date() } });
         expect(await verifyCurrentExternalActionPrincipal(binding)).toBeNull();
         await db.machine.update({ where: { id: machine.id }, data: { revokedAt: null } });

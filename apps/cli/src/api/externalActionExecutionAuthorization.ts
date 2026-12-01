@@ -1538,7 +1538,7 @@ async function prepareOriginalAccountAction(
   let body: unknown = envelope;
   if (input.sessionMachineId) {
     const action = ActionIdSchema.safeParse(input.actionId);
-    if (input.target.kind !== 'session' || !action.success || authentication.data.kind !== 'account'
+    if (input.target.kind !== 'session' || !action.success
       || getActionSpec(action.data).originalExecution?.sessionReceiver !== 'linked_source_machine') {
       return fail('target_unavailable', 'dispatch.target_kind');
     }

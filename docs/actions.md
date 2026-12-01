@@ -1855,11 +1855,13 @@ still require the current Account/Session/Machine access relationship. A Machine
 does not grant access to a Session. Offline Machines and mismatched daemon installations remain
 unavailable at the dispatcher.
 
-A person reading a linked external Session's transcript through the CLI keeps that
-exact Session as the signed Action target. The outer request names the installed
-Machine that holds the link's native source. Home checks current Account ownership of
-the machine-only Session and the receiving installation. The receiving daemon then
-checks the selected Session, Machine and linked native record before opening the transcript.
+In 0.3 development, linked external Session transcript reads from the CLI keep that
+exact Session as the signed Action target. Account and terminal credentials use the
+same placement carrier and retain their own Action policy and approval requirements.
+The outer request names the installed Machine that holds the link's native source.
+Home checks current Account ownership of the machine-only Session and the receiving
+installation. The receiving daemon checks the selected Session, Machine and linked
+native record before opening the transcript.
 
 In 0.3 development source, an accepted Session Action retries temporarily unavailable
 requester Home reads while acquiring its requester context, checking Session ownership,

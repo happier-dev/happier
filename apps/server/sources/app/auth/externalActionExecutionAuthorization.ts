@@ -1092,7 +1092,7 @@ export async function hasCurrentOriginalSessionActionTargetInTx(
         && binding.target.kind === 'session' && target.kind === 'session' && target.sessionId === binding.target.sessionId
         && hasCurrentMachineAccessForSessionInTx({ tx: reader, accountId: binding.accountId, sessionId: target.sessionId });
     if (target.kind === 'machine') return target.machineId === binding.machineId;
-    if (spec.originalExecution?.sessionReceiver === 'linked_source_machine' && binding.authentication.kind === 'account'
+    if (spec.originalExecution?.sessionReceiver === 'linked_source_machine'
         && !binding.sessionActionOrigin && binding.target.kind === 'session') {
         if (target.sessionId !== binding.target.sessionId || binding.custodianAccountId !== binding.accountId) return false;
         // Home proves Account and installation custody. The receiving daemon
