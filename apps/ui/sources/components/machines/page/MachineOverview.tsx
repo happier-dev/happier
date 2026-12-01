@@ -28,6 +28,7 @@ import { MachineThisMachineSection } from './MachineThisMachineSection';
 import { MachineIsolationSummaryItem } from '@/components/machines/security/isolation/MachineIsolationSummaryRow';
 import { MachineInventoryBlock } from './MachineInventoryBlock';
 import { MachineResourcesAskBlock } from '@/components/machines/resources/ask/MachineResourcesAskBlock';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useMachinePageState } from './machinePageContext';
 import type { MachinePageTabBodyProps } from './machinePageTabQuery';
 
@@ -52,6 +53,7 @@ function offlineHelpPoints() {
  */
 export function MachineOverview(props: MachinePageTabBodyProps) {
     const { target, managedEnrolled, refreshKey, reload } = useMachinePageState();
+    const vitalsPresented = useLayoutPresentationActive();
     const machine = target.machine;
     const { binding } = useServerCredentialAccountScopeBinding(target.serverId);
     const machineAccountScope = binding?.isCurrent() ? binding.scope : null;
@@ -90,11 +92,13 @@ export function MachineOverview(props: MachinePageTabBodyProps) {
     // banner that says what being offline means, so it leads the page: the cause before the work it blocks (TH D-I).
     const offlineExplained = runtimePresence.nextAction !== 'retry' || managedRecoveryExplains;
     const vitals = (
-        <MachineVitalsOverview serverId={props.serverId} machine={machine} machineName={props.machineName} online={props.online}
-            onOpenProcesses={openProcesses}
-            nativePresenceWord={runtimePresence.nativeWord}
-            offlineRetry={runtimePresence.nextAction === 'retry' && !managedRecoveryExplains ? offlineRetry : undefined}
-            offlineExplained={offlineExplained} />
+        <React.Activity mode={vitalsPresented ? 'visible' : 'hidden'}>
+            <MachineVitalsOverview serverId={props.serverId} machine={machine} machineName={props.machineName} online={props.online}
+                onOpenProcesses={openProcesses}
+                nativePresenceWord={runtimePresence.nativeWord}
+                offlineRetry={runtimePresence.nextAction === 'retry' && !managedRecoveryExplains ? offlineRetry : undefined}
+                offlineExplained={offlineExplained} />
+        </React.Activity>
     );
     // The vitals lead only while they carry the offline banner, the cause. A created machine that is asleep (or whose
     // Happier went quiet) is explained by its own state row ("Asleep · your next message or run starts it", lab m-life

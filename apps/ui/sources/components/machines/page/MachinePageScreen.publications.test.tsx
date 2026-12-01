@@ -251,21 +251,29 @@ it('attributes real page publications, suspends plugin-free hidden bodies, and r
     await vi.waitFor(() => expect(renderedText(screen.findHostByTestId('machine-storage-category-caches')!))
         .toContain(formatMachineBytes(storageBytes, 'storage')));
     expect(screen.findHostByTestId('machine-page-tab-footer')!.findByType(NewSessionEmbeddedHostProvider).props.host).toBe(footerComposerHost);
-    // Measure the other Ask placement while hidden too. This is a diagnostic
-    // number, not a zero-work contract for plugin-bearing retained roots.
+    // Store updates may still arrive from another visible consumer. Hidden vitals
+    // must not commit while the Overview's composer stays mounted.
+    await settle();
     probe.commits = {};
     modelCounts = {};
     for (let index = 0; index < 3; index++) {
         at += 2_000;
         await machineResourceStore.read(vitalsKey);
+        await machineProcessesStore.read(processSummaryKey);
+        await machineStorageStore.read(storageKey);
         await settle();
     }
+    expect(probe.commits['Vitals overview'] ?? 0).toBe(0);
     console.info('FX95b unsuspended Ask hidden commits / three vitals publications', {
         overview: probe.commits['machine-page-tab-body.overview'] ?? 0,
         footerByFamily: Object.fromEntries(Object.entries(rows).map(([family, row]) => [family, row['machine-page-tab-footer'] ?? 0])),
     });
     await selectTab('overview');
     expect(screen.findHostByTestId('machine-page-tab-body.overview')!.findByType(NewSessionEmbeddedHostProvider).props.host).toBe(overviewComposerHost);
+    probe.commits = {};
+    at += 2_000;
+    await machineResourceStore.read(vitalsKey);
+    await vi.waitFor(() => expect(probe.commits['Vitals overview']).toBeGreaterThan(0));
     globalThis.IS_REACT_ACT_ENVIRONMENT = wasActEnvironment;
     await screen.unmount();
 });
