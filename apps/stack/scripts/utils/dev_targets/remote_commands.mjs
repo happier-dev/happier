@@ -165,6 +165,15 @@ function largestHeavyweightClass(...classes) {
     || resolveHeavyweightMemoryFloorKiB(candidate) > resolveHeavyweightMemoryFloorKiB(largest) ? candidate : largest, '');
 }
 
+const NODE_PRELOAD_OPTIONS = ['--import', '--require', '-r', '--loader', '--experimental-loader'];
+const NODE_PACKAGE_EXECUTABLES = {
+  'node_modules/expo/bin/cli': 'expo',
+  'node_modules/@expo/cli/build/bin/cli': 'expo',
+  'node_modules/playwright/cli.js': 'playwright',
+  'node_modules/@playwright/test/cli.js': 'playwright',
+  'node_modules/typescript/bin/tsc': 'tsc',
+};
+
 const COMMAND_RULES = [
   { when: { command: ['bun'], entry: ['build'], compile: ['1'] }, set: { requiredTools: 'bun' } },
   { when: { hasScript: ['1'] }, set: { bootstrap: '1' } },
@@ -180,6 +189,9 @@ const COMMAND_RULES = [
   { when: { family: ['install'] }, set: { commandClass: 'dependency-install', heavyClass: 'dependency-install' } },
   { when: { family: ['test', 'vitest'] }, set: { workerTool: 'vitest' } },
   { when: { command: ['tsc'] }, set: { kind: 'typecheck', workerTool: 'typescript-native' } },
+  { when: { command: ['tsrs'] }, set: { ...validation, kind: 'typecheck' } },
+  { when: { packageExecutable: ['tsc'] }, set: { ...validation, kind: 'typecheck' } },
+  { when: { executableVerb: ['playwright:test', 'playwright:open', 'playwright:codegen', 'playwright:show-trace'] }, set: { ...validation, testRunner: '1', browserRunner: '1' } },
   { when: { family: ['tsc', 'typecheck'] }, set: { kind: 'typecheck', workerTool: 'typescript-native' } },
   { when: { command: ['node', 'nodejs'], entry: ['runTypeScriptCli.mjs'] }, set: { ...validation, kind: 'typecheck', workerTool: 'typescript-native' } },
   { when: { command: ['node', 'nodejs'], entryRepositoryPath: ['packages/tests/scripts/run-extended-db-docker.mjs'] }, set: { ...validation, requiredTools: 'docker' } },
@@ -350,6 +362,9 @@ const FINAL_COMMAND_RULES = [
   // Evidence: admission-floor-classes-1108/c2-typecheck-*.json.
   { when: { kind: ['typecheck'], component: ['packages/agents', 'packages/brand', 'packages/connection-supervisor', 'packages/peer-mediation', 'packages/peer-transport', 'packages/support'], project: ['tsconfig.json', './tsconfig.json'], singleProject: ['1'] }, set: { heavyClass: 'package-dist' } },
   { when: { kind: ['typecheck'], mixedProjects: ['1'] }, set: { heavyClass: 'compilation' } },
+  { when: { command: ['tsrs'], heavyClass: ['compilation-ui'] }, set: { heavyClass: 'compilation-ui-tsrs' } },
+  { when: { executableVerb: ['expo:export'] }, set: { commandClass: 'expo-export', heavyClass: SOURCE_WEB_EXPORT_ADMISSION_CLASS, bootstrap: '1' } },
+  { when: { executableVerb: ['expo:start'] }, set: { commandClass: 'expo-dev' } },
   // An explicit noEmit root checks its imported graph, not the whole workspace.
   // Reuse the Protocol graph envelope (10,420,624 KiB measured above), rather
   // than the focused-test envelope: a single root can import a large graph.
@@ -423,7 +438,6 @@ const FINAL_COMMAND_RULES = [
   { when: { command: ['node', 'nodejs'], nativeTest: ['1'] }, set: { testRunner: '1' } },
   { when: { command: ['node', 'nodejs'], entry: ['run-playwright-with-heartbeat.mjs'] }, set: { testRunner: '1', browserRunner: '1' } },
   { when: { managerNode: ['1'], entry: ['run-playwright-with-heartbeat.mjs'] }, set: { testRunner: '1', browserRunner: '1' } },
-  { when: { command: ['playwright'], entry: ['test', 'open', 'codegen', 'show-trace'] }, set: { testRunner: '1', browserRunner: '1' } },
   { when: { command: ['agent-browser', 'chrome', 'chromium', 'chromium-browser', 'google-chrome', 'firefox'] },
     set: { testRunner: '1', browserRunner: '1' } },
   { when: { command: ['jest'] }, set: { testRunner: '1' } },
@@ -539,16 +553,17 @@ function normalizeCommandArguments(commandArgs, cwd, repoRoot = COMMAND_REPO_ROO
   let stripTypes = args[1] === '--experimental-strip-types' ? '1' : '0';
   let sourceCondition = '0';
   let entryIndex = managerNode === '1' ? managerEntryIndex : stripTypes === '1' ? 2 : 1;
-  if (command === 'node' || command === 'nodejs') {
+  const nodeCommand = command === 'node' || command === 'nodejs' || managerNode === '1';
+  if (nodeCommand) {
     stripTypes = '0';
-    entryIndex = 1;
+    entryIndex = managerNode === '1' ? managerEntryIndex : 1;
     // These are Node prefixes, not payload options. Stop at the entry (also
     // -e/-p), so source text never becomes an executable script identity.
     while (entryIndex < args.length) {
       const argument = args[entryIndex];
       if (argument === '--experimental-strip-types') { stripTypes = '1'; entryIndex += 1; }
-      else if (argument === '--import') entryIndex += 2;
-      else if (argument.startsWith('--import=')) entryIndex += 1;
+      else if (NODE_PRELOAD_OPTIONS.includes(argument)) entryIndex += 2;
+      else if (NODE_PRELOAD_OPTIONS.some(option => argument.startsWith(`${option}=`)) || /^-r[^=]/u.test(argument)) entryIndex += 1;
       else if (/^--(?:max-old-space-size|max_old_space_size)=/u.test(argument)) entryIndex += 1;
       else if (argument === '--max-old-space-size' || argument === '--max_old_space_size') entryIndex += 2;
       else if (argument === '--conditions' || argument === '-C') {
@@ -577,6 +592,8 @@ function normalizeCommandArguments(commandArgs, cwd, repoRoot = COMMAND_REPO_ROO
   }
   const normalizedRepoRoot = normalizeCommandPath(repoRoot);
   const entryPath = posix.normalize(rawEntryPath.startsWith(normalizedRepoRoot + '/') ? rawEntryPath.slice(normalizedRepoRoot.length + 1) : rawEntryPath);
+  const packageExecutable = nodeCommand ? Object.entries(NODE_PACKAGE_EXECUTABLES).find(([path]) => entryPath === path || entryPath.endsWith(`/${path}`))?.[1] ?? '' : '';
+  const executableVerb = `${packageExecutable || command}:${nodeCommand ? args[entryIndex + 1] ?? '' : entry}`;
   let config = 'vitest.config.ts', resolverOverride = '0', project = '', mode = 'write', noCheck = '0';
   const projects = [];
   for (let index = 1; index < args.length; index += 1) {
@@ -633,7 +650,7 @@ function normalizeCommandArguments(commandArgs, cwd, repoRoot = COMMAND_REPO_ROO
     else if (argument === '--no-lockfile-only' || argument === '--lockfile-only=false') lockfileOnly = '0';
   }
   return {
-    command, manager, script, scriptArguments, vitestArguments, family: script.split(':', 1)[0], entry, entryPath, entryRepositoryPath, entryArguments: args.slice(entryIndex + 1), managerNode, admissionClass, workspace,
+    command, packageExecutable, executableVerb, manager, script, scriptArguments, vitestArguments, family: script.split(':', 1)[0], entry, entryPath, entryRepositoryPath, entryArguments: args.slice(entryIndex + 1), managerNode, admissionClass, workspace,
     dependencyInputWriter: manager === 'pnpm' && !managerRun && ['install', 'i'].includes(script) ? lockfileOnly : '0',
     write: args.some(arg => arg === '--write' || arg === '--write-command-policy' || arg === '--write-sync-policy') ? '1' : '0',
     readOnly: args.includes('--check') ? '1' : '0',
@@ -1181,9 +1198,26 @@ export async function resolvePackageCommandPolicy(commandArgs, options = {}) {
       localCompile: HEAVYWEIGHT_COMPILE_CLASSES.includes(policy.heavyClass) ? '1' : '0',
       requiredTools: [...requiredTools].join(' ') };
   }
-  // Reuse manifest sequence parsing for direct shell chains. Cwd-changing
-  // shell state is unsupported. Public phases retain their own admission;
-  // placement must not reserve memory across preparation and foreign leases.
+  // A static `cd … && <payload>` retains the payload's preparation and
+  // admission. Keep the shell argv intact when dispatching it.
+  if (['sh', 'bash'].includes(facts.command) && commandArgs.length === 3 && /^-[a-z]*c[a-z]*$/u.test(commandArgs[1])) {
+    const sequence = workspaceBuildSequence(commandArgs[2]);
+    const directories = sequence?.commands.slice(0, -1);
+    if (directories?.length && sequence.operators.every(operator => operator === '&&')
+      && directories.every(args => args[0] === 'cd' && args.length === 2 && !/^[-~/]/u.test(args[1]))) {
+      const repoRoot = resolve(options.repoRoot ?? COMMAND_REPO_ROOT);
+      const cwd = resolve(repoRoot, options.cwd ?? '.', ...directories.map(args => args[1]));
+      const fromRoot = relative(repoRoot, cwd);
+      const args = sequence.commands.at(-1);
+      if (!isAbsolute(fromRoot) && fromRoot !== '..' && !fromRoot.startsWith(`..${sep}`)
+        && !['sh', 'bash'].includes(commandBasename(args[0]))) {
+        const child = await resolvePackageCommandPolicy(args, { ...options, repoRoot, cwd });
+        if (child.commandClass !== 'unclassified') return { ...child, workerTool: '', workerArguments: '0' };
+      }
+    }
+  }
+  // Reuse manifest sequence parsing for direct shell chains. Public phases
+  // retain their admission across preparation and foreign-lease waits.
   if (['sh', 'bash'].includes(commandBasename(commandArgs[0] ?? ''))
     && commandArgs.length === 3 && /^-[a-z]*c[a-z]*$/u.test(commandArgs[1])) {
     const sequence = workspaceBuildSequence(commandArgs[2]);
@@ -1438,8 +1472,8 @@ native_node_entry() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --experimental-strip-types) policy_stripTypes=1; shift ;;
-      --import) shift; [ "$#" -eq 0 ] || shift ;;
-      --import=*) shift ;;
+      ${NODE_PRELOAD_OPTIONS.join('|')}) shift; [ "$#" -eq 0 ] || shift ;;
+      ${NODE_PRELOAD_OPTIONS.map(option => `${option}=*`).join('|')}|-r?*) shift ;;
       --max-old-space-size=*|--max_old_space_size=*) shift ;;
       --max-old-space-size|--max_old_space_size) shift; [ "$#" -eq 0 ] || shift ;;
       --conditions|-C) shift; if [ "$#" -gt 0 ]; then [ "$1" != happier-source ] || policy_sourceCondition=1; shift; fi ;;
@@ -1450,6 +1484,7 @@ native_node_entry() {
   done
   native_node_prefix_count=$((native_node_prefix_count - $#))
   native_entry_path=\${1-}
+  native_node_verb=\${2-}
   native_command_basename "$native_entry_path"; policy_entry=$native_basename
 }
 native_compiler_project_directory() {
@@ -1623,7 +1658,7 @@ native_resolve_command_policy_arguments() {
   policy_stackScope=0
   case "$policy_component" in apps/stack|apps/stack/*) policy_stackScope=1 ;; esac
   native_entry_path=\${2-}
-  native_node_prefix_count=0
+  native_node_prefix_count=0; native_node_verb=
   case "$policy_command" in
     node|nodejs) native_node_entry "$@" ;;
     *) if [ "\${2-}" = --experimental-strip-types ]; then policy_stripTypes=1; native_entry_path=\${3-}; native_command_basename "$native_entry_path"; policy_entry=$native_basename; fi ;;
@@ -1749,7 +1784,7 @@ native_resolve_command_policy_arguments() {
         --filter=*) if [ "$native_manager" = pnpm ]; then policy_workspace=\${1#--filter=}; fi; shift ;;
         workspace) if [ "$native_manager" = yarn ]; then shift; policy_workspace=\${1-}; [ "$#" -gt 0 ] && shift; else policy_script=$1; break; fi ;;
         -*) shift ;;
-        *) if [ "$native_manager_binary" != 1 ]; then policy_script=$1; if [ "$1" = node ]; then policy_managerNode=1; native_entry_path=\${2-}; native_command_basename "$native_entry_path"; policy_entry=$native_basename; fi; fi; break ;;
+        *) if [ "$native_manager_binary" != 1 ]; then policy_script=$1; if [ "$1" = node ]; then policy_managerNode=1; native_node_entry "$@"; fi; fi; break ;;
       esac
     done
     if [ "$native_manager_binary" = 1 ]; then
@@ -1781,6 +1816,13 @@ native_resolve_command_policy_arguments() {
   policy_family=\${policy_script%%:*}
   native_normalize_path "$native_entry_path"; policy_entryPath=$native_result
   case "$policy_entryPath" in "$repo_root"/*) policy_entryPath=\${policy_entryPath#"$repo_root"/} ;; esac
+  policy_packageExecutable=; policy_executableVerb="$policy_command:$policy_entry"
+  if [ "$policy_command" = node ] || [ "$policy_command" = nodejs ] || [ "$policy_managerNode" = 1 ]; then
+    case "$policy_entryPath" in
+${Object.entries(NODE_PACKAGE_EXECUTABLES).map(([path, tool]) => `      ${path}|*/${path}) policy_packageExecutable=${tool} ;;`).join('\n')}
+    esac
+    policy_executableVerb="$policy_packageExecutable:$native_node_verb"
+  fi
   native_command_policy_base
   if [ -n "$native_manager_cwd" ]; then
     case "$native_manager_cwd" in /*) native_normalize_path "$native_manager_cwd" ;; *) native_normalize_path "$policy_component/$native_manager_cwd" ;; esac

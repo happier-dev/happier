@@ -415,7 +415,7 @@ test('native command decision artifact is current and executes the canonical cla
   const root = fileURLToPath(new URL('../../../../../', import.meta.url)).replace(/\/$/, '');
   const cases = [
     { args: ['corepack', 'yarn', '-s', 'custom-command'], expectedHeavyClass: 'dependency-install' },
-    { args: ['node', 'scripts/workspaces/checkCommitTypeCoherence.mjs', '--base=HEAD^', '--tree=HEAD'], expectedHeavyClass: 'compilation' },
+    { args: ['node', 'scripts/workspaces/checkCommitTypeCoherence.mjs', '--base=HEAD^', '--tree=HEAD'], expectedHeavyClass: 'gate-type-coherence' },
     { args: ['node', '--test', 'scripts/workspaces/checkCommitTypeCoherence.test.mjs'], expectedHeavyClass: 'validation' },
     { args: ['node', '--test', 'scripts/workspaces/checkCommitTypeCoherence.test.mjs', 'scripts/workspaces/resolveTypeScriptCliInvocation.test.mjs'], expectedHeavyClass: 'compilation' },
     { args: ['node', '--test', 'packages/plugin-sdk/scripts/generateActionTypeMap.test.mjs'] },
@@ -653,4 +653,30 @@ test('both dispatchers place cold reload preparation by its measured worker and 
 repo_root=$1; invoked_cwd=$1; shift; resolve_native_command_policy "$@"; printf '%s,' "$policy_heavyClass"; heavyweight_memory_floor_kib source-reload; printf ','; heavyweight_cpu_cores source-reload 128 "" host`, 'policy', root, ...args], { encoding: 'utf8' });
   assert.equal(native.status, 0, native.stderr);
   assert.equal(native.stdout, 'source-reload,7864320,3');
+});
+
+test('native projection classifies compiler, Vitest, Expo and Playwright payload wrappers', async () => {
+  const root = fileURLToPath(new URL('../../../../../', import.meta.url));
+  for (const [args, expected] of [
+    [['node', '--require', './preload.cjs', '../node_modules/vitest/vitest.mjs', 'run'], 'targeted-validation,compilation,1'],
+    [['node', '--loader=tsx', '../../scripts/workspaces/runTypeScriptCli.mjs', '-p', 'tsconfig.json'], 'targeted-validation,compilation-ui,0'],
+    [['node', 'node_modules/typescript/bin/tsc', '-p', 'tsconfig.json'], 'targeted-validation,compilation-ui,0'],
+    [['pnpm', 'exec', 'tsrs', '-p', 'tsconfig.json'], 'targeted-validation,compilation-ui-tsrs,0'],
+    [['pnpm', 'exec', 'expo', 'export', '--platform', 'web'], 'expo-export,source-web-export,0'],
+    [['node', 'node_modules/expo/bin/cli', 'export', '--platform', 'web'], 'expo-export,source-web-export,0'],
+    [['node', 'node_modules/@expo/cli/build/bin/cli', 'start'], 'expo-dev,,0'],
+    [['node', 'node_modules/playwright/cli.js', 'test'], 'targeted-validation,validation,1'],
+    [['node', 'scripts/cli', 'export'], 'unclassified,,0'],
+    [['node', '-e', '"node_modules/expo/bin/cli"', 'export'], 'unclassified,,0'],
+  ]) {
+    const policy = resolveRemoteCommandPolicy(args, { repoRoot: root, cwd: 'apps/ui' });
+    assert.equal([policy.commandClass, policy.heavyClass, policy.testRunner].join(','), expected, args.join(' '));
+    const source = `${renderNativeCommandPolicy()}\nrepo_root=$1; invoked_cwd=$1/apps/ui; shift; native_resolve_command_policy_arguments "$@"; printf '%s,%s,%s' "$policy_commandClass" "$policy_heavyClass" "$policy_testRunner"`;
+    const native = spawnSync('/bin/sh', ['-c', source, 'policy', root, ...args], { encoding: 'utf8' });
+    assert.equal(native.status, 0, native.stderr);
+    assert.equal(native.stdout, expected, args.join(' '));
+  }
+  const shell = await resolvePackageCommandPolicy(['bash', '-lc', 'cd apps/ui && npx vitest run sources/components/projects/deployments/DeploymentEnvironmentCollection.test.tsx'], { repoRoot: root, cwd: root });
+  assert.equal(shell.commandClass, 'targeted-validation');
+  assert.equal(shell.placementHeavyClass ?? shell.heavyClass, 'focused-validation-ui');
 });

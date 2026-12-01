@@ -150,6 +150,25 @@ native_command_policy_base() {
     policy_kind='typecheck'
     policy_workerTool='typescript-native'
   fi
+  if { [ "$policy_command" = 'tsrs' ]; }; then
+    policy_validation='1'
+    policy_bootstrap='1'
+    policy_heavyClass='validation'
+    policy_kind='typecheck'
+  fi
+  if { [ "$policy_packageExecutable" = 'tsc' ]; }; then
+    policy_validation='1'
+    policy_bootstrap='1'
+    policy_heavyClass='validation'
+    policy_kind='typecheck'
+  fi
+  if { [ "$policy_executableVerb" = 'playwright:test' ] || [ "$policy_executableVerb" = 'playwright:open' ] || [ "$policy_executableVerb" = 'playwright:codegen' ] || [ "$policy_executableVerb" = 'playwright:show-trace' ]; }; then
+    policy_validation='1'
+    policy_bootstrap='1'
+    policy_heavyClass='validation'
+    policy_testRunner='1'
+    policy_browserRunner='1'
+  fi
   if { [ "$policy_family" = 'tsc' ] || [ "$policy_family" = 'typecheck' ]; }; then
     policy_kind='typecheck'
     policy_workerTool='typescript-native'
@@ -521,6 +540,17 @@ native_command_policy_finish() {
   if { [ "$policy_kind" = 'typecheck' ]; } && { [ "$policy_mixedProjects" = '1' ]; }; then
     policy_heavyClass='compilation'
   fi
+  if { [ "$policy_command" = 'tsrs' ]; } && { [ "$policy_heavyClass" = 'compilation-ui' ]; }; then
+    policy_heavyClass='compilation-ui-tsrs'
+  fi
+  if { [ "$policy_executableVerb" = 'expo:export' ]; }; then
+    policy_commandClass='expo-export'
+    policy_heavyClass='source-web-export'
+    policy_bootstrap='1'
+  fi
+  if { [ "$policy_executableVerb" = 'expo:start' ]; }; then
+    policy_commandClass='expo-dev'
+  fi
   if { [ "$policy_kind" = 'typecheck' ]; } && { [ "$policy_singleRootNoEmit" = '1' ]; }; then
     policy_heavyClass='runtime-build'
   fi
@@ -724,10 +754,6 @@ native_command_policy_finish() {
     policy_testRunner='1'
     policy_browserRunner='1'
   fi
-  if { [ "$policy_command" = 'playwright' ]; } && { [ "$policy_entry" = 'test' ] || [ "$policy_entry" = 'open' ] || [ "$policy_entry" = 'codegen' ] || [ "$policy_entry" = 'show-trace' ]; }; then
-    policy_testRunner='1'
-    policy_browserRunner='1'
-  fi
   if { [ "$policy_command" = 'agent-browser' ] || [ "$policy_command" = 'chrome' ] || [ "$policy_command" = 'chromium' ] || [ "$policy_command" = 'chromium-browser' ] || [ "$policy_command" = 'google-chrome' ] || [ "$policy_command" = 'firefox' ]; }; then
     policy_testRunner='1'
     policy_browserRunner='1'
@@ -767,8 +793,8 @@ native_node_entry() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --experimental-strip-types) policy_stripTypes=1; shift ;;
-      --import) shift; [ "$#" -eq 0 ] || shift ;;
-      --import=*) shift ;;
+      --import|--require|-r|--loader|--experimental-loader) shift; [ "$#" -eq 0 ] || shift ;;
+      --import=*|--require=*|-r=*|--loader=*|--experimental-loader=*|-r?*) shift ;;
       --max-old-space-size=*|--max_old_space_size=*) shift ;;
       --max-old-space-size|--max_old_space_size) shift; [ "$#" -eq 0 ] || shift ;;
       --conditions|-C) shift; if [ "$#" -gt 0 ]; then [ "$1" != happier-source ] || policy_sourceCondition=1; shift; fi ;;
@@ -779,6 +805,7 @@ native_node_entry() {
   done
   native_node_prefix_count=$((native_node_prefix_count - $#))
   native_entry_path=${1-}
+  native_node_verb=${2-}
   native_command_basename "$native_entry_path"; policy_entry=$native_basename
 }
 native_compiler_project_directory() {
@@ -952,7 +979,7 @@ native_resolve_command_policy_arguments() {
   policy_stackScope=0
   case "$policy_component" in apps/stack|apps/stack/*) policy_stackScope=1 ;; esac
   native_entry_path=${2-}
-  native_node_prefix_count=0
+  native_node_prefix_count=0; native_node_verb=
   case "$policy_command" in
     node|nodejs) native_node_entry "$@" ;;
     *) if [ "${2-}" = --experimental-strip-types ]; then policy_stripTypes=1; native_entry_path=${3-}; native_command_basename "$native_entry_path"; policy_entry=$native_basename; fi ;;
@@ -1078,7 +1105,7 @@ native_resolve_command_policy_arguments() {
         --filter=*) if [ "$native_manager" = pnpm ]; then policy_workspace=${1#--filter=}; fi; shift ;;
         workspace) if [ "$native_manager" = yarn ]; then shift; policy_workspace=${1-}; [ "$#" -gt 0 ] && shift; else policy_script=$1; break; fi ;;
         -*) shift ;;
-        *) if [ "$native_manager_binary" != 1 ]; then policy_script=$1; if [ "$1" = node ]; then policy_managerNode=1; native_entry_path=${2-}; native_command_basename "$native_entry_path"; policy_entry=$native_basename; fi; fi; break ;;
+        *) if [ "$native_manager_binary" != 1 ]; then policy_script=$1; if [ "$1" = node ]; then policy_managerNode=1; native_node_entry "$@"; fi; fi; break ;;
       esac
     done
     if [ "$native_manager_binary" = 1 ]; then
@@ -1110,6 +1137,17 @@ native_resolve_command_policy_arguments() {
   policy_family=${policy_script%%:*}
   native_normalize_path "$native_entry_path"; policy_entryPath=$native_result
   case "$policy_entryPath" in "$repo_root"/*) policy_entryPath=${policy_entryPath#"$repo_root"/} ;; esac
+  policy_packageExecutable=; policy_executableVerb="$policy_command:$policy_entry"
+  if [ "$policy_command" = node ] || [ "$policy_command" = nodejs ] || [ "$policy_managerNode" = 1 ]; then
+    case "$policy_entryPath" in
+      node_modules/expo/bin/cli|*/node_modules/expo/bin/cli) policy_packageExecutable=expo ;;
+      node_modules/@expo/cli/build/bin/cli|*/node_modules/@expo/cli/build/bin/cli) policy_packageExecutable=expo ;;
+      node_modules/playwright/cli.js|*/node_modules/playwright/cli.js) policy_packageExecutable=playwright ;;
+      node_modules/@playwright/test/cli.js|*/node_modules/@playwright/test/cli.js) policy_packageExecutable=playwright ;;
+      node_modules/typescript/bin/tsc|*/node_modules/typescript/bin/tsc) policy_packageExecutable=tsc ;;
+    esac
+    policy_executableVerb="$policy_packageExecutable:$native_node_verb"
+  fi
   native_command_policy_base
   if [ -n "$native_manager_cwd" ]; then
     case "$native_manager_cwd" in /*) native_normalize_path "$native_manager_cwd" ;; *) native_normalize_path "$policy_component/$native_manager_cwd" ;; esac
