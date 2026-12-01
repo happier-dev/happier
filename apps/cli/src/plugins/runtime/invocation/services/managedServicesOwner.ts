@@ -283,6 +283,8 @@ export type ProjectManagedServiceSupervisionInput = ProjectManagedServiceWitness
 }> }>);
 export type WorkspaceProjectManagedServiceSupervisionInput = Extract<ProjectManagedServiceSupervisionInput, { kind: 'workspace' }>;
 export type EnvironmentProjectManagedServiceSupervisionInput = Extract<ProjectManagedServiceSupervisionInput, { kind: 'environment' }>;
+type ProjectServiceEstablishmentInput = EnvironmentProjectManagedServiceSupervisionInput
+    | (Omit<WorkspaceProjectManagedServiceSupervisionInput, 'workspace'> & Readonly<{ workspace: WorkspaceRefV1 }>);
 export type ProjectManagedServiceResolution =
     | Readonly<{ status: 'found'; handle: ProjectManagedServiceHandle }>
     | Readonly<{ status: 'unknown' | 'mismatch' | 'stale' }>;
@@ -4482,7 +4484,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
         return establishProject(request);
     }
     async function establishProject(
-        request: ProjectManagedServiceSupervisionInput,
+        request: ProjectServiceEstablishmentInput,
         restoredProcess?: ManagedServiceProcessHandle,
     ): Promise<ProjectManagedServiceHandle> {
         let observationTransferred = false;

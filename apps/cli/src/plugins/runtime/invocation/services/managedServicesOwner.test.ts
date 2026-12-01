@@ -2866,7 +2866,7 @@ describe('managed-services SVC09 owner', () => {
         await owner.dispose();
     });
     it.each([false, true])('resolves projected Session access by exact native instance without replacing runtime occurrence (retireBeforeSpawn=%s)', async (retireBeforeSpawn) => {
-        const hostFetch = vi.fn<typeof fetch>(async () => new Response('{}', { status: 200 }));
+        const hostFetch = vi.fn<TestFetchBoundary>(async () => new Response('{}', { status: 200 }));
         const harness = createLifecycleHarness([createLifecycleProcess(42)], 'sessionRunner', {
             fetch: hostFetch, registerRawForRedaction: () => {},
         });
@@ -4464,7 +4464,7 @@ describe('managed-services SVC09 owner', () => {
 
     it('finishes an admitted finite response after revocation without per-chunk authority reads through the real supervisor', async () => {
         const body = deferred<void>();
-        const hostFetch = vi.fn<typeof fetch>(async () => new Response(new ReadableStream<Uint8Array>({
+        const hostFetch = vi.fn<TestFetchBoundary>(async () => new Response(new ReadableStream<Uint8Array>({
             async start(controller) {
                 await body.promise;
                 controller.enqueue(new TextEncoder().encode('{"answer":42}'));
