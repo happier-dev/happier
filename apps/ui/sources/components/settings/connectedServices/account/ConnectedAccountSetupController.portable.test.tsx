@@ -438,6 +438,32 @@ function withPortableSheetBrowser(run: () => Promise<void>) {
     } });
 }
 
+it('offers fresh Vercel OAuth before key repair when the Home advertises it', () => withPortableSheetBrowser(async () => {
+    const fixture = await restorePortableFixture(vercel, true);
+    const account = { service: vercel, accountId: 'old-vercel-key' };
+    const profile = QualifiedConnectedAccountProfileV4Schema.parse({
+        ref: account, status: 'needs_reauth', authenticationModeId: 'token', revisionSemantics: 'revisioned',
+        credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationReady: true, configurationRevision: null,
+    });
+    homes.answer(fixture.serverId, '/v4/connect/qualified/accounts', { body: { service: vercel, accounts: [profile] } });
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    storage.getState().applyProfile({ ...storage.getState().profile, connectedAccountsV4: [profile] });
+    const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={vercel}
+        reconnectAccountId={account.accountId} onCancel={() => {}} />);
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-oauth:start')?.props.disabled).toBe(false));
+        expect(screen.findHostByTestId('connected-service-setup:method:token')).not.toBeNull();
+        expect(screen.findHostByTestId('connected-account-manual:token')).toBeNull();
+        expect(fixture.creates).toBe(0);
+        await screen.pressByTestIdAsync('connected-account-oauth:start');
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-oauth:open')).not.toBeNull());
+        expect([...fixture.transactions.values()].map(record => ({
+            kind: record.kind, intent: record.scope.intent, modeId: record.scope.modeId,
+        }))).toEqual([{ kind: 'oauth', intent: 'connect', modeId: 'oauth' }]);
+        expect(storage.getState().profile.connectedAccountsV4).toContainEqual(profile);
+    } finally { await screen.unmount(); }
+}));
+
 it('clears the Connect sheet Machine chip when the selected mode is Account placed', () => withPortableSheetBrowser(async () => {
     const fixture = await restoreClaudeBrowserMachineFixture('online', 'add');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');

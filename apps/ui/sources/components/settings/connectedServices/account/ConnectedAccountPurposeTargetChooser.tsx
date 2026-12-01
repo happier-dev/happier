@@ -377,7 +377,7 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
       // The connect sheet's own sign-in-again (Settings › Connected services uses it); the picker owns no second flow.
       void import('../setup/ConnectedServiceSetupModal').then(({ presentConnectSheet }) => presentConnectSheet({
         intent: 'reconnect', service: target.account.service, account: target.account,
-      })).then(result => { if (result.kind !== 'dismissed') select(target, null); });
+      })).then(result => { if (result.kind !== 'dismissed') select({ kind: 'account', account: result.account }, null); });
     }
   }, [choices, reload, select]);
   const onOpenChange = React.useCallback((next: boolean) => {

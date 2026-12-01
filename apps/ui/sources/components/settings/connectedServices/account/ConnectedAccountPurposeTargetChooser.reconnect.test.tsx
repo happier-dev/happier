@@ -236,13 +236,14 @@ describe('ConnectedAccountPurposeTargetChooser signed-out rows', () => {
       displayName: 'Work OpenAI', scopes: [],
     }];
     const testID = 'agent-connected-account-purpose:primary';
+    const onChange = vi.fn();
     const screen = await renderScreen(<ConnectedAccountPurposeTargetChooser
       testID={testID}
       localizedTextPluginId="acme.provider.author"
       declaration={{ purpose: 'primary', service: { pluginId: 'acme.managed.provider', localId: 'gateway' }, required: false }}
       value={null}
       accountsOnly
-      onChange={vi.fn()}
+      onChange={onChange}
     />);
     await act(async () => { findItemByTestId(screen, testID)?.props.onPress(); await nextFrame(); });
     const signedOut = menuItems(screen).find(item => item.id.includes('6b0f2c1e'))!;
@@ -253,5 +254,9 @@ describe('ConnectedAccountPurposeTargetChooser signed-out rows', () => {
     await act(async () => { openMenuNode(screen).props.onSelect(signedOut.id); });
     const sheet = modalSpies.show.mock.calls.slice(shownBefore).map(([config]) => (config as { chrome?: { testID?: string } }).chrome?.testID);
     expect(sheet).toContain('connect-sheet');
+    const replacement = { service: { pluginId: 'acme.managed.provider', localId: 'gateway' }, accountId: 'new-oauth-account' };
+    const settle = modalBoundary.config?.props.onResult as (result: { kind: 'connected'; account: typeof replacement }) => void;
+    await act(async () => { settle({ kind: 'connected', account: replacement }); });
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({ kind: 'account', account: replacement }, null);
   });
 });
