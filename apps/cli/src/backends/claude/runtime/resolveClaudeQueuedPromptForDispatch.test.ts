@@ -82,8 +82,10 @@ describe('resolveClaudeQueuedPromptForDispatch', () => {
         batch: batch!, didBootstrap: true,
       });
       expect(result.message).toContain(message);
-      expect(result.message).toContain(JSON.stringify(await realpath(join(workspace, imagePath))));
-      expect(result.message).toContain(JSON.stringify(await realpath(join(workspace, filePath))));
+      expect(result.message.split('\n')).toEqual(expect.arrayContaining([
+        `- ${JSON.stringify(await realpath(join(workspace, imagePath)))}`,
+        `- ${JSON.stringify(await realpath(join(workspace, filePath)))}`,
+      ]));
       expect(result.message).not.toContain(JSON.stringify(join(workspace, uploadRoot, 'wrong-hash.txt')));
       expect(result.message).not.toContain(JSON.stringify(join(workspace, uploadRoot, 'deceptive.txt')));
     } finally {

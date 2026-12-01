@@ -427,6 +427,38 @@ describe('createClaudePromptSubmitVerificationPolicy', () => {
     })).toBe(false);
   });
 
+  it('submits a native paste that Claude renders as image and text placeholders', async () => {
+    const policy = createClaudePromptSubmitVerificationPolicy();
+    const promptText = Array.from({ length: 15 }, (_, index) => `Prompt line ${index + 1}`).join('\n');
+    const images = '[Image #10][Image #11]';
+    const markers = `${images}[Pasted text #12 +8 lines]`;
+    const screen = (composer: string) => [
+      '─'.repeat(80),
+      `❯\u00a0${composer}`,
+      '─'.repeat(80),
+      '  ⏵⏵ bypass permissions on',
+    ].join('\n');
+    let screenText = screen(markers);
+    const submitEnter = vi.fn(async () => {
+      screenText = screen('');
+      return 'success' as const;
+    });
+
+    expect(await runTerminalPromptSubmission({
+      promptText,
+      verifyStagedBeforeSubmit: async () => policy.isPromptStagedBeforeSubmit({ promptText, screenText }),
+      submitEnter,
+      verifyAfterSubmit: async () => policy.isPromptStillPendingAfterSubmit({ promptText, screenText }),
+      remainingTimeoutMs: () => 0,
+      postSubmitSettleMs: 0,
+    })).toEqual({ success: true });
+    expect(submitEnter).toHaveBeenCalledOnce();
+    expect(policy.isPromptStillPendingAfterSubmit({ promptText, screenText: screen(markers) })).toBe(true);
+    for (const otherDraft of [images, `${markers} unrelated draft`, '[Image #x][Pasted text #12 +8 lines]']) {
+      expect(policy.isPromptStillPendingAfterSubmit({ promptText, screenText: screen(otherDraft) })).toBe(false);
+    }
+  });
+
   it('uses the canonical composer marker despite new footer content and presentation-only line counts', () => {
     const policy = createClaudePromptSubmitVerificationPolicy();
     const prompt = [
