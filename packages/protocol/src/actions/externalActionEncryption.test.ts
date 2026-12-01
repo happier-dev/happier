@@ -542,6 +542,20 @@ describe('whole external Action encryption', () => {
       subscriptionId: 'watch' }).success).toBe(false);
   });
 
+  it('binds encrypted shared quota reads to the exact Team share', () => {
+    const quotaBinding = { ...binding, actionId: 'connectedServices.quota.get' };
+    const input = { teamCredential: { resourceId: 'approved-share' } };
+    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      binding: quotaBinding, input, material, randomBytes });
+    expect(request.teamCredentialResourceId).toBe('approved-share');
+    const open = (envelope: typeof request) => openExternalActionRequestV2({
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding: quotaBinding, material,
+    });
+    expect(open(request)).toEqual({ input });
+    expect(open({ ...request, teamCredentialResourceId: 'other-share' })).toBeNull();
+    expect(open({ ...request, teamCredentialResourceId: undefined })).toBeNull();
+  });
+
   it('binds encrypted Discussion repair admission to the exact root Discussion', () => {
     const discussionBinding = { ...binding, actionId: 'discussion.get' };
     const input = { discussionId: 'discussion-a' };

@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 import { ConnectedAccountSessionModelRefV2Schema } from '@happier-dev/protocol/providers/selection/v2';
 
 import { renderScreen } from '@/dev/testkit';
@@ -104,6 +105,29 @@ beforeEach(async () => {
 });
 
 describe('SessionModelPicker source browsing', () => {
+  it('offers the quota read only for the selected shared Connected Service source', async () => {
+    const selection = { kind: 'team_credential_provider_model' as const, teamId: 'team-a', resourceId: 'shared-source',
+      expectedResourceRevision: 1, deliveryMode: 'brokered' as const, agentTargetKey: AGENT, modelId: 'shared-model' };
+    const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+      id: selection.resourceId, teamId: selection.teamId, displayName: null, resourceRevision: 1,
+      readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+      directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+      sourcePresentation: { kind: 'connected_service', service: { pluginId: 'test.connected-account', localId: 'subscription' } },
+      providerModels: [{ selection, descriptor: { id: selection.modelId, name: 'Shared model' },
+        application: { agentTargetKey: AGENT, implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+          endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' },
+        sourceRevision: 'present', availability: 'available' }],
+    });
+    const picker = (selected: typeof selection | null) => <SessionModelPicker agentTargetKey={AGENT}
+      declarationContext={{ kind: 'account' }} nativeModels={[]} providerGroups={[]} providerProjectionAuthoritative
+      teamCredentialResources={[resource]} selected={null} selectedTeamCredentialModel={selected}
+      onSelect={() => {}} sourceBrowse={{ machineId: CUSTOM_PROVIDER_MACHINE, serverId }} />;
+    const screen = await renderScreen(picker(selection));
+    await waitForHomeGovernance(() => expect(screen.findByTestId('team-credential-remaining-quota')).not.toBeNull());
+    await screen.update(picker(null));
+    expect(screen.findByTestId('team-credential-remaining-quota')).toBeNull();
+  });
+
   it('keeps Account picker options stable while unchanged catalog buckets revalidate', async () => {
     const row = gatewayRow('gateway-model', 'Gateway model');
     const group = createProviderModelProjectionGroupFixture({ connectionId: GATEWAY, rows: [row] });

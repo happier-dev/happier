@@ -34,7 +34,7 @@ import { projectExternalActionPendingResetStartEnvelopeAdmissionV1, projectExter
     projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1,
     projectExternalActionProjectSourceCheckoutEnvelopeIdV1,
     projectExternalActionDiscussionEnvelopeOperandsV1, isExternalActionWorkflowActionIdV1,
-    projectExternalActionContributedActionEnvelopeV1,
+    projectExternalActionContributedActionEnvelopeV1, projectExternalActionTeamQuotaEnvelopeResourceIdV1,
     projectExternalActionTerminalSessionBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 import {
@@ -853,6 +853,7 @@ export function registerExternalActionRoutes(
             let projectSessionDefaultsAdmission: ExternalActionExecutionAuthorizationBindingV1['projectSessionDefaultsAdmission'];
             let projectSourceCheckoutId: ExternalActionExecutionAuthorizationBindingV1['projectSourceCheckoutId'];
             let discussionOperands: ReturnType<typeof projectExternalActionDiscussionEnvelopeOperandsV1>;
+            let teamCredentialResourceId: string | undefined;
             let contributedAction: ReturnType<typeof projectExternalActionContributedActionEnvelopeV1>;
             let managedAdmission: ExternalActionExecutionAuthorizationBindingV1['managedAdmission'];
             let deploymentNativeAdmission: ReturnType<typeof projectExternalActionDeploymentNativeEnvelopeAdmissionV1>;
@@ -882,6 +883,8 @@ export function registerExternalActionRoutes(
                 projectSourceCheckoutId = projectExternalActionProjectSourceCheckoutEnvelopeIdV1({
                     actionId: actionId.data, envelope: body.data.envelope });
                 discussionOperands = projectExternalActionDiscussionEnvelopeOperandsV1({
+                    actionId: actionId.data, envelope: body.data.envelope });
+                teamCredentialResourceId = projectExternalActionTeamQuotaEnvelopeResourceIdV1({
                     actionId: actionId.data, envelope: body.data.envelope });
                 contributedAction = projectExternalActionContributedActionEnvelopeV1({
                     actionId: actionId.data, envelope: body.data.envelope });
@@ -1001,6 +1004,7 @@ export function registerExternalActionRoutes(
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.data.envelope),
                     ...(body.data.envelope.idempotencyKey === undefined ? {} : { idempotencyKey: body.data.envelope.idempotencyKey }),
                     ...discussionOperands,
+                    ...(teamCredentialResourceId === undefined ? {} : { teamCredentialResourceId }),
                     target,
                     ...(pendingResetStartAdmission ? { pendingResetStartAdmission } : {}),
                     ...(approvalDecisionAdmission ? { approvalDecisionAdmission } : {}),

@@ -431,6 +431,7 @@ export const RPC_METHODS = {
   DAEMON_SESSION_RUNNER_RESTART_ALL: 'daemon.sessionRunner.restartAll',
   DAEMON_CONNECTED_SERVICE_QUOTA_RECOVERY_CREDIT_CONSUME: 'daemon.connectedServiceQuota.recoveryCredit.consume',
   DAEMON_CONNECTED_SERVICE_POOL_SELECTION_GET: 'daemon.connectedServices.pools.selection.get',
+  DAEMON_TEAM_CREDENTIAL_QUOTA_READ: 'daemon.teamCredential.quota.read',
   DAEMON_SESSION_CONNECTED_SERVICE_AUTH_SWITCH: 'daemon.sessionConnectedServiceAuth.switch',
   DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS: 'daemon.sessionConnectedServiceAuth.options',
   DAEMON_SESSION_CONFIG_OPTION_CHOICES: 'daemon.sessionConfigOption.choices',

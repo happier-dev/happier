@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { ConnectedServicesProfileOption } from '@happier-dev/agents';
+import { resolveConnectedServiceSessionSelection, type ConnectedServicesProfileOption } from '@happier-dev/agents';
 import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { connectedServiceProfileKey } from './connectedServiceProfilePreferences';
 import { presentConnectedAccountIdentity } from './maskAccountEmail';
@@ -33,6 +33,23 @@ it('projects the qualified Account pool label into choices without changing its 
     expect(buildQualifiedConnectedAccountGroupOptionsByServiceId(input)[NOVEL_SERVICE_KEY]?.[0]).toMatchObject({
         quotaLimitSelection: group.policy.quotaLimitSelection,
     });
+});
+
+it('retains a pool with a shared active member as a Session group selection without an owned profile', () => {
+    const service = { pluginId: 'acme.review', localId: 'reviewer-service' };
+    const teamCredential = { teamId: 'team-one', resourceId: 'share-one' };
+    const group = QualifiedConnectedAccountGroupV4Schema.parse({
+        v: 1, ref: { service, groupId: 'primary' }, displayName: 'Shared pool', incarnation: 'primary:1', generation: 2,
+        runtimeStateRevision: 3, policy: {}, activeConnectedAccountId: null, activeTeamCredentialMemberKey: 'member-one',
+        state: {}, createdAt: 0, updatedAt: 0,
+        members: [{ v: 1, teamCredential, memberKey: 'member-one', enabled: true, priority: 1, state: {}, createdAt: 0, updatedAt: 0 }],
+    });
+    const groupOptions = buildQualifiedConnectedAccountGroupOptionsByServiceId({ groups: [group], supportedServiceIds: [NOVEL_SERVICE_KEY] })[NOVEL_SERVICE_KEY] ?? [];
+    expect(groupOptions[0]).toMatchObject({ activeSharedSource: teamCredential, activeProfileId: null, memberProfileIds: [], enabledMemberCount: 1 });
+    expect(resolveConnectedServiceSessionSelection({
+        serviceId: NOVEL_SERVICE_KEY, binding: { source: 'connected', selection: 'group', groupId: 'primary' },
+        availability: { kind: 'known', profileOptions: [], groupOptions, accountGroupsEnabled: true },
+    })).toEqual({ status: 'valid_selection', selection: { selection: 'group', groupId: 'primary' } });
 });
 
 describe('buildQualifiedConnectedAccountProfileOptionsByServiceId privacy', () => {

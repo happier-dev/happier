@@ -1,3 +1,4 @@
+import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { ConnectedAccountMaterializationRequest, QualifiedConnectedAccountGroupV4,
   QualifiedConnectedAccountPurposeBindingTargetV1, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
@@ -72,7 +73,7 @@ function projectTargetInventory(target: Target, inventory: Inventory, group: Qua
   const service = target.service;
   if (!group || group.ref.groupId !== target.groupId || group.ref.service.pluginId !== service.pluginId
     || group.ref.service.localId !== service.localId) return Object.freeze({ entries: Object.freeze([]) });
-  const memberIds = new Set(group.members.filter(member => member.enabled !== false).map(member => member.connectedAccountId));
+  const memberIds = new Set(group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).filter(member => member.enabled !== false).map(member => member.connectedAccountId));
   return Object.freeze({ entries: Object.freeze(inventory.entries.filter(entry => entry.account.service.pluginId === service.pluginId
     && entry.account.service.localId === service.localId && memberIds.has(entry.account.accountId))) });
 }

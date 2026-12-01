@@ -5,6 +5,7 @@ type ActiveBrokerJobRow = Readonly<{
     tokenEpoch: number | bigint;
     status: string;
     enabled: number | bigint;
+    quotaVisible: number | bigint;
     brokerMachineId: string | null;
     brokerPoolId: string | null;
     sessionAccountId: string | null;
@@ -44,6 +45,7 @@ export async function readActiveBrokerJobRowsInTx(tx: Tx, input: Readonly<{
     const query = `SELECT a."tokenEpoch", a."status",
         r."id" AS "resourceId", r."teamId", r."custodianAccountId",
         CASE WHEN r."enabled" THEN 1 ELSE 0 END AS "enabled",
+        CASE WHEN r."quotaVisible" THEN 1 ELSE 0 END AS "quotaVisible",
         r."revision", r."sourceBindingJson", r."brokerMachineId", r."brokerPoolId",
         ${input.includeRequestPolicy ? 'r."requestPolicyJson",' : ''}
         s."accountId" AS "sessionAccountId",

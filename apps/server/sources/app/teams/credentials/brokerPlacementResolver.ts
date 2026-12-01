@@ -353,7 +353,7 @@ export async function resolveTeamCredentialBrokerPlacementInTx(
         resource: TeamCredentialBrokerPlacementResource;
         presence: MachineDaemonPresenceInventory;
         requestKey: string;
-        requiredProtocolVersion?: 1 | 2 | 3;
+        requiredProtocolVersion?: 1 | 2 | 3 | 4;
         pinnedMachineId?: string | null;
         /** Private peer opens filter before source RPC; relay consumers omit it. */
         poolInitiator?: Readonly<{ machineId: string; endpointId: string }>;

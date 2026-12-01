@@ -1,6 +1,7 @@
 import { isConnectedServiceCredentialHealthStatusUsable, normalizeConnectedServiceCredentialHealthStatus } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { ConnectedServiceCredentialHealthStatusV1 } from '@happier-dev/protocol';
 import type { ConnectedServiceQuotaLimitSelectionV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
+import type { TeamCredentialResourceRefV1 } from '@happier-dev/protocol/teams/credentials/resourceRefV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readConnectedServiceCredentialKindRefusal, type ConnectedServiceCredentialKind } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
 
@@ -61,6 +62,7 @@ export type ConnectedServicesAccountGroupOption = Readonly<{
   groupId: string;
   label: string;
   activeProfileId: string | null;
+  activeSharedSource?: TeamCredentialResourceRefV1;
   /** Enabled member profile ids (deduped) — drives pool-adoption suggestions. */
   memberProfileIds?: ReadonlyArray<string>;
   quotaLimitSelection?: ConnectedServiceQuotaLimitSelectionV1;
@@ -197,6 +199,7 @@ export function resolveConnectedServiceSessionSelection(params: Readonly<{
     if (group.status !== 'ready') {
       return { status: 'explicit_unavailable', selection, reason: 'group_not_ready' };
     }
+    if (group.activeSharedSource) return { status: 'valid_selection', selection };
     const activeProfileId = readString(group.activeProfileId);
     const activeProfileAvailable = activeProfileId.length > 0
       && params.availability.profileOptions.some((option) => (

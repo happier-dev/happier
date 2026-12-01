@@ -94,7 +94,7 @@ export function useNewSessionConnectedServiceOptions(
                 serviceAvailabilityWitnesses.add(witness);
                 const group = source.groups.find(group => buildQualifiedPluginContributionKey(group.ref.service) === serviceId && group.ref.groupId === binding.groupId);
                 return includeWitness || group?.activeConnectedAccountId === account.ref.accountId || binding.appliedProfileId === account.ref.accountId
-                    || group?.members.some(member => member.enabled && member.connectedAccountId === account.ref.accountId) === true;
+                    || group?.members.some(member => 'connectedAccountId' in member && member.enabled && member.connectedAccountId === account.ref.accountId) === true;
             });
         });
     }, [selections, source]);

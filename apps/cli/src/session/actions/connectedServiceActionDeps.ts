@@ -87,6 +87,7 @@ export function createCliConnectedServiceAction(params: Readonly<{
   operationContext?: SavedSecretOperationContextV1;
   isCredentialCurrent?: () => boolean | Promise<boolean>;
   requirePublishedQuotaSource?: true;
+  openTeamCredentialQuotaTunnel?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaTunnelOpen;
   quotaAccountRead?: ReturnType<typeof createCliConnectedServiceQuotaAccountRead>;
   readHomeDomainAction?(): ActionExecutorDeps['homeDomainAction'];
   resolveHeaders(context: ActionExecutorContext, actionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>): Readonly<Record<string, string>> | null;
@@ -418,6 +419,28 @@ export function createCliConnectedServiceAction(params: Readonly<{
           machineId, ...(params.serverId ? { serverId: params.serverId } : {}),
           method: RPC_METHODS.DAEMON_CONNECTED_SERVICE_QUOTA_RECOVERY_CREDIT_CONSUME, request, timeoutMs: null, ...(signal ? { signal } : {}),
         }));
+      },
+      readTeamCredentialQuota: async ({ resourceId }) => {
+        await assertReadCurrent();
+        const { createTeamCredentialQuotaReader, openTeamCredentialQuotaAtHome } = await import('@/providers/broker/teamCredentialQuotaClient');
+        const { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } = await import('@happier-dev/protocol/providers/brokerRouteGrantV1');
+        const binding = context.externalActionExecutionAuthorization?.binding;
+        const read = createTeamCredentialQuotaReader({
+          ...(binding ? { initiatorMachineId: binding.machineId, initiatorAccountId: binding.accountId } : {}),
+          openBroker: async (request, readSignal) => {
+            const requestHeaders = authorizeRequest({ method: 'POST', path: PROVIDER_BROKER_OPEN_HTTP_PATH_V1, body: request });
+            if (!requestHeaders) return { ok: false, reasonCode: 'access_removed' };
+            const opened = await openTeamCredentialQuotaAtHome({ serverHttpBaseUrl, request, requestHeaders, signal: readSignal });
+            if (!opened.ok || opened.routes.length === 0) return opened;
+            if (binding?.accountEncryptionMode !== 'e2ee') {
+              return { ok: false, reasonCode: 'quota_unavailable', reason: 'confidential_path_unavailable' };
+            }
+            return params.openTeamCredentialQuotaTunnel ? opened
+              : { ok: false, reasonCode: 'quota_unavailable', reason: 'no_online_machine' };
+          },
+          openTunnel: params.openTeamCredentialQuotaTunnel ?? (async () => { throw new Error('recipient_quota_tunnel_unavailable'); }),
+        });
+        return await read({ resourceId, sessionId: binding?.sessionActionOrigin?.caller.sessionId, signal });
       },
       readQuota: async (input) => {
         await assertReadCurrent();

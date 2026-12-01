@@ -17,6 +17,7 @@ export const CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION = {
   name: 'Cloudflare AI Gateway',
   websiteUrl: 'https://developers.cloudflare.com/ai-gateway/',
   kind: 'aggregator',
+  quotaTelemetry: { headers: ['anthropic-ratelimit-*', 'anthropic-priority-*', 'x-ratelimit-*', 'retry-after'] },
   endpointTemplates: [{
     id: 'cloudflare-anthropic',
     protocol: 'anthropic',

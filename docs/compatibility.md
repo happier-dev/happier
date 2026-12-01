@@ -5016,6 +5016,12 @@ refusal. Both adapters consume the qualified repository's ownership decision.
 See [Provider Account Usage history](encryption.md#provider-account-usage-history-03-development)
 for the marker's privacy and accepted-source precedence.
 
+Shared Provider quota and share-backed connected-account pool members are 0.3
+development contracts. Existing pool rows retain the owned-credential arm.
+Missing share visibility defaults to visible. The quota open response has a
+separate V4 signed consumer, and an inference broker grant remains scoped to
+inference. Mixed pools require readers that understand both member arms.
+
 Qualified V4 credential metadata may carry optional `authenticationProvenance`:
 the observed successful authentication time and the executing Machine's qualified
 `{ serverId, machineId }` identity. Here `serverId` is the portable Home server

@@ -20,15 +20,14 @@ import {
     createQualifiedConnectedAccountGroupsClient,
     fromQualifiedGroup,
     QualifiedConnectedAccountUiSourceError,
+    type QualifiedConnectedAccountGroupsClient,
     type QualifiedConnectedAccountUiGroup,
     type QualifiedConnectedAccountUiSource,
 } from '@/sync/domains/connectedServices/qualifiedConnectedAccountUiSource';
 import { sameQualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { ConnectedServiceAuthGroupPolicyV2 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
-import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 
 export type QualifiedConnectedAccountGroupsStatus =
     | 'idle'
@@ -49,35 +48,13 @@ export type UseQualifiedConnectedAccountGroupsResult = Readonly<{
     mutating: boolean;
     execution?: ReturnType<typeof useMountedActionExecution>;
     refresh(): Promise<void>;
-    create(params: Readonly<{
-        groupId: string;
-        displayName: string | null;
-    }>): Promise<QualifiedConnectedAccountUiGroup | null>;
-    patch(params: Readonly<{
-        group: QualifiedConnectedAccountUiGroup;
-        displayName?: string | null;
-        policy?: Partial<ConnectedServiceAuthGroupPolicyV2>;
-    }>): Promise<QualifiedConnectedAccountUiGroup | null>;
+    create(params: Parameters<QualifiedConnectedAccountGroupsClient['create']>[0]): Promise<QualifiedConnectedAccountUiGroup | null>;
+    patch(params: Parameters<QualifiedConnectedAccountGroupsClient['patch']>[0]): Promise<QualifiedConnectedAccountUiGroup | null>;
     delete(group: QualifiedConnectedAccountUiGroup): Promise<QualifiedConnectedAccountGroupDeleteReceipt | false>;
-    addMember(params: Readonly<{
-        group: QualifiedConnectedAccountUiGroup;
-        account: QualifiedConnectedAccountRef;
-    }>): Promise<QualifiedConnectedAccountUiGroup | null>;
-    patchMember(params: Readonly<{
-        group: QualifiedConnectedAccountUiGroup;
-        account: QualifiedConnectedAccountRef;
-        enabled?: boolean;
-        priority?: number;
-    }>): Promise<QualifiedConnectedAccountUiGroup | null>;
-    removeMember(params: Readonly<{
-        group: QualifiedConnectedAccountUiGroup;
-        account: QualifiedConnectedAccountRef;
-    }>): Promise<QualifiedConnectedAccountUiGroup | null>;
-    setActiveAccount(params: Readonly<{
-        group: QualifiedConnectedAccountUiGroup;
-        account: QualifiedConnectedAccountRef;
-        overrideRuntimeCooldown?: boolean;
-    }>): Promise<QualifiedConnectedAccountUiGroup | null>;
+    addMember(params: Parameters<QualifiedConnectedAccountGroupsClient['addMember']>[0]): Promise<QualifiedConnectedAccountUiGroup | null>;
+    patchMember(params: Parameters<QualifiedConnectedAccountGroupsClient['patchMember']>[0]): Promise<QualifiedConnectedAccountUiGroup | null>;
+    removeMember(params: Parameters<QualifiedConnectedAccountGroupsClient['removeMember']>[0]): Promise<QualifiedConnectedAccountUiGroup | null>;
+    setActiveAccount(params: Parameters<QualifiedConnectedAccountGroupsClient['setActiveAccount']>[0]): Promise<QualifiedConnectedAccountUiGroup | null>;
 }>;
 
 type LoadBasis = Readonly<{

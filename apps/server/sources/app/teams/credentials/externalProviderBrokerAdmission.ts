@@ -1,6 +1,7 @@
 import { TeamCredentialExternalProviderAdmissionV1Schema, TeamCredentialExternalProviderTerminalUsageV1Schema, TeamCredentialExternalProviderModelCatalogAuthorizationV1Schema, type TeamCredentialExternalProviderAdmissionV1, type TeamCredentialExternalProviderAdmissionResponseV1, type TeamCredentialExternalProviderTerminalUsageResponseV1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import type { ProviderBrokerModelCatalogAuthorizationResponseV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
+import { canDiscloseBrokerInferenceQuota } from './brokerInferenceQuotaVisibility';
 
 import type { Tx } from '@/storage/inTx';
 import { admitTeamCredentialBrokerMachineForResourceInTx, resolveTeamCredentialBrokerPlacementFingerprint } from './brokerPlacementResolver';
@@ -45,6 +46,7 @@ async function authorizeExternalProviderKeyInTx(
         teamId: key.teamId,
         custodianAccountId: key.custodianAccountId,
         revision: key.resourceRevision,
+        quotaVisible: key.quotaVisible,
         brokerMachineId: key.brokerMachineId,
         brokerPoolId: key.brokerPoolId,
         sourceBindingJson: key.sourceBindingJson,
@@ -189,6 +191,7 @@ export async function admitTeamCredentialExternalProviderRequestInTx(
             assignedTeamMembershipId: binding.assignedTeamMembershipId,
         },
         usageEventId, terminalRequestId,
+        quotaVisible: canDiscloseBrokerInferenceQuota(resource.quotaVisible, source),
     };
 }
 

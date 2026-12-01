@@ -154,6 +154,8 @@ export type TeamCredentialBrokerSourceAcquireResult =
         | 'broker_machine_mismatch';
     }>;
 
+export type BorrowedBrokerSourceMember = Readonly<{ borrowedMemberKey: string }>;
+
 export type TeamCredentialBrokerSourceOwner = Readonly<{
   readAdmittedRequestPolicy(authority: ProviderBrokerModelRouteGrantPayloadV1): ProviderBrokerRequestPolicySnapshot | null;
   retainAdmittedRequestPolicy(authority: ProviderBrokerModelRouteGrantPayloadV1, snapshot: ProviderBrokerRequestPolicySnapshot): void;
@@ -168,7 +170,9 @@ export type TeamCredentialBrokerSourceOwner = Readonly<{
     source: TeamCredentialSourceBindingV1;
     application: ProviderBrokerSourceApplicationBindingV1;
     signal: AbortSignal;
-  }>): Promise<Readonly<{ sourceMemberKey: string; sourceMember: TeamCredentialSourceMemberV1 }> | null>;
+  }>): Promise<Readonly<{ sourceMemberKey: string }> & (
+    Readonly<{ sourceMember: TeamCredentialSourceMemberV1 }> | BorrowedBrokerSourceMember
+  ) | null>;
   acquire(
     input: TeamCredentialBrokerSourceOpenInput,
   ): Promise<TeamCredentialBrokerSourceAcquireResult>;
@@ -201,7 +205,8 @@ type SourceOpenResult = Promise<TeamCredentialBrokerOpenedSource
 function admittedRequestPolicyKey(authority: ProviderBrokerModelRouteGrantPayloadV1): string {
   return JSON.stringify(['policy', authority.teamId, authority.resourceId, authority.sourceRevision,
     authority.brokerPlacementFingerprint, authority.initiatorTokenEpoch, authority.initiator, authority.target,
-    authority.consumer, authority.executionRunOccurrenceId ?? null, authority.application]);
+    authority.consumer, authority.executionRunOccurrenceId ?? null, authority.application,
+    authority.poolRequest?.resourceId ?? null]);
 }
 
 function validOperation(operation: TeamCredentialBrokerOperation): boolean {
@@ -264,7 +269,7 @@ export function createTeamCredentialBrokerSourceOwner(input: Readonly<{
     source: ConnectedServicesSource;
     application: ProviderBrokerSourceApplicationBindingV1;
     signal: AbortSignal;
-  }>): Promise<TeamCredentialSourceMemberV1 | null>;
+  }>): Promise<TeamCredentialSourceMemberV1 | BorrowedBrokerSourceMember | null>;
   openConnectedServicesSource(
     input: ExactSourceOpenInput<ConnectedServicesSource>,
   ): SourceOpenResult;
@@ -309,7 +314,9 @@ export function createTeamCredentialBrokerSourceOwner(input: Readonly<{
             application,
             signal,
           }).catch(preserveBrokerSourceHealthFailure);
-      return member ? { sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(member), sourceMember: member } : null;
+      if (!member) return null;
+      if ('borrowedMemberKey' in member) return { sourceMemberKey: member.borrowedMemberKey, ...member };
+      return { sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(member), sourceMember: member };
     },
     async retireOperation({ operation, application }) {
       if (!validOperation(operation)) return;
@@ -507,6 +514,7 @@ export function createTeamCredentialBrokerSourceOwner(input: Readonly<{
         projection: Object.freeze({
           ...(projection.requestCostParser ? { requestCostParser: projection.requestCostParser } : {}),
           access: Object.freeze({
+            ...(projection.access.quotaTelemetry ? { quotaTelemetry: projection.access.quotaTelemetry } : {}),
             endpointUrl: projection.access.endpointUrl,
             async request(request: ManagedServiceRequest) {
               if (retired || rawInput.signal.aborted) {

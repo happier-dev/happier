@@ -82,6 +82,7 @@ const ACTION_SPEC_RPC_METHOD_IDS = Object.freeze({
   [RPC_METHODS.DAEMON_MEMORY_STATUS]: 'memory.status',
   [RPC_METHODS.DAEMON_MEMORY_CLEAR_INDEX]: 'memory.clear_index',
   [RPC_METHODS.DAEMON_CONNECTED_SERVICE_POOL_SELECTION_GET]: 'connectedServices.pools.selection.get',
+  [RPC_METHODS.DAEMON_TEAM_CREDENTIAL_QUOTA_READ]: 'connectedServices.quota.get',
   ...Object.fromEntries(USAGE_SOURCE_ACTION_IDS.filter(id => id !== 'usage.sources.dismiss').map(id => [id, id])),
   [ACTION_OPERATION_RPC_METHODS_V1.list]: 'action.operations.list',
   [ACTION_OPERATION_RPC_METHODS_V2.list]: 'action.operations.list',

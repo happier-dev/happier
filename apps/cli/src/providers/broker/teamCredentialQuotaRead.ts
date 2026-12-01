@@ -1,0 +1,68 @@
+import { deriveBoxSecretKeyFromSeed, openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
+import { z } from 'zod/mini';
+import { TeamCredentialConnectedAccountSourceBindingV1Schema, TeamCredentialConnectedPoolSourceBindingV1Schema } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
+import { projectComparableQuotaContribution } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
+import { selectConnectedServiceQuotaMetersForLimitSelection } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
+import type { ProviderBrokerQuotaProjectionV4, SignedProviderBrokerQuotaRouteGrantV4 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+
+import { readQualifiedConnectedAccountGroupV4 } from '@/api/client/qualifiedConnectedAccountApi';
+import { readProviderAccountUsageQuotaV4 } from '@/daemon/connectedServices/accountUsage/readQuota';
+import type { StoredCredentials } from '@/persistence';
+
+const QuotaSources = z.array(z.discriminatedUnion('kind', [
+    TeamCredentialConnectedAccountSourceBindingV1Schema, TeamCredentialConnectedPoolSourceBindingV1Schema,
+])).check(z.minLength(1));
+
+export function createTeamCredentialQuotaContributionReader(input: Readonly<{
+    credentials: StoredCredentials;
+    readInstallationPrivateKey(): Uint8Array | null;
+    readAccountEncryptionMode(signal: AbortSignal): Promise<'plain' | 'e2ee' | 'unknown'>;
+    now?: () => number;
+}>) {
+    return async ({ authority, signal }: Readonly<{
+        authority: SignedProviderBrokerQuotaRouteGrantV4;
+        signal: AbortSignal;
+    }>): Promise<ProviderBrokerQuotaProjectionV4> => {
+        signal.throwIfAborted();
+        const { sealedSources, quotaLimitSelection } = authority.payload;
+        try {
+            const installationPrivateKey = input.readInstallationPrivateKey();
+            if (!installationPrivateKey) return { ok: false, reasonCode: 'quota_unavailable' };
+            const material = openBoxBundleWithSecretKey({
+                bundle: Buffer.from(sealedSources, 'base64'),
+                recipientSecretKey: deriveBoxSecretKeyFromSeed(installationPrivateKey.subarray(0, 32)),
+            });
+            if (!material) return { ok: false, reasonCode: 'quota_unavailable' };
+            const decoded = QuotaSources.safeParse(JSON.parse(new TextDecoder().decode(material)));
+            if (!decoded.success) return { ok: false, reasonCode: 'quota_unavailable' };
+            const accountMode = await input.readAccountEncryptionMode(signal);
+            if (accountMode !== 'e2ee') return { ok: false, reasonCode: 'quota_unavailable' };
+            const nowMs = input.now?.() ?? Date.now();
+            const metersBySource = await Promise.all(decoded.data.map(async source => {
+                const group = source.kind === 'connected_pool'
+                    ? await readQualifiedConnectedAccountGroupV4({
+                        token: input.credentials.token, group: { service: source.target.service, groupId: source.target.groupId }, signal,
+                    }) : null;
+                if (source.kind === 'connected_pool' && (!group || group.incarnation !== source.poolIncarnation)) return [];
+                const usageSources = source.kind === 'connected_account'
+                    ? [{ ref: source.target.account, bindingKind: 'account' as const }]
+                    : (group?.members ?? []).flatMap(member => member.enabled && 'connectedAccountId' in member
+                        ? [{ ref: { service: source.target.service, accountId: member.connectedAccountId },
+                            bindingKind: 'group_member' as const, groupId: source.target.groupId }] : []);
+                return await Promise.all(usageSources.map(async usageSource => {
+                    const result = await readProviderAccountUsageQuotaV4({ source: usageSource }, {
+                        credentials: input.credentials, accountMode, signal, nowMs, includePendingWork: false,
+                        ...(source.kind === 'connected_account' ? { expectedCredentialIncarnation: source.credentialIncarnation } : {}),
+                    });
+                    return selectConnectedServiceQuotaMetersForLimitSelection(result.current?.meters ?? [], quotaLimitSelection);
+                }));
+            }));
+            signal.throwIfAborted();
+            const windows = projectComparableQuotaContribution(metersBySource.flat(), nowMs);
+            return windows.length > 0 ? { ok: true, windows } : { ok: false, reasonCode: 'quota_unavailable' };
+        } catch {
+            signal.throwIfAborted();
+            return { ok: false, reasonCode: 'quota_unavailable' };
+        }
+    };
+}

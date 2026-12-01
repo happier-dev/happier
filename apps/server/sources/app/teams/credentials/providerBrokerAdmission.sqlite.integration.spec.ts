@@ -86,6 +86,14 @@ import {
     createQualifiedConnectedAccountIdentityDigest,
 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/identity';
 import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
+import { ProviderBrokerQuotaOpenResponseV4Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { createProviderAccountUsageRecordKey, createUsageSnapshot } from '@/app/api/routes/connect/providerAccountUsageTestkit';
+import {
+    mutateQualifiedConnectedServiceCredential, readQualifiedConnectedAccountSourceIdentityInTx,
+} from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { writeQualifiedProviderAccountUsageRecord } from '@/app/api/routes/connect/qualifiedConnectedAccounts/usageRepository';
 
 // Observe the real database boundary: each invocation traverses signed
 // Account and Session authority once, in its deciding transaction.
@@ -309,6 +317,8 @@ async function createBrokerFixture(
             consumer?: ProviderBrokerOpenRequestV1['consumer'];
             modelId?: string;
             refreshAuthority?: SignedProviderBrokerModelRouteGrantV1;
+            poolMember?: Readonly<{ authority: SignedProviderBrokerModelRouteGrantV1; usageEventId: string }>;
+            readProviderProjection?: OpenInput['readProviderProjection'];
             resolveExecutionRunCurrentness?: OpenInput['resolveExecutionRunCurrentness'];
             readCurrentPresence?: OpenInput['readCurrentPresence'];
             readPoolSourceEligibility?: OpenInput['readPoolSourceEligibility'];
@@ -326,13 +336,14 @@ async function createBrokerFixture(
                 consumer: input.consumer ?? { kind: 'session', sessionId: input.sessionId! },
                 application: options.application ?? FIXTURE_APPLICATION,
                 ...(input.refreshAuthority ? { refreshAuthority: input.refreshAuthority } : {}),
+                ...(input.poolMember ? { poolMember: input.poolMember } : {}),
             },
             initiatorPresence: workerPresence,
             brokerPresence,
             nowMs: 1,
             grantId: crypto.randomUUID(),
             signingKey: { keyId: 'fixture-home', secretKey: signingKey.secretKey },
-            readProviderProjection: async () => fixtureProviderProjection(connectionIdOf(input.resource), ['model-1', 'model-2'], options.application),
+            readProviderProjection: input.readProviderProjection ?? (async () => fixtureProviderProjection(connectionIdOf(input.resource), ['model-1', 'model-2'], options.application)),
             readPoolSourceEligibility: async () => ({ eligibleMachineIds: new Set([broker.id]), reasons: new Map() }),
             ...(input.readCurrentPresence ? { readCurrentPresence: input.readCurrentPresence } : {}),
             ...(input.readPoolSourceEligibility ? { readPoolSourceEligibility: input.readPoolSourceEligibility } : {}),
@@ -353,9 +364,10 @@ async function createBrokerFixture(
             generation?: boolean;
             modelId?: string;
             sourceMemberKey?: string;
+            brokerAccountId?: string;
             resolveExecutionRunCurrentness?: OpenInput['resolveExecutionRunCurrentness'];
         }>) => await admitTeamCredentialProviderBrokerRequest({
-            authenticatedBrokerAccountId: custodian.id,
+            authenticatedBrokerAccountId: input.brokerAccountId ?? custodian.id,
             request: {
                 v: 1,
                 authority: input.authority,
@@ -398,6 +410,7 @@ describe('Team credential Provider broker admission', () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: 'team-provider-broker-admission-',
+            initEncrypt: true,
             // Auth tokens authenticate the real Account Security route.
             initAuth: true,
             env: {
@@ -419,6 +432,193 @@ describe('Team credential Provider broker admission', () => {
         });
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
+
+    it('quota admission uses the actual requester and conceals the source from non-recipients', async () => {
+        const fixture = await createBrokerFixture('quota-audience');
+        const resource = await fixture.createResource('quota-source');
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const token = await auth.createToken(outsider.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        enableAuthentication(app);
+        app.decorate('forwardRpcForUser', async () => { throw new Error('Quota must never use Home RPC'); });
+        app.decorate('machineDaemonPresence', { in: () => ({ fetchSockets: async () => {
+            throw new Error('Non-recipient requests must refuse before broker presence');
+        } }) });
+        registerTeamCredentialProviderBrokerRoutes(app);
+        const open = async (resourceId: string) => await app.inject({
+            method: 'POST', url: '/v1/teams/credential-resources/broker/open',
+            headers: { authorization: `Bearer ${token}` },
+            payload: { v: 4, resourceId, initiatorMachineId: fixture.worker.id, consumer: { kind: 'quota_read' } },
+        });
+        try {
+            const existing = await open(resource.id);
+            const missing = await open(crypto.randomUUID());
+            expect([existing.statusCode, missing.statusCode]).toEqual([200, 200]);
+            expect([existing.json(), missing.json()]).toEqual([
+                { ok: false, reasonCode: 'access_removed' }, { ok: false, reasonCode: 'access_removed' },
+            ]);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each(['plain', 'e2ee', 'plain_pool', 'e2ee_pool'] as const)('opens quota for a Plain recipient with a %s custodian', async mode => {
+        const fixture = await createBrokerFixture(`quota-privacy-${mode}`);
+        const encrypted = mode === 'e2ee' || mode === 'e2ee_pool';
+        if (encrypted) await db.account.update({ where: { id: fixture.custodian.id },
+            data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+        const service = { pluginId: 'example.connected-accounts', localId: 'quota-privacy' };
+        const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
+        const writeSource = async (accountId: string, remaining: number) => {
+            const ref = { service, accountId };
+            const providerSubject = `private-provider-subject-${accountId}`;
+            const credential = await mutateQualifiedConnectedServiceCredential({
+                accountId: fixture.custodian.id, ref, expectedCredentialRevision: null, authenticationModeId: 'api-key',
+                content: encrypted ? { t: 'encrypted', c: 'opaque-e2ee-quota-fixture' } : { t: 'plain', v: { token: 'fixture' } },
+                metadata: { scopes: [], providerIdentity: { accountId: providerSubject } },
+            });
+            if (credential.status !== 'written') throw new Error('Expected quota fixture credential');
+            const identity = await inTx(tx => readQualifiedConnectedAccountSourceIdentityInTx(tx, { accountId: fixture.custodian.id, ref }));
+            if (!identity) throw new Error('Expected quota fixture credential identity');
+            const row = await fixture.createResource(`quota-source-${accountId}`);
+            const resource = await db.teamCredentialResource.update({ where: { id: row.id }, data: { sourceBindingJson: JSON.stringify({
+                v: 1, kind: 'connected_account', target: { kind: 'account', account: ref }, credentialIncarnation: identity.incarnation,
+            }) } });
+            const recordKey = createProviderAccountUsageRecordKey({ accountSubjectId: providerSubject });
+            const fixtureSnapshot = createUsageSnapshot({ fetchedAt: Date.now(), recordKey });
+            const snapshot = { ...fixtureSnapshot, meters: fixtureSnapshot.meters.map(meter => ({ ...meter,
+                remaining, remainingPct: remaining, used: 100 - remaining, usedPct: 100 - remaining, utilizationPct: 100 - remaining,
+            })) };
+            expect(await writeQualifiedProviderAccountUsageRecord({
+                accountId: fixture.custodian.id, source: { ref, bindingKind: 'account' },
+                expectedCredentialRevision: credential.credentialRevision, expectedConfigurationRevision: null,
+                recordId: snapshot.recordId, recordKey, status: 'ok', fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs,
+                ...(encrypted ? { payloadMode: 'sealed_account_scoped_v1' as const,
+                    sealedPayload: sealProviderAccountUsageSnapshot({ material, snapshot, randomBytes: length => new Uint8Array(length).fill(3) }),
+                } : { payloadMode: 'plain_json_v1' as const, snapshot }),
+            })).toMatchObject({ sourceOutcome: { status: 'linked' } });
+            return { resource, recordId: snapshot.recordId };
+        };
+        const sentinel = 17.314159;
+        const secondSentinel = 82.75;
+        const first = await writeSource('private-first-account', sentinel);
+        let resource = first.resource;
+        let secondResourceId: string | undefined;
+        if (mode === 'plain_pool' || mode === 'e2ee_pool') {
+            const second = await writeSource('private-second-account', secondSentinel);
+            secondResourceId = second.resource.id;
+            const groupId = 'plain-quota-pool';
+            const digests = { qualifiedServiceDigest: createQualifiedConnectedAccountServiceDigest(service),
+                qualifiedGroupDigest: createQualifiedConnectedAccountGroupDigest({ service, groupId }) };
+            const group = await db.connectedServiceAuthGroup.create({ data: { accountId: fixture.custodian.id, ...digests,
+                servicePluginId: service.pluginId, serviceLocalId: service.localId, groupId, policyJson: '{}' } });
+            await db.connectedServiceAuthGroupMember.createMany({ data: [first.resource.id, second.resource.id].map(teamCredentialResourceId => ({
+                accountId: fixture.custodian.id, ...digests, groupDbId: group.id, teamCredentialResourceId,
+            })) });
+            const pool = await fixture.createResource(groupId);
+            resource = await db.teamCredentialResource.update({ where: { id: pool.id }, data: {
+                sourceBindingJson: JSON.stringify({ v: 1, kind: 'connected_pool', target: { kind: 'group', service, groupId },
+                    poolIncarnation: group.id }),
+            } });
+        }
+        const brokerInstallation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+        await db.machine.update({ where: { accountId_id: { accountId: fixture.custodian.id, id: fixture.broker.id } }, data: {
+            installationPublicKey: brokerInstallation.publicKey,
+            operationProtocolCapabilities: {
+                irohMachineEndpoint: { protocolVersions: [1], endpointId: '2'.repeat(64) },
+                providerBrokerIngress: { protocolVersions: [1, 4] },
+            },
+        } });
+
+        const onlineMachines = [fixture.worker, fixture.broker];
+        const logs: string[] = [];
+        const app = Fastify({ logger: { stream: { write: (line: string) => { logs.push(line); } } } }).withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        enableAuthentication(app);
+        const forwardRpc = vi.fn(async () => { throw new Error('Quota must never use Home RPC'); });
+        app.decorate('forwardRpcForUser', forwardRpc);
+        app.decorate('machineDaemonPresence', { in: () => ({ fetchSockets: async () => onlineMachines.map(machine => ({
+            data: { clientType: 'machine-scoped', userId: machine.accountId, machineId: machine.id },
+        })) }) });
+        registerTeamCredentialProviderBrokerRoutes(app);
+        const token = await auth.createToken(fixture.requester.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const open = async (initiatorMachineId?: string) => await app.inject({
+            method: 'POST', url: '/v1/teams/credential-resources/broker/open', headers: { authorization: `Bearer ${token}` },
+            payload: { v: 4, resourceId: resource.id, initiatorMachineId, consumer: { kind: 'quota_read' } },
+        });
+        const homeUsageReads: string[] = [];
+        const observe = observeSqliteRequests({ before: query => {
+            if (query.model === 'ProviderAccountUsageRecord') homeUsageReads.push(query.action);
+        } });
+        try {
+            const response = await open(encrypted ? fixture.worker.id : undefined);
+            expect(response.statusCode, response.body).toBe(200);
+            const result = ProviderBrokerQuotaOpenResponseV4Schema.parse(response.json());
+            expect(result.ok).toBe(true);
+            if (!result.ok) throw new Error(result.reasonCode);
+            if (!encrypted) {
+                expect(result.routes).toEqual([]);
+                const remainingPct = mode === 'plain' ? sentinel : (sentinel + secondSentinel) / 2;
+                expect(result.plainWindows).toEqual([expect.objectContaining({ meterId: 'weekly', remainingPct, observations: 1 })]);
+                if (mode === 'plain_pool') {
+                    for (const privateValue of [String(sentinel), String(secondSentinel), first.resource.id, secondResourceId!,
+                        'private-first-account', 'private-second-account', first.recordId]) {
+                        expect(response.body).not.toContain(privateValue);
+                    }
+                    await db.teamCredentialResource.update({ where: { id: first.resource.id }, data: { quotaVisible: false } });
+                    expect((await open()).json()).toEqual({ ok: true, routes: [], plainWindows: [
+                        expect.objectContaining({ meterId: 'weekly', remainingPct: secondSentinel, observations: 1 }),
+                    ] });
+                    await db.teamCredentialResource.update({ where: { id: secondResourceId! }, data: { quotaVisible: false } });
+                    expect((await open()).json()).toEqual({ ok: false, reasonCode: 'quota_hidden' });
+                }
+            } else {
+                expect(result.plainWindows).toEqual([]);
+                expect(result.routes).toEqual([expect.objectContaining({ authority: expect.objectContaining({ payload: expect.objectContaining({
+                    consumer: { kind: 'quota_read' }, initiator: expect.objectContaining({ accountId: fixture.requester.id }),
+                    target: expect.objectContaining({ custodianAccountId: fixture.custodian.id }),
+                }) }) })]);
+                expect((await open()).json()).toEqual({ ok: false, reasonCode: 'machine_required' });
+                expect(homeUsageReads).toEqual([]);
+                expect(response.body).not.toContain(String(sentinel));
+                expect(response.body).not.toContain('private-first-account');
+                expect(response.body).not.toContain('private-second-account');
+                if (secondResourceId) {
+                    expect(response.body).not.toContain(first.resource.id);
+                    expect(response.body).not.toContain(secondResourceId);
+                    const secondBroker = await db.machine.create({ data: {
+                        id: `second-broker-${fixture.custodian.id}`, accountId: fixture.custodian.id, metadata: '{}',
+                        kind: 'persistent', active: true, operationProtocolCapabilitiesRevision: 1,
+                        installationPublicKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(20)).publicKey,
+                        operationProtocolCapabilities: {
+                            irohMachineEndpoint: { protocolVersions: [1], endpointId: '3'.repeat(64) },
+                            providerBrokerIngress: { protocolVersions: [1, 4] },
+                        },
+                    } });
+                    onlineMachines.push(secondBroker);
+                    await db.teamCredentialResource.update({ where: { id: secondResourceId }, data: { brokerMachineId: secondBroker.id } });
+                    expect((await open(fixture.worker.id)).json()).toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+                }
+                expect(result.routes[0]?.authority.payload).not.toHaveProperty('source');
+                expect(logs.join('')).not.toContain(String(sentinel));
+            }
+            expect(forwardRpc).not.toHaveBeenCalled();
+        } finally {
+            observe();
+            await app.close();
+        }
+        if (encrypted) {
+            const stored = await db.providerAccountUsageRecord.findUniqueOrThrow({
+                where: { accountId_recordId: { accountId: fixture.custodian.id, recordId: first.recordId } },
+                include: { history: true },
+            });
+            expect(stored).toMatchObject({ payloadMode: 'sealed_account_scoped_v1', snapshot: null });
+            expect(JSON.stringify(stored)).not.toContain(String(sentinel));
+        }
+    });
 
     it('admits first and second Pi broker generations before turn publication and still refuses withdrawal', async () => {
         // The daemon catalog is a remote boundary; use the Pi/OpenAI-chat
@@ -4149,6 +4349,157 @@ describe('Team credential Provider broker admission', () => {
                 .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
         },
     );
+
+    it.each(['session', 'execution_run'] as const)('uses the upstream broker as the actual %s requester after a shared pool switches to a borrowed member', async kind => {
+        const fixture = await createBrokerFixture(`borrowed-pool-${kind}`);
+        const sourceOwner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const upstreamTeam = await db.team.create({ data: { name: 'Borrowed pool upstream' } });
+        await db.teamMembership.create({ data: { teamId: upstreamTeam.id, accountId: sourceOwner.id, role: 'owner' } });
+        const borrower = await db.teamMembership.create({ data: { teamId: upstreamTeam.id,
+            accountId: fixture.custodian.id, role: 'member' } });
+        const upstreamBroker = await db.machine.create({ data: {
+            id: `upstream-machine-${sourceOwner.id}`, accountId: sourceOwner.id, metadata: '{}', kind: 'persistent', active: true,
+            operationProtocolCapabilities: {
+                providerBrokerIngress: { protocolVersions: [1] },
+                irohMachineEndpoint: { protocolVersions: [1], endpointId: '3'.repeat(64) },
+            }, operationProtocolCapabilitiesRevision: 1,
+        } });
+        const upstreamPlacementPool = kind === 'execution_run' ? await db.machinePool.create({ data: {
+            id: crypto.randomUUID(), accountId: sourceOwner.id, name: 'Upstream placements',
+            members: { create: { machineId: upstreamBroker.id, priorityTier: 0, enabled: true } },
+        } }) : null;
+        const service = { pluginId: 'example.connected-accounts', localId: 'service' };
+        const metadata = { v: 4, storage: 'stored_envelope_v1', credentialRevision: 'csr_bbbbbbbbbbbbbbbbbbbbbb', values: {} };
+        const credential = async (accountId: string, localId: string) => {
+            const ref = { service, accountId: localId };
+            const token = await db.serviceAccountToken.create({ data: {
+                accountId, ...createServiceAccountTokenIdentityFields({ ref, authenticationModeId: 'device' }),
+                token: Buffer.from('constructed-private-token'), metadata,
+            } });
+            return { ref, token };
+        };
+        const own = await credential(fixture.custodian.id, 'pool-owned-leaf');
+        const borrowed = await credential(sourceOwner.id, 'upstream-borrowed-leaf');
+        const upstream = await db.teamCredentialResource.create({ data: {
+            teamId: upstreamTeam.id, custodianAccountId: sourceOwner.id, displayName: 'Upstream', enabled: true,
+            disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed',
+            ...(upstreamPlacementPool ? { brokerPoolId: upstreamPlacementPool.id } : { brokerMachineId: upstreamBroker.id }),
+            sourceBindingJson: JSON.stringify({ v: 1, kind: 'connected_account',
+                target: { kind: 'account', account: borrowed.ref }, credentialIncarnation: borrowed.token.id }),
+            memberGrants: { create: { teamMembershipId: borrower.id, deliveryMode: 'brokered' } },
+        } });
+        const groupId = 'mixed-borrowed-pool';
+        const digests = { qualifiedServiceDigest: createQualifiedConnectedAccountServiceDigest(service),
+            qualifiedGroupDigest: createQualifiedConnectedAccountGroupDigest({ service, groupId }) };
+        const group = await db.connectedServiceAuthGroup.create({ data: { accountId: fixture.custodian.id, ...digests,
+            servicePluginId: service.pluginId, serviceLocalId: service.localId, groupId, policyJson: '{}',
+            activeConnectedAccountId: own.ref.accountId } });
+        await db.connectedServiceAuthGroupMember.create({ data: { accountId: fixture.custodian.id, ...digests,
+            groupDbId: group.id, credentialId: own.token.id,
+            qualifiedIdentityDigest: createQualifiedConnectedAccountIdentityDigest(own.ref) } });
+        const shared = await fixture.createResource('mixed-borrowed-pool');
+        const pool = await db.teamCredentialResource.update({ where: { id: shared.id }, data: {
+            sourceBindingJson: JSON.stringify({ v: 1, kind: 'connected_pool', target: { kind: 'group', service, groupId },
+                poolIncarnation: group.id }),
+        } });
+        const session = kind === 'session' ? await fixture.createSession() : null;
+        if (session) {
+            await fixture.selectForSession(session.id, pool, TEST_AUTHENTICATION);
+        }
+        const consumer = session ? { kind: 'session' as const, sessionId: session.id }
+            : { kind: 'execution_run' as const, executionRunId: 'detached-borrowed-pool-run' };
+        const resolveExecutionRunCurrentness: NonNullable<OpenInput['resolveExecutionRunCurrentness']> = async input => {
+            expect(input.requestingAccountId).toBe(fixture.requester.id);
+            expect(input.workerMachineId).toBe(fixture.worker.id);
+            return {
+                ok: true, parentSessionId: null, occurrenceId: 'detached-borrowed-pool-occurrence',
+                intent: 'agent', runtimeState: 'active_turn', activeTurnId: 'borrowed-pool-turn',
+                teamCredentialProviderModel: { resourceId: pool.id, deliveryMode: 'brokered' },
+            };
+        };
+        const open = async (extra: Pick<Parameters<typeof fixture.open>[0], 'poolMember' | 'readProviderProjection' | 'readCurrentPresence' | 'readPoolSourceEligibility'> = {}) =>
+            await fixture.open({ resource: pool, consumer, authentication: TEST_AUTHENTICATION, resolveExecutionRunCurrentness, ...extra });
+        const poolOpen = await open();
+        if (!poolOpen.ok) throw new Error(`expected pool open: ${poolOpen.reasonCode}`);
+        await expect(fixture.admit({ authority: poolOpen.authority, resource: pool, requestId: 'owned-before-switch', resolveExecutionRunCurrentness,
+            sourceMemberKey: computeTeamCredentialSourceMemberKeyV1({ kind: 'connected_account', service, connectedAccountId: own.ref.accountId }),
+        })).resolves.toMatchObject({ ok: true, quotaVisible: false });
+        const member = await db.connectedServiceAuthGroupMember.create({ data: { accountId: fixture.custodian.id, ...digests,
+            groupDbId: group.id, teamCredentialResourceId: upstream.id } });
+        await db.connectedServiceAuthGroup.update({ where: { id: group.id }, data: {
+            activeConnectedAccountId: null, activeTeamCredentialMemberKey: member.id,
+        } });
+        const route = async (requestId: string) => {
+            const admitted = await fixture.admit({ authority: poolOpen.authority, resource: pool, requestId, generation: true, sourceMemberKey: member.id, resolveExecutionRunCurrentness });
+            if (!admitted.ok || !admitted.usageEventId) throw new Error('expected shared pool admission');
+            return admitted.usageEventId;
+        };
+        let upstreamProjections = 0;
+        const reopen = async (usageEventId: string) => await open({
+            poolMember: { authority: poolOpen.authority, usageEventId },
+            async readPoolSourceEligibility(eligibility) {
+                expect(eligibility).toMatchObject({ resourceId: upstream.id, modelId: 'model-1', application: poolOpen.authority.payload.application });
+                expect(eligibility.sourceRevision).toBeUndefined();
+                return { eligibleMachineIds: new Set([upstreamBroker.id]), reasons: new Map() };
+            },
+            async readProviderProjection({ custodianAccountId }) {
+                expect(custodianAccountId).toBe(sourceOwner.id);
+                upstreamProjections += 1;
+                return fixtureProviderProjection('upstream-borrowed-leaf', ['model-1', 'model-2']);
+            },
+            async readCurrentPresence({ initiatorAccountId, brokerAccountId }) {
+                expect(initiatorAccountId).toBe(fixture.requester.id);
+                expect(brokerAccountId).toBe(sourceOwner.id);
+                return {
+                    initiatorPresence: { state: 'partial', machineIds: new Set([fixture.worker.id]) },
+                    brokerPresence: { state: 'partial', machineIds: new Set([upstreamBroker.id]) },
+                };
+            },
+        });
+        const inaccessible = await reopen(await route('borrowed-without-access'));
+        expect(inaccessible).toEqual({ ok: false, reasonCode: 'access_removed' });
+        await db.teamCredentialResource.update({ where: { id: upstream.id }, data: {
+            sourceBindingJson: JSON.stringify({ v: 1, kind: 'provider_connection', connectionId: 'private-replacement',
+                connectionSecurityFingerprint: 'replacement-fingerprint', credentialSlotId: 'apiKey' }),
+        } });
+        await expect(reopen(await route('borrowed-without-access-after-source-change'))).resolves.toEqual({ ok: false, reasonCode: 'access_removed' });
+        await db.teamCredentialResource.update({ where: { id: upstream.id }, data: { sourceBindingJson: upstream.sourceBindingJson } });
+        expect(upstreamProjections).toBe(0);
+        const recipient = await db.teamMembership.create({ data: { teamId: upstreamTeam.id,
+            accountId: fixture.requester.id, role: 'member' } });
+        await db.teamCredentialResource.update({ where: { id: upstream.id }, data: {
+            memberGrants: { create: { teamMembershipId: recipient.id, deliveryMode: 'brokered' } },
+        } });
+        await db.teamCredentialUsageLimit.create({ data: {
+            resourceId: upstream.id, subjectKind: 'team_member', subjectId: fixture.requester.id,
+            period: 'day', metric: 'inference_requests', maximum: '1', createdAt: new Date('2026-09-23T09:00:00Z'),
+        } });
+        if (session) await expect(applySessionTurnMutation({ actorUserId: fixture.requester.id, authentication: TEST_AUTHENTICATION,
+            mutation: { v: 1, sessionId: session.id, mutationId: 'begin-borrowed-pool-turn', turnId: 'borrowed-pool-turn',
+                action: 'begin', observedAt: 1 } })).resolves.toMatchObject({ ok: true, didApply: true });
+        const firstReceipt = await route('borrowed-with-access');
+        const opened = await reopen(firstReceipt);
+        if (!opened.ok) throw new Error(`expected requester upstream open: ${opened.reasonCode}`);
+        expect(opened.authority.payload).toMatchObject({ resourceId: upstream.id, poolRequest: { resourceId: pool.id, usageEventId: firstReceipt },
+            initiator: { accountId: fixture.requester.id }, consumer: poolOpen.authority.payload.consumer });
+        const admit = (authority: SignedProviderBrokerModelRouteGrantV1, requestId: string) => fixture.admit({ authority, resource: upstream,
+            requestId, generation: true, brokerAccountId: sourceOwner.id, resolveExecutionRunCurrentness,
+            sourceMemberKey: computeTeamCredentialSourceMemberKeyV1({ kind: 'connected_account', service,
+                connectedAccountId: borrowed.ref.accountId }),
+        });
+        await expect(admit(opened.authority, 'borrowed-accepted')).resolves.toMatchObject({ ok: true, resourceId: upstream.id, quotaVisible: false });
+        await expect(admit(opened.authority, 'borrowed-replay')).resolves.toMatchObject({ ok: false, reasonCode: 'duplicate_request' });
+        const secondOpen = await reopen(await route('borrowed-over-limit'));
+        if (!secondOpen.ok) throw new Error(`expected next upstream open: ${secondOpen.reasonCode}`);
+        await expect(admit(secondOpen.authority, 'borrowed-over-limit')).resolves.toMatchObject({ ok: false, reasonCode: 'team_credential_usage_limit' });
+        expect(await db.usageEvent.findMany({ where: { teamCredentialResourceId: upstream.id },
+            select: { teamCredentialActorAccountId: true, teamCredentialResourceId: true, sessionId: true, executionRunId: true, turnId: true } })).toEqual([
+            { teamCredentialActorAccountId: fixture.requester.id, teamCredentialResourceId: upstream.id, sessionId: session?.id ?? null,
+                executionRunId: consumer.kind === 'execution_run' ? consumer.executionRunId : null, turnId: 'borrowed-pool-turn' },
+        ]);
+        await db.teamCredentialResource.update({ where: { id: upstream.id }, data: { enabled: false } });
+        await expect(reopen(await route('borrowed-while-disabled'))).resolves.toEqual({ ok: false, reasonCode: 'disabled' });
+    });
 
     it('ends an admitted broker job when its Team membership is suspended', async () => {
         const fixture = await createBrokerFixture('suspended-member');

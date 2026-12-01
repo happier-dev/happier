@@ -272,9 +272,13 @@ it('keeps the pool summary on a phone and offers its operations as one menu: Sha
     await act(async () => { await menus[0]!.props.actions.find((action) => action.id === 'switch')!.onSelect(); });
     expect(setActiveAccount).toHaveBeenCalledWith(expect.objectContaining({ account: expect.objectContaining({ accountId: 'backup' }) }));
     await screen.pressByTestIdAsync('connected-services-pool-detail:default-for');
-    await act(async () => reportPopoverContentLayout(screen, { width: 280, height: 180 }));
-    await screen.pressByTestIdAsync('connected-services-pool-detail:default-for:agent:codex');
-    expect(setDefault).toHaveBeenCalledWith('codex', false);
+    const defaultChoice = 'connected-services-pool-detail:default-for:agent:codex';
+    await vi.waitFor(() => {
+        act(() => reportPopoverContentLayout(screen, { width: 280, height: 180 }));
+        expect(screen.findByTestId(defaultChoice)).not.toBeNull();
+    });
+    await screen.pressByTestIdAsync(defaultChoice);
+    await vi.waitFor(() => expect(setDefault).toHaveBeenCalledWith('codex', false));
     expect(memberRows(screen)).toHaveLength(2);
 });
 
@@ -314,9 +318,9 @@ type Screen = Awaited<ReturnType<typeof renderPoolDetail>>['screen'];
 type MemberRowProps = React.ComponentProps<typeof PoolMemberRow>;
 
 function memberRows(screen: Screen): MemberRowProps[] {
-    // The row's own element: the one carrying its actions and usage (the Item below reuses its testID).
+    // The row's own element carries its actions and usage. Its nested Item reuses the test id.
     return screen.root
-        .findAll((node) => /^connected-services-pool-detail:member:[^:]+$/.test(String(node.props?.testID ?? ''))
+        .findAll((node) => /^connected-services-pool-detail:member:(?:team:)?[^:]+$/.test(String(node.props?.testID ?? ''))
             && Array.isArray(node.props?.actions) && node.props?.usage !== undefined)
         .map((node) => node.props as MemberRowProps);
 }
@@ -396,11 +400,14 @@ beforeEach(() => {
         ...(policyPatch ? { policy: { ...group.policy, ...policyPatch } } : null),
     }));
     patchMember.mockReset();
-    patchMember.mockImplementation(async ({ group, account, enabled, priority }: PatchMemberInput) => {
+    patchMember.mockImplementation(async (input: PatchMemberInput) => {
+        const { group, enabled, priority } = input;
         const next: QualifiedConnectedAccountUiGroup = {
             ...group,
             members: group.members.map((member) => (
-                member.ref.accountId === account.accountId
+                ('account' in input
+                    ? 'ref' in member && member.ref.accountId === input.account.accountId
+                    : 'memberKey' in member && member.memberKey === input.memberKey)
                     ? {
                         ...member,
                         ...(enabled === undefined ? null : { enabled }),
@@ -413,30 +420,36 @@ beforeEach(() => {
         return next;
     });
     addMember.mockReset();
-    addMember.mockImplementation(async ({ group, account }) => {
+    addMember.mockImplementation(async (input) => {
+        const { group } = input;
+        const selector = 'account' in input ? { ref: input.account } : { teamCredential: input.teamCredential, memberKey: 'added-shared-member' };
         const next: QualifiedConnectedAccountUiGroup = {
             ...group,
             members: [
                 ...group.members,
-                { ref: account, priority: (group.members.length + 1) * 100, enabled: true, state: {} },
+                { ...selector, priority: (group.members.length + 1) * 100, enabled: true, state: {} },
             ],
         };
         mutationResults.addMember.push(next);
         return next;
     });
     removeMember.mockReset();
-    removeMember.mockImplementation(async ({ group, account }) => {
+    removeMember.mockImplementation(async (input) => {
+        const { group } = input;
         const next: QualifiedConnectedAccountUiGroup = {
             ...group,
-            members: group.members.filter((member) => member.ref.accountId !== account.accountId),
+            members: group.members.filter(member => 'account' in input
+                ? !('ref' in member) || member.ref.accountId !== input.account.accountId
+                : !('memberKey' in member) || member.memberKey !== input.memberKey),
         };
         mutationResults.removeMember.push(next);
         return next;
     });
     setActiveAccount.mockReset();
-    setActiveAccount.mockImplementation(async ({ group, account }) => ({
-        ...group,
-        activeAccountId: account.accountId,
+    setActiveAccount.mockImplementation(async input => ({
+        ...input.group,
+        activeAccountId: 'account' in input ? input.account.accountId : null,
+        ...('memberKey' in input ? { activeTeamCredentialMemberKey: input.memberKey } : {}),
     }));
     deleteGroup.mockReset();
     deleteGroup.mockResolvedValue({ applied: true, metadataCleanup: { status: 'complete' } });
@@ -645,7 +658,7 @@ describe('QualifiedPoolDetailView', () => {
         ]);
         expect(memberRow(screen, 'work').active).toBe(true);
         expect(memberRow(screen, 'backup').active).toBe(false);
-        expect(screen.root.findByType(EntityFlatReorderList).props.binding.items.map((item: { id: string }) => item.id)).toEqual(['work', 'backup']);
+        expect(screen.root.findByType(EntityFlatReorderList).props.binding.items.map((item: { id: string }) => item.id)).toEqual(['owned:work', 'owned:backup']);
     });
 
     it('says why the pool turned a member off, and that an off member is not used', async () => {
@@ -695,9 +708,9 @@ describe('QualifiedPoolDetailView', () => {
         expect(memberRow(screen, 'work').identityLabel).toBe('work@example.com · connectedServicesSettings.accessApiKey');
         expect(memberRow(screen, 'backup').identityLabel).toBe('Pro');
         const candidates = membersDropdown(screen).props.items;
-        expect(candidates.find((candidate: { id: string }) => candidate.id === 'work')?.subtitle)
+        expect(candidates.find((candidate: { id: string }) => candidate.id === 'owned:work')?.subtitle)
             .toBe('work@example.com · connectedServicesSettings.accessApiKey');
-        expect(candidates.find((candidate: { id: string }) => candidate.id === 'backup')?.subtitle).toBe('Pro');
+        expect(candidates.find((candidate: { id: string }) => candidate.id === 'owned:backup')?.subtitle).toBe('Pro');
     });
 
     it('does not promote provider IDs into names across members, choices and Now while retaining user names', async () => {
@@ -952,7 +965,7 @@ describe('QualifiedPoolDetailView', () => {
     it('offers each membership candidate with its name and identity line', async () => {
         const { screen } = await renderPoolDetail();
         const options = membersDropdown(screen).props.items as ReadonlyArray<{ id: string; title: string; subtitle?: string }>;
-        expect(options.map((option) => option.id)).toEqual(['work', 'backup', 'spare']);
+        expect(options.map((option) => option.id)).toEqual(['owned:work', 'owned:backup', 'owned:spare']);
         expect(options[0]).toMatchObject({ title: 'Work workspace', subtitle: 'work@example.com' });
     });
 
@@ -968,23 +981,44 @@ describe('QualifiedPoolDetailView', () => {
         await act(async () => storage.setState({ profileScope: { serverId: 'home-a', accountId: 'account-a' } }));
         const { screen, group } = await renderPoolDetail();
         const binding = screen.root.findByType(EntityFlatReorderList).props.binding;
-        const workItem = binding.getItem('work');
+        const workItem = binding.getItem('owned:work');
         expect(workItem).toMatchObject({ kind: 'pool-member', scope: { serverId: 'home-a', accountId: 'account-a' }, pool: group.ref, member: accountRef('work') });
         if (workItem?.kind !== 'pool-member') throw new Error('Expected the work pool member drag item');
-        expect(binding.resolve('work', { anchorId: 'backup', placement: 'after' })).toMatchObject({ status: 'allowed', effect: { actionId: 'connectedServices.pools.reorder', input: { group: group.ref, move: { accountId: 'work', position: { anchorId: 'backup', placement: 'after' } } } } });
-        expect(binding.resolve('work', { anchorId: 'backup', placement: 'before' }).status).toBe('refused');
-        expect(binding.resolve('missing', { anchorId: 'backup', placement: 'after' }).status).toBe('refused');
+        expect(binding.resolve('owned:work', { anchorId: 'owned:backup', placement: 'after' })).toMatchObject({ status: 'allowed', effect: { actionId: 'connectedServices.pools.reorder', input: { group: group.ref, move: { accountId: 'work', position: { anchorId: 'backup', placement: 'after' } } } } });
+        expect(binding.resolve('owned:work', { anchorId: 'owned:backup', placement: 'before' }).status).toBe('refused');
+        expect(binding.resolve('missing', { anchorId: 'owned:backup', placement: 'after' }).status).toBe('refused');
         expect(binding.getSourceId({ ...workItem, pool: { ...group.ref, groupId: 'other' } })).toBeNull();
         const currentProps = { accounts: ACCOUNTS, serviceLabel: 'Codex', now: NOW, mutations: createMutations() };
         await screen.update(<QualifiedPoolDetailView {...currentProps} group={{ ...group, members: [
             ...group.members, { ref: accountRef('spare'), priority: 150, enabled: true, state: {} },
         ] }} />);
         const latest = screen.root.findByType(EntityFlatReorderList).props.binding;
-        expect(latest.items.map((item: { id: string }) => item.id)).toEqual(['work', 'spare', 'backup']);
-        expect(latest.resolve('work', { anchorId: 'backup', placement: 'after' })).toMatchObject({ status: 'allowed', effect: { input: { move: { accountId: 'work', position: { anchorId: 'backup', placement: 'after' } } } } });
-        await screen.update(<QualifiedPoolDetailView {...currentProps} group={{ ...group, members: group.members.filter(member => member.ref.accountId !== 'backup') }} />);
-        expect(screen.root.findByType(EntityFlatReorderList).props.binding.resolve('work', { anchorId: 'backup', placement: 'after' }).status).toBe('refused');
+        expect(latest.items.map((item: { id: string }) => item.id)).toEqual(['owned:work', 'owned:spare', 'owned:backup']);
+        expect(latest.resolve('owned:work', { anchorId: 'owned:backup', placement: 'after' })).toMatchObject({ status: 'allowed', effect: { input: { move: { accountId: 'work', position: { anchorId: 'backup', placement: 'after' } } } } });
+        await screen.update(<QualifiedPoolDetailView {...currentProps} group={{ ...group, members: group.members.filter(member => !('ref' in member) || member.ref.accountId !== 'backup') }} />);
+        expect(screen.root.findByType(EntityFlatReorderList).props.binding.resolve('owned:work', { anchorId: 'owned:backup', placement: 'after' }).status).toBe('refused');
         expect(patchMember).not.toHaveBeenCalled();
+    });
+
+    it('edits and moves the shared member when its key matches an owned account id', async () => {
+        await act(async () => storage.setState({ profileScope: { serverId: 'home-a', accountId: 'account-a' } }));
+        const teamCredential = { teamId: 'design-team', resourceId: 'shared-one' };
+        const { screen, group } = await renderPoolDetail({
+            members: [
+                { ref: accountRef('work'), priority: 100, enabled: true, state: {} },
+                { teamCredential, memberKey: 'work', priority: 200, enabled: true, state: {} },
+            ],
+        }, { sharedCandidates: [{ teamCredential, title: 'Team subscription', subtitle: 'Design', eligible: true }] });
+        const sharedRow = memberRow(screen, 'team:work');
+        expect(sharedRow).toMatchObject({ title: 'Team subscription', identityLabel: 'Design', active: false, usage: { kind: 'none' } });
+        await act(async () => sharedRow.onMakeActive?.());
+        await act(async () => sharedRow.onEnabledChange?.(false));
+        expect(setActiveAccount).toHaveBeenCalledWith({ group, memberKey: 'work' });
+        expect(patchMember).toHaveBeenCalledWith({ group, memberKey: 'work', enabled: false });
+        const binding = screen.root.findByType(EntityFlatReorderList).props.binding;
+        expect(binding.resolve('team:work', { anchorId: 'owned:work', placement: 'before' })).toMatchObject({
+            status: 'allowed', effect: { input: { move: { member: { memberKey: 'work' }, position: { anchor: { connectedAccountId: 'work' }, placement: 'before' } } } },
+        });
     });
 
     it('disables move-up on the first member and move-down on the last', async () => {
@@ -1006,7 +1040,7 @@ describe('QualifiedPoolDetailView', () => {
     it('Manage members adds the accounts checked in its list', async () => {
         const { screen } = await renderPoolDetail();
         await act(async () => { membersDropdown(screen).props.onOpenChange?.(true); });
-        await act(async () => { membersDropdown(screen).props.onSelect?.('spare'); });
+        await act(async () => { membersDropdown(screen).props.onSelect?.('owned:spare'); });
         await act(async () => { membersDropdown(screen).props.onOpenChange?.(false); });
         await flush();
         expect(addMember).toHaveBeenCalledTimes(1);

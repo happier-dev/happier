@@ -1179,6 +1179,7 @@ export async function startDaemonSessionControlRuntime(
     acquireServiceExportForward?: import('@/deployments/targets/ownServer/ownServerDeploymentHostRuntime').OwnServerDeploymentRuntimeHostInput['acquireServiceExportForward'];
     managedProviderOperationAuthority?: import('../connectedServices/purposeBindings/managedProviderOperationAuthority').ManagedProviderOperationAuthority;
     executeTeamCredentialBrokerAction?: import('../connectedServices/purposeBindings/teamDirectMaterialAdmission').ExecuteTeamCredentialBrokerAction;
+    openTeamCredentialQuotaTunnel?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaTunnelOpen;
     managedProviderAccountAuthority?: import('@/plugins/runtime/providerBindings/runtimeTypes').ManagedProviderInvocationAccountAuthority | null;
     readManagedMachinePolicyCurrent?: Parameters<
       typeof createDaemonManagedMachineActionAdapter
@@ -12037,6 +12038,7 @@ export async function startDaemonSessionControlRuntime(
         }
       : undefined;
   const externalActionExecutionInput: Parameters<typeof createDaemonExternalActionExecution>[0] = {
+    openTeamCredentialQuotaTunnel: params.openTeamCredentialQuotaTunnel,
     resolveTransitionConnectedServiceAdmission: async (credentials, requester, request) => {
       const requesterId = readPreviewAccountIdFromToken(credentials.token);
       const installedAccount = credentials.token === params.credentials.token || (

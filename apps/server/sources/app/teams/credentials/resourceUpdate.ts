@@ -152,16 +152,13 @@ async function applyResourceReplacementInTx(
         resource: NonNullable<Awaited<ReturnType<Tx["teamCredentialResource"]["findUnique"]>>>;
         expectedRevision: number;
         replacement: NonNullable<TeamCredentialResourceUpdateInputV1['replacement']>;
+        quotaVisible: boolean | undefined;
+        authority: Extract<Awaited<ReturnType<typeof resolveTeamCredentialUpdateAuthorityInTx>>, { ok: true }>;
         requestPolicySupport?: TeamCredentialRequestPolicySupportEvidence;
     }>,
 ): Promise<UpdateTeamCredentialResourceResult> {
     const resource = input.resource;
-    const authority = await resolveTeamCredentialUpdateAuthorityInTx(tx, {
-        resource,
-        actorAccountId: input.actorAccountId,
-        authentication: input.authentication,
-    });
-    if (!authority.ok) return authority;
+    const { authority } = input;
     if (resource.revision !== input.expectedRevision) return { ok: false, error: "resource_changed" };
 
     const storedSource = readTeamCredentialSourceBinding(resource.sourceBindingJson);
@@ -424,6 +421,7 @@ async function applyResourceReplacementInTx(
         where: { id: resource.id, revision: input.expectedRevision },
         data: {
             enabled: replacement.enabled,
+            quotaVisible: input.quotaVisible,
             displayName: displayName.serialized,
             sourceBindingJson: JSON.stringify(nextSource),
             disclosureCeiling: JSON.stringify({ ...storedDelivery.data, policy: nextDeliveryPolicy }),
@@ -537,6 +535,19 @@ export async function updateTeamCredentialResourceInTx(
     if (resource.custodianAccountId !== resourceIdentity.custodianAccountId) {
         throw new TransactionReplayRequiredError("transaction-account-audience-changed");
     }
+    const authority = await resolveTeamCredentialUpdateAuthorityInTx(tx, {
+        resource,
+        actorAccountId: input.actorAccountId,
+        authentication: input.authentication,
+    });
+    if (!authority.ok) return authority;
+    if (patch.quotaVisible !== undefined) {
+        if (!authority.isCustodian) return { ok: false, error: "resource_forbidden" };
+        const visibilityAuthority = patch.quotaVisible
+            ? await authority.requireCustodianConsent()
+            : await authority.requireWithdrawal();
+        if (!visibilityAuthority.ok) return visibilityAuthority;
+    }
     if (patch.replacement !== undefined) {
         return applyResourceReplacementInTx(tx, {
             actorAccountId: input.actorAccountId,
@@ -544,15 +555,11 @@ export async function updateTeamCredentialResourceInTx(
             resource,
             expectedRevision: patch.expectedRevision,
             replacement: patch.replacement,
+            quotaVisible: patch.quotaVisible,
+            authority,
             requestPolicySupport: input.requestPolicySupport,
         });
     }
-    const authority = await resolveTeamCredentialUpdateAuthorityInTx(tx, {
-        resource,
-        actorAccountId: input.actorAccountId,
-        authentication: input.authentication,
-    });
-    if (!authority.ok) return authority;
     // A broker Machine is part of the private source binding, and delivery
     // allowance and preference are the custodian's consent. Team managers may
     // administer policy and audience within that allowance, but they neither
@@ -689,17 +696,17 @@ export async function updateTeamCredentialResourceInTx(
     // placement is already stored, and must not be blocked by that placement's
     // Machine having been revoked, replaced or removed: withdrawal is exactly
     // the custodian's recovery when the broker is gone, and `resourceDelete`
-    // already works. Every other patch, and any newly selected placement, is
-    // validated normally.
+    // already works. A visibility change also leaves broker authority alone.
+    // Any newly selected placement is validated normally.
     const keepsStoredPlacement = brokerMachineId === resource.brokerMachineId
         && brokerPoolId === resource.brokerPoolId;
-    const reducesAuthorityOnly = keepsStoredPlacement
+    const keepsBrokerAuthority = keepsStoredPlacement
         && !isWideningDisclosure
         && !(patch.enabled === true && !resource.enabled)
         && sessionUsePolicy === resource.sessionUsePolicy
         && !requestPolicyChanged
-        && (patch.enabled === false || isLoweringDisclosure);
-    if (!reducesAuthorityOnly) {
+        && (patch.enabled === false || isLoweringDisclosure || patch.quotaVisible !== undefined);
+    if (!keepsBrokerAuthority) {
         if (existingBrokerAudience && brokerMachineId === null && brokerPoolId === null) return { ok: false, error: "broker_unavailable" };
         if (!keepsStoredPlacement || existingBrokerAudience) {
             const placement = await validateTeamCredentialBrokerPlacementForSaveInTx(tx, {
@@ -729,6 +736,7 @@ export async function updateTeamCredentialResourceInTx(
     const updated = await tx.teamCredentialResource.updateMany({ where: { id: resource.id, revision: patch.expectedRevision }, data: {
         ...(patch.displayName === undefined ? {} : { displayName: displayName.serialized }),
         ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
+        quotaVisible: patch.quotaVisible,
         disclosureCeiling: JSON.stringify({ ...storedDelivery.data, policy: nextDeliveryPolicy }), sessionUsePolicy,
         requestPolicyJson: nextRequestPolicy === null ? null : JSON.stringify(nextRequestPolicy),
         brokerMachineId, brokerPoolId, revision: nextRevision,

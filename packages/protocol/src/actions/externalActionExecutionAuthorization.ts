@@ -44,6 +44,7 @@ import { ExternalActionRequestEnvelopeSchema, ExternalActionRequestIdV1Schema, E
   projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1,
   projectExternalActionProjectSourceCheckoutEnvelopeIdV1,
   projectExternalActionDiscussionEnvelopeOperandsV1,
+  projectExternalActionTeamQuotaEnvelopeResourceIdV1,
   projectExternalActionTerminalSessionEnvelopeIdV1,
   projectExternalActionContributedActionEnvelopeV1,
   ExternalActionExecutionAuthorizationV1Schema,
@@ -98,6 +99,7 @@ export function isExternalActionAuthorizationBoundToEnvelope(binding: ExternalAc
         || input.envelope.target?.kind === 'machine' && input.envelope.target.machineId === input.machineId)
       && encodeExternalActionResolvedTargetV1(binding.target) === encodeExternalActionResolvedTargetV1(input.envelope.target)
       && (terminalSession !== undefined || binding.requestEnvelopeDigest === computeExternalActionRequestEnvelopeDigestV1(input.envelope))
+      && binding.teamCredentialResourceId === projectExternalActionTeamQuotaEnvelopeResourceIdV1(input)
       && binding.discussionId === discussion.discussionId && sameStrictJsonValue(binding.discussionTask, discussion.discussionTask)
       && (metadataEnvironmentId === undefined || binding.environmentId === metadataEnvironmentId)
       && (input.actionId !== DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1

@@ -1,3 +1,4 @@
+import { PROVIDER_BROKER_QUOTA_READ_PATH_V4, ProviderBrokerQuotaProjectionV4Schema, type ProviderBrokerQuotaProjectionV4 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { parseQualifiedPluginActionId, formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { projectActionFailureCauseV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -9,6 +10,8 @@ import { constants } from 'node:os';
 import { AxiosError } from 'axios';
 import { z } from 'zod/mini';
 import type { ManagedServiceRequest } from '@happier-dev/plugin-sdk/managed-services';
+import type { ProviderContributionV1 } from '@happier-dev/protocol/providers/contributions';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_APPLICATION_HTTP_PATH_V1, TeamCredentialProviderBrokerApplicationCarrierRequestV1Schema } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 
@@ -21,10 +24,11 @@ import type {
 import { PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER, PROVIDER_BROKER_PRIVATE_CLOSE_PATH,
     PROVIDER_BROKER_CLOSE_REQUEST_ID_HEADER } from './providerBrokerPrivateProtocol';
 import { logger } from '@/ui/logger';
+import { tryParseJsonRecord } from '@/utils/tryParseJsonRecord';
 import { isConnectedAccountSourceReconnectRequiredError } from '@/daemon/connectedServices/purposeBindings/sourceHealth';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { ProviderBrokerApplicationPhaseError } from './providerBrokerApplicationFailureContext';
-import { ProviderBrokerApplicationFailureError, isProviderBrokerApplicationControlHeader, providerBrokerApplicationFailureBody, providerBrokerApplicationFailureHeaders, type ProviderBrokerApplicationFailure } from './providerBrokerApplicationFailure';
+import { ProviderBrokerApplicationFailureError, PROVIDER_BROKER_POOL_USAGE_EVENT_HEADER, isProviderBrokerApplicationControlHeader, providerBrokerApplicationFailureBody, providerBrokerApplicationFailureHeaders, type ProviderBrokerApplicationFailure } from './providerBrokerApplicationFailure';
 export { PROVIDER_BROKER_APPLICATION_LIMIT_METRIC_HEADER, PROVIDER_BROKER_APPLICATION_LIMIT_REMAINING_HEADER,
     PROVIDER_BROKER_APPLICATION_LIMIT_RESETS_AT_HEADER } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 export { PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER } from './providerBrokerPrivateProtocol';
@@ -39,7 +43,11 @@ export type ProviderBrokerActionStreamContext = Readonly<{
     authority: SignedProviderBrokerActionRouteGrantV3;
     execute(request: Readonly<{ input: JsonValue; signal: AbortSignal }>): Promise<ActionExecuteResult>;
 }>;
-type ApplicationStreamContext = ProviderBrokerAuthenticatedStreamContext | ProviderBrokerActionStreamContext;
+type ProviderBrokerQuotaStreamContext = Readonly<{
+    kind: 'quota_read';
+    read(signal: AbortSignal): Promise<ProviderBrokerQuotaProjectionV4>;
+}>;
+type ApplicationStreamContext = ProviderBrokerAuthenticatedStreamContext | ProviderBrokerActionStreamContext | ProviderBrokerQuotaStreamContext;
 
 export type StartedProviderBrokerApplicationServer = Readonly<{
     app: FastifyInstance;
@@ -49,6 +57,7 @@ export type StartedProviderBrokerApplicationServer = Readonly<{
         context: ProviderBrokerAuthenticatedStreamContext,
         admissionSignal?: AbortSignal,
     ): Promise<ProviderBrokerApplicationStreamTarget>;
+    createQuotaStreamTarget(context: ProviderBrokerQuotaStreamContext, admissionSignal?: AbortSignal): Promise<ProviderBrokerApplicationStreamTarget>;
     createActionStreamTarget(context: ProviderBrokerActionStreamContext, admissionSignal?: AbortSignal): Promise<ProviderBrokerApplicationStreamTarget>;
     close(): Promise<void>;
 }>;
@@ -64,6 +73,101 @@ const RESPONSE_HOP_BY_HOP_HEADERS = new Set([
     'transfer-encoding',
     'upgrade',
 ]);
+/** Names are normalized by the HTTP writer. A wildcard covers vendor limit IDs. */
+function matchesQuotaHeader(name: string, pattern: string): boolean {
+    const wildcard = pattern.indexOf('*');
+    if (wildcard === -1) return name === pattern;
+    const prefix = pattern.slice(0, wildcard);
+    const suffix = pattern.slice(wildcard + 1);
+    return name.length >= prefix.length + suffix.length && name.startsWith(prefix) && name.endsWith(suffix);
+}
+
+type ProviderQuotaTelemetry = NonNullable<ProviderContributionV1['quotaTelemetry']>;
+
+/** Retain the provider's error type, code and message when removing quota details. */
+function redactQuotaErrorDetails(data: Record<string, unknown>, fields: NonNullable<ProviderQuotaTelemetry['errorFields']>): boolean {
+    const errors = [data, data.error, isRecord(data.body) ? data.body.error : undefined,
+        isRecord(data.response) ? data.response.error : undefined];
+    let changed = false;
+    for (const error of errors) {
+        if (!isRecord(error) || typeof error.type !== 'string' || !Object.hasOwn(fields, error.type)) continue;
+        for (const key of fields[error.type] ?? []) {
+            if (!Object.hasOwn(error, key)) continue;
+            delete error[key];
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+function filterQuotaEvent(frame: string, telemetry: ProviderQuotaTelemetry): string {
+    const { sseEvents, errorFields } = telemetry;
+    const source = frame.replace(/^\uFEFF/u, '');
+    const lines = source.split(/\r\n|[\r\n]/u);
+    let name = '';
+    const data: string[] = [];
+    for (const line of lines) {
+        if (line.startsWith('event:')) name = line.slice(6).replace(/^ /u, '');
+        if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /u, ''));
+    }
+    if (sseEvents?.includes(name)) return '';
+    const json = data.join('\n');
+    // Most events are model output. Decode only a possible quota payload.
+    if (!json.includes('\\') && !sseEvents?.some(type => json.includes(type))
+        && !(errorFields && Object.keys(errorFields).some(type => json.includes(type)))) return frame;
+    const payload = tryParseJsonRecord(json);
+    if (!payload) return frame;
+    if (typeof payload.type === 'string' && sseEvents?.includes(payload.type)) return '';
+    if (!errorFields || !redactQuotaErrorDetails(payload, errorFields)) return frame;
+    let emittedData = false;
+    return source.replace(/^data:[^\r\n]*(\r\n|[\r\n]|$)/gmu, (_line, ending: string) => {
+        if (emittedData) return '';
+        emittedData = true;
+        return `data: ${JSON.stringify(payload)}${ending}`;
+    });
+}
+
+async function* withoutQuotaEvents(chunks: AsyncIterable<Buffer>, telemetry: ProviderQuotaTelemetry): AsyncGenerator<Buffer> {
+    // SSE is UTF-8. Retain the framing of ordinary events, including the
+    // producer's line ending and a leading byte order mark.
+    const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+    const lineEnding = /\r\n|[\r\n]/gu;
+    let pending = '';
+    let lineStart = 0;
+    for await (const chunk of chunks) {
+        pending += decoder.decode(chunk, { stream: true });
+        let frameStart = 0;
+        let ending: RegExpExecArray | null;
+        while ((ending = lineEnding.exec(pending))) {
+            // A CR at the end of a chunk may be the first part of CRLF.
+            if (ending[0] === '\r' && lineEnding.lastIndex === pending.length) break;
+            if (ending.index === lineStart) {
+                const frame = filterQuotaEvent(pending.slice(frameStart, lineEnding.lastIndex), telemetry);
+                if (frame) yield Buffer.from(frame);
+                frameStart = lineEnding.lastIndex;
+            }
+            lineStart = lineEnding.lastIndex;
+        }
+        pending = pending.slice(frameStart);
+        lineStart -= frameStart;
+        lineEnding.lastIndex = pending.endsWith('\r') ? pending.length - 1 : pending.length;
+    }
+    const tail = filterQuotaEvent(pending + decoder.decode(), telemetry);
+    if (tail) yield Buffer.from(tail);
+}
+
+async function* withoutQuotaErrorFields(
+    chunks: AsyncIterable<Buffer>,
+    fields: NonNullable<ProviderQuotaTelemetry['errorFields']>,
+): AsyncGenerator<Buffer> {
+    const bytes: Buffer[] = [];
+    for await (const chunk of chunks) bytes.push(chunk);
+    const raw = Buffer.concat(bytes);
+    const payload = tryParseJsonRecord(raw.toString('utf8'));
+    if (payload && redactQuotaErrorDetails(payload, fields)) yield Buffer.from(JSON.stringify(payload));
+    else if (raw.length) yield raw;
+}
+
 const closeRequestIdSchema = z.uuid();
 // These are diagnostic classifications, never arbitrary error properties:
 // Provider exceptions can contain credentials even in their name/code fields.
@@ -141,7 +245,7 @@ export async function startProviderBrokerApplicationServer(input: Readonly<{
         const remotePort = request.raw.socket.remotePort;
         const context = remotePort === undefined ? undefined : contextsByRemotePort.get(remotePort);
         if (!context || context.kind === 'external' || context.kind === 'action_operation'
-            || context.kind === 'automation_event_watcher') return { applicationRequestId: request.id };
+            || context.kind === 'quota_read' || context.kind === 'automation_event_watcher') return { applicationRequestId: request.id };
         const consumer = context.authority.payload.consumer;
         const grantId = closeRequestIdSchema.safeParse(context.authority.payload.grantId);
         return { applicationRequestId: request.id,
@@ -195,9 +299,17 @@ export async function startProviderBrokerApplicationServer(input: Readonly<{
                 response,
                 // Only the private stream has a recipient Session to attribute
                 // the refusal to; the external carrier answers an API key.
-                context && context.kind !== 'external' && context.kind !== 'account_connection'
-                    ? context.authority.payload.resourceId : undefined,
+                context?.kind === undefined || context.kind === 'private'
+                    ? context?.authority.payload.poolRequest?.resourceId ?? context?.authority.payload.resourceId
+                    : context.kind === 'automation_event_watcher' ? context.authority.payload.resourceId : undefined,
             );
+        }
+        if (response.poolUsageEventId) {
+            if (!context || (context.kind !== undefined && context.kind !== 'private')
+                || !context.authority.payload.connectedPool) {
+                return writeProviderBrokerApplicationFailure(reply, { ok: false, reasonCode: 'transport_identity_mismatch' });
+            }
+            return reply.header(PROVIDER_BROKER_POOL_USAGE_EVENT_HEADER, response.poolUsageEventId).code(204).send();
         }
         const recordResponseFailure = (outcome: 'failed' | 'cancelled', responseBytes: number): void => {
             try {
@@ -207,10 +319,18 @@ export async function startProviderBrokerApplicationServer(input: Readonly<{
                 });
             } catch { /* File diagnostics cannot affect forwarding or cleanup. */ }
         };
+        const quotaTelemetry = response.hiddenQuotaTelemetry;
+        let mediaType: string | undefined;
         for (const [name, value] of Object.entries(response.response.headers)) {
             const normalizedName = name.toLowerCase();
             if (!RESPONSE_HOP_BY_HOP_HEADERS.has(normalizedName)
-                && !isProviderBrokerApplicationControlHeader(normalizedName)) reply.header(name, value);
+                && !isProviderBrokerApplicationControlHeader(normalizedName)
+                && !quotaTelemetry?.headers?.some(pattern => matchesQuotaHeader(normalizedName, pattern))) {
+                reply.header(name, value);
+            }
+            if (quotaTelemetry && normalizedName === 'content-type') {
+                mediaType = value.split(';', 1)[0]?.trim().toLowerCase();
+            }
         }
         reply.code(response.response.status);
         if (!response.response.body) {
@@ -227,7 +347,7 @@ export async function startProviderBrokerApplicationServer(input: Readonly<{
         };
         reply.raw.once('close', cancelBody);
         requestSignal.addEventListener('abort', cancelBody, { once: true });
-        return reply.send(Readable.from((async function* () {
+        const chunks = (async function* () {
             let completed = false;
             let responseBytes = 0;
             try {
@@ -249,8 +369,36 @@ export async function startProviderBrokerApplicationServer(input: Readonly<{
                 if (!completed) await reader.cancel().catch(() => undefined);
                 reader.releaseLock();
             }
-        })()));
+        })();
+        if (mediaType === 'text/event-stream' && (quotaTelemetry?.sseEvents?.length || quotaTelemetry?.errorFields)) {
+            return reply.send(Readable.from(withoutQuotaEvents(chunks, quotaTelemetry)));
+        }
+        if (response.response.status >= 400 && quotaTelemetry?.errorFields
+            && (mediaType === 'application/json' || mediaType?.endsWith('+json'))) {
+            return reply.send(Readable.from(withoutQuotaErrorFields(chunks, quotaTelemetry.errorFields)));
+        }
+        return reply.send(Readable.from(chunks));
     };
+
+    app.post(PROVIDER_BROKER_QUOTA_READ_PATH_V4, async (request, reply) => {
+        reply.header('Cache-Control', 'no-store');
+        const remotePort = request.raw.socket.remotePort;
+        const context = remotePort === undefined ? undefined : contextsByRemotePort.get(remotePort);
+        if (!context || context.kind !== 'quota_read') return reply.code(403).send({ ok: false, reasonCode: 'resource_forbidden' });
+        contextsByRemotePort.delete(remotePort!);
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        request.raw.once('aborted', abort);
+        reply.raw.once('close', abort);
+        try {
+            const result = await context.read(controller.signal);
+            controller.signal.throwIfAborted();
+            return reply.send(ProviderBrokerQuotaProjectionV4Schema.parse(result));
+        } finally {
+            request.raw.off('aborted', abort);
+            reply.raw.off('close', abort);
+        }
+    });
 
     app.post(PROVIDER_BROKER_ACTION_EXECUTE_PATH_V3, async (request, reply) => {
         const remotePort = request.raw.socket.remotePort;
@@ -334,7 +482,7 @@ export async function startProviderBrokerApplicationServer(input: Readonly<{
                 const localConsumer = !context ? input.localConsumer : undefined;
                 // Private model and watcher streams share this authenticated
                 // HTTP application ingress.
-                const streamContext = context && context.kind !== 'external' && context.kind !== 'action_operation'
+                const streamContext = context && context.kind !== 'external' && context.kind !== 'action_operation' && context.kind !== 'quota_read'
                     ? context : undefined;
                 if (localConsumer ? !localConsumer.authorize(headers) : !streamContext) {
                     return reply.code(403).send();
@@ -436,6 +584,7 @@ export async function startProviderBrokerApplicationServer(input: Readonly<{
         ...(input.localConsumer ? { localConsumerEndpointUrl: `http://127.0.0.1:${loopbackPort(app)}` } : {}),
         createStreamTarget,
         createActionStreamTarget: createStreamTarget,
+        createQuotaStreamTarget: createStreamTarget,
         close: async () => {
             await Promise.all([...proxies].map(async (proxy) => await proxy.close()));
             await Promise.all([...streamLifetimes].map(async (lifetime) => await lifetime.close()));

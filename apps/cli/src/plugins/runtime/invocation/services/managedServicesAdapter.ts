@@ -131,6 +131,7 @@ export type ManagedProviderEndpointPath = Readonly<{
  * one owner instead of a second transport with its own rules.
  */
 export type ManagedProviderEndpointHttpAccess = Readonly<{
+    readonly quotaTelemetry?: import('@happier-dev/protocol/providers/contributions').ProviderContributionV1['quotaTelemetry'];
     endpointUrl(endpointTemplateId: string): string | null;
     request(
         request: ManagedServiceRequest,

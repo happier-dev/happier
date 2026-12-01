@@ -123,7 +123,7 @@ export function projectConnectedPoolSourceResolution(
         return { status: "unavailable", reason: "source_changed" };
     }
     const enabled = current.members.filter(member => member.enabled);
-    const exporting = enabled.filter(member => (
+    const exporting = enabled.filter(member => "account" in member).filter(member => (
         member.credentialRevision !== null
         && member.directExportContract !== null
         && member.contributionContractVersion !== null
@@ -134,7 +134,8 @@ export function projectConnectedPoolSourceResolution(
         : supported === enabled.length ? "supported" : "mixed";
     return {
         status: "current",
-        ...(current.members.some(member => member.enabled && member.account.accountId === current.activeConnectedAccountId && member.status === "needs_reauth")
+        ...(current.members.some(member => member.enabled && "account" in member
+            && member.account.accountId === current.activeConnectedAccountId && member.status === "needs_reauth")
             ? { authenticationFailure: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired } : {}),
         directExportSupport,
         ...(exporting.length > 0 && exporting.every(member => member.directExportFailure !== undefined)

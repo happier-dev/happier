@@ -10,7 +10,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import tweetnacl from 'tweetnacl';
 import { evaluateTeamCredentialRequestPolicyV1 } from './requestPolicyV1';
-import { PROVIDER_BROKER_ENDPOINT_PATH_HEADER } from './providerBrokerPrivateProtocol';
+import { PROVIDER_BROKER_ENDPOINT_PATH_HEADER, PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH } from './providerBrokerPrivateProtocol';
 import type { PluginApi } from '@happier-dev/plugin-sdk';
 import { TeamCredentialDirectMaterialPayloadV1Schema, type TeamCredentialProviderModelCatalogEntryV1 } from '@happier-dev/protocol/teams';
 import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderSettingsV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
@@ -152,6 +152,93 @@ describe('Session Team credential Provider binding', () => {
       expect(opened.environmentOverlay).toContainEqual({ name: 'BROKER_AUTHORITY', value: 'c'.repeat(64), source: 'provider' });
       expect(opened.additionalRedactionValues).toContain('c'.repeat(64));
     } finally { await opened.cleanup(); }
+  });
+
+  it.each(['session', 'execution_run'] as const)('uses the admitted requester at the borrowed broker after rotating a %s pool', async kind => {
+    vi.unstubAllGlobals();
+    const consumer = kind === 'session' ? authority.payload.consumer
+      : { kind: 'execution_run' as const, executionRunId: 'detached-run' };
+    const pool = { ...authority, payload: { ...authority.payload, consumer, connectedPool: true as const,
+      ...(kind === 'execution_run' ? { executionRunOccurrenceId: 'run-occurrence' } : {}) } };
+    const poolMachine = { custodianAccountId: 'account-2', brokerMachineId: 'broker-1',
+      endpointId: 'b'.repeat(64), endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } };
+    const upstreamMachine = { custodianAccountId: 'upstream-owner', brokerMachineId: 'upstream-broker',
+      endpointId: 'd'.repeat(64), endpointRevision: 1, endpoint: { endpointId: 'd'.repeat(64) } };
+    const disposition = { borrowed: false, allowed: false };
+    const observations: string[] = [];
+    const poolReceipt = 'opaque-admitted-request';
+    const poolServer = createServer((request, response) => {
+      if (request.url === PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH) {
+        return response.writeHead(204, { [PROVIDER_BROKER_ENDPOINT_PATH_HEADER]: '/v1' }).end();
+      }
+      if (!disposition.borrowed) {
+        return response.writeHead(200).end('owned output');
+      }
+      response.writeHead(204, { 'x-happier-provider-broker-pool-usage-event': poolReceipt }).end();
+    });
+    const upstreamServer = createServer((request, response) => {
+      expect(request.url).toBe('/v1/responses');
+      expect(request.headers.authorization).toBeUndefined();
+      observations.push('provider');
+      response.writeHead(200).end('borrowed output');
+    });
+    for (const server of [poolServer, upstreamServer]) {
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      onTestFinished(() => new Promise<void>(resolve => { server.close(() => resolve()); }));
+    }
+    const worker = await openExactSessionTeamCredentialProviderBinding({
+      consumer, machineId: 'worker-1', agentId: 'codex',
+      selection: { ...row.selection, descriptor: row.descriptor, application: row.application,
+        sourceRevision: row.sourceRevision, sourceFacts: row.sourceFacts, brokerMachineId: 'broker-1' },
+      lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeBrokerAuthoritySpawnEnv },
+        'openai-responses', 'authorization'),
+      materializationBaseDir: '/tmp/happier-team-borrowed-pool', signal: new AbortController().signal,
+      async openBroker(request) {
+        if (!request.poolMember) return { ok: true, authority: pool, target: poolMachine };
+        expect(request.poolMember).toEqual({ authority: pool, usageEventId: poolReceipt });
+        expect(request.consumer).toEqual(consumer);
+        expect(request.initiatorMachineId).toBe('worker-1');
+        observations.push(`Home:${pool.payload.initiator.accountId}`);
+        if (!disposition.allowed) return { ok: false, reasonCode: 'access_removed' };
+        const upstream = { ...pool, payload: {
+          ...authority.payload, consumer, teamId: 'upstream-team', resourceId: 'upstream-resource',
+          ...('executionRunOccurrenceId' in pool.payload ? { executionRunOccurrenceId: pool.payload.executionRunOccurrenceId } : {}),
+          target: { custodianAccountId: upstreamMachine.custodianAccountId,
+            machineId: upstreamMachine.brokerMachineId, endpointId: upstreamMachine.endpointId },
+          poolRequest: { resourceId: pool.payload.resourceId, usageEventId: poolReceipt, modelId: 'gpt-5', turnId: null },
+        } };
+        return { ok: true, authority: upstream, target: upstreamMachine };
+      },
+      async openTunnel({ brokerOpen }) {
+        const upstream = brokerOpen.target.brokerMachineId === 'upstream-broker';
+        if (upstream) observations.push(`carrier:${brokerOpen.authority.payload.initiator.accountId}`);
+        const address = (upstream ? upstreamServer : poolServer).address();
+        if (!address || typeof address === 'string') throw new Error('test broker is not listening');
+        return { localPort: address.port, localCapability: 'carrier-capability', observedPath: 'direct',
+          retire: async () => {}, close: async () => {} };
+      },
+    });
+    const agentCredential = worker.environmentOverlay.find(entry => entry.name === 'BROKER_AUTHORITY')?.value;
+    const endpointUrl = worker.providerBinding.upstream.normalizedUrl;
+    const send = async () => await fetch(`${endpointUrl}/responses`, {
+      method: 'POST', headers: { authorization: `Bearer ${agentCredential}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'gpt-5', input: 'hello' }),
+    });
+    try {
+      expect(await (await send()).text()).toBe('owned output');
+      disposition.borrowed = true;
+      const denial = await send();
+      expect(denial.status).toBe(403);
+      expect(denial.headers.get(PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER)).toBe('access_removed');
+      expect(denial.headers.get('x-happier-provider-broker-pool-usage-event')).toBeNull();
+      const body = await denial.text();
+      expect(body).not.toMatch(/upstream-(resource|team|owner)/u);
+      expect(observations).toEqual(['Home:account-1']);
+      disposition.allowed = true;
+      expect(await (await send()).text()).toBe('borrowed output');
+      expect(observations).toEqual(['Home:account-1', 'Home:account-1', 'carrier:account-1', 'provider']);
+    } finally { await worker.cleanup(); }
   });
 
   it('materializes the broker path at the placed Agent endpoint and releases that exposure with the binding', async () => {

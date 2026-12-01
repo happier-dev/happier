@@ -30,6 +30,7 @@ export async function resolveTeamCredentialBrokerRequestPolicy(input: Readonly<{
   const { resolver: catalog, sourceCatalog } = read;
   return {
     ...observation, sourceRevision: catalog.sourceRevision, application: input.authority.application,
+    ...(sourceCatalog.borrowedEndpointUrl ? { borrowedEndpointUrl: sourceCatalog.borrowedEndpointUrl } : {}),
     ...(input.authorizedResource && observation.source.kind !== 'provider_connection' ? { sourceCatalog } : {}),
     modelCatalog: { models: catalog.rows.map(row => ({ id: row.descriptor.id,
       ...(row.descriptor.name === undefined ? {} : { name: row.descriptor.name }) })),

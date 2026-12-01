@@ -800,6 +800,7 @@ source, with rendered and real-model acceptance owned by the editor UI boundary.
 - credential requirements and permitted transports;
 - static and/or probed model catalog declarations;
 - optional usage sources and their separate billing-credential requirements;
+- optional `quotaTelemetry` declarations for provider response headers, SSE events and typed error fields that disclose quota or rate-limit information;
 - compatibility capabilities and explicit overrides;
 - safe local-process detection descriptors for local providers;
 - optional legacy-profile migration descriptors.
@@ -2664,6 +2665,14 @@ separate Remove from pool action on account details remains available.
 
 ### Team credential resources (development only)
 
+A pool can contain an owned Connected Account or an exact brokered Team share.
+Sharing a mixed pool uses its existing Team credential resource. If the pool
+selects a borrowed member, the worker opens the upstream share as the actual
+Session or Run requester. That share owns the request admission, limit and usage
+attribution. A requester with access only to the pool receives the upstream
+refusal while the borrowed member is active.
+
+
 Current 0.3 development source contains the protocol, server routes, and UI foundations for
 sharing an existing Connected Account, Connected Service Pool, or Provider Connection as a
 Team credential resource. Provider Connection sharing requires an external deployment.
@@ -2681,6 +2690,14 @@ second credential store. In the credential editor, choose a computer to see
 the Provider Connections its daemon can offer. The editor keeps the Home's
 other computers available for selection and uses the chosen offer's exact
 Machine when reading its model catalog.
+
+The custodian controls whether recipients can see quota for a Team resource. A change
+applies at the next brokered inference request, including requests made with a Team
+external API key. Home returns the disclosure decision with admission. The broker uses
+that decision and the source provider's `quotaTelemetry` declaration to filter response
+metadata while forwarding inference output. A shared pool can expose its aggregate
+quota when the custodian allows it. Brokered inference through a shared pool always
+withholds quota for its individual sources.
 
 For a brokered Team model, pass the current entitled catalog row's
 `selection` as the Run's top-level `teamCredentialModel` and omit

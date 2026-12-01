@@ -1,0 +1,259 @@
+import type { TeamCredentialQuotaReadResult } from '../providers/brokerRouteGrantV1.js';
+import type { ConnectedServiceQuotaMeterV1 } from './connectedServiceSchemas.js';
+import { isConnectedServiceQuotaCreditMeter } from './connectedServiceQuotaLimitSelection.js';
+import { readConnectedServiceLimitCategoryV1 } from './connectedServiceLimitCategory.js';
+import { resolveConnectedServiceQuotaMeterLabel } from './connectedServiceQuotaMeterLabel.js';
+
+export type QuotaUtilizationMeterLike = Readonly<{
+  status?: 'ok' | 'unavailable' | 'estimated';
+  used: number | null;
+  limit: number | null;
+  utilizationPct: number | null;
+  usedPct?: number | null;
+  remainingPct?: number | null;
+}>;
+
+/** Compare only windows with a measurable remaining fraction, keeping source order for ties. */
+export function selectLeastRemainingQuotaMeter<T>(
+    meters: Iterable<T>,
+    readRemainingPct: (meter: T) => number | null,
+): { meter: T; remainingPct: number } | null {
+    let selected: { meter: T; remainingPct: number } | null = null;
+    for (const meter of meters) {
+        const remainingPct = readRemainingPct(meter);
+        if (remainingPct !== null && (!selected || remainingPct < selected.remainingPct)) {
+            selected = { meter, remainingPct };
+        }
+    }
+    return selected;
+}
+
+export function clampQuotaPct(value: number): number {
+  return Math.max(0, Math.min(100, value));
+}
+
+export function deriveQuotaUtilizationPct(meter: QuotaUtilizationMeterLike): number | null {
+  if (meter.status === 'unavailable') return null;
+  if (typeof meter.utilizationPct === 'number' && Number.isFinite(meter.utilizationPct)) {
+    return clampQuotaPct(meter.utilizationPct);
+  }
+
+  if (typeof meter.usedPct === 'number' && Number.isFinite(meter.usedPct)) {
+    return clampQuotaPct(meter.usedPct);
+  }
+
+  if (typeof meter.remainingPct === 'number' && Number.isFinite(meter.remainingPct)) {
+    return clampQuotaPct(100 - meter.remainingPct);
+  }
+
+  if (
+    typeof meter.used === 'number' &&
+    typeof meter.limit === 'number' &&
+    Number.isFinite(meter.used) &&
+    Number.isFinite(meter.limit) &&
+    meter.limit > 0
+  ) {
+    return clampQuotaPct((meter.used / meter.limit) * 100);
+  }
+
+  return null;
+}
+
+/** Unavailable observations retain their reset/source facts, but assert no numeric usage. */
+export function deriveQuotaMeterValues(meter: QuotaUtilizationMeterLike): Readonly<{
+  usedPct: number | null;
+  remainingPct: number | null;
+  used: number | null;
+  limit: number | null;
+}> {
+  const available = meter.status !== 'unavailable';
+  const usedPct = deriveQuotaUtilizationPct(meter);
+  const remainingPct = !available ? null
+    : typeof meter.remainingPct === 'number' && Number.isFinite(meter.remainingPct)
+    ? clampQuotaPct(meter.remainingPct)
+    : usedPct === null ? null : clampQuotaPct(100 - usedPct);
+  return { usedPct, remainingPct, used: available ? meter.used : null, limit: available ? meter.limit : null };
+}
+
+function readRecord(value: unknown): Record<string, unknown> | null {
+    return value && typeof value === 'object' && !Array.isArray(value)
+        ? value as Record<string, unknown>
+        : null;
+}
+
+function readMetadataString(meter: ConnectedServiceQuotaMeterV1, key: string): string | null {
+    const topLevel = readRecord(meter)?.[key];
+    if (typeof topLevel === 'string') return topLevel;
+    const details = readRecord(meter.details);
+    const detailValue = details?.[key];
+    return typeof detailValue === 'string' ? detailValue : null;
+}
+
+export function readConnectedServiceQuotaMeterLimitCategory(meter: ConnectedServiceQuotaMeterV1): ReturnType<typeof readConnectedServiceLimitCategoryV1> {
+    return readConnectedServiceLimitCategoryV1(
+        readMetadataString(meter, 'limitCategory')
+        ?? readMetadataString(meter, 'category')
+        ?? readMetadataString(meter, 'stateFamily'),
+    );
+}
+
+export function isConnectedServiceQuotaMeterPercentRankable(meter: ConnectedServiceQuotaMeterV1): boolean {
+    if (meter.status === 'unavailable' || isConnectedServiceQuotaCreditMeter(meter)) return false;
+
+    const category = readConnectedServiceQuotaMeterLimitCategory(meter);
+    if (category && !['usage_limit', 'rate_limit'].includes(category)) {
+        return false;
+    }
+
+    const confidence = readMetadataString(meter, 'confidence')
+        ?? readMetadataString(meter, 'evidenceConfidence')
+        ?? readMetadataString(meter, 'sourceConfidence');
+    if (confidence && !['exact', 'derived', 'estimated', 'high', 'medium', 'reliable', 'confirmed'].includes(confidence)) {
+        return false;
+    }
+
+    const reliability = readMetadataString(meter, 'reliability');
+    if (reliability && !['reliable', 'confirmed'].includes(reliability)) {
+        return false;
+    }
+
+    return deriveQuotaUtilizationPct(meter) !== null;
+}
+
+type ConnectedServiceQuotaComparableFamily = Readonly<{
+    key: string;
+    category: 'usage_limit' | 'rate_limit';
+}>;
+
+function resolveComparableFamily(meter: ConnectedServiceQuotaMeterV1): ConnectedServiceQuotaComparableFamily | null {
+    const categoryRaw = readConnectedServiceQuotaMeterLimitCategory(meter) ?? 'usage_limit';
+    if (categoryRaw !== 'usage_limit' && categoryRaw !== 'rate_limit') return null;
+
+    const unit = typeof meter.unit === 'string' && meter.unit.trim().length > 0 ? meter.unit.trim() : 'unknown';
+    const familyId = readMetadataString(meter, 'quotaFamily')
+        ?? readMetadataString(meter, 'limitFamily')
+        ?? readMetadataString(meter, 'family')
+        ?? readMetadataString(meter, 'providerLimitFamily')
+        ?? '';
+    return {
+        category: categoryRaw,
+        key: `${categoryRaw}:${unit}:${familyId}`,
+    };
+}
+
+export function selectComparableConnectedServiceQuotaMeters(
+    meters: ReadonlyArray<ConnectedServiceQuotaMeterV1>,
+): ConnectedServiceQuotaMeterV1[] {
+    const rankable = meters.filter(isConnectedServiceQuotaMeterPercentRankable);
+    const groups = new Map<string, {
+        category: 'usage_limit' | 'rate_limit';
+        firstIndex: number;
+        meters: ConnectedServiceQuotaMeterV1[];
+    }>();
+
+    rankable.forEach((meter, index) => {
+        const family = resolveComparableFamily(meter);
+        if (!family) return;
+        const existing = groups.get(family.key);
+        if (existing) {
+            existing.meters.push(meter);
+        } else {
+            groups.set(family.key, {
+                category: family.category,
+                firstIndex: index,
+                meters: [meter],
+            });
+        }
+    });
+
+    const orderedGroups = Array.from(groups.values()).sort((a, b) => {
+        if (a.category !== b.category) return a.category === 'usage_limit' ? -1 : 1;
+        if (a.meters.length !== b.meters.length) return b.meters.length - a.meters.length;
+        return a.firstIndex - b.firstIndex;
+    });
+    return orderedGroups[0]?.meters ?? [];
+}
+
+
+export type ComparableQuotaReading = Readonly<{
+    meterId: string;
+    label: string;
+    windowDurationMs: number | null;
+    remainingPct: number;
+    resetsAt: number | null;
+    exhausted: boolean;
+    estimated: boolean;
+    status: ConnectedServiceQuotaMeterV1['status'];
+}>;
+
+export function readComparableQuota(meters: readonly ConnectedServiceQuotaMeterV1[], nowMs: number): ComparableQuotaReading[] {
+    const comparable = selectComparableConnectedServiceQuotaMeters(meters);
+    return comparable.flatMap(({ meterId }) => {
+        const meter = comparable.find(candidate => candidate.meterId === meterId);
+        if (!meter) return [];
+        const remainingPct = deriveQuotaMeterValues(meter).remainingPct;
+        if (remainingPct === null) return [];
+        const resetsAt = meter.resetsAt ?? null;
+        const resetPassed = resetsAt !== null && resetsAt <= nowMs;
+        return [{
+            meterId,
+            label: resolveConnectedServiceQuotaMeterLabel(meterId, meter.label),
+            windowDurationMs: meter.windowDurationMs ?? null,
+            remainingPct,
+            resetsAt: resetPassed ? null : resetsAt,
+            exhausted: !resetPassed && (remainingPct <= 0 || meter.isExhausted === true),
+            estimated: meter.status === 'estimated',
+            status: meter.status,
+        }];
+    });
+}
+
+type QuotaWindow = Pick<ComparableQuotaReading, 'meterId' | 'label' | 'windowDurationMs' | 'remainingPct' | 'resetsAt'>;
+export type ComparableQuotaContribution = QuotaWindow & Readonly<{ observations: number }>;
+
+export function mergeComparableQuotaWindows(
+    readings: Iterable<QuotaWindow & Readonly<{ observations?: number; estimated?: boolean }>>,
+) {
+    const windows = new Map<string, QuotaWindow & { sum: number; observations: number; estimated: boolean }>();
+    for (const reading of readings) {
+        const { meterId, label, windowDurationMs, remainingPct, resetsAt } = reading;
+        const key = JSON.stringify([meterId, label, windowDurationMs]);
+        const observations = reading.observations ?? 1;
+        const old = windows.get(key);
+        if (!old) {
+            windows.set(key, { meterId, label, windowDurationMs, remainingPct, resetsAt,
+                sum: remainingPct * observations, observations, estimated: reading.estimated === true });
+            continue;
+        }
+        windows.set(key, {
+            ...old,
+            sum: old.sum + remainingPct * observations,
+            observations: old.observations + observations,
+            resetsAt: resetsAt !== null && (old.resetsAt === null || resetsAt < old.resetsAt) ? resetsAt : old.resetsAt,
+            estimated: old.estimated || reading.estimated === true,
+        });
+    }
+    return Array.from(windows, ([key, { sum, ...window }]) => ({
+        ...window,
+        key,
+        remainingPct: sum / window.observations,
+    }));
+}
+
+export function projectComparableQuotaContribution(
+    metersByAccount: readonly (readonly ConnectedServiceQuotaMeterV1[])[],
+    nowMs: number,
+): ComparableQuotaContribution[] {
+    return mergeComparableQuotaWindows(metersByAccount.flatMap(meters => readComparableQuota(meters, nowMs)))
+        .map(({ key: _key, estimated: _estimated, ...window }) => window);
+}
+
+export function projectTeamCredentialQuotaReadResult(
+    contributions: readonly ComparableQuotaContribution[],
+): TeamCredentialQuotaReadResult {
+    const windows = mergeComparableQuotaWindows(contributions)
+        .map(({ key: _key, observations: _observations, estimated: _estimated, ...window }) => ({
+            ...window, remainingPct: Math.round(window.remainingPct),
+        }));
+    return windows.length === 0 ? { ok: false, reasonCode: 'quota_unavailable' } : { ok: true, windows };
+}

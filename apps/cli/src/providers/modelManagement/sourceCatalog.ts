@@ -32,6 +32,7 @@ export function createProviderSourceCatalogRevision(input: Readonly<{
 export type ProviderSourceModelCatalog = Readonly<{
   application: ProviderBrokerSourceApplicationBindingV1;
   sourceRevision: string;
+  borrowedEndpointUrl?: string;
   rows: readonly (Omit<DaemonProviderModelProjectionRowV1, 'ref' | 'application' | 'nativeSource' | 'descriptor'> & Readonly<{
     descriptor: ProviderModelDescriptorV1;
     application: ProviderBrokerSourceApplicationBindingV1;

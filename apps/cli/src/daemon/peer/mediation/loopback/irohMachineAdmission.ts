@@ -1,4 +1,4 @@
-import { verifyProviderBrokerActionRouteGrantV3 } from '../verifyProviderBrokerRouteGrantV1';
+import { verifyProviderBrokerActionRouteGrantV3, verifyProviderBrokerQuotaRouteGrantV4 } from '../verifyProviderBrokerRouteGrantV1';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { IrohEndpointIdV1Schema } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import { IrohMachineHandshakeV1Schema } from '@happier-dev/protocol/connectivity/iroh/machineHandshakeV1';
@@ -251,7 +251,12 @@ export function registerPeerMediationIrohMachineAdmissionRoute(
         // callback's decision: an expired authority may still open a stream
         // that can only release the exact claim it already holds (L10/04
         // §5.6, L10/11 A3), which cannot be told apart before the request.
-        const verification = providerHandshake.v === 3 ? verifyProviderBrokerActionRouteGrantV3({
+        const verification = providerHandshake.v === 4 ? verifyProviderBrokerQuotaRouteGrantV4({
+          authority: providerHandshake.authority,
+          trustRoots: options.admission.resolveTrustRoots?.() ?? options.trustRoots,
+          nowMs: options.nowMs(),
+          authenticatedRemoteEndpointId,
+        }) : providerHandshake.v === 3 ? verifyProviderBrokerActionRouteGrantV3({
           authority: providerHandshake.authority,
           trustRoots: options.admission.resolveTrustRoots?.() ?? options.trustRoots,
           nowMs: options.nowMs(),

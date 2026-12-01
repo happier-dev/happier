@@ -1,3 +1,4 @@
+import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { createCliPrivateLabelActionOpener, deriveCliPrivateLabelAccountKey, openCliMachinePoolPrivateView, prepareCliPrivateLabels } from '@/api/privateLabels';
 import { USAGE_HISTORY_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { readRequesterAccountActionTransportContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -882,7 +883,7 @@ export function createAccountServerActionDeps(input: Readonly<{
                     : { status: value.code === 'unsupported' ? 'unsupported' : 'unknown', machineId, errorCode: value.code };
                 } catch { selection = { status: 'unknown', machineId, errorCode: 'pool_selection_unavailable' }; }
               }
-              return { group: group.ref, memberAccountIds: group.members.map(member => member.connectedAccountId),
+              return { group: group.ref, memberAccountIds: group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map(member => member.connectedAccountId),
                 activeAccountId: group.activeConnectedAccountId, selection };
             })),
           })));

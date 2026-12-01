@@ -191,6 +191,7 @@ export const TeamCredentialExternalProviderAdmissionResponseV1Schema = lazyZodSc
     }),
     usageEventId: z.nullable(ExternalProviderIdentityV1Schema),
     terminalRequestId: z.nullable(ExternalProviderIdentityV1Schema),
+    quotaVisible: z.boolean(),
   }),
   z.strictObject({
     ok: z.literal(false),

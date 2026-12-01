@@ -212,6 +212,11 @@ export function createUiConnectedServiceAction(account: LazyActionAccountContext
                         ...(signal ? { signal } : {}),
                     });
                 },
+                readTeamCredentialQuota: async input => {
+                    const { readTeamCredentialQuotaForUi } = await import('./readTeamCredentialQuotaForUi');
+                    return await withActionAccountRequestSignal(account, signal, ownedSignal =>
+                        readTeamCredentialQuotaForUi(account, input, ownedSignal));
+                },
                 readQuota: async input => {
                     const { getProviderAccountUsageQuota } = await import('@/sync/api/account/apiProviderAccountUsage');
                     assertCurrent();

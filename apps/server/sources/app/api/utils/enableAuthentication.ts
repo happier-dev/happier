@@ -199,7 +199,7 @@ export function enableAuthentication(app: Fastify) {
                 && isExternalActionSessionRoutePurposeAllowed(request, effectActionId)
                 ? readRestrictedCredentialRouteSessionIds(request, sessionBinding) : [];
             if (routeSessionIds === null
-                && (request.routeOptions?.url !== PROVIDER_BROKER_OPEN_HTTP_PATH_V1 || request.body?.v !== 3)) {
+                && (request.routeOptions?.url !== PROVIDER_BROKER_OPEN_HTTP_PATH_V1 || request.body?.v !== 3 && request.body?.v !== 4)) {
                 return refuseExecution('verification_purpose');
             }
             const [routeSessionId, ...additionalSessionIds] = routeSessionIds ?? [];
@@ -246,8 +246,8 @@ export function enableAuthentication(app: Fastify) {
                 })
                 : await verifyExternalActionDomainExecutionRequest({ ...proof, resolveCurrentSessionMachine: app.resolveCurrentSessionMachine });
             if (!verified) return refuseExecution();
-            // A sessionless V3 Open must carry the verifier's finite Action admission.
-            if (routeSessionIds === null && !verified.actionBrokerAdmission) {
+            // A sessionless broker open carries its exact verifier-owned admission.
+            if (routeSessionIds === null && !verified.actionBrokerAdmission && !verified.quotaBrokerAdmission) {
                 return refuseExecution('verification_purpose');
             }
             if (verified.currentnessResponse?.nativePurpose && !verified.machineNpmProfileAdmission) {
@@ -287,6 +287,7 @@ export function enableAuthentication(app: Fastify) {
             request.externalActionPlatformMaterialAdmission = verified.acceptedDeploymentReceipt?.platformMaterial;
             request.externalActionActionMaterialAdmission = verified.actionMaterialAdmission;
             request.externalActionActionBrokerAdmission = verified.actionBrokerAdmission;
+            request.externalActionQuotaBrokerAdmission = verified.quotaBrokerAdmission;
             request.externalActionRegistryAppUpdateRead = verified.registryAppUpdateRead;
             request.externalActionDeploymentSourceRead = verified.deploymentPreparationSourceRead;
             const reviewedEnvironmentId = verified.createPreparationAdmission?.child?.environmentId

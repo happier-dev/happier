@@ -156,6 +156,7 @@ export async function openDaemonSessionTeamCredentialProviderBinding(input: Bind
         lease, materializationBaseDir: join(dependencies.happyHomeDir, 'providers', 'materialized'),
         signal: input.signal,
         ...(input.exposeEndpoint ? { exposeEndpoint: input.exposeEndpoint } : {}),
+        ...(input.beginBrokerRequest ? { beginBrokerRequest: input.beginBrokerRequest } : {}),
         readCatalog: (signal, application) => observePhase('binding_read', () => readSessionTeamCredentialProviderModels({
           homeDomainAction, lease, agentId: input.agentId,
           agentTargetKey: input.agentTargetKey, resourceId: input.resourceId, teamId: input.teamId,

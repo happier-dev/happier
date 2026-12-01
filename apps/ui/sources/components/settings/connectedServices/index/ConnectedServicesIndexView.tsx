@@ -41,7 +41,7 @@ import {
     type ConnectedAccountIndexRole,
 } from './ConnectedAccountIndexRow';
 import { ConnectedServicesSummaryLine } from './ConnectedServicesSummaryLine';
-import type { ConnectedServicePoolIndexEntry } from './ConnectedServicePoolIndexItem';
+import type { ConnectedServicePoolIndexEntry, ConnectedServicePoolIndexMember } from './ConnectedServicePoolIndexItem';
 
 
 export type ConnectedServicesIndexPresentation = 'list' | 'grid';
@@ -80,6 +80,7 @@ export type ConnectedServicesIndexViewProps = Readonly<{
     gateways?: React.ReactNode;
     /** Team-shared accounts, after the pools. */
     sharedWithYou?: React.ReactNode;
+    sharedCredentialLabels?: Readonly<Record<string, string | null>>;
     /** Saved Secrets not tied to one service (the credential seam's free-standing records). */
     secrets?: React.ReactNode;
     /** The last section, "In the composer": where the usage gauges beside the prompt are set. */
@@ -214,7 +215,13 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
     };
 
     const poolEntryFor = (sheet: ConnectedServicesIndexSheet, pool: ConnectedServicesIndexPool): ConnectedServicePoolIndexEntry => {
-        const members = pool.members.flatMap((member) => {
+        const members = pool.members.flatMap<ConnectedServicePoolIndexMember>((member) => {
+            if ('memberKey' in member) return [{
+                memberKey: member.memberKey,
+                title: props.sharedCredentialLabels?.[member.teamCredential.resourceId] || t('teams.credentials.sharedWithYou'),
+                enabled: member.enabled,
+                credentialStatus: undefined,
+            }];
             const account = sheet.accounts.find((candidate) => candidate.accountId === member.connectedAccountId);
             return account ? [{
                 accountId: account.accountId,
@@ -223,9 +230,14 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
                 credentialStatus: account.status,
             }] : [];
         });
-        const active = members.find((member) => member.accountId === pool.activeConnectedAccountId) ?? null;
-        // "since T" only when the pool owner ties the time to this very member (identity-bound).
-        const since = active && pool.state?.activeSince?.accountId === active.accountId ? pool.state.activeSince.atMs : null;
+        const active = members.find(member => 'memberKey' in member
+            ? member.memberKey === pool.activeTeamCredentialMemberKey
+            : member.accountId === pool.activeConnectedAccountId);
+        // The clock belongs to the exact active member identity.
+        const activeSince = pool.state?.activeSince;
+        const since = active && activeSince && ('memberKey' in activeSince
+            ? 'memberKey' in active && activeSince.memberKey === active.memberKey
+            : 'accountId' in active && activeSince.accountId === active.accountId) ? activeSince.atMs : null;
         const testID = `connected-services-pool:${sheet.serviceKey}:${pool.ref.groupId}`;
         return {
             testID,
@@ -239,7 +251,8 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
             ].join(' · '),
             activeTitle: active?.title ?? null,
             activeSinceMs: since,
-            activeAccountId: active?.accountId ?? null,
+            activeAccountId: pool.activeConnectedAccountId,
+            activeTeamCredentialMemberKey: pool.activeTeamCredentialMemberKey,
             members,
             star: props.renderStar({ kind: 'group', service: sheet.service, groupId: pool.ref.groupId }, `${testID}:star`),
             onOpen: () => props.onOpenPool(sheet, pool.ref.groupId),

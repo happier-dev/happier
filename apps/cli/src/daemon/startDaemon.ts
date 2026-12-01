@@ -335,6 +335,7 @@ import {
   revalidateExternalProviderBrokerAuthorization,
   resolveRunnerCredentialSelectionCurrentness,
 } from '@/providers/broker/daemonProviderBrokerRuntime';
+import { createTeamCredentialQuotaContributionReader } from '@/providers/broker/teamCredentialQuotaRead';
 import { readTeamCredentialBrokerResource, startDaemonProviderBrokerRuntimeWithCustody } from '@/providers/broker/startDaemonProviderBrokerRuntimeWithCustody';
 import { projectTeamCredentialNativeProviderSourceAuthority } from '@/providers/broker/teamCredentialNativeProviderSource';
 import {
@@ -864,6 +865,7 @@ export async function startDaemon(
     };
     const machineRpcRouteAttachments = createDaemonMachineRpcRouteAttachmentCache({
       getApiMachineForSessions: () => apiMachineForSessions,
+      readTeamCredentialQuota: request => readRecipientTeamCredentialQuota(request),
     });
     machineResourcesPolicy = createMachineResourcesPolicyRuntime({
       port: {
@@ -1725,6 +1727,28 @@ export async function startDaemon(
       get serverHttpBaseUrl() { return readDaemonHomeServerHttpBaseUrl(); },
       readAccountEncryptionMode: signal => api.getAccountEncryptionMode({ signal }),
     });
+    const openTeamCredentialQuotaTunnel: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaTunnelOpen = async request => {
+      const runtime = machineIrohRuntime;
+      if (!runtime) throw new PluginError({ code: 'broker_unavailable', message: 'The Machine carrier is unavailable' });
+      return await createProviderBrokerMachineCarrierTunnelOpen({
+        accountId: request.brokerOpen.authority.payload.initiator.accountId,
+        localMachineId: machineId, runtime, resolveTrustRoots: resolvePeerMediationTrustRoots,
+      })(request);
+    };
+    const readRecipientTeamCredentialQuota: import('@/api/machine/rpcHandlers.connectedAccounts').TeamCredentialQuotaRead = async request => {
+      const { createTeamCredentialQuotaReader, openTeamCredentialQuotaAtHome } = await import('@/providers/broker/teamCredentialQuotaClient');
+      if (!externalActionAccountId || isDaemonQuiescing() || homeTransportCancellation.signal.aborted) {
+        return { ok: false, reasonCode: 'quota_unavailable' };
+      }
+      return await createTeamCredentialQuotaReader({
+        initiatorMachineId: machineId, initiatorAccountId: externalActionAccountId,
+        openBroker: (body, signal) => openTeamCredentialQuotaAtHome({
+          serverHttpBaseUrl: readDaemonHomeServerHttpBaseUrl(), request: body, signal,
+          requestHeaders: { authorization: `Bearer ${credentials.token}` },
+        }),
+        openTunnel: openTeamCredentialQuotaTunnel,
+      })(request);
+    };
     const executeTeamCredentialBrokerAction = createTeamCredentialBrokerActionPurposeExecutor({
       get initiatorMachineId() { return machineId; },
       openBroker: async (request, signal, requestHeaders) => await runWithServerHttpBaseUrl(
@@ -2711,6 +2735,7 @@ export async function startDaemon(
       readDoctorResourceVitals: () => ({ sample: machineVitals?.latest() ?? null,
         attention: machineResourceSummary?.getSummary()?.attention ?? null, self: eventLoopStallMonitor.snapshot() }),
       checkRegistryUpdates,
+      openTeamCredentialQuotaTunnel,
       skillStore,
       skillUsageRecorder,
       endedProcessRoots: () => [...endedProcessRoots.values()],
@@ -4087,10 +4112,12 @@ export async function startDaemon(
                   machineId: registeredMachineId,
                   custody: brokerManagedProviderCustody,
                   selectConnectedServicesSourceMember: createConnectedServicesBrokerSourceMemberSelect({
+                    readBrokerSelection: connectedAccountPurposeBindingRuntime.readBrokerSelection,
                     withRegistry: withBrokerProviderRegistry,
                     resolveBindingIntentSelection: connectedAccountPurposeBindingRuntime.resolveBindingIntentSelection,
                   }),
                   openConnectedServicesSource: createConnectedServicesBrokerSourceOpen({
+                    readBrokerSelection: connectedAccountPurposeBindingRuntime.readBrokerSelection,
                     withRegistry: withBrokerProviderRegistry,
                     resolveBindingIntentSelection: connectedAccountPurposeBindingRuntime.resolveBindingIntentSelection,
                     purposeBindings: connectedAccountPurposeBindingRuntime,
@@ -4158,6 +4185,14 @@ export async function startDaemon(
                 }, input.signal ? { signal: input.signal } : undefined);
                 const runtimeInput: Parameters<typeof startDaemonProviderBrokerRuntimeWithCustody>[0]['runtime'] = {
                   machineId: registeredMachineId,
+                  quotaRead: createTeamCredentialQuotaContributionReader({
+                    credentials,
+                    readInstallationPrivateKey: () => {
+                      const installation = readInstallationIdentityIfExistsSync();
+                      return installation ? Buffer.from(installation.privateKey, 'base64url') : null;
+                    },
+                    readAccountEncryptionMode: signal => api.getAccountEncryptionMode({ signal }),
+                  }),
                   watcherReads: createTeamCredentialBrokerWatcherRead({ purposeBindings: connectedAccountPurposeBindingRuntime }),
                   actionOperations: {
                     admit: async (request, signal) => await api.admitTeamCredentialProviderBrokerRequest(request, { signal }),
@@ -4632,6 +4667,7 @@ export async function startDaemon(
           connectedAccountPurposeBindingRuntime.resolveBindingIntentSelection,
         observeConnectedAccountTargetAvailability:
           connectedAccountPurposeBindingRuntime.observeTargetAvailability,
+        readConnectedPoolBrokerSelection: connectedAccountPurposeBindingRuntime.readBrokerSelection,
         ...(externalActionAccountId ? { teamCredentialNativeSource: {
           controllerAccountId: externalActionAccountId,
           async readResource(resourceId: string, signal: AbortSignal) {

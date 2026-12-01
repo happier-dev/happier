@@ -24,6 +24,7 @@ export type ProviderAccountUsageReadOptions = Readonly<{
   assertCurrent?: () => void | Promise<void>;
   /** Usage needs a published source to distinguish absence from an unobserved record. */
   requirePublishedQuotaSource?: true;
+  expectedCredentialIncarnation?: string;
   /** Reset admission needs B evidence, without an Account-wide Pending read. */
   includePendingWork?: boolean;
   authorizeRequest?: (request: Readonly<{ method: 'GET'; path: string }>) => Readonly<Record<string, string>> | null;
@@ -34,7 +35,8 @@ export async function readProviderAccountUsageQuotaV4(input: ConnectedServiceQuo
   await options.assertCurrent?.();
   const transport = { token: options.credentials.token, signal: options.signal, authorizeRequest: options.authorizeRequest,
     requestPurpose: 'connected-accounts:quota-qualification' as const };
-  const resolution = await resolveQualifiedProviderAccountUsageSourceV4({ ...transport, source: request.source });
+  const resolution = await resolveQualifiedProviderAccountUsageSourceV4({ ...transport, source: request.source,
+    expectedCredentialIncarnation: options.expectedCredentialIncarnation });
   await options.assertCurrent?.();
   if (!resolution && options.requirePublishedQuotaSource) {
     throw createActionExecuteFailureError({ ok: false, errorCode: 'unsupported', error: 'unsupported' });

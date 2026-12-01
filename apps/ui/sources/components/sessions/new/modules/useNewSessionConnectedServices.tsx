@@ -402,6 +402,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
           profile?.providerIdentity?.accountId ?? null,
           revision,
           group?.generation ?? null,
+          group?.activeTeamCredentialMemberKey ?? null,
         ];
       }));
   }, [accountProfile, connectedServicesBindingsPayload]);

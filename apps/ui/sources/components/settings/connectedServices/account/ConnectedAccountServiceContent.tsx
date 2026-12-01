@@ -27,7 +27,9 @@ import {
 } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import { QualifiedPoolDetail } from '../pools/QualifiedPoolDetail';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
-import { QualifiedPoolDraft } from '../pools/QualifiedPoolDraftView';
+import { QualifiedPoolDraft, type QualifiedPoolDraftSubmission, type QualifiedPoolSharedCandidate } from '../pools/QualifiedPoolDraftView';
+import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
+import { teamCredentialDetailPath } from '@/components/settings/teams/teamsRoutes';
 import type { QualifiedPoolDetailMutations } from '../pools/QualifiedPoolDetailView';
 import type {
     UseQualifiedConnectedAccountGroupsResult,
@@ -182,6 +184,24 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
     const focusedGroup = focus?.kind === 'group'
         ? groups.groups.find((candidate) => candidate.ref.groupId === focus.groupId) ?? null
         : null;
+    const sharedCatalog = useHomeTeamCredentialModelCatalog({
+        serverId: props.serverId,
+        enabled: props.teamCredentialResourcesEnabled === true && poolsAvailable
+            && (focus?.kind === 'group' || focus?.kind === 'newPool'),
+    });
+    const sharedPoolCandidates = React.useMemo<readonly QualifiedPoolSharedCandidate[]>(() =>
+        sharedCatalog.resources.flatMap(resource => {
+            const source = resource.sourcePresentation;
+            if (source?.kind !== 'connected_service' || source.service.pluginId !== service.pluginId
+                || source.service.localId !== service.localId) return [];
+            const key = `${resource.teamId}:${resource.id}`;
+            return [{
+                teamCredential: { teamId: resource.teamId, resourceId: resource.id },
+                title: sharedCatalog.displayNames[resource.id] || t('teams.credentials.title'),
+                subtitle: sharedCatalog.teamNameById[resource.teamId],
+                eligible: resource.poolMemberEligible === true && sharedCatalog.resourceStatusByKey.get(key)?.kind === 'current',
+            }];
+        }), [service.localId, service.pluginId, sharedCatalog.displayNames, sharedCatalog.resourceStatusByKey, sharedCatalog.resources, sharedCatalog.teamNameById]);
     /** Drill into an account or a pool as a real stack entry. */
     const openFocus = React.useCallback((next: ConnectedAccountSettingsRouteFocus) => {
         const route = buildConnectedAccountSettingsRoute(service, next);
@@ -204,7 +224,7 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
 
     const [creatingPool, setCreatingPool] = React.useState(false);
     /** Creates the drafted pool with its members (threading each returned group), then opens it. */
-    const createPoolFromDraft = React.useCallback(async (draft: Readonly<{ displayName: string; accountIds: readonly string[] }>) => {
+    const createPoolFromDraft = React.useCallback(async (draft: QualifiedPoolDraftSubmission) => {
         const groupId = deriveConnectedServiceAuthGroupIdFromName({
             name: draft.displayName,
             existingGroupIds: groups.groups.map((group) => group.ref.groupId),
@@ -220,10 +240,15 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
         try {
             let current = await groups.create({ groupId, displayName: draft.displayName });
             if (!current) return;
-            for (const accountId of draft.accountIds) {
-                const account = accounts.find((candidate) => candidate.ref.accountId === accountId);
-                if (!account) continue;
-                const next = await groups.addMember({ group: current, account: account.ref });
+            const requestedMembers = [
+                ...draft.accountIds.flatMap(accountId => {
+                    const account = accounts.find(candidate => candidate.ref.accountId === accountId);
+                    return account ? [{ account: account.ref }] : [];
+                }),
+                ...(draft.teamCredentials ?? []).map(teamCredential => ({ teamCredential })),
+            ];
+            for (const member of requestedMembers) {
+                const next = await groups.addMember({ group: current, ...member });
                 if (!next) break;
                 current = next;
             }
@@ -334,6 +359,7 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
                 serviceLabel={props.title}
                 accounts={accounts}
                 accountLabels={accountLabels}
+                sharedCandidates={sharedPoolCandidates}
                 creating={creatingPool}
                 onCreate={(draft) => { void createPoolFromDraft(draft); }}
                 onDiscard={leaveFocusedScreen}
@@ -370,6 +396,10 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
             <QualifiedPoolDetail
                 group={group}
                 accounts={accounts}
+                sharedCandidates={sharedPoolCandidates}
+                onOpenSharedAccount={shareServerId ? (source) => router.push(teamCredentialDetailPath({
+                    serverId: shareServerId, teamId: source.teamId,
+                }, source.resourceId) as never) : undefined}
                 accountLabels={accountLabels}
                 labelsByKey={labelsByKey}
                 serviceLabel={props.title}

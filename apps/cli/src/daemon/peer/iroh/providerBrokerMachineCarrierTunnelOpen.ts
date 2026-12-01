@@ -1,5 +1,6 @@
+import { ProviderBrokerQuotaRouteV4Schema, type SignedProviderBrokerQuotaRouteGrantV4 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { ProviderBrokerActionOpenResponseV3Schema, SignedProviderBrokerActionRouteGrantV3Schema, type ProviderBrokerActionOpenResponseV3, type SignedProviderBrokerActionRouteGrantV3 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
-import { providerBrokerActionRouteGrantExpectedBindingV3, verifyProviderBrokerActionRouteGrantV3 } from '../mediation/verifyProviderBrokerRouteGrantV1';
+import { providerBrokerActionRouteGrantExpectedBindingV3, verifyProviderBrokerActionRouteGrantV3, verifyProviderBrokerQuotaRouteGrantV4 } from '../mediation/verifyProviderBrokerRouteGrantV1';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
@@ -64,11 +65,14 @@ export type ProviderBrokerMachineCarrierTunnel = Readonly<{
   readFailureDiagnostic?(): Promise<MachineCarrierFailureDiagnostic | undefined>;
 }>;
 type BrokerRefreshOpenResponse = ProviderBrokerOpenResponseV1 | ProviderBrokerWatcherOpenResponseV1 | ProviderBrokerAccountOpenResponseV2;
-type BrokerOpenResponse = BrokerRefreshOpenResponse | ProviderBrokerActionOpenResponseV3;
+type BrokerOpenResponse = BrokerRefreshOpenResponse | ProviderBrokerActionOpenResponseV3
+  | z.infer<typeof QuotaBrokerOpenResponseSchema>;
 const BrokerRefreshOpenResponseSchema = z.union([ProviderBrokerOpenResponseV1Schema, ProviderBrokerWatcherOpenResponseV1Schema, ProviderBrokerAccountOpenResponseV2Schema]);
-const BrokerOpenResponseSchema = z.union([BrokerRefreshOpenResponseSchema, ProviderBrokerActionOpenResponseV3Schema]);
-type BrokerAuthority = SignedProviderBrokerRouteGrantV1 | SignedProviderBrokerRouteGrantV2 | SignedProviderBrokerActionRouteGrantV3;
+const QuotaBrokerOpenResponseSchema = z.extend(ProviderBrokerQuotaRouteV4Schema, { ok: z.literal(true) });
+const BrokerOpenResponseSchema = z.union([BrokerRefreshOpenResponseSchema, ProviderBrokerActionOpenResponseV3Schema, QuotaBrokerOpenResponseSchema]);
+type BrokerAuthority = SignedProviderBrokerRouteGrantV1 | SignedProviderBrokerRouteGrantV2 | SignedProviderBrokerActionRouteGrantV3 | SignedProviderBrokerQuotaRouteGrantV4;
 function brokerAuthorityBinding(authority: BrokerAuthority) {
+  if (authority.payload.v === 4) return authority.payload; // Quota reads do not refresh.
   if (authority.payload.v === 3) return providerBrokerActionRouteGrantExpectedBindingV3(SignedProviderBrokerActionRouteGrantV3Schema.parse(authority));
   return authority.payload.v === 2
     ? providerBrokerRouteGrantExpectedBindingV2(SignedProviderBrokerRouteGrantV2Schema.parse(authority))
@@ -122,6 +126,10 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
       throw new MachineCarrierError('broker_initiator_mismatch', 'Provider broker authority is not bound to this Machine.');
     }
     const verifyAuthority = (value: BrokerAuthority, now: number, expectedAuthority = authority) => {
+      if (value.payload.v === 4) return verifyProviderBrokerQuotaRouteGrantV4({
+        authority: value, trustRoots: input.resolveTrustRoots(), nowMs: now,
+        authenticatedRemoteEndpointId: input.runtime.endpoint.endpointId,
+      });
       if (value.payload.v === 3) return verifyProviderBrokerActionRouteGrantV3({
         authority: value, trustRoots: input.resolveTrustRoots(), nowMs: now,
         expected: providerBrokerActionRouteGrantExpectedBindingV3(SignedProviderBrokerActionRouteGrantV3Schema.parse(expectedAuthority)),
@@ -221,7 +229,7 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
     };
     const refreshHandshake = async () => {
       const requestId = randomUUID();
-      const consumerId = watcher ? payload.consumer.occurrenceId : payload.consumer.kind === 'session' ? payload.consumer.sessionId : payload.consumer.kind === 'execution_run' ? payload.consumer.executionRunId : payload.consumer.operationId;
+      const consumerId = payload.v === 4 ? payload.grantId : watcher ? payload.consumer.occurrenceId : payload.consumer.kind === 'session' ? payload.consumer.sessionId : payload.consumer.kind === 'execution_run' ? payload.consumer.executionRunId : payload.consumer.operationId;
       const record = (details: Readonly<{
         outcome: 'started' | 'accepted' | 'refused' | 'failed';
         grantId?: string;
@@ -245,7 +253,7 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
         throw error;
       }
     };
-    const fixedAdmission = watcher || payload.v === 3 || payload.v === 2 && payload.consumer.kind === 'execution_run';
+    const fixedAdmission = watcher || payload.v === 4 || payload.v === 3 || payload.v === 2 && payload.consumer.kind === 'execution_run';
     const sessionConsumerId = !watcher && payload.v === 1 && payload.consumer.kind === 'session' ? payload.consumer.sessionId : undefined;
     // A new dial can spend the grant it just opened on its first stream.
     // Pre-opened grants and later streams still refresh through Home.
@@ -257,7 +265,8 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
       remoteEndpointId: payload.target.endpointId,
       flow: 'provider_broker',
       handshake: firstHandshake ?? handshake,
-      ...(payload.v === 1 && sessionConsumerId && input.beginSessionApplicationRequest ? {
+      ...(payload.v === 1 && 'sourceRevision' in payload && !payload.connectedPool && !payload.poolRequest
+        && sessionConsumerId && input.beginSessionApplicationRequest ? {
         observedResponseHeaders: SESSION_BROKER_OBSERVED_RESPONSE_HEADERS,
         httpObserver: createSessionBrokerHttpObserver({ resourceId: payload.resourceId, sessionId: sessionConsumerId,
           beginRequest: () => input.beginSessionApplicationRequest?.(sessionConsumerId),
@@ -272,7 +281,7 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
           signal?.throwIfAborted();
           const verified = verifyAuthority(firstHandshake.authority, (input.nowMs ?? Date.now)());
           if (verified.valid) return firstHandshake;
-          if (watcher || payload.v === 3 || verified.reasonCode !== 'grant_expired') {
+          if (watcher || payload.v === 4 || payload.v === 3 || verified.reasonCode !== 'grant_expired') {
             throw new MachineCarrierError(verified.reasonCode, 'Provider broker authority is no longer current.');
           }
           firstHandshake = await refreshHandshake();
@@ -304,7 +313,8 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
       throw error;
     }
     const readFailureDiagnostic = tunnel.readFailureDiagnostic;
-    if (readFailureDiagnostic && !watcher && payload.consumer.kind === 'session') {
+    if (readFailureDiagnostic && !watcher && payload.consumer.kind === 'session'
+      && !('poolRequest' in payload && payload.poolRequest)) {
       input.observeSessionCarrierFailure?.(payload.consumer.sessionId, readFailureDiagnostic);
     }
     let releaseSettled = false;
@@ -320,7 +330,7 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
     };
     const retire = async (): Promise<void> => {
       if (releaseSettled) return;
-      if (watcher || payload.v === 3) { await close(); releaseSettled = true; return; }
+      if (watcher || payload.v === 4 || payload.v === 3) { await close(); releaseSettled = true; return; }
       releasing = true;
       const requestId = randomUUID();
       // This is the only release condition that must precede runner Stop.

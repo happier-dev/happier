@@ -235,6 +235,7 @@ export type CliActionDepsParams = Readonly<{
   /** Shared by the preview and target lifecycle of one daemon decision. */
   decisionApprovalStore?: ReturnType<typeof import('../approvals/artifactStore').createCliApprovalsArtifactStore>;
   connectedAccountAuthenticationHost?: CredentialedConnectedAccountAuthenticationHost;
+  openTeamCredentialQuotaTunnel?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaTunnelOpen;
   /** Daemon startup already owns this service; do not loop through its not-yet-open control transport. */
   pluginChangeService?: DaemonPluginChangeService;
   /** Canonical private-secret Action adapter supplied by the captured Account host. */

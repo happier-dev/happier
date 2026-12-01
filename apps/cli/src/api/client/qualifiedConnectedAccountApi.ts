@@ -1070,6 +1070,7 @@ export async function resolveQualifiedProviderAccountUsageSourceV4(
     params: Readonly<{
         token: string;
         source: QualifiedConnectedServiceUsageSourceV4;
+        expectedCredentialIncarnation?: string;
         requestPurpose?: QualifiedConnectedAccountReadRequestPurpose;
         authorizeRequest?: QualifiedProviderAccountUsageReadAuthorization;
         signal?: AbortSignal;
@@ -1084,6 +1085,7 @@ export async function resolveQualifiedProviderAccountUsageSourceV4(
             source,
         ),
     });
+    if (params.expectedCredentialIncarnation !== undefined) query.set('expectedCredentialIncarnation', params.expectedCredentialIncarnation);
     const response = await axios.get(
         `${resolveServerHttpBaseUrl()}/v4/connect/qualified/provider-account-usage/sources/resolve?${query.toString()}`,
         {

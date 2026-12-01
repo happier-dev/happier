@@ -11,6 +11,7 @@ import {
   encodeProviderBrokerAuthorityV1,
   ProviderConnectionIdSchema,
   ProviderConnectionSecurityFingerprintV1Schema,
+  ProviderContributionV1Schema,
   type ProviderBrokerModelRouteGrantPayloadV1,
   type SignedProviderBrokerModelRouteGrantV1,
 } from '@happier-dev/protocol';
@@ -35,6 +36,7 @@ import { ProviderBrokerApplicationFailureError } from './providerBrokerApplicati
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { PROVIDER_BROKER_ACTION_EXECUTE_PATH_V3 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { requestThroughApplicationTarget } from './providerBroker.testkit';
+import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/cliproxyapi/src/provider/contribution';
 
 const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
 const payload: ProviderBrokerModelRouteGrantPayloadV1 = {
@@ -122,6 +124,24 @@ async function closeApplicationTarget(input: Readonly<{
 }
 
 describe('Provider broker target application integration', () => {
+  it('refuses the quota path on an authenticated inference stream', async () => {
+    const server = await startProviderBrokerApplicationServer({
+      handler: async () => { throw new Error('Inference must not handle the quota route'); },
+    });
+    try {
+      const target = await server.createStreamTarget({ authority: signedAuthority(),
+        authenticatedRemoteEndpointId: payload.initiator.endpointId,
+        expected: expectedBinding,
+      });
+      const response = await requestThroughApplicationTarget({ ...target,
+        path: '/v1/_happier/provider-broker/quota' });
+      expect(response).toContain('HTTP/1.1 403');
+      expect(response).toContain('resource_forbidden');
+    } finally {
+      await server.close();
+    }
+  });
+
   it('retains a typed execution cause over the finite Action carrier', async () => {
     const actionInput = { region: 'eu' };
     const failureCause = { phase: 'provider.credential_resolution', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
@@ -213,6 +233,114 @@ describe('Provider broker target application integration', () => {
       diagnostics.mockRestore();
       warnings.mockRestore();
     }
+  });
+
+  it.each(['private', 'external'] as const)('applies quota visibility to each %s inference response', async (carrier) => {
+    const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection',
+      connectionId: 'pc_source', connectionSecurityFingerprint: 'connection-security:v1:source', credentialSlotId: 'apiKey' });
+    let quotaVisible = true;
+    let responseKind: 'completed' | 'stream_quota_error' | 'http_quota_error' = 'completed';
+    const quotaError = { type: 'usage_limit_reached', code: 'rate_limit_exceeded', message: 'Usage limit reached',
+      resets_at: 1893456000, resets_in_seconds: 3333, plan_type: 'private-plan',
+      headers: { 'x-codex-primary-used-percent': '73456' } };
+    let upstreamRequests = 0;
+    const requestPolicy = { resourceRevision: 7, sourceRevision: payload.sourceRevision,
+      application: payload.application, source, policy: null,
+      modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: (id: string) => id } };
+    const admit = async () => ({ ok: true as const, quotaVisible, access: {
+      endpointUrl: () => 'http://127.0.0.1:43120/v1',
+      quotaTelemetry: ProviderContributionV1Schema.parse(CLIPROXYAPI_PROVIDER_CONTRIBUTION).quotaTelemetry,
+      request: async () => {
+        upstreamRequests += 1;
+        if (responseKind === 'http_quota_error') return {
+          ok: false, status: 429, statusText: 'Too Many Requests',
+          headers: { 'content-type': 'application/json' },
+          body: new Response(JSON.stringify({ error: quotaError })).body,
+        };
+        const terminal = responseKind === 'stream_quota_error'
+          ? JSON.stringify({ type: 'response.failed', response: { status: 'failed', error: quotaError } })
+          : '{"type":"response.completed"}';
+        return {
+          ok: true, status: 200, statusText: 'OK',
+          headers: { 'X-RateLimit-Remaining': '733', 'x-gpt-reserve-primary-used-percent': '82',
+            'x-codex-turn-state': 'turn-state', 'content-type': 'text/event-stream' },
+          body: new ReadableStream({ start(controller) {
+            controller.enqueue(Buffer.from('event: message\r\ndata: {"type":"codex.rate_limits",\r'));
+            controller.enqueue(Buffer.from('\ndata: "remaining":7894321}\r\n\r'));
+            controller.enqueue(Buffer.from(`\ndata: ${terminal}\n\n`));
+            controller.close();
+          } }),
+        };
+      },
+    } });
+    const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
+      resolveRequestPolicy: async () => requestPolicy,
+      resolveExternalRequestPolicy: async () => ({ kind: 'application', ...requestPolicy }),
+      createRequestId: () => 'broker-quota-visibility',
+      admit,
+      admitExternal: admit,
+    }) });
+    try {
+      const send = async () => {
+        if (carrier === 'private') return requestThroughApplicationTarget(await server.createStreamTarget({
+          authenticatedRemoteEndpointId: payload.initiator.endpointId,
+          authority: signedAuthority(), expected: expectedBinding,
+        }));
+        const binding = { v: 1, kind: 'external_api_key', teamId: payload.teamId, resourceId: payload.resourceId,
+          requestId: 'external-request', brokerPlacementFingerprint: payload.brokerPlacementFingerprint,
+          externalApiKeyId: '550e8400-e29b-41d4-a716-446655440000',
+          operationId: '550e8400-e29b-41d4-a716-446655440001',
+          assignedAccountId: payload.initiator.accountId, assignedTeamMembershipId: 'recipient-membership' } as const;
+        const target = await server.createStreamTarget({ kind: 'external', binding });
+        return requestThroughApplicationTarget({ ...target,
+          path: TEAM_CREDENTIAL_EXTERNAL_PROVIDER_APPLICATION_HTTP_PATH_V1,
+          body: JSON.stringify({ v: binding.v, requestId: binding.requestId, teamId: binding.teamId, resourceId: binding.resourceId,
+            caller: { kind: binding.kind, keyId: binding.externalApiKeyId, assignedAccountId: binding.assignedAccountId,
+              assignedTeamMembershipId: binding.assignedTeamMembershipId },
+            route: 'chat_completions', method: 'POST', pathAndQuery: '/v1/chat/completions',
+            headers: { 'content-type': 'application/json' },
+            bodyBase64: Buffer.from(JSON.stringify({ model: 'gpt-5', messages: [] })).toString('base64') }),
+        });
+      };
+      const visible = await send();
+      expect(visible).toContain('HTTP/1.1 200');
+      expect(visible).toContain('response.completed');
+      expect(visible).toContain('codex.rate_limits');
+      expect(visible).toContain('7894321');
+      expect(visible.toLowerCase()).toContain('x-ratelimit-remaining: 733');
+      expect(visible).toContain('x-gpt-reserve-primary-used-percent: 82');
+
+      quotaVisible = false;
+      const hidden = await send();
+      expect(hidden).toContain('HTTP/1.1 200');
+      expect(hidden).toContain('response.completed');
+      expect(hidden).not.toContain('codex.rate_limits');
+      expect(hidden).not.toContain('7894321');
+      expect(hidden).toContain('x-codex-turn-state: turn-state');
+      expect(hidden.toLowerCase()).not.toContain('x-ratelimit-remaining');
+      expect(hidden).not.toContain('x-gpt-reserve-primary-used-percent');
+      if (carrier === 'private') {
+        responseKind = 'http_quota_error';
+        const failed = await send();
+        expect(failed).toContain('HTTP/1.1 429');
+        expect(failed).toContain('rate_limit_exceeded');
+        expect(failed).not.toContain('resets_in_seconds');
+        expect(failed).not.toContain('1893456000');
+        expect(failed).not.toContain('private-plan');
+        expect(failed).not.toContain('73456');
+
+        responseKind = 'stream_quota_error';
+        const failedStream = await send();
+        expect(failedStream).toContain('HTTP/1.1 200');
+        expect(failedStream).toContain('response.failed');
+        expect(failedStream).toContain('rate_limit_exceeded');
+        expect(failedStream).not.toContain('resets_in_seconds');
+        expect(failedStream).not.toContain('1893456000');
+        expect(failedStream).not.toContain('private-plan');
+        expect(failedStream).not.toContain('73456');
+      }
+      expect(upstreamRequests).toBe(carrier === 'private' ? 4 : 2);
+    } finally { await server.close(); }
   });
 
   it.each(['completed', 'failed'] as const)('records only response-body failure after upstream %s without replaying the request', async outcome => {

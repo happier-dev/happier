@@ -1,4 +1,16 @@
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { accountSettingsParse } from '@happier-dev/protocol';
+import {
+  ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+} from '@happier-dev/protocol/actions/externalActionApi';
+import {
+  computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionHttpBodyV1, encodeExternalActionResolvedTargetV1,
+  verifyExternalActionMachineRequestV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
+import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
 import { ConnectedAccountSourceReconnectRequiredError } from '@/daemon/connectedServices/purposeBindings/sourceHealth';
@@ -11,6 +23,7 @@ import {
   IROH_MACHINE_APPLICATION_CAPABILITY_HEADER,
   IROH_MACHINE_APPLICATION_PORT_HEADER,
   IROH_MACHINE_REMOTE_ENDPOINT_HEADER,
+  MACHINE_HTTP_LOCAL_CAPABILITY_HEADER,
 } from '@happier-dev/iroh-native/node';
 import {
   createProviderBrokerRouteGrantSigningInputV1,
@@ -28,7 +41,16 @@ import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/prot
 import { startDaemonProviderBrokerRuntimeWithCustody } from './startDaemonProviderBrokerRuntimeWithCustody';
 import { PROVIDER_BROKER_PRIVATE_CLOSE_PATH, PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH,
   PROVIDER_BROKER_MODEL_ID_HEADER, PROVIDER_BROKER_ENDPOINT_PATH_HEADER } from './providerBrokerPrivateProtocol';
-import { createBrokerProviderRegistry } from './providerBroker.testkit';
+import { createBrokerProviderRegistry, requestThroughApplicationTarget as requestThroughBrokerApplication } from './providerBroker.testkit';
+import { createTeamCredentialQuotaReader } from './teamCredentialQuotaClient';
+import { deriveBoxPublicKeyFromEd25519PublicKey, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { createTeamCredentialQuotaContributionReader } from './teamCredentialQuotaRead';
+import { createProviderBrokerMachineCarrierTunnelOpen } from '@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen';
+import { createProviderBrokerQuotaRouteGrantSigningInputV4, PROVIDER_BROKER_QUOTA_ROUTE_AUDIENCE_V4,
+  PROVIDER_BROKER_OPEN_HTTP_PATH_V1, ProviderBrokerQuotaOpenRequestV4Schema,
+  type SignedProviderBrokerQuotaRouteGrantV4 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
+import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
 import { resolveTeamCredentialBrokerRequestPolicy } from './requestPolicySnapshot';
 import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import {
@@ -179,6 +201,177 @@ it.each([{ region: 'eu', admitted: true }, { region: 'other', admitted: false }]
     expect(response).not.toContain('200 OK');
     expect(executed).toEqual([]);
   }
+});
+
+it('projects sealed PAU through a signed quota carrier for the actual recipient Action and combines Plain windows', async () => {
+  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(48));
+  const custodianInstallation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(93));
+  const roots = [{ keyId: 'quota-home', publicKey: Buffer.from(key.publicKey).toString('base64url'), expiresAt: null }];
+  const payload = { v: 4, grantId: 'quota-grant', aud: PROVIDER_BROKER_QUOTA_ROUTE_AUDIENCE_V4,
+    issuedAt: 100, expiresAt: 200, teamId: 'team-1', resourceId: 'resource-1',
+    sealedSources: Buffer.from(sealBoxBundle({ plaintext: Buffer.from(JSON.stringify([source])),
+      recipientPublicKey: deriveBoxPublicKeyFromEd25519PublicKey(custodianInstallation.publicKey),
+      randomBytes: length => new Uint8Array(length).fill(13),
+    })).toString('base64'),
+    consumer: { kind: 'quota_read', sessionId: 'actual-recipient-session' }, initiator: authority.payload.initiator, target: authority.payload.target,
+  } satisfies SignedProviderBrokerQuotaRouteGrantV4['payload'];
+  const signed = { payload, signature: { alg: 'Ed25519', keyId: 'quota-home', valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+    Buffer.from(createProviderBrokerQuotaRouteGrantSigningInputV4(payload)), key.secretKey)).toString('base64url'),
+  } } satisfies SignedProviderBrokerQuotaRouteGrantV4;
+  const usageSource = { ref: source.target.account, bindingKind: 'account' as const };
+  const recordKey = { providerId: 'test', accountSubjectId: 'private-provider-account', subjectKind: 'account' as const, quotaScope: 'account' as const };
+  const snapshot = ProviderAccountUsageSnapshotV1Schema.parse({ v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+    providerId: recordKey.providerId, accountSubject: { kind: 'providerSubject', id: recordKey.accountSubjectId },
+    observedAtMs: 125, fetchedAtMs: 125, staleAfterMs: 1000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
+    meters: [{ meterId: 'weekly', label: 'Weekly', used: 82.75, limit: 100, remainingPct: 17.25, utilizationPct: 82.75,
+      unit: 'requests', resetsAt: 1_000, windowDurationMs: 1_000, status: 'ok', details: {} }],
+  });
+  const encryption = { type: 'legacy' as const, secret: new Uint8Array(32).fill(6) };
+  const sealed = sealProviderAccountUsageSnapshot({ material: encryption, snapshot, randomBytes: length => new Uint8Array(length).fill(4) });
+  const http = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+    expect(config?.headers).toMatchObject({ Authorization: 'Bearer fixture-custodian' });
+    const path = new URL(String(url));
+    if (path.pathname.endsWith('/sources/resolve')) {
+      if (path.searchParams.get('expectedCredentialIncarnation') !== source.credentialIncarnation) return { status: 404, data: {} };
+      return { status: 200, data: { source: usageSource, recordId: snapshot.recordId,
+        providerAccountId: recordKey.accountSubjectId, fetchedAt: 125, staleAfterMs: 1000 } };
+    }
+    if (!path.pathname.endsWith('/record')) throw new Error('Unexpected PAU HTTP request');
+    return { status: 200, data: { content: { t: 'encrypted', c: sealed.ciphertext },
+      metadata: { fetchedAt: 125, staleAfterMs: 1000, status: 'ok' }, sources: [usageSource],
+    } };
+  });
+  onTestFinished(() => http.mockRestore());
+  const inference = async () => { throw new Error('Quota must never open inference'); };
+  const runtime = await startDaemonProviderBrokerRuntime({ machineId: payload.target.machineId, resolveTrustRoots: () => roots, nowMs: () => 150,
+    resolveRequestPolicy: inference, admitRequest: inference, authorizeModelCatalog: inference,
+    sourceOwner: createTeamCredentialBrokerSourceOwner({ machineId: payload.target.machineId, custody: { retire: async () => true },
+      selectConnectedServicesSourceMember: async () => null, openConnectedServicesSource: async () => null, openProviderConnectionSource: async () => null }),
+    quotaRead: createTeamCredentialQuotaContributionReader({ credentials: { token: 'fixture-custodian', encryption },
+      readInstallationPrivateKey: () => custodianInstallation.secretKey,
+      readAccountEncryptionMode: async () => 'e2ee', now: () => 150 }),
+    createRequestId: () => 'unused',
+  });
+  closeTasks.push(runtime.close);
+  const acceptor = createPeerMediationLoopbackApp({ nowMs: () => 150,
+    expected: { accountId: payload.target.custodianAccountId, machineId: payload.target.machineId,
+      flowKind: 'machine_rpc', routeKind: 'loopback_direct', endpointFingerprint: payload.target.endpointId },
+    trustRoots: roots, irohMachineAdmission: { localEndpointId: payload.target.endpointId, role: 'acceptor', allowedFlows: [],
+      resolveApplicationTarget: () => null, resolveProviderBrokerApplicationTarget: runtime.resolveProviderBrokerApplicationTarget,
+    },
+  });
+  closeTasks.push(() => acceptor.close());
+  let application: { port: number; localCapability: string } | undefined;
+  const openTunnel = createProviderBrokerMachineCarrierTunnelOpen({ accountId: payload.initiator.accountId,
+    localMachineId: payload.initiator.machineId, nowMs: () => 150, resolveTrustRoots: () => roots,
+    // Replace native transport only. Its admission crosses the real HTTP verifier below.
+    runtime: { endpoint: { endpointId: payload.initiator.endpointId }, openHttpTunnel: async request => {
+      const admission = await acceptor.inject({ method: 'POST', url: IROH_MACHINE_ADMISSION_PATH,
+        headers: { [IROH_MACHINE_REMOTE_ENDPOINT_HEADER]: payload.initiator.endpointId },
+        payload: await request.handshakeProvider?.() ?? request.handshake,
+      });
+      expect(admission.statusCode).toBe(204);
+      application = { port: Number(admission.headers[IROH_MACHINE_APPLICATION_PORT_HEADER.toLowerCase()]),
+        localCapability: String(admission.headers[IROH_MACHINE_APPLICATION_CAPABILITY_HEADER.toLowerCase()]) };
+      return { localPort: 43_102, localCapability: 'e'.repeat(64), remoteEndpointId: payload.target.endpointId,
+        observedPath: 'direct', close: async () => undefined };
+    } },
+  });
+  const host = { initiatorMachineId: payload.initiator.machineId, openTunnel,
+    openBroker: async () => ({ ok: true as const, routes: [{ authority: signed, target: {
+      endpoint: { endpointId: payload.target.endpointId }, endpointId: payload.target.endpointId,
+      brokerMachineId: payload.target.machineId, custodianAccountId: payload.target.custodianAccountId, endpointRevision: 1,
+    } }], plainWindows: [{ meterId: 'weekly', label: 'Weekly', windowDurationMs: 1_000, remainingPct: 80,
+      resetsAt: 1_500, observations: 2 }] }),
+    fetchImpl: (async (input, init) => {
+      if (!application) throw new Error('Expected authenticated quota application');
+      expect(new Headers(init?.headers).get(MACHINE_HTTP_LOCAL_CAPABILITY_HEADER)).toBe('e'.repeat(64));
+      expect(init?.body).toBeUndefined();
+      const wire = await requestThroughBrokerApplication({ ...application, path: new URL(String(input)).pathname, body: '{}' });
+      return new Response(wire.split('\r\n\r\n')[1], { status: Number(wire.split(' ')[1]) });
+    }) as typeof fetch,
+  };
+  const homeId = 'quota-action-home';
+  const actionId = 'connectedServices.quota.get';
+  const sessionId = payload.consumer.sessionId;
+  const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
+  const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(58));
+  const installationId = 'recipient-host-installation';
+  const actionInput = { teamCredential: { resourceId: payload.resourceId } };
+  const target = { kind: 'machine' as const, machineId: payload.initiator.machineId };
+  const envelope = { v: 1 as const, target, requestId: 'recipient-session-quota', input: actionInput };
+  const installedAccountId = 'action-machine-custodian';
+  const installed = {
+    token: `e30.${Buffer.from(JSON.stringify({ sub: installedAccountId, tokenEpoch: 0,
+      provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.fixture`,
+    encryption: null,
+  };
+  const authorization = retainVerifiedExternalActionRequester({
+    authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-recipient',
+      binding: { accountId: payload.initiator.accountId, custodianAccountId: installedAccountId,
+        authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'e2ee',
+        serverIdentityId: homeId, machineId: payload.initiator.machineId, installationId, admittedMachineRole: 'use',
+        actionId, requestId: envelope.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target,
+        teamCredentialResourceId: actionInput.teamCredential.resourceId,
+        sessionActionOrigin: { v: 1, caller, sourceTurnId: 'current-recipient-turn', callerPermissionMode: 'default', requestId: envelope.requestId },
+        sessionActionSource: { machineId: payload.initiator.machineId, installationId },
+      },
+    }),
+    isCurrent: async () => true,
+  });
+  const adapter = axios.defaults.adapter;
+  const nativeFetch = globalThis.fetch;
+  onTestFinished(() => { axios.defaults.adapter = adapter; vi.unstubAllGlobals(); });
+  vi.stubGlobal('fetch', ((request, init) => new URL(request instanceof Request ? request.url : String(request)).port === '43102'
+    ? host.fetchImpl(request, init) : nativeFetch(request, init)) satisfies typeof fetch);
+  let denied = false;
+  const observed: string[] = [];
+  const boundaryErrors: string[] = [];
+  axios.defaults.adapter = async config => {
+    try {
+      const path = new URL(String(config.url)).pathname;
+      expect(path).toBe(PROVIDER_BROKER_OPEN_HTTP_PATH_V1);
+      const frame = decodeExternalActionHttpBodyV1(JSON.parse(String(config.data)));
+      if (!frame) throw new Error('Expected framed signed quota Action');
+      const body = ProviderBrokerQuotaOpenRequestV4Schema.parse(frame.body);
+      expect(body).toEqual({ v: 4, resourceId: payload.resourceId, initiatorMachineId: payload.initiator.machineId,
+        consumer: { kind: 'quota_read', sessionId } });
+      expect(config.headers.get('authorization')).toBeUndefined();
+      expect(frame.headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]).toBe(actionId);
+      expect(frame.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(authorization.token);
+      expect(frame.headers[EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]).toBe(encodeExternalActionResolvedTargetV1(target));
+      expect(verifyExternalActionMachineRequestV1({ authorizationToken: authorization.token, effectActionId: actionId, target,
+        installationId, requestId: envelope.requestId, method: 'POST', path, body, publicKey: installation.publicKey,
+        signature: frame.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] ?? '' })).toBe(true);
+      observed.push(body.consumer.sessionId!);
+      return { status: 200, statusText: 'OK', headers: {}, config,
+        data: denied ? { ok: false, reasonCode: 'access_removed' } : await host.openBroker() };
+    } catch (error) {
+      boundaryErrors.push(String(error));
+      throw error;
+    }
+  };
+  const executor = createCliActionExecutor({ token: installed.token, credentials: installed, sessionId, mode: 'plain', ctx: null,
+    serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: 'https://quota-action.test',
+    runtimeActionMachineId: payload.initiator.machineId, externalActionMachineRequestPrivateKey: installation.secretKey,
+    externalActionMachineInstallationId: installationId,
+    getCurrentSessionMetadata: () => ({ machineId: payload.initiator.machineId, path: '/recipient-workspace' }),
+    openTeamCredentialQuotaTunnel: openTunnel, actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
+  });
+  const context = { surface: 'agent' as const, authority: 'account_automation' as const, actionCaller: caller,
+    actionRequestId: envelope.requestId, externalActionTarget: target, externalActionExecutionAuthorization: authorization,
+    defaultSessionId: sessionId, defaultSessionMachineId: payload.initiator.machineId,
+  };
+  const result = await executor.execute(actionId, actionInput, context);
+  expect(result, JSON.stringify({ result, observed, boundaryErrors })).toMatchObject({ ok: true, result: { windows: [{
+    meterId: 'weekly', label: 'Weekly', windowDurationMs: 1_000, remainingPct: 59, resetsAt: 1_000,
+  }] } });
+  denied = true;
+  await expect(executor.execute(actionId, actionInput, context)).resolves.toMatchObject({ ok: false, errorCode: 'access_removed' });
+  expect(observed).toEqual([sessionId, sessionId]);
+
+  const other = createTeamCredentialQuotaReader({ ...host, initiatorAccountId: 'other-requester' });
+  await expect(other({ resourceId: payload.resourceId, sessionId })).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
 });
 
 describe('resolveRunnerCredentialSelectionCurrentness', () => {
@@ -520,6 +713,7 @@ describe('startDaemonProviderBrokerRuntime', () => {
           assignedTeamMembershipId: binding.assignedTeamMembershipId,
         },
         usageEventId: 'admission-usage-1',
+        quotaVisible: true,
         terminalRequestId: `external:${binding.externalApiKeyId}:${binding.requestId}`,
       }),
       recordExternalTerminalUsage,
@@ -764,7 +958,7 @@ describe('startDaemonProviderBrokerRuntime', () => {
           service: source.target.account.service,
           connectedAccountId: source.target.account.accountId,
         }));
-        return { ok: true as const, resourceId: 'resource-1', brokerMachineId: 'broker-machine', source, operation: authority.payload.consumer, usageEventId: 'usage-1' };
+        return { ok: true as const, resourceId: 'resource-1', brokerMachineId: 'broker-machine', source, operation: authority.payload.consumer, usageEventId: 'usage-1', quotaVisible: true };
       },
       authorizeModelCatalog: async () => {
         dispatchOrder.push('metadata-admission');
@@ -881,6 +1075,7 @@ describe('startDaemonProviderBrokerRuntime', () => {
       source,
       operation: authority.payload.consumer,
       usageEventId: 'usage-1',
+      quotaVisible: true,
     };
     const acquireInput = {
       source: admitted.source,
@@ -1548,7 +1743,7 @@ describe('Provider-broker release after grant expiry (machine/1 admission + brok
         modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: id => id } }),
       admitResourceTestRequest: async () => ({ ok: true, resourceId: binding.resourceId, resourceRevision: 7,
         brokerMachineId: 'broker-machine', source, operation: { kind: 'resource_test', actorAccountId: binding.actorAccountId },
-        usageEventId: null }),
+        usageEventId: null, quotaVisible: true }),
       sourceOwner,
     });
     closeTasks.push(runtime.close);
@@ -2057,7 +2252,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
           return { ok: false as const, reasonCode: 'resource_changed' as const };
         }
         return { ok: true as const, resourceId: 'resource-1', brokerMachineId: 'broker-machine', source,
-          operation: request.authority.payload.consumer, usageEventId: 'usage-1' };
+          operation: request.authority.payload.consumer, usageEventId: 'usage-1', quotaVisible: true };
       },
       authorizeModelCatalog: async (request: Parameters<Parameters<typeof startDaemonProviderBrokerRuntime>[0]['authorizeModelCatalog']>[0]) => {
         catalogAuthorizations++;
@@ -2366,6 +2561,8 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       providerRequest?: ManagedProviderEndpointHttpAccess['request'];
       /** Credential acquisition at the source transport needs a reconnect. */
       sourceReconnectRequired?: () => boolean;
+      sourceCustodyUnavailable?: boolean;
+      borrowed?: Readonly<{ memberKey: string; endpointUrl: string }>;
       catalogError?: ProviderErrorV1;
       sourceError?: ProviderErrorV1;
       sourceCatalogError?: ProviderErrorV1;
@@ -2374,6 +2571,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     }> = {},
   ) {
     const brokerSource = options.pool?.source ?? source;
+    const borrowed = options.borrowed;
     const unused = (): never => { throw new Error('Refused source reached an effect boundary'); };
     // The Home's current resource revision, read by the daemon's request
     // policy and source-currentness owners exactly as production does.
@@ -2414,6 +2612,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     const custody: ManagedProviderExplicitStartCustody = Object.freeze({
       acquire: vi.fn(async () => {
         order.push('source-custody');
+        if (options.sourceCustodyUnavailable) return null;
         return { access, isCurrent: () => true, cleanup: async () => {} };
       }),
       retire: vi.fn(async () => true),
@@ -2458,21 +2657,26 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
           resolveCanonicalModelId: (modelId: string) => modelId,
         },
         source: brokerSource,
+        ...(borrowed ? { borrowedEndpointUrl: borrowed.endpointUrl } : {}),
       }),
       admitRequest: async (request) => {
         order.push('home-admission');
         return await admitRequest(request);
       },
-      authorizeModelCatalog: async () => ({ ok: true as const }),
+      authorizeModelCatalog: async () => ({ ok: true as const,
+        requestPolicySnapshot: { resourceRevision: resourceRevision(), source: brokerSource, policy: options.requestPolicy?.() ?? null },
+      }),
       sourceOwner: createTeamCredentialBrokerSourceOwner({
         machineId: 'broker-machine',
         custody,
         selectConnectedServicesSourceMember: createConnectedServicesBrokerSourceMemberSelect({
           withRegistry: async (read) => await read(createBrokerProviderRegistry()),
+          ...(borrowed ? { readBrokerSelection: async () => ({ borrowedMemberKey: borrowed.memberKey }) } : {}),
           resolveBindingIntentSelection,
         }),
         openConnectedServicesSource: createConnectedServicesBrokerSourceOpen({
           withRegistry: async (read) => await read(createBrokerProviderRegistry()),
+          ...(borrowed ? { readBrokerSelection: async () => ({ borrowedMemberKey: borrowed.memberKey }) } : {}),
           resolveBindingIntentSelection,
           custody,
           ...(options.sourceCatalogError ? { readModelProjection: async () => ({ status: 'error' as const, error: options.sourceCatalogError! }) } : {}),
@@ -2482,7 +2686,13 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       createRequestId: () => `request-${order.length}`,
     });
     closeTasks.push(runtime.close);
-    const admitStream = startBrokerAdmission(runtime, 150);
+    const admitStream = startBrokerAdmission(runtime, 150, borrowed
+      ? { v: 1, kind: 'provider_broker', authority: signedAuthority({ ...authority.payload, connectedPool: true }) }
+      : undefined);
+    const readEndpoint = async () => await rawRequestThroughApplicationTarget({
+      ...await admitStream(), method: 'GET', path: PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH,
+      headers: { [PROVIDER_BROKER_MODEL_ID_HEADER]: 'gpt-5' },
+    });
     const infer = async () => {
       const stream = await admitStream();
       expect(stream.statusCode).toBe(204);
@@ -2507,7 +2717,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         })),
       });
     };
-    return { infer, inferOnOneStream, custody, order, upstreamHits: () => upstreamHits };
+    return { readEndpoint, infer, inferOnOneStream, custody, order, upstreamHits: () => upstreamHits };
   }
 
   const admittedFor = (request: Readonly<{ sourceMemberKey: string }>) => {
@@ -2523,6 +2733,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       source,
       operation: authority.payload.consumer,
       usageEventId: 'usage-1',
+      quotaVisible: true,
     };
   };
 
@@ -2618,6 +2829,39 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       expect(target.order).toEqual([]);
       expect(target.upstreamHits()).toBe(0);
     });
+
+  it('preserves the typed pool source custody refusal after Home admission', async () => {
+    const target = await startTarget(async request => ({ ...admittedFor(request), source: connectedPoolSource }), {
+      sourceCustodyUnavailable: true,
+      pool: { source: connectedPoolSource, currentMember: () => 'source-account' },
+    });
+    const response = await target.infer();
+    expect(response).toContain('x-happier-provider-broker-error-code: source_unavailable');
+    expect(target.upstreamHits()).toBe(0);
+  });
+
+  it('opens endpoint metadata for a borrowed active pool and admits inference without local custody', async () => {
+    const target = await startTarget(async request => {
+      expect(request.sourceMemberKey).toBe('opaque-member');
+      return { ok: true, resourceId: 'resource-1', brokerMachineId: 'broker-machine',
+        source: connectedPoolSource, operation: authority.payload.consumer, usageEventId: 'opaque-home-admission', quotaVisible: false };
+    }, {
+      borrowed: { memberKey: 'opaque-member', endpointUrl: 'http://127.0.0.1:8317/v1' },
+      pool: { source: connectedPoolSource, currentMember: () => { throw new Error('Unowned Account lookup'); } },
+      sourceCustodyUnavailable: true,
+    });
+    const metadata = await target.readEndpoint();
+    expect(metadata).toContain('HTTP/1.1 204');
+    expect(metadata).toContain(`${PROVIDER_BROKER_ENDPOINT_PATH_HEADER}: /v1`);
+    expect(metadata).not.toContain('8317');
+    expect(target.order).toEqual([]);
+    const inference = await target.infer();
+    expect(inference).toContain('HTTP/1.1 204');
+    expect(inference).toContain('opaque-home-admission');
+    expect(inference).not.toContain('opaque-member');
+    expect(target.upstreamHits()).toBe(0);
+    expect(target.order).toEqual(['home-admission']);
+  });
 
   it('preserves the custodian reconnect refusal after one Home admission per request', async () => {
     // The Home's per-request admission does not re-read source sign-in
@@ -2738,7 +2982,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       // The Pool switches members (a usage limit) after the Home admitted A.
       poolMember = 'account-b';
       return { ok: true as const, resourceId: 'resource-1', brokerMachineId: 'broker-machine',
-        source: connectedPoolSource, operation: authority.payload.consumer, usageEventId: 'usage-1' };
+        source: connectedPoolSource, operation: authority.payload.consumer, usageEventId: 'usage-1', quotaVisible: false };
     }, { pool: { source: connectedPoolSource, currentMember: () => poolMember } });
 
     const response = await target.infer();

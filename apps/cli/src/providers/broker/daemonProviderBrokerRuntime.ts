@@ -1,3 +1,4 @@
+import { SignedProviderBrokerQuotaRouteGrantV4Schema, type ProviderBrokerQuotaProjectionV4, type SignedProviderBrokerQuotaRouteGrantV4 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { ProviderBrokerApplicationFailureError } from './providerBrokerApplicationFailure';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SignedProviderBrokerActionRouteGrantV3Schema, type SignedProviderBrokerActionRouteGrantV3, type ProviderBrokerActionAdmissionResponseV3 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -101,7 +102,7 @@ export function revalidateExternalProviderBrokerAuthorization(
 type ProviderBrokerApplicationTargetInput = Readonly<{
   handshake: IrohProviderBrokerHandshake;
   /** The exact authority verified by Machine carrier admission for this peer. */
-  authority: SignedProviderBrokerRouteGrantV1 | SignedProviderBrokerRouteGrantV2 | SignedProviderBrokerActionRouteGrantV3;
+  authority: IrohProviderBrokerHandshake['authority'];
   authenticatedRemoteEndpointId: string;
   localEndpointId: string;
   signal: AbortSignal;
@@ -119,6 +120,7 @@ export { resolveRunnerCredentialSelectionCurrentness } from './runnerCredentialS
 export type DaemonProviderBrokerRuntime = Readonly<{
   accountConnectionIngress: boolean;
   actionOperationIngress?: boolean;
+  quotaReadIngress?: boolean;
   checkRunnerCredentialSelectionCurrentness(
     input: Readonly<{
       selection: RunnerCredentialSelectionBindingV1;
@@ -193,6 +195,7 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
   /** The Session or Execution Run the verified authority names. */
   operation: TeamCredentialBrokerOperation;
   brokerAdmissionFingerprint?: string;
+  borrowedPoolRequest?: true;
 }>): ProviderBrokerApplicationStreamLifetime {
   const lifetimeController = new AbortController();
   let bindingKey: string | null = null;
@@ -309,8 +312,7 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
               await releaseProjection(acquired).catch(() => undefined);
             }
             if (!retired && acquired && !acquired.ok) {
-              result = { ...brokerSourceAcquisitionFailure(acquired), reasonCode: acquired.reasonCode === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
-                ? acquired.reasonCode : 'resource_unavailable' };
+              result = brokerSourceAcquisitionFailure(acquired);
             }
             return;
           }
@@ -347,7 +349,8 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
       const acquired = await projectionPromise;
       if (retired || !acquired?.ok || !acquired.projection.isCurrent()) {
         const failure = !retired && acquired && !acquired.ok
-          ? { ...brokerSourceAcquisitionFailure(acquired), reasonCode: acquired.reasonCode === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+          ? { ...brokerSourceAcquisitionFailure(acquired), reasonCode: input.borrowedPoolRequest
+            || acquired.reasonCode === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
             ? acquired.reasonCode : 'resource_unavailable' as const }
           : null;
         await close();
@@ -383,6 +386,10 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
   machineId: string;
   /** Captured canonical Home/Account identity; personal ingress stays absent
    * until the private catalog and shared-custody producer are installed. */
+  quotaRead?(input: Readonly<{
+    authority: SignedProviderBrokerQuotaRouteGrantV4;
+    signal: AbortSignal;
+  }>): Promise<ProviderBrokerQuotaProjectionV4>;
   actionOperations?: Readonly<{
     admit(request: Readonly<{ v: 3; authority: SignedProviderBrokerActionRouteGrantV3 }>, signal: AbortSignal): Promise<ProviderBrokerActionAdmissionResponseV3>;
     execute(request: Readonly<{ authority: SignedProviderBrokerActionRouteGrantV3; input: JsonValue; signal: AbortSignal }>): Promise<ActionExecuteResult>;
@@ -521,7 +528,7 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
           signal: request.request.signal ?? new AbortController().signal,
         })).catch(preserveBrokerSourceHealthFailure);
       if (!selectedMember) return unavailable;
-      const { sourceMemberKey, sourceMember } = selectedMember;
+      const { sourceMemberKey } = selectedMember;
       const admitted = await runProviderBrokerApplicationPhase('home_admission', request.requestId, () =>
         input.admitRequest({ ...request, sourceMemberKey }));
       // Home liveness refuses this request at its natural boundary. Physical
@@ -533,6 +540,11 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
         || JSON.stringify(admitted.source) !== JSON.stringify(request.selectedSource)
         || JSON.stringify(admitted.operation) !== JSON.stringify(request.authority.payload.consumer)
       ) return unavailable;
+      if ('borrowedMemberKey' in selectedMember) {
+        return request.authority.payload.connectedPool === true && admitted.usageEventId
+          ? { ok: true as const, poolUsageEventId: admitted.usageEventId }
+          : unavailable;
+      }
       const selected = await runProviderBrokerApplicationPhase('source_open', request.requestId, () =>
         streamLifetime.acquireSource({
           source: request.selectedSource,
@@ -543,7 +555,7 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
           application: request.authority.payload.application,
           modelId: request.requestFacts.modelId,
           sourceRevision: request.expectedSourceRevision,
-          admittedSourceMember: sourceMember,
+          admittedSourceMember: selectedMember.sourceMember,
         }));
       if (!selected) return unavailable;
       if ('reasonCode' in selected) return selected;
@@ -555,6 +567,7 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
       return {
         ok: true as const,
         access: selected.access,
+        quotaVisible: admitted.quotaVisible,
       };
     },
     ...(input.admitExternalRequest ? {
@@ -633,10 +646,12 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
         const cleanup = async () => { if (!cleaned) { cleaned = true; await acquired.projection.cleanup(); } };
         return {
           ok: true as const,
+          quotaVisible: admitted.quotaVisible,
           ...(terminalUsage ? { terminalUsage: { ...terminalUsage,
             ...(acquired.projection.requestCostParser ? { requestCostParser: acquired.projection.requestCostParser } : {}),
           } } : {}),
           access: {
+            ...(acquired.projection.access.quotaTelemetry ? { quotaTelemetry: acquired.projection.access.quotaTelemetry } : {}),
             endpointUrl: acquired.projection.access.endpointUrl,
             async request(providerRequest: ManagedServiceRequest) {
               try {
@@ -706,6 +721,7 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
   return Object.freeze({
     accountConnectionIngress: input.accountConnection !== undefined,
     actionOperationIngress: input.actionOperations !== undefined,
+    quotaReadIngress: input.quotaRead !== undefined,
     async checkRunnerCredentialSelectionCurrentness(currentness, signal) {
       return await input.checkRunnerCredentialSelectionCurrentness?.({ ...currentness, signal }) ?? { kind: 'update_required' };
     },
@@ -723,6 +739,19 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
     },
     async resolveProviderBrokerApplicationTarget(request) {
       request.signal.throwIfAborted();
+      if (request.handshake.v === 4) {
+        const read = input.quotaRead;
+        // The loopback admission already verified this exact grant against
+        // authenticated Iroh endpoint identities and the Home signing root.
+        const verified = SignedProviderBrokerQuotaRouteGrantV4Schema.safeParse(request.authority);
+        if (!read || !verified.success || verified.data.payload.target.machineId !== input.machineId
+          || verified.data.payload.target.endpointId !== request.localEndpointId) return null;
+        const authority = verified.data;
+        return await application.createQuotaStreamTarget({
+          kind: 'quota_read',
+          read: signal => read({ authority, signal }),
+        }, request.signal);
+      }
       if (request.handshake.v === 3) {
         const parsed = SignedProviderBrokerActionRouteGrantV3Schema.safeParse(request.authority);
         const executor = input.actionOperations;
@@ -872,6 +901,7 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
           application: authority.payload.application,
           operation: authority.payload.consumer,
           brokerAdmissionFingerprint: authority.payload.brokerPlacementFingerprint,
+          ...(authority.payload.poolRequest ? { borrowedPoolRequest: true as const } : {}),
         }),
       }, request.signal);
     },

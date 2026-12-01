@@ -93,6 +93,8 @@ export type RpcHandlerContext = Readonly<{
     workspaceSyncPrivateExecution?: import('@/workspaces/sync/workspaceSyncHandoffAdapter').RetainedWorkspaceSyncPrivateExecution;
     /** Content codec admitted for this exact call (its reply uses it); absent when no material was admitted. */
     contentMode?: 'plain' | 'e2ee';
+    /** Established only by the authenticated loopback RPC ingress. */
+    verifiedLocalPeer?: true;
     /** Exact Session content admitted by authenticated Home ingress, retained by its Browser stream. */
     sessionBrowserContent?: import('@/api/machine/machineStoredContent').MachineContentCodec;
     reportOperationDiagnostics?: (diagnostics: RpcOperationDiagnostics) => void;

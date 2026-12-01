@@ -1,3 +1,4 @@
+import { SignedProviderBrokerQuotaRouteGrantV4Schema, createProviderBrokerQuotaRouteGrantSigningInputV4, type SignedProviderBrokerQuotaRouteGrantV4 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { SignedProviderBrokerActionRouteGrantV3Schema, ProviderBrokerActionRouteGrantPayloadV3Schema, createProviderBrokerActionRouteGrantSigningInputV3, type SignedProviderBrokerActionRouteGrantV3 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import {
     SignedProviderBrokerRouteGrantV1Schema, ProviderBrokerRouteGrantPayloadV1Schema, createProviderBrokerRouteGrantSigningInputV1,
@@ -76,4 +77,12 @@ export function verifyProviderBrokerActionRouteGrantSignatureV3(input: ProviderB
     const parsed = SignedProviderBrokerActionRouteGrantV3Schema.safeParse(input.authority);
     return parsed.success && verifyProviderBrokerSignature({ ...input, signature: parsed.data.signature,
         signingInput: createProviderBrokerActionRouteGrantSigningInputV3(parsed.data.payload) });
+}
+
+export function signProviderBrokerQuotaRouteGrantV4(
+    input: ProviderBrokerGrantSigningInputV1<SignedProviderBrokerQuotaRouteGrantV4['payload']>,
+): SignedProviderBrokerQuotaRouteGrantV4 {
+    return SignedProviderBrokerQuotaRouteGrantV4Schema.parse({ payload: input.payload, signature: signRouteGrantPayload({
+        signingInput: createProviderBrokerQuotaRouteGrantSigningInputV4(input.payload), signingKey: input.signingKey,
+    }) });
 }

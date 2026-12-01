@@ -36,8 +36,17 @@ export function resolveMachineAgentSignIn(input: Readonly<{
                     && areTeamResourceConnectedServiceSelectionsEqual(selection, binding)));
             return { ...service, connected: true, healthy: Boolean(resource) };
         }
-        const profileId = binding.selection === 'profile' ? binding.profileId
-            : input.groupOptionsByServiceId?.[service.serviceId]?.find((group) => group.groupId === binding.groupId)?.activeProfileId;
+        const group = binding.selection === 'group'
+            ? input.groupOptionsByServiceId?.[service.serviceId]?.find(group => group.groupId === binding.groupId)
+            : undefined;
+        if (group?.activeSharedSource) {
+            const { teamId, resourceId } = group.activeSharedSource;
+            const resource = input.teamCredentialResources?.find(candidate => candidate.id === resourceId && candidate.teamId === teamId);
+            const healthy = resource != null && readTeamCredentialDeliveryReadinessV1(resource.readiness, 'brokered').kind === 'available'
+                && resource.connectedServiceSelections.some(selection => selection.deliveryMode === 'brokered');
+            return { ...service, connected: true, healthy, profileLabel: group.label };
+        }
+        const profileId = binding.selection === 'profile' ? binding.profileId : group?.activeProfileId;
         const profile = service.profiles?.find((profile) => profile.profileId === profileId);
         return { ...service, connected: Boolean(profile), healthy: profile?.healthy === true,
             profileLabel: profile?.providerEmail ? formatConnectedAccountNameInline(presentConnectedAccountName({
@@ -52,8 +61,10 @@ export function resolveMachineAgentSignIn(input: Readonly<{
     // unlike an evaluated empty list or a known unhealthy selected profile.
     const unknown = selectedBindings.some(([serviceId, binding]) => {
         const service = input.connectedServices.find((service) => service.serviceId === serviceId);
-        return !service || (binding.source === 'connected' && service.profiles === undefined)
-            || (binding.source === 'team_resource' && input.teamCredentialResources === undefined);
+        const activeShared = binding.source === 'connected' && binding.selection === 'group'
+            && input.groupOptionsByServiceId?.[serviceId]?.find(group => group.groupId === binding.groupId)?.activeSharedSource;
+        return !service || (binding.source === 'connected' && !activeShared && service.profiles === undefined)
+            || ((binding.source === 'team_resource' || activeShared) && input.teamCredentialResources === undefined);
     });
     const status = input.credentialBindingsReady === false ? 'unknown'
         : connected ? 'signedIn' : usesConnected ? unknown ? 'unknown' : 'signedOut' : input.native.status;

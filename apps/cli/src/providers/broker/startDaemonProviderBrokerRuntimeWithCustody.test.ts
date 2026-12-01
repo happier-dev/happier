@@ -137,7 +137,7 @@ it('keeps admitted Team custody through a missing Home resource on wakes and clo
     }
     const admission = ProviderBrokerRequestAdmissionV1Schema.safeParse(body);
     if (admission.success) return { status: 200, data: { ok: true, resourceId: resource.id,
-      brokerMachineId: 'broker-machine', source, operation: admission.data.authority.payload.consumer, usageEventId: 'usage-1' } };
+      brokerMachineId: 'broker-machine', source, operation: admission.data.authority.payload.consumer, usageEventId: 'usage-1', quotaVisible: true } };
     const request = ProviderBrokerModelCatalogAuthorizationV1Schema.parse(body);
     if (request.authority.payload.consumer.kind !== 'session') throw new Error('Expected Session consumer');
     const sessionId = request.authority.payload.consumer.sessionId;

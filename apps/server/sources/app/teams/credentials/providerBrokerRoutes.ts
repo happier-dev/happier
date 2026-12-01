@@ -1,3 +1,5 @@
+import { ProviderBrokerQuotaOpenRequestV4Schema, ProviderBrokerQuotaOpenResponseV4Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { openTeamCredentialQuotaBroker } from './quotaBrokerAdmission';
 import { ProviderBrokerActionOpenRequestV3Schema, ProviderBrokerActionOpenResponseV3Schema, ProviderBrokerActionAdmissionV3Schema, ProviderBrokerActionAdmissionResponseV3Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { openTeamCredentialActionBroker, admitTeamCredentialActionBrokerRequest } from './actionBrokerAdmission';
 import { verifyProviderBrokerActionRouteGrantSignatureV3 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
@@ -225,8 +227,8 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
         }), { isolationLevel: "Serializable" /* Terminal observation replay remains in its existing write family. */ });
         return reply.send(admitResponse(TeamCredentialExternalProviderTerminalUsageResponseV1Schema, result));
     });
-    const brokerOpenSchema = z.union([ProviderBrokerOpenRequestV1Schema, ProviderBrokerActionOpenRequestV3Schema, ProviderBrokerWatcherOpenRequestV1Schema, ProviderBrokerWatcherRefreshRequestV1Schema]);
-    const brokerOpenResponseSchema = z.union([ProviderBrokerOpenResponseV1Schema, ProviderBrokerActionOpenResponseV3Schema, ProviderBrokerWatcherOpenResponseV1Schema, ProviderBrokerWatcherRefreshResponseV1Schema]);
+    const brokerOpenSchema = z.union([ProviderBrokerQuotaOpenRequestV4Schema, ProviderBrokerOpenRequestV1Schema, ProviderBrokerActionOpenRequestV3Schema, ProviderBrokerWatcherOpenRequestV1Schema, ProviderBrokerWatcherRefreshRequestV1Schema]);
+    const brokerOpenResponseSchema = z.union([ProviderBrokerQuotaOpenResponseV4Schema, ProviderBrokerOpenResponseV1Schema, ProviderBrokerActionOpenResponseV3Schema, ProviderBrokerWatcherOpenResponseV1Schema, ProviderBrokerWatcherRefreshResponseV1Schema]);
     const brokerAdmissionSchema = z.union([ProviderBrokerRequestAdmissionV1Schema, ProviderBrokerActionAdmissionV3Schema]);
     const brokerAdmissionResponseSchema = z.union([ProviderBrokerRequestAdmissionResponseV1Schema, ProviderBrokerActionAdmissionResponseV3Schema]);
     app.post(PROVIDER_BROKER_OPEN_HTTP_PATH_V1, {
@@ -250,8 +252,6 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
             return reply.code(400).send({ ok: false, reasonCode: 'invalid_request' });
         }
         const signing = resolvePeerMediationGrantSigningConfig(requestHomeEnv);
-        if (!signing.ok) return reply.send(reportBrokerAdmissionFailure('open',
-            { ok: false, reasonCode: 'update_required', refusalReason: signing.reasonCode }));
         const sessionRuntimePrincipal = request.sessionRuntimePrincipal;
         const openRequest = parsed.data;
         const readCurrentPresence: TeamCredentialProviderBrokerOpenInput['readCurrentPresence'] = async presence => {
@@ -277,6 +277,23 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
         request.raw.once('aborted', abortEligibility);
         reply.raw.once('close', abortEligibility);
         try {
+        if (openRequest.v === 4) {
+            reply.header('Cache-Control', 'no-store');
+            const action = request.externalActionQuotaBrokerAdmission;
+            if (request.externalActionExecutionAuthorized && (!action
+                || action.resourceId !== openRequest.resourceId || action.machineId !== openRequest.initiatorMachineId)) {
+                return reply.send({ ok: false, reasonCode: 'resource_forbidden' });
+            }
+            const result = await openTeamCredentialQuotaBroker({
+                actorAccountId: request.userId, request: openRequest, readCurrentPresence,
+                nowMs: Date.now(), grantId: crypto.randomUUID(),
+                ...(signing.ok ? { signingKey: { keyId: signing.keyId, secretKey: signing.secretKey } } : {}),
+                signal: eligibilityAbort.signal,
+            });
+            return reply.send(admitResponse(ProviderBrokerQuotaOpenResponseV4Schema, result));
+        }
+        if (!signing.ok) return reply.send(reportBrokerAdmissionFailure('open',
+            { ok: false, reasonCode: 'update_required', refusalReason: signing.reasonCode }));
         if ('scope' in openRequest) {
             reply.header('Cache-Control', 'no-store');
             if (sessionRuntimePrincipal || request.externalActionExecutionAuthorized || openRequest.caller.requesterOperation) {

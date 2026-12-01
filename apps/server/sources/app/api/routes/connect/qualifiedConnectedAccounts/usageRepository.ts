@@ -618,12 +618,15 @@ async function readExactQualifiedConnectedServiceUsageSourceWithCredentialAdmiss
     params: Readonly<{
         accountId: string;
         source: QualifiedConnectedServiceUsageSourceV4;
+        expectedCredentialIncarnation?: string;
     }>,
 ): Promise<ExactQualifiedConnectedServiceUsageSource | QualifiedConnectedAccountUsageOwnershipRefusal | null> {
     try {
         return await inReadSnapshot(async (tx) => {
             const binding =
                 await resolveQualifiedUsageBinding(tx, params);
+            if (params.expectedCredentialIncarnation !== undefined
+                && binding.credential.id !== params.expectedCredentialIncarnation) return null;
             const rows = await findQualifiedSourceRows(tx, {
                 accountId: params.accountId,
                 source: binding.source,
@@ -697,6 +700,7 @@ export async function readExactQualifiedConnectedServiceUsageSource(
     params: Readonly<{
         accountId: string;
         source: QualifiedConnectedServiceUsageSourceV4;
+        expectedCredentialIncarnation?: string;
     }>,
 ): Promise<ExactQualifiedConnectedServiceUsageSource | QualifiedConnectedAccountUsageOwnershipRefusal | null> {
     return await readExactQualifiedConnectedServiceUsageSourceWithCredentialAdmission(
@@ -1681,12 +1685,13 @@ export async function readQualifiedConnectedAccountUsageRecordWithSource(
         accountId: string;
         ref: QualifiedConnectedAccountRef;
     }>,
+    storage?: QualifiedUsageStorage,
 ): Promise<Readonly<{
     status: "resolved";
     sourceResolution: QualifiedConnectedServiceUsageSourceResolutionV4;
     record: StoredProviderAccountUsageRecord;
 }> | Readonly<{ status: "not_found" }> | Readonly<{ status: "no_usage_observed" }> | QualifiedConnectedAccountUsageOwnershipRefusal | Readonly<{ status: "storage_mode_mismatch" }>> {
-    return await inReadSnapshot(async (tx) => {
+    const read = async (tx: QualifiedUsageStorage) => {
         const source = await readFirstQualifiedSourceForRef(params, tx);
         if (!source) return { status: "not_found" as const };
         if ("status" in source) return source;
@@ -1700,7 +1705,8 @@ export async function readQualifiedConnectedAccountUsageRecordWithSource(
             sourceResolution: source,
             record: admitted.record,
         };
-    });
+    };
+    return await (storage ? read(storage) : inReadSnapshot(read));
 }
 
 /**

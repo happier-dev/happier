@@ -21,15 +21,17 @@ export const TeamCredentialConnectedAccountSourceBindingV1Schema = lazyZodSchema
   providerPurpose: z.optional(QualifiedConnectedAccountPurposeV1Schema),
 }));
 
+export const TeamCredentialConnectedPoolSourceBindingV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  kind: z.literal('connected_pool'),
+  target: QualifiedConnectedAccountPurposeBindingGroupTargetV1Schema,
+  poolIncarnation: QualifiedConnectedAccountGroupIncarnationV4Schema,
+}));
+
 /** Canonical closed source identity shared by resource and broker schemas. */
 export const TeamCredentialSourceBindingV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   TeamCredentialConnectedAccountSourceBindingV1Schema,
-  z.strictObject({
-    v: z.literal(1),
-    kind: z.literal('connected_pool'),
-    target: QualifiedConnectedAccountPurposeBindingGroupTargetV1Schema,
-    poolIncarnation: QualifiedConnectedAccountGroupIncarnationV4Schema,
-  }),
+  TeamCredentialConnectedPoolSourceBindingV1Schema,
   z.strictObject({
     v: z.literal(1),
     kind: z.literal('provider_connection'),

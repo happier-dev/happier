@@ -322,6 +322,15 @@ afterEach(() => {
 });
 
 describe('TeamCredentialEditScreen broker placement', () => {
+    it('saves the sharer’s choice to hide remaining quota through the share update Action', async () => {
+        const { screen } = await renderEditor({ resourceOverrides: { quotaVisible: true } });
+        await screen.pressByTestIdAsync('team-credential-edit-quota-visible');
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+        await vi.waitFor(() => expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1));
+        expect(lastCredentialUpdateInput()).toMatchObject({ resourceId: 'resource-1', expectedRevision: 3, quotaVisible: false });
+        expect(lastCredentialUpdateInput()).not.toHaveProperty('replacement');
+    });
+
     it.each(['succeeded', 'unreachable', 'not_visible'] as const)('waits for the exact administration read without requesting the recipient catalog (%s)', async (outcome) => {
         const serverId = await harness.addHome({
             name: 'Home A', serverUrl: 'https://recipient-editor.test', accountId: 'account-maya',

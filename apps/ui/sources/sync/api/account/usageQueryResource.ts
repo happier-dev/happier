@@ -1,3 +1,4 @@
+import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { readUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { projectUsageAnalyticsResponseDemand } from '@happier-dev/protocol/usage/usageLeaderProjection';
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -409,7 +410,7 @@ function readOpenedUsagePools(context: UsageQueryAccountContext, queries: readon
     return queries.map(query => {
         const selection = getUsageQueryPoolMachineSelection(scope?.state.machines ?? {}, query.machines, context.accountLifetime.scope);
         return { query, value: (scope?.state.profile.connectedAccountGroupsV4 ?? []).map(group => ({
-            group: group.ref, memberAccountIds: group.members.map(member => member.connectedAccountId),
+            group: group.ref, memberAccountIds: group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map(member => member.connectedAccountId),
             activeAccountId: group.activeConnectedAccountId,
             selection,
         })) };

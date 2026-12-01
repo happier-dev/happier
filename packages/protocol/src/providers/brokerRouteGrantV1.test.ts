@@ -67,7 +67,9 @@ describe('Provider broker authority V1', () => {
     expect(ProviderBrokerRequestAdmissionResponseV1Schema.parse({ ok: true, resourceId: 'resource',
       brokerMachineId: 'broker', source: { v: 1, kind: 'connected_account', target: { kind: 'account', account: {
         service: { pluginId: 'example.cloud', localId: 'cloud' }, accountId: 'owner-account' } },
-        credentialIncarnation: 'source-1' }, operation, usageEventId: null }).operation).toEqual(operation);
+        credentialIncarnation: 'source-1' }, operation, usageEventId: null, quotaVisible: false })).toMatchObject({
+      operation, quotaVisible: false,
+    });
   });
 
   it('carries same-Machine Team authority through encoding and the exact carrier handshake', () => {

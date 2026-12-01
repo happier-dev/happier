@@ -94,7 +94,10 @@ export const CapabilitiesSchema = lazyZodSchema(() => z.object({
     cursorHeaderVersion: z.catch(z.optional(z.literal(1)), undefined),
   })), undefined),
   /** Operation epoch, separate from package version and product enablement. */
-  providerBroker: z.optional(z.object({ protocolVersions: z.tuple([z.literal(1), z.literal(2)]) })),
+  providerBroker: z.optional(z.object({
+    protocolVersions: z.tuple([z.literal(1), z.literal(2)]),
+    quotaProtocolVersions: z.optional(z.tuple([z.literal(4)])),
+  })),
   homeSearch: z.optional(HomeSearchCapabilitiesSchema),
   accountDirectory: z.optional(AccountDirectoryCapabilitiesSchema),
   accountStoredContentCompatibility:

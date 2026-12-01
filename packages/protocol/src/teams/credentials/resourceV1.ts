@@ -230,6 +230,7 @@ export const TeamCredentialResourceCreateInputV1Schema = lazyZodSchema(() => z.s
   teamId: z.string().check(z.minLength(1)), resourceId: z.string().check(z.minLength(1), z.maxLength(256)),
   displayName: PrivateLabelStoredV1Schema,
   source: TeamCredentialSourceBindingV1Schema,
+  quotaVisible: z.optional(z.boolean()),
   deliveryPolicy: z._default(TeamCredentialDeliveryPolicyV1Schema, { preferredAllowedModes: ['brokered'] }),
   sessionUsePolicy: TeamCredentialSessionUsePolicyV1Schema,
   brokerPlacement: z.nullable(TeamCredentialBrokerPlacementV1Schema),
@@ -299,6 +300,7 @@ function teamCredentialResourceUpdateInputSchema<T extends z.ZodMiniType>(label:
   return z.strictObject({
     resourceId: z.string().check(z.minLength(1)), expectedRevision: z.number().check(z.int(), z.nonnegative()),
     enabled: z.optional(z.boolean()),
+    quotaVisible: z.optional(z.boolean()),
     displayName: z.optional(label),
     deliveryPolicy: z.optional(TeamCredentialDeliveryPolicyV1Schema),
     sessionUsePolicy: z.optional(TeamCredentialSessionUsePolicyV1Schema),
@@ -480,6 +482,7 @@ export const TeamCredentialResourceSummaryV1Schema = lazyZodSchema(() => z.stric
   /** Human label for the source owner; the stable Account id remains above. */
   sourceOwnerDisplayName: sourceOwnerDisplayNameV1Schema,
   displayName: PrivateLabelReadV1Schema, enabled: z.boolean(), revision: z.number().check(z.int(), z.nonnegative()),
+  quotaVisible: z.optional(z.boolean()),
   deliveryPolicy: TeamCredentialDeliveryPolicyV1Schema,
   sessionUsePolicy: TeamCredentialSessionUsePolicyV1Schema,
   /** Exact source lifetime is visible only to its custodian. */
@@ -587,6 +590,8 @@ export const TeamCredentialResourceCatalogEntryV1Schema = lazyZodSchema(() => z.
   recoveryAction: z.nullable(TeamCredentialResourceRecoveryActionV1Schema),
   mayBroker: z.boolean(),
   mayReceiveDirect: z.boolean(),
+  /** Brokered single Account source, eligible for a same-service pool. */
+  poolMemberEligible: z.optional(z.literal(true)),
   deliveryPolicy: z.optional(TeamCredentialDeliveryPolicyV1Schema),
   allowedRoutes: z.optional(TeamCredentialAllowedRoutesV1Schema),
   /** Presentation for an unavailable route when no model row can be emitted. */

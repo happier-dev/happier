@@ -29,7 +29,9 @@ import { IrohNativeOperationError, MACHINE_HTTP_LOCAL_CAPABILITY_HEADER } from '
 import { readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { PROVIDER_BROKER_MODEL_ID_HEADER, PROVIDER_BROKER_RUNNABLE_EFFORTS_HEADER, teamCredentialBrokerLocalCredentialTransport } from './providerBrokerPrivateProtocol';
 import { createProviderBrokerEndpointDiscovery } from './providerBrokerEndpointDiscovery';
-import type { ExposeManagedProviderConsumerEndpoint } from './managedProviderConsumerApplication';
+import { startManagedProviderConsumerApplication, type ExposeManagedProviderConsumerEndpoint } from './managedProviderConsumerApplication';
+import { createBorrowedPoolWorkerApplication } from './borrowedPoolWorkerApplication';
+import type { SessionBrokerApplicationOutcomeRecorder } from './providerBrokerApplicationFailure';
 import { assertTeamCredentialModelAdmission, type TeamCredentialModelCompatibilityInput } from './teamCredentialModelCompatibility';
 import { resolveTeamCredentialModelCompatibility } from './teamCredentialModelCompatibility';
 import { ProviderErrorCodeV1Schema, type ProviderErrorCodeV1 } from '@happier-dev/protocol/providers/errors';
@@ -75,6 +77,7 @@ type SessionTeamCredentialProviderBindingOpenDependencies = Readonly<{
   materializationBaseDir: string;
   signal: AbortSignal;
   exposeEndpoint?: ExposeManagedProviderConsumerEndpoint;
+  beginBrokerRequest?: () => SessionBrokerApplicationOutcomeRecorder | undefined;
   openBroker(request: ProviderBrokerOpenRequestV1, signal: AbortSignal): Promise<ProviderBrokerOpenResponseV1>;
   openTunnel(request: Readonly<{
     brokerOpen: Extract<ProviderBrokerOpenResponseV1, { ok: true }>;
@@ -313,6 +316,8 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
   });
   let composed: Awaited<ReturnType<typeof composeProviderBindingMaterialization>> | null = null;
   let exposure: Awaited<ReturnType<ExposeManagedProviderConsumerEndpoint>> | undefined;
+  let pool: ReturnType<typeof createBorrowedPoolWorkerApplication> | undefined;
+  let poolApplication: Awaited<ReturnType<typeof startManagedProviderConsumerApplication>> | undefined;
   try {
     input.signal.throwIfAborted();
     const controllerEndpointUrl = await observePhase('broker_endpoint_resolve', () => discovery.readEndpointUrl({
@@ -324,8 +329,22 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
       },
       signal: input.signal,
     }));
+    const credentialTransport = teamCredentialBrokerLocalCredentialTransport(selection.application.protocol,
+      readLeasedAgentProviderRequirements(input)!);
+    let agentCredential = tunnel.localCapability;
     const exposeEndpoint = input.exposeEndpoint;
-    if (exposeEndpoint) {
+    if (authority.connectedPool) {
+      pool = createBorrowedPoolWorkerApplication({
+        pool: opened, poolRequest: brokerOpenRequest, tunnel,
+        openBroker: input.openBroker, openTunnel: input.openTunnel,
+        beginRequest: input.beginBrokerRequest,
+      });
+      poolApplication = await startManagedProviderConsumerApplication({
+        signal: input.signal, endpointUrl: controllerEndpointUrl, credentialTransport,
+        exposeEndpoint, request: pool.request,
+      });
+      agentCredential = poolApplication.credential;
+    } else if (exposeEndpoint) {
       exposure = await observePhase('broker_consumer_endpoint_expose', () =>
         exposeEndpoint({ endpointUrl: controllerEndpointUrl, signal: input.signal })).catch(error => {
         input.signal.throwIfAborted();
@@ -333,9 +352,9 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
       });
     }
     input.signal.throwIfAborted();
-    const endpointUrl = exposure
+    const endpointUrl = poolApplication?.endpointUrl ?? (exposure
       ? `${exposure.endpointUrl}${new URL(controllerEndpointUrl).pathname}`
-      : controllerEndpointUrl;
+      : controllerEndpointUrl);
 
     composed = await observePhase('broker_agent_materialize', async () => {
       const bindingKey = `team_resource:${selection.resourceId}:revision:${selection.expectedResourceRevision}:route:brokered`;
@@ -348,8 +367,6 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
       // local capability through the carrier's credential header. The Home-signed cross-Account authority
       // was admitted by the trusted transport owner during the machine/1
       // handshake and never enters Agent configuration, environment or requests.
-      const credentialTransport = teamCredentialBrokerLocalCredentialTransport(selection.application.protocol,
-        readLeasedAgentProviderRequirements(input)!);
       const materialization = await materializeLeasedAgentProviderBinding({
         lease: input.lease,
         agentId: input.agentId,
@@ -371,7 +388,7 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
         credential: {
           kind: 'apiKey',
           transport: credentialTransport,
-          value: tunnel.localCapability,
+          value: agentCredential,
         },
       });
       return await composeProviderBindingMaterialization({
@@ -404,7 +421,7 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
       // The one-shot carrier capability is a credential, never a public header
       // or engine-config literal; redact it like a direct source credential.
       additionalRedactionValues: Object.freeze([
-        tunnel.localCapability,
+        agentCredential,
         ...composed.additionalRedactionValues,
       ]),
       cleanup() {
@@ -419,9 +436,9 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
             // The carrier withdraws the public listener before retirement and
             // retains only the exact signed claim for a private control dial.
             // A failure leaves cleanup retryable, never inference reachable.
-            try { await exposure?.cleanup(); }
+            try { await (poolApplication ?? exposure)?.cleanup(); }
             finally {
-              await tunnel.retire();
+              await Promise.all([pool?.cleanup(), tunnel.retire()]);
               await tunnel.close();
             }
           }
@@ -440,7 +457,8 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
     });
   } catch (error) {
     composed?.cleanup?.();
-    await exposure?.cleanup().catch(() => undefined);
+    await (poolApplication ?? exposure)?.cleanup().catch(() => undefined);
+    await pool?.cleanup().catch(() => undefined);
     await tunnel.retire().catch(() => undefined);
     await tunnel.close().catch(() => undefined);
     throw error;
@@ -466,6 +484,7 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
   readCatalog(signal: AbortSignal, application?: ProviderBrokerApplicationBindingV1): Promise<readonly TeamCredentialProviderModelCatalogEntryV1[]>;
   openBroker?: SessionTeamCredentialProviderBindingOpenDependencies['openBroker'];
   openTunnel?: SessionTeamCredentialProviderBindingOpenDependencies['openTunnel'];
+  beginBrokerRequest?: SessionTeamCredentialProviderBindingOpenDependencies['beginBrokerRequest'];
   exposeEndpoint?: ExposeManagedProviderConsumerEndpoint;
   openTeamDirect?: SessionTeamCredentialDirectOpen;
   openVendorNative?: SessionTeamCredentialNativeOpen;

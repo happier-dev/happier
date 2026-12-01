@@ -855,6 +855,7 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
             expect(admission).toMatchObject({
                 ok: true,
                 resourceId: resource.id,
+                quotaVisible: true,
                 operation: { kind: "external_api_key", externalApiKeyId: underscoreKeyId },
                 usageEventId: expect.any(String),
                 terminalRequestId: `external:${underscoreKeyId}:ingress-request-1`,
@@ -877,6 +878,12 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
                 observedAt: new Date(admittedAt.getTime() + 20),
             }))).resolves.toEqual({ ok: false, reasonCode: "resource_forbidden" });
 
+            await expect(inTx((tx) => updateTeamCredentialResourceInTx(tx, {
+                actorAccountId: manager.id,
+                authentication: TEST_AUTHENTICATION,
+                patch: { resourceId: resource.id, expectedRevision: resource.revision, quotaVisible: false },
+            }))).resolves.toMatchObject({ ok: true, revision: resource.revision });
+
             // Terminal success, failure, and cancellation each record one immutable fact.
             // The terminal writer correlates on the admission request identity, so each
             // distinct outcome needs its own admitted request to keep the fixture honest.
@@ -887,7 +894,7 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
                     request: admissionRequest(`ingress-request-${suffix}`),
                     observedAt: new Date(admittedAt.getTime() + 30),
                 }));
-                expect(extra.ok).toBe(true);
+                expect(extra).toMatchObject({ ok: true, quotaVisible: false });
                 if (!extra.ok || !extra.usageEventId || !extra.terminalRequestId) throw new Error("expected extra admission");
                 extraAdmissions.push({ requestId: `ingress-request-${suffix}`, usageEventId: extra.usageEventId, terminalRequestId: extra.terminalRequestId });
             }

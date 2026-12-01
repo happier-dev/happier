@@ -36,6 +36,7 @@ import { useTeamGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames
 import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { TeamCredentialRecipientQuotaRows } from './TeamCredentialRecipientQuotaRows';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { useOpenedPrivateLabels } from '@/sync/ops/privateLabels/useOpenedPrivateLabels';
 import { teamCredentialExternalApiKeyLabelBinding } from '@/sync/ops/teams/teamCredentialLabels';
@@ -388,6 +389,9 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
 
     return (
         <>
+            {target.resourceId && catalogResource?.mayBroker && catalogResource.sourcePresentation?.kind === 'connected_service'
+                ? <TeamCredentialRecipientQuotaRows scope={scope} resourceId={target.resourceId} />
+                : null}
             {/* What the page shows, as on the account Usage page: the period, then the metric and the cost basis,
                 one inline strip of one-press filters above the figures, never configuration rows. */}
             <ItemGroup surface="none">

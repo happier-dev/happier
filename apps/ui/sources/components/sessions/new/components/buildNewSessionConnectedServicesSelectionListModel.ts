@@ -36,6 +36,7 @@ import type {
     ConnectedServicesProfileOptionsByServiceId,
 } from '@/components/sessions/new/modules/connectedServicesNewSessionBindings';
 import { isConnectedServiceProfileOptionSelectable } from '@/components/sessions/new/modules/connectedServicesNewSessionBindings';
+import { resolveConnectedServiceSessionSelection } from '@happier-dev/agents';
 
 export type ConnectedServicesSelectionOptionAvailability = Readonly<{
     disabled?: boolean;
@@ -59,6 +60,7 @@ export type ConnectedServicesSelectionListTranslationKey =
     | 'connectedServices.authModal.notConnectedTitle'
     | 'connectedServices.authModal.notConnectedSubtitle'
     | 'connectedServices.title'
+    | 'teams.credentials.sharedWithYou'
     | 'teams.credentials.delivery.brokered'
     | 'teams.credentials.delivery.direct'
     | 'connectedServices.defaultAuth.warning.connected_service_unsupported'
@@ -277,10 +279,13 @@ export function buildNewSessionConnectedServicesSelectionListModel(
         let renderedSelectedTeamResource = false;
 
         for (const group of groupOptions) {
-            if (group.status !== 'ready') continue;
             const groupId = group.groupId.trim();
             const activeProfileId = group.activeProfileId?.trim() ?? '';
-            if (!groupId || !activeProfileId || !connectedProfileIds.includes(activeProfileId)) continue;
+            if (resolveConnectedServiceSessionSelection({
+                serviceId,
+                binding: { source: 'connected', selection: 'group', groupId },
+                availability: { kind: 'known', accountGroupsEnabled: true, profileOptions: connectedProfiles, groupOptions: [group] },
+            }).status !== 'valid_selection') continue;
             const selected = bindingsActive && binding?.source === 'connected'
                 && binding.selection === 'group'
                 && binding.groupId === groupId;
@@ -305,8 +310,12 @@ export function buildNewSessionConnectedServicesSelectionListModel(
                     return { accountId: profileId, enabled: true, credentialStatus: profileById.get(profileId)?.status,
                         snapshot: params.quotaSnapshotsByKey?.[key] ?? null, failed: Boolean(params.quotaErrorsByKey?.[key]) };
                 }) });
-            const subtitle = [resolveGroupSubtitle({ serviceTitle, activeProfileId, profiles: connectedProfiles,
-                translate: params.translate }), availability.subtitle, formatUsageSubtitle(summary.usage)].filter(Boolean).join(' · ');
+            const memberSubtitle = group.activeSharedSource
+                ? params.translate('connectedServices.detail.groups.activeMember', {
+                    profileId: params.teamCredentialDisplayNames?.[group.activeSharedSource.resourceId] || params.translate('teams.credentials.sharedWithYou'),
+                })
+                : resolveGroupSubtitle({ serviceTitle, activeProfileId, profiles: connectedProfiles, translate: params.translate });
+            const subtitle = [memberSubtitle, availability.subtitle, formatUsageSubtitle(summary.usage)].filter(Boolean).join(' · ');
             options.push({
                 id: optionId,
                 label,
@@ -316,7 +325,7 @@ export function buildNewSessionConnectedServicesSelectionListModel(
                 accessibilityLabel: resolveServiceOptionAccessibilityLabel({ serviceTitle, optionLabel: joinHappierFacts(label, availability.subtitle) }),
                 icon: params.renderRowIcon({
                     kind: 'group',
-                    variant: availability.disabled || activeProfile?.status !== 'connected' ? 'warning' : 'default',
+                    variant: availability.disabled || (!group.activeSharedSource && activeProfile?.status !== 'connected') ? 'warning' : 'default',
                 }),
                 selected,
                 disabled: availability.disabled === true,

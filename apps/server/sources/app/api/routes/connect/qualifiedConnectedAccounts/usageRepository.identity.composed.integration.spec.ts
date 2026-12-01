@@ -14,6 +14,9 @@ import { readVercelQuota } from '../../../../../../../../packages/plugins/machin
 import { teamId, teamResponse } from '../../../../../../../../packages/plugins/machine-vercel/src/fixtures/accountPlanResponses';
 
 import { db } from "@/storage/db";
+import { inTx } from '@/storage/inTx';
+import { QualifiedConnectedServiceUsageSourceV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from './registerQualifiedConnectedAccountCredentialRoutesV4';
 import { sealProviderAccountUsageSnapshot, openSealedProviderAccountUsageSnapshot } from "@happier-dev/protocol/connect/accountUsage";
@@ -35,7 +38,7 @@ import {
     observeProviderAccountUsageHistory,
 } from "../providerAccountUsageTestkit";
 import {
-    mutateQualifiedConnectedServiceCredential,
+    mutateQualifiedConnectedServiceCredential, readQualifiedConnectedAccountSourceIdentityInTx,
 } from "./credentialRepository";
 import {
     createQualifiedConnectedAccountGroup,
@@ -146,6 +149,32 @@ describe("qualified Connected Account usage stored identity", () => {
         });
         expect(await readQualifiedConnectedAccountUsageRecord({ accountId: account.id, ref }))
             .toMatchObject({ fetchedAt: 0, status: 'unavailable', refreshRequestedAt: expect.any(Number) });
+    });
+
+    it('refuses an admitted quota read after the credential incarnation changes', async () => {
+        const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const { ref, credential } = await createCredential(account.id);
+        const source = { ref, bindingKind: 'account' as const };
+        await writeQualifiedProviderAccountUsageRecord(buildUsageWrite(account.id, {
+            credentialRevision: credential.credentialRevision, source, fetchedAt: Date.now(), planLabel: 'Current credential',
+        }));
+        const identity = await inTx(tx => readQualifiedConnectedAccountSourceIdentityInTx(tx, { accountId: account.id, ref }));
+        if (!identity) throw new Error('Expected the current credential identity');
+        await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
+            const resolve = async (expectedCredentialIncarnation: string) => {
+                const query = new URLSearchParams({ expectedCredentialIncarnation,
+                    source: encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedServiceUsageSourceV4Schema, source),
+                });
+                return await app.inject({ method: 'GET', url: `/v4/connect/qualified/provider-account-usage/sources/resolve?${query}`,
+                    headers: { 'x-test-user-id': account.id } });
+            };
+            const previous = await resolve('previous-credential-incarnation');
+            expect(previous.statusCode).toBe(404);
+            expect(previous.json()).toEqual({ error: 'provider_account_usage_source_not_found' });
+            const current = await resolve(identity.incarnation);
+            expect(current.statusCode).toBe(200);
+            expect(current.json()).toMatchObject({ providerAccountId });
+        });
     });
 
     function buildUsageWrite(

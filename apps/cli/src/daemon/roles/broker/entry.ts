@@ -4,6 +4,7 @@ import type { MachineRoleStopReason } from '../types';
 export type BrokerRoleApplication = Readonly<{
   accountConnectionIngress?: boolean;
   actionOperationIngress?: boolean;
+  quotaReadIngress?: boolean;
   close(): Promise<void>;
 }>;
 

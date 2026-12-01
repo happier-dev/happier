@@ -32,6 +32,17 @@ export const CLIPROXYAPI_PROVIDER_CONTRIBUTION = {
   name: 'CLIProxyAPI',
   websiteUrl: 'https://github.com/router-for-me/CLIProxyAPI',
   kind: 'aggregator',
+  quotaTelemetry: {
+    headers: [
+      'anthropic-ratelimit-*', 'anthropic-priority-*', 'x-ratelimit-*', 'retry-after',
+      'x-*-primary-used-percent', 'x-*-primary-window-minutes', 'x-*-primary-reset-at', 'x-*-primary-reset-after-seconds',
+      'x-*-secondary-used-percent', 'x-*-secondary-window-minutes', 'x-*-secondary-reset-at', 'x-*-secondary-reset-after-seconds',
+      'x-*-limit-name', 'x-*-allowed', 'x-*-limit-reached', 'x-*-over-secondary-limit-percent',
+      'x-codex-credits-*', 'x-codex-active-limit', 'x-codex-plan-type', 'x-codex-rate-limit-reached-type',
+    ],
+    sseEvents: ['codex.rate_limits'],
+    errorFields: { usage_limit_reached: ['resets_at', 'resets_in_seconds', 'plan_type', 'headers'] },
+  },
   endpointTemplates: [
     {
       id: 'cliproxyapi-openai-responses',

@@ -1,3 +1,4 @@
+import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { ConnectedAccountServiceKey } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { connectedEntitySubjectKeyV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
@@ -91,10 +92,13 @@ export function buildQualifiedConnectedAccountGroupOptionsByServiceId(params: Re
     for (const group of params.groups) {
         const serviceKey = buildQualifiedPluginContributionKey(group.ref.service);
         if (!supported.has(serviceKey)) continue;
-        const memberProfileIds = group.members
-            .filter((member) => member.enabled)
-            .map((member) => member.connectedAccountId);
+        const enabledMembers = group.members.filter(member => member.enabled);
+        const memberProfileIds = enabledMembers.filter(isOwnedQualifiedConnectedAccountGroupMemberV4)
+            .map(member => member.connectedAccountId);
         const activeProfileId = group.activeConnectedAccountId ?? null;
+        const activeSharedMember = enabledMembers.find(member => 'memberKey' in member
+            && member.memberKey === group.activeTeamCredentialMemberKey);
+        const activeSharedSource = activeSharedMember && 'teamCredential' in activeSharedMember ? activeSharedMember.teamCredential : undefined;
         options[serviceKey] = [
             ...(options[serviceKey] ?? []),
             {
@@ -102,14 +106,15 @@ export function buildQualifiedConnectedAccountGroupOptionsByServiceId(params: Re
                 label: (params.labelsByKey ? resolveQualifiedConnectedAccountGroupLabel({ group: group.ref, labelsByKey: params.labelsByKey }) : null)
                     ?? group.displayName ?? group.ref.groupId,
                 activeProfileId,
+                ...(activeSharedSource ? { activeSharedSource } : {}),
                 memberProfileIds,
                 ...(group.policy.quotaLimitSelection ? { quotaLimitSelection: group.policy.quotaLimitSelection } : {}),
                 generation: group.generation,
-                enabledMemberCount: memberProfileIds.length,
+                enabledMemberCount: enabledMembers.length,
                 autoSwitch: group.policy.autoSwitch === true,
-                status: memberProfileIds.length === 0
+                status: enabledMembers.length === 0
                     ? 'needs_members'
-                    : activeProfileId
+                    : activeProfileId || activeSharedSource
                         ? 'ready'
                         : 'exhausted',
             },

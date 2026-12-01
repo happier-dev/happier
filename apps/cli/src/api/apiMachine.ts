@@ -388,6 +388,7 @@ import { resolveMachineLiveStreamFramePayloadByteLimit } from './machine/liveStr
 import {
     registerMachineConnectedAccountRpcHandlers,
     type ConnectedServicePoolSelectionRead,
+    type TeamCredentialQuotaRead,
 } from './machine/rpcHandlers.connectedAccounts';
 import { authorizeMachineRpcRequest,
     readMachineRpcAdmissionCurrent, doesWorkspaceSyncSourceRootMatchRouting, doesWorkspaceSyncSourceWriterTargetRootMatchRouting, doesWorkspaceSyncSeedRootMatchRouting,
@@ -1082,6 +1083,7 @@ export class ApiMachineClient {
     }
     private connectedAccountDaemonRuntime: ConnectedAccountDaemonRuntime | null = null;
     private connectedServicePoolSelectionRead: ConnectedServicePoolSelectionRead | null = null;
+    private teamCredentialQuotaRead: TeamCredentialQuotaRead | null = null;
     private connectedAccountPurposeBindingRuntime: Pick<
         DaemonConnectedAccountPurposeBindingRuntime,
         'activatePurposeBindings' | 'listActionFormConnectedAccountOptions' | 'owner' | 'readSessionPurposeBindingSnapshot'
@@ -1109,6 +1111,7 @@ export class ApiMachineClient {
     private providerBrokerIngressAdvertised = false;
     private providerBrokerAccountConnectionIngressLive = false;
     private providerBrokerActionOperationIngressLive = false;
+    private providerBrokerQuotaReadIngressLive = false;
     private agentCatalogObservation: AgentProviderCatalogObservationService | null = null;
     private readonly projectAgentInventoryPublication = createMachineAgentInventoryPublication();
     private activeTransportGeneration = 0;
@@ -2407,6 +2410,7 @@ export class ApiMachineClient {
             machineId: this.machine.id,
             getRuntime: () => this.connectedAccountDaemonRuntime,
             getPoolSelectionRead: () => this.connectedServicePoolSelectionRead,
+            getTeamCredentialQuotaRead: () => this.teamCredentialQuotaRead,
         });
         // SCM must be machine-scoped so the UI can view diffs/logs and perform staging/commit operations
         // even when no session is currently active.
@@ -3439,7 +3443,7 @@ export class ApiMachineClient {
                 }
                 return await this.rpcHandlerManager.invokeLocal(method, params, { signal, admissionResult,
                     rpcContext: { machineAdmission, verifyMachineAdmissionCurrent: async () => !signal.aborted,
-                        callerAuthority: options.verifiedPeerAuthority ?? 'account_automation' } });
+                        callerAuthority: options.verifiedPeerAuthority ?? 'account_automation', verifiedLocalPeer: true } });
             },
         };
     }
@@ -3995,6 +3999,10 @@ export class ApiMachineClient {
         this.connectedAccountDaemonRuntime = runtime;
         void this.refreshOperationProtocolCapabilitiesAdvertisement()
             .catch((error) => logger.warn('[API MACHINE] Connected Account capability publication failed', { error: serializeAxiosErrorForLog(error) }));
+    }
+
+    registerTeamCredentialQuotaRead(read: TeamCredentialQuotaRead): void {
+        this.teamCredentialQuotaRead = read;
     }
 
     registerConnectedServicePoolSelectionRead(read: ConnectedServicePoolSelectionRead): void {
@@ -5858,7 +5866,14 @@ export class ApiMachineClient {
             && snapshot?.status === 'ready'
             && readServerEnabledBit(snapshot.features, 'teams.credentialResources') === true
             && snapshot.features.capabilities.providerBroker?.actionProtocolVersions?.includes(3) === true;
-        if (capabilities.providerBrokerIngress && (personalBroker || actionBroker)) {
+        const quotaBroker = this.providerBrokerQuotaReadIngressLive
+            && snapshot?.status === 'ready'
+            && readServerEnabledBit(snapshot.features, 'teams.credentialResources') === true
+            && snapshot.features.capabilities.providerBroker?.quotaProtocolVersions?.includes(4) === true;
+        if (capabilities.providerBrokerIngress && quotaBroker) {
+            capabilities = { ...capabilities, providerBrokerIngress: { protocolVersions: actionBroker
+                ? personalBroker ? [1, 2, 3, 4] : [1, 3, 4] : personalBroker ? [1, 2, 4] : [1, 4] } };
+        } else if (capabilities.providerBrokerIngress && (personalBroker || actionBroker)) {
             capabilities = { ...capabilities, providerBrokerIngress: { protocolVersions: actionBroker
                 ? personalBroker ? [1, 2, 3] : [1, 3] : [1, 2] } };
         }
@@ -5960,21 +5975,25 @@ export class ApiMachineClient {
      * is installed; absence keeps the leaf withdrawn so every Machine stays
      * ineligible as a broker (fail closed).
      */
-    async setProviderBrokerIngressLive(live: boolean, accountConnectionIngress = false, actionOperationIngress = false): Promise<void> {
+    async setProviderBrokerIngressLive(live: boolean, accountConnectionIngress = false, actionOperationIngress = false, quotaReadIngress = false): Promise<void> {
         if (this.providerBrokerIngressAdvertised === live && this.providerBrokerAccountConnectionIngressLive === (live && accountConnectionIngress)
-            && this.providerBrokerActionOperationIngressLive === (live && actionOperationIngress)) return;
+            && this.providerBrokerActionOperationIngressLive === (live && actionOperationIngress)
+            && this.providerBrokerQuotaReadIngressLive === (live && quotaReadIngress)) return;
         const previous = this.providerBrokerIngressAdvertised;
         const previousPersonal = this.providerBrokerAccountConnectionIngressLive;
         const previousAction = this.providerBrokerActionOperationIngressLive;
+        const previousQuota = this.providerBrokerQuotaReadIngressLive;
         this.providerBrokerIngressAdvertised = live;
         this.providerBrokerAccountConnectionIngressLive = live && accountConnectionIngress;
         this.providerBrokerActionOperationIngressLive = live && actionOperationIngress;
+        this.providerBrokerQuotaReadIngressLive = live && quotaReadIngress;
         try {
             await this.refreshProviderBrokerIngressAdvertisement();
         } catch (error) {
             this.providerBrokerIngressAdvertised = previous;
             this.providerBrokerAccountConnectionIngressLive = previousPersonal;
             this.providerBrokerActionOperationIngressLive = previousAction;
+            this.providerBrokerQuotaReadIngressLive = previousQuota;
             throw error;
         }
     }

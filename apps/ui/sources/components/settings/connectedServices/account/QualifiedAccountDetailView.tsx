@@ -162,7 +162,7 @@ const NO_LOCAL_PROFILE_LABELS: Readonly<Record<string, string | undefined>> = Ob
 /** "First of 2 · in use now": where the account sits in the pool's order, and whether it is the active one. */
 function describeMembership(group: QualifiedConnectedAccountUiGroup, account: QualifiedConnectedAccountRef): string {
     const ordered = [...group.members].sort((left, right) => left.priority - right.priority);
-    const position = ordered.findIndex((member) => member.ref.accountId === account.accountId) + 1;
+    const position = ordered.findIndex((member) => 'ref' in member && member.ref.accountId === account.accountId) + 1;
     return [
         t('connectedServicesCollection.poolPosition', { position, count: ordered.length }),
         group.activeAccountId === account.accountId ? t('connectedServicesCollection.poolInUseNow') : null,
@@ -174,7 +174,7 @@ function isMemberOf(
     account: QualifiedConnectedAccountRef,
 ): boolean {
     return group.members.some((member) => (
-        member.ref.accountId === account.accountId
+        'ref' in member && member.ref.accountId === account.accountId
         && member.ref.service.pluginId === account.service.pluginId
         && member.ref.service.localId === account.service.localId
     ));

@@ -60,6 +60,7 @@ export type TeamCredentialResourceDraft = Readonly<{
     deliveryPolicy: Readonly<{ preferredAllowedModes: readonly TeamCredentialRouteV1[] }>;
     brokerPlacement: import('@happier-dev/protocol/teams').TeamCredentialBrokerPlacementV1 | null;
     sessionUsePolicy: import('@happier-dev/protocol/teams').TeamCredentialSessionUsePolicyV1;
+    quotaVisible: boolean;
     audience: AudienceDraft;
     requestPolicy: TeamCredentialPolicyDraft;
     limits: readonly TeamCredentialLimitDraft[];
@@ -78,6 +79,7 @@ export const EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT: TeamCredentialResourceDraft =
     deliveryPolicy: Object.freeze({ preferredAllowedModes: Object.freeze(['brokered'] as const) }),
     brokerPlacement: null,
     sessionUsePolicy: 'personal_allowed',
+    quotaVisible: true,
     audience: Object.freeze({ allMembers: null, groups: new Map(), members: new Map() }),
     requestPolicy: EMPTY_TEAM_CREDENTIAL_POLICY_DRAFT,
     limits: Object.freeze([]),
@@ -108,6 +110,7 @@ export function teamCredentialResourceDraftFromSummary(
         deliveryPolicy: resource.deliveryPolicy,
         brokerPlacement: resource.brokerPlacement,
         sessionUsePolicy: resource.sessionUsePolicy,
+        quotaVisible: resource.quotaVisible ?? true,
         audience: {
             allMembers: resource.allMembersAllowedRoutes,
             groups: new Map(resource.groupGrants.map((grant) => [grant.teamGroupId, grant.allowedRoutes])),
@@ -203,6 +206,7 @@ export function teamCredentialResourceDraftFingerprint(draft: TeamCredentialReso
         draft.deliveryPolicy.preferredAllowedModes,
         placementKey(draft.brokerPlacement),
         draft.sessionUsePolicy,
+        draft.quotaVisible,
         audienceKey(draft.audience),
         policyKey(draft.requestPolicy),
         [...draft.limits].map(limitKey).sort((left, right) => left.localeCompare(right)),

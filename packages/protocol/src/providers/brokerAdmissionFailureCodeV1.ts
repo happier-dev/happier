@@ -7,6 +7,7 @@ export const ProviderBrokerAdmissionFailureCodeV1Schema = lazyZodSchema(() => z.
   'invalid_request',
   'resource_forbidden',
   'access_removed',
+  'disabled',
   'resource_unavailable',
   'resource_changed',
   'session_not_active',

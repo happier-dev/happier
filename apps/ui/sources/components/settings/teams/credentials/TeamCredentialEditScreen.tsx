@@ -4,6 +4,7 @@ import { matchesPrivateLabelContentModeV1 } from '@happier-dev/protocol/crypto/p
 import type { TeamCredentialSessionUsePolicyV1 } from '@happier-dev/protocol/teams';
 
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
@@ -42,6 +43,7 @@ import {
     confirmTeamCredentialDisclosureWidening,
     narrowTeamCredentialResourceDraftToBrokeredOnly,
     teamCredentialPolicyFromDraft,
+    teamCredentialResourceDraftFingerprint,
     teamCredentialResourceDraftFromSummary,
     teamCredentialUsageLimitDeltaFromDraft,
     useTeamCredentialResourceDraft,
@@ -149,6 +151,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
         source,
         deliveryPolicy,
         sessionUsePolicy: usePolicy,
+        quotaVisible,
         brokerPlacement,
         audience,
         requestPolicy: policyDraft,
@@ -304,6 +307,8 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
     const busy = saving || view.writesSuspended;
     const movedUnderEditor = resource.revision !== basis;
     const sourceCustodian = resource.custodianAccountId === context.scope.accountId && resource.source !== null;
+    const canSetQuotaVisibility = sourceCustodian && resource.quotaVisible !== undefined
+        && (source?.kind === 'connected_account' || source?.kind === 'connected_pool');
     // The picker names the source this editor would actually save. Matching
     // this resource's own offered candidate first made the display
     // order-dependent: a newly chosen candidate ranked after it kept showing the
@@ -345,6 +350,10 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
         || (requestPolicyEditorProjection !== null
             && (requestPolicy === null || !requestPolicyEditorProjection.storedPolicyUnsupported));
     const usageLimitDelta = teamCredentialUsageLimitDeltaFromDraft(limitDrafts, resourceDraft.baseline.limits);
+    const quotaVisibilityChanged = canSetQuotaVisibility && quotaVisible !== resource.quotaVisible;
+    const quotaVisibilityOnly = quotaVisibilityChanged && teamCredentialResourceDraftFingerprint({
+        ...resourceDraft.draft, quotaVisible: resourceDraft.baseline.quotaVisible,
+    }) === teamCredentialResourceDraftFingerprint(resourceDraft.baseline);
     const managerFieldsValid = !resource.capabilities.managePolicy
         || (nameValid && requestPolicyChangeSupported);
     const limitsValid = !resource.capabilities.manageLimits || usageLimitDelta !== 'invalid';
@@ -399,6 +408,22 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                         onPress={sourceRefusal.action.onPress}
                         showChevron={false}
                     /> : null}
+                </ItemGroup>
+            ) : null}
+
+            {props.section === undefined && canSetQuotaVisibility ? (
+                <ItemGroup>
+                    <Item
+                        testID="team-credential-edit-quota-visible"
+                        title={t('teams.credentials.edit.quotaVisible')}
+                        subtitle={t('teams.credentials.edit.quotaVisibleNote')}
+                        accessibilityRole="checkbox"
+                        accessibilityChecked={quotaVisible}
+                        disabled={busy}
+                        onPress={() => patchResourceDraft({ quotaVisible: !quotaVisible })}
+                        rightElement={<Switch value={quotaVisible} onValueChange={(value) => patchResourceDraft({ quotaVisible: value })} disabled={busy} />}
+                        showChevron={false}
+                    />
                 </ItemGroup>
             ) : null}
 
@@ -562,7 +587,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                         setSaving(true);
                         setNotice(null);
                         try {
-                            const sealedDisplayName = resource.capabilities.managePolicy
+                            const sealedDisplayName = !quotaVisibilityOnly && resource.capabilities.managePolicy
                                 ? await prepareCredentialEditDisplayName({
                                     scope: context.scope,
                                     teamId: context.address.teamId,
@@ -580,8 +605,9 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                                 address: context.address,
                                 resourceId,
                                 expectedRevision: basis,
+                                ...(quotaVisibilityChanged ? { quotaVisible } : {}),
                                 ...(resourceDraft.disclosureReviewCompleted ? { confirmedByPresentUser: true } : {}),
-                                replacement: {
+                                ...(quotaVisibilityOnly ? {} : { replacement: {
                                     ...(resource.capabilities.managePolicy ? {
                                         enabled: resource.enabled,
                                         sessionUsePolicy: usePolicy,
@@ -603,7 +629,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                                     ...(showLimits && resource.capabilities.manageLimits && usageLimitDelta !== 'invalid'
                                         ? { usageLimitDelta }
                                         : {}),
-                                },
+                                } }),
                                 handlers: {
                                     // The approved save already committed on the
                                     // Home, so this editor returns exactly as it

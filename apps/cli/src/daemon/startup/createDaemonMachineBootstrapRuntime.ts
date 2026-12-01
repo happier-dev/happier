@@ -266,6 +266,7 @@ export function createDaemonMachineBootstrapRuntime(
     resolveManagedPurposeBindingIntent?: BootstrapRuntime['resolveManagedPurposeBindingIntent'];
     resolveManagedPurposeBindingIntentSelection?: BootstrapRuntime['resolveManagedPurposeBindingIntentSelection'];
     observeConnectedAccountTargetAvailability?: BootstrapRuntime['observeConnectedAccountTargetAvailability'];
+    readConnectedPoolBrokerSelection?: BootstrapRuntime['readConnectedPoolBrokerSelection'];
     teamCredentialNativeSource?: BootstrapRuntime['teamCredentialNativeSource'];
     mcpServers?: BootstrapRuntime['mcpServers'];
     openTeamDirect?: BootstrapRuntime['openTeamDirect'];
@@ -323,6 +324,7 @@ export function createDaemonMachineBootstrapRuntime(
       accountConnectionIngress?: boolean;
       /** The application also serves brokered Action operations (advertised with the ingress). */
       actionOperationIngress?: boolean;
+      quotaReadIngress?: boolean;
       resolveProviderBrokerApplicationTarget: NonNullable<NonNullable<
         StartPeerMediationLoopbackInput['irohMachineAdmission']
       >['resolveProviderBrokerApplicationTarget']>;
@@ -648,7 +650,7 @@ export function createDaemonMachineBootstrapRuntime(
               if (!ingressMachine) return;
               if (!live) return await ingressMachine.setProviderBrokerIngressLive(false);
               await ingressMachine.setProviderBrokerIngressLive(true, application?.accountConnectionIngress,
-                application?.actionOperationIngress === true);
+                application?.actionOperationIngress === true, application?.quotaReadIngress === true);
             },
           } },
         }) };
@@ -658,7 +660,7 @@ export function createDaemonMachineBootstrapRuntime(
         const application = providerBrokerApplication();
         if (application) {
           await apiMachine.setProviderBrokerIngressLive(true, application.accountConnectionIngress,
-            application.actionOperationIngress === true);
+            application.actionOperationIngress === true, application.quotaReadIngress === true);
         }
       }
       return apiMachine;
@@ -925,6 +927,7 @@ export function createDaemonMachineBootstrapRuntime(
       ? { resolveManagedPurposeBindingIntentSelection: params.resolveManagedPurposeBindingIntentSelection }
       : {}),
     observeConnectedAccountTargetAvailability: params.observeConnectedAccountTargetAvailability,
+    readConnectedPoolBrokerSelection: params.readConnectedPoolBrokerSelection,
     ...(params.teamCredentialNativeSource ? { teamCredentialNativeSource: params.teamCredentialNativeSource } : {}),
     listProviderConnectedAccountProfiles: params.listProviderConnectedAccountProfiles,
     ...(params.createAgentCatalogObservation

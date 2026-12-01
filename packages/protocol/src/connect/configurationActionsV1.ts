@@ -6,8 +6,9 @@ import { QualifiedConnectedAccountRefSchema } from './qualifiedConnectedAccountP
 import {
   QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountGroupActiveAccountV4Schema,
   QualifiedConnectedAccountGroupCreateV4Schema, QualifiedConnectedAccountGroupPatchV4Schema,
-  QualifiedConnectedAccountGroupDeleteV4Schema, QualifiedConnectedAccountGroupMemberMutationV4Schema,
-  QualifiedConnectedAccountGroupMemberDeleteV4Schema, QualifiedConnectedAccountGroupResponseV4Schema,
+  QualifiedConnectedAccountGroupDeleteV4Schema,
+  QualifiedConnectedAccountGroupMemberAddActionV1Schema, QualifiedConnectedAccountGroupMemberPatchActionV1Schema,
+  QualifiedConnectedAccountGroupMemberDeleteV4Schema, QualifiedConnectedAccountGroupMemberSelectorV4Schema, QualifiedConnectedAccountGroupResponseV4Schema,
 } from './qualifiedConnectedAccountProjectionsV4.js';
 import { ConnectedAccountServiceKeySchema, ConnectedServiceIdSchema, ConnectedServiceProfileIdSchema, ConnectedServiceBindingSelectionV2Schema } from './connectedServiceBindings.js';
 import { ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema } from '../sessions/work/state/sessionWorkStateRpc.js';
@@ -20,6 +21,7 @@ import { PluginConnectedAccountAuthenticationModeV2Schema } from './pluginConnec
 import { ConnectedMetadataCleanupV1Schema } from './connectedAccountPresentationSchemasV1.js';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_IDS_V1, CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1 } from './configurationActionIdsV1.js';
 import { ConnectedServiceQuotaGetInputV1Schema, ConnectedServiceQuotaGetResultV1Schema } from './providerAccountUsageHistorySchemasV1.js';
+import { TeamCredentialQuotaWindowV4Schema } from '../providers/brokerRouteGrantV1.js';
 import { ConnectedServicePoolSelectionGetRequestV1Schema, ConnectedServicePoolSelectionGetResponseV1Schema } from './connectedServicePoolSelection.js';
 import { QualifiedAcknowledgementSubjectSchema, QualifiedConnectedEntityRefSchema } from './connectedAccountPresentationSchemasV1.js';
 import { ProviderAccountSubscriptionMonthlyPriceV1Schema } from './accountSubscription.js';
@@ -113,18 +115,29 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1 = {
   'connectedServices.pools.create': lazyZodSchema(() => z.extend(QualifiedConnectedAccountGroupCreateV4Schema, { group: z.omit(QualifiedConnectedAccountGroupCreateV4Schema.shape.group, { state: true }) })),
   'connectedServices.pools.patch': lazyZodSchema(() => z.omit(QualifiedConnectedAccountGroupPatchV4Schema, { state: true, overrideRuntimeCooldown: true })),
   'connectedServices.pools.delete': QualifiedConnectedAccountGroupDeleteV4Schema,
-  'connectedServices.pools.members.add': lazyZodSchema(() => z.omit(QualifiedConnectedAccountGroupMemberMutationV4Schema, { state: true })),
-  'connectedServices.pools.members.patch': lazyZodSchema(() => z.omit(QualifiedConnectedAccountGroupMemberMutationV4Schema, { state: true })),
+  'connectedServices.pools.members.add': QualifiedConnectedAccountGroupMemberAddActionV1Schema,
+  'connectedServices.pools.members.patch': QualifiedConnectedAccountGroupMemberPatchActionV1Schema,
   'connectedServices.pools.members.remove': QualifiedConnectedAccountGroupMemberDeleteV4Schema,
   'connectedServices.pools.switchNow': QualifiedConnectedAccountGroupActiveAccountV4Schema,
   'connectedServices.pools.reorder': z.union([
     z.strictObject({ group: QualifiedConnectedAccountGroupRefSchema, accountIds: z.array(z.string().check(z.minLength(1))) }),
     z.strictObject({ group: QualifiedConnectedAccountGroupRefSchema, move: z.strictObject({ accountId: z.string().check(z.trim(), z.minLength(1)), position: AnchoredListPositionV1Schema }) }),
+    z.strictObject({ group: QualifiedConnectedAccountGroupRefSchema, memberOrder: z.array(QualifiedConnectedAccountGroupMemberSelectorV4Schema) }),
+    z.strictObject({ group: QualifiedConnectedAccountGroupRefSchema, move: z.strictObject({
+      member: QualifiedConnectedAccountGroupMemberSelectorV4Schema,
+      position: z.strictObject({
+        anchor: z.nullable(QualifiedConnectedAccountGroupMemberSelectorV4Schema),
+        placement: AnchoredListPositionV1Schema.shape.placement,
+      }),
+    }) }),
   ]),
   'connectedServices.pools.default.set': z.strictObject({ group: QualifiedConnectedAccountGroupRefSchema, agentId: z.string().check(z.trim(), z.minLength(1)), makeDefault: z.boolean(), machineId: z.optional(z.string().check(z.trim(), z.minLength(1))) }),
   'connectedServices.quota.reset': z.strictObject({ machineId: z.string().check(z.trim(), z.minLength(1)), serviceId: z.union([ConnectedServiceIdSchema, ConnectedAccountServiceKeySchema]), profileId: ConnectedServiceProfileIdSchema, providerCreditId: z.optional(z.string().check(z.trim(), z.minLength(1))), sourceSnapshotFetchedAtMs: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))) }),
   'connectedServices.quota.refresh': z.strictObject({ account: asProtocolZod(QualifiedConnectedAccountRefSchema), machineId: z.string().check(z.trim(), z.minLength(1)) }),
-  'connectedServices.quota.get': ConnectedServiceQuotaGetInputV1Schema,
+  'connectedServices.quota.get': z.union([
+    ConnectedServiceQuotaGetInputV1Schema,
+    z.strictObject({ teamCredential: z.strictObject({ resourceId: z.string().check(z.minLength(1)) }) }),
+  ]),
   'connectedServices.pools.selection.get': ConnectedServicePoolSelectionGetRequestV1Schema,
   'connectedServices.identityPrivacy.set': z.strictObject({ hidden: z.boolean() }),
   'connectedServices.acknowledgements.set': z.strictObject({ subject: QualifiedAcknowledgementSubjectSchema, acknowledged: z.boolean() }),
@@ -177,7 +190,10 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 = {
   'connectedServices.pools.default.set': Success,
   'connectedServices.quota.reset': ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema,
   'connectedServices.quota.refresh': Success,
-  'connectedServices.quota.get': ConnectedServiceQuotaGetResultV1Schema,
+  'connectedServices.quota.get': z.union([
+    ConnectedServiceQuotaGetResultV1Schema,
+    z.strictObject({ windows: z.array(TeamCredentialQuotaWindowV4Schema) }),
+  ]),
   'connectedServices.pools.selection.get': ConnectedServicePoolSelectionGetResponseV1Schema,
   'connectedServices.identityPrivacy.set': Success,
   'connectedServices.acknowledgements.set': Success,

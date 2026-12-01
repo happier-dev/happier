@@ -13,7 +13,8 @@ import { readConnectedServiceLimitCategoryV1 } from '@happier-dev/protocol/conne
 import { resolveConnectedServiceQuotaMeterLabel } from '@happier-dev/protocol/connect/connectedServiceQuotaMeterLabel';
 
 import { getAgentCore, resolveAgentIdFromFlavor } from '@happier-dev/agents';
-import { clampQuotaPct, deriveQuotaMeterValues, deriveQuotaUtilizationPct, selectLeastRemainingQuotaMeter } from './deriveQuotaUtilizationPct';
+import { clampQuotaPct, deriveQuotaMeterValues, selectLeastRemainingQuotaMeter } from './deriveQuotaUtilizationPct';
+import { isConnectedServiceQuotaMeterPercentRankable, selectComparableConnectedServiceQuotaMeters, readConnectedServiceQuotaMeterLimitCategory } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 import {
     resolveQuotaTone,
 } from './resolveQuotaTone';
@@ -26,6 +27,7 @@ import { resolveQuotaGaugeWindowModes, type ConnectedServiceQuotaGaugeWindowMode
 import { projectConnectedServiceQuotaSnapshotForLimitSelection } from './projectConnectedServiceQuotaSnapshotForLimitSelection';
 import { readQuotaResetOffers } from './connectedServiceQuotaResetOffers';
 export type { ConnectedServiceQuotaGaugeWindowMode } from './quotaGaugeWindows';
+export { isConnectedServiceQuotaMeterPercentRankable, selectComparableConnectedServiceQuotaMeters } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 
 export type ConnectedServiceQuotaGaugeTone = 'neutral' | 'warning' | 'critical';
 
@@ -109,28 +111,6 @@ const RUNTIME_ISSUE_QUOTA_PROJECTION_STALE_AFTER_MS = 30_000;
 const RUNTIME_ISSUE_NATIVE_PROFILE_ID = 'native';
 const RUNTIME_ISSUE_PROJECTION_PROFILE_ID = 'runtime';
 
-function readRecord(value: unknown): Record<string, unknown> | null {
-    return value && typeof value === 'object' && !Array.isArray(value)
-        ? value as Record<string, unknown>
-        : null;
-}
-
-function readMetadataString(meter: ConnectedServiceQuotaMeterV1, key: string): string | null {
-    const topLevel = readRecord(meter)?.[key];
-    if (typeof topLevel === 'string') return topLevel;
-    const details = readRecord(meter.details);
-    const detailValue = details?.[key];
-    return typeof detailValue === 'string' ? detailValue : null;
-}
-
-function readPublicLimitCategory(meter: ConnectedServiceQuotaMeterV1): ReturnType<typeof readConnectedServiceLimitCategoryV1> {
-    return readConnectedServiceLimitCategoryV1(
-        readMetadataString(meter, 'limitCategory')
-        ?? readMetadataString(meter, 'category')
-        ?? readMetadataString(meter, 'stateFamily'),
-    );
-}
-
 function meterNameTokens(meter: Pick<ConnectedServiceQuotaMeterV1, 'meterId' | 'label'>): ReadonlySet<string> {
     return new Set(`${meter.meterId} ${meter.label}`.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
 }
@@ -177,83 +157,6 @@ function meterMatchesWindowMode(
         return resolveConnectedServiceQuotaMeterWindow(meter) === windowMode;
     }
     return meterNameTokens(meter).has(windowMode) || meter.meterId.toLowerCase() === windowMode;
-}
-
-export function isConnectedServiceQuotaMeterPercentRankable(meter: ConnectedServiceQuotaMeterV1): boolean {
-    if (meter.status === 'unavailable') return false;
-
-    const category = readPublicLimitCategory(meter);
-    if (category && !['usage_limit', 'rate_limit'].includes(category)) {
-        return false;
-    }
-
-    const confidence = readMetadataString(meter, 'confidence')
-        ?? readMetadataString(meter, 'evidenceConfidence')
-        ?? readMetadataString(meter, 'sourceConfidence');
-    if (confidence && !['exact', 'derived', 'estimated', 'high', 'medium', 'reliable', 'confirmed'].includes(confidence)) {
-        return false;
-    }
-
-    const reliability = readMetadataString(meter, 'reliability');
-    if (reliability && !['reliable', 'confirmed'].includes(reliability)) {
-        return false;
-    }
-
-    return deriveQuotaUtilizationPct(meter) !== null;
-}
-
-type ConnectedServiceQuotaComparableFamily = Readonly<{
-    key: string;
-    category: 'usage_limit' | 'rate_limit';
-}>;
-
-function resolveComparableFamily(meter: ConnectedServiceQuotaMeterV1): ConnectedServiceQuotaComparableFamily | null {
-    const categoryRaw = readPublicLimitCategory(meter) ?? 'usage_limit';
-    if (categoryRaw !== 'usage_limit' && categoryRaw !== 'rate_limit') return null;
-
-    const unit = typeof meter.unit === 'string' && meter.unit.trim().length > 0 ? meter.unit.trim() : 'unknown';
-    const familyId = readMetadataString(meter, 'quotaFamily')
-        ?? readMetadataString(meter, 'limitFamily')
-        ?? readMetadataString(meter, 'family')
-        ?? readMetadataString(meter, 'providerLimitFamily')
-        ?? '';
-    return {
-        category: categoryRaw,
-        key: `${categoryRaw}:${unit}:${familyId}`,
-    };
-}
-
-export function selectComparableConnectedServiceQuotaMeters(
-    meters: ReadonlyArray<ConnectedServiceQuotaMeterV1>,
-): ConnectedServiceQuotaMeterV1[] {
-    const rankable = meters.filter(isConnectedServiceQuotaMeterPercentRankable);
-    const groups = new Map<string, {
-        category: 'usage_limit' | 'rate_limit';
-        firstIndex: number;
-        meters: ConnectedServiceQuotaMeterV1[];
-    }>();
-
-    rankable.forEach((meter, index) => {
-        const family = resolveComparableFamily(meter);
-        if (!family) return;
-        const existing = groups.get(family.key);
-        if (existing) {
-            existing.meters.push(meter);
-        } else {
-            groups.set(family.key, {
-                category: family.category,
-                firstIndex: index,
-                meters: [meter],
-            });
-        }
-    });
-
-    const orderedGroups = Array.from(groups.values()).sort((a, b) => {
-        if (a.category !== b.category) return a.category === 'usage_limit' ? -1 : 1;
-        if (a.meters.length !== b.meters.length) return b.meters.length - a.meters.length;
-        return a.firstIndex - b.firstIndex;
-    });
-    return orderedGroups[0]?.meters ?? [];
 }
 
 function formatNumber(value: number): string {
@@ -420,7 +323,7 @@ export function computeConnectedServiceQuotaGaugeViewModel(_params: Readonly<{
     // Details retain useful usage/rate windows in the Pool-selected snapshot.
     // The comparable numeric family alone selects the main composer ring.
     for (const meter of snapshotMeters) {
-        const category = readPublicLimitCategory(meter);
+        const category = readConnectedServiceQuotaMeterLimitCategory(meter);
         if ((category && !['usage_limit', 'rate_limit'].includes(category))
             || allMeterRows.some((existing) => existing.meterId === meter.meterId)) continue;
         const row = buildMeterRow(meter, params.nowMs, params.formatter);

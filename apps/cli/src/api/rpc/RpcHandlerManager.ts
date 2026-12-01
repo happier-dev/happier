@@ -1546,7 +1546,7 @@ export class RpcHandlerManager {
         /** Installed host forwards an already-admitted requester; input never supplies authority. */
         rpcContext?: Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent' | 'callerInputAuthorization'
             | 'callerAuthority' | 'callerInputConstraints' | 'sessionActionOrigin' | 'originalActionEnvelope'
-            | 'followHostResource' | 'requesterSessionBootstrap' | 'localActionContext' | 'workspaceSyncSourceWriterTargetRouting' | 'sessionProjectOpenRows'>;
+            | 'followHostResource' | 'requesterSessionBootstrap' | 'localActionContext' | 'workspaceSyncSourceWriterTargetRouting' | 'sessionProjectOpenRows' | 'verifiedLocalPeer'>;
     }>): Promise<unknown> {
         return await this.invokeLocalHandler(method, params, this.handlers.get(this.getPrefixedMethod(method)), options);
     }
@@ -1655,6 +1655,7 @@ export class RpcHandlerManager {
                     } : {}),
                     ...(callerInputConstraints ? { callerInputConstraints } : {}),
                     ...(admittedContentMode ? { contentMode: admittedContentMode } : {}),
+                    ...(options?.rpcContext?.verifiedLocalPeer ? { verifiedLocalPeer: true as const } : {}),
                     signal,
                     requestStartedAtMs,
                     reportSessionEffect: (effect: NonNullable<RpcHandlerActiveExecution['sessionEffect']>) => this.reportSessionEffect(handlerExecutionId, effect),

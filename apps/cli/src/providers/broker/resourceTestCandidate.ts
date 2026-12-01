@@ -63,7 +63,7 @@ export async function resolveTeamCredentialBrokerEligibility(input: Readonly<{
   signal?: AbortSignal;
   application: ProviderBrokerSourceApplicationBindingV1;
   modelId: string;
-  sourceRevision: string;
+  sourceRevision?: string;
 }>): Promise<Readonly<
   | { status: 'eligible' }
   | { status: 'unavailable'; reason: 'source_unavailable' | 'application_unavailable' | 'model_unavailable' | 'source_changed'
@@ -86,7 +86,7 @@ export async function resolveTeamCredentialBrokerEligibility(input: Readonly<{
   if (sameApplication.length === 0) return { status: 'unavailable', reason: 'application_unavailable' };
   const sameModel = sameApplication.filter(catalog => catalog.rows.some(row => row.descriptor.id === input.modelId));
   if (sameModel.length === 0) return { status: 'unavailable', reason: 'model_unavailable' };
-  return sameModel.some(catalog => catalog.sourceRevision === input.sourceRevision)
+  return input.sourceRevision === undefined || sameModel.some(catalog => catalog.sourceRevision === input.sourceRevision)
     ? { status: 'eligible' }
     : { status: 'unavailable', reason: 'source_changed' };
 }

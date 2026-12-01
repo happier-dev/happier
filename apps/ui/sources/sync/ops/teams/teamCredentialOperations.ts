@@ -406,6 +406,7 @@ export function updateTeamCredentialResource(params: Readonly<{
     resourceId: string;
     expectedRevision: number;
     enabled?: boolean;
+    quotaVisible?: boolean;
     displayName?: string;
     deliveryPolicy?: TeamCredentialDeliveryPolicyV1;
     sessionUsePolicy?: TeamCredentialSessionUsePolicyV1;
@@ -427,6 +428,7 @@ export function updateTeamCredentialResource(params: Readonly<{
             resourceId: params.resourceId,
             expectedRevision: params.expectedRevision,
             ...(params.enabled === undefined ? {} : { enabled: params.enabled }),
+            ...(params.quotaVisible === undefined ? {} : { quotaVisible: params.quotaVisible }),
             ...(params.displayName === undefined ? {} : { displayName: params.displayName }),
             ...(params.deliveryPolicy === undefined ? {} : { deliveryPolicy: params.deliveryPolicy }),
             ...(params.sessionUsePolicy === undefined ? {} : { sessionUsePolicy: params.sessionUsePolicy }),

@@ -1455,7 +1455,7 @@ const ConnectedAccountServiceController = React.memo(
         // Bind the incarnation the person was viewing, not a fresh post-approval read.
         const account = profile.ref;
         const expectedCredentialRevision = profile.credentialRevision;
-        const memberships = groups.groups.filter((group) => group.members.some((member) => sameQualifiedConnectedAccountRef(member.ref, account)));
+        const memberships = groups.groups.filter((group) => group.members.some((member) => 'ref' in member && sameQualifiedConnectedAccountRef(member.ref, account)));
         const cleanupGroupReferences = memberships.length > 0;
         const pool = memberships.length === 1 ? presentQualifiedConnectedAccountTarget({
             target: { kind: 'group', ...memberships[0]!.ref },

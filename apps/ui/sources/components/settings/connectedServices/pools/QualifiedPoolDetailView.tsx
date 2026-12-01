@@ -40,6 +40,8 @@ import { formatResetCountdown } from '@/sync/domains/connectedServices/formatRes
 import { resolveQuotaMeterTone } from '@/sync/domains/connectedServices/resolveQuotaTone';
 import { getPoolStrategyPresentation, isPoolUsageLimitSwitchEnabled } from '@/sync/domains/connectedServices/connectedServicePoolPolicy';
 import {
+    poolMemberSelector,
+    poolMemberTarget,
     type QualifiedConnectedAccountUiGroup,
     type QualifiedConnectedAccountUiGroupMember,
 } from '@/sync/domains/connectedServices/qualifiedConnectedAccountUiSource';
@@ -47,7 +49,7 @@ import { ConnectedServiceAuthGroupStrategyV1Schema } from '@happier-dev/protocol
 import { compareConnectedServicePoolMemberOrderV1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 import { resolveAnchoredListMoveV1 } from '@happier-dev/protocol/actions/anchoredListOrderV1';
 import { resolveConnectedServiceQuotaMeterLabel } from '@happier-dev/protocol/connect/connectedServiceQuotaMeterLabel';
-import { sameQualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { qualifiedConnectedAccountGroupMemberSelectorKeyV4, sameQualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { connectedEntitySubjectKeyV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import {
     presentQualifiedConnectedAccountTarget,
@@ -82,6 +84,8 @@ import type { usePoolGatewayChoices } from './usePoolGatewayChoices';
 import { CredentialShareButton, useCredentialShareAction } from '@/components/sharing/credentials/CredentialShareSheet';
 import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import type { TeamCredentialSourceHint } from '@/components/settings/teams/teamsRoutes';
+import type { TeamCredentialResourceRefV1 } from '@happier-dev/protocol/teams/credentials/resourceRefV1';
+import type { QualifiedPoolSharedCandidate } from './QualifiedPoolDraftView';
 import { PoolGatewaySection, type PoolGatewaySectionProps } from './PoolGatewaySection';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
@@ -159,6 +163,8 @@ export type QualifiedPoolDetailViewProps = Readonly<{
     presentGatewayTarget?: PoolGatewaySectionProps['presentTarget'];
     onOpenGateway?: PoolGatewaySectionProps['onOpenGateway'];
     onOpenAccount?: (account: QualifiedConnectedAccountRef) => void;
+    sharedCandidates?: readonly QualifiedPoolSharedCandidate[];
+    onOpenSharedAccount?: (teamCredential: TeamCredentialResourceRefV1) => void;
     /** Latest failure reported by the mutation owner; a rejected change must not fail silently. */
     error?: string | null;
     /** Where this pool is shared from: the Share action opens the one credential share sheet. */
@@ -177,12 +183,20 @@ export type QualifiedPoolDetailViewProps = Readonly<{
     initialManageMembersOpen?: boolean;
 }>;
 
+function memberSelectionKey(member: QualifiedConnectedAccountUiGroupMember): string {
+    return qualifiedConnectedAccountGroupMemberSelectorKeyV4(poolMemberSelector(member));
+}
+
+function memberMembershipKey(member: QualifiedConnectedAccountUiGroupMember): string {
+    return 'ref' in member ? `owned:${member.ref.accountId}` : `team:${member.teamCredential.resourceId}`;
+}
+
 function sortMembersByPriority(
     members: ReadonlyArray<QualifiedConnectedAccountUiGroupMember>,
 ): ReadonlyArray<QualifiedConnectedAccountUiGroupMember> {
     return [...members].sort((left, right) => compareConnectedServicePoolMemberOrderV1(
-        { accountId: left.ref.accountId, priority: left.priority },
-        { accountId: right.ref.accountId, priority: right.priority },
+        { accountId: memberSelectionKey(left), priority: left.priority },
+        { accountId: memberSelectionKey(right), priority: right.priority },
     ));
 }
 
@@ -364,9 +378,25 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
         return { name: presentation.primaryLabel, email: email === presentation.primaryLabel ? null : email, accessMode: account?.accessMode };
     }, [accountLabels, accounts, group, labelsByKey, present, props.serviceLabel]);
 
+    const sharedById = React.useMemo(() => new Map(props.sharedCandidates?.map(candidate => [candidate.teamCredential.resourceId, candidate])), [props.sharedCandidates]);
+    const identityForMember = React.useCallback((member: QualifiedConnectedAccountUiGroupMember) => {
+        if ('ref' in member) return identityOf(member.ref.accountId);
+        const candidate = sharedById.get(member.teamCredential.resourceId);
+        return {
+            name: candidate?.title ?? t('teams.credentials.sharedWithYou'),
+            email: candidate?.subtitle ?? null,
+            accessMode: undefined,
+        };
+    }, [identityOf, sharedById]);
+    const quotaForMember = React.useCallback((member: QualifiedConnectedAccountUiGroupMember) =>
+        'ref' in member ? memberQuota[member.ref.accountId] : undefined, [memberQuota]);
     const sortedMembers = React.useMemo(() => sortMembersByPriority(group.members), [group.members]);
-    const memberItems = React.useMemo(() => sortedMembers.map((member) => ({ id: member.ref.accountId, title: identityOf(member.ref.accountId).name })), [identityOf, sortedMembers]);
-    const memberAccountIds = React.useMemo(() => sortedMembers.map((member) => member.ref.accountId), [sortedMembers]);
+    const membersBySelection = React.useMemo(() => new Map(sortedMembers.map(member => [memberSelectionKey(member), member])), [sortedMembers]);
+    const memberItems = React.useMemo(() => sortedMembers.map(member => ({ id: memberSelectionKey(member), title: identityForMember(member).name })), [identityForMember, sortedMembers]);
+    const membershipIds = React.useMemo(() => sortedMembers.map(memberMembershipKey), [sortedMembers]);
+    const activeMemberSelection = group.activeTeamCredentialMemberKey
+        ? qualifiedConnectedAccountGroupMemberSelectorKeyV4({ memberKey: group.activeTeamCredentialMemberKey })
+        : group.activeAccountId === null ? null : qualifiedConnectedAccountGroupMemberSelectorKeyV4({ connectedAccountId: group.activeAccountId });
 
     const { usage, freshness } = React.useMemo(() => {
         const accountById = new Map(accounts.map(account => [account.ref.accountId, account]));
@@ -374,41 +404,53 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
             now,
             quotaLimitSelection: group.policy.quotaLimitSelection,
             members: group.members.map((member) => {
-                const quota = memberQuota[member.ref.accountId];
+                const quota = quotaForMember(member);
                 return {
-                    accountId: member.ref.accountId,
+                    accountId: memberSelectionKey(member),
                     enabled: member.enabled,
-                    credentialStatus: accountById.get(member.ref.accountId)?.status,
+                    credentialStatus: 'ref' in member ? accountById.get(member.ref.accountId)?.status : undefined,
                     snapshot: quota?.snapshot ?? null,
                     failed: quota?.failed,
                 };
             }),
         });
-    }, [accounts, memberQuota, group.members, group.policy.quotaLimitSelection, now]);
+    }, [accounts, quotaForMember, group.members, group.policy.quotaLimitSelection, now]);
 
-    const nextAccountId = React.useMemo(() => resolvePoolManualSwitchSuggestion({
-        activeAccountId: group.activeAccountId,
-        members: group.members.map((member) => ({ accountId: member.ref.accountId, enabled: member.enabled, priority: member.priority })),
+    const nextMemberSelection = React.useMemo(() => resolvePoolManualSwitchSuggestion({
+        activeAccountId: activeMemberSelection,
+        members: group.members.map((member) => ({ accountId: memberSelectionKey(member), enabled: member.enabled, priority: member.priority })),
         memberByAccountId: usage.memberByAccountId,
-    }), [group.activeAccountId, group.members, usage]);
+    }), [activeMemberSelection, group.members, usage]);
 
     const binding: EntityFlatReorderBinding = {
         scope, kind: 'pool-member', items: memberItems,
         getItem: (id) => {
-            const member = sortedMembers.find(member => member.ref.accountId === id);
-            return scope && member ? { kind: 'pool-member', scope, pool: group.ref, member: member.ref } : null;
+            const member = membersBySelection.get(id);
+            return scope && member ? {
+                kind: 'pool-member', scope, pool: group.ref,
+                member: 'ref' in member ? member.ref : { memberKey: member.memberKey },
+            } : null;
         },
-        getSourceId: (item) => item.kind === 'pool-member' && sameQualifiedConnectedAccountGroupRef(item.pool, group.ref)
-            && item.member.service.pluginId === group.ref.service.pluginId && item.member.service.localId === group.ref.service.localId
-            ? item.member.accountId : null,
-        resolve: (accountId, position) => {
+        getSourceId: (item) => {
+            if (item.kind !== 'pool-member' || !sameQualifiedConnectedAccountGroupRef(item.pool, group.ref)) return null;
+            const member = item.member;
+            if ('memberKey' in member) return qualifiedConnectedAccountGroupMemberSelectorKeyV4(member);
+            return member.service.pluginId === group.ref.service.pluginId && member.service.localId === group.ref.service.localId
+                ? qualifiedConnectedAccountGroupMemberSelectorKeyV4({ connectedAccountId: member.accountId }) : null;
+        },
+        resolve: (selection, position) => {
             if (!scope) return entityReorderRefused('reorder_scope_unavailable');
             if (mutations.mutating) return entityReorderRefused('reorder_unavailable');
             const ids = memberItems.map(item => item.id);
-            const next = resolveAnchoredListMoveV1(ids, accountId, position);
-            if (!next) return entityReorderRefused('reorder_member_gone');
+            const next = resolveAnchoredListMoveV1(ids, selection, position);
+            const member = membersBySelection.get(selection);
+            const anchor = position.anchorId === null ? null : membersBySelection.get(position.anchorId);
+            if (!next || !member || anchor === undefined) return entityReorderRefused('reorder_member_gone');
             if (next.every((id, index) => id === ids[index])) return entityReorderRefused('same-position');
-            return { status: 'allowed', effect: { actionId: 'connectedServices.pools.reorder', input: { group: group.ref, move: { accountId, position } }, preview: entityReorderPreview(position, memberItems) } };
+            const move = 'ref' in member && (anchor === null || 'ref' in anchor)
+                ? { accountId: member.ref.accountId, position: { anchorId: anchor?.ref.accountId ?? null, placement: position.placement } }
+                : { member: poolMemberSelector(member), position: { anchor: anchor ? poolMemberSelector(anchor) : null, placement: position.placement } };
+            return { status: 'allowed', effect: { actionId: 'connectedServices.pools.reorder', input: { group: group.ref, move }, preview: entityReorderPreview(position, memberItems) } };
         },
         execute: async (effect) => {
             if (!scope) return { status: 'refused', reason: { code: 'reorder_scope_unavailable', message: t('entityDragDrop.reasons.gone') } };
@@ -441,58 +483,75 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
         if (saved) setNameDraft(null);
     }, [group, mutations, nameDraft, nameDraftState?.kind, props.onSetLabel]);
 
-    const setMemberEnabled = React.useCallback((account: QualifiedConnectedAccountRef, enabled: boolean) => {
-        void mutations.patchMember({ group, account, enabled });
+    const setMemberEnabled = React.useCallback((member: QualifiedConnectedAccountUiGroupMember, enabled: boolean) => {
+        void mutations.patchMember({ group, ...poolMemberTarget(member), enabled });
     }, [group, mutations]);
 
-    const setActiveMember = React.useCallback((account: QualifiedConnectedAccountRef) => {
+    const setActiveMember = React.useCallback((member: QualifiedConnectedAccountUiGroupMember) => {
         // The caller owns the runtime-cooldown override prompt: `setActiveAccount` rethrows it so one
         // owner decides whether to retry.
-        void mutations.setActiveAccount({ group, account });
+        void mutations.setActiveAccount({ group, ...poolMemberTarget(member) });
     }, [group, mutations]);
 
-    const membershipCandidates = React.useMemo<ReadonlyArray<PoolMembershipCandidate>>(
-        () => accounts.map((account) => {
+    const membershipChoices = React.useMemo(() => {
+        const choices = new Map<string, PoolMembershipCandidate>();
+        for (const account of accounts) {
             const identity = identityOf(account.ref.accountId);
             const mode = presentConnectedAccountAccessModeForAccount(account, memberQuota[account.ref.accountId]?.snapshot?.planLabel);
             const subtitle = [identity.email, mode].filter(Boolean).join(' · ');
-            return {
-                accountId: account.ref.accountId,
-                title: identity.name,
-                ...(subtitle ? { subtitle } : {}),
-            };
-        }),
-        [accounts, identityOf, memberQuota],
-    );
+            const id = `owned:${account.ref.accountId}`;
+            choices.set(id, { accountId: id, title: identity.name, ...(subtitle ? { subtitle } : {}) });
+        }
+        for (const candidate of sharedById.values()) {
+            if (!candidate.eligible) continue;
+            const id = `team:${candidate.teamCredential.resourceId}`;
+            choices.set(id, { accountId: id, title: candidate.title, subtitle: candidate.subtitle });
+        }
+        // A retained member stays visible and removable after losing its source.
+        for (const member of sortedMembers) {
+            const id = memberMembershipKey(member);
+            if (choices.has(id)) continue;
+            const identity = identityForMember(member);
+            choices.set(id, { accountId: id, title: identity.name, subtitle: identity.email ?? undefined });
+        }
+        return choices;
+    }, [accounts, identityForMember, identityOf, memberQuota, sharedById, sortedMembers]);
+    const membershipCandidates = React.useMemo(() => [...membershipChoices.values()], [membershipChoices]);
+    const accountsByMembership = React.useMemo(() => new Map(accounts.map(account => [`owned:${account.ref.accountId}`, account.ref])), [accounts]);
+    const sharesByMembership = React.useMemo(() => new Map(
+        [...sharedById.values()].filter(candidate => candidate.eligible).map(candidate => [`team:${candidate.teamCredential.resourceId}`, candidate.teamCredential]),
+    ), [sharedById]);
 
     /** Apply a membership change: removals first, then adds, threading the returned group. */
-    const commitMembership = React.useCallback(async (nextSelectedAccountIds: ReadonlyArray<string>) => {
-        const { toAdd, toRemove } = computePoolMembershipDiff(memberAccountIds, nextSelectedAccountIds);
+    const commitMembership = React.useCallback(async (nextSelectedIds: ReadonlyArray<string>) => {
+        const { toAdd, toRemove } = computePoolMembershipDiff(membershipIds, nextSelectedIds);
         if (toRemove.length > 0 && !await Modal.confirm(
             t('connectedServices.detail.groupActions.removeMemberConfirmTitle'),
             t('connectedServices.detail.groupActions.removeMembersConfirmBody', {
-                count: toRemove.length, members: toRemove.map((accountId) => identityOf(accountId).name).join('\n'),
+                count: toRemove.length, members: toRemove.map(id => membershipChoices.get(id)?.title ?? '').join('\n'),
             }), {
                 confirmText: t('connectedServices.detail.groupActions.removeMember'),
                 cancelText: t('common.cancel'), destructive: true,
             },
         )) return;
         let current = group;
-        for (const accountId of toRemove) {
-            const member = current.members.find((candidate) => candidate.ref.accountId === accountId);
+        for (const id of toRemove) {
+            const member = current.members.find(candidate => memberMembershipKey(candidate) === id);
             if (!member) continue;
-            const next = await mutations.removeMember({ group: current, account: member.ref });
+            const next = await mutations.removeMember({ group: current, ...poolMemberTarget(member) });
             if (!next) return;
             current = next;
         }
-        for (const accountId of toAdd) {
-            const account = accounts.find((candidate) => candidate.ref.accountId === accountId);
-            if (!account) continue;
-            const next = await mutations.addMember({ group: current, account: account.ref });
+        for (const id of toAdd) {
+            const account = accountsByMembership.get(id);
+            const teamCredential = sharesByMembership.get(id);
+            const source = account ? { account } : teamCredential ? { teamCredential } : null;
+            if (!source) continue;
+            const next = await mutations.addMember({ group: current, ...source });
             if (!next) return;
             current = next;
         }
-    }, [accounts, group, identityOf, memberAccountIds, mutations]);
+    }, [accountsByMembership, sharesByMembership, group, membershipChoices, membershipIds, mutations]);
 
     const deletePool = React.useCallback(async () => {
         await mutations.delete(group);
@@ -501,10 +560,10 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
     const enabledMembers = group.members.filter((member) => member.enabled);
     const enabledCount = enabledMembers.length;
     const memberCount = group.members.length;
-    const activeMember = group.members.find((member) => member.ref.accountId === group.activeAccountId) ?? null;
-    const activeName = activeMember ? identityOf(activeMember.ref.accountId).name : null;
-    const nextName = nextAccountId ? identityOf(nextAccountId).name : null;
-    const nextMember = nextAccountId ? group.members.find((member) => member.ref.accountId === nextAccountId) ?? null : null;
+    const activeMember = activeMemberSelection ? membersBySelection.get(activeMemberSelection) : undefined;
+    const activeName = activeMember ? identityForMember(activeMember).name : null;
+    const nextMember = nextMemberSelection ? membersBySelection.get(nextMemberSelection) : undefined;
+    const nextName = nextMember ? identityForMember(nextMember).name : null;
     const agentDefaultTitles = (props.agentDefaults?.choices ?? []).filter((choice) => choice.isDefault).map((choice) => choice.title);
 
     // ── Now: who is in use, and what happens when it runs out ──
@@ -519,9 +578,10 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
     if (waiting && usage.firstBack) {
         nowTitle = t('connectedServicesPool.allWaitingTitle');
         const first = usage.firstBack;
+        const firstMember = membersBySelection.get(first.accountId);
         const waits = group.policy.recoveryMode !== 'off';
         nowDetail = `${t('connectedServicesPool.allWaitingFirst', {
-            name: identityOf(first.accountId).name,
+            name: firstMember ? identityForMember(firstMember).name : t('teams.credentials.title'),
             time: formatResetAtTime(first.atMs, now),
             countdown: formatResetCountdown(now, first.atMs, ACCOUNT_BLOCK_GAUGE_LABEL_FORMATTER) ?? '',
         })} ${waits ? t('connectedServicesPool.sessionsWait') : t('connectedServicesPool.sessionsStop')}`;
@@ -536,10 +596,10 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
         if (onlyOneOn) {
             nowDetail = t('connectedServicesPool.onlyOneOn', { name: activeName });
             if (firstOff) {
-                const offName = identityOf(firstOff.ref.accountId).name;
+                const offName = identityForMember(firstOff).name;
                 nowAction = {
                     label: t('connectedServicesPool.turnOn', { name: offName }),
-                    onPress: () => setMemberEnabled(firstOff.ref, true),
+                    onPress: () => setMemberEnabled(firstOff, true),
                     testID: `${TEST_ID}:now:turn-on`,
                 };
             }
@@ -553,19 +613,21 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
         if (!nowAction && nextMember && nextName && fallbackControlsEnabled) {
             // Switch now = the pool's one active-member writer; it moves new turns, it does not claim
             // anything about sessions already running.
-            const nextEmail = identityOf(nextMember.ref.accountId).email;
+            const nextEmail = identityForMember(nextMember).email;
             nowAction = {
                 ...(nextEmail ? { email: nextEmail } : {}),
                 label: t('connectedServicesPool.switchTo', { name: nextName }),
-                onPress: () => setActiveMember(nextMember.ref),
+                onPress: () => setActiveMember(nextMember),
                 testID: `${TEST_ID}:now:switch`,
             };
         }
     }
 
     // ── Left across the pool ──
-    const loadingEnabled = enabledMembers.some((member) => memberQuota[member.ref.accountId]?.loading === true
-        && !memberQuota[member.ref.accountId]?.snapshot);
+    const loadingEnabled = enabledMembers.some((member) => {
+        const quota = quotaForMember(member);
+        return quota?.loading === true && !quota.snapshot;
+    });
     const { asOf: poolAsOf, notAnswering } = freshness;
     const roomLine = usage.room.total > 0
         ? [
@@ -579,13 +641,13 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
         ? buildPoolQuotaLimitCandidates({
             snapshots: group.members
                 .filter((member) => member.enabled)
-                .map((member) => memberQuota[member.ref.accountId]?.snapshot ?? null)
+                .map((member) => quotaForMember(member)?.snapshot ?? null)
                 .filter((snapshot): snapshot is QuotaSnapshot => snapshot !== null),
             enabledMemberCount: group.members.filter((member) => member.enabled).length,
             selectedProviderLimitIds: quotaLimitSelection?.mode === 'selected' ? quotaLimitSelection.providerLimitIds : [],
         })
-        : [], [group.members, memberQuota, props.quotaLimitSelectionEnabled, quotaLimitSelection]);
-    const quotaLoadingMemberCount = enabledMembers.filter((member) => memberQuota[member.ref.accountId]?.loading === true).length;
+        : [], [group.members, quotaForMember, props.quotaLimitSelectionEnabled, quotaLimitSelection]);
+    const quotaLoadingMemberCount = enabledMembers.filter((member) => quotaForMember(member)?.loading === true).length;
 
     // The pool's operations are one entity menu (the navigation fold lifts it into the phone's one
     // overflow). Wide pages keep Share and the hand switch as buttons beside it; a compact page has
@@ -612,7 +674,7 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
         <PoolMembersSelectField
             testID={`${TEST_ID}:members-select`}
             candidates={membershipCandidates}
-            selectedAccountIds={memberAccountIds}
+            selectedAccountIds={membershipIds}
             onCommit={(next) => { void commitMembership(next); }}
             disabled={mutations.mutating}
             open={membersMenuOpen}
@@ -804,12 +866,16 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
                 {memberCount > 0 ? (
                     <EntityFlatReorderList binding={binding} testID={`${TEST_ID}:reorder`}>
                         {orderedMembers.map((member, index) => {
-                            const accountId = member.ref.accountId;
-                            const identity = identityOf(accountId);
-                            const quota = memberQuota[accountId];
+                            const selection = memberSelectionKey(member);
+                            const rowId = 'ref' in member ? member.ref.accountId : `team:${member.memberKey}`;
+                            const identity = identityForMember(member);
+                            const quota = quotaForMember(member);
                             const snapshot = quota?.snapshot ?? null;
-                            const memberState = usage.memberByAccountId[accountId];
-                            const isActive = accountId === group.activeAccountId;
+                            const memberState = usage.memberByAccountId[selection];
+                            const isActive = selection === activeMemberSelection;
+                            const onOpen = 'ref' in member
+                                ? props.onOpenAccount && (() => props.onOpenAccount?.(member.ref))
+                                : props.onOpenSharedAccount && (() => props.onOpenSharedAccount?.(member.teamCredential));
                             const mode = presentConnectedAccountAccessModeForAccount(identity, snapshot?.planLabel);
                             const autoOff = member.state.autoDisabledReason === 'model_not_entitled';
                             const note: PoolMemberNote | null = autoOff
@@ -822,7 +888,7 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
                                 : snapshot
                                     ? { kind: 'meters', meters: projectIndexMeters(memberState?.reportedMeters ?? [], now).slice(0, 2) }
                                     : quota?.loading ? { kind: 'loading' } : { kind: 'none' };
-                            const actionId = (suffix: string) => `connected-services-pool:${group.ref.groupId}:member:${accountId}:action:${suffix}`;
+                            const actionId = (suffix: string) => `connected-services-pool:${group.ref.groupId}:member:${rowId}:action:${suffix}`;
                             const actions = (moveBy: (direction: -1 | 1) => void): ItemAction[] => [
                                 {
                                     id: actionId('move-up'),
@@ -843,24 +909,24 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
                                     title: t('connectedServices.detail.groupActions.removeMember'),
                                     icon: 'minus-circle',
                                     destructive: true,
-                                    onPress: () => void commitMembership(memberAccountIds.filter((id) => id !== member.ref.accountId)),
+                                    onPress: () => void commitMembership(membershipIds.filter((id) => id !== memberMembershipKey(member))),
                                 },
                             ];
                             return (
-                                <EntityFlatReorderRow key={accountId} id={accountId}>{({ renderHandle, moveBy }) => (
+                                <EntityFlatReorderRow key={selection} id={selection}>{({ renderHandle, moveBy }) => (
                                     <PoolMemberRow
-                                        testID={`${TEST_ID}:member:${accountId}`}
+                                        testID={`${TEST_ID}:member:${rowId}`}
                                         title={identity.name}
                                         identityLabel={[identity.email, mode].filter(Boolean).join(' · ') || null}
                                         active={isActive}
                                         enabled={member.enabled}
                                         note={note}
                                         usage={memberUsage}
-                                        onMakeActive={!isActive && fallbackControlsEnabled ? () => setActiveMember(member.ref) : null}
-                                        onEnabledChange={(next) => setMemberEnabled(member.ref, next)}
-                                        onOpen={props.onOpenAccount ? () => props.onOpenAccount?.(member.ref) : null}
+                                        onMakeActive={!isActive && fallbackControlsEnabled ? () => setActiveMember(member) : null}
+                                        onEnabledChange={(next) => setMemberEnabled(member, next)}
+                                        onOpen={onOpen ?? null}
                                         actions={actions(moveBy)}
-                                        reorderHandle={renderHandle(`${TEST_ID}:member:${accountId}:reorder-handle`)}
+                                        reorderHandle={renderHandle(`${TEST_ID}:member:${rowId}:reorder-handle`)}
                                         showDivider={index < orderedMembers.length - 1}
                                     />
                                 )}</EntityFlatReorderRow>

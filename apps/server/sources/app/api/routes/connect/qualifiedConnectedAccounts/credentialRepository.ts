@@ -68,7 +68,7 @@ import {
 import {
     settleQualifiedConnectedAccountCredentialMetadata,
 } from "./credentialMetadataSettlement";
-import { encodeQualifiedGroupStateForActiveAccount } from "./groupRepository";
+import { encodeQualifiedGroupActiveMemberData } from "./groupRepository";
 import {
     clearQualifiedConnectedAccountUsageForAccountInTx,
 } from "./usageRepository";
@@ -192,6 +192,7 @@ export async function clearQualifiedConnectedAccountsForAccountInTx(
             runtimeStateRevision: true,
             activeProfileId: true,
             activeConnectedAccountId: true,
+            activeTeamCredentialMemberKey: true,
             stateJson: true,
             members: {
                 take: 1,
@@ -208,10 +209,15 @@ export async function clearQualifiedConnectedAccountsForAccountInTx(
         where: { accountId: params.accountId },
     });
 
+    await tx.connectedServiceAuthGroupMember.deleteMany({
+        where: { accountId: params.accountId, teamCredentialResourceId: { not: null } },
+    });
+
     let reconciledGroupCount = 0;
     for (const group of groups) {
         const structuralStateChanged =
             group.members.length > 0
+            || group.activeTeamCredentialMemberKey !== null
             || group.activeConnectedAccountId !== null
             || group.activeProfileId !== null;
         if (!structuralStateChanged) continue;
@@ -224,12 +230,12 @@ export async function clearQualifiedConnectedAccountsForAccountInTx(
                 runtimeStateRevision: group.runtimeStateRevision,
             },
             data: {
-                activeConnectedAccountId: null,
-                activeProfileId: null,
-                stateJson: encodeQualifiedGroupStateForActiveAccount({
+                ...encodeQualifiedGroupActiveMemberData({
                     currentStateJson: group.stateJson,
-                    previousActiveAccountId: group.activeConnectedAccountId,
-                    nextActiveAccountId: null,
+                    previous: group.activeTeamCredentialMemberKey !== null
+                        ? { memberKey: group.activeTeamCredentialMemberKey }
+                        : group.activeConnectedAccountId === null ? null : { connectedAccountId: group.activeConnectedAccountId },
+                    next: null,
                 }),
                 generation: { increment: 1 },
             },
@@ -2822,7 +2828,7 @@ export async function deleteQualifiedConnectedServiceCredential(
                             members: {
                                 where: {
                                     enabled: true,
-                                    credentialId: { not: current.id },
+                                    OR: [{ credentialId: { not: current.id } }, { teamCredentialResourceId: { not: null } }],
                                 },
                                 orderBy: [
                                     { priority: "asc" },
@@ -2831,6 +2837,8 @@ export async function deleteQualifiedConnectedServiceCredential(
                                 ],
                                 take: 1,
                                 select: {
+                                    id: true,
+                                    teamCredentialResourceId: true,
                                     credential: {
                                         select: {
                                             connectedAccountId: true,
@@ -2945,7 +2953,7 @@ export async function deleteQualifiedConnectedServiceCredential(
                     {
                         vendor: string | null;
                         activeConnectedAccountId: string | null;
-                        fallback: string | null;
+                        fallback: { connectedAccountId: string } | { memberKey: string } | null;
                         generation: number;
                         runtimeStateRevision: number;
                         stateJson: string | null;
@@ -2953,13 +2961,14 @@ export async function deleteQualifiedConnectedServiceCredential(
                 >();
                 for (const membership of memberships) {
                     if (groups.has(membership.groupDbId)) continue;
+                    const successor = membership.group.members[0];
                     groups.set(membership.groupDbId, {
                         vendor: membership.group.vendor,
                         activeConnectedAccountId:
                             membership.group.activeConnectedAccountId,
-                        fallback:
-                            membership.group.members[0]?.credential
-                                .connectedAccountId ?? null,
+                        fallback: successor?.teamCredentialResourceId
+                            ? { memberKey: successor.id }
+                            : successor?.credential ? { connectedAccountId: successor.credential.connectedAccountId } : null,
                         generation: membership.group.generation,
                         runtimeStateRevision:
                             membership.group.runtimeStateRevision,
@@ -2980,19 +2989,13 @@ export async function deleteQualifiedConnectedServiceCredential(
                             data: {
                                 generation: { increment: 1 },
                                 ...(wasActive
-                                    ? {
-                                        activeConnectedAccountId:
-                                            group.fallback,
-                                        stateJson: encodeQualifiedGroupStateForActiveAccount({
-                                            currentStateJson: group.stateJson,
-                                            previousActiveAccountId: group.activeConnectedAccountId,
-                                            nextActiveAccountId: group.fallback,
-                                        }),
-                                        activeProfileId:
-                                            group.vendor === null
-                                                ? null
-                                                : group.fallback,
-                                    }
+                                    ? encodeQualifiedGroupActiveMemberData({
+                                        currentStateJson: group.stateJson,
+                                        previous: { connectedAccountId: ref.accountId },
+                                        next: group.fallback,
+                                        legacyProfileId: group.vendor !== null && group.fallback && "connectedAccountId" in group.fallback
+                                            ? group.fallback.connectedAccountId : null,
+                                    })
                                     : {}),
                             },
                         });

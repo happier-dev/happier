@@ -16,8 +16,12 @@ export type SessionBrokerApplicationOutcomeRecorder = (denial: SessionRuntimeTea
 
 export type ProviderBrokerApplicationFailure = Extract<Awaited<ReturnType<ProviderBrokerRequestHandler>>, { ok: false }>;
 
-/** Headers reserved for the broker's typed application-failure writer. */
+/** Authenticated target-to-worker response metadata, removed at Provider egress. */
+export const PROVIDER_BROKER_POOL_USAGE_EVENT_HEADER = 'x-happier-provider-broker-pool-usage-event';
+
+/** Headers reserved for the broker's application control messages. */
 export const PROVIDER_BROKER_APPLICATION_CONTROL_HEADERS = [
+    PROVIDER_BROKER_POOL_USAGE_EVENT_HEADER,
     PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER,
     PROVIDER_BROKER_APPLICATION_LIMIT_METRIC_HEADER,
     PROVIDER_BROKER_APPLICATION_LIMIT_REMAINING_HEADER,

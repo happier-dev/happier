@@ -704,6 +704,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   >[0]['openTeamDirect'];
   teamCredentialNativeSource?: import('@/providers/modelManagement/nativeProviderSource').TeamCredentialNativeSourceContext;
   listProviderConnectedAccountProfiles?: Parameters<typeof createRuntimeProviderModelManagementServices>[0]['listProviderConnectedAccountProfiles'];
+  readConnectedPoolBrokerSelection?: Parameters<typeof createRuntimeProviderModelManagementServices>[0]['readConnectedPoolBrokerSelection'];
   observeConnectedAccountTargetAvailability?: Parameters<
     typeof createRuntimeProviderModelManagementServices
   >[0]['observeConnectedAccountTargetAvailability'];
@@ -1205,6 +1206,7 @@ export async function bootstrapMachineSyncRuntime(
       happyHomeDir: configuration.happyHomeDir,
       featureGate: providerFeatureGate,
       listProviderConnectedAccountProfiles: params.listProviderConnectedAccountProfiles,
+      readConnectedPoolBrokerSelection: params.readConnectedPoolBrokerSelection,
       observeConnectedAccountTargetAvailability: params.observeConnectedAccountTargetAvailability,
       ...(params.connectedAccountUsage ? { connectedAccountUsage: params.connectedAccountUsage } : {}),
       ...(params.createAgentCatalogObservation ? { observeConnectedAccountSourceModels: request =>

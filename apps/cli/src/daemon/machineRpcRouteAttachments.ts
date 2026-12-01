@@ -35,7 +35,7 @@ export type DaemonMachineRpcRouteRegistrar = Pick<
   | 'registerConnectedAccountDaemonRuntime'
   | 'registerConnectedAccountPurposeBindingRuntime'
   | 'registerConnectedServicePoolSelectionRead'
->;
+> & Partial<Pick<ApiMachineClient, 'registerTeamCredentialQuotaRead'>>;
 
 type DaemonMachineConnectedAccountPurposeBindingRuntime = Parameters<
   DaemonMachineRpcRouteRegistrar['registerConnectedAccountPurposeBindingRuntime']
@@ -73,6 +73,7 @@ export type DaemonMachineRpcRouteAttachmentCache = Readonly<{
 
 export function createDaemonMachineRpcRouteAttachmentCache(input: Readonly<{
   getApiMachineForSessions: () => DaemonMachineRpcRouteRegistrar | null;
+  readTeamCredentialQuota?: Parameters<ApiMachineClient['registerTeamCredentialQuotaRead']>[0];
 }>): DaemonMachineRpcRouteAttachmentCache {
   let localServicesPreviewRoutes: LocalServicePreviewRoutes | null = null;
   let machineAccessLossReceiver: MachineAccessLossReceiverOptions | null = null;
@@ -240,6 +241,9 @@ export function createDaemonMachineRpcRouteAttachmentCache(input: Readonly<{
     },
 
     prepareApiMachineForSessions(apiMachineForSessions) {
+      if (input.readTeamCredentialQuota) {
+        apiMachineForSessions.registerTeamCredentialQuotaRead?.(input.readTeamCredentialQuota);
+      }
       if (connectedServicePoolSelectionRead) {
         apiMachineForSessions.registerConnectedServicePoolSelectionRead(connectedServicePoolSelectionRead);
       }

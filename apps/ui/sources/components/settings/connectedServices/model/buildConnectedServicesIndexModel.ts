@@ -323,7 +323,7 @@ export function buildConnectedServicesIndexModel(input: Readonly<{
         for (const account of sorted) {
             rolesByAccountId[account.accountId] = {
                 pools: serviceGroups
-                    .filter((group) => group.members.some((member) => member.connectedAccountId === account.accountId))
+                    .filter((group) => group.members.some((member) => 'connectedAccountId' in member && member.connectedAccountId === account.accountId))
                     .map((group) => ({
                         groupId: group.ref.groupId,
                         inUse: group.activeConnectedAccountId === account.accountId,

@@ -8,6 +8,7 @@ export const OPENAI_PROVIDER_CONTRIBUTION = {
   name: 'OpenAI',
   websiteUrl: 'https://openai.com',
   kind: 'frontier',
+  quotaTelemetry: { headers: ['x-ratelimit-*', 'retry-after'] },
   endpointTemplates: [
     {
       id: 'openai-chat', protocol: 'openai-chat', baseUrl: OPENAI_BASE_URL,

@@ -280,6 +280,8 @@ export function buildTeamCredentialAdmissionIdempotencyKey(params: Readonly<{
     return `usage_event:v2:${digest}`;
 }
 
+export const TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE = "team_credential_admission";
+
 type TeamCredentialAdmissionUsageIdentity = Readonly<{
     accountId: string;
     sessionId: string | null;
@@ -952,7 +954,7 @@ export async function recordTeamCredentialAdmissionUsageEventInTx(
     if (params.sessionId && !(await ensureSessionOwnedByAccount(tx, { accountId: params.accountId, sessionId: params.sessionId }))) {
         throw new Error("team credential usage session not found");
     }
-    const source = "team_credential_admission";
+    const source = TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE;
     const idempotencyKey = buildTeamCredentialAdmissionIdempotencyKey({
         storageAccountId: params.accountId,
         resourceId: params.authority.resourceId,

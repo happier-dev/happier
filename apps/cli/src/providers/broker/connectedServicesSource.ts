@@ -15,7 +15,10 @@ import { acquireBrokerSourceOperation } from './brokerSourceOperationAcquisition
 import { readConnectedAccountBrokerModelCatalog, type ReadConnectedAccountBrokerModelProjection } from './connectedAccountModelCatalog';
 import { observeCurrentConnectedServiceMaterializationPhase as observeMaterializationPhase } from '@/daemon/connectedServices/materialize/materializationPhase';
 import { openConnectedAccountProviderTransport } from './connectedAccountTransport';
-import { isCpxBrokerApplication } from './teamCredentialBrokerSourceOwner';
+import { isCpxBrokerApplication, type BorrowedBrokerSourceMember } from './teamCredentialBrokerSourceOwner';
+import type { createPurposeTargetResolver } from '@happier-dev/cli-common/connectedAccounts';
+
+type ReadBrokerSelection = ReturnType<typeof createPurposeTargetResolver>['readBrokerSelection'];
 
 type ConnectedSource = Extract<
   TeamCredentialSourceBindingV1,
@@ -40,6 +43,7 @@ async function resolveConnectedServicesBrokerSelection(
   withRegistry: ProviderConnectionRegistryReader,
   resolveBindingIntentSelection: ConnectedAccountPurposeBindingOwner['resolveBindingIntentSelection'],
   request: ConnectedSelectionInput,
+  readBrokerSelection?: ReadBrokerSelection,
 ) {
   // An admitted request materializes exactly its admitted member; only a
   // fresh selection reads the Pool's current choice.
@@ -58,21 +62,31 @@ async function resolveConnectedServicesBrokerSelection(
         target, protocols: [request.application.protocol], endpointTemplateId: request.application.endpointTemplateId,
         signal: request.signal, resolveSelection: resolveBindingIntentSelection });
       if (!source) return null;
+      const quotaTelemetry = provider.definition.quotaTelemetry;
       if (provider.definition.managedRuntime) {
-        return isCpxBrokerApplication(registry, request.application) ? { ...source, purpose: savedPurpose, direct: null } : null;
+        return isCpxBrokerApplication(registry, request.application)
+          ? { ...source, purpose: savedPurpose, quotaTelemetry, direct: null } : null;
       }
       const direct = source.requestAuthUses.find(use => use.purpose === savedPurpose.purpose);
-      return direct ? { ...source, purpose: savedPurpose, direct } : null;
+      return direct ? { ...source, purpose: savedPurpose, quotaTelemetry, direct } : null;
     }
     const service = request.source.target.kind === 'account' ? request.source.target.account.service : request.source.target.service;
     if (!isCpxBrokerApplication(registry, request.application)) return null;
     const family = resolveManagedProviderBrokerPurpose({ registry, application: request.application, service });
     if (!family) return null;
     const purpose = { consumer: request.application.implementationIdentity, purpose: family.purpose };
+    const provider = resolveTeamCredentialPurposeProvider({ registry, purpose });
+    const endpointProjection = { family, purpose, quotaTelemetry: provider?.definition.quotaTelemetry,
+      endpoint: null, direct: null };
+    if (target.kind === 'group' && readBrokerSelection) {
+      const resolved = await readBrokerSelection(target, request.signal);
+      if (!resolved || 'borrowedMemberKey' in resolved) return resolved;
+      return { ...endpointProjection, selection: { resolved } };
+    }
     const selection = await resolveBindingIntentSelection({ purpose, target, serviceRefs: [family.service], signal: request.signal });
-    return selection ? { family, purpose, selection, endpoint: null, direct: null } : null;
+    return selection ? { ...endpointProjection, selection } : null;
   }).catch(preserveBrokerSourceHealthFailure);
-  if (!chosen) return null;
+  if (!chosen || 'borrowedMemberKey' in chosen) return chosen;
   const { selection } = chosen;
   const sourceMember: TeamCredentialSourceMemberV1 = Object.freeze({
     kind: 'connected_account' as const,
@@ -85,8 +99,9 @@ async function resolveConnectedServicesBrokerSelection(
 /** Selects the current source member without acquiring anything. */
 export function createConnectedServicesBrokerSourceMemberSelect(input: Readonly<{
   withRegistry: ProviderConnectionRegistryReader;
+  readBrokerSelection?: ReadBrokerSelection;
   resolveBindingIntentSelection: ConnectedAccountPurposeBindingOwner['resolveBindingIntentSelection'];
-}>): (request: ConnectedSelectionInput) => Promise<TeamCredentialSourceMemberV1 | null> {
+}>): (request: ConnectedSelectionInput) => Promise<TeamCredentialSourceMemberV1 | BorrowedBrokerSourceMember | null> {
   return async (request) => {
     if (request.source.kind === 'connected_account') {
       if (request.source.target.kind !== 'account') return null;
@@ -96,9 +111,10 @@ export function createConnectedServicesBrokerSourceMemberSelect(input: Readonly<
         connectedAccountId: request.source.target.account.accountId,
       });
     }
-    return (await resolveConnectedServicesBrokerSelection(
-      input.withRegistry, input.resolveBindingIntentSelection, request,
-    ))?.sourceMember ?? null;
+    const selected = await resolveConnectedServicesBrokerSelection(
+      input.withRegistry, input.resolveBindingIntentSelection, request, input.readBrokerSelection,
+    );
+    return selected && ('borrowedMemberKey' in selected ? selected : selected.sourceMember);
   };
 }
 
@@ -109,6 +125,7 @@ export function createConnectedServicesBrokerSourceMemberSelect(input: Readonly<
  */
 export function createConnectedServicesBrokerSourceOpen(input: Readonly<{
   withRegistry: ProviderConnectionRegistryReader;
+  readBrokerSelection?: ReadBrokerSelection;
   resolveBindingIntentSelection: ConnectedAccountPurposeBindingOwner['resolveBindingIntentSelection'];
   custody: ManagedProviderExplicitStartCustody;
   readModelProjection?: ReadConnectedAccountBrokerModelProjection;
@@ -123,9 +140,10 @@ export function createConnectedServicesBrokerSourceOpen(input: Readonly<{
       input.withRegistry,
       input.resolveBindingIntentSelection,
       request,
+      input.readBrokerSelection,
     ));
-    if (!chosen) return { unavailable: 'source_selection_unavailable' };
-    const { family, purpose, selection, sourceMember } = chosen;
+    if (!chosen || 'borrowedMemberKey' in chosen) return { unavailable: 'source_selection_unavailable' };
+    const { family, purpose, selection, sourceMember, quotaTelemetry } = chosen;
     const exactTarget = Object.freeze({
       kind: 'account' as const,
       account: Object.freeze({
@@ -158,7 +176,11 @@ export function createConnectedServicesBrokerSourceOpen(input: Readonly<{
             bindingLease.dispose();
             await projection.cleanup();
           };
-          return { projection: { ...projection, cleanup }, sourceMember, reopen, retire: cleanup };
+          return {
+            projection: { ...projection, cleanup,
+              ...(quotaTelemetry ? { access: { ...projection.access, quotaTelemetry } } : {}) },
+            sourceMember, reopen, retire: cleanup,
+          };
         } catch (error) {
           bindingLease.dispose();
           throw error;
@@ -216,7 +238,7 @@ export function createConnectedServicesBrokerSourceOpen(input: Readonly<{
       if ('unavailable' in acquired) return acquired;
       const { projection, retire } = acquired;
       return Object.freeze({
-        projection,
+        projection: quotaTelemetry ? { ...projection, access: { ...projection.access, quotaTelemetry } } : projection,
         retire,
         sourceMember,
         reopen,

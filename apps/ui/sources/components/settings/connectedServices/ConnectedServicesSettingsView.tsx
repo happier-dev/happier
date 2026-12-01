@@ -345,6 +345,7 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
           )}
         />
       )}
+      sharedCredentialLabels={teamCredentialCatalog.displayNames}
       sharedWithYou={(
         <TeamCredentialCatalogSettingsGroup
           title={t('teams.credentials.sharedWithYou')}

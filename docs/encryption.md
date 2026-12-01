@@ -1573,6 +1573,18 @@ plain/sealed Account-mode representation; an authorized client opens sealed
 content, and mode/content disagreement fails closed. Retention metadata does
 not make the quota or capacity numbers SQL-queryable for E2EE Accounts.
 
+An entitled Team recipient may read the shared source's comparable quota windows.
+Home reads accepted Plain custodian observations from the existing usage owner.
+For an E2EE custodian, Home returns a signed quota-only Iroh grant with source
+references sealed to the custodian Machine's existing installation key. The
+custodian daemon opens the accepted observations and sends one aggregate per
+custodian through Iroh. A custodian needs one eligible broker for its admitted
+sources. The recipient daemon aggregates the contributions without writing them
+to Home. An E2EE App uses its existing encrypted Machine RPC to receive the
+result. A Plain App needs the existing verified loopback peer route on that
+Machine. Plain Home Socket RPC returns a typed confidentiality refusal.
+
+
 Qualified usage-source admission belongs to the server's existing ownership
 decider in `usageRepository.ts`. A refused link retains only
 `ownership_unproven` and its latest refusal time in

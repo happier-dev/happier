@@ -52,6 +52,7 @@ export type ProviderConnectionBrokerSourceSnapshot = Readonly<{
   grantFingerprint: string;
   activationOccurrenceId: string | null;
   requestCostDeclared?: true;
+  quotaTelemetry?: import('@happier-dev/protocol/providers/contributions').ProviderContributionV1['quotaTelemetry'];
   endpoint: Readonly<{
     endpointTemplateId: string;
     normalizedUrl: string;
@@ -229,6 +230,7 @@ export function resolveProviderConnectionBrokerSource(
       endpointSetFingerprint: record.endpointSetFingerprint,
       ...(record.source.definition.requestCost?.endpointTemplateIds.includes(endpoint.endpointTemplateId)
         ? { requestCostDeclared: true as const } : {}),
+      ...(record.source.definition.quotaTelemetry ? { quotaTelemetry: record.source.definition.quotaTelemetry } : {}),
       grantFingerprint: record.authorization.grantFingerprint,
       activationOccurrenceId:
         input.registry.providerActivationOccurrenceIdsByPluginId?.get(record.source.pluginId)
@@ -756,7 +758,11 @@ export function createProviderConnectionBrokerSourceOpen(input: Readonly<{
         return unavailable(rejoinSignal.aborted ? 'request_cancelled' : 'projection_not_current');
       }
       return Object.freeze({
-        projection: requestCostParser ? Object.freeze({ ...projection, requestCostParser }) : projection,
+        projection: Object.freeze({
+          ...projection,
+          ...(requestCostParser ? { requestCostParser } : {}),
+          ...(expected.quotaTelemetry ? { access: { ...projection.access, quotaTelemetry: expected.quotaTelemetry } } : {}),
+        }),
         retire: projection.retire,
         sourceMember: providerConnectionBrokerSourceMember(request.source),
         reopen,

@@ -5754,6 +5754,28 @@ describe("external Action execution authorization", () => {
                 expect(await verify('GET', path), path).toMatchObject({ effectActionId: actionId, binding: { accountId: fixture.account.id } });
             }
             expect(await verify('POST', '/v2/pending/reset-starts/read', { source })).not.toBeNull();
+            const quotaBrokerPath = '/v1/teams/credential-resources/broker/open';
+            const quotaBrokerBody = { v: 4, resourceId: 'share', initiatorMachineId: fixture.machine.id, consumer: { kind: 'quota_read' } };
+            expect(await verify('POST', quotaBrokerPath, quotaBrokerBody)).toBeNull();
+
+            const shareIssued = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: fixture.machine.id,
+                    envelope: { ...fixture.envelope, input: { teamCredential: { resourceId: 'share' } } } } });
+            expect(shareIssued.statusCode).toBe(200);
+            const shareAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse(shareIssued.json());
+            const verifyShare = async (body: typeof quotaBrokerBody) =>
+                verifyExternalActionDomainExecutionRequest({ authorizationToken: shareAuthorization.token, effectActionId: actionId,
+                    encodedTarget: encodeExternalActionResolvedTargetV1(shareAuthorization.binding.target), method: 'POST', path: quotaBrokerPath, body,
+                    machineSignature: signExternalActionMachineRequestV1({ authorizationToken: shareAuthorization.token, effectActionId: actionId,
+                        target: shareAuthorization.binding.target, installationId: fixture.machine.installationId!,
+                        requestId: shareAuthorization.binding.requestId, method: 'POST', path: quotaBrokerPath, body, privateKey: fixture.keyPair.secretKey }) });
+            expect(await verifyShare(quotaBrokerBody)).toMatchObject({
+                quotaBrokerAdmission: { resourceId: 'share', machineId: fixture.machine.id },
+                principal: { accountId: fixture.account.id },
+            });
+            expect(await verifyShare({ ...quotaBrokerBody, resourceId: 'another-share' })).toBeNull();
+            expect(await verifyShare({ ...quotaBrokerBody, initiatorMachineId: 'another-machine' })).toBeNull();
+
             for (const [method, path, body] of [
                 ['GET', '/v1/features/authenticated', undefined],
                 ['GET', '/v4/connect/qualified/provider-account-usage/sources/resolve?source={}', undefined],

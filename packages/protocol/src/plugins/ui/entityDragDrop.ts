@@ -7,7 +7,7 @@ import { BoardItemRefV1Schema } from '../../boards/workBoardV1.js';
 
 import { VoiceTrackedSessionAddressV1Schema } from '../../sessions/follow/voiceTrackedSessionAddressV1.js';
 import { SessionCompanionPresentationItemRefV1Schema } from '../../sessions/presentation/currentSessionPresentationV1.js';
-import { QualifiedConnectedAccountGroupRefSchema } from '../../connect/qualifiedConnectedAccountProjectionsV4.js';
+import { QualifiedConnectedAccountGroupBorrowedMemberSelectorV4Schema, QualifiedConnectedAccountGroupRefSchema } from '../../connect/qualifiedConnectedAccountProjectionsV4.js';
 import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { PluginContributionIdentityV1Schema, parseQualifiedPluginContributionKey } from '../contributionIdentity.js';
 import { asProtocolZod } from '../actions/internalProtocolZodAdapter.js';
@@ -53,7 +53,7 @@ export const EntityDragItemV1Schema = lazyZodSchema(() => z.discriminatedUnion('
     z.strictObject({ kind: z.literal('widget-layout-group'), scope, ref: WidgetInstanceRefV1Schema }),
     z.strictObject({ kind: z.literal('companion-item'), scope, address, item: SessionCompanionPresentationItemRefV1Schema }),
     z.strictObject({ kind: z.literal('home-section'), scope, sectionId: Id }),
-    z.strictObject({ kind: z.literal('pool-member'), scope, pool: QualifiedConnectedAccountGroupRefSchema, member: asProtocolZod(QualifiedConnectedAccountRefSchema) }),
+    z.strictObject({ kind: z.literal('pool-member'), scope, pool: QualifiedConnectedAccountGroupRefSchema, member: z.union([asProtocolZod(QualifiedConnectedAccountRefSchema), QualifiedConnectedAccountGroupBorrowedMemberSelectorV4Schema]) }),
     z.strictObject({ kind: z.literal('pending-input'), scope, address, localId: Id }),
     z.strictObject({ kind: z.literal('todo'), scope, todoId: Id }),
     // The source contribution validates reference against its declared schema before registration.

@@ -325,6 +325,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
   connectedAccountUsage?: Parameters<typeof createRuntimeProviderServices>[0]['connectedAccountUsage'];
   invokeConnectedAccountNativeModels?: InvokeConnectedAccountNativeModels;
   observeConnectedAccountSourceModels?: ObserveConnectedAccountSourceModels;
+  readConnectedPoolBrokerSelection?: import('./connectedAccountCatalog').ReadConnectedPoolBrokerSelection;
   listProviderConnectedAccountProfiles?: import('@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime').DaemonConnectedAccountPurposeBindingRuntime['listCoordinatorAccounts'];
   observeConnectedAccountTargetAvailability?: import('@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime').DaemonConnectedAccountPurposeBindingRuntime['observeTargetAvailability'];
   readConnectedAccountCatalogCustodianMachineId?: (signal: AbortSignal) => string | undefined | Promise<string | undefined>;
@@ -453,7 +454,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       const invoke = input.invokeConnectedAccountNativeModels;
       const observe = input.observeConnectedAccountSourceModels;
       const projection = await awaitWithinProviderOperation(readConnectedAccountModelCatalog({ registry, resolveSelection, signal,
-        provider, purpose: savedPurpose?.purpose,
+        provider, purpose: savedPurpose?.purpose, readBrokerSelection: input.readConnectedPoolBrokerSelection,
         request: { machineId: request.machineId, connectedAccountTarget: request.source.target,
           application: request.application, agentTargetKey: request.application?.agentTargetKey,
           refreshPolicy: request.refreshPolicy, forceRefresh: request.forceRefresh },
@@ -465,7 +466,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         return { status: 'error', error: createProviderErrorV1('provider_catalog_unavailable') };
       }
       return projectCurrentProviderSourceModelCatalogs(projection.groups.flatMap(group => group.sourceRevision
-        ? [{ application: group.application, sourceRevision: group.sourceRevision, rows: group.rows }]
+        ? [{ application: group.application, sourceRevision: group.sourceRevision, rows: group.rows,
+          ...(group.borrowedEndpointUrl ? { borrowedEndpointUrl: group.borrowedEndpointUrl } : {}) }]
         : []));
     } catch (error) {
       if (isConnectedAccountSourceReconnectRequiredError(error)) return { status: 'error',
@@ -766,6 +768,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             sessionPurpose: source.sessionPurpose, purpose: source.catalogPurpose ?? source.sessionPurpose?.purpose,
             ...(adapter ? { support: adapter.support, adapterVersion: adapter.adapter.adapterVersion } : {}),
             providerSettings, resolveSelection, signal: operationLifetime.signal, observeModels,
+            ...(!accountContext && sourceProjection && !request.includeDirectMaterialization
+              ? { readBrokerSelection: input.readConnectedPoolBrokerSelection } : {}),
             ...(catalogCustodianMachineId ? { catalogCustodianMachineId, readModelProjection: input.readModelProjection } : {}),
           });
           return { projection, current: !projection.error && projection.groups.length > 0 && await projection.isCurrent() };

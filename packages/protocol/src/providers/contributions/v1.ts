@@ -617,6 +617,15 @@ export const ProviderContributionV1Schema = lazyZodSchema(() => z.strictObject({
   modelLoad: z.optional(ProviderModelLoadDescriptorV1Schema),
   inlineCompletion: z.optional(z.array(ProviderInlineCompletionOperationV1Schema)),
   usageSources: z.optional(z.array(ProviderUsageSourceV1Schema)),
+  /** Provider quota metadata stripped from inference when the share hides quota. */
+  quotaTelemetry: z.optional(z.strictObject({
+    /** Lowercase header names with at most one wildcard. */
+    headers: z.optional(z.array(z.string().check(z.regex(/^[a-z0-9!#$%&'+.^_`|~-]+(?:\*[a-z0-9!#$%&'+.^_`|~-]*)?$/u)))),
+    /** SSE event names or JSON payload type values. */
+    sseEvents: z.optional(z.array(z.string().check(z.minLength(1)))),
+    /** Concealed properties of a typed Provider error (HTTP JSON or SSE). */
+    errorFields: z.optional(z.record(z.string().check(z.minLength(1)), z.array(z.string().check(z.minLength(1))))),
+  })),
   /** Endpoints whose terminal usage carries a plugin-decoded charged USD amount. */
   requestCost: z.optional(z.strictObject({
     endpointTemplateIds: z.array(ProviderLocalIdSchema).check(z.minLength(1)),

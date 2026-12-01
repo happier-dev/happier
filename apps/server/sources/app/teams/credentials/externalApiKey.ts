@@ -93,6 +93,7 @@ export type CurrentTeamCredentialExternalApiKeyAuthorityResult =
         brokerMachineId: string | null;
         brokerPoolId: string | null;
         resourceRevision: number;
+        quotaVisible: boolean;
         sourceBindingJson: string;
         currentBrokerOperationJson: string | null;
         expiresAt: Date | null;
@@ -497,6 +498,7 @@ export async function resolveCurrentTeamCredentialExternalApiKeyAuthorityInTx(
                     brokerMachineId: true,
                     brokerPoolId: true,
                     revision: true,
+                    quotaVisible: true,
                     sourceBindingJson: true,
                     enabled: true,
                     sessionUsePolicy: true,
@@ -539,6 +541,7 @@ export async function resolveCurrentTeamCredentialExternalApiKeyAuthorityInTx(
         brokerMachineId: row.resource.brokerMachineId,
         brokerPoolId: row.resource.brokerPoolId,
         resourceRevision: row.resource.revision,
+        quotaVisible: row.resource.quotaVisible,
         sourceBindingJson: row.resource.sourceBindingJson,
         currentBrokerOperationJson: row.currentBrokerOperationJson,
         expiresAt: row.expiresAt,

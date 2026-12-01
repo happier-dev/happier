@@ -200,7 +200,7 @@ export function projectTeamCredentialDirectSourceCurrentnesses(
     }
     if (binding.kind !== 'connected_pool' || currentness.kind !== 'connected_pool') return [];
     return currentness.snapshot.members.flatMap(member => {
-        if (!member.enabled || member.credentialRevision === null) return [];
+        if (!member.enabled || !('account' in member) || member.credentialRevision === null) return [];
         const projected = projectAccount({
             incarnation: member.credentialIncarnation,
             credentialRevision: member.credentialRevision, configurationRevision: member.configurationRevision,
@@ -247,7 +247,7 @@ export async function listTeamCredentialDirectSourceMembersInTx(
         groupId: source.target.groupId,
     });
     if (!pool || pool.incarnation !== source.poolIncarnation) return null;
-    return pool.members.filter((member) => (
+    return pool.members.filter(member => 'account' in member).filter((member) => (
         member.enabled
         && member.credentialRevision !== null
         && member.directExportContract !== null
@@ -345,12 +345,12 @@ export async function resolveTeamCredentialSourceMemberCurrentnessInTx(
     if (pool.incarnation !== source.poolIncarnation) {
         return { status: "unavailable", reason: "source_changed" };
     }
-    const member = pool.members.find((candidate) => computeTeamCredentialSourceMemberKeyV1({
+    const member = pool.members.find((candidate) => 'account' in candidate && computeTeamCredentialSourceMemberKeyV1({
         kind: "connected_account",
         service: candidate.account.service,
         connectedAccountId: candidate.account.accountId,
     }) === params.sourceMemberKey && candidate.enabled);
-    if (!member) return { status: "unavailable", reason: "source_changed" };
+    if (!member || !('account' in member)) return { status: "unavailable", reason: "source_changed" };
     const ref = {
         service: source.target.service,
         accountId: member.account.accountId,

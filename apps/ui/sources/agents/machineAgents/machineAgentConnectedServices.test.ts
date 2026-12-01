@@ -37,6 +37,28 @@ it('projects the selected Team delivery readiness instead of borrowing broker li
     expect(signIn(direct, [{ ...resource, connectedServiceSelections: [brokered] }])).toMatchObject({ status: 'signedOut' });
 });
 
+it('projects the active share in a selected pool using its exact recipient catalog row', () => {
+    const serviceId = 'acme.agent/account';
+    const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+        id: 'resource', teamId: 'team', displayName: null, resourceRevision: 1,
+        readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+        poolMemberEligible: true, directMaterialState: 'revoked', sessionUsePolicy: 'personal_allowed', providerModels: [],
+        connectedServiceSelections: [{ source: 'team_resource', resourceId: 'resource', deliveryMode: 'brokered' }],
+        sourcePresentation: { kind: 'connected_service', service },
+    });
+    const signIn = (resources?: readonly typeof resource[]) => resolveMachineAgentSignIn({
+        native: { status: 'signedOut', loginSupport: 'login_terminal' },
+        connectedServices: [{ serviceId, title: 'Acme account', connected: false, healthy: false }],
+        credentialBindings: { v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'group', groupId: 'mixed' } } },
+        groupOptionsByServiceId: { [serviceId]: [{ groupId: 'mixed', label: 'Mixed', activeProfileId: null,
+            activeSharedSource: { teamId: 'team', resourceId: 'resource' }, enabledMemberCount: 2, autoSwitch: false, status: 'ready' }] },
+        teamCredentialResources: resources,
+    });
+    expect(signIn()).toMatchObject({ status: 'unknown', via: null });
+    expect(signIn([{ ...resource, teamId: 'another-team' }])).toMatchObject({ status: 'signedOut', via: null });
+    expect(signIn([resource])).toMatchObject({ status: 'signedIn', via: { kind: 'connected', serviceId, profileLabel: 'Mixed' } });
+});
+
 const service = { pluginId: 'acme.agent', localId: 'account' };
 const profileDefaults = {
     connectedServicesV2: [], connectedAccountsV4: [],

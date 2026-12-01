@@ -8,6 +8,7 @@ export const ANTHROPIC_PROVIDER_CONTRIBUTION: ProviderContribution = {
   name: 'Anthropic',
   websiteUrl: 'https://www.anthropic.com',
   kind: 'frontier',
+  quotaTelemetry: { headers: ['anthropic-ratelimit-*', 'anthropic-priority-*', 'retry-after'] },
   endpointTemplates: [{
     id: 'anthropic',
     protocol: 'anthropic',

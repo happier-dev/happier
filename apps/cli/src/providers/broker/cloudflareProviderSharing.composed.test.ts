@@ -14,7 +14,7 @@ import { createTeamCredentialBrokerSourceOwner } from './teamCredentialBrokerSou
 import { startDaemonProviderBrokerRuntime } from './daemonProviderBrokerRuntime';
 import { PROVIDER_BROKER_ENDPOINT_PATH_HEADER } from './providerBrokerPrivateProtocol';
 import { deleteProviderConnectionV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
-import { ProviderBrokerOpenResponseV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { ProviderBrokerOpenResponseV1Schema, ProviderBrokerRequestAdmissionResponseV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { openExactSessionTeamCredentialProviderBinding } from './sessionTeamCredentialProviderBinding';
 import { resolveTeamCredentialModelCompatibility } from './teamCredentialModelCompatibility';
 import { PLUGIN_MANIFEST as CODEX_MANIFEST } from '../../../../../packages/plugins/codex/src/manifest';
@@ -323,6 +323,7 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
     const { readTeamCredentialSourceBinding }: typeof import('../../../../server/sources/app/teams/credentials/sourceBindingRead') = await import(server + 'app/teams/credentials/sourceBindingRead');
     const { applySessionTurnMutation }: typeof import('../../../../server/sources/app/session/sessionWriteService') = await import(server + 'app/session/sessionWriteService');
     const { createTeamCredentialResourceInTx }: typeof import('../../../../server/sources/app/teams/credentials/resourceCreate') = await import(server + 'app/teams/credentials/resourceCreate');
+    const { updateTeamCredentialResourceInTx }: typeof import('../../../../server/sources/app/teams/credentials/resourceUpdate') = await import(server + 'app/teams/credentials/resourceUpdate');
     const { setTeamCredentialAudienceInTx }: typeof import('../../../../server/sources/app/teams/credentials/resourceAudience') = await import(server + 'app/teams/credentials/resourceAudience');
     const { readTeamOperationAuthenticationFromRequest }: typeof import('../../../../server/sources/app/teams/actorContext') = await import(server + 'app/teams/actorContext');
     const { projectTeamCredentialProviderModels }: typeof import('../../../../server/sources/app/teams/credentials/providerModelProjection') = await import(server + 'app/teams/credentials/providerModelProjection');
@@ -396,7 +397,8 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
         fixture.rotateSecret(rotatedToken);
         upstreamStatus = 200;
       }
-      response.writeHead(status, { 'content-type': 'text/event-stream', 'x-echo-secret': token });
+      response.writeHead(status, { 'content-type': 'text/event-stream', 'x-echo-secret': token,
+        'x-ratelimit-remaining-requests': '7894321', 'x-codex-turn-state': 'continuation-state' });
       response.end('data: {"type":"response.completed","response":{"model":"gpt-5.1","output_text":"done"}}\n\n');
     });
     upstream.listen(0, '127.0.0.1');
@@ -482,11 +484,13 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
       resolveTrustRoots: () => [{ keyId: 'cf-u3-home', publicKey: Buffer.from(signingKey.publicKey).toString('base64url') }],
       resolveRequestPolicy: async () => ({ resourceRevision: resource.revision, sourceRevision: catalog.sourceRevision,
         source: fixture.source, application, modelCatalog: catalog, policy: null }),
-      admitRequest: async request => admitTeamCredentialProviderBrokerRequest({ authenticatedBrokerAccountId: home.custodian.id,
-        request: { v: 1, authority: request.authority, expectedResourceRevision: request.expectedResourceRevision,
-          sourceMemberKey: request.sourceMemberKey, requestId: request.requestId, requestFacts: request.requestFacts },
-        observedAt: new Date(),
-        verifyAuthority: candidate => candidate.signature.valueBase64Url === opened.authority.signature.valueBase64Url }),
+      admitRequest: async request => throughJsonTransport(ProviderBrokerRequestAdmissionResponseV1Schema.parse(
+        await admitTeamCredentialProviderBrokerRequest({ authenticatedBrokerAccountId: home.custodian.id,
+          request: { v: 1, authority: request.authority, expectedResourceRevision: request.expectedResourceRevision,
+            sourceMemberKey: request.sourceMemberKey, requestId: request.requestId, requestFacts: request.requestFacts },
+          observedAt: new Date(),
+          verifyAuthority: candidate => candidate.signature.valueBase64Url === opened.authority.signature.valueBase64Url }),
+      )),
       authorizeModelCatalog: async request => authorizeTeamCredentialProviderModelCatalog({ authenticatedBrokerAccountId: home.custodian.id,
         authority: opened.authority,
         ...(request.expectedResourceRevision === undefined
@@ -516,6 +520,7 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
     const permitted = await send();
     expect(permitted).toContain('HTTP/1.1 200');
     expect(permitted).toContain('response.completed');
+    expect(permitted).toContain('x-ratelimit-remaining-requests: 7894321');
     expect(permitted).not.toContain(token);
     expect(upstreamRequests).toHaveLength(1);
     const sent = upstreamRequests[0]!;
@@ -544,6 +549,15 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
     expect(await send()).toContain('HTTP/1.1 200');
     expect(upstreamRequests).toHaveLength(4);
     await db.team.update({ where: { id: home.team.id }, data: { authenticationPolicy: { v: 1, mode: 'inherit' } } });
+    expect(await inTx(tx => updateTeamCredentialResourceInTx(tx, { actorAccountId: home.custodian.id,
+      authentication: teamAuthentication, patch: { resourceId: resource.id, expectedRevision: resource.revision, quotaVisible: false },
+    }))).toMatchObject({ ok: true, revision: resource.revision });
+    const quotaHidden = await send();
+    expect(quotaHidden).toContain('HTTP/1.1 200');
+    expect(quotaHidden).toContain('response.completed');
+    expect(quotaHidden).toContain('x-codex-turn-state: continuation-state');
+    expect(quotaHidden).not.toContain('x-ratelimit-remaining-requests');
+    expect(quotaHidden).not.toContain('7894321');
     // Audience withdrawal must make the admitted lease inactive at the next
     // request while a response already in flight can finish.
     expect(await inTx(tx => setTeamCredentialAudienceInTx(tx, { actorAccountId: home.custodian.id,
@@ -553,7 +567,7 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
     const withdrawn = await send();
     expect(withdrawn).toContain('HTTP/1.1 403');
     expect(withdrawn).toContain('"code":"operation_not_current"');
-    expect(upstreamRequests).toHaveLength(4);
+    expect(upstreamRequests).toHaveLength(5);
     const currentResource = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } });
     expect(await openTeamCredentialProviderBroker({ actorAccountId: home.creator.id,
       authentication: { ...TEST_AUTHENTICATION, tokenEpoch: 0 },

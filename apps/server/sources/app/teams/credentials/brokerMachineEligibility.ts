@@ -1,5 +1,5 @@
 import { MachineKindFromLegacyProjectionSchema, isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
-import { readMachineIrohEndpointAuthorityV1, supportsMachineOperationProtocolCapabilityV1, type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { readMachineIrohEndpointAuthorityV1, supportsMachineProviderBrokerProtocolVersion, type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 
 import { classifyMachineDaemonPresence, type MachineDaemonPresenceInventory } from "@/app/machines/machineDaemonPresence";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
@@ -8,6 +8,7 @@ import type { Tx } from "@/storage/inTx";
 interface TeamCredentialBrokerMachineTarget {
     readonly custodianAccountId: string;
     readonly brokerMachineId: string | null;
+    readonly requiredProtocolVersion?: 1 | 2 | 3 | 4;
 }
 
 type TeamCredentialBrokerMachineProjection = Readonly<{
@@ -20,11 +21,12 @@ type TeamCredentialBrokerMachineProjection = Readonly<{
 
 export function classifyTeamCredentialBrokerMachineEligibility(
     machine: TeamCredentialBrokerMachineProjection | null,
+    requiredProtocolVersion: 1 | 2 | 3 | 4 = 1,
 ): "eligible" | "ineligible" | "update_required" {
     if (machine === null || classifyMachineAvailabilityState(machine) !== "available") return "ineligible";
     const kind = MachineKindFromLegacyProjectionSchema.safeParse(machine.kind);
     if (!kind.success || !isPersistentMachine({ kind: kind.data })) return "ineligible";
-    if (!supportsMachineOperationProtocolCapabilityV1(machine.operationProtocolCapabilities, "providerBrokerIngress")) {
+    if (!supportsMachineProviderBrokerProtocolVersion(machine.operationProtocolCapabilities, requiredProtocolVersion)) {
         return "update_required";
     }
     if (!Number.isInteger(machine.operationProtocolCapabilitiesRevision)
@@ -69,7 +71,7 @@ export async function readEligibleBrokerMachineInTx(
         },
     });
     if (machine === null) return { ok: false, error: "broker_unavailable", refusalReason: "broker_machine_missing" };
-    const eligibility = classifyTeamCredentialBrokerMachineEligibility(machine);
+    const eligibility = classifyTeamCredentialBrokerMachineEligibility(machine, target.requiredProtocolVersion);
     if (eligibility === "ineligible") {
         return { ok: false, error: "broker_unavailable", refusalReason: "broker_ineligible" };
     }

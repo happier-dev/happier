@@ -825,6 +825,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const connectedServiceAction = params.credentials ? createCliConnectedServiceAction({
     credentials: params.credentials, ...exactHome, serverId: projectHomeId, resolveHeaders: resolveServerRequestHeaders, callMachineAction,
     ...(params.connectedAccountAuthenticationHost ? { authenticationHost: params.connectedAccountAuthenticationHost } : {}),
+    ...(params.openTeamCredentialQuotaTunnel ? { openTeamCredentialQuotaTunnel: params.openTeamCredentialQuotaTunnel } : {}),
     readHomeDomainAction: () => (readEffectiveDeps?.() ?? actionDeps).homeDomainAction,
     ...(params.savedSecretOperationContext ? { operationContext: params.savedSecretOperationContext } : {}),
     ...(params.isCredentialCurrent ? { isCredentialCurrent: params.isCredentialCurrent } : {}),

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_PROTOCOLS_V1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import { MachinePoolPrivateLabelProjectionV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams';
@@ -255,6 +256,48 @@ describe('TeamCredentialDetailScreen', () => {
         // Beside the owner's broker action, the chosen Pool and its semantics are the row's description.
         expect(brokerRow?.props.subtitle).toContain('machinePools.connectionSemantics');
         expect(brokerRow?.props.accessibilityLabel).toContain('machinePools.connectionSemantics');
+    });
+
+    it('clears the recipient figures when the sharer hides quota on the next read', async () => {
+        const serverId = await harness.addHome({
+            name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-maya',
+            teamsEnabled: true, credentialResourcesEnabled: true,
+        });
+        await harness.selectHomes([serverId]);
+        harness.answer(serverId, TEAM_GET_PATH, { body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({}) }) });
+        harness.answer(serverId, GET_PATH, { status: 404, body: { error: 'not_found_or_not_visible' } });
+        harness.answer(serverId, ENTITLED_PATH, { body: TeamCredentialResourceEntitledPageV1Schema.parse({
+            nextCursor: null, resources: [{
+                id: 'resource-1', teamId: 'team-1', displayName: teamCredentialDisplayNameFixture('Shared subscription'),
+                resourceRevision: 7, readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true,
+                mayReceiveDirect: false, directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+                providerModels: [], connectedServiceSelections: [], sourcePresentation: {
+                    kind: 'connected_service', service: { pluginId: 'test.connected-account', localId: 'subscription' },
+                },
+            }],
+        }) });
+        let visible = true;
+        harness.answer(serverId, PROVIDER_BROKER_OPEN_HTTP_PATH_V1, { select: () => visible
+            ? { body: { ok: true, routes: [], plainWindows: [{ meterId: 'rolling', label: 'Rolling quota',
+                windowDurationMs: 300_000, remainingPct: 43.271, resetsAt: null, observations: 1 }] } }
+            : { status: 403, body: { ok: false, reasonCode: 'quota_hidden' } } });
+        const screen = await renderScreen(<TeamCredentialDetailScreen serverId={serverId} teamId="team-1" resourceId="resource-1" />);
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-remaining-quota')).not.toBeNull());
+        await screen.pressByTestIdAsync('team-credential-remaining-quota');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Rolling quota'));
+        expect(screen.getTextContent()).toContain('43%');
+        visible = false;
+        await screen.pressByTestIdAsync('team-credential-remaining-quota');
+        await vi.waitFor(() => expect(harness.requestsFor(PROVIDER_BROKER_OPEN_HTTP_PATH_V1)).toHaveLength(2));
+        expect(screen.getTextContent()).not.toContain('43%');
+        const { Item } = await import('@/components/ui/lists/Item');
+        const { t } = await import('@/text');
+        await vi.waitFor(() => expect(screen.findAllByType(Item).find(row => row.props.testID === 'team-credential-remaining-quota')?.props.subtitle)
+            .toBe(t('teams.credentials.remainingQuota.hidden')));
+        expect(harness.requestsFor(PROVIDER_BROKER_OPEN_HTTP_PATH_V1).map(request => request.input)).toEqual([
+            { v: 4, resourceId: 'resource-1', consumer: { kind: 'quota_read' } },
+            { v: 4, resourceId: 'resource-1', consumer: { kind: 'quota_read' } },
+        ]);
     });
 
     it.each([false, true])('renders an entitled recipient from the least-privilege catalog and opens exact-Home usage and external keys (broker unavailable=%s)', async (brokerUnavailable) => {

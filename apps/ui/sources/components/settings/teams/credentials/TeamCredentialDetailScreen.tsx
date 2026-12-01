@@ -51,6 +51,7 @@ import {
     type TeamCredentialRecoveryPresentation,
 } from './credentialStatusPresentation';
 import { useTeamCredentialResourceView } from './useTeamCredentialResourceView';
+import { TeamCredentialRecipientQuotaRows } from './TeamCredentialRecipientQuotaRows';
 import { useTeamCredentialExternalApiAvailability } from './useTeamCredentialExternalApiAvailability';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useProjectedConnectedServicesRegistry } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -320,6 +321,9 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                         />
                     ) : null}
                 </ItemGroup>
+                {resource.mayBroker && resource.sourcePresentation?.kind === 'connected_service'
+                    ? <TeamCredentialRecipientQuotaRows scope={context.scope} resourceId={resourceId} />
+                    : null}
                 {refusalLine}
             </>,
         );
@@ -365,6 +369,9 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
 
     return frame(
         <>
+            {view.catalogResource?.mayBroker && view.catalogResource.sourcePresentation?.kind === 'connected_service'
+                ? <TeamCredentialRecipientQuotaRows scope={context.scope} resourceId={resourceId} />
+                : null}
             <ItemGroup>
                 {notice ? (
                     <SurfaceStateCard

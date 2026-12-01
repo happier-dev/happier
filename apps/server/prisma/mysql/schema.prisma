@@ -696,6 +696,7 @@ model TeamCredentialResource {
     brokerMachineId        String?
     brokerPoolId           String?
     allMembersDeliveryMode String?
+    quotaVisible           Boolean  @default(true)
     createdAt              DateTime @default(now())
     updatedAt              DateTime @updatedAt
 
@@ -709,6 +710,7 @@ model TeamCredentialResource {
     externalApiKeys  TeamCredentialExternalApiKey[]
     usageLimits      TeamCredentialUsageLimit[]
     directRecipientMaterials TeamCredentialRecipientMaterial[]
+    borrowedPoolMembers ConnectedServiceAuthGroupMember[]
 
     @@index([teamId, enabled, updatedAt])
     @@index([custodianAccountId, updatedAt])
@@ -3683,6 +3685,7 @@ model ConnectedServiceAuthGroup {
     policyJson      String @db.LongText
     activeProfileId String?
     activeConnectedAccountId String? @db.LongText @map("active_connected_account_id")
+    activeTeamCredentialMemberKey String? @map("active_team_credential_member_key")
     generation      Int      @default(0)
     runtimeStateRevision Int @default(0)
     stateJson       String? @db.LongText
@@ -3702,10 +3705,11 @@ model ConnectedServiceAuthGroupMember {
     id        String   @id @default(cuid())
     groupDbId String
     accountId String
-    credentialId String @map("credential_id")
+    credentialId String? @map("credential_id")
+    teamCredentialResourceId String? @map("team_credential_resource_id")
     qualifiedServiceDigest String @db.Char(64) @map("qualified_service_digest")
     qualifiedGroupDigest String @db.Char(64) @map("qualified_group_digest")
-    qualifiedIdentityDigest String @db.Char(64) @map("qualified_identity_digest")
+    qualifiedIdentityDigest String? @db.Char(64) @map("qualified_identity_digest")
     /// Legacy V2/V3 compatibility shadows.
     vendor    String?
     groupId   String?
@@ -3717,10 +3721,14 @@ model ConnectedServiceAuthGroupMember {
     updatedAt DateTime @updatedAt
 
     group      ConnectedServiceAuthGroup @relation("QualifiedConnectedAccountGroupMember", fields: [accountId, qualifiedServiceDigest, qualifiedGroupDigest, groupDbId], references: [accountId, qualifiedServiceDigest, qualifiedGroupDigest, id], onDelete: Cascade, onUpdate: Cascade, map: "csagm_group_fkey")
-    credential ServiceAccountToken @relation("QualifiedConnectedAccountMemberCredential", fields: [accountId, qualifiedServiceDigest, qualifiedIdentityDigest, credentialId], references: [accountId, qualifiedServiceDigest, qualifiedIdentityDigest, id], onDelete: Cascade, onUpdate: Cascade, map: "csagm_credential_fkey")
+    credential ServiceAccountToken? @relation("QualifiedConnectedAccountMemberCredential", fields: [accountId, qualifiedServiceDigest, qualifiedIdentityDigest, credentialId], references: [accountId, qualifiedServiceDigest, qualifiedIdentityDigest, id], onDelete: Cascade, onUpdate: Cascade, map: "csagm_credential_fkey")
+
+    teamCredentialResource TeamCredentialResource? @relation(fields: [teamCredentialResourceId], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "csagm_team_resource_fkey")
 
     @@unique([accountId, vendor, groupId, profileId], map: "csagm_account_vendor_group_profile_key")
     @@unique([groupDbId, credentialId], map: "csagm_group_credential_key")
+    @@unique([groupDbId, teamCredentialResourceId], map: "csagm_group_team_resource_key")
+    @@index([teamCredentialResourceId], map: "csagm_team_resource_idx")
     @@index([groupDbId])
     @@index([credentialId])
 }

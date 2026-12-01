@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ConnectedServiceQuotaLimitSelectionV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { qualifiedConnectedAccountGroupMemberSelectorKeyV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 
 import { Icon } from '@/components/ui/icons/Icon';
@@ -21,11 +22,15 @@ import { OpenableSurface } from './OpenableSurface';
 import { ConnectedAccountIdentityText } from '../ConnectedAccountIdentityText';
 
 export type ConnectedServicePoolIndexMember = Readonly<{
-    accountId: string;
     title: string;
     enabled: boolean;
     credentialStatus: unknown;
-}>;
+} & ({ accountId: string } | { memberKey: string })>;
+
+export function poolIndexMemberKey(member: ConnectedServicePoolIndexMember): string {
+    return 'memberKey' in member ? qualifiedConnectedAccountGroupMemberSelectorKeyV4(member)
+        : qualifiedConnectedAccountGroupMemberSelectorKeyV4({ connectedAccountId: member.accountId });
+}
 
 export type ConnectedServicePoolIndexEntry = Readonly<{
     testID: string;
@@ -39,6 +44,7 @@ export type ConnectedServicePoolIndexEntry = Readonly<{
     /** When the pool started using that member, when the pool owner reports it for that very member. */
     activeSinceMs: number | null;
     activeAccountId: string | null;
+    activeTeamCredentialMemberKey?: string;
     members: readonly ConnectedServicePoolIndexMember[];
     star: React.ReactNode;
     onOpen: () => void;
@@ -86,15 +92,15 @@ export const ConnectedServicePoolIndexItemView = React.memo(function ConnectedSe
     const chips = card && usage ? (
         <View style={styles.members}>
             {props.members.map((member) => {
-                const pct = usage.memberByAccountId[member.accountId]?.lowestRemainingPct ?? null;
+                const pct = usage.memberByAccountId[poolIndexMemberKey(member)]?.lowestRemainingPct ?? null;
                 const tone = pct === null ? 'neutral' : resolveQuotaTone(pct);
                 const color = tone === 'danger' ? theme.colors.state.danger.textForeground
                     : tone === 'warning' ? theme.colors.state.warning.textForeground : theme.colors.text.primary;
-                const active = member.accountId === props.activeAccountId;
+                const active = 'memberKey' in member ? member.memberKey === props.activeTeamCredentialMemberKey : member.accountId === props.activeAccountId;
                 return (
                     <Text
-                        key={member.accountId}
-                        testID={`${props.testID}:member:${member.accountId}`}
+                        key={poolIndexMemberKey(member)}
+                        testID={`${props.testID}:member:${'accountId' in member ? member.accountId : `team:${member.memberKey}`}`}
                         style={[styles.member, styles.memberChip, active ? styles.memberActive : null]}
                         numberOfLines={1}
                     >
@@ -189,7 +195,7 @@ export const ConnectedServicePoolIndexItem = React.memo(function ConnectedServic
 }>) {
     const { service, members } = props;
     const refs = React.useMemo(
-        () => members.map((member) => ({ ref: { service, accountId: member.accountId } })),
+        () => members.flatMap((member) => 'accountId' in member ? [{ ref: { service, accountId: member.accountId } }] : []),
         [members, service],
     );
     const quotas = useConnectedServiceQuotaSnapshots(refs, { fetchPolicy: 'once' });
@@ -198,13 +204,16 @@ export const ConnectedServicePoolIndexItem = React.memo(function ConnectedServic
             ? [[profile.ref.accountId, { snapshot: quotas.snapshotsByKey[profile.key] ?? null, failed: Boolean(quotas.errorsByKey[profile.key]) }] as const]
             : []));
         return projectPoolUsage({
-            members: members.map((member) => ({
-                accountId: member.accountId,
-                enabled: member.enabled,
-                credentialStatus: member.credentialStatus,
-                snapshot: quotaByAccountId.get(member.accountId)?.snapshot ?? null,
-                failed: quotaByAccountId.get(member.accountId)?.failed,
-            })),
+            members: members.map((member) => {
+                const quota = 'accountId' in member ? quotaByAccountId.get(member.accountId) : undefined;
+                return {
+                    accountId: poolIndexMemberKey(member),
+                    enabled: member.enabled,
+                    credentialStatus: member.credentialStatus,
+                    snapshot: quota?.snapshot ?? null,
+                    failed: quota?.failed,
+                };
+            }),
             quotaLimitSelection: props.quotaLimitSelection,
             // The derivation follows the snapshots; a reset that passes is read on their next update.
             now: Date.now(),

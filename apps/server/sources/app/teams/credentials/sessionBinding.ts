@@ -1261,6 +1261,8 @@ export async function admitTeamCredentialOperationBindingInTx(
         slot: SessionTeamCredentialSlotV1;
         deliveryMode: TeamCredentialRouteV1;
         authentication: SessionAccessAuthentication;
+        /** Only Home's verified pool-member admission supplies this override. */
+        poolMemberResourceId?: string;
         /** A fresh open's accepted revision; every other use adopts the current one. */
         expectedResourceRevision?: number;
         expectedBrokerMachineId?: string;
@@ -1281,6 +1283,16 @@ export async function admitTeamCredentialOperationBindingInTx(
         ...(input.qualifiedAtAdmission ? { qualifiedAtAdmission: true as const } : {}),
     };
     if (input.consumer.kind === "session") {
+        if (input.poolMemberResourceId !== undefined) {
+            return await validateExistingSessionTeamCredentialResourceInTx(tx, {
+                sessionId: input.consumer.sessionId,
+                accountId: input.accountId,
+                resourceId: input.poolMemberResourceId,
+                deliveryMode: input.deliveryMode,
+                authentication: input.authentication,
+                ...placement,
+            });
+        }
         return await admitSessionTeamCredentialBindingInTx(tx, {
             sessionId: input.consumer.sessionId,
             accountId: input.accountId,
@@ -1296,7 +1308,7 @@ export async function admitTeamCredentialOperationBindingInTx(
     return policySessionId === undefined
         ? await validatePlannedSessionTeamCredentialResourceInTx(tx, {
             accountId: input.accountId,
-            resourceId: input.consumer.resourceId,
+            resourceId: input.poolMemberResourceId ?? input.consumer.resourceId,
             ...placement,
             deliveryMode: input.deliveryMode,
             plannedSession: { primaryTeamId: null, teamVisibilityTeamIds: [] },
@@ -1305,7 +1317,7 @@ export async function admitTeamCredentialOperationBindingInTx(
         : await validateExistingSessionTeamCredentialResourceInTx(tx, {
             sessionId: policySessionId,
             accountId: input.accountId,
-            resourceId: input.consumer.resourceId,
+            resourceId: input.poolMemberResourceId ?? input.consumer.resourceId,
             ...placement,
             deliveryMode: input.deliveryMode,
             authentication: input.authentication,

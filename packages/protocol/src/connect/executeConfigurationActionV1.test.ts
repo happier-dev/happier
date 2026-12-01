@@ -782,6 +782,28 @@ describe('connected-service configuration Action owner', () => {
             'connectedServices.billing.open', input)).rejects.toThrow('account_changed');
         expect(opened).toEqual(['https://provider.test/billing']);
     });
+    it('keeps recipient quota closed to the exact Team share and preserves the typed refusal', async () => {
+        const selection = { resourceId: 'team-share-42' };
+        const windows = [{ meterId: 'primary', label: 'Weekly', windowDurationMs: null, remainingPct: 47, resetsAt: 6000 }];
+        let hidden = false;
+        const host = { assertCurrent() {}, async request() { throw new Error('share_quota_must_not_read_account_usage'); },
+            async mutatePurposeBindings() {}, async resolveAgent() { return null; }, async resetQuota() {},
+            async readTeamCredentialQuota(input: typeof selection) {
+                expect(input).toEqual(selection);
+                return hidden ? { ok: false as const, reasonCode: 'quota_hidden' as const } : { ok: true as const, windows };
+            },
+        };
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input),
+        }));
+        const context = { surface: 'agent', authority: 'account_automation' } as const;
+        expect(await executor.execute('connectedServices.quota.get', { teamCredential: selection }, context))
+            .toEqual({ ok: true, result: { windows } });
+        hidden = true;
+        expect(await executor.execute('connectedServices.quota.get', { teamCredential: selection }, context))
+            .toMatchObject({ ok: false, errorCode: 'quota_hidden' });
+    });
+
     it('reads quota through the captured host and withholds a result after authority changes', async () => {
         let current = true;
         const input = { source: { bindingKind: 'account' as const, ref: { service, accountId: 'default' } } };
@@ -1360,7 +1382,8 @@ describe('connected-service configuration Action owner', () => {
                 writes.push(request.body);
                 const body = QualifiedConnectedAccountGroupMemberMutationV4Schema.parse(request.body);
                 expect(body.expectedGeneration).toBe(current.generation);
-                current = { ...current, generation: current.generation + 1, members: current.members.map(member => member.connectedAccountId === body.connectedAccountId ? { ...member, priority: body.priority! } : member) };
+                current = { ...current, generation: current.generation + 1, members: current.members.map(member => 'connectedAccountId' in member && 'connectedAccountId' in body
+                    && member.connectedAccountId === body.connectedAccountId ? { ...member, priority: body.priority! } : member) };
                 return { group: current };
             },
             async resolveAgent() { return agent; }, async resetQuota() { throw new Error('unexpected_reset'); },
@@ -1375,6 +1398,58 @@ describe('connected-service configuration Action owner', () => {
         expect(writes).toHaveLength(3);
     });
 
+
+    it('reorders owned and shared pool members even when their id strings match', async () => {
+        const memberFields = { v: 1 as const, enabled: true, createdAt: 0, updatedAt: 0 };
+        const teamCredential = { teamId: 'team-one', resourceId: 'shared-one' };
+        let pool = QualifiedConnectedAccountGroupV4Schema.parse({
+            v: 1, ref: { service, groupId: 'mixed' },
+            incarnation: 'pool-life', displayName: 'Mixed', policy: {},
+            activeConnectedAccountId: null, generation: 7, runtimeStateRevision: 2, state: {}, createdAt: 0, updatedAt: 0,
+            members: [
+                { ...memberFields, connectedAccountId: 'same-id', priority: 100 },
+                { ...memberFields, memberKey: 'same-id', teamCredential, priority: 200 },
+            ],
+        });
+        const host: ConnectedServiceConfigurationActionHostV1 = {
+            assertCurrent() {},
+            async request(request) {
+                if (request.method === 'GET') return { group: pool };
+                const mutation = QualifiedConnectedAccountGroupMemberMutationV4Schema.parse(request.body);
+                expect(mutation.expectedGeneration).toBe(pool.generation);
+                pool = { ...pool, generation: pool.generation + 1, members: pool.members.map(member => {
+                    const matches = 'memberKey' in mutation
+                        ? 'memberKey' in member && mutation.memberKey === member.memberKey
+                        : 'connectedAccountId' in member && mutation.connectedAccountId === member.connectedAccountId;
+                    return matches ? { ...member, priority: mutation.priority! } : member;
+                }) };
+                return { group: pool };
+            },
+            async resolveAgent() { return agent; }, async resetQuota() { throw new Error('unexpected_reset'); },
+            async mutatePurposeBindings() { throw new Error('unexpected_purpose_mutation'); },
+        };
+        const executor = createActionExecutor({
+            connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input),
+        } as unknown as ActionExecutorDeps);
+        const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+        const reordered = await executor.execute('connectedServices.pools.reorder', {
+            group: pool.ref, memberOrder: [{ memberKey: 'same-id' }, { connectedAccountId: 'same-id' }],
+        }, context);
+        expect(reordered).toEqual({ ok: true, result: { applied: true } });
+        expect(pool.members).toMatchObject([
+            { connectedAccountId: 'same-id', priority: 200 },
+            { memberKey: 'same-id', teamCredential, priority: 100 },
+        ]);
+        const moved = await executor.execute('connectedServices.pools.reorder', {
+            group: pool.ref, move: { member: { memberKey: 'same-id' },
+                position: { anchor: { connectedAccountId: 'same-id' }, placement: 'after' } },
+        }, context);
+        expect(moved).toEqual({ ok: true, result: { applied: true } });
+        expect(pool.members).toMatchObject([
+            { connectedAccountId: 'same-id', priority: 100 },
+            { memberKey: 'same-id', teamCredential, priority: 200 },
+        ]);
+    });
 
     describe('Account-direct key custody (one credential record)', () => {
         const anthropic = { pluginId: 'happier.agent.claude', localId: 'anthropic' };

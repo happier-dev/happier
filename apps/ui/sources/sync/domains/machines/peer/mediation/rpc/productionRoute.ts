@@ -300,6 +300,18 @@ function fallbackDirectResponse(
     };
 }
 
+function readProductionMachineRpcLocalDaemon(server: TargetServer): LocalDaemonStatusData | null {
+    const runner = getSystemTasksRunner();
+    const local = runner.mode === 'tauri' ? readLocalDaemonSharedState<LocalDaemonStatusData>(runner).status : null;
+    return local && isDaemonOnActiveRelay({ activeRelayUrl: server.serverUrl, daemonRelayUrl: local.daemonServerUrl }) === true
+        ? local : null;
+}
+
+export function readProductionMachineRpcLocalMachineId(serverId: string): string | null {
+    const server = resolveTargetServer(serverId);
+    return server ? readProductionMachineRpcLocalDaemon(server)?.machineId ?? null : null;
+}
+
 export async function resolveProductionMachineRpcDirectRoute(input: Readonly<{
     serverId?: string | null;
     accountId?: string | null;
@@ -317,11 +329,8 @@ export async function resolveProductionMachineRpcDirectRoute(input: Readonly<{
     // A daemon advert describes its host's loopback, never the browser's.
     // Check synchronous locality before awaiting TokenStorage or server features
     // so mobile, browser, and remote-machine RPCs incur 0 async setup hops.
-    const localRunner = getSystemTasksRunner();
-    const local = localRunner.mode === 'tauri'
-        ? readLocalDaemonSharedState<LocalDaemonStatusData>(localRunner).status : null;
-    if (local?.machineId !== input.machineId
-        || isDaemonOnActiveRelay({ activeRelayUrl: server.serverUrl, daemonRelayUrl: local.daemonServerUrl }) !== true) {
+    const local = readProductionMachineRpcLocalDaemon(server);
+    if (local?.machineId !== input.machineId) {
         return fallback('loopback_locality_unproven');
     }
 

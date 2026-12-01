@@ -180,6 +180,7 @@ export async function createTeamCredentialResourceInTx(tx: Tx, input: CreateTeam
         brokerMachineId: body.brokerPlacement?.kind === 'machine' ? body.brokerPlacement.machineId : null,
         brokerPoolId: body.brokerPlacement?.kind === 'machine_pool' ? body.brokerPlacement.poolId : null,
         allMembersDeliveryMode: storedAudience.allMembersDeliveryMode,
+        quotaVisible: body.quotaVisible,
     } });
     if (storedAudience.groupGrants.length > 0) await tx.teamCredentialGroupGrant.createMany({ data: storedAudience.groupGrants.map(grant => ({ resourceId: resource.id, ...grant })) });
     if (storedAudience.memberGrants.length > 0) await tx.teamCredentialMemberGrant.createMany({ data: storedAudience.memberGrants.map(grant => ({ resourceId: resource.id, ...grant })) });

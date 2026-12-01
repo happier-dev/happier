@@ -1,5 +1,8 @@
 import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, ConnectedAccountAttemptResponseSchema, ConnectedAccountAuthenticationCommandRequestSchema, ConnectedAccountControlCommandRequestSchema, ConnectedAccountDaemonCommandSchema, ConnectedAccountDaemonControlCommandSchema, ConnectedAccountDaemonControlResponseSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import type { ConnectedAccountDaemonCommand } from '@happier-dev/protocol';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import type { TeamCredentialQuotaReadRequest, TeamCredentialQuotaReadResult } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import * as z from 'zod/mini';
 import {
     CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD,
     ConnectedServicePoolSelectionGetRequestV1Schema,
@@ -13,6 +16,12 @@ import type {
 } from '@/daemon/connectedServices/ConnectedAccountDaemonRuntime';
 
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '../rpc/types';
+
+export type TeamCredentialQuotaRead = (request: TeamCredentialQuotaReadRequest) => Promise<TeamCredentialQuotaReadResult>;
+
+const TeamCredentialQuotaMachineRequestSchema = z.strictObject({
+    resourceId: z.string().check(z.trim(), z.minLength(1)),
+});
 
 export type ConnectedServicePoolSelectionRead = (
     request: ConnectedServicePoolSelectionGetRequestV1,
@@ -52,7 +61,24 @@ export function registerMachineConnectedAccountRpcHandlers(params: Readonly<{
     machineId: string;
     getRuntime(): ConnectedAccountDaemonRuntime | null;
     getPoolSelectionRead?(): ConnectedServicePoolSelectionRead | null;
+    getTeamCredentialQuotaRead?(): TeamCredentialQuotaRead | null;
 }>): void {
+    params.rpcHandlerManager.registerHandler(
+        RPC_METHODS.DAEMON_TEAM_CREDENTIAL_QUOTA_READ,
+        async (raw: unknown, context): Promise<TeamCredentialQuotaReadResult> => {
+            const admission = context?.machineAdmission;
+            if (!context || !admission || admission.actorAccountId !== admission.custodianAccountId) {
+                return { ok: false, reasonCode: 'access_removed' };
+            }
+            if (context.contentMode !== 'e2ee' && !context.verifiedLocalPeer) {
+                return { ok: false, reasonCode: 'quota_unavailable', reason: 'confidential_path_unavailable' };
+            }
+            const request = TeamCredentialQuotaMachineRequestSchema.parse(raw);
+            const read = params.getTeamCredentialQuotaRead?.();
+            return read ? await read({ resourceId: request.resourceId, signal: context.signal })
+                : { ok: false, reasonCode: 'quota_unavailable' };
+        },
+    );
     params.rpcHandlerManager.registerHandler(
         CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD,
         async (raw: unknown, context) => {

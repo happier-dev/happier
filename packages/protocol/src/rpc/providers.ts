@@ -160,7 +160,7 @@ export const DaemonProviderTeamCredentialBrokerEligibilityRequestV1Schema = lazy
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(DaemonProviderTeamCredentialBrokerEligibilityRequestBaseV1Schema, {
     application: ProviderBrokerSourceApplicationBindingV1Schema,
     modelId: ProviderModelIdSchema,
-    sourceRevision: z.string().check(z.minLength(1), z.maxLength(512)),
+    sourceRevision: z.optional(z.string().check(z.minLength(1), z.maxLength(512))),
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(DaemonProviderTeamCredentialBrokerEligibilityRequestBaseV1Schema, {
     scope: z.literal('source_any'),

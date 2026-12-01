@@ -15,6 +15,7 @@ import {
     QualifiedConnectedAccountServiceRefSchema,
     QualifiedConnectedServiceUsageSourceV4Schema,
     encodeQualifiedConnectedAccountV4StructuredQueryValue,
+    isOwnedQualifiedConnectedAccountGroupMemberV4,
     type QualifiedConnectedAccountGroupV4,
 } from "@happier-dev/protocol";
 import { buildProviderAccountUsagePageProjectionV1 } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
@@ -957,7 +958,7 @@ describe("qualified Connected Account V4 route family (integration)", () => {
             for (const runtimeState of [
                 { memberStates: [] },
                 { state: { lastSwitchAt: 1, status: "ready" }, memberStates: [] },
-                { memberStates: group.members.map(member => ({ connectedAccountId: member.connectedAccountId, state: member.state })) },
+                { memberStates: group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map(member => ({ connectedAccountId: member.connectedAccountId, state: member.state })) },
             ]) {
                 const equal = await app.inject({ method: "PATCH", url: "/v4/connect/qualified/group/runtime-state", headers,
                     payload: { service, groupId: groupRef.groupId, expectedGeneration: group.generation,
@@ -1030,7 +1031,7 @@ describe("qualified Connected Account V4 route family (integration)", () => {
             const read = () => executor.execute('connectedServices.pools.get', { group: group.ref },
                 { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' } });
             expect(await read()).toEqual({ ok: true, result: { group } });
-            expect(group.members.map(member => [member.connectedAccountId, member.enabled])).toEqual([['first', false], ['second', true]]);
+            expect(group.members.map(member => [isOwnedQualifiedConnectedAccountGroupMemberV4(member) ? member.connectedAccountId : null, member.enabled])).toEqual([['first', false], ['second', true]]);
             expect(group.policy.strategy).toBe('manual');
             expect(group.activeConnectedAccountId).toBe('second');
             headers = { 'x-test-user-id': other.id };
@@ -1115,7 +1116,7 @@ describe("qualified Connected Account V4 route family (integration)", () => {
             expect(actionReads).toBe(2);
             expect(settled.generation).toBe(group.generation + 2);
             expect(settled.runtimeStateRevision).toBe(group.runtimeStateRevision);
-            expect(settled.members.map(member => [member.connectedAccountId, member.priority, member.enabled]))
+            expect(settled.members.map(member => [isOwnedQualifiedConnectedAccountGroupMemberV4(member) ? member.connectedAccountId : null, member.priority, member.enabled]))
                 .toEqual([['second', 100, true], ['first', 200, false]]);
             expect(await readGroup()).toEqual(settled);
         });
@@ -1654,7 +1655,7 @@ describe("qualified Connected Account V4 route family (integration)", () => {
                 expect(updatedMember.statusCode).toBe(200);
                 group = updatedMember.json().group;
                 expect(group.members.find((member) =>
-                    member.connectedAccountId === ref.accountId,
+                    isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.connectedAccountId === ref.accountId,
                 )?.state).toEqual({});
                 const reactivatedMember = await app.inject({
                     method: "POST",

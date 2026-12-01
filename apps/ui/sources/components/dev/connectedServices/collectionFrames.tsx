@@ -24,7 +24,7 @@ import {
 } from '@/components/settings/connectedServices/account/AccountDetailSections';
 import { QualifiedAccountDetailView } from '@/components/settings/connectedServices/account/QualifiedAccountDetailView';
 import { projectIndexMeters, type ConnectedAccountIndexFacts } from '@/components/settings/connectedServices/index/ConnectedAccountIndexRow';
-import { ConnectedServicePoolIndexItemView } from '@/components/settings/connectedServices/index/ConnectedServicePoolIndexItem';
+import { ConnectedServicePoolIndexItemView, poolIndexMemberKey } from '@/components/settings/connectedServices/index/ConnectedServicePoolIndexItem';
 import { ConnectedServicesIndexView, type ConnectedServicesIndexPresentation } from '@/components/settings/connectedServices/index/ConnectedServicesIndexView';
 import { buildConnectedServicesIndexModel, type ConnectedServicesIndexSheet } from '@/components/settings/connectedServices/model/buildConnectedServicesIndexModel';
 import { derivePoolUsage } from '@/components/settings/connectedServices/pools/derivePoolUsage';
@@ -39,7 +39,7 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { Text } from '@/components/ui/text/Text';
 import { presentConnectedAccountIdentity } from '@/sync/domains/connectedServices/maskAccountEmail';
 import type { ConnectedAccountIdentityPresenter } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
-import type { QualifiedConnectedAccountUiGroup } from '@/sync/domains/connectedServices/qualifiedConnectedAccountUiSource';
+import { fromQualifiedGroup, type QualifiedConnectedAccountUiGroup } from '@/sync/domains/connectedServices/qualifiedConnectedAccountUiSource';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
 
@@ -298,10 +298,10 @@ function CollectionFrame(props: Readonly<{ presentation: ConnectedServicesIndexP
             renderPool={({ sheet, pool: indexPool, entry, presentation, showDivider }) => {
                 const usage = derivePoolUsage({
                     members: entry.members.map((member) => ({
-                        accountId: member.accountId,
+                        accountId: poolIndexMemberKey(member),
                         enabled: member.enabled,
                         credentialStatus: member.credentialStatus,
-                        meters: (USAGE[shortKey(sheet, member.accountId)]?.windows ?? []).slice(0, 2).map(quotaMeter),
+                        meters: ('accountId' in member ? USAGE[shortKey(sheet, member.accountId)]?.windows ?? [] : []).slice(0, 2).map(quotaMeter),
                     })),
                     now: NOW,
                 });
@@ -352,20 +352,7 @@ function CollectionFrame(props: Readonly<{ presentation: ConnectedServicesIndexP
 }
 
 function uiGroup(group: QualifiedConnectedAccountGroupV4): QualifiedConnectedAccountUiGroup {
-    return {
-        ref: group.ref,
-        displayName: group.displayName,
-        policy: group.policy,
-        activeAccountId: group.activeConnectedAccountId,
-        revision: { protocol: 'v4', incarnation: 'fixture', generation: 1, runtimeStateRevision: 1 },
-        state: {},
-        members: group.members.map((member) => ({
-            ref: { service: group.ref.service, accountId: member.connectedAccountId },
-            priority: member.priority,
-            enabled: member.enabled,
-            state: {},
-        })),
-    } as unknown as QualifiedConnectedAccountUiGroup;
+    return fromQualifiedGroup(group, group.ref.service);
 }
 
 function DetailFrame(props: Readonly<{ accountKey: 'chatgpt:personal' | 'chatgpt:team' }>) {

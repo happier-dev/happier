@@ -40,6 +40,7 @@ import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusRequest
     from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { readAdmittedManagedCreationChildInTx, hasAdmittedManagedCreationRootInTx, readSelectedManagedCreationChildAdmission, readExternalActionManagedAcquireAdmission, type ManagedCreationChildAdmission } from './externalActionManagedAdmission';
 import { readTeamCredentialActionHttpPurposeV1 } from '@happier-dev/protocol/teams/credentials/actionHttpPurposeV1';
+import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1, ProviderBrokerQuotaOpenRequestV4Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { TeamCredentialDirectMaterialOpenRequestV1Schema, TeamCredentialDirectMaterialRouteParamsV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { isSessionStopChildEffectV1, isSessionStopPhaseRootV1 } from '@happier-dev/protocol/actions/sessionSections';
 import { ExternalActionManagedControlAdmissionV1Schema, isExternalActionRequestVersionAllowedForAccountModeV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -1373,6 +1374,7 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
         manageBindings?: true;
         /** Archive retirement (retention or Environment Delete) of this Environment reads live references. */
         liveReferences?: true }> }>;
+    quotaBrokerAdmission?: Readonly<{ resourceId: string; machineId: string }>;
     actionBrokerAdmission?: NonNullable<ReturnType<typeof readActionBrokerHttpPurpose>> & Readonly<{ rootActionId: string; machineId: string; admittedReviewedChildActionId?: string }>;
     /** Exact signed requester Action; Team admission decides declaration and source before disclosure. */
     actionMaterialAdmission?: NonNullable<ReturnType<typeof readActionMaterialHttpPurpose>> & Readonly<{ rootActionId: string; machineId: string; admittedReviewedChildActionId?: string }>;
@@ -2417,6 +2419,13 @@ async function verifyCommon(
         && actionBrokerPurpose.initiatorMachineId === binding.machineId
         ? { ...actionBrokerPurpose, rootActionId: binding.actionId, machineId: binding.machineId,
             ...(proof.reviewedChild ? { admittedReviewedChildActionId: proof.reviewedChild.actionId } : {}) } : undefined;
+    const quotaBrokerRequest = binding.teamCredentialResourceId !== undefined && binding.actionId === 'connectedServices.quota.get' && effectActionId.data === binding.actionId
+        && !proof.reviewedChild && proof.method.toUpperCase() === 'POST' && proof.path === PROVIDER_BROKER_OPEN_HTTP_PATH_V1
+        ? ProviderBrokerQuotaOpenRequestV4Schema.safeParse(proof.body) : null;
+    const quotaBrokerAdmission = quotaBrokerRequest?.success && quotaBrokerRequest.data.resourceId === binding.teamCredentialResourceId
+        && quotaBrokerRequest.data.initiatorMachineId === binding.machineId
+        && quotaBrokerRequest.data.consumer.sessionId === binding.sessionActionOrigin?.caller.sessionId
+        ? { resourceId: quotaBrokerRequest.data.resourceId, machineId: binding.machineId } : undefined;
     const stopMaterialRevision = binding.actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1
         && binding.deploymentStopReceipt && platformMaterial?.slot.kind === 'connected_service_purpose'
         ? binding.deploymentStopReceipt.expectedReceiptRevision + 1 : undefined;
@@ -2571,6 +2580,7 @@ async function verifyCommon(
         ...(domainPurpose ? { deploymentDomainPurpose: domainPurpose } : {}),
         ...(actionMaterialAdmission ? { actionMaterialAdmission } : {}),
         ...(actionBrokerAdmission ? { actionBrokerAdmission } : {}),
+        ...(quotaBrokerAdmission ? { quotaBrokerAdmission } : {}),
         ...(proof.reviewedChild ? { reviewedChildAdmission: proof.reviewedChild } : {}),
         ...(reviewedSetupRead ? { deploymentReviewedSetupRead: true as const } : {}),
     };
@@ -5060,7 +5070,7 @@ export async function verifyExternalActionDomainExecutionRequest(
         || verified.acceptedDeploymentReceipt?.read || verified.acceptedDeploymentReceipt?.platformMaterial
         || verified.acceptedDeploymentReceipt && verified.signedChildPurpose.deploymentWorkspaceRead
         || verified.signedChildPurpose.deploymentReferenceRead
-        || verified.actionMaterialAdmission || verified.actionBrokerAdmission) {
+        || verified.actionMaterialAdmission || verified.actionBrokerAdmission || verified.quotaBrokerAdmission) {
         // verifyCommon already consumed the one purpose + admitted-job result.
     } else if (domainPreparation === true) {
         // The existing owner matched this exact private candidate or prepared

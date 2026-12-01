@@ -282,7 +282,8 @@ describe('Team credential external Provider API v1', () => {
       },
       usageEventId: null,
       terminalRequestId: null,
-    }).resourceRevision).toBe(0);
+      quotaVisible: false,
+    })).toMatchObject({ resourceRevision: 0, quotaVisible: false });
     for (const forbidden of [
       { requestFacts: { generation: false, modelId: null } },
       { source: { kind: 'provider_connection' } },

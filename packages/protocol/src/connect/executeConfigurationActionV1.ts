@@ -8,6 +8,7 @@ import type { ConnectedMetadataCleanupV1 } from './connectedMetadataCatalogV1.js
 import type { QualifiedAcknowledgementSubject, QualifiedConnectedEntityRef } from './connectedAccountPresentationRowsV1.js';
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from './qualifiedConnectedAccountsV4QueryCodec.js';
 import { buildQualifiedConnectedAccountGroupMutationRequestV4 } from './qualifiedConnectedAccountGroupRequestsV4.js';
+import { qualifiedConnectedAccountGroupMemberSelectorKeyV4, readQualifiedConnectedAccountGroupMemberSelectorV4 } from './qualifiedConnectedAccountProjectionsV4.js';
 import { QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountGroupResponseV4Schema, QualifiedConnectedAccountSuccessV4Schema, QualifiedConnectedAccountCredentialDeleteV4Schema, sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupRef } from './qualifiedConnectedAccountsV4.js';
 import { assertConnectedAccountOperationTransportV1, buildConnectedAccountListDescriptionCommand, ConnectedAccountDaemonCommandSchema, ConnectedAccountAttemptResponseSchema, ConnectedAccountDaemonControlResponseSchema, ConnectedAccountRevokeResponseV1Schema, type ConnectedAccountDaemonCommand, type ConnectedAccountDaemonControlCommand, type ConnectedAccountDaemonControlResponse } from './connectedAccountDaemonRpcV1.js';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION, CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1 } from './configurationActionIdsV1.js';
@@ -25,7 +26,8 @@ import {
   type ConnectedServiceConfigurationActionIdV1,
   type ConnectedServiceSetupCatalog,
 } from './configurationActionsV1.js';
-import type { ConnectedServiceQuotaGetInputV1 } from './providerAccountUsageHistory.js';
+import { ConnectedServiceQuotaGetResultV1Schema, type ConnectedServiceQuotaGetInputV1 } from './providerAccountUsageHistory.js';
+import type { TeamCredentialQuotaReadResult } from '../providers/brokerRouteGrantV1.js';
 import type { ConnectedServicePoolSelectionGetRequestV1 } from './connectedServicePoolSelection.js';
 import { classifyHomeDomainHttpMutationFailureV1 } from '../actions/homeDomainHttpBinding.js';
 import { resolveConnectedAccountDirectExportContractV1, isAccountDirectConnectedAccountModeV1, isConnectedAccountApiKeyModeV1, listAccountDirectSecretCredentialKeysV1, type PluginConnectedAccountAuthenticationModeV2 } from './pluginConnectedAccountAuthenticationV2.js';
@@ -93,6 +95,7 @@ export type ConnectedServiceConfigurationActionHostV1 = Readonly<{
   resetQuota(input: QuotaResetInput): Promise<unknown>;
   /** Open B only through the captured Account's canonical reader. */
   readQuota?(input: ConnectedServiceQuotaGetInputV1): Promise<unknown>;
+  readTeamCredentialQuota?(input: Readonly<{ resourceId: string }>): Promise<TeamCredentialQuotaReadResult>;
   setSubscriptionPrice?(input: ReturnType<(typeof inputs)['connectedServices.subscription.price.set']['parse']>): Promise<void>;
   /** Read the incumbent machine selector; never change its active account. */
   readPoolSelection?(input: ConnectedServicePoolSelectionGetRequestV1): Promise<unknown>;
@@ -328,8 +331,9 @@ export async function executeConnectedServiceConfigurationActionV1(
         .map(account => ({ account, health: deriveAccountHealth({ status: account.status, capacityPct: null }) }));
       const healthByAccount = new Map(accounts.map(({ account, health }) => [JSON.stringify([account.ref.service.pluginId, account.ref.service.localId, account.ref.accountId]), health]));
       const pools = profile.connectedAccountGroupsV4.filter(pool => matches(pool.ref.service)).map(pool => {
-        const health = pool.members.filter(member => member.enabled).map(member => healthByAccount.get(
-          JSON.stringify([pool.ref.service.pluginId, pool.ref.service.localId, member.connectedAccountId])));
+        const health = pool.members.filter(member => member.enabled).map(member => 'connectedAccountId' in member
+          ? healthByAccount.get(JSON.stringify([pool.ref.service.pluginId, pool.ref.service.localId, member.connectedAccountId]))
+          : undefined);
         return { pool, health: health.some(value => value === undefined) ? null : worstAccountHealth(health.filter(value => value !== undefined)) };
       });
       return outputs[actionId].parse({ accounts, pools, source: { completeness: 'complete', observedAtMs: 'timestamp' in raw ? profile.timestamp : null }, healthBasis: 'credentials' });
@@ -471,10 +475,18 @@ export async function executeConnectedServiceConfigurationActionV1(
     }
     case 'connectedServices.quota.get': {
       const args = inputs[actionId].parse(input);
+      if ('teamCredential' in args) {
+        if (!host.readTeamCredentialQuota) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+        const value = await host.readTeamCredentialQuota(args.teamCredential);
+        host.assertCurrent();
+        if (!value.ok) return { ok: false, errorCode: value.reasonCode, error: value.reasonCode,
+          ...('reason' in value && value.reason ? { details: { reason: value.reason } } : {}) };
+        return outputs[actionId].parse({ windows: value.windows });
+      }
       if (!host.readQuota) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
       const value = await host.readQuota(args);
       host.assertCurrent();
-      const result = outputs[actionId].parse(value);
+      const result = ConnectedServiceQuotaGetResultV1Schema.parse(value);
       if (result.source.bindingKind !== args.source.bindingKind
           || !sameQualifiedConnectedAccountRef(result.source.ref, args.source.ref)
           || (result.source.bindingKind === 'group_member' && args.source.bindingKind === 'group_member'
@@ -661,11 +673,30 @@ export async function executeConnectedServiceConfigurationActionV1(
           : code && !['action_failed', 'server_unreachable', 'outcome_unknown'].includes(code) ? code : 'connect_group_read_failed';
         return { ok: false, errorCode, error: errorCode };
       }
-      await reorderConnectedServicePoolMembersV1({ group, ...('move' in args ? { move: args.move } : { accountIds: args.accountIds }),
-        members: (current) => current.members.map((member) => ({ accountId: member.connectedAccountId, priority: member.priority })),
-        patch: async (current, connectedAccountId, priority) => {
+      const keyFor = qualifiedConnectedAccountGroupMemberSelectorKeyV4;
+      const ownedKey = (connectedAccountId: string) => keyFor({ connectedAccountId });
+      const order = 'accountIds' in args ? { accountIds: args.accountIds.map(ownedKey) }
+        : 'memberOrder' in args ? { accountIds: args.memberOrder.map(keyFor) }
+          : 'member' in args.move
+            ? { move: { accountId: keyFor(args.move.member), position: {
+              anchorId: args.move.position.anchor === null ? null : keyFor(args.move.position.anchor),
+              placement: args.move.position.placement,
+            } } }
+            : { move: { accountId: ownedKey(args.move.accountId), position: {
+              anchorId: args.move.position.anchorId === null ? null : ownedKey(args.move.position.anchorId),
+              placement: args.move.position.placement,
+            } } };
+      const memberSelectors = group.members.map(readQualifiedConnectedAccountGroupMemberSelectorV4);
+      const selectorByKey = new Map(memberSelectors.map(selector => [keyFor(selector), selector]));
+      await reorderConnectedServicePoolMembersV1({ group, ...order,
+        members: current => current.members.map(member => ({
+          accountId: keyFor(readQualifiedConnectedAccountGroupMemberSelectorV4(member)), priority: member.priority,
+        })),
+        patch: async (current, key, priority) => {
           host.assertCurrent();
-          const request = buildQualifiedConnectedAccountGroupMutationRequestV4('patchMember', { group: current.ref, connectedAccountId, priority,
+          const selector = selectorByKey.get(key);
+          if (!selector) return null;
+          const request = buildQualifiedConnectedAccountGroupMutationRequestV4('patchMember', { group: current.ref, ...selector, priority,
             expectedGeneration: current.generation, expectedIncarnation: current.incarnation, expectedRuntimeStateRevision: current.runtimeStateRevision });
           return readGroup(await host.request(request), args.group);
         },

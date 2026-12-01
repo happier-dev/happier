@@ -12,10 +12,14 @@ export const MachineOperationProtocolCapabilityV1Schema = lazyZodSchema(() => z.
     protocolVersions: MachineOperationProtocolVersionsV1Schema,
   })));
 
-const MachineOperationProtocolCapabilityThroughV3Schema = lazyZodSchema(() => z.readonly(z.strictObject({
+const MachineProviderBrokerOperationProtocolCapabilitySchema = lazyZodSchema(() => z.readonly(z.strictObject({
   protocolVersions: z.union([
     MachineOperationProtocolVersionsV1Schema,
     z.readonly(z.tuple([z.literal(1), z.literal(3)])),
+    z.readonly(z.tuple([z.literal(1), z.literal(4)])),
+    z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(4)])),
+    z.readonly(z.tuple([z.literal(1), z.literal(3), z.literal(4)])),
+    z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3), z.literal(4)])),
     z.readonly(z.tuple([z.literal(1), z.literal(2)])),
     z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3)])),
   ]),
@@ -69,7 +73,7 @@ const MachineOperationProtocolCapabilitiesV1ObjectSchema = lazyZodSchema(() => z
     localServicePreviewNativeAccess: z.optional(MachineOperationProtocolCapabilityV1Schema),
     // This declares the broker application ingress, not source/resource readiness.
     // Daemons publish it only after handler registration and Home support negotiation.
-    providerBrokerIngress: z.optional(MachineOperationProtocolCapabilityThroughV3Schema),
+    providerBrokerIngress: z.optional(MachineProviderBrokerOperationProtocolCapabilitySchema),
     // Bounded finite-transfer RPC ingress. A host publishes it only after those
     // handlers are installed, which is what lets a client that has no daemon
     // state at all — an ephemeral Session Runner — still be reachable for
@@ -255,7 +259,7 @@ export function supportsMachineSessionFollowWakeOnHumanChangeV1(capabilities: un
 }
 
 /** Exact broker application epoch, decided from the one stored capability leaf. */
-export function supportsMachineProviderBrokerProtocolVersion(capabilities: unknown, version: 1 | 2 | 3): boolean {
+export function supportsMachineProviderBrokerProtocolVersion(capabilities: unknown, version: 1 | 2 | 3 | 4): boolean {
   const parsed = MachineOperationProtocolCapabilitiesV1StoredReadSchema.safeParse(capabilities);
   return parsed.success && parsed.data.providerBrokerIngress?.protocolVersions.some(supported => supported === version) === true;
 }

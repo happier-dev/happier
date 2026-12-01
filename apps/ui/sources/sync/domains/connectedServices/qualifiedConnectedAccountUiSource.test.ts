@@ -125,6 +125,28 @@ describe('createQualifiedConnectedAccountGroupsClient', () => {
         expect(fromQualifiedGroup(qualifiedGroup, service).activeSince).toBeNull();
     });
 
+    it('carries shared member identity, active time and mutation targets without a personal account ref', async () => {
+        const teamCredential = { teamId: 'team-one', resourceId: 'shared-one' };
+        const memberKey = 'account-a';
+        const borrowed = { v: 1 as const, priority: 200, enabled: true, state: {}, createdAt: 1, updatedAt: 1, teamCredential, memberKey };
+        const sharedGroup = { ...qualifiedGroup, activeConnectedAccountId: null,
+            activeTeamCredentialMemberKey: memberKey,
+            state: { activeSince: { memberKey, atMs: 456 } },
+            members: [qualifiedGroup.members[0], borrowed] };
+        const projected = fromQualifiedGroup(sharedGroup, service);
+        expect(projected.members[1]).toMatchObject({ teamCredential, memberKey });
+        expect(projected.members[1]).not.toHaveProperty('ref');
+        expect(projected.activeSince).toEqual({ memberKey, atMs: 456 });
+        const client = createQualifiedConnectedAccountGroupsClient({ service, mutation });
+        network.responses.push({ group: sharedGroup }, { group: sharedGroup });
+        await client.addMember({ group: fromQualifiedGroup(qualifiedGroup, service), teamCredential });
+        await client.patchMember({ group: projected, memberKey, enabled: false });
+        expect(network.requests[0]?.body).toMatchObject({ teamCredential, expectedGeneration: 4 });
+        expect(network.requests[1]?.body).toMatchObject({ memberKey, enabled: false, expectedGeneration: 4 });
+        expect(network.requests[0]?.body).not.toHaveProperty('connectedAccountId');
+        expect(network.requests[1]?.body).not.toHaveProperty('connectedAccountId');
+    });
+
     it('refuses edits without Action custody', async () => {
         const client = createQualifiedConnectedAccountGroupsClient({ service });
         await expect(client.create({ groupId: 'new', displayName: 'New' })).rejects.toMatchObject({ code: 'action_authorization_unavailable' });

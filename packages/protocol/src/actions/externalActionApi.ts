@@ -1,3 +1,5 @@
+import { CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 } from '../connect/configurationActionIdsV1.js';
+import { TeamCredentialResourceRefV1Schema } from '../teams/credentials/resourceRefV1.js';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
 import { formatQualifiedPluginActionId, QualifiedPluginActionIdSchema } from '../plugins/actions/qualifiedActionId.js';
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
@@ -1036,6 +1038,8 @@ export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.stric
   /** Declaration-derived pre-effect runtime demand; private operands remain sealed. */
   machineRuntimeDemand: z.optional(z.literal('required')),
   idempotencyKey: z.optional(AutomationManualIdempotencyKeyV1Schema),
+  /** Exact share named in a quota Action; Home uses it to scope the delegated read. */
+  teamCredentialResourceId: z.optional(TeamCredentialResourceRefV1Schema.shape.resourceId),
   /** Exact non-content Discussion root needed by Home-owned recipient repair. */
   discussionId: z.optional(DiscussionIdSchema),
   discussionTask: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
@@ -1169,6 +1173,22 @@ export function projectExternalActionDeploymentLinkEnvelopeReplacementV1(input: 
   }
   return input.envelope.deploymentLinkReplacement;
 }
+export function projectExternalActionTeamQuotaResourceIdV1(actionId: string, input: unknown): string | undefined {
+  if (actionId !== CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 || !input || typeof input !== 'object' || !('teamCredential' in input)) return undefined;
+  return z.strictObject({ resourceId: TeamCredentialResourceRefV1Schema.shape.resourceId }).parse(input.teamCredential).resourceId;
+}
+
+export function projectExternalActionTeamQuotaEnvelopeResourceIdV1(input: Readonly<{
+  actionId: string; envelope: ExternalActionRequestEnvelope;
+}>): string | undefined {
+  if (input.envelope.v === 1) return projectExternalActionTeamQuotaResourceIdV1(input.actionId, input.envelope.input);
+  const resourceId = input.envelope.teamCredentialResourceId;
+  if (resourceId !== undefined && input.actionId !== CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1) {
+    throw new TypeError('Unexpected share selector');
+  }
+  return resourceId;
+}
+
 /** Only routing identities are visible to Home. Authored content stays sealed. */
 export function projectExternalActionDiscussionOperandsV1(actionId: string, input: unknown) {
   if (!isDiscussionActionIdV1(actionId) || input === null || typeof input !== 'object' || Array.isArray(input)) return {};
@@ -1617,6 +1637,7 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     requestEnvelopeDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
     /** Exact run-now operand, stamped from the admitted plaintext request. */
     automationId: z.optional(ExternalActionTargetIdV1Schema),
+    teamCredentialResourceId: z.optional(TeamCredentialResourceRefV1Schema.shape.resourceId),
     /** Exact non-content Discussion root admitted by the encrypted or plaintext request. */
     discussionId: z.optional(DiscussionIdSchema),
     discussionTask: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
@@ -1689,6 +1710,9 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ExternalActionAccountServerPrincipalV1Schema, { authority: true }), externalActionExecutionAuthorizationRoutingShapeV1())),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ExternalActionTerminalServerPrincipalV1Schema, { authority: true }), externalActionExecutionAuthorizationRoutingShapeV1())),
 ]).check(z.superRefine((value, context) => {
+  if (value.teamCredentialResourceId !== undefined && value.actionId !== CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1) {
+    context.addIssue({ code: 'custom', path: ['teamCredentialResourceId'], message: 'A share selector binds only a quota read' });
+  }
   if (value.requesterOperationRead && (!('authentication' in value)
     || !isRequesterOperationActionIdV1(value.actionId) || value.target.kind !== 'machine'
     || value.target.machineId !== value.machineId || value.target.project || value.admittedMachineRole

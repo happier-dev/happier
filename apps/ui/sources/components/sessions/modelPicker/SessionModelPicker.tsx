@@ -26,6 +26,8 @@ import type {
     TeamCredentialResourceCatalogEntryV1,
 } from '@happier-dev/protocol/teams';
 
+import { TeamCredentialRecipientQuotaRows } from '@/components/settings/teams/credentials/TeamCredentialRecipientQuotaRows';
+import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { ProviderErrorItems } from '@/components/settings/providers/ProviderErrorItems';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -971,6 +973,12 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                 declarationContext={declarationContext} />
         ) : null
     ), [declarationContext, sourceBrowse]);
+    const selectedTeamQuotaResource = selectedRef && isTeamCredentialProviderModelPickerValue(selectedRef)
+        ? props.teamCredentialResources?.find(resource => resource.id === selectedRef.resourceId
+            && resource.teamId === selectedRef.teamId && resource.mayBroker
+            && resource.sourcePresentation?.kind === 'connected_service')
+        : undefined;
+    const selectedTeamQuotaHome = sourceBrowse?.serverId ?? accountLifetime?.scope.serverId;
     const selectedOptionBand = React.useMemo<OptionPickerSelectedBand | undefined>(() => {
         const group = selectedSourceGroup;
         const sourceLabel = (source: SessionModelPickerSource) => {
@@ -979,11 +987,13 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             const hidden = props.hiddenSources?.find(candidate => candidate.connectionId === source.providerConnectionId);
             return hidden ? providerConnectionSourceLabel(hidden) : t('settingsProviders.models.builtIn');
         };
-        const rows = group ? (
-            <SessionModelRunsThrough group={group} selectedKey={selectedKey} sourceLabel={sourceLabel}
+        const rows = group || (selectedTeamQuotaResource && selectedTeamQuotaHome) ? (<>
+            {group && <SessionModelRunsThrough group={group} selectedKey={selectedKey} sourceLabel={sourceLabel}
                 routeRows={routeRows} renderUsage={renderSourceUsage}
-                onPick={(source) => { if (!sourceResolving) pickSource(source, sourceLabel(source)); }} />
-        ) : undefined;
+                onPick={(source) => { if (!sourceResolving) pickSource(source, sourceLabel(source)); }} />}
+            {selectedTeamQuotaResource && selectedTeamQuotaHome && <SelectedTeamQuota serverId={selectedTeamQuotaHome}
+                resourceId={selectedTeamQuotaResource.id} />}
+        </>) : undefined;
         const note = favoriteSlot > 0 && favoriteEffortLabel && sessionEffort && favoriteEffort !== sessionEffort
             && canUpdateFavorite && selectedRef !== null && !isTeamCredentialProviderModelPickerValue(selectedRef) ? (
                 <SessionModelFavoriteEffortNote slot={favoriteSlot} effortLabel={favoriteEffortLabel}
@@ -992,7 +1002,8 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         if (!rows && !note) return undefined;
         return { rows, ...(note ? { controlNotes: { [PROVIDER_REASONING_EFFORT_OPTION_ID]: note } } : {}) };
     }, [canUpdateFavorite, favoriteEffort, favoriteEffortLabel, favoriteSlot, pickSource, props.hiddenSources,
-        renderSourceUsage, routeRows, selectedKey, selectedRef, selectedSourceGroup, sourceResolving, sessionEffort, updateFavoriteEffort]);
+        renderSourceUsage, routeRows, selectedKey, selectedRef, selectedSourceGroup, selectedTeamQuotaHome,
+        selectedTeamQuotaResource, sourceResolving, sessionEffort, updateFavoriteEffort]);
     const failureSubject = (connectionId: string | undefined): string | null => {
         if (!connectionId) return null;
         const group = props.providerGroups.find((candidate) => candidate.connectionId === connectionId);
@@ -1166,6 +1177,11 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             onSelect={(ref) => selectModel(ref)}
         />
     );
+}
+
+function SelectedTeamQuota({ serverId, resourceId }: Readonly<{ serverId: string; resourceId: string }>) {
+    const account = useServerCredentialAccountScopeResolution(serverId);
+    return account.kind === 'bound' ? <TeamCredentialRecipientQuotaRows scope={account.scope} resourceId={resourceId} /> : null;
 }
 
 /** The chosen Provider source's usage line in the band: the existing per-source read, mounted only while shown. */

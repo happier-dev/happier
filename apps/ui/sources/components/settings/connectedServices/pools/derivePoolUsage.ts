@@ -7,8 +7,7 @@ import type {
 import { isConnectedServiceCredentialHealthStatusUsable, normalizeConnectedServiceCredentialHealthStatus } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { summarizeConnectedServiceQuotaCredits } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
 
-import { selectConnectedServiceQuotaSummaryMeters } from '@/sync/domains/connectedServices/connectedServiceQuotaBadges';
-import { selectComparableConnectedServiceQuotaMeters } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
+import { mergeComparableQuotaWindows, readComparableQuota as readComparable, type ComparableQuotaReading as ComparableReading } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 import { selectLeastRemainingQuotaMeter } from '@/sync/domains/connectedServices/deriveQuotaUtilizationPct';
 import { deriveAccountHealth, type AccountHealth } from '@/sync/domains/connectedServices/deriveAccountHealth';
 import { parseDisplayableCredentialHealthStatus } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
@@ -100,17 +99,6 @@ export type PoolUsage = Readonly<{
     firstBack: Readonly<{ accountId: string; atMs: number }> | null;
 }>;
 
-type ComparableReading = Readonly<{
-    meterId: string;
-    label: string;
-    windowDurationMs: number | null;
-    remainingPct: number;
-    resetsAt: number | null;
-    exhausted: boolean;
-    estimated: boolean;
-    status: ConnectedServiceQuotaMeterV1['status'];
-}>;
-
 /**
  * The member's comparable limits (the account's main limit family, from the one comparable-meter owner)
  * with a known "left". A window with nothing reported is not a reading: missing quota is never zero.
@@ -124,31 +112,6 @@ export function isConnectedAccountQuotaCreditsOnly(meters: ReadonlyArray<Connect
         && readComparable(meters, now).some((reading) => reading.exhausted);
 }
 
-function readComparable(meters: ReadonlyArray<ConnectedServiceQuotaMeterV1>, now: number): ComparableReading[] {
-    const comparable = selectComparableConnectedServiceQuotaMeters(meters);
-    const selected = selectConnectedServiceQuotaSummaryMeters({
-        meters: comparable,
-        meterIds: comparable.map((meter) => meter.meterId),
-        strategy: 'primary',
-    });
-    return selected.flatMap((entry) => {
-        if (!entry.meter || entry.remainingPct === null) return [];
-        const resetsAt = entry.meter.resetsAt ?? null;
-        // A window whose reset has already passed no longer says the member is out.
-        const resetPassed = resetsAt !== null && resetsAt <= now;
-        const exhausted = !resetPassed && (entry.remainingPct <= 0 || entry.meter.isExhausted === true);
-        return [{
-            meterId: entry.meterId,
-            label: entry.label,
-            windowDurationMs: entry.meter.windowDurationMs ?? null,
-            remainingPct: entry.remainingPct,
-            resetsAt: resetPassed ? null : resetsAt,
-            exhausted,
-            estimated: entry.meter.status === 'estimated',
-            status: entry.meter.status,
-        }];
-    });
-}
 
 /**
  * "Left across the pool" (lab `csvc` PL): per window, the average of the members that are on and
@@ -160,7 +123,7 @@ export function derivePoolUsage(input: Readonly<{
     members: readonly PoolMemberUsageInput[];
     now: number;
 }>): PoolUsage {
-    const windows = new Map<string, { meterId: string; label: string; sum: number; count: number; resetsAt: number | null; estimated: boolean }>();
+    const readingsToMerge: ComparableReading[] = [];
     const memberByAccountId: Record<string, PoolMemberUsageState> = {};
     let withRoom = 0;
     let reporting = 0;
@@ -217,28 +180,17 @@ export function derivePoolUsage(input: Readonly<{
                 firstBack = { accountId: member.accountId, atMs: backAt };
             }
         }
-        for (const reading of readings) {
-            // `primary` describes the provider's slot, not its period. Average only the same reported window.
-            const key = JSON.stringify([reading.meterId, reading.label, reading.windowDurationMs]);
-            const current = windows.get(key) ?? { meterId: reading.meterId, label: reading.label, sum: 0, count: 0, resetsAt: null, estimated: false };
-            current.sum += reading.remainingPct;
-            current.count += 1;
-            current.estimated ||= reading.estimated;
-            if (reading.resetsAt !== null && (current.resetsAt === null || reading.resetsAt < current.resetsAt)) {
-                current.resetsAt = reading.resetsAt;
-            }
-            windows.set(key, current);
-        }
+        readingsToMerge.push(...readings);
     }
 
     return {
-        windows: Array.from(windows, ([key, window]) => ({
-            key,
+        windows: mergeComparableQuotaWindows(readingsToMerge).map(window => ({
+            key: window.key,
             meterId: window.meterId,
             label: window.label,
-            remainingPct: Math.round(window.sum / window.count),
+            remainingPct: Math.round(window.remainingPct),
             resetsAt: window.resetsAt,
-            reportingCount: window.count,
+            reportingCount: window.observations,
             estimated: window.estimated,
         })),
         room: { withRoom, total: input.members.length, reporting, unreported },

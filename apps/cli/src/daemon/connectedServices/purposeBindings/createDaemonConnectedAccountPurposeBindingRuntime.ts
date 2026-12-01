@@ -926,6 +926,7 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
       bindingOwner.materializeRequestAuthBearer,
     resolveBindingIntent: bindingOwner.resolveBindingIntent,
     resolveBindingIntentSelection: bindingOwner.resolveBindingIntentSelection,
+    readBrokerSelection: resolveTarget.readBrokerSelection,
     async observeTargetAvailability(target, signal) {
       return (await resolveTarget(target, signal, true)) !== null;
     },

@@ -25,7 +25,7 @@ export type TeamCredentialPoolSourceEligibilityReader = (input: Readonly<{
     | {
         application: ProviderBrokerOpenRequestV1["application"];
         modelId: string;
-        sourceRevision: string;
+        sourceRevision?: string;
     }
     | { scope: "source_any" }
 )>) => Promise<Readonly<{
@@ -62,7 +62,7 @@ export function createTeamCredentialPoolSourceEligibilityReader(
                         : {
                             application: input.application,
                             modelId: input.modelId,
-                            sourceRevision: input.sourceRevision,
+                            ...(input.sourceRevision === undefined ? {} : { sourceRevision: input.sourceRevision }),
                         }),
                 },
             });

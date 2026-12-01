@@ -143,6 +143,7 @@ listActionFormConnectedAccountOptions?: import('@/daemon/connectedServices/purpo
 managedProviderOperationAuthority?: import('@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority').ManagedProviderOperationAuthority;
 readManagedMachinePolicyCurrent?: Parameters<typeof createDaemonManagedMachineActionAdapter>[0]['readPolicyCurrent'];
 executeTeamCredentialBrokerAction?: import('@/daemon/connectedServices/purposeBindings/teamDirectMaterialAdmission').ExecuteTeamCredentialBrokerAction;
+openTeamCredentialQuotaTunnel?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaTunnelOpen;
 restoreManagedWorkflowWorkspaceSource?: Parameters<typeof createCliActionExecutorFromCredentials>[0]['restoreManagedWorkflowWorkspaceSource'];
 workflowAcceptedAuthorizationCurrentness?: Parameters<
       typeof createCliActionExecutorFromCredentials
@@ -1142,6 +1143,7 @@ resolveServerFeaturesSnapshot?: () =>
             : { kind: 'unavailable', reason: 'requester_authority_unavailable' };
         },
         executeTeamCredentialBrokerAction: params.executeTeamCredentialBrokerAction,
+        openTeamCredentialQuotaTunnel: params.openTeamCredentialQuotaTunnel,
         resolveTransitionConnectedServiceAdmission: request => resolveTransitionConnectedServiceAdmission?.(
           credentials, requesterRuntime ?? null, request) ?? Promise.resolve(undefined),
         registerWorkflowTriggerList: list => { workflowTriggerList = list; },

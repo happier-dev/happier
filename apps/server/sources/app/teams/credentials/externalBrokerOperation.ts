@@ -35,7 +35,7 @@ export async function readExternalBrokerOperationKeyInTx(tx: Tx, keyId: string) 
             id: true, resourceId: true, teamMembershipId: true, currentBrokerOperationJson: true,
             membership: { select: { accountId: true } },
             resource: { select: {
-                teamId: true, custodianAccountId: true, revision: true, sourceBindingJson: true,
+                teamId: true, custodianAccountId: true, revision: true, quotaVisible: true, sourceBindingJson: true,
                 brokerMachineId: true, brokerPoolId: true,
             } },
         },
@@ -50,6 +50,7 @@ export async function readExternalBrokerOperationKeyInTx(tx: Tx, keyId: string) 
         teamId: key.resource.teamId,
         custodianAccountId: key.resource.custodianAccountId,
         resourceRevision: key.resource.revision,
+        quotaVisible: key.resource.quotaVisible,
         sourceBindingJson: key.resource.sourceBindingJson,
         brokerMachineId: key.resource.brokerMachineId,
         brokerPoolId: key.resource.brokerPoolId,

@@ -33,6 +33,8 @@ import {
   projectExternalActionApprovalDecisionAdmissionV1,
   projectExternalActionManagedAdmissionV1,
   projectExternalActionDiscussionEnvelopeOperandsV1,
+  projectExternalActionTeamQuotaEnvelopeResourceIdV1,
+  projectExternalActionTeamQuotaResourceIdV1,
   projectExternalActionDiscussionOperandsV1,
   projectExternalActionDeploymentLinkEnvironmentIdV1,
   projectExternalActionDeploymentLinkReplacementV1,
@@ -157,6 +159,7 @@ export function sealExternalActionRequestV2(params: SealOptions & Readonly<{
   const registryAppUpdateAdmission = projectRegistryAppUpdateAdmissionV1(payload.actionId, payload.input);
   const projectSessionDefaultsAdmission = projectExternalActionProjectSessionDefaultsAdmissionV1(payload.actionId, payload.input);
   const projectSourceCheckoutId = projectExternalActionProjectSourceCheckoutIdV1(payload.actionId, payload.input);
+  const teamCredentialResourceId = projectExternalActionTeamQuotaResourceIdV1(payload.actionId, payload.input);
   const discussionOperands = projectExternalActionDiscussionOperandsV1(payload.actionId, payload.input);
   const contributedAction = projectExternalActionContributedActionV1(payload.actionId, payload.input);
   const machineRuntimeDemand = params.projectMachineRuntimeDemand(payload.actionId, payload.input, payload.target);
@@ -170,6 +173,7 @@ export function sealExternalActionRequestV2(params: SealOptions & Readonly<{
     ...(machineRuntimeDemand ? { machineRuntimeDemand } : {}),
     ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
     ...discussionOperands,
+    ...(teamCredentialResourceId === undefined ? {} : { teamCredentialResourceId }),
     payload: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ ...params, kind, payload }) },
     ...(managedAdmission ? { managedAdmission } : {}),
     ...(workspaceSyncAdmission ? { workspaceSyncAdmission } : {}),
@@ -255,6 +259,8 @@ export function openExternalActionRequestV2(params: Readonly<{
     phase = 'machine_runtime_demand';
     if (params.projectMachineRuntimeDemand(decoded.data.actionId, decoded.data.input, decoded.data.target)
       !== envelope.machineRuntimeDemand) return refused();
+    if (projectExternalActionTeamQuotaResourceIdV1(decoded.data.actionId, decoded.data.input)
+      !== projectExternalActionTeamQuotaEnvelopeResourceIdV1({ actionId: decoded.data.actionId, envelope })) return refused();
     phase = 'discussion_admission';
     if (!sameStrictJsonValue(projectExternalActionDiscussionOperandsV1(decoded.data.actionId, decoded.data.input),
       projectExternalActionDiscussionEnvelopeOperandsV1({ actionId: decoded.data.actionId, envelope }))) return refused();

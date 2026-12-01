@@ -371,6 +371,43 @@ describe("Team credential resource routes (SQLite integration)", () => {
         expect(widened.json()).toEqual({ error: directExportFailure.code, message });
     });
 
+    it('lets only the sharer withdraw quota visibility while its broker is unavailable', async () => {
+        const [owner, manager, recipient] = await Promise.all([createAccount(), createAccount(), createAccount()]);
+        const team = await db.team.create({ data: { name: 'Shared quota visibility' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: 'owner' },
+            { teamId: team.id, accountId: manager.id, role: 'admin' },
+            { teamId: team.id, accountId: recipient.id, role: 'member' },
+        ] });
+        const service = { pluginId: 'test.connected-account', localId: 'shared-quota' };
+        const account = { service, accountId: 'custodian-credential' };
+        expect(await mutateQualifiedConnectedServiceCredential({
+            accountId: owner.id, ref: account, authenticationModeId: 'oauth', expectedCredentialRevision: null,
+            content: { t: 'plain', v: { accessToken: 'synthetic-credential' } }, metadata: { kind: 'oauth', scopes: [] },
+        })).toMatchObject({ status: 'written' });
+        const credential = await db.serviceAccountToken.findFirstOrThrow({ where: { accountId: owner.id } });
+        const resource = await db.teamCredentialResource.create({ data: {
+            teamId: team.id, custodianAccountId: owner.id, displayName: storedPlainPrivateLabel('Shared quota'),
+            sourceBindingJson: JSON.stringify({ v: 1, kind: 'connected_account',
+                target: { kind: 'account', account }, credentialIncarnation: credential.id }),
+            disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed', allMembersDeliveryMode: 'brokered',
+        } });
+        const get = () => post('/v1/teams/credential-resources/get', owner.id, { resourceId: resource.id });
+        const before = await get();
+        expect(before.statusCode, before.body).toBe(200);
+        expect(before.json()).toMatchObject({ quotaVisible: true, revision: resource.revision });
+        const patch = { resourceId: resource.id, expectedRevision: resource.revision, quotaVisible: false };
+        for (const actor of [manager, recipient]) {
+            const refused = await post('/v1/teams/credential-resources/update', actor.id, patch);
+            expect(refused.statusCode, refused.body).toBe(403);
+            expect(refused.json()).toEqual({ error: 'resource_forbidden' });
+        }
+        const disabled = await post('/v1/teams/credential-resources/update', owner.id, patch);
+        expect(disabled.statusCode, disabled.body).toBe(200);
+        expect(disabled.json()).toEqual({ resourceId: resource.id, revision: resource.revision });
+        expect((await get()).json()).toMatchObject({ quotaVisible: false, revision: resource.revision });
+    });
+
     it.each(['oauth', 'token'] as const)('refuses direct Team sharing for a Vercel Gateway purpose using %s', async (authenticationModeId) => {
         const owner = await createAccount();
         const outsider = await createAccount();
@@ -405,7 +442,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
         const resourceId = `brokered-purpose-${owner.id}`;
         const draft = { teamId: team.id, resourceId, displayName: plainPrivateLabel('Gateway models'), source: qualified,
             deliveryPolicy: { preferredAllowedModes: ['brokered'] }, sessionUsePolicy: 'personal_allowed',
-            brokerPlacement: null, requestPolicy: null, allMembersAllowedRoutes: null,
+            brokerPlacement: null, requestPolicy: null, allMembersAllowedRoutes: ['brokered'],
             groupGrants: [], memberGrants: [], usageLimits: [] };
         for (const preferredAllowedModes of [['direct'], ['brokered', 'direct']]) {
             const refused = await post('/v1/teams/credential-resources/create', owner.id, {

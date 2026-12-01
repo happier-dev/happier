@@ -1,3 +1,4 @@
+import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { isConnectedServiceCredentialHealthStatusReconnectRequired } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1, QualifiedConnectedAccountRefSchema, sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -236,21 +237,25 @@ export function createConnectedAccountPurposePort<TMaterial>(source: ConnectedAc
 }
 
 /** Read committed Pool membership; confirmed health rotation belongs to the switch coordinator. */
-export function createPurposeTargetResolver(input: ConnectedAccountPurposeTargetSource):
-  (target: QualifiedConnectedAccountPurposeBindingTargetV1, signal: AbortSignal, observationOnly?: true) => Promise<
-    (ConnectedAccountPurposeResolvedTarget & Readonly<{ observation: ConnectedAccountPurposeTargetObservation }>) | null> {
-  return async (target, signal, observationOnly) => {
+export function createPurposeTargetResolver(input: ConnectedAccountPurposeTargetSource) {
+  type Target = QualifiedConnectedAccountPurposeBindingTargetV1;
+  type ResolvedAccount = ConnectedAccountPurposeResolvedTarget & Readonly<{ observation: ConnectedAccountPurposeTargetObservation }>;
+  const readSelection = async (target: Target, signal: AbortSignal, observationOnly?: true): Promise<
+    ResolvedAccount | Readonly<{ borrowedMemberKey: string }> | null> => {
     const service = await input.resolveService(target.kind === 'account' ? target.account.service : target.service, signal);
     if (!service || !input.available) return null;
     const group = target.kind === 'group' && input.readGroup
       ? await input.readGroup({ service: service.service, groupId: target.groupId }, signal) : null;
     signal.throwIfAborted();
     if (target.kind === 'group' && !group) return null;
+    if (group?.activeTeamCredentialMemberKey) {
+      return { borrowedMemberKey: group.activeTeamCredentialMemberKey };
+    }
     const accounts = await input.listAccounts(service.service, signal, observationOnly);
     signal.throwIfAborted();
     const selectedRef = target.kind === 'account' ? target.account
-      : group?.activeConnectedAccountId && group.members.some(member => member.enabled !== false
-          && member.connectedAccountId === group.activeConnectedAccountId)
+      : group?.activeConnectedAccountId && group.members.some(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member)
+          && member.enabled !== false && member.connectedAccountId === group.activeConnectedAccountId)
         ? { service: target.service, accountId: group.activeConnectedAccountId } : null;
     const selected = selectedRef ? accounts.find(profile => sameQualifiedConnectedAccountRef(profile.ref, selectedRef)) : undefined;
     if (selected && isConnectedServiceCredentialHealthStatusReconnectRequired(selected.status)) {
@@ -261,7 +266,7 @@ export function createPurposeTargetResolver(input: ConnectedAccountPurposeTarget
       : selected && isQualifiedConnectedAccountProfileUsableV4({ profile: selected,
           authentication: service.authentication, now: Date.now() }) ? selected : null;
     if (!profile) return null;
-    const memberIds = group ? new Set(group.members.map(member => member.connectedAccountId)) : null;
+    const memberIds = group ? new Set(group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map(member => member.connectedAccountId)) : null;
     return Object.freeze({
       displayName: group ? group.displayName ?? group.ref.groupId
         : readConnectedAccountPurposeProfileLabel(profile) ?? profile.ref.accountId,
@@ -273,4 +278,11 @@ export function createPurposeTargetResolver(input: ConnectedAccountPurposeTarget
         : [profile]) }),
     });
   };
+  return Object.assign(
+    async (target: Target, signal: AbortSignal, observationOnly?: true): Promise<ResolvedAccount | null> => {
+      const selection = await readSelection(target, signal, observationOnly);
+      return selection && 'borrowedMemberKey' in selection ? null : selection;
+    },
+    { readBrokerSelection: readSelection },
+  );
 }

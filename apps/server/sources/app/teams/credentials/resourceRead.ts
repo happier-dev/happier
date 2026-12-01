@@ -2,7 +2,7 @@ import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { computeTeamCredentialSourceMemberKeyV1, matchesTeamCredentialSourceVersionBasisV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { TeamCredentialDeliveryModeV1Schema, TeamCredentialDisclosureCeilingV1Schema, TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceAudienceGrantV1Schema, TeamCredentialResourceMemberGrantV1Schema, TeamCredentialResourceSummaryV1Schema, TeamCredentialSessionUsePolicyV1Schema, decodeTeamCredentialResourcesCursorV1, encodeTeamCredentialResourcesCursorV1, teamCredentialResourcesQueryKeyV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { TeamCredentialSourceBindingV1Schema, type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
-import { readTeamCredentialSourceBinding } from './sourceBindingRead';
+import { readTeamCredentialPoolMemberService, readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { readSelectedTeamCredentialResourceIdentitiesInTx, readTeamCredentialResourceCandidatesInTx, teamCredentialAudienceDeliveryWhere } from './resourceCandidateRead';
 import { readTeamCredentialAllowedRoutes, readTeamCredentialDeliveryConfiguration } from './resourceDeliveryRead';
 import { readManagedNativeCredentialTargetInTx } from '@/app/machines/managed/credentialDeliveryAdmission';
@@ -111,6 +111,7 @@ type ResourceRow = Readonly<{
     displayName: string;
     enabled: boolean;
     revision: number;
+    quotaVisible: boolean;
     disclosureCeiling: string;
     sessionUsePolicy: string;
     sourceBindingJson: string;
@@ -524,6 +525,7 @@ async function projectSummary(
         displayName,
         enabled: row.enabled,
         revision: row.revision,
+        ...(sourceOwnerView ? { quotaVisible: row.quotaVisible } : {}),
         deliveryPolicy: parsedCeiling.success ? parsedCeiling.data.policy : { preferredAllowedModes: ['brokered'] },
         sessionUsePolicy: authority.isQualifiedTeamManager && parsedSessionPolicy.success
             ? parsedSessionPolicy.data
@@ -889,6 +891,7 @@ async function projectCatalogEntryInTx(
         // and an unavailable broker must not erase direct authority.
         mayBroker: entitlement.mayBroker,
         mayReceiveDirect: entitlement.mayReceiveDirect,
+        ...(entitlement.mayBroker && readTeamCredentialPoolMemberService(source) ? { poolMemberEligible: true } : {}),
         deliveryPolicy: entitlement.deliveryPolicy,
         allowedRoutes: entitlement.allowedRoutes,
         directMaterialState,

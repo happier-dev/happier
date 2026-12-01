@@ -52,7 +52,7 @@ export const QualifiedPoolDetail = React.memo(function QualifiedPoolDetail(
     const [settled, setSettled] = React.useState<ConnectedAccountSetupCompletion | null>(null);
     const { present } = useConnectedAccountIdentityPrivacy();
     const { group } = props;
-    const refs = React.useMemo(() => group.members.map((member) => ({ ref: member.ref })), [group.members]);
+    const refs = React.useMemo(() => group.members.flatMap((member) => 'ref' in member ? [{ ref: member.ref }] : []), [group.members]);
     const quotas = useConnectedServiceQuotaSnapshots(refs);
     const memberQuotaByAccountId = React.useMemo(() => {
         const byAccountId: Record<string, PoolMemberQuota> = {};

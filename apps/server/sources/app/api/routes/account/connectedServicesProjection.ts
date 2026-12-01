@@ -101,6 +101,7 @@ function addAuthGroupsToServices(params: Readonly<{
     servicesById: Map<ConnectedServiceId, ConnectedServiceServiceProjection>;
 }>): void {
     for (const group of params.groups) {
+        if (group.members.some(member => "teamCredential" in member)) continue;
         const serviceId =
             resolveLegacyServiceIdForQualifiedConnectedAccountService(
                 group.ref.service,
@@ -112,8 +113,7 @@ function addAuthGroupsToServices(params: Readonly<{
             groups: [],
         };
         const memberProfileIds = group.members
-            .filter((member) => member.enabled)
-            .map((member) => member.connectedAccountId);
+            .flatMap(member => member.enabled && "connectedAccountId" in member ? [member.connectedAccountId] : []);
         existing.groups.push({
             groupId: group.ref.groupId,
             displayName: group.displayName,

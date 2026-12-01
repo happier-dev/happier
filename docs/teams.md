@@ -651,6 +651,14 @@ Brokered Provider admission refuses the resource custodian's own Account with
 Connected services can remain brokered: Muse sharing uses the Meta route in a
 compatible Agent, while the Muse Agent itself requires a personal login.
 
+## Shared Provider quota
+
+In 0.3 development, a brokered recipient can ask for remaining Provider quota
+and reset times on the shared Connected Account or pool. The share owner can
+turn off quota visibility. A pool aggregates only the quota of its owned members
+and members whose upstream share also admits that recipient's quota read. The
+quota read and the Team usage limits below use separate authorities.
+
 ## Shared credential usage limits
 
 Team credential usage queries in 0.3 development use the canonical analytics

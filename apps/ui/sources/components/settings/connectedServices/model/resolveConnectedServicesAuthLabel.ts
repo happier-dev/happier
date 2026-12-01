@@ -5,6 +5,7 @@ import type {
     ConnectedServicesProfileOption,
     ConnectedServicesProfileOptionsByServiceId,
 } from '@/components/sessions/new/modules/connectedServicesNewSessionBindings';
+import { resolveConnectedServiceSessionSelection } from '@happier-dev/agents';
 import { isConnectedServiceProfileOptionSelectable } from '@/components/sessions/new/modules/connectedServicesNewSessionBindings';
 import type { ConnectedAccountPurposeTargetChoice } from '@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
@@ -171,14 +172,17 @@ function resolveConnectedBindingState(
             option.groupId === explicitGroupId
         );
         const activeProfileId = (group?.activeProfileId ?? '').trim();
-        if (group && group.status === 'ready' && activeProfileId && connectedProfileIds.includes(activeProfileId)) {
+        if (group && resolveConnectedServiceSessionSelection({
+            serviceId, binding,
+            availability: { kind: 'known', accountGroupsEnabled: true, profileOptions: connectedProfiles, groupOptions: [group] },
+        }).status === 'valid_selection') {
             return {
                 requestedSource: 'connected',
                 requestedSelection: 'group',
                 effectiveSource: 'connected',
                 effectiveSelection: 'group',
                 groupId: explicitGroupId,
-                profileId: readOptionalString(binding.appliedProfileId) || activeProfileId,
+                ...(!group.activeSharedSource ? { profileId: readOptionalString(binding.appliedProfileId) || activeProfileId } : {}),
             };
         }
         return {

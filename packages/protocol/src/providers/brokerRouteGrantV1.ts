@@ -7,6 +7,7 @@ import { AuthTokenAuthenticationEvidenceSnapshotV1Schema } from '../auth/authTok
 import { AutomationEventAdmitDefinitionSelectorV1Schema } from '../automations/automationEventAdmissionSelectorV1.js';
 import { AutomationEventActionHttpCallerV1Schema } from '../automations/automationEventV1.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../connect/connectedAccountPurposes.js';
+import { ConnectedServiceQuotaLimitSelectionV1Schema } from '../connect/connectedServiceSchemas.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { IrohEndpointDescriptorV1Schema, IrohEndpointIdV1Schema } from '../connectivity/iroh/endpointDescriptorV1.js';
@@ -110,6 +111,14 @@ const providerBrokerRouteGrantCommonV1 = {
 export const ProviderBrokerModelRouteGrantPayloadV1Schema = lazyZodSchema(() => z.strictObject({
   ...providerBrokerRouteGrantCommonV1,
   sourceRevision: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
+  connectedPool: z.optional(z.literal(true)),
+  // A single already-admitted request on the Session/Run's selected pool.
+  poolRequest: z.optional(z.strictObject({
+    resourceId: IdentitySchema,
+    usageEventId: IdentitySchema,
+    modelId: z.string().check(z.trim(), z.minLength(1)),
+    turnId: z.nullable(IdentitySchema),
+  })),
   /** Home-computed opaque job fingerprint binding placement and the admitted
    * resource revision, without disclosing a Pool id. */
   brokerPlacementFingerprint: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
@@ -199,7 +208,11 @@ export const ProviderBrokerOpenRequestV1Schema = lazyZodSchema(() => z.strictObj
    * exact target for another carrier handshake. The Home verifies and
    * revalidates every current resource/source/Machine fact before re-signing. */
   refreshAuthority: z.optional(SignedProviderBrokerModelRouteGrantV1Schema),
-}));
+  poolMember: z.optional(z.strictObject({
+    authority: SignedProviderBrokerModelRouteGrantV1Schema,
+    usageEventId: IdentitySchema,
+  })),
+}).check(z.refine(request => !(request.refreshAuthority && request.poolMember))));
 
 export const ProviderBrokerWatcherOpenRequestV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -353,6 +366,7 @@ export const ProviderBrokerRequestAdmissionResponseV1Schema = lazyZodSchema(() =
     source: TeamCredentialSourceBindingV1Schema,
     operation: ProviderBrokerConsumerV1Schema,
     usageEventId: z.nullable(IdentitySchema),
+    quotaVisible: z.boolean(),
   }),
   ProviderBrokerAdmissionFailureV1Schema,
 ]));
@@ -475,6 +489,7 @@ export const IrohProviderBrokerHandshakeV2Schema = lazyZodSchema(() => z.strictO
 }));
 export const IrohProviderBrokerHandshakeSchema = lazyZodSchema(() => z.union([
   IrohProviderBrokerHandshakeV1Schema, IrohProviderBrokerHandshakeV2Schema, IrohProviderBrokerActionHandshakeV3Schema,
+  IrohProviderBrokerQuotaHandshakeV4Schema,
 ]));
 export const ProviderBrokerAccountOpenRequestV2Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(2), source: ProviderBrokerAccountSourceV2Schema,
@@ -587,4 +602,96 @@ export type ProviderBrokerActionExecuteResponseV3 = z.infer<typeof ProviderBroke
 export type ProviderBrokerActionAdmissionResponseV3 = z.infer<typeof ProviderBrokerActionAdmissionResponseV3Schema>;
 export function createProviderBrokerActionRouteGrantSigningInputV3(payload: SignedProviderBrokerActionRouteGrantV3['payload']): string {
   return createCanonicalJsonSigningInput(ProviderBrokerActionRouteGrantPayloadV3Schema.parse(payload));
+}
+
+/** Quota visibility admits only this finite read. No inference or Action
+ * application can consume the resulting authority. Home only returns routes. */
+export const PROVIDER_BROKER_QUOTA_ROUTE_AUDIENCE_V4 = 'happier-provider-broker-quota-v4' as const;
+export const PROVIDER_BROKER_QUOTA_READ_PATH_V4 = '/v1/_happier/provider-broker/quota' as const;
+const ProviderBrokerQuotaConsumerV4Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('quota_read'),
+  sessionId: z.optional(IdentitySchema),
+}));
+export const ProviderBrokerQuotaOpenRequestV4Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(4),
+  resourceId: IdentitySchema,
+  initiatorMachineId: z.optional(IdentitySchema),
+  consumer: ProviderBrokerQuotaConsumerV4Schema,
+}));
+export const ProviderBrokerQuotaRouteGrantPayloadV4Schema = lazyZodSchema(() => z.strictObject({
+  ...providerBrokerRouteGrantCommonV1,
+  v: z.literal(4),
+  aud: z.literal(PROVIDER_BROKER_QUOTA_ROUTE_AUDIENCE_V4),
+  sealedSources: z.string().check(z.base64()),
+  consumer: ProviderBrokerQuotaConsumerV4Schema,
+  quotaLimitSelection: z.optional(ConnectedServiceQuotaLimitSelectionV1Schema),
+}).check(z.superRefine((payload, context) => {
+  if (payload.expiresAt <= payload.issuedAt) context.addIssue({ code: 'custom', path: ['expiresAt'], message: 'Expiry must follow issue time' });
+  if ((payload.initiator.machineId === payload.target.machineId) !== (payload.initiator.endpointId === payload.target.endpointId)) {
+    context.addIssue({ code: 'custom', path: ['target'], message: 'Broker Machine and endpoint identities must agree' });
+  }
+})));
+export const SignedProviderBrokerQuotaRouteGrantV4Schema = lazyZodSchema(() => z.strictObject({
+  payload: ProviderBrokerQuotaRouteGrantPayloadV4Schema,
+  signature: DirectRouteGrantSignatureV2Schema,
+}).check(z.superRefine((authority, context) => {
+  const bytes = new TextEncoder().encode(createCanonicalJsonSigningInput(authority));
+  if (Math.ceil(bytes.byteLength * 8 / 6) > PROVIDER_BROKER_AUTHORITY_MAX_ENCODED_BYTES) {
+    context.addIssue({ code: 'custom', message: 'Encoded broker authority exceeds the native HTTP header budget' });
+  }
+})));
+export const IrohProviderBrokerQuotaHandshakeV4Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(4), kind: z.literal('provider_broker'), authority: SignedProviderBrokerQuotaRouteGrantV4Schema,
+}));
+const ProviderBrokerQuotaFailureV4Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    ok: z.literal(false),
+    reasonCode: z.enum(['access_removed', 'disabled', 'quota_hidden', 'broker_unavailable',
+      'resource_forbidden', 'invalid_request', 'update_required']),
+  }),
+  z.strictObject({
+    ok: z.literal(false), reasonCode: z.literal('quota_unavailable'),
+    reason: z.optional(z.enum(['no_online_machine', 'confidential_path_unavailable'])),
+  }),
+]));
+export const ProviderBrokerQuotaRouteV4Schema = lazyZodSchema(() => z.strictObject({
+  authority: SignedProviderBrokerQuotaRouteGrantV4Schema, target: ProviderBrokerOpenTargetV1Schema,
+}));
+export const ProviderBrokerQuotaOpenResponseV4Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    ok: z.literal(true), routes: z.array(ProviderBrokerQuotaRouteV4Schema),
+    plainWindows: z.array(ProviderBrokerQuotaContributionWindowV4Schema),
+  }),
+  z.strictObject({ ok: z.literal(false), reasonCode: z.literal('machine_required') }),
+  ProviderBrokerQuotaFailureV4Schema,
+]));
+export const TeamCredentialQuotaWindowV4Schema = lazyZodSchema(() => z.strictObject({
+  meterId: IdentitySchema,
+  label: IdentitySchema,
+  windowDurationMs: z.nullable(z.number().check(z.positive())),
+  remainingPct: z.number().check(z.minimum(0), z.maximum(100)),
+  resetsAt: z.nullable(z.number().check(z.int(), z.nonnegative())),
+}));
+const ProviderBrokerQuotaContributionWindowV4Schema = lazyZodSchema(() => z.extend(TeamCredentialQuotaWindowV4Schema, {
+  observations: z.number().check(z.int(), z.positive()),
+}));
+export const ProviderBrokerQuotaProjectionV4Schema = lazyZodSchema(() => z.union([
+  // The weight stays inside the quota transport and is absent from the Action result.
+  z.strictObject({ ok: z.literal(true), windows: z.array(ProviderBrokerQuotaContributionWindowV4Schema).check(z.minLength(1)) }),
+  ProviderBrokerQuotaFailureV4Schema,
+]));
+export const TeamCredentialQuotaReadResultSchema = lazyZodSchema(() => z.union([
+  z.strictObject({ ok: z.literal(true), windows: z.array(TeamCredentialQuotaWindowV4Schema).check(z.minLength(1)) }),
+  ProviderBrokerQuotaFailureV4Schema,
+]));
+export type ProviderBrokerQuotaOpenRequestV4 = z.infer<typeof ProviderBrokerQuotaOpenRequestV4Schema>;
+export type ProviderBrokerQuotaOpenResponseV4 = z.infer<typeof ProviderBrokerQuotaOpenResponseV4Schema>;
+export type ProviderBrokerQuotaRouteV4 = z.infer<typeof ProviderBrokerQuotaRouteV4Schema>;
+export type ProviderBrokerQuotaProjectionV4 = z.infer<typeof ProviderBrokerQuotaProjectionV4Schema>;
+export type SignedProviderBrokerQuotaRouteGrantV4 = z.infer<typeof SignedProviderBrokerQuotaRouteGrantV4Schema>;
+export type TeamCredentialQuotaReadRequest = Readonly<{ resourceId: string; sessionId?: string; signal?: AbortSignal }>;
+export type TeamCredentialQuotaReadResult = z.infer<typeof TeamCredentialQuotaReadResultSchema>;
+
+export function createProviderBrokerQuotaRouteGrantSigningInputV4(payload: SignedProviderBrokerQuotaRouteGrantV4['payload']): string {
+  return createCanonicalJsonSigningInput(ProviderBrokerQuotaRouteGrantPayloadV4Schema.parse(payload));
 }

@@ -997,6 +997,7 @@ describe('runtime provider model-management composition', () => {
       return [key, { ...provider, definition, connectedAccountDeclarations: resolveProviderConnectedAccountDeclarationsV1({ identity: provider.identity, definition }) }];
     })) } };
     let sourceAvailable = true;
+    let borrowedMemberKey: string | null = null;
     const unexpected = async (): Promise<never> => { throw new Error('No credential or mutation effect during source projection'); };
     // Home target reads and the binding store are boundaries; purpose selection/currentness stay real.
     const purposes = createConnectedAccountPurposeBindingOwner({
@@ -1014,6 +1015,8 @@ describe('runtime provider model-management composition', () => {
       featureGate: { isEnabled: () => true }, getAccountSettingsSnapshot: () => { snapshotReads += 1; return null; },
       acquireRuntimeLease: async () => ({ ...fixture.lease, registry }),
       resolveManagedPurposeBindingIntentSelection: purposes.resolveBindingIntentSelection,
+      readConnectedPoolBrokerSelection: async target => target.groupId === 'pool' && borrowedMemberKey
+        ? { borrowedMemberKey } : null,
       modelSettingsMutation: unexpectedModelSettingsMutation });
     const http = vi.spyOn(axios, 'get').mockRejectedValue(new Error('No personal catalog HTTP read for Connected Pool source'));
     const rpc = new RpcHandlerManager({ scopePrefix: fixture.machineId, encryptionMode: 'plain', logger: () => {} });
@@ -1129,6 +1132,19 @@ describe('runtime provider model-management composition', () => {
         .resolves.toEqual({ status: 'unavailable', reason: 'source_unavailable' });
       await expect(services.resolveTeamCredentialBrokerEligibility(sourceEligibility))
         .resolves.toEqual({ status: 'unavailable', reason: 'source_unavailable' });
+      borrowedMemberKey = 'opaque-member';
+      const projectedBorrowedPool = await rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, request);
+      expect(admitTeamCredentialSourceModelRowsV1(projectedBorrowedPool)).toMatchObject({
+        status: 'success', rows: [{ row: { descriptor: { id: 'pool-model' }, confidence: 'verified_static' }, sourceRevision: expect.any(String) }],
+      });
+      expect(JSON.stringify(projectedBorrowedPool)).not.toContain('opaque-member');
+      await expect(services.readSourceModelCatalogs({ machineId: fixture.machineId,
+        source: eligibilityRequest.source, application, refreshPolicy: 'current_only',
+      })).resolves.toMatchObject({ status: 'success', catalogs: [{
+        borrowedEndpointUrl: 'http://127.0.0.1:8317/v1', rows: [{ descriptor: { id: 'pool-model' } }],
+      }] });
+      await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, { ...request, includeDirectMaterialization: true }))
+        .resolves.toMatchObject({ status: 'error', error: { code: 'provider_catalog_unavailable' } });
       expect(snapshotReads).toBe(0);
       expect(http).not.toHaveBeenCalled();
       await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,

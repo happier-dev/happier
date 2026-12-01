@@ -33,3 +33,22 @@ it('names the real collection draft as the pool is typed, clears on leaving and 
     expect(screen.findHostByTestId('pool-draft-title')!.findAll(node => node.children.includes('Untitled pool'))).not.toHaveLength(0);
     expect(create).not.toHaveBeenCalled();
 });
+
+it('submits the selected owned account and share when their id strings match', async () => {
+    const create = vi.fn();
+    const teamCredential = { teamId: 'team-one', resourceId: 'same-id' };
+    const screen = await renderScreen(<QualifiedPoolDraftView
+        serviceLabel="Work service" accounts={[{ accountId: 'same-id', name: 'Personal account', identity: null }]}
+        sharedCandidates={[
+            { teamCredential, title: 'Team account', eligible: true },
+            { teamCredential: { ...teamCredential, resourceId: 'unavailable' }, title: 'Unavailable account', eligible: false },
+        ]}
+        creating={false} onCreate={create} onDiscard={() => {}}
+    />);
+    expect(screen.findHostByTestId('connected-services-pool-draft:member:team:unavailable')).toBeNull();
+    await act(async () => screen.changeTextByTestId('connected-services-pool-draft:name:field', 'Mixed pool'));
+    await screen.pressByTestIdAsync('connected-services-pool-draft:member:same-id');
+    await screen.pressByTestIdAsync('connected-services-pool-draft:member:team:same-id');
+    await screen.pressByTestIdAsync('connected-services-pool-draft:create');
+    expect(create).toHaveBeenCalledWith({ displayName: 'Mixed pool', accountIds: ['same-id'], teamCredentials: [teamCredential] });
+});

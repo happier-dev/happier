@@ -34,14 +34,15 @@ import { REASONING_EFFORT_NOT_ALLOWED, ReasoningEffortValuesV1Schema } from '@ha
 import type { TeamCredentialBrokerApplicationFailureCodeV1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import type { TeamCredentialBrokerSourceOpenFailureReason } from './teamCredentialBrokerSourceOwner';
 import { ProviderBrokerApplicationFailureError } from './providerBrokerApplicationFailure';
-import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 
 async function requestProviderAccess(
     access: ManagedProviderEndpointHttpAccess,
     request: ManagedServiceRequest,
+    quotaVisible = true,
 ): Promise<ProviderBrokerRequestHandlerResult> {
     try {
-        return { ok: true, response: await access.request(request) };
+        return { ok: true, response: await access.request(request),
+            ...(!quotaVisible && access.quotaTelemetry ? { hiddenQuotaTelemetry: access.quotaTelemetry } : {}) };
     } catch (error) {
         if (error instanceof ProviderBrokerApplicationFailureError) return error.failure;
         const failure = readProviderBrokerTransportFailure(error);
@@ -78,6 +79,7 @@ export type ProviderBrokerRequestPolicySnapshot = Readonly<{
     policy: TeamCredentialRequestPolicyV1 | null;
     modelCatalog: TeamCredentialRequestModelCatalog;
     source: TeamCredentialSourceBindingV1;
+    borrowedEndpointUrl?: string;
 }>;
 
 export type ProviderBrokerExternalRequestPolicySnapshot =
@@ -123,8 +125,7 @@ export type ProviderBrokerApplicationStreamLifetime = Readonly<{
         /** The member the Home admitted this request against. */
         admittedSourceMember?: TeamCredentialSourceMemberV1;
     }>): Promise<Readonly<{ access: ManagedProviderEndpointHttpAccess; sourceMemberKey: string }>
-        | Readonly<{ ok: false; reasonCode: 'resource_unavailable' | typeof CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
-            sourceOpenFailureReason?: TeamCredentialBrokerSourceOpenFailureReason }> | null>;
+        | Extract<ProviderBrokerRequestHandlerResult, { ok: false }> | null>;
     /** Releases this stream's joined view. The operation keeps serving its
      * other streams and the ones it has not opened yet. */
     close(): Promise<void>;
@@ -183,7 +184,8 @@ export type ProviderBrokerAccountAuthenticatedStreamContext = Readonly<{
 }>;
 
 export type ProviderBrokerRequestHandlerResult =
-    | Readonly<{ ok: true; response: ManagedServiceResponse }>
+    | Readonly<{ ok: true; response: ManagedServiceResponse; poolUsageEventId?: string;
+        hiddenQuotaTelemetry?: ManagedProviderEndpointHttpAccess['quotaTelemetry'] }>
     | Readonly<{
         ok: false;
         reasonCode: TeamCredentialBrokerApplicationFailureCodeV1;
@@ -317,7 +319,8 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
         reasonCode: ProviderBrokerAdmissionFailureCodeV1;
     }>>;
     createRequestId: () => string;
-    admit: (input: ProviderBrokerRequestAdmission) => Promise<Readonly<{ ok: true; access: ManagedProviderEndpointHttpAccess }> | Readonly<{ ok: false; reasonCode: ProviderBrokerAdmissionFailureCodeV1; usageLimit?: TeamCredentialUsageLimitDenialV1 }>>;
+    admit: (input: ProviderBrokerRequestAdmission) => Promise<Readonly<{ ok: true; access: ManagedProviderEndpointHttpAccess; quotaVisible?: boolean }>
+        | Readonly<{ ok: true; poolUsageEventId: string }> | Extract<ProviderBrokerRequestHandlerResult, { ok: false }>>;
     resolveExternalRequestPolicy?: (input: Readonly<{
         binding: Extract<ProviderBrokerRelayApplicationBindingV1, { kind: 'external_api_key' }>;
         request: ManagedServiceRequest;
@@ -331,6 +334,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
     }>) => Promise<Readonly<{
         ok: true;
         access: ManagedProviderEndpointHttpAccess;
+        quotaVisible?: boolean;
         terminalUsage?: ProviderBrokerExternalTerminalUsage;
     }> | Readonly<{ ok: false; reasonCode: TeamCredentialBrokerApplicationFailureCodeV1; usageLimit?: TeamCredentialUsageLimitDenialV1 }>>;
     resolveResourceTestRequestPolicy?: (input: Readonly<{
@@ -534,7 +538,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
             });
             if (!admitted.ok) return admitted;
             try {
-                const forwarded = await requestProviderAccess(admitted.access, evaluated.request);
+                const forwarded = await requestProviderAccess(admitted.access, evaluated.request, admitted.quotaVisible === true);
                 if (!forwarded.ok) {
                     await admitted.terminalUsage?.record({
                         outcome: evaluated.request.signal?.aborted ? 'cancelled' : 'failed',
@@ -545,7 +549,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
                 }
                 const response = forwarded.response;
                 return {
-                    ok: true,
+                    ...forwarded,
                     response: admitted.terminalUsage
                         ? await observeExternalTerminalResponse(
                             response,
@@ -659,6 +663,10 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
                 }
             }
             input.retainAdmittedRequestPolicy?.(authority.payload, policySnapshot);
+            if (authority.payload.connectedPool && policySnapshot.borrowedEndpointUrl) {
+                const response = projectProviderBrokerEndpointMetadata(policySnapshot.borrowedEndpointUrl);
+                return response ? { ok: true, response } : { ok: false, reasonCode: 'resource_unavailable' };
+            }
             // The exact runtime must be materialized to read its declaration.
             // Home authorizes this private metadata demand first; no inference,
             // upstream credential disclosure or UsageEvent is performed.
@@ -725,8 +733,11 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
             }));
         if (!admitted.ok) return admitted;
         if (!request.signal?.aborted) input.retainAdmittedRequestPolicy?.(authority.payload, policySnapshot);
-
+        if ('poolUsageEventId' in admitted) {
+            return { ok: true, poolUsageEventId: admitted.poolUsageEventId,
+                response: { status: 204, statusText: '', ok: true, headers: {}, body: null } };
+        }
         return await runProviderBrokerApplicationPhase('upstream_forward', requestId, () =>
-            requestProviderAccess(admitted.access, evaluated.request));
+            requestProviderAccess(admitted.access, evaluated.request, admitted.quotaVisible === true));
     };
 }

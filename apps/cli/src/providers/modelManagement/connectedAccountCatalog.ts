@@ -13,6 +13,8 @@ import { projectApplicationEndpoint } from '@happier-dev/protocol/providers/cata
 import type { ProviderContributionRegistryView } from '@/providers/registry';
 import type { ResolvedProviderContribution } from '@/plugins/projection/registry/types';
 import { isCpxBrokerApplication } from '@/providers/broker/teamCredentialBrokerSourceOwner';
+import { resolveProviderConnectionBrokerDownstreamUrl } from '@/providers/broker/providerConnectionBrokerApplication';
+import type { createPurposeTargetResolver } from '@happier-dev/cli-common/connectedAccounts';
 import { providerBrokerLocalCredentialRequirement } from '@/providers/broker/providerBrokerPrivateProtocol';
 import { hasProviderExperimentalConfirmation, resolveProviderCompatibilityConfirmation } from '@/providers/catalog/compatibility';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
@@ -28,6 +30,7 @@ import { createProviderErrorV1, providerErrorFromRpcFailure, type ProviderErrorV
 import { ProviderOperationAbandonedError } from '@/providers/operationLifetime';
 
 export type ResolveManagedProviderPurposeBindingIntentSelection = ConnectedAccountPurposeBindingOwner['resolveBindingIntentSelection'];
+export type ReadConnectedPoolBrokerSelection = ReturnType<typeof createPurposeTargetResolver>['readBrokerSelection'];
 
 /** Project the effective Session choice through the shared purpose-binding writer. */
 export function readProviderConnectedAccountSessionBindings(input: Readonly<{
@@ -51,20 +54,19 @@ export function readProviderConnectedAccountSessionBindings(input: Readonly<{
 
 /** One source reader for catalog projection and source-any readiness. No Agent
  * registration, personal Gateway, credential read or compatibility is involved. */
-export async function readConnectedAccountCatalogSources(input: Readonly<{
+type ConnectedAccountCatalogDeclarationQuery = Readonly<{
   registry: ProviderContributionRegistryView;
   target: NonNullable<DaemonProviderModelProjectionRequestV1['connectedAccountTarget']>;
-  resolveSelection: ResolveManagedProviderPurposeBindingIntentSelection;
-  signal?: AbortSignal;
   protocols?: readonly string[];
   endpointTemplateId?: string;
   provider?: ResolvedProviderContribution;
   purpose?: string;
-}>) {
+}>;
+
+function readConnectedAccountCatalogDeclarations(input: ConnectedAccountCatalogDeclarationQuery) {
   const providers = input.provider ? [input.provider] : input.registry.providersByContributionKey.values();
   const service = input.target.kind === 'account' ? input.target.account.service : input.target.service;
-  const signal = input.signal ?? new AbortController().signal;
-  const candidates = [...providers].flatMap(provider => {
+  return [...providers].flatMap(provider => {
     const declarations = provider.connectedAccountDeclarations;
     if (!declarations) return [];
     return declarations.connectedAccounts.flatMap(family => {
@@ -77,6 +79,14 @@ export async function readConnectedAccountCatalogSources(input: Readonly<{
       return endpoints.length === 0 ? [] : [{ provider, family, endpoints, requestAuthUses: declarations.requestAuthUses }];
     });
   });
+}
+
+export async function readConnectedAccountCatalogSources(input: ConnectedAccountCatalogDeclarationQuery & Readonly<{
+  resolveSelection: ResolveManagedProviderPurposeBindingIntentSelection;
+  signal?: AbortSignal;
+}>) {
+  const signal = input.signal ?? new AbortController().signal;
+  const candidates = readConnectedAccountCatalogDeclarations(input);
   const resolved = await Promise.allSettled(candidates.map(async ({ provider, family, endpoints, requestAuthUses }) => {
     const selection = await input.resolveSelection({ purpose: { consumer: provider.identity, purpose: family.purpose },
       target: input.target, serviceRefs: [family.service], signal }).catch(preserveConnectedAccountSourceHealthFailure);
@@ -124,6 +134,7 @@ type ConnectedAccountCatalogInput = Readonly<{
   providerSettings: ProviderSettingsV1;
   resolveSelection: ResolveManagedProviderPurposeBindingIntentSelection;
   observeModels?: ObserveConnectedAccountModels;
+  readBrokerSelection?: ReadConnectedPoolBrokerSelection;
   catalogCustodianMachineId?: string;
   readModelProjection?: ProviderRuntimeModelProjectionReader;
   provider?: ResolvedProviderContribution;
@@ -145,7 +156,8 @@ function connectedAccountCatalogConnectionId(
 
 type ConnectedAccountSourceGroup = Omit<DaemonProviderModelProjectionGroupV1, 'rows'> & Readonly<{
   application: ProviderBrokerSourceApplicationBindingV1;
-  source: ConnectedAccountCatalogSource;
+  source: Pick<ConnectedAccountCatalogSource, 'endpoint' | 'family'>;
+  borrowedEndpointUrl?: string;
   rows: ProviderSourceModelCatalog['rows'];
 }>;
 
@@ -161,15 +173,27 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
     return { groups: [], error: createProviderErrorV1('provider_incompatible_with_agent'), isCurrent: async () => !signal.aborted };
   }
   const groups: ConnectedAccountSourceGroup[] = [];
-  const selections = new Set<Awaited<ReturnType<ResolveManagedProviderPurposeBindingIntentSelection>>>();
+  const selections = new Set<NonNullable<Awaited<ReturnType<ResolveManagedProviderPurposeBindingIntentSelection>>>>();
   const observations = new Map<NonNullable<Awaited<ReturnType<ResolveManagedProviderPurposeBindingIntentSelection>>>,
     ReturnType<typeof observedConnectedAccountDescriptors>>();
-  for (const source of await readConnectedAccountCatalogSources({
-    registry: input.registry, target, resolveSelection: input.resolveSelection, signal,
+  const declarations = {
+    registry: input.registry, target,
     protocols: input.request.application ? [input.request.application.protocol] : undefined,
     endpointTemplateId: input.request.application?.endpointTemplateId ?? input.endpointTemplateId,
     provider: input.provider, purpose: input.purpose,
-  })) {
+  };
+  const readBrokerSelection = input.readBrokerSelection;
+  const readPool = target.kind === 'group' && input.request.application && readBrokerSelection
+    ? () => readBrokerSelection(target, signal) : undefined;
+  const active = await readPool?.();
+  // A borrowed slot can advertise only the pool's declared application. The
+  // worker's later R1 open decides its entitlement and actual model support.
+  const borrowed = active && 'borrowedMemberKey' in active ? active : null;
+  const sources = borrowed
+    ? readConnectedAccountCatalogDeclarations(declarations).flatMap(({ endpoints, ...source }) =>
+        endpoints.map(endpoint => ({ ...source, endpoint, selection: null })))
+    : await readConnectedAccountCatalogSources({ ...declarations, resolveSelection: input.resolveSelection, signal });
+  for (const source of sources) {
       const { provider, endpoint, family, selection } = source;
       const protocol = endpoint.protocol;
       const application = projectApplicationEndpoint({
@@ -180,13 +204,15 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
         endpointTemplateId: endpoint.id,
       });
       if (!application || (input.request.application && !pluginJsonValuesEqual(application, input.request.application))) continue;
-      selections.add(selection);
+      const borrowedEndpointUrl = borrowed ? resolveProviderConnectionBrokerDownstreamUrl(input.registry, application) : null;
+      if (borrowed && !borrowedEndpointUrl) continue;
+      if (selection) selections.add(selection);
       const connectionId = connectedAccountCatalogConnectionId(application, target);
-      if (!observations.has(selection)) {
+      if (selection && !observations.has(selection)) {
         let observed: ReturnType<typeof observedConnectedAccountDescriptors> = null;
         if (input.observeModels && !input.catalogCustodianMachineId) {
           observed = observedConnectedAccountDescriptors(await input.observeModels({
-            account: selection.resolved.account, machineId: input.request.machineId, source,
+            account: selection.resolved.account, machineId: input.request.machineId, source: { ...source, selection },
             currentOnly: input.request.refreshPolicy === 'current_only',
             acquireIfMissing: input.request.sourceCatalog === true && !input.request.forceRefresh,
             refresh: input.request.forceRefresh === true, signal,
@@ -218,7 +244,7 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
           isCurrent: async () => !signal.aborted };
         observations.set(selection, observed);
       }
-      const observed = observations.get(selection) ?? null;
+      const observed = selection ? observations.get(selection) ?? null : null;
       // The registry has already admitted these Provider declarations.
       const sourceFacts: ProviderModelBindingSourceV1 = { endpoint: {
         id: endpoint.id, protocol: endpoint.protocol, capabilities: endpoint.capabilities,
@@ -234,8 +260,10 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
           return {
             descriptor,
             application, sourceFacts, confirmationSource,
-            gatewaySlots: [selection.binding], sources: { manual: false, static: !observed, probe: Boolean(observed) },
-            confidence: observed ? 'probe' : 'account_unverified', compatibility: { ...compatibility, confirmed: false },
+            ...(selection ? { gatewaySlots: [selection.binding] } : {}),
+            sources: { manual: false, static: !observed, probe: Boolean(observed) },
+            confidence: observed ? 'probe' : borrowed ? 'verified_static' : 'account_unverified',
+            compatibility: { ...compatibility, confirmed: false },
             endpointHealth: 'not_checked', catalog: { stale: observed?.stale ?? false }, loadState: 'unknown', visibility: 'visible',
           };
         });
@@ -246,14 +274,16 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
           sources: row.sources,
           selectedProtocol: row.compatibility.result.status === 'incompatible' ? null : row.compatibility.result.selectedProtocol,
         }))),
-        JSON.stringify({ account: selection.resolved.account, group: selection.resolved.group ?? null }),
+        JSON.stringify(selection ? { account: selection.resolved.account, group: selection.resolved.group ?? null } : borrowed),
         ('sourceRegistryVersion' in provider.definition.catalog ? provider.definition.catalog.sourceRegistryVersion : undefined)
           ?? 'unversioned-provider-catalog',
         input.registry.providerActivationOccurrenceIdsByPluginId?.get(provider.identity.pluginId) ?? 'no-provider-activation-occurrence',
       ]);
       groups.push({
         application, source,
-        connectionId, connectedAccountTarget: target, catalogObserved: observed !== null, providerName: provider.definition.name, connectionName: selection.resolved.displayName,
+        ...(borrowedEndpointUrl ? { borrowedEndpointUrl } : {}),
+        connectionId, connectedAccountTarget: target, catalogObserved: observed !== null, providerName: provider.definition.name,
+        connectionName: selection?.resolved.displayName ?? provider.definition.name,
         connectionRole: 'named', connectionDisplayNameMode: 'automatic', connectionRevision: 0, sourceRevision,
         modelLoadAction: 'descriptor_absent', modelLoadPreflightPolicy: null, authorization: { authorized: true },
         manualModelPolicy: 'catalog-only', supportsFreeformModelIds: false,
@@ -261,9 +291,15 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
         rows,
       });
   }
-  return { groups, isCurrent: async () => !signal.aborted
-    && (await Promise.all([...selections].map(selection => selection.isCurrent(signal)))).every(Boolean)
-    && !signal.aborted };
+  return { groups, isCurrent: async () => {
+    if (signal.aborted) return false;
+    if (borrowed) {
+      const current = await readPool?.();
+      return !signal.aborted && Boolean(current && 'borrowedMemberKey' in current
+        && current.borrowedMemberKey === borrowed.borrowedMemberKey);
+    }
+    return (await Promise.all([...selections].map(selection => selection.isCurrent(signal)))).every(Boolean) && !signal.aborted;
+  } };
 }
 
 /** Catalog failures retain the actual Account or Pool, never a synthetic model-group id. */
@@ -324,7 +360,7 @@ export async function projectConnectedAccountCatalog(input: ConnectedAccountCata
           : !input.request.sourceCatalog && compatibility.result.status === 'verified' },
       }];
     });
-    const { application: _sourceApplication, source: _source, ...presentation } = group;
+    const { application: _sourceApplication, source: _source, borrowedEndpointUrl: _borrowedEndpointUrl, ...presentation } = group;
     return [{ ...presentation, rows, suppressedConnectedServiceIds: input.support?.authIsolation.suppressConnectedServiceIds ?? [] }];
   });
   const current = input.request.currentSelection;

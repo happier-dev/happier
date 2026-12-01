@@ -6964,6 +6964,7 @@ export type WorkflowAcceptedAuthorizationV1 = {
             contributedActionId?: `${string}/actions/${string}` | undefined;
             machineRuntimeDemand?: "required" | undefined;
             automationId?: string | undefined;
+            teamCredentialResourceId?: string | undefined;
             discussionId?: string | undefined;
             discussionTask?: ActionDtoShape_6ab95c9fdd88ec7a;
             environmentId?: string | undefined;
@@ -7024,6 +7025,7 @@ export type WorkflowAcceptedAuthorizationV1 = {
             contributedActionId?: `${string}/actions/${string}` | undefined;
             machineRuntimeDemand?: "required" | undefined;
             automationId?: string | undefined;
+            teamCredentialResourceId?: string | undefined;
             discussionId?: string | undefined;
             discussionTask?: ActionDtoShape_6ab95c9fdd88ec7a;
             environmentId?: string | undefined;
@@ -7126,6 +7128,7 @@ export type WorkflowAcceptedAuthorizationV1 = {
             contributedActionId?: `${string}/actions/${string}` | undefined;
             machineRuntimeDemand?: "required" | undefined;
             automationId?: string | undefined;
+            teamCredentialResourceId?: string | undefined;
             discussionId?: string | undefined;
             discussionTask?: ActionDtoShape_6ab95c9fdd88ec7a;
             environmentId?: string | undefined;

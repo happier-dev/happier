@@ -83,6 +83,7 @@ import {
 import {
     QualifiedConnectedAccountProfileV4Schema,
     QualifiedConnectedAccountGroupV4Schema,
+    isOwnedQualifiedConnectedAccountGroupMemberV4,
     QualifiedConnectedAccountGroupListResponseV4Schema} from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import {
     parseQualifiedConnectedAccountV4StructuredQueryValue} from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
@@ -4373,15 +4374,17 @@ describe('ConnectedAccountSetupController real ownership', () => {
             if (request.pathname === '/v4/connect/qualified/groups') return Response.json({ groups: poolExists ? [group] : [] });
             if (request.pathname === '/v4/connect/qualified/group/member' && init?.method === 'DELETE') {
                 const mutation = parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountGroupMemberDeleteV4Schema, request.searchParams.get('mutation')!);
+                if (!('connectedAccountId' in mutation)) throw new Error('Expected an owned account selector');
                 expect(mutation.expectedGeneration).toBe(group.generation);
-                group = { ...group, generation: group.generation + 1, members: group.members.filter(member => member.connectedAccountId !== mutation.connectedAccountId) };
+                group = { ...group, generation: group.generation + 1, members: group.members.filter(member => !isOwnedQualifiedConnectedAccountGroupMemberV4(member) || member.connectedAccountId !== mutation.connectedAccountId) };
                 return Response.json({ group });
             }
             if ((request.pathname === '/v4/connect/qualified/group/member' && init?.method === 'PATCH')
                 || (request.pathname === '/v4/connect/qualified/group/members' && init?.method === 'POST')) {
                 const mutation = QualifiedConnectedAccountGroupMemberMutationV4Schema.parse(JSON.parse(String(init.body)));
+                if (!('connectedAccountId' in mutation)) throw new Error('Expected an owned account selector');
                 expect(mutation.expectedGeneration).toBe(group.generation);
-                const previous = group.members.find(member => member.connectedAccountId === mutation.connectedAccountId);
+                const previous = group.members.find(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.connectedAccountId === mutation.connectedAccountId);
                 const member = { v: 1 as const, connectedAccountId: mutation.connectedAccountId, priority: mutation.priority ?? previous?.priority ?? 300,
                     enabled: mutation.enabled ?? previous?.enabled ?? true, state: previous?.state ?? {}, createdAt: 0, updatedAt: 0 };
                 group = { ...group, generation: group.generation + 1, members: previous
@@ -4397,6 +4400,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
             }
             if (request.pathname === '/v4/connect/qualified/group/active-account' && init?.method === 'POST') {
                 const mutation = QualifiedConnectedAccountGroupActiveAccountV4Schema.parse(JSON.parse(String(init.body)));
+                if (!('connectedAccountId' in mutation)) throw new Error('Expected an owned account selector');
                 group = { ...group, activeConnectedAccountId: mutation.connectedAccountId, runtimeStateRevision: group.runtimeStateRevision + 1 };
                 return Response.json({ group });
             }
@@ -4432,7 +4436,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
                 expect(screen.findHostByTestId('p8-draft-row')!.findAll(node => node.children.includes('P8 workspace pool'))).not.toHaveLength(0);
                 for (const id of ['account-1', 'account-2']) await screen.pressByTestIdAsync(`connected-services-pool-draft:member:${id}`);
                 await screen.pressByTestIdAsync('connected-services-pool-draft:create');
-                await vi.waitFor(() => expect(group.members.map(row => row.connectedAccountId), JSON.stringify({
+                await vi.waitFor(() => expect(group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map(row => row.connectedAccountId), JSON.stringify({
                     requests: httpRequests.map(request => request.pathname), screen: screen.getTextContent(), group,
                 })).toEqual(['account-1', 'account-2']));
                 expect(createWrites).toBe(1);
@@ -4455,7 +4459,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         if (capability === 'member enable and disable') {
             for (const enabled of [false, true]) {
                 await act(async () => { member('account-2').onEnabledChange?.(enabled); });
-                await vi.waitFor(() => expect(group.members.find(row => row.connectedAccountId === 'account-2')?.enabled).toBe(enabled));
+                await vi.waitFor(() => expect(group.members.find(row => isOwnedQualifiedConnectedAccountGroupMemberV4(row) && row.connectedAccountId === 'account-2')?.enabled).toBe(enabled));
                 await vi.waitFor(() => expect(member('account-2').enabled).toBe(enabled));
             }
         } else if (capability === 'manage members add and remove') {
@@ -4463,16 +4467,16 @@ describe('ConnectedAccountSetupController real ownership', () => {
                 const field = screen.tree.root.findAll(node => node.props.testID === 'connected-services-pool-detail:members-select'
                     && Array.isArray(node.props.selectedIds) && typeof node.props.onCommit === 'function')[0];
                 expect(field).toBeDefined();
-                await act(async () => { await field!.props.onCommit(ids); });
-                await vi.waitFor(() => expect(group.members.map(row => row.connectedAccountId).sort()).toEqual([...ids].sort()));
+                await act(async () => { await field!.props.onCommit(ids.map(id => `owned:${id}`)); });
+                await vi.waitFor(() => expect(group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map(row => row.connectedAccountId).sort()).toEqual([...ids].sort()));
                 await vi.waitFor(() => expect(screen.tree.root.findAll(node => node.props.testID === 'connected-services-pool-detail:members-select'
-                    && Array.isArray(node.props.selectedIds))[0]?.props.selectedIds.slice().sort()).toEqual([...ids].sort()));
+                    && Array.isArray(node.props.selectedIds))[0]?.props.selectedIds.slice().sort()).toEqual(ids.map(id => `owned:${id}`).sort()));
             }
         } else if (capability === 'priority and active account') {
             const action = member('account-1').actions.find(action => action.id.endsWith(':move-down'));
             expect(action?.disabled).not.toBe(true);
             await act(async () => { action!.onPress!(); });
-            await vi.waitFor(() => expect([...group.members].sort((a, b) => a.priority - b.priority).map(row => row.connectedAccountId))
+            await vi.waitFor(() => expect(group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).sort((a, b) => a.priority - b.priority).map(row => row.connectedAccountId))
                 .toEqual(['account-2', 'account-1']));
             await vi.waitFor(() => expect(member('account-2').onMakeActive).not.toBeNull());
             await act(async () => { member('account-2').onMakeActive?.(); });
