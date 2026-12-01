@@ -3663,6 +3663,46 @@ describe('Channels outward-delivery supervisor', () => {
     expect(batch).not.toHaveBeenCalled();
   });
 
+  it('skips unplaced finalizing connection deletes without per-connection state.get reads', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    for (let index = 0; index < 3; index += 1) {
+      const connectionId = `connection-foreign-finalizing-${index}`;
+      await state.put({
+        ...connectionRow(),
+        id: connectionId,
+        'connection-id': connectionId,
+        'due-at': 1,
+        payload: {
+          ...(connectionRow().payload as Record<string, unknown>),
+          enabled: false,
+          deletionState: 'finalizingDelete',
+        },
+      }, { expectedRevision: 'absent' });
+    }
+    const query = vi.spyOn(state, 'query');
+    const get = vi.spyOn(state, 'get');
+    const batch = vi.spyOn(state, 'batch');
+    const unplaced = backgroundContext({
+      state,
+      deliveries,
+      execute: vi.fn(),
+      executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn(),
+      executionRouting: {
+        ...getPluginMachineExecutionRouting(providerTransportOrigin),
+        pluginId: 'happier.channels',
+        machineId: 'foreign-machine',
+      },
+    });
+
+    await finalizeConversationConnectionDeletesForInvocation(unplaced);
+
+    const opened = (await Promise.all(query.mock.results.map(result => result.value))).flatMap(page => page.rows);
+    expect(opened).toHaveLength(3);
+    expect(get).toHaveBeenCalledTimes(0);
+    expect(batch).not.toHaveBeenCalled();
+  });
+
   it('continues selected deletion past a deleted page anchor and resumes a conflicted row on the next wake', async () => {
     const state = new MemoryCollection({ conflictNextBatch: true });
     const deliveries = new MemoryCollection();

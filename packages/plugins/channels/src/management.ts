@@ -3605,6 +3605,7 @@ export async function finalizeConversationConnectionDeletesForInvocation(
         try {
           const current = readConversationConnectionUpdateRow({ row, connectionId });
           if (!finalizingDeleteIsAuthorized(current)) continue;
+          if (!await hasCurrentConversationExecutionPlacement(context, current.transportOrigin)) continue;
           if (await finalizeConversationConnectionDelete({ connectionId, context, observePendingIngress })) continueFinalization = true;
         } catch (error) {
           // Retain the canonical rows untouched; the next existing wake re-reads
