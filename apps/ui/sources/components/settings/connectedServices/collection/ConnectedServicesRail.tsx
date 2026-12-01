@@ -1,3 +1,4 @@
+import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
 import * as React from 'react';
 import { resolveConnectedAccountAccessMode } from '../model/resolveConnectedAccountAccessMode';
 import { presentConnectedAccountAccessMode } from '../model/presentConnectedAccountAccessMode';
@@ -649,7 +650,9 @@ const QualifiedRailAccountRow = React.memo(function QualifiedRailAccountRow(prop
             : [{ remainingPct: meter.remainingPct }]
     ))) : null;
     const status = tightest !== null && snapshot
-        ? <RailAccountMeta meta={{ kind: 'usage', tightestPct: tightest, stale: Date.now() - snapshot.fetchedAt > snapshot.staleAfterMs }} />
+        ? <RailAccountMeta meta={{ kind: 'usage', tightestPct: tightest, stale: !isConnectedServiceQuotaObservationFresh({
+                observedAtMs: snapshot.fetchedAt, maxAgeMs: snapshot.staleAfterMs, nowMs: Date.now(),
+            }) }} />
         : null;
     return <RailAccountRowView {...props} plan={accessMode ? presentConnectedAccountAccessMode(accessMode, snapshot?.planLabel) : snapshot?.planLabel ?? null} status={status} />;
 });
@@ -726,7 +729,9 @@ const QualifiedAccountMeta = React.memo(function QualifiedAccountMeta(props: Rea
             : [{ remainingPct: meter.remainingPct }]
     ))) : null;
     if (tightest === null || !snapshot) return null;
-    const stale = Date.now() - snapshot.fetchedAt > snapshot.staleAfterMs;
+    const stale = !isConnectedServiceQuotaObservationFresh({
+        observedAtMs: snapshot.fetchedAt, maxAgeMs: snapshot.staleAfterMs, nowMs: Date.now(),
+    });
     return <RailAccountMeta meta={{ kind: 'usage', tightestPct: tightest, stale }} />;
 });
 
