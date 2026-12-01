@@ -94,7 +94,9 @@ export function createAccountKvJsonTransport(params: Readonly<{
                 ...(params.readIdentity ? { readIdentity: params.readIdentity } : {}),
                 ...(params.encryption !== undefined ? { encryption: params.encryption } : {}) }));
             checkCurrent();
-            const item = await kvGet(params.credentials, params.key, requestOptions).catch((error: unknown) => {
+            const item = await whileCurrent(() => kvGet(params.credentials, params.key, {
+                ...requestOptions, request: params.request,
+            })).catch((error: unknown) => {
                 if ((error instanceof RetryableServerResponseError && error.status >= 500 && error.status < 600)
                     || readServerUnreachableFetchCode(error)) {
                     throw new AccountKvReadUnavailableError();

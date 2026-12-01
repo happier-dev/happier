@@ -48,6 +48,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { V2SessionByIdNotFoundSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { SESSION_ACTION_MARK_READ_ID, SESSION_ACTION_MARK_UNREAD_ID, SESSION_ACTION_MOVE_TO_FOLDER_ID } from '@/components/sessions/actions/sessionActionIds';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -55,6 +56,7 @@ import { ServerIdentityCapabilitiesSchema } from '@happier-dev/protocol/features
 import type { PluginMachineExecutionOriginV1} from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { PluginSourceCustodyV1 } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { expectHomePageReadCosts } from '@/dev/testkit/harness/expectHomePageReadCosts';
 import { waitForNetworkResponseForTests } from '@/dev/testkit/mocks/runtimeFetch';
 import { tryParseDecryptedSessionMetadata } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -68,6 +70,7 @@ vi.mock('@/sync/domains/state/browserRecordStorage', async () => {
 
 let mockSessionId = 'session-1';
 let mockServerId: string | undefined;
+let mockSection: string | undefined;
 let mockSession: any = null;
 let mockProfile = { ...profileDefaults, id: 'viewer-account' };
 let isDataReady = true;
@@ -330,6 +333,7 @@ const routerMock = createExpoRouterMock({
     params: () => ({
         id: mockSessionId,
         serverId: mockServerId,
+        section: mockSection,
     }),
 });
 
@@ -450,7 +454,10 @@ afterAll(async () => {
 });
 
 describe('/session/[id]/info', () => {
+    const bootstrapSessionResponses = new Map<string, ReturnType<typeof createPlainSessionByIdResponseFixture>>();
     beforeEach(async () => {
+        bootstrapSessionResponses.clear();
+        mockSection = undefined;
         observeCachedSessionUntilTeardown = false;
                         browser = await installBrowserRuntimeForTests({ url: 'https://session-info-route.test' });
         portal = installReactDomPortalBoundaryForTests();
@@ -559,6 +566,7 @@ describe('/session/[id]/info', () => {
             }));
             if (url.pathname === AUTHORING_MEMORY_ROUTE_V1) return Response.json({ rows: [] });
             if (url.pathname === '/v1/artifacts') return Response.json([]);
+            if (bootstrapSessionResponses.size && url.pathname === '/v1/kv/bulk') return Response.json({ values: [] });
             if (url.pathname === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture());
             if (url.pathname === '/v2/session-organization' && method === 'GET') return Response.json(SessionOrganizationSnapshotResponseSchema.parse({
                 snapshot: buildSessionOrganizationSnapshotFromFixtures(fixtureHomeId),
@@ -603,6 +611,8 @@ describe('/session/[id]/info', () => {
             }
             const sessionRead = /^\/v2\/sessions\/([^/]+)$/.exec(url.pathname);
             if (sessionRead && method === 'GET') {
+                const bootstrap = bootstrapSessionResponses.get(decodeURIComponent(sessionRead[1]!));
+                if (bootstrap) return Response.json(bootstrap);
                 if (routeHydrationState.kind === 'loading') {
                     return new Promise<Response>(resolve => {
                         const release = () => { pendingRouteReads.delete(release); resolve(Response.json(
@@ -837,6 +847,96 @@ describe('/session/[id]/info', () => {
         }
         return screen;
     }
+
+    it('keeps the Session Triggers deep-link bootstrap reads within the shared Home budget', async () => {
+        mockSession = createSessionFixture({ id: 'session-1', encryptionMode: 'plain' });
+        await restoreInfoAccountIfNeeded();
+        await applyInfoSessionFixture();
+        const { serverId } = accountConnection!;
+        const { SessionTriggersRoute } = await import('@/app/(app)/session/[id]/triggers');
+        const { serverFetch } = await import('@/sync/http/client');
+        const { kvBulkGet } = await import('@/sync/api/account/apiKv');
+        const { fetchAndApplySessionOrganizationSnapshot } = await import('@/sync/ops/sessionOrganization/fetchSessionOrganizationSnapshot');
+        const { captureServerRequestAuthorityForServerAccountScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope');
+        const { fetchSessionByIdWithServerScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope');
+        const { createSessionListOrganizationSnapshotRequest } = await import('@/sync/engine/sessions/sessionListOrganizationSnapshotRequest');
+        const ids = ['session-boot-a', 'session-boot-b', 'session-boot-c', 'session-boot-a'];
+        for (const id of ids) {
+            bootstrapSessionResponses.set(id, createPlainSessionByIdResponseFixture(
+                createSessionFixture({ id, serverId, encryptionMode: 'plain' })));
+        }
+
+        // Recreate concurrent demand from the surrounding workspace. The real
+        // readers admit the same Home and publish only their own results.
+        const bootstrapRequests = async () => {
+            const authority = await captureServerRequestAuthorityForServerAccountScope({ serverId, activeRequest: serverFetch });
+            try {
+                const exact = ids.map(sessionId => fetchSessionByIdWithServerScope({
+                    sessionId, serverId, authority, activeCredentials: credentials, activeRequest: authority.request,
+                    activeEncryption: authority.context.encryption, sessionDataKeys: new Map(),
+                    sessionDataKeyEnvelopes: new Map(), applySessions: () => {}, log: { log: () => {} },
+                    includeTurnsProjection: false,
+                }));
+                const bulk = Array.from({ length: 3 }, () => kvBulkGet(credentials, ['workspace:tabs:v1'],
+                    { request: authority.request, retry: 'none' }));
+                const projection = createSessionListOrganizationSnapshotRequest();
+                const equivalentProjection = Object.fromEntries(Object.entries(projection).reverse()) as typeof projection;
+                const organization = [projection, equivalentProjection].map(request =>
+                    fetchAndApplySessionOrganizationSnapshot({ credentials, serverId,
+                        requestAtEndpoint: authority.request, request }));
+                const [sessions, rows, snapshots] = await Promise.all([Promise.all(exact), Promise.all(bulk), Promise.all(organization)]);
+                expect(sessions.map(result => result.session?.id)).toEqual(ids);
+                expect(rows).toEqual([{ values: [] }, { values: [] }, { values: [] }]);
+                expect(snapshots.every(Boolean)).toBe(true);
+            } finally { await authority.release(); }
+        };
+
+        let read: ReturnType<typeof bootstrapRequests> | undefined;
+        function BootstrapDemand() {
+            React.useEffect(() => {
+                read = bootstrapRequests();
+                void read.catch(() => {});
+            }, []);
+            return <SessionInfoScreen />;
+        }
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        // The mounted detail also reads the route Session with other projections.
+        const budget = { '/v2/sessions/read-batch': 3, '/v1/kv/bulk': 1, '/v2/session-organization': 1 };
+        const destinations = new Set(Object.keys(budget));
+        const mountDeepLink = async (target: Awaited<ReturnType<typeof renderScreen>>) => {
+            mockSection = undefined;
+            await target.update(<SessionTriggersRoute />);
+            const redirect = target.findAll(node => typeof node.type === 'string' && String(node.type) === 'Redirect')[0]?.props.href;
+            expect(redirect).toMatchObject({ pathname: '/session/[id]/info', params: { id: 'session-1', section: 'automations' } });
+            mockSection = redirect.params.section;
+            const start = httpMutations.length;
+            await target.update(<BootstrapDemand />);
+            await read;
+            const projectedIds = httpMutations.slice(start).filter(request => request.path === '/v2/sessions/read-batch')
+                .map(request => SessionReadBatchRequestV1Schema.parse(request.body).sessionIds)
+                .filter(sessionIds => sessionIds.some(id => bootstrapSessionResponses.has(id)));
+            expect(projectedIds).toEqual([[...new Set(ids)]]);
+        };
+        try {
+            await expectHomePageReadCosts({
+                home: { get requests() {
+                    return network.httpRequests.map(({ url }) => ({ path: new URL(url).pathname }))
+                        .filter(({ path }) => destinations.has(path));
+                } },
+                mount: async () => {
+                    screen = await renderScreen(<></>, { wrapper: SessionInfoTestProviders, createNodeMock: browserHostNode });
+                    await mountDeepLink(screen);
+                    return screen;
+                },
+                leave: <></>,
+                returnTo: mountDeepLink,
+                settled: mounted => expect(mounted.findAllByProps({ testID: 'session-automations-editor' }).length).toBeGreaterThan(0),
+                checkIdleTimers: false,
+                cold: budget,
+                returning: { ...budget, '/v2/sessions/read-batch': 2 },
+            });
+        } finally { await screen?.unmount(); }
+    });
 
     async function waitForHeaderMenuOutcome(assertion: () => void) {
         // DropdownMenu defers opening/selection to the next native frame/task.

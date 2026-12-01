@@ -1,4 +1,5 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { invalidateAccountKvBulkReads } from '@/sync/api/account/apiKv';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { REQUESTER_MACHINE_NOTICE_PREFIX } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
 import { SCM_REVIEWED_MARKS_KV_PREFIX } from '@happier-dev/protocol/scm/reviewedMarks';
@@ -123,10 +124,12 @@ export function dispatchKvFeedChanges(params: Readonly<{
     keys: readonly string[] | null;
     cursor: number;
 }>): void {
-    const token = params.credentials?.token;
-    if (!token) return;
+    const credentials = params.credentials;
+    const token = credentials?.token;
+    if (!credentials || !token) return;
     const fresh = params.keys?.filter(key => (pushedCursorByKey.get(pushedKey(token, key)) ?? -1) < params.cursor);
     if (fresh?.length === 0) return;
+    invalidateAccountKvBulkReads(credentials);
     for (const subscription of [...subscriptions]) {
         if (!subscriptions.has(subscription) || !subscription.shouldContinue() || subscription.credentials.token !== token) continue;
         const matching: KvKeyChange[] = fresh
@@ -150,6 +153,7 @@ export async function dispatchKvBatchUpdate(params: Readonly<{
     const rawChanges = params.kvUpdate.changes;
     const changes = readChanges(rawChanges);
     const token = params.credentials?.token;
+    if (params.credentials && changes.length > 0) invalidateAccountKvBulkReads(params.credentials);
     if (token && params.credentials && params.cursor !== undefined) {
         for (const change of changes) {
             const id = pushedKey(token, change.key);

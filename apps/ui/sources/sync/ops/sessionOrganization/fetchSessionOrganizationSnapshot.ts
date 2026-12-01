@@ -1,5 +1,5 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { fetchSessionOrganizationSnapshot } from '@/sync/api/session/sessionOrganizationApi';
+import { buildSessionOrganizationSnapshotQuery, fetchSessionOrganizationSnapshot } from '@/sync/api/session/sessionOrganizationApi';
 import { isHomeCredentialCurrent, readHomeAccountReadRevision } from '@/sync/runtime/orchestration/homeAccountChange';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -25,7 +25,7 @@ export async function fetchAndApplySessionOrganizationSnapshot(params: Readonly<
 }>): Promise<UiSessionOrganizationSnapshot | null> {
     // A Home wake advances the read revision, so demand after a change never joins an older read.
     const key = JSON.stringify([resolveServerProfileScopeIdForIdentifier(params.serverId),
-        resolveAuthCredentialsScopeKey(params.credentials), readHomeAccountReadRevision(params.serverId), params.request ?? null]);
+        resolveAuthCredentialsScopeKey(params.credentials), readHomeAccountReadRevision(params.serverId), buildSessionOrganizationSnapshotQuery(params.request)]);
     if (params.shouldContinue && !params.shouldContinue()) return null;
     const { snapshot, received } = await snapshotReads.run(key, () => readSnapshot(params));
     if (params.shouldContinue && !params.shouldContinue()) return null;

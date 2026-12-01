@@ -129,7 +129,7 @@ function appendArrayParam(params: URLSearchParams, key: string, values: readonly
     }
 }
 
-function buildSnapshotQuery(request: Partial<SessionOrganizationSnapshotRequest> | undefined): string {
+export function buildSessionOrganizationSnapshotQuery(request: Partial<SessionOrganizationSnapshotRequest> | undefined): string {
     request ??= {};
     SessionOrganizationSnapshotRequestSchema.parse(request);
     const params = new URLSearchParams();
@@ -166,7 +166,7 @@ export async function fetchSessionOrganizationSnapshot(params: Readonly<{
         credentials: params.credentials,
         serverUrl: params.serverUrl,
         requestAtEndpoint: params.requestAtEndpoint,
-        path: `${SESSION_ORGANIZATION_ROUTE}${buildSnapshotQuery(params.request)}`,
+        path: `${SESSION_ORGANIZATION_ROUTE}${buildSessionOrganizationSnapshotQuery(params.request)}`,
         init: { headers: authHeaders(params.credentials) },
     });
     const raw = await readJsonBody(response);
@@ -393,7 +393,7 @@ export async function fetchSessionFolderAssignmentsForSessions(params: Readonly<
         const response = await fetchSessionOrganizationRoute({
             credentials: params.credentials,
             serverUrl: params.serverUrl,
-            path: `${SESSION_ORGANIZATION_ROUTE}${buildSnapshotQuery({
+            path: `${SESSION_ORGANIZATION_ROUTE}${buildSessionOrganizationSnapshotQuery({
                 includeFolders: false,
                 includeTags: false,
                 includeLabels: false,

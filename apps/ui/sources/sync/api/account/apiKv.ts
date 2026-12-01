@@ -7,6 +7,9 @@ import { HappyError } from '@/utils/errors/errors';
 import { createNotAuthenticatedError, isAuthenticationResponseStatus } from '@/sync/runtime/connectivity/authErrors';
 import { RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { createServerFetchForActiveServer, type ServerFetch } from '@/sync/http/client';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 
 async function readTerminalKvResponseError(response: Response, fallback: string): Promise<Error> {
     const payload: unknown = await response.json().catch(() => undefined);
@@ -145,6 +148,13 @@ export async function kvList(
     return await backoff(run);
 }
 
+const bulkReads = createScopedResolutionSingleFlight<KvBulkGetResponse>();
+
+/** A committed KV observation separates new demand from any pre-change response. */
+export function invalidateAccountKvBulkReads(credentials: AuthCredentials): void {
+    bulkReads.invalidate(resolveAuthCredentialsScopeKey(credentials));
+}
+
 /**
  * Get multiple values by keys (up to 100)
  */
@@ -161,15 +171,21 @@ export async function kvBulkGet(
         throw new Error('Cannot bulk get more than 100 keys at once');
     }
 
-    const request = options.request ?? createServerFetchForActiveServer();
-    const run = async () => {
+    const active = getActiveServerSnapshot();
+    const request = options.request ?? createServerFetchForActiveServer(active);
+    // Custom requests can capture different Homes, credentials or cancellation
+    // guards. Only that exact request owner can share its physical response.
+    const scope = [resolveAuthCredentialsScopeKey(credentials), options.request ?? 'focused', String(active.generation)];
+    const body = JSON.stringify({ keys });
+    const run = () => bulkReads.run(JSON.stringify([body, options.retry ?? 'default']), async (signal) => {
         const response = await request('/v1/kv/bulk', {
             method: 'POST',
             headers: {
                 'Authorization': `Bearer ${credentials.token}`,
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify({ keys })
+            body,
+            signal
         }, { includeAuth: false, recoveryRead: 'unbounded', ...(options.retry ? { retry: options.retry } : {}) });
 
         if (!response.ok) {
@@ -181,7 +197,7 @@ export async function kvBulkGet(
 
         const data = await response.json() as KvBulkGetResponse;
         return data;
-    };
+    }, { scope });
     return options.retry === 'none' ? await run() : await backoff(run);
 }
 
@@ -226,6 +242,7 @@ export async function kvMutate(
             throw new Error(`Failed to mutate KV values: ${response.status}`);
         }
 
+        invalidateAccountKvBulkReads(credentials);
         const data = await response.json() as KvMutateSuccessResponse;
         return data;
     };

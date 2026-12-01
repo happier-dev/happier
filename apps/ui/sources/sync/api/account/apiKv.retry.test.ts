@@ -30,6 +30,42 @@ describe('apiKv retry modes', () => {
         vi.restoreAllMocks();
     });
 
+    it('joins identical KV reads until an acknowledged write, then reads the new value independently', async () => {
+        const { kvBulkGet, kvMutate } = await import('./apiKv');
+        const credentials: AuthCredentials = { token: buildTokenWithSub('kv-account') };
+        const before = { key: 'a', value: 'old', version: 1 };
+        const after = { key: 'a', value: 'new', version: 2 };
+        let row = before;
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        let onIssued!: () => void;
+        const issued = new Promise<void>(resolve => { onIssued = resolve; });
+        const reads: Array<typeof before> = [];
+        const request = async (path: string) => {
+            if (path === '/v1/kv') {
+                row = after;
+                return Response.json({ success: true, results: [{ key: row.key, version: row.version }] });
+            }
+            const captured = row;
+            reads.push(captured);
+            if (captured === before) {
+                onIssued();
+                await held;
+            }
+            return Response.json({ values: [captured] });
+        };
+        const options = { request, retry: 'none' } as const;
+        const first = kvBulkGet(credentials, ['a'], options);
+        const duplicate = kvBulkGet(credentials, ['a'], options);
+        try {
+            await issued;
+            await kvMutate(credentials, [{ key: 'a', value: after.value, version: before.version }], options);
+            await expect(kvBulkGet(credentials, ['a'], options)).resolves.toEqual({ values: [after] });
+        } finally { release(); }
+        await expect(Promise.all([first, duplicate])).resolves.toEqual([{ values: [before] }, { values: [before] }]);
+        expect(reads).toEqual([before, after]);
+    });
+
     it('does not retry kvList when retry mode is none', async () => {
         vi.useFakeTimers();
         vi.spyOn(Math, 'random').mockReturnValue(0);

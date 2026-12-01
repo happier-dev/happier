@@ -582,6 +582,9 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
             accessProjectionVersion: 1,
         });
     }
+    // Ordinary reads collect the tuple for optional maintenance. Only a
+    // requested writer capture or explicit recovery needs a new acquisition.
+    const fresh = params.fresh ?? params.includeMetadataTupleMutationSnapshot === true;
     const currentSettings = storage.getState().settings;
     // An unqualified request cannot establish a Home from mutable focus.
     // Keep unknown provenance conservative instead of inventing authority.
@@ -645,7 +648,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
                 params.includeMetadataTupleMutationSnapshot
                 ?? ((params.contentDemand === undefined || params.contentDemand === 'session')
                     && readCredentialAuthorityKind(params.activeCredentials.token) === 'account'),
-            fresh: params.fresh,
+            fresh,
             onSessionObservation: params.onSessionObservation,
             isCurrent: () => accountCurrentnessSource.isCurrent() && params.isCurrent?.() !== false,
             accessProjectionVersion: params.prefetched ? params.prefetched.accessProjectionVersion : readSessionDetailAccessProjectionVersion(params.serverId),
@@ -723,7 +726,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
             params.includeMetadataTupleMutationSnapshot
             ?? ((params.contentDemand === undefined || params.contentDemand === 'session')
                 && readCredentialAuthorityKind(context.credentials.token) === 'account'),
-        fresh: params.fresh,
+        fresh,
         onSessionObservation: params.onSessionObservation,
         isCurrent: () => accountCurrentnessSource.isCurrent() && params.isCurrent?.() !== false,
         accessProjectionVersion: params.prefetched ? params.prefetched.accessProjectionVersion : readSessionDetailAccessProjectionVersion(context.targetServerId),
