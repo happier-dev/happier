@@ -4,7 +4,7 @@ import { Platform, View, type ViewStyle } from 'react-native';
 
 import { happierPageRowDividerWidth, useHappierPageSection } from '../layout/PageSection.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
-import { HAPPIER_SHELL_RAIL_STEP_PX, HAPPIER_SHELL_TITLE_ROW_GLYPH_PX, resolveHappierTitleRowInsetPx } from '../layout/shellTitleRow.js';
+import { HAPPIER_SHELL_RAIL_STEP_PX, HAPPIER_SHELL_TITLE_ROW_CONTROL_PX, HAPPIER_SHELL_TITLE_ROW_GLYPH_PX, resolveHappierTitleRowInsetPx } from '../layout/shellTitleRow.js';
 import { HAPPIER_MENU_ROW_METRICS } from '../interaction/Menu.js';
 import { HappierPressable } from '../interaction/Pressable.js';
 import { useHappierPrecisePointer } from '../interaction/precisePointer.js';
@@ -182,8 +182,8 @@ export type HappierCollectionListProps = Readonly<{
 const PHONE_COLUMN = Platform.OS === 'ios';
 
 /**
- * A column header's title row (title, count, the header action's 30px icon buttons): as tall as a rail item, so the
- * title, its controls and the rail's first icon share one centre line (owner 2026-11-16, r2 item 2).
+ * A column header's title row (title, count, the header's title-row controls): it centres the controls on the line the
+ * rail's first icon and the page title share (owner 2026-11-16, r2 item 2).
  */
 const COLUMN_TITLE_ROW_HEIGHT_PX = 36;
 /** A navigation row's floor and a group label's row (see `rowMinHeight`, `groupLabelHeight`). */
@@ -597,8 +597,8 @@ const headerStyle: ViewStyle = {
   paddingLeft: M.contentInset,
   // The last header control's glyph ends on the rows' trailing text edge, as the first title-strip control's glyph
   // starts on the leading one: ink on the text lines, boxes (a search field, a segmented band) on the gutter
-  // (owner, 2026-12-01: one set of sidebar lines). Header controls are small icon buttons around the title row's glyph.
-  paddingRight: M.contentInset - (HAPPIER_PAGE_METRICS.smallControlHeightPx - HAPPIER_SHELL_TITLE_ROW_GLYPH_PX) / 2,
+  // (owner, 2026-12-01: one set of sidebar lines). Header controls are the title row's controls.
+  paddingRight: M.contentInset - (HAPPIER_SHELL_TITLE_ROW_CONTROL_PX - HAPPIER_SHELL_TITLE_ROW_GLYPH_PX) / 2,
   marginBottom: M.headerGap,
 };
 // Several actions (a filter and a "+") sit together at the row's end; the header's space-between would spread them.

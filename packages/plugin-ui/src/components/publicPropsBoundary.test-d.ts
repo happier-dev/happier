@@ -63,7 +63,7 @@ type _AuthorCollectionAnatomyKeysAreCurated = Assert<IsEqual<keyof CollectionAna
   | 'card' | 'rowRole' | 'kindLabel' | 'destination' | 'wrapItem' | 'glyph' | 'loadingGlyph' | 'glyphBadge' | 'title' | 'listTitle' | 'titleIdentifier' | 'titleLead' | 'titleTruncates' | 'titleSuffix' | 'titleControls' | 'leadingControl' | 'needsYou' | 'where' | 'byline' | 'bylineHasControls' | 'bylineLead'
   | 'titlePending' | 'reason' | 'listFact' | 'listDetail' | 'signal'
   | 'agent' | 'age' | 'titleMeta' | 'titleMetaAlign'
-  | 'fields' | 'peek' | 'preview' | 'previewAspectRatio' | 'description' | 'action' | 'accessibilityLabel' | 'accessibilityHint'
+  | 'fields' | 'peek' | 'preview' | 'previewAspectRatio' | 'description' | 'descriptionLines' | 'action' | 'accessibilityLabel' | 'accessibilityHint'
   | 'testID' | 'titleMinWidth' | 'columnsOverflow' | 'columnTitles' | 'titleSubtitle'
 >>;
 type _AuthorCollectionRowRoleIsPublic = Assert<IsEqual<

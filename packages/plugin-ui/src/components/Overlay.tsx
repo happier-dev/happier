@@ -49,6 +49,7 @@ import { Surface } from './Surface.js';
 import type { HappierFloatingRole } from '../presentation/layout/Surface.js';
 import { SURFACE_PADDING_BY_SIZE } from './surfacePadding.js';
 import { HAPPIER_PAGE_CHROME_CONTEXT_INTERNAL } from '../presentation/layout/pageChrome.js';
+import { HappierTitleRowControlContext } from '../presentation/layout/shellTitleRow.js';
 import { HappierFloatingSurfaceContext } from '../presentation/layout/floatingSurface.js';
 import { resolveVerticalScrollEdgeMaskStyle } from '../presentation/layout/scrollEdgeMask.js';
 import type { HappierLayoutChangeEvent, HappierScrollEvent } from '../presentation/portableTypes.js';
@@ -274,6 +275,9 @@ function PopoverPresentation({
   const hasGlyph = triggerIcon !== undefined || triggerTaskStatus !== undefined;
   const iconOnly = hasGlyph && (triggerAppearance === 'text' || triggerAppearance === 'well');
   const well = iconOnly && triggerAppearance === 'well';
+  // A plain icon trigger in a row of one control size (a column header) takes that row's square and glyph.
+  const titleRowControl = useContext(HappierTitleRowControlContext);
+  const rowControl = iconOnly && !well && triggerSize !== 'small' ? titleRowControl : null;
   // A labelled trigger is a Button's face, glyph and all: the view's primary, or the small secondary
   // of a toolbar's control row. Both hooks run on every render, whichever appearance draws.
   const primaryFace = useButtonFace('primary', triggerSize, disabled === true, triggerJoinedEdge);
@@ -287,7 +291,7 @@ function PopoverPresentation({
         : statusTrigger ? statusFace : null;
   const iconColors = usePluginIconButtonColors();
   const iconChrome = (state: HappierPressableStyleState) => resolveHappierIconButtonChrome({
-    size: well ? HAPPIER_ICON_BUTTON_WELL_SIZE : HAPPIER_ICON_BUTTON_SIZE, variant: well ? 'well' : 'plain',
+    size: well ? HAPPIER_ICON_BUTTON_WELL_SIZE : rowControl?.sizePx ?? HAPPIER_ICON_BUTTON_SIZE, variant: well ? 'well' : 'plain',
     selected: state.selected,
     hovered: state.hovered, pressed: state.pressed, focused: state.focused, disabled: state.disabled,
     colors: iconColors,
@@ -424,7 +428,9 @@ function PopoverPresentation({
           <View style={iconChrome(state).surface}>
             {triggerTaskStatus !== undefined
               ? <TaskStatusGlyph category={triggerTaskStatus} />
-              : triggerIcon === undefined ? null : <Icon name={triggerIcon} size={triggerSize === 'small' ? 'small' : 'medium'} tone={triggerTextTone} />}
+              : triggerIcon === undefined ? null : rowControl !== null
+                ? <PluginUiIconGlyph name={triggerIcon} size={rowControl.glyphPx} tone={triggerTextTone} />
+                : <Icon name={triggerIcon} size={triggerSize === 'small' ? 'small' : 'medium'} tone={triggerTextTone} />}
             {well && triggerCount !== undefined && triggerCount > 0 ? (
               <HappierBadge
                 shape="capsule"

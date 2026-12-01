@@ -1,21 +1,24 @@
-import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_SHELL_RAIL_STEP_PX, HAPPIER_SHELL_TITLE_ROW_GLYPH_PX, resolveHappierTitleRowInsetPx } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_SHELL_RAIL_STEP_PX, HAPPIER_SHELL_TITLE_ROW_CONTROL_PX, HAPPIER_SHELL_TITLE_ROW_GLYPH_PX, resolveHappierTitleRowInsetPx } from '@happier-dev/plugin-ui/presentation';
 
 import {
     DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX,
     DESKTOP_SIDEBAR_CHROME_TOP_NAV_ICON_TARGET_SIZE_PX,
 } from '../desktopChrome/desktopChromeMetrics';
 
+/** The air either side of a rail item. */
+const APP_RAIL_SIDE_MARGIN_PX = 8;
+/** The visible square of a rail icon button: the title row's control (owner, 2026-12-01: 32, was 36). */
+export const APP_RAIL_ITEM_SIZE_PX = HAPPIER_SHELL_TITLE_ROW_CONTROL_PX;
 /**
- * Geometry of the app rail (lab `xrail-R1`, measured: rail 56 wide, items 36 centred on x 28).
+ * Geometry of the app rail: its items centred with 8 px either side (owner, 2026-12-01: 48 wide, from lab `xrail-R1`'s
+ * 56 with 36 items).
  */
-export const APP_RAIL_WIDTH_PX = 56;
+export const APP_RAIL_WIDTH_PX = APP_RAIL_ITEM_SIZE_PX + 2 * APP_RAIL_SIDE_MARGIN_PX;
 /**
- * Every rail glyph's size, in the same 36 box: destinations, More, Usage, Machines, Updates, Settings. It is the title
+ * Every rail glyph's size, in the item's square: destinations, More, Usage, Machines, Updates, Settings. It is the title
  * row's glyph, whose ink top the column titles start on.
  */
 export const APP_RAIL_ICON_GLYPH_SIZE_PX = HAPPIER_SHELL_TITLE_ROW_GLYPH_PX;
-/** The visible square of a rail icon button. */
-export const APP_RAIL_ITEM_SIZE_PX = 36;
 /** One rail row: the button plus the gap to the next (the shell's rail step). The plugin group's overflow counts in these. */
 export const APP_RAIL_ITEM_SLOT_PX = HAPPIER_SHELL_RAIL_STEP_PX;
 /**

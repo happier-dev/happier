@@ -12,7 +12,7 @@ import { sidebarWrapperPaint } from './sidebarPaint';
 type SlotChildren = React.ComponentProps<typeof WorkspaceDestinationRow>['children'];
 
 /**
- * The rail's one slot: the 56 x 40 box one rail glyph stands in, centred. It renders the glyph's
+ * The rail's one slot: the rail-wide, one-step-tall box one rail glyph stands in, centred. It renders the glyph's
  * button and its badge together, because `APP_RAIL_BADGE` measures from this box; a badge drawn in any
  * other parent lands off its glyph. Every rail entry stands in a slot; an entry that moved into the
  * More menu is a menu row instead and has none.

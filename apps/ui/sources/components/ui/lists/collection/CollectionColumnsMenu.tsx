@@ -1,13 +1,12 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { HAPPIER_ICON_BUTTON_SIZE } from '@happier-dev/plugin-ui/presentation';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import {
+  TITLE_ROW_HEADER_CONTROL,
   useHeaderControlMetrics,
-  type HeaderControlMetrics,
 } from '@/components/ui/icons/iconButtonGlyphSize';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import {
@@ -78,10 +77,6 @@ export function collectionColumnsMenuColumns(
   ];
 }
 
-const PAGE_HEADER_CONTROL: HeaderControlMetrics = Object.freeze({
-  sizePx: HAPPIER_ICON_BUTTON_SIZE,
-  glyphPx: ICON_SIZE.sm,
-});
 
 /** The trigger stands at the page head's trailing edge, so the menu hangs from that edge and grows inward. */
 const TRAILING_EDGE_PORTAL = {
@@ -154,7 +149,7 @@ export function CollectionColumnsMenuTrigger(
   const [open, setOpen] = React.useState(props.initiallyOpen === true);
   const { theme } = useUnistyles();
   const anchorRef = React.useRef<View>(null);
-  const control = useHeaderControlMetrics(PAGE_HEADER_CONTROL);
+  const control = useHeaderControlMetrics(TITLE_ROW_HEADER_CONTROL);
   const label = props.label ?? t('collectionColumns.title');
   return (
     <>

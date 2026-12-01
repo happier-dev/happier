@@ -67,7 +67,7 @@ const layout = (height: number): LayoutChangeEvent => ({
 } as LayoutChangeEvent);
 
 describe('AppRail measured room', () => {
-    // Rail slots are 40 px tall around a 36 px button: a finger's hit area takes half the 4 px gap above and below
+    // Rail slots are 40 px tall around a 32 px button: a finger's hit area takes half the 8 px gap above and below
     // (and the rail's free width beside it), so two stacked buttons' hit areas meet without overlapping.
     it('splits the gap between stacked rail buttons instead of reaching into the next one', async () => {
         const screen = await renderScreen(<HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
@@ -75,9 +75,10 @@ describe('AppRail measured room', () => {
                 renderFooter={item => <View testID={item.id} />} /></InboxSummaryProvider></InjectedAuthProvider>
         </HappierUiPlatformProvider>);
         const reach = readHitFrameReach(screen.findByTestId('app-rail:search')!);
-        expect(reach?.top).toBe(2);
-        expect(reach?.bottom).toBe(2);
-        expect(reach?.left).toBe(4);
+        expect(reach?.top).toBe(4);
+        expect(reach?.bottom).toBe(4);
+        // Beside it, only as far as the 44 px touch target needs.
+        expect(reach?.left).toBe(6);
     });
 
     it('keeps the existing Inbox dot while its real summary is unknown and removes it only for known empty membership', async () => {

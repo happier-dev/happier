@@ -1,11 +1,10 @@
 import * as React from 'react';
 import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HAPPIER_PAGE_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_SHELL_TITLE_ROW_GLYPH_PX, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { GlassPanel } from '@/components/ui/glass/GlassPanel';
 import { Icon } from '@/components/ui/icons/Icon';
-import { resolveIconButtonGlyphSize } from '@/components/ui/icons/iconButtonGlyphSize';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { DeferredAnchoredTooltip } from '@/components/ui/overlays/DeferredAnchoredTooltip';
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
@@ -37,12 +36,12 @@ import { usePageCreateAction } from '@/components/navigation/mobile/chrome/pageC
  */
 
 /**
- * The sidebar placement's circle: the page control height, the size of every other compact control in the
- * column (owner 2026-12-01: the 44 px circle read as a phone control on a desktop list). Its glyph is the one an
- * icon button of that size draws.
+ * The sidebar placement's circle and its plus (owner 2026-12-01: the 44 px circle read as a phone control on a desktop
+ * list; then the 32 px circle's plus read too big for the button): the title row's glyph, the rail's 18, in a circle
+ * twice its size.
  */
-const SIDEBAR_DIAMETER_PX = HAPPIER_PAGE_METRICS.controlHeightPx;
-const SIDEBAR_GLYPH_PX = resolveIconButtonGlyphSize(SIDEBAR_DIAMETER_PX);
+const SIDEBAR_GLYPH_PX = HAPPIER_SHELL_TITLE_ROW_GLYPH_PX;
+const SIDEBAR_DIAMETER_PX = 2 * SIDEBAR_GLYPH_PX;
 /** How far the sidebar's "+" floats in from the list's bottom-right corner. */
 export const SIDEBAR_NEW_SESSION_INSET_PX = 12;
 /** The height the sidebar's "+" occupies at the list's foot; anything docked there rides above it. */

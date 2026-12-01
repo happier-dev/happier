@@ -124,7 +124,8 @@ describe('Automatic rail content motion', () => {
         const measure = async (height: number) => act(async () => {
             screen.findByTestId('right-sidebar-action-rail')!.props.onLayout({ nativeEvent: { layout: { height } } });
         });
-        await measure(40);
+        // Shorter than one rail control: the action does not fit.
+        await measure(24);
         expect(screen.findByTestId('rail:habits')).toBeNull();
         expect(screen.findByTestId('rail:leaving:habits')).toBeNull();
         await measure(200);

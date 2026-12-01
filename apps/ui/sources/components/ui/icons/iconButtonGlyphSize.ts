@@ -1,6 +1,11 @@
 import { Platform } from 'react-native';
 import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import {
+    HAPPIER_PAGE_METRICS,
+    HAPPIER_SHELL_TITLE_ROW_CONTROL_PX,
+    HAPPIER_SHELL_TITLE_ROW_GLYPH_PX,
+    HappierTitleRowControlContext,
+} from '@happier-dev/plugin-ui/presentation';
 
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 
@@ -16,6 +21,18 @@ export function resolveIconButtonGlyphSize(size: number): number {
 }
 
 export type HeaderControlMetrics = Readonly<{ sizePx: number; glyphPx: number }>;
+
+/**
+ * The shell title row's control under a precise pointer: every column header's icon buttons (search, view menu, ⋯, +)
+ * and a page head's, the same square and glyph as a rail item (owner, 2026-12-01: one 18 px glyph in a 32 px control).
+ */
+export const TITLE_ROW_HEADER_CONTROL: HeaderControlMetrics = Object.freeze({
+    sizePx: HAPPIER_SHELL_TITLE_ROW_CONTROL_PX,
+    glyphPx: HAPPIER_SHELL_TITLE_ROW_GLYPH_PX,
+});
+
+/** The shared title-row control context (plugin-ui owns it, so plugin and core icon buttons read one decision). */
+export const IconButtonRowControlContext = HappierTitleRowControlContext;
 
 const TOUCH_HEADER_CONTROL: HeaderControlMetrics = Object.freeze({
     sizePx: HAPPIER_PAGE_METRICS.controlHeightPx,

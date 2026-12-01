@@ -81,7 +81,9 @@ export function WorkflowBuiltinsSection(props: Readonly<{
         loadingGlyph: false,
         title: builtinTitle,
         description: (row) => tLoose(row.entry.descriptionKey),
-        // A built-in says what it does in one line in every layout (owner 2026-12-01): its page holds the rest.
+        // A built-in says what it does in one line in every layout, phones included (owner 2026-12-01): its page holds
+        // the rest, and every item keeps one height.
+        descriptionLines: 1,
         card: BUILTIN_CARD,
         action: (row) => <RoundButton testID={`workflow-builtins:${row.entry.id}:start`} size="small" display="inverted"
             title={t('workflows.start.start')}

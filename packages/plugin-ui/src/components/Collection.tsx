@@ -364,6 +364,12 @@ export type CollectionAnatomy<Item> = Readonly<{
    */
   description?: (item: Item, layout?: Readonly<{ narrow: boolean }>) => string | null;
   /**
+   * How many lines a list row's description may take where a narrow row lets it wrap (a one-column directory, the
+   * resting phone list): two by default; `1` keeps every row of the catalog one height at every width, where the item's
+   * page holds the rest of what it does (Workflows' Built-in, owner 2026-12-01).
+   */
+  descriptionLines?: 1 | 2;
+  /**
    * A card's independent header action (Install, Manage, a switch); in a list at rest, the row's trailing
    * action (catalog rows retain it beside an open detail). It is its own press and focus target beside the
    * card's or row's, never inside it, and never opens the item.
@@ -1981,12 +1987,12 @@ function ListCells<Item>(props: Readonly<{
         {catalog ? (status !== null || lineDescription || (controls !== null && controls !== false) ? (
           <View pointerEvents={layer?.content} style={lineStyle}>
             {status === null ? null : <View pointerEvents={layer?.leaf} style={lineDescription ? catalogStatusStyle : flexCellStyle}><SlotContent value={status} textStyle={secondLine} /></View>}
-            {lineDescription ? <HappierText variant="body" tone="secondary" numberOfLines={props.wrapTitle ? 2 : 1} style={[flexCellStyle, secondLine ?? null]}>{lineDescription}</HappierText> : null}
+            {lineDescription ? <HappierText variant="body" tone="secondary" numberOfLines={props.wrapTitle ? anatomy.descriptionLines ?? 2 : 1} style={[flexCellStyle, secondLine ?? null]}>{lineDescription}</HappierText> : null}
             {controls === null || controls === false ? null : <View pointerEvents={layer?.control} style={controlsStyle}>{controls}</View>}
           </View>
         ) : null) : described ? (
           <View pointerEvents={layer?.leaf} style={lineStyle}>
-            <HappierText variant="body" tone="muted" numberOfLines={props.wrapTitle ? 2 : 1} style={[flexCellStyle, secondLine ?? null]}>
+            <HappierText variant="body" tone="muted" numberOfLines={props.wrapTitle ? anatomy.descriptionLines ?? 2 : 1} style={[flexCellStyle, secondLine ?? null]}>
               {lineDescription ?? ''}
             </HappierText>
             {metaPlacement === 'beneath' && !metaOnRow ? metaCell : null}

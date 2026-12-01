@@ -1,9 +1,11 @@
 import * as React from 'react';
 
-// The rail has 36px controls with 4px of breathing room on either side, on every platform. A finger
+import { APP_RAIL_ITEM_SIZE_PX } from '@/components/navigation/shell/appRail/appRailMetrics';
+
+// The rail has the app rail's controls with 4px of breathing room on either side, on every platform. A finger
 // reaches each control through the shared hit area (that breathing room is its reach), so a native
 // tablet's rail is no wider than the desktop's.
-export const PANE_ACTION_RAIL_WIDTH = 44;
+export const PANE_ACTION_RAIL_WIDTH = APP_RAIL_ITEM_SIZE_PX + 2 * 4;
 
 export const PaneActionRailContext = React.createContext<Readonly<{
     visible: boolean;

@@ -18,8 +18,27 @@ export function resolveHappierTitleRowInsetPx(rowHeightPx: number): number {
   );
 }
 
-/** The glyph the title row centres: the rail's icons and the row's controls draw at this size. */
-export const HAPPIER_SHELL_TITLE_ROW_GLYPH_PX = 20;
+/**
+ * The glyph the title row centres: the rail's icons and every column header control draw at this size (owner,
+ * 2026-12-01: 18 for both rails and the column headers, one row).
+ */
+export const HAPPIER_SHELL_TITLE_ROW_GLYPH_PX = 18;
+
+/**
+ * The drawn square of a title-row control: a rail item and every column header icon button (search, view menu, ⋯,
+ * +). The page's control height, so the rail, the column headers and a page's title-line controls are one size.
+ */
+export const HAPPIER_SHELL_TITLE_ROW_CONTROL_PX = HAPPIER_PAGE_METRICS.controlHeightPx;
+
+/** An icon-only control's drawn square and glyph. */
+export type HappierTitleRowControl = Readonly<{ sizePx: number; glyphPx: number }>;
+
+/**
+ * Set by a row whose icon-only controls are one size (a column header's controls): an icon button or an icon menu
+ * trigger that names no size of its own takes this one, so every column's header reads as one row with the rail
+ * without each column sizing its buttons (owner, 2026-12-01).
+ */
+export const HappierTitleRowControlContext = createContext<HappierTitleRowControl | null>(null);
 
 /**
  * The rail's step: one rail item and the gap to the next, centre to centre. A column's rhythm reads it (owner

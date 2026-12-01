@@ -19,7 +19,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { ChromeGlyphEmphasisContext } from '@/components/ui/icons/chromeGlyphInk';
-import { resolveIconButtonGlyphSize } from '@/components/ui/icons/iconButtonGlyphSize';
+import { IconButtonRowControlContext, resolveIconButtonGlyphSize } from '@/components/ui/icons/iconButtonGlyphSize';
 import { visuallyHiddenStyle } from '@/components/ui/accessibility/visuallyHiddenStyle';
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import type { KeyboardCommandId } from '@/keyboard/types';
@@ -227,8 +227,10 @@ export function IconButton(props: Readonly<{
             ? theme.colors.text.primary
             : theme.colors.button.secondary.tint;
 
-    const size = props.size ?? DEFAULT_SIZE;
-    const iconSize = props.iconSize ?? resolveIconButtonGlyphSize(size);
+    // A button in a row of one control size (a column header) takes that row's square and glyph unless it names its own.
+    const rowControl = React.useContext(IconButtonRowControlContext);
+    const size = props.size ?? rowControl?.sizePx ?? DEFAULT_SIZE;
+    const iconSize = props.iconSize ?? (props.size === undefined && rowControl ? rowControl.glyphPx : resolveIconButtonGlyphSize(size));
     const variant = props.fill ? 'well' : props.variant ?? 'outlined';
     const fillColor = props.fill === 'danger'
         ? theme.colors.state.danger.background

@@ -20,7 +20,6 @@ import {
     type HappierCollectionListTextRole,
     type HappierCollectionListProps,
     type HappierCollectionRowRole,
-    HAPPIER_ICON_BUTTON_SIZE,
     HAPPIER_FOCUS_RING_DELEGATED_STYLE,
     happierFocusRingStyle,
     resolveHappierFocusRingVisible,
@@ -35,7 +34,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import type { IconName } from '@/components/ui/icons/iconRegistry.generated';
 import { flattenItemGroupElementChildren } from '@/components/ui/lists/ItemGroup.dividers';
-import { useHeaderControlMetrics, type HeaderControlMetrics } from '@/components/ui/icons/iconButtonGlyphSize';
+import { IconButtonRowControlContext, TITLE_ROW_HEADER_CONTROL, useHeaderControlMetrics } from '@/components/ui/icons/iconButtonGlyphSize';
 import { Item, type ItemProps } from '@/components/ui/lists/Item';
 import { useCollectionRowSelection } from './useCollectionRowSelection';
 import type { ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
@@ -259,8 +258,14 @@ const collectionListHost: HappierCollectionListHost = {
     useGroupGlyphColor: useCollectionListGroupGlyphColor,
 };
 
-/** A column's search toggle under a precise pointer: the IconButton's own size with the header's `sm` glyph. */
-const COLLECTION_SEARCH_TOGGLE_CONTROL: HeaderControlMetrics = Object.freeze({ sizePx: HAPPIER_ICON_BUTTON_SIZE, glyphPx: ICON_SIZE.sm });
+/** A column's search toggle: the shell title row's control, as every header control. */
+const COLLECTION_SEARCH_TOGGLE_CONTROL = TITLE_ROW_HEADER_CONTROL;
+
+/** A column header's own controls (its ⋯, +, view and filter menus): the title row's control, unless one names a size. */
+function CollectionTitleRowControls(props: Readonly<{ children: React.ReactNode }>) {
+    const control = useHeaderControlMetrics(TITLE_ROW_HEADER_CONTROL);
+    return <IconButtonRowControlContext.Provider value={control}>{props.children}</IconButtonRowControlContext.Provider>;
+}
 
 /**
  * The title row's magnifier: a collection's own, and a main screen that is a page rather than a list (People,
@@ -453,7 +458,7 @@ export const CollectionList = React.memo(function CollectionList(props: Omit<Hap
             <HappierCollectionList
                 host={surface === 'plane' ? collectionListPlaneHost : phonePage || largeTitle ? collectionListPhonePageHost : collectionListHost}
                 {...(resolvedToolsInsetPx === undefined ? {} : { toolsInsetPx: resolvedToolsInsetPx })}
-                {...(createAction === undefined ? {} : { headerAction: createAction })}
+                {...(createAction === undefined ? {} : { headerAction: <CollectionTitleRowControls>{createAction}</CollectionTitleRowControls> })}
                 {...listProps}
             />
         </CollectionPhonePageRowsContext.Provider>

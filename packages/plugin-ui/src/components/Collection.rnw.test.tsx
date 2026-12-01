@@ -5257,6 +5257,24 @@ describe('a page-sized collection (scroll page)', () => {
     view.unmount();
   });
 
+  it.each([
+    { descriptionLines: undefined, wraps: true },
+    { descriptionLines: 1 as const, wraps: false },
+  ])('lets a one-column directory row wrap its description unless the catalog keeps one line ($descriptionLines)', ({ descriptionLines, wraps }) => {
+    const view = mount({
+      presentation: 'list',
+      scroll: 'page',
+      detail: 'none',
+      anatomy: { ...anatomy, rowRole: 'catalogRow', description: (entry) => `What ${entry.title} does`,
+        ...(descriptionLines === undefined ? {} : { descriptionLines }) },
+    });
+    view.measure(500);
+    const description = [...view.query('row:a')!.querySelectorAll('div')]
+      .find((node) => node.childElementCount === 0 && node.textContent === 'What Retry idempotent payment intents does')!;
+    expect(getComputedStyle(description).whiteSpace === 'nowrap').toBe(!wraps);
+    view.unmount();
+  });
+
   it('reserves a loading directory as a short run of rows in its columns, not one row measured from itself', () => {
     const view = mount({
       items: [],

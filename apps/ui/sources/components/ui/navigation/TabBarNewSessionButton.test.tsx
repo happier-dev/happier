@@ -165,11 +165,10 @@ describe('TabBarNewSessionButton', () => {
         const sidebar = await capsule(<TabBarNewSessionButton placement="sidebar" />);
         expect(sidebar.panel.shadowLevel).toBe(bar.panel.shadowLevel);
         expect(sidebar.panel.style).toBe(bar.panel.style);
-        const { HAPPIER_PAGE_METRICS } = await import('@happier-dev/plugin-ui/presentation');
-        const { resolveIconButtonGlyphSize } = await import('@/components/ui/icons/iconButtonGlyphSize');
-        const control = HAPPIER_PAGE_METRICS.controlHeightPx;
-        expect(sidebar.glyphSize).toBe(resolveIconButtonGlyphSize(control));
-        expect(flatten(sidebar.panel.frameStyle)).toMatchObject({ width: control, height: control });
+        // The rail's 18 px glyph in a circle twice its size (owner 2026-12-01).
+        const { HAPPIER_SHELL_TITLE_ROW_GLYPH_PX } = await import('@happier-dev/plugin-ui/presentation');
+        expect(sidebar.glyphSize).toBe(HAPPIER_SHELL_TITLE_ROW_GLYPH_PX);
+        expect(flatten(sidebar.panel.frameStyle)).toMatchObject({ width: 2 * HAPPIER_SHELL_TITLE_ROW_GLYPH_PX, height: 2 * HAPPIER_SHELL_TITLE_ROW_GLYPH_PX });
     });
 
     // Owner 2026-11-16: on light, a white rim reads as a ring wherever the glass stands on anything but white (the
