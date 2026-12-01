@@ -19,7 +19,7 @@ import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { createHostActionOperationRuntime, registerActionOperationRpcHandlers } from '@/daemon/actionOperations';
 import { createDaemonExternalActionContributedInvoker } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
-import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
+import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials, createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
 import { registerExternalActionRpcHandler, type ExternalActionRpcRegistrationOptions, type ExternalActionIngressOwner } from '@/rpc/handlers/externalAction';
 import type { DaemonExternalActionExecutorFactory } from '@/daemon/externalActions/execution';
@@ -111,6 +111,8 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
     }>): ReturnType<DaemonExternalActionExecutorFactory>;
     machineServiceAction?: NonNullable<Parameters<typeof createCliActionExecutorFromCredentials>[0]['machineActionDirectTargetTransport']>['machineServiceAction'];
     resolveDeploymentRequesterIdentity?: DeploymentSourceRequesterIdentityResolver;
+    resolveRequesterSessionBootstrap?: Parameters<typeof prepareInstalledRequesterAccountActionContext>[0]['resolveRequesterSessionBootstrap'];
+    isSessionCallerCurrent?: Parameters<typeof createDaemonApprovalExecutionOriginCurrentnessFromCredentials>[0]['isSessionCallerCurrent'];
     /** This fixture runs the actual native effects on a disposable Linux Machine. */
     nativeDomainSetup?: boolean;
     nativeBoundary?: EnrollmentJourneyNativeBoundary;
@@ -167,6 +169,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
             purpose: request.purpose ?? { kind: 'external_action' },
             machineId: home.machineId, serverId: home.serverId, serverHttpBaseUrl: home.baseUrl,
             ownCredentials: credentials, resolveCurrentMachineExecutionOriginContext,
+            resolveRequesterSessionBootstrap: input.resolveRequesterSessionBootstrap,
             createExecutor: admitted => {
                 resolveTarget = createDaemonExternalActionTargetResolver({
                     credentials: admitted.credentials, serverApiUrl: admitted.serverHttpBaseUrl,
@@ -176,6 +179,10 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         });
         return prepared ? { ...prepared, ...(resolveTarget ? { resolveTarget } : {}) } : null;
     }
+    const resolveCurrentMachineExecutionOriginContext = createCurrentMachineExecutionOriginContextResolver({
+        serverUrl: home.baseUrl, resolveCurrentMachineId: () => home.machineId,
+        resolveCurrentServerIdentityId: () => home.serverId,
+    });
     const createExecutor = (scopedCredentials: typeof credentials, requester?: RequesterAccountActionContext) => {
         const deployment = input.createDeploymentActionDeps?.(requester, actionOperations);
         const executor = createCliActionExecutorFromCredentials({
@@ -203,6 +210,10 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
                 resolveCurrentMachineExecutionOriginContext, managedProviderOperationAuthority,
                 acquireRuntimeRegistryLease: () => pluginReloadController.acquireRuntimeRegistry(),
             }),
+            ...(input.isSessionCallerCurrent ? { isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
+                credentials: scopedCredentials, machineId: home.machineId, serverId: home.serverId, serverApiUrl: home.baseUrl,
+                resolveCurrentMachineExecutionOriginContext, isSessionCallerCurrent: input.isSessionCallerCurrent,
+            }) } : {}),
             prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({
                 machineId: home.machineId, serverId: home.serverId, serverBaseUrl: home.baseUrl,
                 resolveCurrentMachineExecutionOriginContext, requesterAccountContext: requester,
@@ -218,10 +229,6 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         });
         return installed ? { ...executor, ...installed } : executor;
     };
-    const resolveCurrentMachineExecutionOriginContext = createCurrentMachineExecutionOriginContextResolver({
-        serverUrl: home.baseUrl, resolveCurrentMachineId: () => home.machineId,
-        resolveCurrentServerIdentityId: () => home.serverId,
-    });
     const resolveEncryption: NonNullable<ExternalActionRpcRegistrationOptions['resolveEncryption']> = async () =>
         home.encryptionMode === 'e2ee' && home.encryption
             ? { serverIdentityId: home.serverId, material: home.encryption }

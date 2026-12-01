@@ -774,16 +774,11 @@ async function readCandidateReceiptSourceReadersInTx(tx: Tx, input: Readonly<{
     });
 }
 
-async function readDeploymentCandidatePublicationHttpPurposeInTx(tx: Tx,
-    binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string,
-    proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown }>,
-    options?: Readonly<{ includeSourceReaders?: boolean }>,
+/** Both publication and native review consume the same signed root and Environment allocation. */
+export async function readAdmittedDeploymentCandidatePublicationInTx(tx: Tx,
+    binding: ExternalActionExecutionAuthorizationBindingV1,
 ) {
-    if (!isDeploymentCandidatePublicationEffect(binding, effectActionId)) return null;
     const minted = binding.deploymentCandidatePublication;
-    if (minted?.reviewed) {
-        return readReviewedDeploymentCandidateArtifactPurpose(binding, effectActionId, proof) ? { publicationGrants: [] } : null;
-    }
     const allocatedCreate = binding.actionId === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1;
     const environmentId = await readDeploymentPreparationEnvironmentIdInTx(tx, binding);
     if (!environmentId) return null;
@@ -801,12 +796,30 @@ async function readDeploymentCandidatePublicationHttpPurposeInTx(tx: Tx,
             || selectedSource !== undefined && row.projectSourceId !== selectedSource.id)) return null;
     const scope = minted ?? createDeploymentCandidatePublicationV1({ ...binding, environmentId,
         source: { id: custody.source.id, revision: custody.source.revision } });
+    return { scope, row, custody };
+}
+
+async function readDeploymentCandidatePublicationHttpPurposeInTx(tx: Tx,
+    binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string,
+    proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown }>,
+    options?: Readonly<{ includeSourceReaders?: boolean }>,
+) {
+    if (!isDeploymentCandidatePublicationEffect(binding, effectActionId)) return null;
+    const minted = binding.deploymentCandidatePublication;
+    if (minted?.reviewed) {
+        return readReviewedDeploymentCandidateArtifactPurpose(binding, effectActionId, proof) ? { publicationGrants: [] } : null;
+    }
+    const projected = await readAdmittedDeploymentCandidatePublicationInTx(tx, binding);
+    if (!projected) return null;
+    const { scope, row, custody } = projected;
+    const preparation = binding.deploymentPreparationAdmission;
     const candidateReceiptTargetLinkId = (
         preparation?.operation === 'template'
             ? (preparation.target.kind === 'existing' ? preparation.target.targetLinkId : undefined)
             : binding.deploymentNativeAdmission?.kind === 'restart'
                 ? binding.deploymentNativeAdmission.targetLinkId
-                : deploymentOperationForRootActionV1(binding.actionId, preparation) !== 'teardown' && !allocatedCreate
+                : deploymentOperationForRootActionV1(binding.actionId, preparation) !== 'teardown'
+                    && binding.actionId !== deploymentActionIds.DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1
                     ? row.runtimeTargetLinkId ?? undefined
                     : undefined
     );

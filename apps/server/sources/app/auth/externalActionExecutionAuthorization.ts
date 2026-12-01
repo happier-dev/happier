@@ -85,6 +85,7 @@ import { isDeploymentWorkspaceListHttpPurpose, isDeploymentPreparationHttpPurpos
     readDeclaredDeploymentPreparationHttpRead, readDeploymentPreparationHttpReadPurpose, readDeploymentReferenceHttpPurpose,
     readDeploymentReferenceServiceListInTx,
     isDeploymentCandidatePublicationHttpPurposeInTx,
+    readAdmittedDeploymentCandidatePublicationInTx,
     readReviewedDeploymentCandidateArtifactPurpose,
     isDeploymentCandidatePublicationEffect,
     isSetupDeploymentPreparationReadEffect } from '@/app/deployments/deploymentPreparationAuthorization';
@@ -4070,15 +4071,6 @@ export function isDeploymentNativeHttpPurpose(verified: Pick<VerifiedExternalAct
     if (url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
         return root !== 'deployments.teardown' && isDeploymentWorkspaceListHttpPurpose(verified.binding.serverIdentityId, proof);
     }
-    const candidate = verified.binding.deploymentCandidatePublication;
-    if (candidate && proof.path === `/v1/deployments/environments/${encodeURIComponent(candidate.environmentId)}/secret-launch-admission`) {
-        const review = EnvironmentSecretLaunchAdmissionInputV1Schema.safeParse(proof.body);
-        return review.success && review.data.materialization.kind === 'review'
-            && review.data.serverId === verified.binding.serverIdentityId && review.data.environmentId === candidate.environmentId
-            && review.data.machineId === verified.binding.machineId && review.data.installationId === verified.binding.installationId
-            && review.data.materialization.contentArtifactId === candidate.contentArtifactId
-            && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, review.data));
-    }
     const admission = schema.safeParse(proof.body);
     if (admission.success && admission.data.serverId === verified.binding.serverIdentityId) {
         const transport = getActionSpec(root).serverTransport;
@@ -4088,6 +4080,28 @@ export function isDeploymentNativeHttpPurpose(verified: Pick<VerifiedExternalAct
             && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, proof.body));
     }
     return readDeploymentNativeTransition(verified.binding, verified.effectActionId, proof) !== null;
+}
+
+/** Authorize the private Own Server review under its original signed root. */
+async function readDeploymentNativeReviewHttpPurpose(verified: Pick<VerifiedExternalActionExecutionRequest, 'binding' | 'effectActionId'>,
+    proof: ExternalActionExecutionRequestProof): Promise<boolean | null> {
+    if (proof.deploymentChildExecution || proof.method.toUpperCase() !== 'POST'
+        || !/^\/v1\/deployments\/environments\/[^/?#]+\/secret-launch-admission$/u.test(proof.path)) return null;
+    const { binding, effectActionId } = verified;
+    const operation = deploymentOperationForRootActionV1(binding.actionId, binding.deploymentPreparationAdmission);
+    if (!operation) return null;
+    const review = EnvironmentSecretLaunchAdmissionInputV1Schema.safeParse(proof.body);
+    if (!review.success || review.data.materialization.kind !== 'review') return null;
+    if (effectActionId !== binding.actionId || review.data.serverId !== binding.serverIdentityId
+        || review.data.machineId !== binding.machineId || review.data.installationId !== binding.installationId
+        || proof.path !== `/v1/deployments/environments/${encodeURIComponent(review.data.environmentId)}/secret-launch-admission`
+        || proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, review.data)) return false;
+    // Native roots carry their minted candidate. Create and Template can only
+    // project it once their already-admitted Environment has been allocated.
+    const candidate = binding.deploymentCandidatePublication
+        ?? (operation === 'deploy' ? (await readAdmittedDeploymentCandidatePublicationInTx(db, binding))?.scope : undefined);
+    return candidate !== undefined && review.data.environmentId === candidate.environmentId
+        && review.data.materialization.contentArtifactId === candidate.contentArtifactId;
 }
 
 /** A signed root spends its declared operation and required preparation reads. */
@@ -5021,6 +5035,7 @@ export async function verifyExternalActionDomainExecutionRequest(
             environment: isAccountActionHttpOperation('deployments.environments.get', proof),
         }, domainContentRead ? { artifactId: domainContentRead.artifactId,
             environmentId: verified.acceptedDeploymentReceipt?.environmentId } : undefined);
+    const nativeReview = await readDeploymentNativeReviewHttpPurpose(verified, proof);
     let subtreeObservationHttpPurpose: boolean | null;
     let accountHttpPurpose: boolean | null;
     let accountHttpRefusal: ExternalActionAuthorizationRefusalPhase | undefined;
@@ -5078,6 +5093,8 @@ export async function verifyExternalActionDomainExecutionRequest(
     } else if (verified.deploymentDomainPurpose) {
         // The Domain purpose owner admitted these signed bytes; its accepted
         // capture (or prepared-content CAS owner) retains the job relationship.
+    } else if (nativeReview !== null) {
+        if (!nativeReview) return refuse('verification_purpose');
     } else if (reviewedCandidateArtifact) {
         deploymentChildArtifactRead = { content: reviewedCandidateArtifact, requesterAccountId: verified.binding.accountId };
     } else if (nativePublication) {
