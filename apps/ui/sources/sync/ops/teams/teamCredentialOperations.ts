@@ -171,6 +171,7 @@ export function getTeamCredentialResource(params: Readonly<{
 export function listEntitledTeamCredentialResources(params: Readonly<{
     scope: ServerAccountScope;
     address: TeamAddress;
+    resourceId?: string;
     application?: ProviderBrokerApplicationBindingV1;
     executionMachineId?: string;
     signal?: AbortSignal;
@@ -179,7 +180,8 @@ export function listEntitledTeamCredentialResources(params: Readonly<{
     return runTeamAction({
         scope: params.scope,
         actionId: 'teams.credentials.entitled.list',
-        input: { teamId: params.address.teamId, ...(params.application ? { application: params.application } : {}),
+        input: { teamId: params.address.teamId, ...(params.resourceId ? { resourceId: params.resourceId } : {}),
+            ...(params.application ? { application: params.application } : {}),
             ...(params.executionMachineId ? { executionMachineId: params.executionMachineId } : {}),
             ...(params.cursor ? { cursor: params.cursor } : {}) },
         parse: value => TeamCredentialResourceEntitledPageV1Schema.parse(value),
@@ -191,6 +193,7 @@ export function listEntitledTeamCredentialResources(params: Readonly<{
 export function discoverEntitledTeamCredentialResources(params: Readonly<{
     scope: ServerAccountScope;
     teamIds: readonly string[];
+    resourceIds?: readonly string[];
     application?: ProviderBrokerApplicationBindingV1;
     applications?: readonly ProviderBrokerApplicationBindingV1[];
     executionMachineId?: string;
@@ -201,7 +204,8 @@ export function discoverEntitledTeamCredentialResources(params: Readonly<{
     return runTeamAction({
         scope: params.scope,
         actionId: 'teams.credentials.entitled.list',
-        input: { teamIds: params.teamIds, ...(params.application ? { application: params.application } : {}),
+        input: { teamIds: params.teamIds, ...(params.resourceIds ? { resourceIds: params.resourceIds } : {}),
+            ...(params.application ? { application: params.application } : {}),
             ...(params.applications ? { applications: params.applications } : {}),
             ...(params.executionMachineId ? { executionMachineId: params.executionMachineId } : {}),
             ...(params.cursor ? { cursor: params.cursor } : {}) },

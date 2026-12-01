@@ -36,14 +36,15 @@ afterAll(() => network.dispose());
 
 it.each([
   { deliveryMode: 'brokered', resourceId: 'resource-1', teamId: 'team-1', revision: 2, ready: true },
+  { deliveryMode: 'brokered', resourceId: 'resource-1', teamId: 'team-1', revision: 2, ready: true, extraFailedTeam: 'other-team' },
   { deliveryMode: 'brokered', resourceId: 'resource-1', teamId: 'team-1', revision: 4, ready: true },
   { deliveryMode: 'direct', resourceId: 'resource-1', teamId: 'team-1', revision: 4, ready: true },
   { deliveryMode: 'brokered', resourceId: 'other-resource', teamId: 'team-1', revision: 4, ready: false },
   { deliveryMode: 'brokered', resourceId: 'resource-1', teamId: 'other-team', revision: 4, ready: false },
   { deliveryMode: 'vendor-native', resourceId: 'resource-1', teamId: 'team-1', revision: 4, ready: false },
-] as const)('projects retained Team model readiness from the accepted $deliveryMode $teamId/$resourceId revision $revision', async ({
-  deliveryMode, resourceId, teamId, revision, ready,
-}) => {
+] as const)('projects retained Team model readiness from the accepted $deliveryMode $teamId/$resourceId revision $revision (extra failure $extraFailedTeam)', async (testCase) => {
+  const { deliveryMode, resourceId, teamId, revision, ready } = testCase;
+  const extraFailedTeam = 'extraFailedTeam' in testCase ? testCase.extraFailedTeam : null;
   const serverUrl = 'https://team-model-status.test';
   const serverId = await homes.addHome({ name: 'Team route', serverUrl, accountId: 'alice', currentAccount: true });
   const machineId = 'team-model-machine';
@@ -75,7 +76,7 @@ it.each([
   } });
   const response = createPlainSessionByIdResponseFixture(session);
   homes.answer(serverId, `/v2/sessions/${session.id}`, { body: { session: { ...response.session,
-    acceptedTeamCredentialBinding: accepted, effectiveAccess: { ...response.session.effectiveAccess!, primaryTeamId: 'team-1' },
+    acceptedTeamCredentialBinding: accepted, effectiveAccess: { ...response.session.effectiveAccess!, primaryTeamId: extraFailedTeam ?? 'team-1' },
   } } });
   const provider = { pluginId: 'happier.provider.muse', localId: 'muse' };
   const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
@@ -92,9 +93,12 @@ it.each([
       application: { agentTargetKey, implementationIdentity: provider, endpointTemplateId: 'responses', protocol: 'openai-responses' },
     }],
   });
-  const entitledRequest = bindHomeDomainActionHttpRequestV1('teams.credentials.entitled.list', { teamId });
+  const entitledRequest = bindHomeDomainActionHttpRequestV1('teams.credentials.entitled.list', { teamIds: ['team-1'], resourceIds: ['resource-1'] });
   homes.answer(serverId, `${entitledRequest.method} ${entitledRequest.path}`, { select: input => ({
-    body: { resources: input && typeof input === 'object' && 'teamId' in input && input.teamId === teamId ? [resource] : [], nextCursor: null },
+    body: { resources: input && typeof input === 'object' && 'teamIds' in input && Array.isArray(input.teamIds)
+      && input.teamIds.includes(teamId) && 'resourceIds' in input && Array.isArray(input.resourceIds)
+      && input.resourceIds.includes(resourceId) ? [resource] : [], nextCursor: null,
+      failures: extraFailedTeam ? [{ teamId: extraFailedTeam, error: 'forbidden' }] : [] },
   }) });
   const result = await createDefaultActionExecutor().execute('session.status.get', { sessionId: session.id, readiness: true },
     { surface: 'ui', serverId, expectedAccountId: 'alice' });
@@ -103,6 +107,10 @@ it.each([
     status: ready ? 'ready' : 'unknown', cause: ready ? null : 'credential',
     credential: { kind: 'team', teamId: 'team-1', resourceId: 'resource-1', readiness: ready ? { kind: 'available' } : null },
   } } });
+  expect(homes.requests.filter(request => request.path === entitledRequest.path).map(request => request.input)).toEqual([
+    expect.objectContaining({ teamIds: [...new Set(['team-1', teamId, ...(extraFailedTeam ? [extraFailedTeam] : [])])],
+      resourceIds: [...new Set(['resource-1', resourceId])] }),
+  ]);
 });
 
 it('keeps supported, native unsupported and unknown compact evidence distinct in the public status Action', async () => {

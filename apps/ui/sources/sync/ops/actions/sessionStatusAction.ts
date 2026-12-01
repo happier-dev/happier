@@ -23,7 +23,7 @@ import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDa
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
 import { CONNECTED_ACCOUNT_PURPOSE_DECLARATION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { readAdmittedConnectedAccountCatalogInContext } from '@/sync/api/account/apiConnectedAccountCatalog';
-import { listEntitledTeamCredentialResources } from '@/sync/ops/teams/teamCredentialOperations';
+import { discoverEntitledTeamCredentialResources, listEntitledTeamCredentialResources } from '@/sync/ops/teams/teamCredentialOperations';
 import { buildSessionReadinessViewModel } from '@/components/sessions/model/sessionReadinessViewModel';
 import { findCurrentTeamCredentialProviderModel } from '@/components/sessions/teamCredentials/teamCredentialProviderModelCurrentness';
 import { resolveSessionModelSelectionDisposition } from '@/sync/domains/models/resolveSessionModelSelectionDisposition';
@@ -203,19 +203,42 @@ export async function readUiSessionStatus(
       ]);
       const resources: TeamCredentialResourceCatalogEntryV1[] = [];
       let resourcesCurrent = candidateTeamIds.size > 0;
-      for (const teamId of candidateTeamIds) {
-        let cursor: string | null = null;
+      if (candidateTeamIds.size > 0 && resourceIds.size > 0) {
+        const requestedTeamIds = [...candidateTeamIds];
+        const requestedResourceIds = [...resourceIds];
+        const missing = new Set(resourceIds);
+        const resourcesByTeam = new Map<string, TeamCredentialResourceCatalogEntryV1[]>();
+        const failedTeams = new Set<string>();
+        let cursor: string | undefined;
         try {
           do {
-            const outcome = await listEntitledTeamCredentialResources({ scope: account.accountLifetime.scope,
-              address: { serverId: account.serverId, teamId }, cursor, ...(signal ? { signal } : {}) });
+            const outcome = await discoverEntitledTeamCredentialResources({ scope: account.accountLifetime.scope,
+              teamIds: requestedTeamIds, resourceIds: requestedResourceIds, cursor, signal,
+              shouldContinue: account.accountLifetime.isCurrent });
             account.assertCurrent();
             if (outcome.kind !== 'succeeded') { resourcesCurrent = false; break; }
-            resources.push(...outcome.value.resources.filter(resource => resourceIds.has(resource.id)));
-            cursor = outcome.value.nextCursor;
-          } while (cursor && ![...resourceIds].every(resourceId => resources.some(resource => resource.id === resourceId)));
+            for (const { teamId } of outcome.value.failures) failedTeams.add(teamId);
+            for (const resource of outcome.value.resources) {
+              if (!resourceIds.has(resource.id) || !candidateTeamIds.has(resource.teamId)) continue;
+              const teamResources = resourcesByTeam.get(resource.teamId) ?? [];
+              teamResources.push(resource);
+              resourcesByTeam.set(resource.teamId, teamResources);
+              missing.delete(resource.id);
+            }
+            cursor = outcome.value.nextCursor ?? undefined;
+          } while (cursor && missing.size > 0);
         } catch { signal?.throwIfAborted(); resourcesCurrent = false; }
-        if (resourceIds.size > 0 && [...resourceIds].every(resourceId => resources.some(resource => resource.id === resourceId))) break;
+        // Preserve the established candidate order. A failure from a later Team
+        // cannot change readiness once the earlier Teams have supplied every binding.
+        const unresolved = new Set(resourceIds);
+        for (const teamId of requestedTeamIds) {
+          if (failedTeams.has(teamId)) resourcesCurrent = false;
+          for (const resource of resourcesByTeam.get(teamId) ?? []) {
+            resources.push(resource);
+            unresolved.delete(resource.id);
+          }
+          if (unresolved.size === 0) break;
+        }
       }
       const routeResources: TeamCredentialResourceCatalogEntryV1[] = [];
       if (teamRoute && !acceptedRouteBinding) {
@@ -227,20 +250,22 @@ export async function readUiSessionStatus(
         });
         const applications = requirements ? projectAgentProviderBrokerApplications({ providers,
           agentTargetKey: teamRoute.agentTargetKey, acceptedProtocols: requirements.acceptsProtocols }) : [];
-        await Promise.all(applications.map(async application => {
-          let cursor: string | null = null;
+        if (applications.length > 0) {
+          const route = teamRoute;
+          let cursor: string | undefined;
           try {
             do {
-              const outcome = await listEntitledTeamCredentialResources({ scope: account.accountLifetime.scope,
-                address: { serverId: account.serverId, teamId: teamRoute!.teamId }, application, cursor,
-                ...(signal ? { signal } : {}) });
+              const outcome = await discoverEntitledTeamCredentialResources({ scope: account.accountLifetime.scope,
+                teamIds: [route.teamId], resourceIds: [route.resourceId], applications, cursor, signal,
+                shouldContinue: account.accountLifetime.isCurrent });
               account.assertCurrent();
-              if (outcome.kind !== 'succeeded') return;
-              routeResources.push(...outcome.value.resources.filter(resource => resource.id === teamRoute!.resourceId));
-              cursor = outcome.value.nextCursor;
-            } while (cursor && !routeResources.some(resource => findCurrentTeamCredentialProviderModel(resource, teamRoute!) !== null));
+              if (outcome.kind !== 'succeeded') break;
+              routeResources.push(...(outcome.value.applicationPages ?? []).flatMap(page =>
+                page.resources.filter(resource => resource.id === route.resourceId && resource.teamId === route.teamId)));
+              cursor = outcome.value.nextCursor ?? undefined;
+            } while (cursor && !routeResources.some(resource => findCurrentTeamCredentialProviderModel(resource, route) !== null));
           } catch { signal?.throwIfAborted(); }
-        }));
+        }
       }
       if (!teamRoute && !acceptedTeamProviderBinding && !disposition?.proposedSelectionV2 && disposition?.contextSelection) {
         const inferredRoutes = resources.flatMap(resource => relevantTeamBindings.flatMap(({ binding }) => (
@@ -329,7 +354,7 @@ export async function readUiSessionStatus(
           let cursor: string | null = null;
           do {
             const outcome = await listEntitledTeamCredentialResources({ scope: account.accountLifetime.scope,
-              address: { serverId: account.serverId, teamId: team.teamId }, cursor, signal });
+              address: { serverId: account.serverId, teamId: team.teamId }, resourceId: team.selection.resourceId, cursor, signal });
             account.assertCurrent();
             if (outcome.kind !== 'succeeded') break;
             resource = outcome.value.resources.find(candidate => candidate.id === team.selection.resourceId) ?? null;
