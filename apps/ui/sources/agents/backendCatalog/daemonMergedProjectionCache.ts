@@ -171,6 +171,19 @@ type ProjectionSummarySubscription = Readonly<{
 }>;
 export const PROJECTION_SUMMARY_SUBSCRIPTIONS = new Map<string, ProjectionSummarySubscription>();
 
+const projectionPublicationListeners = new Set<(key: string) => void>();
+
+/** Discover published Machine answers without subscribing to each unqueried Machine's revisions. */
+export function subscribeDaemonMergedProjectionPublications(listener: (key: string) => void): () => void {
+    projectionPublicationListeners.add(listener);
+    return () => { projectionPublicationListeners.delete(listener); };
+}
+
+export function notifyDaemonMergedProjectionPublication(key: string): void {
+    PROJECTION_SUMMARY_SUBSCRIPTIONS.get(key)?.notify();
+    for (const listener of projectionPublicationListeners) listener(key);
+}
+
 export type DaemonMergedProjectionSummary = Readonly<{
     inputs: (Pick<DaemonMergedProjectionInputs, 'mergedBackendProjectionById' | 'mergedProviderProjectionById'> & Readonly<{
         agentDeclarationsById: PluginProjectionV2['agentsById'] | null;

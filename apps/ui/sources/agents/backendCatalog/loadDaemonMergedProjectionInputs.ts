@@ -48,6 +48,7 @@ import {
     daemonProjectionSectionList,
     discardEmptySectionPool,
     evictAnswersOnHomeAccountRetirement,
+    notifyDaemonMergedProjectionPublication,
     normalizeKeyPart,
     publishProjectionSummaries,
     releaseProjectionSections,
@@ -541,7 +542,7 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
                 && current.deferredHydrationRejection === published.deferredHydrationRejection && sameCoverage;
             // Freshness and held bytes renew above; unchanged published facts
             // do not wake every passive reader of this Machine.
-            if (!sameReadyFacts) PROJECTION_SUMMARY_SUBSCRIPTIONS.get(cacheKey)?.notify();
+            if (!sameReadyFacts) notifyDaemonMergedProjectionPublication(cacheKey);
         }
         return published;
     };

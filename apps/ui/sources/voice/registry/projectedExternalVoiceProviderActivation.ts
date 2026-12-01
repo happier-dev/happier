@@ -352,7 +352,10 @@ export function createProjectedExternalVoiceProviderDerivedScopeFactory(input: R
   const resolveContributedAction = input.resolveContributedAction
     ?? createPluginUiProjectedActionResolver(input.actionProjection?.actionsById);
   return ({ target, registrationScope }) => {
-    if (!readCurrent(input)) {
+    // The complete-set composition can retain this exact registration
+    // while AppShell replaces its catalog publication. The registration
+    // owns the activation lifetime once claimed.
+    if (!registrationScope.isCurrent()) {
       throw new Error('projected_external_voice_provider_scope_stale');
     }
     return createVoiceDerivedScope({

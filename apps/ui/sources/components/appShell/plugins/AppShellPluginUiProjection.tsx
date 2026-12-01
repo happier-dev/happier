@@ -38,6 +38,7 @@ import {
     resolvePluginUiClientExecutablePlatform,
     resolvePluginUiProjectionPlatform,
     usePluginUiProjectionCurrentness,
+    usePluginUiProjectionObservers,
     type PluginUiProjectionCurrentness,
     type PluginUiProjectionPhase,
 } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
@@ -547,6 +548,12 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
         registrySourcesPending, registrySourcesPendingTargets, pluginBrowserProjection, voiceCurrentness,
     } = derived;
     const publishMachineProjectionCurrentness = projectionPublication.publishMachineCurrentness;
+    const { attached: machineProjectionReaders, coldReports } = usePluginUiProjectionObservers(activeServer.serverId, projectionTargets);
+    React.useLayoutEffect(() => {
+        for (const report of coldReports) {
+            if (report.machineId) publishMachineProjectionCurrentness(report.machineId, accountLifetime, report);
+        }
+    }, [accountLifetime, coldReports, publishMachineProjectionCurrentness]);
     const publishPluginExecutionOrigin = React.useCallback((
         pluginId: string, reportLifetime: ActiveServerAccountScopeLifetime | null,
         origin: PluginMachineExecutionOriginV1 | null, selectableOrigins: readonly PluginMachineExecutionOriginV1[],
@@ -924,7 +931,7 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
     }), [accountCensusPending, accountLifetime, getVoiceProviderActivation, clientExecutableActivation, connectedAccountProjectionRevision, connectedAccountProjectionState, hasEstablishingMembers, interactionEnabled, phase, platform, pluginBrowserProjection, pluginUiProjection, mountedActionProjections, projectionUnion.machineId, registrySourcesPending, registrySourcesPendingTargets, projectionUnion.serverId, reloadClientExecutables, reloadConnectedAccountProjection, unavailableReasonCode]);
     return (
         <AppShellPluginUiProjectionValueProvider value={value} declarationReady={declarationReady} publication={projectionPublication}>
-            {projectionTargets.map((projectionTarget) => (
+            {machineProjectionReaders.map((projectionTarget) => (
                 <AppShellPluginUiMachineProjection
                     key={`${currentAccountLifetimeKey}:${projectionTarget.serverId ?? 'default'}:${projectionTarget.machineId}`}
                     machineId={projectionTarget.machineId}
@@ -1009,10 +1016,8 @@ function AppShellPluginSurfaceNavigationOwners(): null {
  *
  * Per-machine currentness — reconnect epochs, daemon state versions, projection
  * invalidation revisions and executable authority — stays owned by
- * `usePluginUiProjectionCurrentness`. A union across N machines needs N of those
- * subscriptions and React has no way to call a hook per member, so each member
- * is one renderless child. This adds no second currentness owner, no polling and
- * no parallel registry: it is the hook, once per machine.
+ * `usePluginUiProjectionCurrentness`. A Machine attaches this reader once
+ * its projection answer or retained model can affect the union.
  */
 const AppShellPluginUiMachineProjection = React.memo(function AppShellPluginUiMachineProjection(props: Readonly<{
     machineId: string;

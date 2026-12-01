@@ -244,10 +244,22 @@ export function readPluginUiProjectionAdmissionSnapshot(input: Readonly<{
     target?: PluginUiTargetedContributionsV1['target'];
 }>): PluginUiProjectionModel | null {
     if (!input.scope) return null;
-    const entry = loadPluginUiProjectionWarmCacheEntries(
+    const entries = loadPluginUiProjectionWarmCacheEntries(
         input.scope.serverId,
         input.scope.accountId,
-    )[input.targetKey];
+    );
+    return readPluginUiProjectionAdmissionEntry(entries[input.targetKey], input);
+}
+
+/** Reuse the admission check while discovering retained models across one Account's fleet. */
+export function readPluginUiProjectionAdmissionEntry(
+    entry: PluginUiProjectionCacheEntryV1 | undefined,
+    input: Readonly<{
+        machineId: string;
+        platform?: PluginUiPlatformV1;
+        target?: PluginUiTargetedContributionsV1['target'];
+    }>,
+): PluginUiProjectionModel | null {
     if (!entry || entry.machineId !== input.machineId) return null;
     if (input.target) {
         const retained = entry.targetedContributionsByPluginId?.[input.target.pluginId];

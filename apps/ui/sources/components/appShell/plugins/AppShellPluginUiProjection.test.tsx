@@ -3071,6 +3071,39 @@ describe('AppShellPluginUiProjectionProvider', () => {
         });
     });
 
+    it('does not mount a projection reader for every Machine on idle shell startup', async () => {
+        const activeAt = Date.now();
+        storageState.machines = Array.from({ length: 326 }, (_, index) => ({
+            id: `machine-idle-${index}`, active: true, activeAt, metadata: { host: `idle-${index}` },
+        }));
+        const machineId = storageState.machines[0]!.id;
+        const pluginId = 'acme.one-live-projection';
+        projectionDescribeSpy.mockImplementation(async () => ({
+            supported: true,
+            projection: projectionWithConnectedAccount({ serviceId: 'bitbucket', pluginId }),
+        }));
+        const reads = vi.spyOn(projectionCurrentness, 'usePluginUiProjectionCurrentness');
+        onTestFinished(() => reads.mockRestore());
+        const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
+        const screen = await renderScreen(<AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>);
+        await flushHookEffects({ cycles: 5 });
+
+        const passiveMachines = () => [...new Set(reads.mock.calls
+            .flatMap(([input]) => input.load === false && input.machineId ? [input.machineId] : []))];
+        expect(projectionDescribeSpy).not.toHaveBeenCalled();
+        expect(passiveMachines(), 'Machine projection readers mounted during idle startup').toEqual([]);
+
+        function MachineDemand() {
+            projectionCurrentness.usePluginUiProjectionCurrentness({ machineId, serverId: storageState.activeServer.serverId });
+            return null;
+        }
+        await screen.update(<AppShellPluginUiProjectionProvider><ProjectionProbe /><MachineDemand /></AppShellPluginUiProjectionProvider>);
+        await flushHookEffects({ cycles: 6 });
+        expect(getProjectedEntry(pluginId)).toMatchObject({ supportsToken: true });
+        expect(projectionDescribeSpy).toHaveBeenCalledTimes(1);
+        expect(passiveMachines()).toEqual([machineId]);
+    });
+
     it('does not render unchanged machine owners when the app shell rerenders, but still refreshes invalidated projections', async () => {
         storageState.machines = [
             { id: 'machine-a', active: true, activeAt: Date.now(), metadata: { host: 'a' } },
