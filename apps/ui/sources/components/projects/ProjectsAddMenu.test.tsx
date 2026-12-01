@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import type { ProjectsTreeProject } from './projectsTreeRows';
+import { readPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -38,6 +39,31 @@ afterEach(() => {
 // Source graph loading belongs to suite setup, outside the interaction deadline.
 const { ProjectsAddMenu } = await import('./ProjectsAddMenu');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+
+describe('Projects column create action', () => {
+  it('opens the same add menu from contextual New and releases it on unmount', async () => {
+    const screen = await renderScreen(
+      <ProjectsAddMenu testID="column-add" machines={[]} onAdd={async () => {}} onClone={() => {}} />,
+    );
+    expect(readPageCreateAction()?.testID).toBe('column-add');
+    await act(async () => {
+      readPageCreateAction()!.onPress();
+      // DropdownMenu defers opening until the trigger interaction settles.
+      await new Promise(resolve => setTimeout(resolve, 50));
+    });
+    expect(screen.findAllByType(DropdownMenu)[0]!.props.open).toBe(true);
+    // A page supplies its own trigger and claim through MainScreenHeader.
+    await screen.update(
+      <ProjectsAddMenu testID="column-add" machines={[]} onAdd={async () => {}} onClone={() => {}}
+        renderTrigger={() => null} />,
+    );
+    expect(readPageCreateAction()).toBeNull();
+    await screen.update(<ProjectsAddMenu testID="column-add" machines={[]} onAdd={async () => {}} />);
+    expect(readPageCreateAction()).toBeNull();
+    await screen.unmount();
+    expect(readPageCreateAction()).toBeNull();
+  });
+});
 
 const sessionFolder = (key: string, name: string): ProjectsTreeProject => ({
   key,

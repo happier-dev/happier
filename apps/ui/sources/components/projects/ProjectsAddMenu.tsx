@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
@@ -140,10 +141,18 @@ export const ProjectsAddMenu = React.memo(function ProjectsAddMenu(props: Readon
             if (source?.repository) sources?.onOpen(source);
         }
     }, [fromSessions, onAdd, onClone, onNewApp, router, selectRemote, sourceById, sources]);
-    if (!full && machines.length === 0) return null;
     const soleMachine = !full && machines.length === 1 ? machines[0]! : null;
+    const triggerPress = React.useRef<(() => void) | null>(null);
+    // Custom page triggers already lend their action through MainScreenHeader. The column's
+    // own "+" lends its exact menu/folder callback here, where that control is rendered.
+    usePublishPageCreateAction(!props.renderTrigger && (full || machines.length > 0) ? {
+        label: t('projects.actions.addProject'), testID: props.testID,
+        onPress: () => triggerPress.current?.(),
+    } : null);
+    if (!full && machines.length === 0) return null;
     const renderTrigger = (toggle: () => void) => {
         const press = soleMachine ? () => { void onAdd(soleMachine.id); } : toggle;
+        triggerPress.current = press;
         return props.renderTrigger ? props.renderTrigger(press) : (
             <IconButton
                 testID={props.testID}
