@@ -10819,6 +10819,7 @@ class Sync {
                         ? resolveAccountScopedCryptoMaterialFromCredentials(credentials) : null, randomBytes: getRandomBytes }),
                 isCurrent,
                 apply: (...args) => storage.getState().applyProjectAccountRowsForScope(scope, ...args),
+                onCensusRevalidated: () => storage.getState().confirmProjectAccountRowsCensusForScope(scope),
                 onRefreshFailure,
                 // Optional recency is attached by the memory owner when it is available.
                 // Its failure must not stop the independent structural census.

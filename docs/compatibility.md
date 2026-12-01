@@ -16429,7 +16429,8 @@ from the ETag of a previous successful full list for that Account and selection.
 A match returns a bodyless 204. A Home that rejects the field with
 `invalid-params` is retried with the same selection and the validator omitted.
 Requests that omit a validator get the existing full response on either route.
-Cold starts and retired Account scopes take full censuses.
+Cold starts and retired Account scopes take full censuses. A bodyless match
+confirms the applied Project rows as ready without reopening their content.
 
 ## Compact revoked Machine census rows (unreleased 0.3)
 

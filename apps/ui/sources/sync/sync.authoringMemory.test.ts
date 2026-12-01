@@ -148,19 +148,23 @@ describe('Sync authoring-memory runtime', () => {
         await storage.getState().activateSettingsScope(scope);
         storage.setState({ profileScope: scope, projectAccountRows: null });
         const ref = { id: 'accepted', serverId: scope.serverId, machineId: 'm1', rootPath: '/repo', createdAtMs: 1 };
+        const validator = 'W/"project-rows-v1-' + 'a'.repeat(64) + '"';
         let rowStatus = 200;
         let mode: 'plain' | 'e2ee' = 'plain';
         let pendingRows: ReturnType<typeof createDeferred<Response>> | null = null;
-        network.request.mockImplementation(async path => {
+        network.request.mockImplementation(async (path, init) => {
             if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 1 });
             if (path === '/v1/account/authoring-memory') return Response.json({ rows: [{
                 key: buildProjectLastOpenedMemoryKeyV1({ serverId: scope.serverId, projectKey: ref.id }),
                 revision: 1, content: { t: 'plain', v: 42 },
             }] });
             if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
-            if (path === '/v1/account/project-rows/list' && pendingRows) return pendingRows.promise;
+            if (path === '/v1/account/project-rows/list' && pendingRows) {
+                expect(JSON.parse(String(init?.body))).toMatchObject({ validator });
+                return pendingRows.promise;
+            }
             if (path === '/v1/account/project-rows/list') return rowStatus === 200
-                ? Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: [ref] }))
+                ? Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: [ref] }), { headers: { ETag: validator } })
                 : Response.json({}, { status: rowStatus });
             throw new Error(`Unexpected Project admission request: ${path}`);
         });
@@ -173,12 +177,14 @@ describe('Sync authoring-memory runtime', () => {
         await vi.waitFor(() => expect(storage.getState().projectAccountRows?.status).toBe('loading'));
         expect(storage.getState().projectAccountRows?.workspaceRefs).toBe(admitted);
         expect(storage.getState().projectAccountRows?.coverage).toBe('complete');
-        pendingRows.resolve(Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: [ref] })));
+        clock.mockReturnValue(1_500);
+        pendingRows.resolve(new Response(null, { status: 204 }));
         pendingRows = null;
         await refreshing;
         expect(storage.getState().projectAccountRows?.status).toBe('ready');
         const refreshed = storage.getState().projectAccountRows?.workspaceRefs;
-        expect(storage.getState().projectAccountRows?.lastReadyAtMs).toBe(1_000);
+        expect(refreshed).toBe(admitted);
+        expect(storage.getState().projectAccountRows?.lastReadyAtMs).toBe(1_500);
         clock.mockReturnValue(2_000);
         rowStatus = 503;
         await expect(sync.refreshProjectAccountRows()).rejects.toThrow();
@@ -190,7 +196,7 @@ describe('Sync authoring-memory runtime', () => {
         await sync.applyAuthoringMemoryDelta({});
         await vi.waitFor(() => expect(storage.getState().projectAccountRows?.workspaceRefs).toEqual([{ ...ref, lastOpenedAtMs: 42 }]));
         expect(rowReads()).toBe(readsBeforeRecency);
-        expect(storage.getState().projectAccountRows).toMatchObject({ status: 'error', coverage: 'complete', lastReadyAtMs: 1_000 });
+        expect(storage.getState().projectAccountRows).toMatchObject({ status: 'error', coverage: 'complete', lastReadyAtMs: 1_500 });
         clock.mockReturnValue(4_000);
         rowStatus = 200;
         await sync.refreshProjectAccountRows();

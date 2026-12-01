@@ -37,6 +37,7 @@ function isOrganizationPayload(payload: ProjectAccountRowPayloadV1): payload is 
 export function createProjectAccountRowsSync(options: Readonly<{
     scope: ServerAccountScope; transport: ProjectAccountRowsTransport; cipher: ProjectAccountRowCipherV1;
     isCurrent(): boolean; apply(snapshot: ProjectAccountRowsSnapshot, source: 'census' | 'projection', materialization?: ProjectAccountRowsMaterialization): void;
+    onCensusRevalidated?(): void;
     onRefreshFailure?(error: unknown): void;
     readRecency?(ref: WorkspaceRefV1): number | undefined;
     writeRecency?(ref: WorkspaceRefV1, timestamp: number): Promise<void>;
@@ -129,6 +130,7 @@ export function createProjectAccountRowsSync(options: Readonly<{
             const result = await options.transport.list({ signal, validator: censusValidator });
             assertCurrent(); signal?.throwIfAborted();
             if (result.status === 'not-modified' && held && censusValidator) {
+                options.onCensusRevalidated?.();
                 notifyMaterialization();
                 return held;
             }

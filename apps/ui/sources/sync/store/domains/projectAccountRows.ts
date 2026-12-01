@@ -16,6 +16,7 @@ export type ProjectAccountRowsDomain = {
     pinnedWorkspaceRefIds: readonly string[];
     activateProjectAccountRowsScope(scope: ServerAccountScope): void;
     applyProjectAccountRowsForScope(scope: ServerAccountScope, snapshot: ProjectAccountRowsSnapshot, source?: 'census' | 'projection', materialization?: ProjectAccountRowsMaterialization): void;
+    confirmProjectAccountRowsCensusForScope(scope: ServerAccountScope): void;
     setProjectAccountRowsStatusForScope(scope: ServerAccountScope, status: ProjectAccountRowsStatus): void;
     clearProjectAccountRowsScope(): void;
 };
@@ -188,6 +189,12 @@ export function createProjectAccountRowsDomain<S extends ProjectAccountRowsDomai
             return { projectAccountRows: { ...incoming, scope: previous.scope, status, coverage, workspaceRefs, sessionProjectKeyResolver, workerCopyStatusRevisions,
                 relationships, organizations, revisionsByPhysicalKey, authoringSessionsByPhysicalKey,
                 lastReadyAtMs: source === 'projection' ? previous.lastReadyAtMs : Date.now() }, pinnedWorkspaceRefIds } as Partial<S>;
+        }),
+        confirmProjectAccountRowsCensusForScope: scope => set(state => {
+            const previous = state.projectAccountRows;
+            if (!previous || previous.status === 'ready' || previous.coverage !== 'complete'
+                || !areServerAccountScopesEqual(previous.scope, scope)) return state;
+            return { projectAccountRows: { ...previous, status: 'ready', lastReadyAtMs: Date.now() } } as Partial<S>;
         }),
         setProjectAccountRowsStatusForScope: (scope, status) => set(state => !areServerAccountScopesEqual(state.projectAccountRows?.scope, scope)
             || state.projectAccountRows?.status === status ? state : { projectAccountRows: { ...state.projectAccountRows!, status } } as Partial<S>),
