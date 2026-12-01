@@ -871,6 +871,8 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     }
                 }
                 items.push({ environment, title: label.title, projectSourceName,
+                    ...(opened.ok && !environment.runtimeTargetLinkId && !runtimeTargetLink && opened.content.intendedPlatform
+                        ? { intendedPlatform: opened.content.intendedPlatform } : {}),
                     ...(opened.ok ? { backupConfigured: opened.content.backup !== undefined
                         && !('notNeeded' in opened.content.backup),
                         ...(includeDatabaseMoveCandidates

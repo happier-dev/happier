@@ -216,6 +216,7 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                     : await normalizeStoredComposeDefinitionInput(input.definition);
             const content = DeploymentEnvironmentContentV1Schema.parse({ name: input.name,
                 retainPreviousDeployments: input.retainPreviousDeployments, definition, bindings: [],
+                ...(input.intendedPlatform ? { intendedPlatform: input.intendedPlatform } : {}),
                 ...(telemetry ? { telemetry } : {}),
                 ownServer: preview.nativeTemplate?.serviceExports ? { ...createOwnServerEnvironmentConfigurationV1(),
                     serviceExports: preview.nativeTemplate.serviceExports }

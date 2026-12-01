@@ -1328,6 +1328,9 @@ describe('deployment scoped read transport', () => {
         receiptDetail.content.machineResults = [{ machineId: receiptDetail.content.machines[0]!, installationId: 'installation',
             steps: [], activation: 'pending', health: 'unknown', incumbentStopped: true }];
         const environmentHeader = detail.environment;
+        const intendedPlatform = { pluginId: 'happier.deploy.railway', localId: 'railway' };
+        const unlinked = createDeploymentEnvironmentHeaderV1({ ...environmentHeader, id: 'unlinked',
+            contentArtifactId: 'unlinked-artifact', runtimeTargetLinkId: undefined });
         const targetHeader = detail.targetLinks[0]!.targetLink;
         // Retained custody has no body consumer on the selected Environment page.
         // Leave those Artifacts absent so an accidental body read also fails closed.
@@ -1341,6 +1344,7 @@ describe('deployment scoped read transport', () => {
         const writer = await captureLazyActionAccountContext(serverId);
         try {
             for (const [artifactId, kind, title, content] of [[environmentHeader.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, detail.content.name, detail.content],
+                [unlinked.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, detail.content.name, { ...detail.content, intendedPlatform }],
                 [targetHeader.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, '', detail.targetLinks[0]!.content],
                 [receiptHeader.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, 'Exact revision A', receiptDetail.content],
                 [otherReceipt.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, 'Exact revision B', receiptDetail.content]] as const) {
@@ -1408,6 +1412,13 @@ describe('deployment scoped read transport', () => {
             expect(collection.getSnapshot().value?.items[0]).toHaveProperty('backupConfigured', true);
             expect(history.getSnapshot().value?.items[0]?.title).toBe('aaaaaaa');
         } finally { collection.release(); history.release(); controller.retire(); }
+        homes.answer(serverId, root, { body: { ok: true, items: [unlinked], runtimeTargetLinks: [], nextCursor: null } });
+        const beforeUnlinked = homes.requests.length;
+        expect(await transport.listEnvironments(scope, {}, options)).toMatchObject({ ok: true,
+            value: { items: [{ environment: unlinked, intendedPlatform, runtimeTargetLink: null }] } });
+        expect(homes.requests.slice(beforeUnlinked).filter(request => request.path === '/v1/artifacts/read').map(request => request.input))
+            .toEqual([{ artifactIds: [unlinked.contentArtifactId] }]);
+        homes.answer(serverId, root, { body: { ok: true, items: [environmentHeader], currentDeployments: [receiptHeader], nextCursor: null } });
         // A saved trigger's Environment is named from the list the person can read, even when its detail is refused
         // to them (a view-only Team member; DESIGN-ACCEPT-7 reach note).
         homes.answer(serverId, `${root}/${environmentHeader.id}`, { body: { ok: false, error: 'deployment_content_unavailable' } });

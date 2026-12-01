@@ -227,7 +227,7 @@ export function useDeploymentEnvironmentRowParts(items: readonly EnvironmentItem
   }), [items]);
   const machineNames = useMachineDisplayNamesById(machineIds);
   // A platform Environment says which platform it runs on (lab d4), read once for every row.
-  const anyPlatform = React.useMemo(() => items.some(item => item.runtimeTargetLink?.source.kind === 'plugin'), [items]);
+  const anyPlatform = React.useMemo(() => items.some(item => item.runtimeTargetLink?.source.kind === 'plugin' || item.intendedPlatform), [items]);
   const platformTitle = useDeploymentPlatformTargetTitles(lifetime, anyPlatform);
   const incoming = React.useMemo(() => items.map(item => {
       const { environment, title, currentDeployment, projectSourceName, liveVersionTitle, runtimeTargetLink, liveAddress } = item;
@@ -243,7 +243,9 @@ export function useDeploymentEnvironmentRowParts(items: readonly EnvironmentItem
       // Compose and runtime Machine names belong to native runtime membership, never to its controller.
       const compose = runtimeTargetLink?.targetKind === 'ownServer' ? t('projects.deployments.compose') : null;
       const platform = runtimeTargetLink?.source.kind === 'plugin' ? platformTitle(runtimeTargetLink.source) : null;
-      const where = (platform ?? [machine, compose].filter(Boolean).join(' · ')) || undefined;
+      const intended = item.intendedPlatform ? platformTitle({ contribution: item.intendedPlatform }) : null;
+      const runsOn = platform ?? machine ?? intended;
+      const where = (platform ?? intended ?? [machine, compose].filter(Boolean).join(' · ')) || undefined;
       // While a deploy works, the step it waits on speaks: that step's own glyph, then "Deploying · Build · 48s".
       // A glyph for every step is too fine to read at row size (lab d1 keeps the full strip for wider boxes).
       const working = currentDeployment && (currentDeployment.state === 'queued' || currentDeployment.state === 'running')

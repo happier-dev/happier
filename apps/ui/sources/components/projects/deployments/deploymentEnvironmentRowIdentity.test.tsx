@@ -57,7 +57,10 @@ it('names the runtime platform for healthy releases and previews without present
     { environment: createDeploymentEnvironmentHeaderV1({ id: 'native', controllerMachineId: 'controller' }), title: 'Native',
       runtimeTargetLink: createDeploymentTargetLinkHeaderV1({ targetKind: 'ownServer', machines: ['runtime'],
         members: [{ machineId: 'runtime', installationId: 'runtime-installation', state: 'active' }] }), liveVersionTitle: 'Native release' },
-    { environment: createDeploymentEnvironmentHeaderV1({ id: 'unlinked', controllerMachineId: 'controller' }), title: 'Unlinked' },
+    { environment: createDeploymentEnvironmentHeaderV1({ id: 'unlinked', controllerMachineId: 'controller', runtimeTargetLinkId: undefined }),
+      title: 'Unlinked', intendedPlatform: { pluginId: plugin.manifest.id, localId: 'beta' } },
+    { environment: createDeploymentEnvironmentHeaderV1({ id: 'legacy', controllerMachineId: 'controller', runtimeTargetLinkId: undefined }),
+      title: 'Legacy unlinked' },
   ];
   let rows: RowParts[] = [];
   function Consumer() {

@@ -18,7 +18,6 @@ export async function findWizardEnvironment(lifetime: ServerAccountScopeLifetime
   const scope = { ...lifetime.scope, projectSourceId: choice.projectSourceId };
   const signal = new AbortController().signal;
   let cursor: string | null = null;
-  let unlinked: DeploymentEnvironmentHeaderV1 | null = null;
   let partial = false;
   do {
     const page = await transport.readEnvironmentNames(scope, { cursor: cursor ?? undefined }, { signal });
@@ -36,14 +35,20 @@ export async function findWizardEnvironment(lifetime: ServerAccountScopeLifetime
             && link.source.contribution.localId === choice.platform.targetId
           : link.source.kind === 'host' && link.machines.includes(choice.machineId);
         if (samePlace) return environment;
-      } else if (!environment.runtimeTargetLinkId && environment.controllerMachineId === choice.machineId) {
-        // Create may have settled before Link refused. Open that saved draft so the person can finish linking it.
-        unlinked ??= environment;
+      } else if (choice.platform && !environment.runtimeTargetLinkId && environment.controllerMachineId === choice.machineId) {
+        // Create may have settled before Link refused. Recover the draft only for its intended place.
+        const detail = await transport.readEnvironment(scope, environment.id, { signal });
+        if (!detail.ok) {
+          const { code, retryable, ...failure } = detail.failure;
+          throw new HappyError(code, retryable, { code, ...failure });
+        }
+        const intended = detail.value.content.intendedPlatform;
+        if (intended?.pluginId === choice.platform.pluginId && intended.localId === choice.platform.targetId) return environment;
       }
     }
     partial ||= page.value.coverage === 'partial';
     cursor = page.value.nextCursor;
   } while (cursor !== null);
-  if (!unlinked && partial) throw new HappyError('deployment_content_unavailable', false, { code: 'deployment_content_unavailable' });
-  return unlinked;
+  if (partial) throw new HappyError('deployment_content_unavailable', false, { code: 'deployment_content_unavailable' });
+  return null;
 }

@@ -1340,7 +1340,7 @@ describe('Environment draft Machine Home', () => {
         execute: input => {
           if (typeof input === 'object' && input !== null && 'mode' in input) {
             authored = DeploymentEnvironmentCreateIntentInputV1Schema.parse(input) as Record<string, unknown>;
-            const { mode: _mode, name: _name, definition: _definition, ...selectors } = authored;
+            const { mode: _mode, name: _name, definition: _definition, intendedPlatform: _intended, ...selectors } = authored;
             const preview = DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: {
               ...selectors, controllerMachineId: 'runtime', buildMachineId: 'runtime',
               contentArtifactId: 'host-prepared-content', contentHeaderVersion: 2, contentBodyVersion: 3,
@@ -1533,7 +1533,7 @@ describe('Environment draft Machine Home', () => {
           if (typeof input === 'object' && input !== null && 'mode' in input) {
             previewRequests++;
             const authored = DeploymentEnvironmentCreateIntentInputV1Schema.parse(input) as Record<string, unknown>;
-            const { mode: _mode, name: _name, definition: _definition, ...selectors } = authored;
+            const { mode: _mode, name: _name, definition: _definition, intendedPlatform: _intended, ...selectors } = authored;
             return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: {
               ...selectors, controllerMachineId: 'runtime', buildMachineId: 'runtime',
               contentArtifactId: 'host-prepared-content', contentHeaderVersion: 2, contentBodyVersion: 3,
@@ -1640,9 +1640,10 @@ describe('Environment draft Machine Home', () => {
   async function refusePlatformCreateAfterSave(host: string, failureCause: PlatformRefusalCause,
     check: (screen: PlatformRefusalScreen) => Promise<void>,
     refusal: { code: string; details?: unknown } = { code: 'provider_request_failed' },
-    continuation?: 'approve' | 'decline' | 'occupied' | 'existing' | 'unlinked' | 'otherPlace' | 'provisioned') {
+    continuation?: 'approve' | 'decline' | 'occupied' | 'existing' | 'unlinked' | 'otherPlace' | 'unlinkedOtherPlace' | 'unlinkedUnknownPlace' | 'provisioned') {
     const checkout = continuation === 'approve' || continuation === 'decline' || continuation === 'occupied' ? continuation : undefined;
-    const repeat = continuation === 'existing' || continuation === 'unlinked' || continuation === 'otherPlace' ? continuation : undefined;
+    const repeat = continuation === 'existing' || continuation === 'unlinked' || continuation === 'otherPlace'
+      || continuation === 'unlinkedOtherPlace' || continuation === 'unlinkedUnknownPlace' ? continuation : undefined;
     const provisioned = continuation === 'provisioned';
     const serverId = await homes.addHome({ name: 'Project', serverUrl: `https://${host}.test`, accountId: 'alice',
       serverIdentityId: `srv_${'f'.repeat(32)}`, currentAccount: true });
@@ -1680,7 +1681,8 @@ describe('Environment draft Machine Home', () => {
         execute: input => {
           if (typeof input === 'object' && input !== null && 'mode' in input) {
             const authored = DeploymentEnvironmentCreateIntentInputV1Schema.parse(input) as Record<string, unknown>;
-            const { mode: _mode, name: _name, definition: _definition, ...selectors } = authored;
+            const { mode: _mode, name: _name, definition: _definition, intendedPlatform: _intended, ...selectors } = authored;
+            expect(_intended).toEqual({ pluginId, localId: 'beta' });
             return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: {
               ...selectors, controllerMachineId: 'runtime', buildMachineId: 'runtime',
               contentArtifactId: 'host-prepared-content', contentHeaderVersion: 2, contentBodyVersion: 3,
@@ -1695,16 +1697,21 @@ describe('Environment draft Machine Home', () => {
       const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
       const existing = createDeploymentEnvironmentHeaderV1({ id: 'existing-environment', projectSourceId: 'source-app',
         serverId: `srv_${'f'.repeat(32)}`, controllerMachineId: 'runtime', protection: 'production',
-        runtimeTargetLinkId: repeat === 'unlinked' ? undefined : 'existing-link',
+        runtimeTargetLinkId: repeat?.startsWith('unlinked') ? undefined : 'existing-link',
         contentArtifactId: 'existing-environment-content', contentHeaderVersion: 1, contentBodyVersion: 1 });
       const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
       if (repeat) {
         const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/deployment-protocol/v1');
         const { t } = await import('@/text');
         const name = t('newApp.deploy.defaultEnvironmentName');
-        const content = { ...createDeploymentEnvironmentDetailV1().content, name };
+        const content = { ...createDeploymentEnvironmentDetailV1().content, name,
+          ...(repeat === 'unlinked' || repeat === 'unlinkedOtherPlace'
+            ? { intendedPlatform: { pluginId, localId: repeat === 'unlinked' ? 'beta' : 'alpha' } } : {}) };
         await account.createArtifactDocument({ artifactId: existing.contentArtifactId,
           header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: name }, body: JSON.stringify(content) });
+        homes.answer(serverId, 'GET /v1/deployments/environments/existing-environment', {
+          body: { ok: true, environment: existing, targetLinks: [] },
+        });
       }
       const runtimeTargetLinks = existing.runtimeTargetLinkId && repeat ? [createDeploymentTargetLinkHeaderV1({
         id: existing.runtimeTargetLinkId, environmentId: existing.id, targetKind: repeat === 'otherPlace' ? 'alpha' : 'beta',
@@ -1855,6 +1862,11 @@ describe('Environment draft Machine Home', () => {
       }
       await settle(() => expect(links, screen.getTextContent()).toBe(1));
       expect(creates).toBe(1);
+      if (repeat === 'unlinkedOtherPlace' || repeat === 'unlinkedUnknownPlace') {
+        expect(saved).toEqual([]);
+        await screen.unmount();
+        return;
+      }
       expect(frame().step).toBe('configure');
       if (checkout) {
         await settle(() => expect(attempts).toEqual(['deploy']));
@@ -1927,6 +1939,16 @@ describe('Environment draft Machine Home', () => {
       storage.setState(previous);
     }
   }
+
+  it('creates a new Environment when an unlinked draft was intended for a different platform', async () => {
+    await refusePlatformCreateAfterSave('draft-platform-other-intended',
+      { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, 'unlinkedOtherPlace');
+  });
+
+  it('creates a new Environment when an unlinked draft has no recorded place', async () => {
+    await refusePlatformCreateAfterSave('draft-platform-unknown-place',
+      { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, 'unlinkedUnknownPlace');
+  });
 
   it('hands off the provider-acknowledged project for association without creating it again', async () => {
     await refusePlatformCreateAfterSave('draft-platform-provisioned',

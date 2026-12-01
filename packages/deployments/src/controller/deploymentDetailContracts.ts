@@ -25,6 +25,7 @@ const collectionCoverage = z.optional(z.enum(['complete', 'partial']));
 export const DeploymentEnvironmentCollectionV1Schema = z.strictObject({
     items: z.array(z.strictObject({ environment: DeploymentEnvironmentHeaderV1Schema, title: z.string(),
         projectSourceName: z.optional(z.nullable(z.string())),
+        intendedPlatform: DeploymentEnvironmentContentStoredReadV1Schema.shape.intendedPlatform,
         /** Saved configuration, independent of backup runs; omitted by older readers or unreadable content. */
         backupConfigured: z.optional(z.boolean()),
         /** Move destination: dedicated PostgreSQL on a native data target, or a live managed data link; omission is unknown. */

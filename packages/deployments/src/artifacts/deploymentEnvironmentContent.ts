@@ -87,6 +87,8 @@ export function applyOwnServerEnvironmentConfigurationPatchV1(current: OwnServer
 const environmentContentShape = {
     name: text, retainPreviousDeployments: DeploymentRetainPreviousDeploymentsV1Schema,
     definition: DeploymentEnvironmentDefinitionV1Schema, bindings: z.array(EnvironmentSecretBindingV1Schema),
+    /** Presentation of a saved draft, until a runtime Link records the actual target. */
+    intendedPlatform: DeploymentEnvironmentCreateIntentInputV1Schema.shape.intendedPlatform,
     ownServer: z.optional(OwnServerEnvironmentConfigurationV1Schema),
     ingress: z.optional(DeploymentIngressV1Schema),
     /** Vendor-acknowledged creation of the Environment's shared tunnel. */

@@ -639,7 +639,8 @@ describe('authored Environment creation through protected preparation and the ex
         await expect(carrier.deploymentAction!('deployments.environments.create', repository, {}))
             .resolves.toEqual({ ok: true, environmentId: 'created', revision: 2 });
         // Plan 43 Git integration builds at the provider; no native definition or target is fabricated.
-        const platformInput = DeploymentEnvironmentCreateIntentInputV1Schema.parse({ ...input,
+        const intendedPlatform = { pluginId: 'happier.machine.railway', localId: 'runtime' };
+        const platformInput = DeploymentEnvironmentCreateIntentInputV1Schema.parse({ ...input, intendedPlatform,
             requestKey: 'platform-create', firstTargetLink: undefined, buildMachineId: undefined,
             definition: { from: 'repository', ref: 'release/static-site' } });
         const platform = await materialize({ input: platformInput, context: {}, projectOwner });
@@ -650,7 +651,8 @@ describe('authored Environment creation through protected preparation and the ex
             { prepareRecipients: false, includeSharedAudience: false }));
         const openedPlatform = readDeploymentEnvironmentArtifactV1(platform, platformArtifact);
         expect(openedPlatform).toMatchObject({ ok: true, content: {
-            definition: { kind: 'repository', ref: 'release/static-site' }, bindings: [] } });
+            definition: { kind: 'repository', ref: 'release/static-site' }, bindings: [], intendedPlatform } });
+        expect(platform).not.toHaveProperty('intendedPlatform');
         if (!openedPlatform.ok) throw new Error(openedPlatform.error);
         expect(openedPlatform.content.definition).not.toHaveProperty('compose');
         await expect(carrier.deploymentAction!('deployments.environments.create', platform, {}))

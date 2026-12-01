@@ -630,6 +630,7 @@ export const DeploymentEnvironmentDraft = React.memo(
             // A platform Environment still deploys from a Machine: the chosen one is its controller.
             ...(folderWorkspaceId !== null ? { controllerMachineId: chosen.id, buildMachineId: chosen.id } : {}),
             ...(railpackBuilder ? { buildMachineId: railpackBuilder.id } : {}),
+            ...(onPlatform && platformTarget ? { intendedPlatform: { pluginId: platformTarget.pluginId, localId: platformTarget.targetId } } : {}),
             ...(onPlatform ? { controllerMachineId: chosen.id } : {
               firstTargetLink: { machines: [{ machineId: chosen.id, installationId: chosen.installationId }] },
               ...deploymentManagedRetention(retention),
