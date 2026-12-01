@@ -9,6 +9,8 @@
 pub(crate) mod model;
 #[cfg(desktop)]
 mod recording;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(desktop)]
 pub(crate) use recording::{recording_changed, recording_control};
 
@@ -176,12 +178,11 @@ pub(crate) fn relay_display_name(app: &AppHandle, relay_url: &str) -> String {
 #[cfg(desktop)]
 pub(crate) fn set_capture_shortcuts(app: &AppHandle, capture: Option<String>, recording: Option<String>) {
     let Some(state) = app.try_state::<TrayState>() else { return; };
-    let model = {
+    {
         let Ok(mut inner) = state.0.lock() else { return; };
         if !inner.model.set_capture_shortcuts(capture, recording) { return; }
-        inner.model.clone()
-    };
-    if let Err(error) = rebuild_menu(app, &model) { log::warn!("failed to rebuild capture tray entries: {error}"); }
+    }
+    request_menu_rebuild(app);
 }
 
 #[cfg(desktop)]
@@ -189,18 +190,15 @@ pub(crate) fn update_model(app: &AppHandle, change: impl FnOnce(&mut TrayMenuMod
     let Some(state) = app.try_state::<TrayState>() else {
         return;
     };
-    let model = {
+    {
         let Ok(mut inner) = state.0.lock() else {
             return;
         };
         change(&mut inner.model);
         let names = inner.persisted.relay_names.clone();
         name_rows(&mut inner.model.services, &names);
-        inner.model.clone()
-    };
-    if let Err(error) = rebuild_menu(app, &model) {
-        log::warn!("failed to rebuild the tray menu: {error}");
     }
+    request_menu_rebuild(app);
 }
 
 /// Rows a native read produced carry no name; the web UI's last one stands in.
@@ -554,11 +552,38 @@ fn write_persisted_state(path: &std::path::Path, state: &PersistedTrayState) {
 }
 
 #[cfg(desktop)]
-fn rebuild_menu(app: &AppHandle, model: &TrayMenuModel) -> tauri::Result<()> {
+fn request_menu_rebuild(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        let handle = app.clone();
+        if let Err(error) = app.run_on_main_thread(move || {
+            macos::schedule_menu_rebuild(&objc2_foundation::NSRunLoop::currentRunLoop(), move || {
+                if let Err(error) = rebuild_menu(&handle) {
+                    log::warn!("failed to rebuild the tray menu: {error}");
+                }
+            });
+        }) {
+            log::warn!("failed to schedule the tray menu rebuild: {error}");
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    if let Err(error) = rebuild_menu(app) {
+        log::warn!("failed to rebuild the tray menu: {error}");
+    }
+}
+
+#[cfg(desktop)]
+fn rebuild_menu(app: &AppHandle) -> tauri::Result<()> {
+    // Read after any platform deferral so a queued refresh never reinstalls an old menu.
+    let model = {
+        let state = app.state::<TrayState>();
+        let Ok(inner) = state.0.lock() else { return Ok(()); };
+        inner.model.clone()
+    };
     let tray = app
         .tray_by_id(TRAY_ICON_ID)
         .ok_or_else(|| tauri::Error::AssetNotFound("tray icon".into()))?;
-    tray.set_menu(Some(build_native_menu(app, model)?))?;
+    tray.set_menu(Some(build_native_menu(app, &model)?))?;
     tray.set_show_menu_on_left_click(!model.recording.is_some_and(|recording| recording.can_stop()))?;
     update_recording_title(app, model.recording, &model.labels)?;
     Ok(())

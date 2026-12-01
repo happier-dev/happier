@@ -50,13 +50,7 @@ pub(crate) fn recording_changed(app: &AppHandle, snapshot: &Snapshot) {
 
 fn apply_recording(app: &AppHandle) {
     let Some(state) = app.try_state::<TrayState>() else { return; };
-    let model = {
-        let Ok(inner) = state.0.lock() else { return; };
-        inner.model.clone()
-    };
-    if let Err(error) = super::rebuild_menu(app, &model) {
-        log::warn!("failed to present recording tray state: {error}");
-    }
+    super::request_menu_rebuild(app);
     // Install the clock while holding the same mutex that consumes terminal facts. A concurrent
     // settlement either prevents this start or takes and joins the clock before it publishes.
     let Ok(mut inner) = state.0.lock() else { return; };

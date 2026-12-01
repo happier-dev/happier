@@ -1,6 +1,6 @@
 //! One desktop Quit owner: finalize native capture, then hand off service/recovery choices.
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use happier_desktop_native::capture::{recording::{Phase, Session}, CaptureError};
 use serde::Serialize;
@@ -45,6 +45,7 @@ enum RecordingQuit {
 pub struct DesktopShutdownState {
     handoff_used: AtomicBool,
     intent: Mutex<QuitIntent>,
+    pending_system_task_quit: Mutex<Option<Arc<()>>>,
     recording: Mutex<RecordingQuit>,
     #[cfg(target_os = "macos")]
     native_termination: Mutex<macos::NativeTermination>,
@@ -94,6 +95,7 @@ pub fn desktop_finish_shutdown(app: AppHandle, outcome: Option<String>) -> Resul
         ShutdownOutcome::MenuBar => {
             #[cfg(target_os = "macos")]
             macos::reply(&app, false);
+            *state.pending_system_task_quit.lock().unwrap() = None;
             state.handoff_used.store(false, Ordering::SeqCst);
             *state.recording.lock().unwrap() = RecordingQuit::Idle;
             *state.intent.lock().unwrap() = QuitIntent::Quit;
@@ -124,6 +126,11 @@ fn finalize_recording(session: &Session) -> Result<(), CaptureError> {
 /// Returns true exactly when the runtime must hold the requested exit.
 pub fn handle_exit_requested(app: &AppHandle, code: Option<i32>) -> bool {
     let state: State<'_, DesktopShutdownState> = app.state();
+    if code != Some(tauri::RESTART_EXIT_CODE)
+        && state.pending_system_task_quit.lock().unwrap().is_some()
+    {
+        return true;
+    }
     let session = app.state::<crate::capture::CaptureState>().active_recording();
     let recording = state.recording.lock().map(|recording| match *recording {
         RecordingQuit::Idle if session.is_some() => RecordingExitState::NeedsFinalization,
@@ -148,15 +155,45 @@ pub fn handle_exit_requested(app: &AppHandle, code: Option<i32>) -> bool {
     };
     match resolve_desktop_exit_action(request) {
         DesktopExitAction::WaitForSystemTasks => {
-            #[cfg(target_os = "macos")]
-            macos::reply(app, false);
-            let labels = crate::tray::labels(app);
-            app.dialog()
-                .message(labels.quit_wait_for_system_tasks)
-                .title(labels.action_failed_title)
-                .kind(MessageDialogKind::Warning)
-                .buttons(MessageDialogButtons::Ok)
-                .show(|_| {});
+            let pending = Arc::new(());
+            *state.pending_system_task_quit.lock().unwrap() = Some(pending.clone());
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let result = handle
+                    .state::<crate::system_tasks::SystemTasksState>()
+                    .wait_until_idle()
+                    .await;
+                let retry = handle.clone();
+                if let Err(error) = handle.run_on_main_thread(move || {
+                    {
+                        let state = retry.state::<DesktopShutdownState>();
+                        let mut current = state.pending_system_task_quit.lock().unwrap();
+                        // A webview handoff can choose to stay in the tray while we wait.
+                        if !current.as_ref().is_some_and(|quit| Arc::ptr_eq(quit, &pending)) {
+                            return;
+                        }
+                        *current = None;
+                    }
+                    if let Err(error) = result {
+                        #[cfg(target_os = "macos")]
+                        macos::reply(&retry, false);
+                        eprintln!("Unable to wait for system tasks before quitting: {error}");
+                        let labels = crate::tray::labels(&retry);
+                        retry.dialog()
+                            .message(labels.quit_wait_for_system_tasks)
+                            .title(labels.action_failed_title)
+                            .kind(MessageDialogKind::Warning)
+                            .buttons(MessageDialogButtons::Ok)
+                            .show(|_| {});
+                    } else if !handle_exit_requested(&retry, code) {
+                        // Re-enter with the original request before asking Tauri to actually exit.
+                        // Reposting an implicit exit directly would turn it into an explicit quit.
+                        retry.exit(code.unwrap_or(0));
+                    }
+                }) {
+                    eprintln!("Unable to resume the deferred desktop quit: {error}");
+                }
+            });
             true
         }
         DesktopExitAction::Exit => {
