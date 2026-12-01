@@ -24,7 +24,8 @@ export function createInstalledDeploymentTargetContributions(loaded: LoadedPlugi
 }
 
 /** Installed `example.deploy` runtime target (`platform`, kind `example`); no daemon executable runs. */
-export function createExampleDeploymentTargetContributions(withCreate = false, statusIntervalMs?: number) {
+export function createExampleDeploymentTargetContributions(withCreate = false, statusIntervalMs?: number,
+    gitSource?: Readonly<{ guarantee: 'branchHead'; create: 'branchHead' }>) {
     const pluginId = 'example.deploy';
     const closed = { type: 'object', properties: {}, additionalProperties: false } as const;
     const selector = { type: 'object' as const, properties: { kind: { type: 'string' as const, const: 'production' } },
@@ -36,7 +37,7 @@ export function createExampleDeploymentTargetContributions(withCreate = false, s
                 execution: { target: 'daemon' }, inputSchema: deploymentTargetRoleWithNativeSelectorV1(DeploymentTargetRoleInputProtocolSchemasV1[id].jsonSchema, selector),
                 resultSchema: id === 'create' ? deploymentTargetRoleWithNativeSelectorV1(DeploymentTargetLinkProviderContentV1ProtocolSchema.jsonSchema, selector) : DeploymentTargetRoleResultV1ProtocolSchema.jsonSchema,
                 dangerLevel: id === 'create' ? 'writesRemote' : id === 'inspect' || id === 'observe' ? 'safe' : 'writesLocal' })),
-            deploymentTargets: [{ ...(statusIntervalMs === undefined ? {} : { statusIntervalMs }), id: 'platform', targetKind: 'example', title: 'External target', role: 'runtime', icon: 'server-outline',
+            deploymentTargets: [{ ...(statusIntervalMs === undefined ? {} : { statusIntervalMs }), ...(gitSource ? { gitSource } : {}), id: 'platform', targetKind: 'example', title: 'External target', role: 'runtime', icon: 'server-outline',
                 targetSchema: closed, linkSchema: closed, nativeSelectorSchema: selector,
                 actions: { inspect: 'inspect', link: 'link', deploy: 'deploy', observe: 'observe', ...(withCreate ? { create: 'create' } : {}) } }],
         } });
@@ -46,8 +47,9 @@ export function createExampleDeploymentTargetContributions(withCreate = false, s
     return { pluginId, ...createInstalledDeploymentTargetContributions(loaded) };
 }
 
-export function createPlatformFailureNoticeFixture(_withEnrollment = false, withCreate = false, statusIntervalMs?: number) {
-    const { pluginId, contributes, machineServicesPluginId } = createExampleDeploymentTargetContributions(withCreate, statusIntervalMs);
+export function createPlatformFailureNoticeFixture(_withEnrollment = false, withCreate = false, statusIntervalMs?: number,
+    gitSource?: Parameters<typeof createExampleDeploymentTargetContributions>[2]) {
+    const { pluginId, contributes, machineServicesPluginId } = createExampleDeploymentTargetContributions(withCreate, statusIntervalMs, gitSource);
     const { credentials, rows, writes } = createPlainAccountArtifactHttpBoundary();
     const credentialPrincipal = { kind: 'account' as const, accountId: 'owner',
         purpose: { consumer: { pluginId, localId: 'selection' }, purpose: 'action-account' },

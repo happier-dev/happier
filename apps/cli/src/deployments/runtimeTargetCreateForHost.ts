@@ -61,6 +61,11 @@ export function prepareRuntimeTargetCreateForHost(input: DeploymentTargetLinkCre
     if (!action) throw createActionExecuteFailureError({ ok: false, errorCode: 'source_unavailable', error: 'source_unavailable' });
     const parsed = DeploymentTargetCreateInputV1Schema.parse({ ...input.providerCreate, v: 1,
         serverId: input.serverId, environmentId: input.environmentId, expectedRevision: input.expectedRevision, requestKey: input.requestKey });
+    // A provider identity names exactly the existing resource of an existing-resource Create, and nothing else.
+    if ((parsed.providerIdentity !== undefined) !== (parsed.existingResource === true)
+        || parsed.providerIdentity && parsed.providerIdentity.providerAccountId !== parsed.providerAccountId) {
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' });
+    }
     const operand = target.sources?.upload && target.gitSource?.create === 'branchHead'
         ? { ...parsed, sourceMethod: resolveDeploymentCreateSourceMethod(parsed) }
         : parsed;

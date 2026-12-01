@@ -164,6 +164,62 @@ it.each(['upload', 'gitIntegration'] as const)('completes titled native Create (
     } finally { await native.close(); }
 });
 
+it('refuses an existing-resource Create that is already linked elsewhere before any provider write', async () => {
+    const fixture = createPlatformFailureNoticeFixture(true, true, undefined, { guarantee: 'branchHead', create: 'branchHead' });
+    const environment = await fixture.host.readEnvironment();
+    const source = { kind: 'plugin', contribution: { pluginId: 'example.deploy', localId: 'platform' } } as const;
+    const providerIdentity = { providerAccountId: 'native-owner', providerResourceId: 'existing-native-id', providerEnvironment: 'production' };
+    const input = DeploymentTargetLinkCreateIntentInputV1Schema.parse({ serverId: 'home',
+        environmentId: environment.environment.id, expectedRevision: environment.environment.revision,
+        requestKey: 'existing-trigger', targetId: 'platform', targetKind: 'example', role: 'runtime', machines: [], source,
+        providerCreate: { credentialRef: fixture.credentialPrincipal.target.account, credentialPrincipal: fixture.credentialPrincipal,
+            providerAccountId: 'native-owner', providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+            resourceName: 'existing-name', sourceMethod: 'gitIntegration', existingResource: true, providerIdentity,
+            repository: { kind: 'github', deployment: 'https://github.com', repository: 'example/site' }, productionBranch: 'production' } });
+    const artifacts = createCredentialedAccountArtifactStore(fixture.host.credentials);
+    const published = await artifacts.create({ header: { kind: 'deployment-target-link.v1', title: 'Existing destination' },
+        body: JSON.stringify({ credentialPrincipal: fixture.credentialPrincipal, providerIdentity,
+            providerEnvironment: { kind: 'native', selection: { kind: 'production' } } }) });
+    const other = createDeploymentEnvironmentHeaderV1({ id: 'other-environment', projectSourceId: 'other-source' });
+    const link = createDeploymentTargetLinkHeaderV1({ id: 'other-link', environmentId: other.id, source, targetKind: 'example',
+        machines: [], members: [], contentArtifactId: published.artifactId,
+        contentHeaderVersion: published.revision.headerVersion, contentBodyVersion: published.revision.bodyVersion });
+    // The saved Link's content is read through the batch reader; the boundary serves the fixture's stored rows.
+    const write = vi.mocked(axios.post).getMockImplementation()!;
+    vi.spyOn(axios, 'post').mockImplementation(async (url, data, config) => {
+        if (new URL(String(url)).pathname !== '/v1/artifacts/read') return write(url, data, config);
+        const { artifactIds } = data as { artifactIds: readonly string[] };
+        return { status: 200, data: { items: artifactIds.map(artifactId => ({ artifactId, ok: true,
+            artifact: { ...fixture.rows.get(artifactId), encryptionMode: 'plain' }, recipientCensus: null })) } };
+    });
+    vi.spyOn(axios, 'request').mockImplementation(async request => {
+        const path = new URL(request.url!).pathname;
+        if (request.method === 'GET') return { status: 200, data: { ok: true,
+            environment: { ...environment.environment, runtimeTargetLinkId: undefined }, targetLinks: [] } };
+        if (path === '/v1/deployments/targets/list') return { status: 200,
+            data: { ok: true, items: [{ environment: other, targetLink: link }], nextCursor: null, coverage: 'complete' } };
+        throw new Error(`Unexpected Home request: ${path}`);
+    });
+    const host = withRegistryLease(fixture.host);
+    const resolveRequesterIdentity = async () => ({ kind: 'unknown' as const, reason: 'requester_authority_unavailable' as const });
+    const runtime = createOwnServerDeploymentRuntimeForHost({ ...host, resolveRequesterIdentity });
+    const deps = createDaemonDeploymentActionDeps({ ...host, accountArtifacts: artifacts, runtime, resolveRequesterIdentity });
+    const plan = await deps.prepareHostReviewedChildren!({ actionId: 'deployments.targets.link', input, context: {} });
+    if (!plan || 'ok' in plan) throw new Error('Expected the reviewed existing-resource trigger');
+    let creates = 0;
+    const context: ActionExecutorContext = { hostReviewedChild: createHostReviewedChildPortV1({
+        actionId: 'deployments.targets.link', input, context: {}, plan,
+        async execute() { creates++; throw new Error('The provider write must not run for an already-linked resource'); },
+    }) };
+    const operations = createHostActionOperationRuntime({ machineId: 'controller', serverId: 'home',
+        resolveAccountId: async () => 'owner', generateOperationId: () => 'existing-linked' });
+    const result = await operations.runActionOperation({ actionId: 'deployments.targets.link', input, context,
+        execute: context => executeDeploymentAction('deployments.targets.link', input, context, deps) });
+    expect(result).toMatchObject({ ok: false, errorCode: 'provider_scope_already_linked',
+        details: { targetLinkId: link.id, environment: { environmentId: other.id } } });
+    expect(creates).toBe(0);
+});
+
 describe('provider link preparation through the installed Action host', () => {
     it.each([
         ['plain', 'match'], ['e2ee', 'match'], ['plain', 'partial'], ['e2ee', 'partial'],

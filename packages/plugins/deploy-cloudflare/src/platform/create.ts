@@ -69,7 +69,7 @@ export async function updateWorkerBuildTriggerToken(io: DeploymentContext, accou
  */
 async function create(input: CreateInput, context: PluginAccountActionContext, product: 'pages' | 'workers') {
   const sourceMethod = resolveDeploymentCreateSourceMethod(input);
-  // An existing Worker is named by its immutable tag and reviewed name. Only its Builds trigger is configured.
+  // An existing Worker is named by its provider identity and reviewed name. Only its Builds trigger is configured.
   const existing = input.existingResource === true;
   const repository = sourceMethod === 'gitIntegration' ? input.repository : undefined;
   const git = repository ? cloudflareGitRepository(repository) : null;
@@ -85,12 +85,16 @@ async function create(input: CreateInput, context: PluginAccountActionContext, p
   if (product === 'workers' && input.providerEnvironment.selection.kind !== 'script') throw new PluginError({ code: 'unsupported_action',
     details: { phase: 'link', reason: 'worker_create_requires_script' } });
   const selection = input.providerEnvironment.selection;
-  const existingTag = existing && selection.kind === 'script' && selection.scriptName === input.resourceName
-    ? selection.workerTag : undefined;
+  // The reviewed provider identity is the exact Worker: its tag, Account and script key must agree with the selection.
+  const identity = input.providerIdentity;
+  const existingTag = existing && identity && selection.kind === 'script' && selection.scriptName === input.resourceName
+    && identity.providerAccountId === input.providerAccountId && identity.providerEnvironment === workerEnvironmentKey(input.resourceName)
+    && (selection.workerTag === undefined || selection.workerTag === identity.providerResourceId)
+    ? identity.providerResourceId : undefined;
   if (existing && product !== 'workers') throw new PluginError({ code: 'unsupported_action',
     details: { phase: 'link', reason: 'existing_resource_create_unsupported' } });
   if (existing && (!git || !existingTag)) throw new PluginError({ code: 'invalid_parameters',
-    details: { phase: 'link', requiredDraftPath: git ? 'providerEnvironment.selection.workerTag' : 'repository' } });
+    details: { phase: 'link', requiredDraftPath: git ? 'providerIdentity' : 'repository' } });
   const http = context.services.http;
   if (!http) throw new PluginError({ code: 'client_required' });
   const io = { http, signal: context.signal, now: Date.now };

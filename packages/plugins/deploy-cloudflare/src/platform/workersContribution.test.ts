@@ -38,8 +38,10 @@ it('activates prepare/link and exact-SHA lifecycle roles using the captured cano
     providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'app' } } };
   try {
     const input = { ...preparation, triggerUuid, repository: { kind: 'github', deployment: 'https://github.com', repository: 'example/app' } };
-    await expect(kit.invokeAction('workers-inspect', { ...preparation, repository: input.repository })).rejects.toThrow();
-    expect(requests).toHaveLength(0);
+    // Without a chosen trigger, Inspect prepares the Worker's sole live trigger.
+    expect(await kit.invokeAction('workers-inspect', { ...preparation, repository: input.repository }))
+      .toMatchObject({ preparedNative: { triggerUuid } });
+    requests.length = 0;
     const prepared = await invoke('workers-inspect', input);
     expect(prepared).toMatchObject({ credentialPrincipal: preparation.credentialPrincipal,
       providerIdentity: preparation.providerIdentity, repositoryAccess: { status: 'ready' },

@@ -58,18 +58,24 @@ export function workerEnvironmentKey(scriptName: string, previewName?: string): 
  * script tag and name from provider options, never a tag derived from its name.
  * https://developers.cloudflare.com/api/resources/workers_builds/subresources/triggers/methods/list/
  */
-export async function prepareWorker(input: WorkerSelection, context: WorkerContext): Promise<PreparedWorker | DeploymentTargetRoleFailureV1> {
+/** Without a chosen trigger, the Worker's sole live trigger is prepared; otherwise the live count is the answer. */
+export async function prepareWorker(input: Omit<WorkerSelection, 'triggerUuid'> & { triggerUuid?: string }, context: WorkerContext)
+  : Promise<PreparedWorker | DeploymentTargetRoleFailureV1 | Readonly<{ liveTriggers: number }>> {
   const reply = await request(context, input.accountId, `/builds/workers/${encodeURIComponent(input.workerTag)}/triggers`, 'link');
   if ('code' in reply) return reply;
   if (!Array.isArray(reply.value)) return failure('provider_response_invalid', 'link');
-  const trigger: unknown = reply.value.find((row: unknown) => isObject(row) && row.trigger_uuid === input.triggerUuid);
+  const live = reply.value.filter((row: unknown) => isObject(row) && row.deleted_on == null && text(row.trigger_uuid));
+  const sole: unknown = live.length === 1 ? live[0] : undefined;
+  const triggerUuid = input.triggerUuid ?? (isObject(sole) && text(sole.trigger_uuid) ? sole.trigger_uuid : undefined);
+  if (triggerUuid === undefined) return { liveTriggers: live.length };
+  const trigger: unknown = reply.value.find((row: unknown) => isObject(row) && row.trigger_uuid === triggerUuid);
   let ready = false;
   if (trigger !== undefined) {
     if (!isObject(trigger) || trigger.external_script_id !== input.workerTag) return failure('provider_response_invalid', 'link');
     ready = trigger.deleted_on == null && workerBuildsRepositoryMatches(trigger.repo_connection, input.repository);
   }
   return { providerIdentity: { providerAccountId: input.accountId, providerResourceId: input.workerTag, providerEnvironment: workerEnvironmentKey(input.scriptName) },
-    providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: input.scriptName } }, triggerUuid: input.triggerUuid,
+    providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: input.scriptName } }, triggerUuid,
     repositoryAccess: { status: ready ? 'ready' : 'needsGitAccess', repository: input.repository } };
 }
 

@@ -143,7 +143,7 @@ export const deploymentPlatformLinkTranslations = {
     gitCreateProductionPush: ({ repository, productionBranch }) => `From ${repository} on ${productionBranch}. Each push to ${productionBranch} deploys again.`,
     gitCreateFollowsBranch: ({ repository, productionBranch, platform }) => `From ${repository} on ${productionBranch}. ${platform} redeploys when ${productionBranch} changes.`,
     reviewMissing: ({ field }) => `${field} is still needed.`,
-    provisioned: "Resource created; linking is incomplete",
+    provisioned: "The resource is ready on the platform; linking is incomplete",
     created: "Project created and linked",
     branchSet: ({ branch }) => `Production branch: ${branch}.`,
     branchDefaultKept: ({ branch, requestedBranch }) => `Production branch remains ${branch}. Could not set ${requestedBranch}; change it in the provider.`,

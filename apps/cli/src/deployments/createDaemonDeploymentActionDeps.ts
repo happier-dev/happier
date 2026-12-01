@@ -176,7 +176,7 @@ import { settleInterruptedDeploymentReceiptForHost } from './receiptRecovery';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { createContributedDeploymentTargetForHost, deploymentTeardownDetachPreview } from './targets/contributedDeploymentTargetForHost';
 import { createCliProjectSourceActionDeps } from '@/session/actions/projectSourceActionDeps';
-import { prepareTargetLinkForHost, TargetLinkPreparationError } from './prepareTargetLinkForHost';
+import { findExistingTargetLinkForHost, prepareTargetLinkForHost, TargetLinkPreparationError } from './prepareTargetLinkForHost';
 import { prepareRuntimeTargetCreateForHost, resolveRuntimeTargetCreateInputForHost, createRuntimeTargetForHost, RuntimeTargetCreationCheckpointError } from './runtimeTargetCreateForHost';
 import { DeploymentTargetLinkProvisionedResultV1Schema, type DeploymentTargetLinkProviderIntentInputV1, type DeploymentTargetLinkCreateIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentInvalidV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -2367,6 +2367,15 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         }
                     }
                     if ('providerCreate' in intent) {
+                        // An existing resource already linked elsewhere gets no provider write.
+                        const existingIdentity = intent.providerCreate.existingResource ? intent.providerCreate.providerIdentity : undefined;
+                        const linked = existingIdentity ? await findExistingTargetLinkForHost({ context, input: {
+                            serverId: intent.serverId, source: intent.source, targetKind: intent.targetKind, environmentId: intent.environmentId,
+                            ...(intent.replacesLinkId ? { replacesLinkId: intent.replacesLinkId } : {}),
+                            provider: { providerIdentity: existingIdentity } } },
+                        { serverHttpBaseUrl: host.serverHttpBaseUrl, artifacts, readMetadata: readLinkMetadata, assertCurrent, artifactAuthorization })
+                            : undefined;
+                        if (linked) return linked;
                         const created = await createRuntimeTargetForHost(intent, context);
                         if (!created.ok) return created;
                         recovery = created.recovery;

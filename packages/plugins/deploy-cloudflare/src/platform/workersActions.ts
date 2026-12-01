@@ -8,6 +8,7 @@ import type { PluginAccountActionContext, PluginActionDeclaration } from '@happi
 import { targetProductSchema } from './targetOptions.js';
 import { cloudflareReviewNotice } from './reviewNotice.js';
 import { updateWorkerBuildTriggerToken } from './create.js';
+import { workerBuildTokenChoicePath } from './buildTokens.js';
 import { workerEnvironmentKey, prepareWorker, deployWorker, observeWorker, cancelWorker, observeUploadedWorker,
   isUploadedWorkerReference, resolveWorkerTag, verifyWorkerTag, workersAddressAccessId } from './workers.js';
 import { inspectPreviewIdentity, preparePreview } from './preview.js';
@@ -23,7 +24,7 @@ const prepareProperties = { ...base.properties, product: targetProductSchema, re
   triggerUuid: { type: 'string', minLength: 1 } } satisfies NonNullable<PluginJsonSchema['properties']>;
 const prepareRequired = [...base.required ?? [], 'repository'];
 const prepareVariants: PluginJsonSchema[] = [
-  { type: 'object', additionalProperties: false, required: [...prepareRequired, 'triggerUuid'], properties: { ...prepareProperties, sourceMethod: inputs.deploy.jsonSchema.properties!.sourceMethod!,
+  { type: 'object', additionalProperties: false, required: prepareRequired, properties: { ...prepareProperties, sourceMethod: inputs.deploy.jsonSchema.properties!.sourceMethod!,
       providerEnvironment: scriptScope } },
   { type: 'object', additionalProperties: false, properties: { ...prepareProperties, sourceMethod: inputs.uploadDeploy.jsonSchema.properties!.sourceMethod!,
     providerEnvironment: scriptScope }, required: [...prepareRequired, 'sourceMethod'] },
@@ -78,7 +79,7 @@ export const workersPrepare: PreparationAction = { ...common, title: 'Prepare th
   inputSchema: workerPrepareInput, resultSchema: workerLinkSchema,
   async run(value: JsonValue, context: PluginAccountActionContext) {
     const request = value as unknown as CloudflareRoleInput<DeploymentTargetPreparationBaseV1, WorkerSelection> & {
-      repository: ReturnType<typeof ScmHostingRepositoryIdentityV1ProtocolSchema.parse>; triggerUuid: string;
+      repository: ReturnType<typeof ScmHostingRepositoryIdentityV1ProtocolSchema.parse>; triggerUuid?: string;
     } & ({ providerIdentity: NonNullable<DeploymentTargetPreparationBaseV1['providerIdentity']> }
       | { providerIdentity?: never; providerAccountId: string });
     const environment = request.providerEnvironment.selection;
@@ -121,8 +122,20 @@ export const workersPrepare: PreparationAction = { ...common, title: 'Prepare th
           workerTag, scriptName: environment.scriptName, reviewNotice: cloudflareReviewNotice('workers', 'gitIntegration') } });
     }
     const prepared = await prepareWorker({ accountId, workerTag, scriptName: environment.scriptName,
-      triggerUuid: request.triggerUuid, repository: request.repository }, contextIo);
+      ...(request.triggerUuid ? { triggerUuid: request.triggerUuid } : {}), repository: request.repository }, contextIo);
     if ('code' in prepared) refuse(prepared);
+    if ('liveTriggers' in prepared) {
+      if (prepared.liveTriggers > 1) throw new PluginError({ code: 'cloudflare_build_trigger_choice_required',
+        details: { phase: 'link', requiredDraftPath: 'triggerUuid', remedy: 'Choose a build trigger in More settings.' } });
+      // The Worker has no Git build yet: the same reviewed Create adds its trigger to this exact Worker.
+      throw new PluginError({ code: 'cloudflare_worker_build_trigger_missing', details: { phase: 'link',
+        remedy: 'This Worker has no Git build trigger. Deploy adds one for the production branch.',
+        createRecovery: { kind: 'create', fields: [workerBuildTokenChoicePath], providerCreate: {
+          existingResource: true, resourceName: environment.scriptName,
+          providerIdentity: { providerAccountId: accountId, providerResourceId: workerTag,
+            providerEnvironment: workerEnvironmentKey(environment.scriptName) },
+          providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: environment.scriptName, workerTag } } } } } });
+    }
     return projectNativeJsonValueForTransport({ credentialPrincipal: request.credentialPrincipal, providerIdentity: prepared.providerIdentity,
       ...(request.sourceMethod !== undefined ? { sourceMethod: request.sourceMethod } : {}),
       providerEnvironment: prepared.providerEnvironment, repositoryAccess: prepared.repositoryAccess,

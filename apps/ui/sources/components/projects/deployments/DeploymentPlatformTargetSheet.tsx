@@ -52,6 +52,7 @@ import {
 import { Item } from '@/components/ui/lists/Item';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { findSoleEligibleOption } from '@/components/ui/selectionList/findSoleEligibleOption';
+import { readDeploymentTargetCreateRecoveryV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { deploymentEnvironmentRoute } from './deploymentNavigation';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider, useListPresentation, usePageListInsets } from '@/components/ui/lists/listPresentation';
@@ -219,6 +220,11 @@ export function useDeploymentPlatformTargetTitles(lifetime: ServerAccountScopeLi
 }
 
 const EMPTY_VALUES: Readonly<Record<string, unknown>> = Object.freeze({});
+/** The provider's own remedy on a refusal (the shared `remedy` recovery fact), when it states one. */
+function readRefusalRemedy(outcome: PlatformInspectOutcome | null): string | null {
+  const details = outcome?.kind === 'refused' ? outcome.failure?.details : undefined;
+  return details && typeof details === 'object' && 'remedy' in details && typeof details.remedy === 'string' ? details.remedy : null;
+}
 
 /**
  * Prepare a platform target inline in the draft, or link one from an existing Environment:
@@ -450,9 +456,36 @@ export function DeploymentPlatformTargetEditor(
     () => disclosePlatformFields(effectiveFields, values),
     [effectiveFields, values],
   );
+  // A refusal may declare that the target's own reviewed Create recovers it (Protocol `createRecovery`): the same card
+  // asks only the declared Create fields and prepares that Create. The sheet never reads the refusal's code.
+  const createRecovery = React.useMemo(() => target?.create && outcome?.kind === 'refused'
+    ? readDeploymentTargetCreateRecoveryV1(outcome.failure?.details) : null, [target, outcome]);
+  const [recoveryPatch, setRecoveryPatch] = React.useState<Readonly<Record<string, unknown>>>(EMPTY_VALUES);
+  React.useEffect(() => { setRecoveryPatch(EMPTY_VALUES); }, [createRecovery]);
+  const recoveryForm = React.useMemo(() => createRecovery && target?.create
+    ? { ...target, ...target.create, inspectLocalId: target.create.localId, inspectActionId: target.create.actionId } : null,
+  [createRecovery, target]);
+  const recoveryValues = React.useMemo(() => createRecovery && recoveryForm ? {
+    ...createRecovery.providerCreate, providerAccountId: createRecovery.providerCreate.providerIdentity.providerAccountId,
+    ...(sourceMethod ? { sourceMethod } : {}),
+    ...(draftBranch && !createRecovery.fields.includes('productionBranch')
+      && recoveryForm.fields.some(field => field.path === 'productionBranch') ? { productionBranch: draftBranch } : {}),
+    ...recoveryPatch,
+  } : null, [createRecovery, recoveryForm, sourceMethod, draftBranch, recoveryPatch]);
+  const recoveryDraft = React.useMemo(() => recoveryForm && recoveryValues && account && !connectionNeeded
+    ? buildPlatformTargetDraft({ target: recoveryForm, ownerAccountId: props.ownerAccountId, serverId: props.lifetime.scope.serverId,
+      environment: props.environment, account, repository, values: recoveryValues })
+    : null, [recoveryForm, recoveryValues, account, connectionNeeded, props.ownerAccountId, props.lifetime.scope.serverId,
+    props.environment, repository]);
+  // Declared fields are answered in the card itself, never behind More settings.
+  const recoveryFields = React.useMemo(() => createRecovery && recoveryForm && recoveryDraft
+    ? resolveEffectiveActionInputFields({ inputHints: { fields: [...recoveryForm.fields] } }, recoveryDraft, { includeHidden: true })
+      .filter(field => createRecovery.fields.includes(field.path))
+      .map(({ visibleWhenContextSlot: _slot, ...field }) => field)
+    : [], [createRecovery, recoveryForm, recoveryDraft]);
   const requests = React.useMemo(
-    () =>
-      form && draft
+    () => [
+      ...(form && draft
         ? fields.map((field) => {
             const cursor = cursors[field.path]?.at(-1);
             return {
@@ -462,8 +495,12 @@ export function DeploymentPlatformTargetEditor(
               ...(cursor ? { cursor } : {}),
             };
           })
-        : [],
-    [form, draft, fields, cursors],
+        : []),
+      ...(recoveryForm && recoveryDraft
+        ? recoveryFields.map(field => ({ field, actionId: recoveryForm.inspectActionId, draftInput: recoveryDraft }))
+        : []),
+    ],
+    [form, draft, fields, cursors, recoveryForm, recoveryDraft, recoveryFields],
   );
   const options = useInputFieldOptions({
     requests,
@@ -584,6 +621,24 @@ export function DeploymentPlatformTargetEditor(
   // The choice is rebuilt each render; its serialized form says when it changed.
   const soleChoiceKey = soleChoice ? JSON.stringify(soleChoice) : null;
   React.useEffect(() => { if (soleChoiceKey) applySoleChoice(); }, [soleChoiceKey, applySoleChoice]);
+  const recoveryDrawn = drawPlatformFields(recoveryFields, recoveryValues ?? EMPTY_VALUES, (field) => options.state(field), () => false);
+  const recoveryMissing = recoveryFields.find(field => getValueAtPath(recoveryValues ?? EMPTY_VALUES, field.path) === undefined) ?? null;
+  const recoveryReady = Boolean(recoveryDraft && !recoveryMissing && !recoveryDrawn.failure);
+  // One eligible answer is chosen for the person, as the editor's own fields are.
+  const recoverySole = recoveryValues && busy === null ? recoveryFields.reduce<Readonly<{ path: string; value: ActionFieldOption['value'] }> | null>(
+    (found, field) => {
+      if (found || field.widget !== 'select' || getValueAtPath(recoveryValues, field.path) !== undefined) return found;
+      const choices = options.state(field);
+      if (choices.status !== 'ready' || choices.nextCursor !== undefined) return found;
+      const option = findSoleEligibleOption(choices.options, choice => !choice.disabled);
+      return option ? { path: field.path, value: option.value } : found;
+    }, null) : null;
+  const patchRecovery = useEventCallback((next: Readonly<Record<string, unknown>>) => setRecoveryPatch(current => ({ ...current, ...next })));
+  const applyRecoverySole = useEventCallback(() => {
+    if (recoverySole && recoveryValues) patchRecovery(setValueAtTopLevelPatch(recoveryValues, recoverySole.path, recoverySole.value));
+  });
+  const recoverySoleKey = recoverySole ? JSON.stringify(recoverySole) : null;
+  React.useEffect(() => { if (recoverySoleKey) applyRecoverySole(); }, [recoverySoleKey, applyRecoverySole]);
   const page = (
     field: EffectiveActionInputField,
     direction: 'next' | 'previous',
@@ -697,12 +752,13 @@ export function DeploymentPlatformTargetEditor(
       let input: Parameters<Actions['link']>[0];
       if (provisioned) input = { ...provisioned, expectedRevision: props.environment.revision };
       else {
-        if (!target || !create || !draft) return;
+        const createDraft = createRecovery ? recoveryReady ? recoveryDraft : null : create ? draft : null;
+        if (!target || !createDraft) return;
         const key = requestKey ?? randomUUID();
         setRequestKey(key);
         const parsed = await buildPlatformTargetCreateLinkInput({ serverId: props.lifetime.scope.serverId, target,
           environment: { id: props.environment.id, revision: props.environment.revision }, requestKey: key,
-          providerCreate: readProviderCreate(draft) });
+          providerCreate: readProviderCreate(createDraft) });
         if (!parsed) { setLinkRefused({ code: 'invalid_parameters' }); return; }
         input = parsed;
       }
@@ -763,8 +819,9 @@ export function DeploymentPlatformTargetEditor(
   // In Setup's card an existing resource is read as soon as it is chosen (lab dt10-cf-switch): no Check press, the
   // outcome line says what Deploy does once the provider answers, and a refusal says itself under the fields.
   const autoCheck = props.presentation === 'card' && Boolean(props.setChrome === undefined && onPrepared) && !create;
-  const waitingFor = !onWaitingForChange || !target || (create ? createIntentReady : ready) ? null
+  const waitingFor = !onWaitingForChange || !target || (create ? createIntentReady : ready || recoveryReady) ? null
     : connectLabel ?? (connectionPending || (autoCheck && busy === 'check') ? t('common.loading')
+      : recoveryMissing ? t('projects.deployments.platformLink.reviewMissing', { field: recoveryMissing.title ?? recoveryMissing.path })
       : firstConnection.unavailable ? t('errors.connectedAccountsUnavailable')
       : !account ? t('projects.deployments.platformLink.onPlatformBody')
       : optionRefusal ? t('projects.deployments.platformLink.choicesFailed', { platform: target.title })
@@ -834,15 +891,23 @@ export function DeploymentPlatformTargetEditor(
       ...(currentNotice?.runtime && controllerLabel ? { reviewRuntime: { ...currentNotice.runtime, machineName: controllerLabel } } : {}),
     });
   }, [onPrepared, create, createIntentReady, draft, reviewNotice, currentNotice, controllerLabel]);
+  // The declared recovery prepares the same reviewed Create once its fields are answered; its approval says the rest.
+  const recoveryKey = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (!onPrepared || create || !createRecovery) return;
+    if (!recoveryReady || !recoveryDraft) { onPrepared(null); return; }
+    recoveryKey.current ??= randomUUID();
+    onPrepared({ kind: 'create', requestKey: recoveryKey.current, providerCreate: readProviderCreate(recoveryDraft), reviewNotice: null });
+  }, [onPrepared, create, createRecovery, recoveryReady, recoveryDraft]);
   // Before Connect there is nothing to check or link: no disabled Check anywhere, the connection leads (DESIGN-ACCEPT C1).
-  const onPrimaryPress = useEventCallback(() => { void (create ? createOrFinish() : ready && !onPrepared ? link() : check()); });
+  const onPrimaryPress = useEventCallback(() => { void (create || createRecovery ? createOrFinish() : ready && !onPrepared ? link() : check()); });
   const primaryTestID = createdBranchOutcome || provisioned || outcomeUnknown || duplicate || pendingLink || unresolvedLink
-    || !target || (create && onPrepared) || connectionNeeded ? null
-    : create ? 'project-deployments.platform.create'
+    || !target || ((create || createRecovery) && onPrepared) || connectionNeeded ? null
+    : create || createRecovery ? 'project-deployments.platform.create'
       : ready && !onPrepared ? 'project-deployments.platform.link' : 'project-deployments.platform.check';
   const primaryLoading = busy !== null;
-  const primaryDisabled = primaryLoading || !draft || !target || missing || !drawn.canCheck;
-  const primaryTitle = create ? t('projects.deployments.platformLink.create', { platform: target?.title ?? '' })
+  const primaryDisabled = primaryLoading || !draft || !target || missing || !drawn.canCheck || (createRecovery !== null && !recoveryReady);
+  const primaryTitle = create || createRecovery ? t('projects.deployments.platformLink.create', { platform: target?.title ?? '' })
     : ready && target && !onPrepared ? t('projects.deployments.platformLink.link', { platform: target.title })
       : outcome ? t('projects.deployments.platformLink.checkAgain') : t('projects.deployments.platformLink.check');
   const primary = React.useMemo(() => primaryTestID ? {
@@ -1101,6 +1166,24 @@ export function DeploymentPlatformTargetEditor(
                 onChange={(method) => { setSourceMethod(method); resetFrom(); }}
               /> : null}
               {showFields ? primaryFields.map(renderField) : null}
+              {showFields && createRecovery ? <>
+                <SurfaceStateCard testID="project-deployments.platform.createRecovery" size="line" kind="unavailable"
+                  title={readRefusalRemedy(outcome) ?? t('projects.deployments.platformLink.refused')} />
+                {recoveryDrawn.fields.map(field => (
+                  <Item key={`recovery:${field.path}`} testID={`project-deployments.platform.row:${field.path}`}
+                    title={field.title ?? field.path} showChevron={false} accessoryLayout="adaptive"
+                    rightElement={<ActionInputFields fields={[field]} input={(recoveryValues ?? EMPTY_VALUES) as Record<string, unknown>}
+                      editable={busy === null} busy={busy !== null} frame="none" resolveFieldOptions={resolveOptions}
+                      presentMarkedOptions={props.presentation === 'card'}
+                      resolveFieldTestID={entry => `project-deployments.platform.field:${entry.path}`} onPatch={patchRecovery} />} />
+                ))}
+                {recoveryDrawn.failure ? <SurfaceStateCard testID="project-deployments.platform.createRecoveryFailed" size="line" kind="error"
+                  title={recoveryDrawn.failure.field.title ?? recoveryDrawn.failure.field.path}
+                  reason={readDeploymentRefusalRecovery(recoveryDrawn.failure.code, recoveryDrawn.failure)?.remedy
+                    ?? t('projects.deployments.platformLink.choicesFailedBody')}
+                  diagnosticCode={recoveryDrawn.failure.diagnostic?.reason ?? recoveryDrawn.failure.code}
+                  action={{ label: t('common.retry'), onPress: () => options.retry() }} /> : null}
+              </> : null}
               {card ? accountChooser : null}
               {draft && optionRefusal ? (
                 <SurfaceStateCard testID="project-deployments.platform.choicesFailed"
@@ -1129,7 +1212,7 @@ export function DeploymentPlatformTargetEditor(
                 title={reviewMissing} />
             ) : null}
             {/* One cause, one message: a failed choices read is the sheet's message, not a stale Check result too. */}
-            {drawn.failure || (autoCheck && outcome?.kind === 'ready') ? null : <DeploymentPlatformInspectState outcome={outcome}
+            {drawn.failure || createRecovery || (autoCheck && outcome?.kind === 'ready') ? null : <DeploymentPlatformInspectState outcome={outcome}
               {...(props.onOpenRecoveryDestination ? { onOpenRecovery: (destination: DeploymentFailureRecoveryDestinationV1) => {
                 onClose();
                 props.onOpenRecoveryDestination?.(destination);

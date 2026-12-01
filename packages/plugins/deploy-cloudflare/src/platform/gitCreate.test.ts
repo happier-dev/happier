@@ -127,8 +127,9 @@ it('rejects native build-token coordinates at the Create boundary', () => {
 
 function existingWorkerInput(selection: Record<string, unknown> = { workerTag: 'worker-tag' }) {
   const draft = workersGitInput('github');
-  return { ...draft, existingResource: true, providerEnvironment: { kind: 'native', selection: {
-    ...draft.providerEnvironment.selection, ...selection } } };
+  return { ...draft, existingResource: true,
+    providerIdentity: { providerAccountId: 'account', providerResourceId: 'worker-tag', providerEnvironment: 'script:my-project' },
+    providerEnvironment: { kind: 'native', selection: { ...draft.providerEnvironment.selection, ...selection } } };
 }
 function existingWorkerKit(calls: Record<string, unknown>[], options: Readonly<{ tokens?: number; triggerStatus?: number }> = {}) {
   return createPluginTestkit({ manifest: entry.manifest, module: entry, services: {
@@ -186,7 +187,7 @@ it.each([
 });
 
 it('refuses an existing Worker that the selection does not name exactly', async () => {
-  for (const selection of [{}, { workerTag: 'worker-tag', scriptName: 'renamed' }]) {
+  for (const selection of [{ workerTag: 'other-tag' }, { workerTag: 'worker-tag', scriptName: 'renamed' }]) {
     const calls: Record<string, unknown>[] = [];
     const kit = await existingWorkerKit(calls);
     try {
@@ -449,4 +450,63 @@ it.each(['github', 'gitlab', 'bitbucket', 'gitea'])('offers executable Cloudflar
   expect(recommend('static', true)).toEqual([pages.id]);
   expect(recommend('workers', false)).toEqual(['github', 'gitlab'].includes(repositoryProviderKind) ? [workers.id] : []);
   expect(recommend('workers', true)).toEqual([workers.id]);
+});
+
+function existingWorkerInspect(triggers: readonly unknown[], options: Readonly<{ tokens?: number }> = {}) {
+  const calls: string[] = [];
+  const kit = createPluginTestkit({ manifest: entry.manifest, module: entry, services: {
+    http: createPluginHttpFixture({ async request(request) {
+      const path = new URL(request.url).pathname.replace('/client/v4/accounts/account', '');
+      calls.push(`${request.method ?? 'GET'} ${path}`);
+      const result = path === '/workers/workers/worker-tag' ? { id: 'worker-tag', name: 'my-project' }
+        : path === '/builds/workers/worker-tag/triggers' ? triggers
+        : path.startsWith('/builds/tokens') ? Array.from({ length: options.tokens ?? 1 }, (_, index) => ({
+          build_token_name: `Token ${index}`, build_token_uuid: `${buildTokenUuid.slice(0, -1)}${index}` }))
+        : null;
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result,
+        ...(path.startsWith('/builds/tokens') ? { result_info: { page: 1, total_pages: 1 } } : {}) })) };
+    } }),
+  } });
+  const draft = workersGitInput('github');
+  const inspect = { v: 1, serverId: 'home', credentialRef, providerAccountId: 'account', sourceMethod: 'gitIntegration',
+    repository: draft.repository, credentialPrincipal: { ...draft.credentialPrincipal, purpose: { ...draft.credentialPrincipal.purpose,
+      consumer: { pluginId: entry.manifest.id, localId: 'workers-inspect' } } },
+    providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'my-project', workerTag: 'worker-tag' } } };
+  return { kit, calls, inspect };
+}
+
+it('declares the reviewed existing-Worker Create as the recovery for a Worker with no Builds trigger', async () => {
+  const { kit: pending, calls, inspect } = existingWorkerInspect([]);
+  const kit = await pending;
+  try {
+    const refused = await kit.invokeAction('workers-inspect', inspect).then(() => null, (error: unknown) => error);
+    expect(refused).toMatchObject({ code: 'cloudflare_worker_build_trigger_missing', data: { details: {
+      remedy: expect.any(String),
+      createRecovery: { kind: 'create', fields: ['providerEnvironment.selection.builds.buildTokenChoice'], providerCreate: {
+        existingResource: true, resourceName: 'my-project',
+        providerIdentity: { providerAccountId: 'account', providerResourceId: 'worker-tag', providerEnvironment: 'script:my-project' },
+        providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'my-project', workerTag: 'worker-tag' } } } } } } });
+    expect(calls.every(call => call.startsWith('GET '))).toBe(true);
+  } finally { await kit.dispose(); }
+});
+
+it('prepares the sole live Builds trigger when none is chosen', async () => {
+  const { kit: pending, inspect } = existingWorkerInspect([{ trigger_uuid: triggerUuid, external_script_id: 'worker-tag',
+    repo_connection: workerConnection('github') }, { trigger_uuid: 'deleted', external_script_id: 'worker-tag', deleted_on: '2026-11-01' }]);
+  const kit = await pending;
+  try {
+    expect(await kit.invokeAction('workers-inspect', inspect)).toMatchObject({ preparedNative: { triggerUuid } });
+  } finally { await kit.dispose(); }
+});
+
+it('refuses build-token choices when Cloudflare has no Workers Builds token', async () => {
+  const { kit: pending, inspect } = existingWorkerInspect([], { tokens: 0 });
+  const kit = await pending;
+  try {
+    const { sourceMethod: _method, repository: _repository, providerEnvironment: _environment, ...common } = inspect;
+    await expect(kit.invokeAction('target-options-read', { credentialRef, credentialPrincipal: { ...common.credentialPrincipal,
+      purpose: { ...common.credentialPrincipal.purpose, consumer: { pluginId: entry.manifest.id, localId: 'target-options-read' } } },
+      providerAccountId: 'account', product: 'workers', fieldPath: 'providerEnvironment.selection.builds.buildTokenChoice' }))
+      .rejects.toMatchObject({ code: 'cloudflare_build_token_missing', data: { details: { remedy: expect.any(String) } } });
+  } finally { await kit.dispose(); }
 });

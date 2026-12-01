@@ -31,6 +31,65 @@ export class TargetLinkPreparationError extends Error {
     }
 }
 
+type ExistingLinkCandidate = Parameters<typeof findExistingDeploymentTargetLinkV1>[0];
+type EnvironmentMetadata = Extract<ReturnType<typeof DeploymentEnvironmentGetResultV1Schema.parse>, { ok: true }>;
+type LinkHost = Readonly<{ serverHttpBaseUrl: string; artifacts: ReturnType<typeof createCredentialedAccountArtifactStore>;
+    artifactAuthorization(context: ActionExecutorContext): ArtifactRequestAuthorizationHeaders }>;
+
+/** The one saved-Link comparison for a provider tuple, in the Environment owner's scope. */
+function readExistingTargetLink(input: ExistingLinkCandidate, owner: EnvironmentMetadata['environment']['owner'],
+    context: ActionExecutorContext, host: LinkHost, onStep: (step: PreparationStep) => void) {
+    return findExistingDeploymentTargetLinkV1(input, {
+        async list(selection, cursor) {
+            onStep('provider_links_read');
+            const path = '/v1/deployments/targets/list';
+            const body = { serverId: input.serverId, scope: owner, selection, ...(cursor ? { cursor } : {}) };
+            const response = await axios.request({ method: 'POST', url: new URL(path, host.serverHttpBaseUrl).href,
+                data: body, signal: context.signal, validateStatus: () => true,
+                headers: await host.artifactAuthorization(context)({ method: 'POST', path, body }) });
+            const page = DeploymentTargetLinksListResultV1Schema.parse(response.data);
+            onStep('provider_links_compare');
+            return page;
+        },
+        async artifact(targetLink) {
+            onStep('provider_content_read');
+            const artifact = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => host.artifacts.read(targetLink.contentArtifactId, {
+                signal: context.signal, prepareRecipients: false, includeSharedAudience: false,
+                authorizationHeaders: host.artifactAuthorization(context) }));
+            onStep('provider_content_compare');
+            return artifact;
+        },
+        ...(context.externalActionExecutionAuthorization ? {} : {
+            async artifacts(targetLinks) {
+                onStep('provider_content_read');
+                const artifacts = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => host.artifacts.readArtifactContents(
+                    targetLinks.map(link => link.contentArtifactId),
+                    { signal: context.signal, authorizationHeaders: host.artifactAuthorization(context) },
+                ));
+                onStep('provider_content_compare');
+                return artifacts;
+            },
+        }),
+    });
+}
+
+/** An existing-resource Create names its provider identity before any write; the same comparison runs first. */
+export async function findExistingTargetLinkForHost(request: Readonly<{ input: ExistingLinkCandidate & { environmentId: string };
+    context: ActionExecutorContext }>, host: LinkHost & Readonly<{
+        readMetadata(request: Readonly<{ environmentId: string; context: ActionExecutorContext }>): Promise<EnvironmentMetadata>;
+        assertCurrent(context: ActionExecutorContext): Promise<void>;
+    }>): Promise<DeploymentTargetLinkAlreadyLinkedResultV1 | undefined> {
+    let step: PreparationStep = 'admission';
+    try {
+        await host.assertCurrent(request.context);
+        step = 'environment_read';
+        const current = await host.readMetadata({ environmentId: request.input.environmentId, context: request.context });
+        return await readExistingTargetLink(request.input, current.environment.owner, request.context, host, next => { step = next; });
+    } catch (cause) {
+        throw new TargetLinkPreparationError(step, cause);
+    }
+}
+
 /** The admitted link Action authors private content; the existing storage writer owns association/CAS. */
 export async function prepareTargetLinkForHost(request: Readonly<{ input: LinkIntent; context: ActionExecutorContext;
         /** In-process Create acknowledgment, never a field accepted from Link input. */
@@ -67,38 +126,7 @@ export async function prepareTargetLinkForHost(request: Readonly<{ input: LinkIn
             title = opened.title;
         }
         if (input.provider !== undefined) {
-            const existing = await findExistingDeploymentTargetLinkV1(input, {
-                async list(selection, cursor) {
-                    step = 'provider_links_read';
-                    const path = '/v1/deployments/targets/list';
-                    const body = { serverId: input.serverId, scope: current.environment.owner, selection, ...(cursor ? { cursor } : {}) };
-                    const response = await axios.request({ method: 'POST', url: new URL(path, host.serverHttpBaseUrl).href,
-                        data: body, signal: context.signal, validateStatus: () => true,
-                        headers: await host.artifactAuthorization(context)({ method: 'POST', path, body }) });
-                    const page = DeploymentTargetLinksListResultV1Schema.parse(response.data);
-                    step = 'provider_links_compare';
-                    return page;
-                },
-                async artifact(targetLink) {
-                    step = 'provider_content_read';
-                    const artifact = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => host.artifacts.read(targetLink.contentArtifactId, {
-                        signal: context.signal, prepareRecipients: false, includeSharedAudience: false,
-                        authorizationHeaders: host.artifactAuthorization(context) }));
-                    step = 'provider_content_compare';
-                    return artifact;
-                },
-                ...(context.externalActionExecutionAuthorization ? {} : {
-                    async artifacts(targetLinks) {
-                        step = 'provider_content_read';
-                        const artifacts = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => host.artifacts.readArtifactContents(
-                            targetLinks.map(link => link.contentArtifactId),
-                            { signal: context.signal, authorizationHeaders: host.artifactAuthorization(context) },
-                        ));
-                        step = 'provider_content_compare';
-                        return artifacts;
-                    },
-                }),
-            });
+            const existing = await readExistingTargetLink(input, current.environment.owner, context, host, next => { step = next; });
             if (existing) return existing;
         }
         step = 'content_publish';

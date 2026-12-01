@@ -172,18 +172,39 @@ export const DeploymentTargetInspectDraftInputV1Schema = lazyZodSchema(() => z.e
 /** A reviewed provider resource creation precedes the host-owned association write. */
 export const DeploymentTargetCreateInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetPreparationBaseV1Schema, {
     environmentId: id, expectedRevision: revision, providerAccountId: id, requestKey: id, resourceName: id,
-    providerIdentity: z.optional(z.never()), targetLinkId: z.optional(z.never()),
+    /** Only an existing resource has a provider identity before Create; the host compares it with saved Links first. */
+    providerIdentity: z.optional(DeploymentTargetProviderIdentityV1Schema), targetLinkId: z.optional(z.never()),
     expectedTargetLinkRevision: z.optional(z.never()),
     repository: z.optional(ScmHostingRepositoryIdentityV1Schema),
     productionBranch: z.optional(ScmBranchSourceRefSchema),
     /**
-     * The native selection names an existing provider resource and `resourceName` is its name. Create configures its
-     * Git build without making it, so the host never records it as created. A provider without this mode refuses it.
+     * `providerIdentity` and the native selection name an existing provider resource and `resourceName` is its name.
+     * Create configures its Git build without making it, so the host never records it as created. A provider without
+     * this mode refuses it.
      */
     existingResource: z.optional(z.literal(true)),
 }));
 export type DeploymentTargetCreateInputV1 = z.infer<typeof DeploymentTargetCreateInputV1Schema>;
 export const DeploymentTargetCreateInputV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetCreateInputV1Schema);
+
+/**
+ * A provider refusal may declare that the same reviewed Create recovers it, as `details.createRecovery`: these operands
+ * name the existing resource, and `fields` are the Create fields the person still answers. Editors read only this shape.
+ */
+export const DeploymentTargetCreateRecoveryV1Schema = lazyZodSchema(() => z.strictObject({
+    kind: z.literal('create'),
+    providerCreate: z.strictObject({
+        existingResource: z.literal(true), resourceName: id,
+        providerIdentity: DeploymentTargetProviderIdentityV1Schema, providerEnvironment: DeploymentTargetProviderEnvironmentV1Schema,
+    }),
+    fields: z.array(z.string().check(z.minLength(1))),
+}));
+export type DeploymentTargetCreateRecoveryV1 = z.infer<typeof DeploymentTargetCreateRecoveryV1Schema>;
+export function readDeploymentTargetCreateRecoveryV1(details: unknown): DeploymentTargetCreateRecoveryV1 | null {
+    if (typeof details !== 'object' || details === null || !('createRecovery' in details)) return null;
+    const parsed = DeploymentTargetCreateRecoveryV1Schema.safeParse(details.createRecovery);
+    return parsed.success ? parsed.data : null;
+}
 
 /** Data operations consume one selected link without inventing a runtime receipt. */
 export const DeploymentTargetDataInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetRoleCommonInputV1Schema, {

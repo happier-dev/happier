@@ -218,7 +218,8 @@ it.each(['unselected', 'selected', 'native custodian', 'native retained Session'
           providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'worker',
             ...(existing ? { workerTag: 'worker-tag' } : {}) } },
           resourceName: 'worker', repository, productionBranch: 'main', sourceMethod: 'gitIntegration',
-          ...(existing ? { existingResource: true } : {}) },
+          ...(existing ? { existingResource: true, providerIdentity: { providerAccountId: 'workspace',
+            providerResourceId: 'worker-tag', providerEnvironment: 'script:worker' } } : {}) },
         });
         const worker = readDeploymentTargetV1(source, admittedRuntime.registry.contributes.deploymentTargets);
         const placement = { kind: 'machine' as const, machineId: 'controller' };

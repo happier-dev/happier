@@ -1585,3 +1585,62 @@ it('reads a chosen existing resource in Setup\'s card on its own: no Check press
     context.dispose();
   }
 });
+
+it.each([
+  { name: 'asks the declared choice in the card', choices: ['main', 'release'] },
+  { name: 'answers a sole declared choice for the person', choices: ['main'] },
+])('turns a refusal with a declared Create recovery into the reviewed Create: $name', async ({ choices }) => {
+  const pluginId = `com.example.setup-recovery-${choices.length}`;
+  const projectSourceId = `source-setup-recovery-${choices.length}`;
+  const service = DEPLOYMENT_TARGETS_TEST_SERVICE;
+  const authored = createDeploymentTargetsTestPlugin(pluginId, async () => {}, { create: true, createSourceMethod: 'gitIntegration',
+    recoveryChoices: choices });
+  const serverId = await homes.addHome({ name: 'Setup recovery', serverUrl: `https://setup-recovery-${choices.length}.test`,
+    serverIdentityId: `srv_${String(choices.length).repeat(32)}`, accountId: 'owner', currentAccount: true });
+  const context = await captureLazyActionAccountContext(serverId);
+  const installed = await installPortableAccountPluginReleaseForTest({ manifest: authored.manifest,
+    activate: api => authored.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account), accountLifetime: context.accountLifetime, publishProjection: true });
+  const receiver = await answerDeploymentTargetInspectForHome({ homes, serverId, accountId: 'owner', machineId: 'runtime', plugin: authored });
+  homes.answer(serverId, `GET /v1/projects/sources/${projectSourceId}`, { body: { ok: true, canManage: true, source: {
+    id: projectSourceId, revision: 1, name: 'App', owner: { kind: 'account', accountId: 'owner' }, audience: [], createdByAccountId: 'owner',
+    repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+      repository: { nameWithOwner: 'example/setup' }, protocol: 'https' } } } });
+  homes.answer(serverId, 'POST /v1/deployments/targets/list', { body: { ok: true, items: [], nextCursor: null, coverage: 'complete' } });
+  const prepared = vi.fn();
+  try {
+    const { DeploymentPlatformTargetEditor } = await import('./DeploymentPlatformTargetSheet');
+    const screen = await renderScreen(<DeploymentPlatformTargetEditor name="Site"
+      environment={{ projectSourceId, definition: { kind: 'repository' }, controllerMachineId: 'runtime', repositoryBranch: 'main' }}
+      ownerAccountId="owner" lifetime={context.accountLifetime} initialTargetKey={`${pluginId}/beta`}
+      actions={createDeploymentActions(context.accountLifetime, projectSourceId)} sourceMethod="gitIntegration" presentation="card"
+      renderSetup={(content: React.ReactNode, more: React.ReactNode) => <>{content}{more}</>}
+      onPrepared={prepared} onClose={() => {}} onApproval={() => {}} />);
+    await waitForHomeGovernance(() => expect(screen.root.findAllByType(ConnectedAccountPurposeTargetChooser)).toHaveLength(1));
+    await act(async () => screen.root.findByType(ConnectedAccountPurposeTargetChooser).props
+      .onChange({ kind: 'account', account: { service, accountId: 'cloud-account' } }, null));
+    const field = (path: string) => screen.root.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === path);
+    await waitForHomeGovernance(async () => { await act(async () => {}); expect(field('beta')).toBeDefined(); });
+    await act(async () => field('beta')!.props.onPatch({ beta: 'beta-west' }));
+    await act(async () => field('beta')!.props.onPatch({ providerAccountId: 'cloud' }));
+    await act(async () => field('beta')!.props.onPatch({ providerEnvironment: { kind: 'native', selection: { kind: 'production' } } }));
+    // The declared Create field shows in the same card; the sheet reads no refusal code.
+    await waitForHomeGovernance(async () => { await act(async () => {}); expect(field('productionBranch')).toBeDefined(); });
+    if (choices.length > 1) {
+      expect(prepared).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'create' }));
+      await act(async () => field('productionBranch')!.props.onPatch({ productionBranch: 'release' }));
+    }
+    await waitForHomeGovernance(async () => {
+      await act(async () => {});
+      expect(prepared).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'create', providerCreate: expect.objectContaining({
+        existingResource: true, resourceName: 'beta-west', productionBranch: choices.at(-1), providerAccountId: 'cloud',
+        providerIdentity: { providerAccountId: 'cloud', providerResourceId: 'beta-west', providerEnvironment: 'production' },
+        credentialPrincipal: expect.objectContaining({ purpose: expect.objectContaining({
+          consumer: { pluginId, localId: 'create-beta' } }) }) }) }));
+    });
+    await screen.unmount();
+  } finally {
+    await receiver.dispose();
+    await installed.dispose();
+    context.dispose();
+  }
+});

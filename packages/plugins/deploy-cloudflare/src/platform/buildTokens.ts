@@ -36,8 +36,12 @@ async function readPage(context: DeploymentContext, accountId: string, page: num
   return { rows, hasNext };
 }
 
+const missingToken = () => new PluginError({ code: 'cloudflare_build_token_missing', details: { phase: 'link',
+  remedy: 'Create a Workers Builds token in Cloudflare, then try again.' } });
+
 export async function readWorkerBuildTokenChoices(context: DeploymentContext, accountId: string, page: number, query?: string) {
   const { rows, hasNext } = await readPage(context, accountId, page);
+  if (page === 1 && rows.length === 0 && !hasNext) throw missingToken();
   const search = query?.toLocaleLowerCase();
   return { options: rows.filter(row => !search || row.label.toLocaleLowerCase().includes(search))
     .map(({ value, label }) => ({ value, label })), ...(hasNext ? { nextCursor: String(page + 1) } : {}) };
@@ -59,8 +63,7 @@ export async function resolveWorkerBuildToken(context: DeploymentContext, accoun
     if (!hasNext) break;
     page++;
   } while (true);
-  if (sole === undefined) throw new PluginError({ code: 'cloudflare_build_token_missing', details: { phase: 'link',
-    remedy: 'Create a Workers Builds token in Cloudflare, then try again.' } });
+  if (sole === undefined) throw missingToken();
   if (choice !== undefined) throw new PluginError({ code: 'cloudflare_build_token_choice_unavailable',
     details: { phase: 'link', requiredDraftPath: workerBuildTokenChoicePath, remedy: 'Choose an available build token in More settings.' } });
   return sole;

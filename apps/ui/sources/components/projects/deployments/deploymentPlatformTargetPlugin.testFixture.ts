@@ -37,12 +37,14 @@ export async function answerDeploymentTargetInspectForHome(params: Readonly<{
         });
       } catch (error) {
         if (!(error instanceof PluginError)) throw error;
-        return { ok: false, errorCode: error.code, error: error.message };
+        // The daemon keeps a PluginError's details on the Action failure.
+        return { ok: false, errorCode: error.code, error: error.message,
+          ...(error.data?.details === undefined ? {} : { details: error.data.details }) };
       }
     },
     failure: result => typeof result === 'object' && result !== null && 'errorCode' in result
       && typeof result.errorCode === 'string' && 'error' in result && typeof result.error === 'string'
-      ? { errorCode: result.errorCode, error: result.error } : null,
+      ? { errorCode: result.errorCode, error: result.error, ...('details' in result ? { details: result.details } : {}) } : null,
   });
   return kit;
 }
@@ -51,6 +53,8 @@ export async function answerDeploymentTargetInspectForHome(params: Readonly<{
 export function createDeploymentTargetsTestPlugin(pluginId: string, runInspect: (name: string, input: JsonValue) => Promise<void> = async () => {},
   options: Readonly<{ emptyChoices?: boolean; upload?: boolean; create?: boolean; teardown?: boolean; plans?: boolean; reviewNotice?: string; createProductionBranch?: boolean;
     createSourceMethod?: 'gitIntegration' | 'upload';
+    /** Inspect of beta refuses with a declared Create recovery that asks for these production branch choices. */
+    recoveryChoices?: readonly string[];
     buildRuntime?: Readonly<{ name: string; version: string; pin: string; tool: string; toolVersion: string }> }> = {}) {
   const createSourceMethod = options.createSourceMethod ?? 'upload';
   const service = DEPLOYMENT_TARGETS_TEST_SERVICE;
@@ -92,6 +96,12 @@ export function createDeploymentTargetsTestPlugin(pluginId: string, runInspect: 
       const credentialPrincipal = admitted.credentialPrincipal;
       if (credentialPrincipal === undefined) throw new Error('Expected admitted credential principal');
       await runInspect(name, input);
+      if (options.recoveryChoices && name === 'beta' && typeof admitted.beta === 'string') {
+        throw new PluginError({ code: 'beta_build_missing', details: { remedy: 'This project has no build yet.', createRecovery: {
+          kind: 'create', fields: ['productionBranch'], providerCreate: { existingResource: true, resourceName: admitted.beta,
+            providerIdentity: { providerAccountId: 'cloud', providerResourceId: admitted.beta, providerEnvironment: 'production' },
+            providerEnvironment: { kind: 'native', selection: { kind: 'production' } } } } } });
+      }
       // A draft before Create names no resource; the platform answers with what creating one will mean (U8 contract).
       if (options.reviewNotice && admitted[name] === undefined) return { preparedNative: { reviewNotice: options.reviewNotice,
         ...(options.buildRuntime ? { buildRuntime: options.buildRuntime } : {}) } };
@@ -120,6 +130,8 @@ export function createDeploymentTargetsTestPlugin(pluginId: string, runInspect: 
           { path: 'providerAccountId', title: 'Account', widget: 'text', required: true },
           { path: 'resourceName', title: 'Project name', widget: 'text', required: true },
           ...(options.createProductionBranch ? [{ path: 'productionBranch', title: 'Production branch', widget: 'text', required: true }] as const : []),
+          ...(options.recoveryChoices ? [{ path: 'productionBranch', title: 'Production branch', widget: 'select',
+            options: options.recoveryChoices.map(value => ({ value, label: value })) }] as const : []),
           { path: 'providerEnvironment', title: 'Environment', widget: 'json', required: true, defaultValue: { kind: 'native', selection: { kind: 'production' } } },
           { path: 'sourceMethod', title: 'Source method', widget: 'select', required: true, defaultValue: createSourceMethod,
             options: [{ value: createSourceMethod, label: createSourceMethod === 'gitIntegration' ? 'Git integration' : 'Upload' }] },

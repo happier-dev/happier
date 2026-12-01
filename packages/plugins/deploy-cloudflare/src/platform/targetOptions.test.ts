@@ -55,13 +55,14 @@ it.each(['workers-inspect', 'pages-inspect', 'targets-inspect-v1'])('resolves re
   expect(fields({}).filter(field => field.required).map(field => field.path)).toEqual(expect.arrayContaining(actionId === 'targets-inspect-v1'
     ? ['providerIdentity.providerAccountId', 'providerIdentity.providerResourceId', 'providerEnvironment'] : ['providerAccountId', 'providerEnvironment']));
   if (actionId !== 'pages-inspect') {
+    // Inspect prepares the sole live trigger; the choice is shown, never a precondition of Check.
     expect(fields({ providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'worker' } } })
-      .find(field => field.path === 'triggerUuid')).toMatchObject({ required: true });
+      .find(field => field.path === 'triggerUuid')).toMatchObject({ required: false });
     const script = { kind: 'native', selection: { kind: 'script', scriptName: 'worker' } };
     expect(fields({ providerEnvironment: script, sourceMethod: 'upload' })
       .some(field => field.path === 'triggerUuid')).toBe(false);
     expect(fields({ providerEnvironment: script, sourceMethod: 'gitIntegration' })
-      .find(field => field.path === 'triggerUuid')).toMatchObject({ required: true });
+      .find(field => field.path === 'triggerUuid')).toMatchObject({ required: false });
     expect(fields({ providerEnvironment: { kind: 'native', selection: { kind: 'preview', scriptName: 'worker', previewName: 'feature' } } })
       .some(field => field.path === 'triggerUuid')).toBe(false);
     expect(fields({ providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'worker' } } })
