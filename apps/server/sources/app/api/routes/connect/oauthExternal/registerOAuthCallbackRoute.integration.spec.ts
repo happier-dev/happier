@@ -32,11 +32,12 @@ async function authenticateAs(app: FastifyInstance, accountId: string): Promise<
     if (credential?.authority !== "present_user" || !credential.signIn || credential.tokenEpoch === undefined) {
         throw new Error("Missing current sign-in for fixture");
     }
+    const authority = credential.authority;
     const signInIdFromCredential = credential.signIn.id;
     app.decorate("authenticate", async (request: FastifyRequest) => {
         request.userId = credential.userId;
         request.authTokenKind = credential.authTokenKind;
-        request.authAuthority = credential.authority;
+        request.authAuthority = authority;
         request.authSignInId = signInIdFromCredential;
         request.authTokenEpoch = credential.tokenEpoch;
     });
