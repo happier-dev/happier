@@ -19,21 +19,14 @@ interface OrderEntryHashGuardRow {
 }
 
 function hasSessionOrganizationOrderHashCollision(params: Readonly<{
-    request: ReorderSessionOrganizationRequest;
+    scopeKey: string;
+    itemKeysByHash: ReadonlyMap<string, string>;
     rows: readonly OrderEntryHashGuardRow[];
 }>): boolean {
-    const expectedItemKeysByKindAndHash = new Map<string, string>();
-    for (const entry of params.request.entries) {
-        expectedItemKeysByKindAndHash.set(
-            `${entry.itemKind}\u0000${hashSessionOrganizationKey(entry.itemKey)}`,
-            entry.itemKey,
-        );
-    }
-
     for (const row of params.rows) {
-        if (row.scopeKey !== params.request.scopeKey) return true;
+        if (row.scopeKey !== params.scopeKey) return true;
 
-        const expectedItemKey = expectedItemKeysByKindAndHash.get(
+        const expectedItemKey = params.itemKeysByHash.get(
             `${row.itemKind}\u0000${row.itemHash ?? hashSessionOrganizationKey(row.itemKey)}`,
         );
         if (expectedItemKey !== undefined && expectedItemKey !== row.itemKey) {
@@ -125,80 +118,35 @@ export async function reorderSessionOrganizationInTx(tx: SessionOrganizationTx, 
         return { error: "invalid-session-organization-order" };
     }
 
-    const scopeHash = hashSessionOrganizationKey(params.request.scopeKey);
-    const retainedEntryPredicates = params.request.entries.map((entry) => ({
-        itemKind: entry.itemKind,
-        itemHash: hashSessionOrganizationKey(entry.itemKey),
+    const { accountId, request: { scopeKind, scopeKey, entries } } = params;
+    const scopeHash = hashSessionOrganizationKey(scopeKey);
+    const where = { accountId, scopeKind, scopeHash };
+    // Sequential upserts used the last sort key for repeated items. Preserve that order contract.
+    const replacement = new Map(entries.map(({ itemKind, itemKey, sortKey }) => {
+        const itemHash = hashSessionOrganizationKey(itemKey);
+        return [`${itemKind}\u0000${itemHash}`, { ...where, scopeKey, itemKind, itemKey, itemHash, sortKey }] as const;
     }));
-    const existingRowsMatchingRequestedHashes = await tx.sessionOrganizationOrderEntry.findMany({
-        where: {
-            accountId: params.accountId,
-            scopeKind: params.request.scopeKind,
-            OR: [
-                { scopeHash },
-                ...retainedEntryPredicates.map((predicate) => ({
-                    scopeHash,
-                    itemKind: predicate.itemKind,
-                    itemHash: predicate.itemHash,
-                })),
-            ],
-        },
+    const rows = await tx.sessionOrganizationOrderEntry.findMany({
+        where,
         select: { scopeKey: true, itemKind: true, itemKey: true, itemHash: true },
-    }) as OrderEntryHashGuardRow[];
+    });
     if (hasSessionOrganizationOrderHashCollision({
-        request: params.request,
-        rows: existingRowsMatchingRequestedHashes,
+        scopeKey,
+        rows,
+        itemKeysByHash: new Map([...replacement].map(([key, row]) => [key, row.itemKey])),
     })) {
         return { error: "invalid-session-organization-order" };
     }
 
-    await tx.sessionOrganizationOrderEntry.deleteMany({
-        where: {
-            accountId: params.accountId,
-            scopeKind: params.request.scopeKind,
-            scopeHash,
-            ...(retainedEntryPredicates.length > 0
-                ? { NOT: { OR: retainedEntryPredicates } }
-                : {}),
-        },
-    });
-
-    for (const entry of params.request.entries) {
-        const itemHash = hashSessionOrganizationKey(entry.itemKey);
-        await tx.sessionOrganizationOrderEntry.upsert({
-            where: {
-                accountId_scopeKind_scopeHash_itemKind_itemHash: {
-                    accountId: params.accountId,
-                    scopeKind: params.request.scopeKind,
-                    scopeHash,
-                    itemKind: entry.itemKind,
-                    itemHash,
-                },
-            },
-            create: {
-                accountId: params.accountId,
-                scopeKind: params.request.scopeKind,
-                scopeKey: params.request.scopeKey,
-                scopeHash,
-                itemKind: entry.itemKind,
-                itemKey: entry.itemKey,
-                itemHash,
-                sortKey: entry.sortKey,
-            },
-            update: {
-                scopeKey: params.request.scopeKey,
-                itemKey: entry.itemKey,
-                sortKey: entry.sortKey,
-            },
-        });
+    // The existing Account mutation fence owns the complete replacement. Row IDs
+    // are internal and readers address entries by the scope and item keys.
+    await tx.sessionOrganizationOrderEntry.deleteMany({ where });
+    if (replacement.size > 0) {
+        await tx.sessionOrganizationOrderEntry.createMany({ data: [...replacement.values()] });
     }
 
     const orderEntries = await tx.sessionOrganizationOrderEntry.findMany({
-        where: {
-            accountId: params.accountId,
-            scopeKind: params.request.scopeKind,
-            scopeHash,
-        },
+        where,
         orderBy: { sortKey: "asc" },
         select: { scopeKind: true, scopeKey: true, itemKind: true, itemKey: true, sortKey: true },
     });

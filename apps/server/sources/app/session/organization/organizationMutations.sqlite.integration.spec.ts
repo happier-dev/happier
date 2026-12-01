@@ -21,6 +21,7 @@ import { registerSessionOrganizationRoutes } from "@/app/api/routes/session/regi
 import { getAccountStoredContentV3SocketRoom } from "@/app/api/socketRooms";
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import { db } from "@/storage/db";
+import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prismaClientConstruction";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { observePrismaReads } from "@/testkit/observePrismaReads";
@@ -49,6 +50,53 @@ describe("session organization mutations on SQLite", () => {
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    it('replaces a 50-entry organization order with bounded SQL writes', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const scopeKind = 'group';
+        const scopeKey = 'root';
+        const row = (key: string, itemKey: string) => ({
+            accountId: account.id, scopeKind, scopeKey: key, scopeHash: hashSessionOrganizationKey(key),
+            itemKind: 'group', itemKey, itemHash: hashSessionOrganizationKey(itemKey), sortKey: 'old',
+        });
+        await db.sessionOrganizationOrderEntry.createMany({ data: [
+            row(scopeKey, 'group-0'), row(scopeKey, 'removed'), row('other-root', 'untouched'),
+        ] });
+        const entries = Array.from({ length: 50 }, (_, index) => ({
+            itemKind: 'group', itemKey: `group-${index}`, sortKey: `b${String(index).padStart(2, '0')}`,
+        }));
+        const app = createAuthenticatedTestApp();
+        registerSessionOrganizationRoutes(app);
+        await app.ready();
+        const client = await createDbMaintenanceClient('sqlite', undefined, { log: [{ emit: 'event', level: 'query' }] });
+        const statements: string[] = [];
+        onDbClientQuery(client, event => statements.push(event.query));
+        await client.$connect();
+        const transaction = db.$transaction;
+        db.$transaction = new Proxy(transaction, { apply(_target, _receiver, args) {
+            return Reflect.apply(client.$transaction, client, args);
+        } });
+        try {
+            const response = await app.inject({ method: 'PUT', url: '/v2/session-organization/order',
+                headers: { 'x-test-user-id': account.id }, payload: { scopeKind, scopeKey,
+                    entries: [...entries, { ...entries[0], sortKey: 'a' }],
+                } });
+            expect(response.statusCode).toBe(200);
+            const expected = [{ ...entries[0], sortKey: 'a' }, ...entries.slice(1)];
+            expect(ReorderSessionOrganizationResponseSchema.parse(response.json()).orderEntries)
+                .toEqual(expected.map(entry => ({ ...entry, scopeKind, scopeKey })));
+            const writes = statements.filter(query => /^(?:DELETE|INSERT|UPDATE)\b/.test(query) && query.includes('SessionOrganizationOrderEntry'));
+            console.info('ORGANIZATION_ORDER_SQL', { entries: expected.length, bodyEntries: entries.length + 1, writes: writes.length });
+            expect(writes).toHaveLength(2);
+            expect(await db.sessionOrganizationOrderEntry.findMany({ where: { accountId: account.id, scopeKey: 'other-root' },
+                select: { itemKey: true, sortKey: true },
+            })).toEqual([{ itemKey: 'untouched', sortKey: 'old' }]);
+        } finally {
+            db.$transaction = transaction;
+            await client.$disconnect();
+            await app.close();
+        }
     });
 
     it('routes private Workflow assignments through the same folders without replacing Session rows', async () => {
