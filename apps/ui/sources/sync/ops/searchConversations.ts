@@ -16,7 +16,7 @@ import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCata
 import { listExternalSessionBrowseProviderIds, resolveExternalSessionBrowseSourceOptions,
     resolveExternalSessionBrowseContentSearchSupported } from '@/components/sessions/external/browse/resolveExternalSessionBrowseSourceOptions';
 import { authorizeMemorySearchResult, captureMemorySearchSessionReadAuthority,
-    readMemorySearchSessionForServerScope, readMemorySearchSessionHydrationConcurrencyLimit } from '@/sync/domains/memory/hydrateMemorySearchSessionTargets';
+    readMemorySearchSessionHydrationConcurrencyLimit } from '@/sync/domains/memory/hydrateMemorySearchSessionTargets';
 import { getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
 import { searchConversations, type ConversationSearchSource, type ConversationSearchResult } from '@/sync/domains/search/searchConversations';
 
@@ -131,9 +131,9 @@ export async function searchConversationsForAccount(input: Readonly<{
             readSources: machineId => input.source ? Promise.resolve([input.source])
                 : readConversationSearchSources({ machineId, accountLifetime: input.accountLifetime, signal: controller.signal }),
             authorize: async rows => {
-                const indexed = rows.filter(row => row.mode === 'indexed');
-                // Native/document rows already crossed the exact Account-bound machine
-                // RPC. Only Happier Sessions require the additional HTTP visibility read.
+                const indexed = rows.filter(row => row.mode === 'indexed' && row.machineId !== null);
+                // Home search enforced visibility in its captured Account snapshot.
+                // Only retained daemon Session hits need a separate visibility read.
                 if (!indexed.some(row => isMemorySessionSearchHitV1(row.hit))) {
                     controller.signal.throwIfAborted();
                     return input.accountLifetime.isCurrent() ? rows : [];
@@ -141,11 +141,10 @@ export async function searchConversationsForAccount(input: Readonly<{
                 authority ??= await captureMemorySearchSessionReadAuthority({ serverId, accountId });
                 const authorized = await authorizeMemorySearchResult({ result: { v: 1, ok: true, hits: indexed.map(row => row.hit) },
                     serverId, accountId, authority: authority!, accountLifetime: input.accountLifetime,
-                    readSessionForServerScope: readMemorySearchSessionForServerScope,
                     concurrencyLimit: readMemorySearchSessionHydrationConcurrencyLimit(), signal: controller.signal });
                 controller.signal.throwIfAborted();
                 const allowed = new Set(authorized.ok ? authorized.hits : []);
-                return rows.filter(row => row.mode !== 'indexed' || allowed.has(row.hit));
+                return rows.filter(row => row.mode !== 'indexed' || row.machineId === null || allowed.has(row.hit));
             },
         });
         controller.signal.throwIfAborted();

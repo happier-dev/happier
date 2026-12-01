@@ -9,6 +9,7 @@ import { serverFetch } from '@/sync/http/client';
 import { runTasksWithLimit } from '@/sync/runtime/orchestration/runTasksWithLimit';
 import { isMemorySessionSearchHitV1, type MemorySearchResultV1 } from '@happier-dev/protocol/memory/memorySearch';
 import { fetchSessionByIdWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope';
+import { readSessionSnapshotsForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { storage } from '@/sync/domains/state/storage';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -113,72 +114,67 @@ export async function hydrateMemorySearchSessionTargets<TAuthority>(params: Read
  * Applies the incumbent exact-server Session authorization owner to every
  * retained daemon result before a public Action can receive its summary.
  */
-export async function authorizeMemorySearchResult<TAuthority>(params: Readonly<{
+export async function authorizeMemorySearchResult(params: Readonly<{
     result: MemorySearchResultV1;
     serverId: string;
     accountId: string;
-    authority: TAuthority;
+    authority: ServerAccountRequestAuthority;
     accountLifetime: Readonly<{
         isCurrent(): boolean;
         onRetire(cancel: () => void): Readonly<{ dispose(): void }>;
     }>;
-    readSessionForServerScope: (
-        args: Readonly<{
-            target: MemorySearchSessionTargetV1;
-            authority: TAuthority;
-            signal: AbortSignal;
-        }>,
-    ) => Promise<MemorySearchSessionRead>;
     concurrencyLimit: number;
     signal?: AbortSignal;
 }>): Promise<MemorySearchResultV1> {
     if (!params.result.ok) return params.result;
-    const targets = [...new Set(params.result.hits.flatMap((hit) =>
-        isMemorySessionSearchHitV1(hit) ? [hit.sessionId] : [],
-    ))].map((sessionId) => ({
-        sessionKey: `${params.accountId}:${params.serverId}:${sessionId}`,
-        serverId: params.serverId,
-        accountId: params.accountId,
-        sessionId,
-    }));
-    const visibleThroughSeqBySessionId = new Map<string, number>();
-    const authorizedTargets = await hydrateMemorySearchSessionTargets({
-        targets,
-        authority: params.authority,
-        accountLifetime: params.accountLifetime,
-        readSessionForServerScope: async (args) => {
-            const read = await params.readSessionForServerScope(args);
-            const visibleThroughSeq = read.visibleThroughSeq;
-            if (
-                !read.ok
-                || typeof visibleThroughSeq !== 'number'
-                || !Number.isSafeInteger(visibleThroughSeq)
-                || visibleThroughSeq < 0
-            ) {
-                return { ok: false, errorCode: read.errorCode ?? 'session_visibility_unavailable' };
-            }
-            visibleThroughSeqBySessionId.set(args.target.sessionId, visibleThroughSeq);
-            return read;
-        },
-        concurrencyLimit: params.concurrencyLimit,
-        ...(params.signal ? { signal: params.signal } : {}),
-    });
-    const authorizedSessionIds = new Set(authorizedTargets.map((target) => target.sessionId));
-    return {
-        ...params.result,
-        hits: params.result.hits.filter((hit) => {
-            if (!isMemorySessionSearchHitV1(hit)) {
-                // Artifact currentness/access has already been qualified by the
-                // daemon. Preserve the same captured Account lifetime here.
-                return params.accountLifetime.isCurrent() && !params.signal?.aborted;
-            }
-            const visibleThroughSeq = visibleThroughSeqBySessionId.get(hit.sessionId);
-            return authorizedSessionIds.has(hit.sessionId)
-                && visibleThroughSeq !== undefined
-                && hit.seqFrom <= visibleThroughSeq
-                && hit.seqTo <= visibleThroughSeq;
-        }),
-    };
+    const { result, authority, serverId, accountId, accountLifetime } = params;
+    const scope = createServerAccountScope(serverId, accountId);
+    if (!areServerAccountScopesEqual(authority.scope, scope)) return { ...result, hits: [] };
+
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    if (params.signal?.aborted) abort();
+    else params.signal?.addEventListener('abort', abort, { once: true });
+    const retirement = accountLifetime.onRetire(abort);
+    const isCurrent = () => accountLifetime.isCurrent() && !controller.signal.aborted;
+    try {
+        if (!isCurrent()) return { ...result, hits: [] };
+        const sessionIds = [...new Set(result.hits.flatMap(hit =>
+            isMemorySessionSearchHitV1(hit) ? [hit.sessionId] : []))];
+        if (sessionIds.length === 0) return result;
+        const visibleThroughSeqBySessionId = new Map<string, number>();
+        try {
+            const snapshots = await readSessionSnapshotsForAuthority({
+                authority, sessionIds, includeTurns: false, includeMetadataTupleMutationSnapshot: false,
+                sessionDataKeys: new Map(), sessionDataKeyEnvelopes: new Map(),
+                processingConcurrencyLimit: params.concurrencyLimit, isCurrent, signal: controller.signal,
+            });
+            if (!isCurrent()) return { ...result, hits: [] };
+            const listRows = storage.getState().sessionListRowsByServerId;
+            const rows = [...snapshots.values()].flatMap(opened => {
+                if (!opened.ok) return [];
+                const session = opened.snapshot.session;
+                if (!Number.isSafeInteger(session.seq) || session.seq < 0) return [];
+                visibleThroughSeqBySessionId.set(session.id, session.seq);
+                return [buildSessionListRenderableFromSession(session,
+                    readSessionListRowForServerId(listRows, serverId, session.id) ?? undefined)];
+            });
+            if (rows.length) storage.getState().mergeSessionListRowsForServerScope(serverId, rows);
+        } catch {
+            if (isCurrent()) console.warn('[MemorySearch] Session visibility batch unavailable');
+        }
+        return {
+            ...result,
+            hits: isCurrent() ? result.hits.filter(hit => {
+                if (!isMemorySessionSearchHitV1(hit)) return true;
+                const visibleThroughSeq = visibleThroughSeqBySessionId.get(hit.sessionId);
+                return visibleThroughSeq !== undefined && hit.seqFrom <= visibleThroughSeq && hit.seqTo <= visibleThroughSeq;
+            }) : [],
+        };
+    } finally {
+        retirement.dispose();
+        params.signal?.removeEventListener('abort', abort);
+    }
 }
 
 /** Authorizes a retained daemon window against the caller's current Session projection. */

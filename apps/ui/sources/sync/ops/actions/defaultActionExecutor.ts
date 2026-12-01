@@ -5366,7 +5366,6 @@ function deferActionPort<T>(create: () => T): () => T {
           accountId: accountLifetime.scope.accountId,
           authority,
           accountLifetime,
-          readSessionForServerScope: readMemorySearchSessionForServerScope,
           concurrencyLimit: readMemorySearchSessionHydrationConcurrencyLimit(),
           ...(signal ? { signal } : {}),
         });
