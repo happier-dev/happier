@@ -62,17 +62,43 @@ export async function readSessionMessageEvidenceRowsInTx(tx: Tx,
     const delivery = s.nativeJson('m.' + s.column('deliveryResolution'));
     const accepted = `CASE WHEN ${s.text(delivery, 'kind')}='provider_accepted'
         AND ${s.text(delivery, 'content', 't')}='plain' THEN ${s.json(delivery, 'content', 'v')} ELSE NULL END`;
+    const column = (key: string) => 'm.' + s.column(key);
+    const envelope = sessionMessageContentEnvelopeTypeSql(column('contentBytes'), s.text(content, 't'));
+    const createdAt = column('createdAt');
+    const knownTimestamp = s.dialect === 'sqlite'
+        ? `typeof(${createdAt}) = 'integer' AND ${createdAt} BETWEEN 0 AND 8640000000000000`
+        : `${createdAt} BETWEEN '1970-01-01 00:00:00' AND '9999-12-31 00:00:00'`;
+    // Keep every evidence or uncertain row. A single known inert witness preserves
+    // the distinction between an empty page and a page with no accepted inputs.
+    const inert = `CASE WHEN ${envelope}='plain'
+        AND ${knownTimestamp}
+        AND ${s.type(s.json(content, 'v', 'role'))}='string'
+        AND (${recordType}='text' OR (${recordType}='event'
+            AND (${s.json(raw, 'id')} IS NULL OR ${s.type(s.json(raw, 'id'))}='string')
+            AND ${projectedEvent} IS NULL))
+        AND ${s.json(data, 'sidechainId')} IS NULL
+        AND (${accepted}) IS NULL THEN 1 ELSE 0 END`;
     const rows: UsageMessageEvidenceStorageRow[] = [];
     for (const chunk of portableQueryChunks({ values: sessions, bindingsPerValue: 2 })) {
         const subjects = prismaRuntime.join(chunk.map(session => prismaRuntime.sql`(${prismaRuntime.raw('m.' + s.column('sessionId'))}=${session.id}
             ${session.maximumSeq === null ? prismaRuntime.empty : prismaRuntime.sql`AND ${prismaRuntime.raw('m.' + s.column('seq'))}<=${session.maximumSeq}`})`), ' OR ');
         const projected = await tx.$queryRaw<UsageMessageEvidenceStorageRow[]>(prismaRuntime.sql`
-            SELECT ${prismaRuntime.raw(['id', 'sessionId', 'localId', 'createdAt'].map(key => `m.${s.column(key)}`).join(', '))},
+            WITH candidates AS (
+                SELECT ${prismaRuntime.raw(column('id'))} AS message_id,
+                    ${prismaRuntime.raw(column('sessionId'))} AS session_id, ${prismaRuntime.raw(column('seq'))} AS sequence,
+                    ${prismaRuntime.raw(inert)} AS inert
+                FROM ${prismaRuntime.raw(s.column('SessionMessage'))} m WHERE ${subjects}
+            ), retained AS (
+                SELECT message_id, inert,
+                    ROW_NUMBER() OVER (PARTITION BY session_id, inert ORDER BY sequence DESC) AS retention_rank
+                FROM candidates
+            )
+            SELECT ${prismaRuntime.raw(['id', 'sessionId', 'localId', 'createdAt'].map(column).join(', '))},
             ${prismaRuntime.raw(`(SELECT ${s.collect('sc.value')} FROM (
                 SELECT ${s.json(data, 'sidechainId')} AS value WHERE ${s.type(s.json(data, 'sidechainId'))}='string'
                 UNION ALL SELECT ${s.json(data, 'parent_tool_use_id')} WHERE ${recordType}='output'
                     AND ${s.type(s.json(data, 'parent_tool_use_id'))}='string') sc)`)} AS ${prismaRuntime.raw(s.column('sidechainIds'))},
-            ${prismaRuntime.raw(sessionMessageContentEnvelopeTypeSql('m.' + s.column('contentBytes'), s.text(content, 't')))} AS ${prismaRuntime.raw(s.column('envelopeType'))},
+            ${prismaRuntime.raw(envelope)} AS ${prismaRuntime.raw(s.column('envelopeType'))},
             ${prismaRuntime.raw(s.text(content, 'v', 'role'))} AS ${prismaRuntime.raw(s.column('role'))},
             ${prismaRuntime.raw(recordType)} AS ${prismaRuntime.raw(s.column('recordType'))},
             ${prismaRuntime.raw(`CASE WHEN ${recordType}='output' THEN 'claude' WHEN ${recordType}='codex' THEN 'codex'
@@ -81,8 +107,9 @@ export async function readSessionMessageEvidenceRowsInTx(tx: Tx,
             ${prismaRuntime.raw(projectedEvent)} AS ${prismaRuntime.raw(s.column('event'))},
             ${prismaRuntime.raw(tools)} AS ${prismaRuntime.raw(s.column('tools'))},
             ${prismaRuntime.raw(accepted)} AS ${prismaRuntime.raw(s.column('acceptedDelivery'))}
-            FROM ${prismaRuntime.raw(s.column('SessionMessage'))} m WHERE ${subjects}
-            ORDER BY ${prismaRuntime.raw('m.' + s.column('sessionId'))}, ${prismaRuntime.raw('m.' + s.column('seq'))} DESC`);
+            FROM retained r JOIN ${prismaRuntime.raw(s.column('SessionMessage'))} m ON ${prismaRuntime.raw(column('id'))} = r.message_id
+            WHERE r.inert = 0 OR r.retention_rank = 1
+            ORDER BY ${prismaRuntime.raw(column('sessionId'))}, ${prismaRuntime.raw(column('seq'))} DESC`);
         for (const row of projected) rows.push(row);
     }
     return rows;
