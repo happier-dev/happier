@@ -319,7 +319,10 @@ beforeEach(async () => {
 
     // Process-global state a prior test left behind (for example Machine presence its
     // real Socket teardown withdrew) is reset by the modules that loaded it.
-    for (const reset of testResetsForTests.values()) reset();
+    for (const [name, reset] of testResetsForTests) {
+        // HTTP fixtures can rebind their transport here. Release it after the case.
+        if (name !== 'runtimeFetch') reset();
+    }
 
     if (process.env.HAPPIER_VITEST_FORBID_FETCH === '1') {
         vi.stubGlobal('fetch', (async (input: RequestInfo | URL, init?: RequestInit) => {

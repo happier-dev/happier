@@ -894,7 +894,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       expect(screen.findAllByType(DeploymentAddPortsFacts)).toHaveLength(1);
       expect(screen.findAllByType(DeploymentAddPortsFacts)[0]!.props).toMatchObject({
         document,
-        serverId,
+        serverId: account.accountLifetime.scope.serverId,
         machineId: 'runtime',
       });
       expect(screen.getTextContent()).toContain('cedar-ridge-harbor');
