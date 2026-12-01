@@ -432,7 +432,7 @@ describe("qualified Connected Account V4 route family (integration)", () => {
                 projectionRecordReads: countReads(projectionSql, 'ProviderAccountUsageRecord', 'snapshot'),
             };
             console.info('QUOTA_V4_SQL', JSON.stringify(counts));
-            expect(counts).toEqual({ credentialReads: 3, recordReads: 1, writeParses: 1, projectionRecordReads: 1 });
+            expect(counts).toEqual({ credentialReads: 1, recordReads: 1, writeParses: 1, projectionRecordReads: 1 });
         });
     });
 

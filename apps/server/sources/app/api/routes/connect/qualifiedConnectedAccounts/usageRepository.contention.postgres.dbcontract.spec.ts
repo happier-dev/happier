@@ -142,6 +142,23 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("q
         await competitor;
     }
 
+    it("admits an ordinary usage write with one credential SELECT", async () => {
+        const { payload, headers } = await fixture();
+        let credentialReads = 0;
+        await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
+            const response = await observeTransactions(tx => {
+                const findUnique = tx.serviceAccountToken.findUnique.bind(tx.serviceAccountToken);
+                tx.serviceAccountToken.findUnique = ((args: Parameters<typeof findUnique>[0]) => {
+                    credentialReads++;
+                    return findUnique(args);
+                }) as typeof tx.serviceAccountToken.findUnique;
+            }, () => app.inject({ method: "POST", url: route, headers, payload }));
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ success: true, source: { status: "linked" } });
+        });
+        expect(credentialReads).toBe(1);
+    });
+
     it("commits ordinary usage while another content writer is in domain work and preserves terminal cursors", async () => {
         const { account, payload, headers } = await fixture();
         const before = await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } });

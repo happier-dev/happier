@@ -253,6 +253,7 @@ async function resolveQualifiedUsageBinding(
         source: QualifiedConnectedServiceUsageSourceV4;
         allowLegacyUnfencedCredential?: boolean;
         fenceGroupMembership?: boolean;
+        expectedBasis?: QualifiedUsageWriteBasis;
     }>,
 ) {
     const source =
@@ -263,6 +264,7 @@ async function resolveQualifiedUsageBinding(
         allowLegacyUnfencedCredential:
             params.allowLegacyUnfencedCredential,
     });
+    if (params.expectedBasis) assertQualifiedUsageWriteBasis(binding.credential, params.expectedBasis);
     let groupGeneration: number | null = null;
     if (source.bindingKind === "group_member") {
         const qualifiedGroupDigest =
@@ -827,6 +829,11 @@ type QualifiedProviderAccountUsageWriteResult = Readonly<{
     sourceOutcome: ProviderAccountUsageSourceLinkOutcome;
 }>;
 
+type QualifiedUsageWriteBasis = Readonly<{
+    expectedCredentialRevision: string;
+    expectedConfigurationRevision: string | null;
+}>;
+
 type QualifiedProviderAccountUsageWriteParams =
     ProviderAccountUsageWritePolicyParams & Readonly<{
         source: QualifiedConnectedServiceUsageSourceV4;
@@ -835,6 +842,7 @@ type QualifiedProviderAccountUsageWriteParams =
 type QualifiedProviderAccountUsageWriteInTxParams =
     QualifiedProviderAccountUsageWriteParams & Readonly<{
         allowLegacyUnfencedCredential?: boolean;
+        expectedBasis?: QualifiedUsageWriteBasis;
     }>;
 
 async function writeQualifiedProviderAccountUsageRecordInTx(
@@ -844,23 +852,30 @@ async function writeQualifiedProviderAccountUsageRecordInTx(
     const {
         source,
         allowLegacyUnfencedCredential,
+        expectedBasis,
         ...write
     } = params;
-    // Source resolution owns revision/currentness admission. Run it before the
-    // PAU write so an unfenced credential cannot create usage history.
-    const bindingParams = { accountId: params.accountId, source, allowLegacyUnfencedCredential };
-    let binding = await resolveQualifiedUsageBinding(tx, bindingParams);
-    const refusalKey = {
-        accountId: params.accountId,
-        qualifiedIdentityDigest: binding.credential.qualifiedIdentityDigest,
-        credentialId: binding.credential.id,
+    let binding: Awaited<ReturnType<typeof resolveQualifiedUsageBinding>> | undefined;
+    let needsFence = false;
+    const beforeWrite = async () => {
+        if (expectedBasis) needsFence = true;
+        await write.beforeWrite?.();
     };
+    const refusalKey = (admitted: NonNullable<typeof binding>) => ({
+        accountId: params.accountId,
+        qualifiedIdentityDigest: admitted.credential.qualifiedIdentityDigest,
+        credentialId: admitted.credential.id,
+    });
     try {
         await writeProviderAccountUsageRecordWithPolicy({
             ...write,
             client: tx,
+            beforeWrite,
             admitSource: async () => {
-                binding = await resolveQualifiedUsageBinding(tx, bindingParams);
+                // The content transaction already holds Account admission here.
+                binding = await resolveQualifiedUsageBinding(tx, {
+                    accountId: params.accountId, source, allowLegacyUnfencedCredential, expectedBasis,
+                });
                 const key = write.recordKey;
                 assertQualifiedUsageOwnership({
                     ref: binding.source.ref,
@@ -875,34 +890,38 @@ async function writeQualifiedProviderAccountUsageRecordInTx(
             },
         });
     } catch (error) {
+        if (!binding) throw error;
         if (error instanceof ConnectedServiceUsageSourceBindingError && error.kind === "unavailable") {
             return { sourceOutcome: { status: "skipped", reason: "binding_unavailable" } };
         }
         if (!(error instanceof ConnectedServiceUsageSourceOwnershipError) || error.kind !== "unproven") {
             throw error;
         }
-        await params.beforeWrite?.();
-        if (await rememberQualifiedUsageOwnershipRefusal(tx, refusalKey)) {
+        await beforeWrite();
+        if (await rememberQualifiedUsageOwnershipRefusal(tx, refusalKey(binding))) {
             await markAccountChanged(tx, {
                 accountId: params.accountId,
                 ...buildConnectedServicesAccountChangeV1(source.ref.service),
             });
         }
+        if (needsFence) await fenceQualifiedUsageWrite(tx, { accountId: params.accountId, source, credential: binding.credential });
         return { sourceOutcome: { status: "skipped", reason: "ownership_unproven" } };
     }
+    if (!binding) throw new Error("Provider Account usage write did not admit its source");
     const sourceReplaced = await upsertQualifiedSourceInTx(tx, {
         accountId: params.accountId,
         providerAccountUsageRecordId: params.recordId,
         binding,
-        beforeWrite: params.beforeWrite,
+        beforeWrite,
     });
-    const refusalCleared = await clearQualifiedUsageOwnershipRefusal(tx, refusalKey);
+    const refusalCleared = await clearQualifiedUsageOwnershipRefusal(tx, refusalKey(binding));
     if (sourceReplaced || refusalCleared) {
         await markAccountChanged(tx, {
             accountId: params.accountId,
             ...buildConnectedServicesAccountChangeV1(source.ref.service),
         });
     }
+    if (needsFence) await fenceQualifiedUsageWrite(tx, { accountId: params.accountId, source, credential: binding.credential });
     return { sourceOutcome: { status: "linked" } };
 }
 
@@ -933,103 +952,47 @@ export async function writeQualifiedProviderAccountUsageRecordFromLegacyBoundary
         ), { /* Compatibility writes reuse the Account-admitted PAU content CAS. */ isolationLevel: "ReadCommitted" });
 }
 
+type QualifiedUsageCredential = Awaited<ReturnType<typeof resolveQualifiedCredential>>["credential"];
+
+function assertQualifiedUsageWriteBasis(credential: QualifiedUsageCredential, expected: QualifiedUsageWriteBasis): void {
+    const { credentialRevision } = resolveQualifiedConnectedAccountStoredMetadata({ rowId: credential.id, metadata: credential.metadata });
+    const configurationRevision = credential.configurationRevision;
+    if (credentialRevision !== expected.expectedCredentialRevision) {
+        throw new QualifiedConnectedAccountUsageBasisError({ reason: "credential_revision_mismatch", credentialRevision, configurationRevision });
+    }
+    if (configurationRevision !== expected.expectedConfigurationRevision) {
+        throw new QualifiedConnectedAccountUsageBasisError({ reason: "configuration_revision_mismatch", credentialRevision, configurationRevision });
+    }
+}
+
+/** Hold credential/member tuples only after publication. Lifecycle writers acquire Account first. */
+async function fenceQualifiedUsageWrite(tx: Tx, params: Readonly<{
+    accountId: string;
+    source: QualifiedConnectedServiceUsageSourceV4;
+    credential: QualifiedUsageCredential;
+}>): Promise<void> {
+    const { credential } = params;
+    const locked = await tx.serviceAccountToken.updateMany({
+        where: { id: credential.id, updatedAt: credential.updatedAt, configurationRevision: credential.configurationRevision },
+        data: { updatedAt: credential.updatedAt },
+    });
+    if (locked.count !== 1) {
+        const latest = await resolveQualifiedCredential(tx, { accountId: params.accountId, ref: params.source.ref });
+        const { credentialRevision } = resolveQualifiedConnectedAccountStoredMetadata({ rowId: latest.credential.id, metadata: latest.credential.metadata });
+        throw new QualifiedConnectedAccountUsageBasisError({ reason: "concurrent_mutation", credentialRevision, configurationRevision: latest.credential.configurationRevision });
+    }
+    if (params.source.bindingKind === "group_member") {
+        await resolveQualifiedUsageBinding(tx, { accountId: params.accountId, source: params.source, fenceGroupMembership: true });
+    }
+}
+
 export async function writeQualifiedProviderAccountUsageRecord(
-    params: ProviderAccountUsageWritePolicyParams & Readonly<{
-        source: QualifiedConnectedServiceUsageSourceV4;
-        expectedCredentialRevision: string;
-        expectedConfigurationRevision: string | null;
-    }>,
+    params: QualifiedProviderAccountUsageWriteParams & QualifiedUsageWriteBasis,
 ): Promise<QualifiedProviderAccountUsageWriteResult> {
-    return await inTx(async (tx) => {
-        const binding = await resolveQualifiedCredential(tx, {
-            accountId: params.accountId,
-            ref: params.source.ref,
-        });
-        const projection = resolveQualifiedConnectedAccountStoredMetadata({
-            rowId: binding.credential.id,
-            metadata: binding.credential.metadata,
-        });
-        if (
-            projection.credentialRevision
-                !== params.expectedCredentialRevision
-        ) {
-            throw new QualifiedConnectedAccountUsageBasisError({
-                reason: "credential_revision_mismatch",
-                credentialRevision: projection.credentialRevision,
-                configurationRevision:
-                    binding.credential.configurationRevision,
-            });
-        }
-        if (
-            binding.credential.configurationRevision
-                !== params.expectedConfigurationRevision
-        ) {
-            throw new QualifiedConnectedAccountUsageBasisError({
-                reason: "configuration_revision_mismatch",
-                credentialRevision: projection.credentialRevision,
-                configurationRevision:
-                    binding.credential.configurationRevision,
-            });
-        }
-        let needsFence = false;
-        const fenceWrite = async () => {
-            const locked = await tx.serviceAccountToken.updateMany({
-                where: {
-                    id: binding.credential.id,
-                    updatedAt: binding.credential.updatedAt,
-                    configurationRevision:
-                        params.expectedConfigurationRevision,
-                },
-                data: { updatedAt: binding.credential.updatedAt },
-            });
-            if (locked.count !== 1) {
-                const latest = await resolveQualifiedCredential(tx, {
-                    accountId: params.accountId,
-                    ref: params.source.ref,
-                });
-                const latestProjection =
-                    resolveQualifiedConnectedAccountStoredMetadata({
-                        rowId: latest.credential.id,
-                        metadata: latest.credential.metadata,
-                    });
-                throw new QualifiedConnectedAccountUsageBasisError({
-                    reason: "concurrent_mutation",
-                    credentialRevision:
-                        latestProjection.credentialRevision,
-                    configurationRevision:
-                        latest.credential.configurationRevision,
-                });
-            }
-            if (params.source.bindingKind === "group_member") {
-                await resolveQualifiedUsageBinding(tx, {
-                    accountId: params.accountId,
-                    source: params.source,
-                    fenceGroupMembership: true,
-                });
-            }
-        };
-        const {
-            source: _source,
-            expectedCredentialRevision: _expectedCredentialRevision,
-            expectedConfigurationRevision:
-                _expectedConfigurationRevision,
-            ...write
-        } = params;
-        const result = await writeQualifiedProviderAccountUsageRecordInTx(
-            tx,
-            {
-                ...write,
-                source: params.source,
-                beforeWrite: async () => { needsFence = true; },
-            },
-        );
-        // Publication can wait on the shared Account row. Do not hold the
-        // credential/member tuples across that wait: their lifecycle writers
-        // acquire Account first. A failed final CAS still rolls back the entire
-        // observation/source write, while a no-op takes no credential lock.
-        if (needsFence) await fenceWrite();
-        return result;
-    }, { transactionClass: "qualified-provider-account-usage.write" });
+    const { expectedCredentialRevision, expectedConfigurationRevision, ...write } = params;
+    return await inTx(async tx => await writeQualifiedProviderAccountUsageRecordInTx(tx, {
+        ...write, expectedBasis: { expectedCredentialRevision, expectedConfigurationRevision },
+    }), { transactionClass: "qualified-provider-account-usage.write" });
 }
 
 type LegacyConnectedServiceQuotaCompatibilityWriteParams = Readonly<{
