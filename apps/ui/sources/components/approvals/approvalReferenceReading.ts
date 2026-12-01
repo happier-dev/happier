@@ -359,7 +359,10 @@ function readConfirmationWorkspace(workspaceRefId: string, rows: ProjectAccountR
 export function useApprovalHomeLayoutItemReading(approvalServerId: string | null, viewerServerId?: string) {
     const ownHome = areServerProfileIdentifiersEquivalent(viewerServerId, approvalServerId);
     const layout = useHomeHubLayoutReading(ownHome);
-    const sections = ownHome ? layout.sections.flatMap(section => section.kind === 'group' ? [section, ...section.children] : [section]) : [];
+    const sections = ownHome
+        ? layout.sections.flatMap<(typeof layout.sections)[number]>(section =>
+            section.kind === 'group' ? [section, ...section.children] : [section])
+        : [];
     return {
         resolving: ownHome && layout.status === 'loading',
         readName: (id: string): string | null => {

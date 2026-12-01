@@ -18,7 +18,7 @@ export function useVerticalRailNavigation(forwardedRef?: React.Ref<View>): React
         if (typeof forwardedRef === 'function') forwardedRef(node);
         else if (forwardedRef) forwardedRef.current = node;
         if (Platform.OS !== 'web' || typeof HTMLElement === 'undefined' || !(node instanceof HTMLElement)) return;
-        const root = node;
+        const root: HTMLElement = node;
         let lastFocused: HTMLElement | null = null;
         const originalTabIndexes = new Map<HTMLElement, string | null>();
         const restore = (control: HTMLElement, original: string | null) => {

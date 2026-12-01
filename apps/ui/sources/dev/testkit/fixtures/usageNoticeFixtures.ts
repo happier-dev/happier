@@ -1,6 +1,6 @@
 import type { ConnectedServiceUsageNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
-import { AccountNoticeArtifactHeaderV1Schema, AccountNoticeArtifactBodyV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { AccountNoticeArtifactHeaderV1Schema, AccountNoticeArtifactBodyV1Schema, type AccountNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 
 export const usageNoticeFixture = {
     topic: 'connected_service_usage', kind: 'credit_expiry', serviceId: 'happier.agent.codex',
@@ -9,9 +9,19 @@ export const usageNoticeFixture = {
         observedAtMs: 2_000, previousObservedAtMs: 1_000 },
 } satisfies ConnectedServiceUsageNotificationV1;
 
+type DecryptedArtifactFixture = Extract<DecryptedArtifact, { isDecrypted: true }>;
+type ArtifactFixtureWithHeader<Header extends DecryptedArtifactFixture['header']> =
+    DecryptedArtifactFixture & { header: Header };
+
+export function createUsageNoticeArtifactFixture<Header extends DecryptedArtifactFixture['header']>(
+    overrides: Partial<DecryptedArtifactFixture> & { header: Header },
+): ArtifactFixtureWithHeader<Header>;
 export function createUsageNoticeArtifactFixture(
-    overrides: Partial<Extract<DecryptedArtifact, { isDecrypted: true }>> = {},
-): Extract<DecryptedArtifact, { isDecrypted: true }> {
+    overrides?: Partial<DecryptedArtifactFixture>,
+): DecryptedArtifactFixture;
+export function createUsageNoticeArtifactFixture(
+    overrides: Partial<DecryptedArtifactFixture> = {},
+): DecryptedArtifactFixture {
     const header = overrides.header ?? { v: 1, kind: 'usage_notice.v1',
         title: 'Reset credit expires soon', status: 'open', notice: usageNoticeFixture };
     return {
@@ -24,10 +34,10 @@ export function createUsageNoticeArtifactFixture(
 }
 
 export function createAccountNoticeArtifactFixture(
-    overrides: Omit<Partial<Extract<DecryptedArtifact, { isDecrypted: true }>>, 'header'> & {
+    overrides: Omit<Partial<DecryptedArtifactFixture>, 'header'> & {
         header?: Partial<NonNullable<DecryptedArtifact['header']>>;
     } = {},
-): Extract<DecryptedArtifact, { isDecrypted: true }> {
+): ArtifactFixtureWithHeader<AccountNoticeArtifactHeaderV1> {
     const content = AccountNoticeArtifactBodyV1Schema.parse({ v: 1,
         source: { kind: 'plugin', pluginId: 'acme.review', itemId: 'review-42' },
         type: 'update', resolved: false, page: { pageId: 'reviews', subPath: '42' },
@@ -52,7 +62,7 @@ export function createAccountNoticeArtifactFixture(
 export function createServiceHealthNoticeArtifactFixture(
     serverId: string,
     overrides: Parameters<typeof createAccountNoticeArtifactFixture>[0] = {},
-): Extract<DecryptedArtifact, { isDecrypted: true }> {
+): ArtifactFixtureWithHeader<AccountNoticeArtifactHeaderV1> {
     const service = { kind: 'deployment', machineId: 'machine', environmentId: 'environment',
         environmentInstanceId: 'instance', composeService: 'web', serviceId: 'instance/web' } as const;
     return createAccountNoticeArtifactFixture({ ...overrides, header: {
