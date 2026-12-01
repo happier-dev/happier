@@ -306,6 +306,10 @@ describe("account pet library services", () => {
             return Readable.from([bytes]);
         });
         const removeObject = vi.fn(async (bucket: string, key: string) => { objects.delete(`${bucket}/${key}`); });
+        // S3 admission writes, reads anonymously and removes one privacy probe object.
+        vi.stubGlobal('fetch', async () => new Response(null, { status: 403 }));
+        const petCalls = (spy: typeof putObject | typeof removeObject) =>
+            spy.mock.calls.filter(([, key]) => !key.startsWith('.happier-privacy-probe/'));
         let bucketsAvailable = true;
         vi.doMock('minio', () => ({ Client: class {
             bucketExists = async () => bucketsAvailable;
@@ -352,12 +356,12 @@ describe("account pet library services", () => {
             expect(await retained.remove()).toMatchObject({ ok: true });
             await expect(disk.readPrivateFile(retained.objectKey)).rejects.toMatchObject({ code: 'ENOENT' });
             expect(getObject).not.toHaveBeenCalled();
-            expect(removeObject).not.toHaveBeenCalled();
+            expect(petCalls(removeObject)).toEqual([]);
 
             const remote = await importPet('account-s3-pets');
             const remoteKey = `private-pets/${remote.objectKey}`;
             expect([...objects.keys()]).toEqual([remoteKey]);
-            expect(putObject).toHaveBeenCalledTimes(1);
+            expect(petCalls(putObject)).toHaveLength(1);
             expect(await remote.read()).toMatchObject({ ok: true, bytes: new Uint8Array(objects.get(remoteKey)!) });
             expect(getObject).toHaveBeenCalledTimes(1);
 
@@ -370,14 +374,15 @@ describe("account pet library services", () => {
                 storagePolicy: 'optional', request: remote.request })).resolves.toEqual(unavailable);
             await expect(remote.read()).resolves.toEqual(unavailable);
             expect(await db.accountPetAsset.count({ where: { accountId: 'account-unavailable-pets' } })).toBe(0);
-            expect(putObject).toHaveBeenCalledTimes(1);
+            expect(petCalls(putObject)).toHaveLength(1);
             bucketsAvailable = true;
             await initFilesS3FromEnv(s3Env);
             await loadFiles();
             await deleteDefaultAccountPetPrivateObject(remote.objectKey);
             expect(objects.size).toBe(0);
-            expect(removeObject).toHaveBeenCalledTimes(1);
+            expect(petCalls(removeObject)).toHaveLength(1);
         } finally {
+            vi.unstubAllGlobals();
             vi.doUnmock('minio');
             initFilesLocalFromEnv(localEnv);
         }

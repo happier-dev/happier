@@ -8,6 +8,7 @@ import { ACCOUNT_PET_DISK_PRIVATE_FILE_PREFIX, ACCOUNT_PET_S3_PRIVATE_FILE_PREFI
 import { Readable } from 'node:stream';
 import type { PrivateFilesBackend, PrivateFileWrite } from '@/storage/privateFiles/privateFiles';
 import { log } from '@/utils/logging/log';
+import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, relative, sep } from 'node:path';
 
@@ -85,6 +86,45 @@ function hasAnonymousGrant(policy: string): boolean {
     });
 }
 
+const PRIVACY_PROBE_PREFIX = '.happier-privacy-probe/';
+
+type PrivacyProbeClient = {
+    putObject(bucket: string, key: string, body: Buffer): Promise<unknown>;
+    removeObject(bucket: string, key: string): Promise<void>;
+};
+
+/**
+ * Proves a private bucket's objects are not anonymously readable, whatever grants
+ * them (policy, ACL, public-access settings, a proxy). Only a 401/403 counts as
+ * private; a readable object, a redirect or a failed request refuses the bucket.
+ */
+async function refusesAnonymousRead(client: PrivacyProbeClient, bucket: string, objectUrl: (key: string) => string): Promise<boolean> {
+    const key = `${PRIVACY_PROBE_PREFIX}${randomUUID()}`;
+    let outcome: number | 'write_failed' | 'request_failed' = 'write_failed';
+    try {
+        await client.putObject(bucket, key, Buffer.from('happier private storage probe'));
+        outcome = 'request_failed';
+        const response = await fetch(objectUrl(key), { redirect: 'manual' });
+        outcome = response.status;
+        await response.body?.cancel();
+    } catch {
+        // outcome names the step that failed
+    } finally {
+        if (outcome !== 'write_failed') {
+            try {
+                await client.removeObject(bucket, key);
+            } catch (error) {
+                log({ module: 'files', level: 'warn', errorClass: error instanceof Error ? error.name : 'unknown' },
+                    'Private S3 storage probe object cleanup failed');
+            }
+        }
+    }
+    const isPrivate = outcome === 401 || outcome === 403;
+    log({ module: 'files', level: isPrivate ? 'info' : 'warn', privacyProbe: outcome },
+        isPrivate ? 'Private S3 bucket refused an anonymous read' : 'Private S3 storage refused: its bucket did not prove it refuses anonymous reads');
+    return isPrivate;
+}
+
 export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): Promise<void> {
     const s3bucket = env.S3_BUCKET?.trim();
     const privateBucket = env.S3_PRIVATE_BUCKET?.trim();
@@ -97,6 +137,7 @@ export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): 
 
     const Minio = await import('minio');
     let s3client: InstanceType<typeof Minio.Client>;
+    let anonymousObjectUrl: (bucket: string, key: string) => string;
     try {
         if (privateBucket && privateBucket === s3bucket) throw invalidS3Setting('S3_PRIVATE_BUCKET');
         const endPoint = requiredEnv(env, 'S3_HOST');
@@ -104,11 +145,14 @@ export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): 
         const port = portRaw ? Number(portRaw) : undefined;
         if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535)) throw invalidS3Setting('S3_PORT');
         const credentials = resolveS3Credentials(env, Minio);
+        const useSSL = env.S3_USE_SSL ? env.S3_USE_SSL === 'true' : true;
+        const origin = `${useSSL ? 'https' : 'http'}://${endPoint}${port === undefined ? '' : `:${port}`}`;
+        anonymousObjectUrl = (bucket, key) => `${origin}/${encodeURIComponent(bucket)}/${key.split('/').map(encodeURIComponent).join('/')}`;
         try {
             s3client = new Minio.Client({
                 endPoint,
                 port,
-                useSSL: env.S3_USE_SSL ? env.S3_USE_SSL === 'true' : true,
+                useSSL,
                 region: env.S3_REGION?.trim() || 'us-east-1',
                 ...credentials,
             });
@@ -204,14 +248,15 @@ export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): 
         }, async () => {
             try {
                 if (!await s3client.bucketExists(privateBucket)) return false;
-                return !hasAnonymousGrant(await s3client.getBucketPolicy(privateBucket));
+                if (hasAnonymousGrant(await s3client.getBucketPolicy(privateBucket))) return false;
             } catch (error: unknown) {
                 // Only an explicit "no bucket policy" answer proves there is no anonymous
-                // grant. A service that cannot report its policy (NotImplemented, e.g.
-                // OVHcloud) may still expose objects through ACLs, so it is refused.
+                // policy grant. A service that cannot report its policy (NotImplemented,
+                // e.g. OVHcloud) may still expose objects through ACLs, so it is refused.
                 const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-                return code === 'NoSuchBucketPolicy';
+                if (code !== 'NoSuchBucketPolicy') return false;
             }
+            return await refusesAnonymousRead(s3client, privateBucket, key => anonymousObjectUrl(privateBucket, key));
         });
     }
 }

@@ -3,12 +3,23 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// The private-bucket admission probe makes one unsigned GET (network boundary).
+// A private bucket answers 403; tests that need another answer replace the stub.
+const anonymousRead = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>();
+beforeEach(() => {
+  anonymousRead.mockReset().mockResolvedValue(new Response(null, { status: 403 }));
+  vi.stubGlobal('fetch', anonymousRead);
+});
+afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('storage/files (S3 env parsing)', () => {
   it.each(['XMinioStorageFull', 'ENOSPC'])('keeps a full private backend (%s) typed and allows a later write', async code => {
     vi.resetModules();
-    const putObject = vi.fn().mockRejectedValueOnce(Object.assign(new Error('Storage is full'), { code })).mockResolvedValue(undefined);
+    // The first write is the admission privacy probe.
+    const putObject = vi.fn().mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(Object.assign(new Error('Storage is full'), { code })).mockResolvedValue(undefined);
     vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
       bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'), putObject,
     })) }));
@@ -70,7 +81,8 @@ describe('storage/files (S3 env parsing)', () => {
     const abortMultipartUpload = vi.fn().mockResolvedValue(undefined);
     // MinIO's multipart consumer observes EOF on its part stream, so end the
     // supplied stream and surface the source failure at the private writer.
-    const putObject = vi.fn(async (_bucket: string, _key: string, stream: Readable) => {
+    const putObject = vi.fn(async (_bucket: string, key: string, stream: Readable) => {
+      if (key.startsWith('.happier-privacy-probe/')) return;
       for await (const _part of stream) { /* consume the stream */ }
       throw new Error('S3 multipart completion failed');
     });
@@ -259,7 +271,7 @@ describe('storage/files (S3 env parsing)', () => {
       code: 'public_storage_unavailable', reason: 's3_public_bucket_missing',
     });
     await expect(files.deletePublicFile('logo')).rejects.toMatchObject({ code: 'public_storage_unavailable' });
-    expect(putObject).not.toHaveBeenCalled();
+    expect(putObject.mock.calls.filter(([bucket]) => bucket === 'bucket')).toEqual([]);
     await expect(files.writePrivateFile('artifacts/a/b', Uint8Array.of(1))).resolves.toBeUndefined();
     expect(putObject).toHaveBeenCalledWith('private', 'artifacts/a/b', Buffer.from([1]));
   });
@@ -296,5 +308,34 @@ describe('storage/files (S3 env parsing)', () => {
     await files.loadFiles();
     await expect(files.writePrivateFile('artifacts/a/b', Uint8Array.of(1))).rejects.toMatchObject({ code: 'private_storage_unavailable' });
     expect(putObject).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['refuses a bucket whose probe object an anonymous caller can read', async () => new Response('x', { status: 200 }), false],
+    ['admits a bucket that refuses the anonymous read', async () => new Response(null, { status: 403 }), true],
+    ['refuses when the anonymous read cannot be made', async () => { throw new TypeError('fetch failed'); }, false],
+    ['refuses a redirect instead of following it', async () => new Response(null, { status: 302, headers: { location: 'https://elsewhere' } }), false],
+  ] as const)('%s, and always removes the probe object', async (_name, answer, admitted) => {
+    vi.resetModules();
+    const objects = new Map<string, Buffer>();
+    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+      bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'),
+      putObject: async (bucket: string, key: string, value: Buffer) => { objects.set(`${bucket}/${key}`, value); },
+      removeObject: async (bucket: string, key: string) => { objects.delete(`${bucket}/${key}`); },
+    })) }));
+    anonymousRead.mockImplementation(answer);
+    const files = await import('./files');
+    await files.initFilesS3FromEnv({ S3_HOST: 's3.example.com', S3_PORT: '9000', S3_USE_SSL: 'false', S3_BUCKET: 'public',
+      S3_PRIVATE_BUCKET: 'private', S3_PUBLIC_URL: 'https://cdn.example.com', S3_ACCESS_KEY: 'access', S3_SECRET_KEY: 'secret' });
+    await files.loadFiles();
+    expect(anonymousRead).toHaveBeenCalledTimes(1);
+    const [url, init] = anonymousRead.mock.calls[0]!;
+    expect(url).toMatch(/^http:\/\/s3\.example\.com:9000\/private\/.+/);
+    expect(init?.redirect).toBe('manual');
+    expect(init?.headers).toBeUndefined();
+    expect([...objects.keys()].filter(key => key.startsWith('private/'))).toEqual([]);
+    const write = files.writePrivateFile('artifacts/a/b', Uint8Array.of(1));
+    if (admitted) await expect(write).resolves.toBeUndefined();
+    else await expect(write).rejects.toMatchObject({ code: 'private_storage_unavailable', reason: 'backend_unavailable' });
   });
 });
