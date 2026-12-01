@@ -3798,6 +3798,30 @@ describe('Channels outward-delivery supervisor', () => {
     expect(state.rows.get(BINDING_DELETE_CONNECTION_ID)?.deleted).not.toBe(true);
   });
 
+  it('lets only the current placement finalize a binding when discovery sees the previous owner', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    const connection = bindingDeleteConnectionRow();
+    const previous = await state.put(connection, { expectedRevision: 'absent' });
+    await state.put(finalizingBindingDeleteRow(), { expectedRevision: 'absent' });
+    const currentMachineId = 'replacement-machine';
+    await state.put({ ...connection, payload: { ...connection.payload, authorityEpoch: 5,
+      transportOrigin: { serverIdentityId: providerTransportOrigin.serverIdentityId, machineId: currentMachineId },
+    } }, { expectedRevision: previous.revision });
+    const options = { state, deliveries, execute: vi.fn(), executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn() };
+
+    // The discovery read holds the previous revision. Exact reads see the current owner.
+    const get = vi.spyOn(state, 'get').mockResolvedValueOnce(previous);
+    await finalizeConversationConnectionDeletesForInvocation(backgroundContext(options));
+    get.mockRestore();
+    expect(await state.get(BINDING_DELETE_BINDING_ID)).not.toBeNull();
+
+    await finalizeConversationConnectionDeletesForInvocation(backgroundContext({ ...options, executionRouting: {
+      ...getPluginMachineExecutionRouting(providerTransportOrigin), pluginId: 'happier.channels', machineId: currentMachineId,
+    } }));
+    expect(await state.get(BINDING_DELETE_BINDING_ID)).toBeNull();
+  });
+
   it('settles only the finalizing binding’s ready custody before direct-delete cleanup', async () => {
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();

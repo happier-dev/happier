@@ -3430,7 +3430,7 @@ function finalizingBindingDeleteIsAuthorized(current: ConversationBindingUpdateR
 /**
  * Binding deletion is a direct authority cut. The retained finalizing row is
  * the sole recovery fact while incumbent ingress and outward custody finish.
- * Cleanup only mutates Account data; the background caller owns placement.
+ * The exact parent read admits cleanup and supplies the state batch's fence.
  */
 async function finalizeConversationBindingDelete(input: Readonly<{
   bindingId: string;
@@ -3459,6 +3459,7 @@ async function finalizeConversationBindingDelete(input: Readonly<{
     connectionId: current.binding.connectionId,
   });
   if (connection.lifecycle.deletionState !== 'none') return;
+  if (!await hasCurrentConversationExecutionPlacement(input.context, connection.transportOrigin)) return;
   const custody = await settleConversationOutwardDeliveriesForBindingDeletion({
     stateCollection: collection,
     deliveriesCollection: requireChannelsAccountStorage(input.context).collection(CHANNEL_DELIVERIES_COLLECTION),
@@ -3476,7 +3477,11 @@ async function finalizeConversationBindingDelete(input: Readonly<{
     limit: MAX_CONNECTION_DELETE_RELATION_ROWS,
   }, { signal: input.context.signal });
   assertNotAborted(input.context.signal);
-  const mutations: ChannelStateBatchMutation[] = [];
+  const mutations: ChannelStateBatchMutation[] = [{
+    kind: 'assert',
+    rowId: connectionRow.rowId,
+    expectedRevision: connectionRow.revision,
+  }];
   let hasDependentMutation = false;
   for (const stored of relationPage.rows) {
     const row = asChannelStateRow(stored);
@@ -3574,8 +3579,8 @@ export async function finalizeConversationConnectionDeletesForInvocation(
       finalizationPluginFailure = error;
     }
   };
-  // Wake-local placement map shared across connection and binding finalization
-  // within this single invocation (re-read fresh on every wake).
+  // Use wake-local placement only to skip candidates. The finalizers admit
+  // cleanup from their exact parent reads and fence their state mutations.
   const placementByConnectionId = new Map<string, boolean>();
   let connectionCursor: string | undefined;
   do {
