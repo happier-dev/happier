@@ -291,6 +291,26 @@ it('wraps on the Sessions list when Grid is selected and keeps phone Home sidewa
   expect(screen.findByTestId('home-bot-faces')?.props.horizontal).toBe(true);
 });
 
+it('shows faces only in the sidebar Row, each name in its tooltip, and keeps the names in Grid (owner, 2026-12-01)', async () => {
+  await seedBots(3);
+  const { Tooltip } = await import('@/components/ui/overlays/Tooltip');
+  const column = () => (
+    <InjectedAuthProvider credentials={null}>
+      <HomeBotFaces presentation="column" />
+    </InjectedAuthProvider>
+  );
+  const screen = await renderScreen(column());
+  // Row: the faces alone; a face's name is its tooltip and its accessible name.
+  expect(screen.getTextContent()).not.toContain('Helper 0');
+  const tips = screen.findAllByType(Tooltip).map((tip) => tip.props.label);
+  expect(tips).toEqual(expect.arrayContaining(['Helper 0', 'Helper 1', 'Helper 2']));
+  expect(screen.root.findAll((node) => typeof node.props.accessibilityLabel === 'string' && node.props.accessibilityLabel.includes('Helper 0')).length).toBeGreaterThan(0);
+  // Grid is the opt-in for names.
+  storage.setState({ settings: { ...storage.getState().settings, botFacesLayout: 'grid' as const } });
+  await screen.update(column());
+  expect(screen.getTextContent()).toContain('Helper 0');
+});
+
 it('draws nothing when the person turns Bot faces on Home off', async () => {
   await seedBots(3);
   const before = storage.getState();

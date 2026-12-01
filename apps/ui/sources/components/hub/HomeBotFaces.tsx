@@ -37,6 +37,7 @@ import {
   readNearViewportBuildWindow,
   type NearViewportTracker,
 } from '@/components/widgets/nearViewport';
+import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
@@ -56,20 +57,33 @@ import { HomeHubReadingColumn } from './HomeHubSectionList';
  */
 export type HomeBotFacesPresentation = 'home' | 'column' | 'phoneList';
 
-type FacesMetrics = Readonly<{ facePx: number; cellPx: number; nameLines: 1 | 2 }>;
+/** `names: false` draws the faces alone, each name in its tooltip and accessible name. */
+type FacesMetrics = Readonly<{ facePx: number; cellPx: number; nameLines: 1 | 2; names: boolean }>;
 
-// Column: 24 px faces in cells on the rows' gutter, as wide as puts the first face's edge on the column's text edge,
-// with the rows' glyphs and labels under it (owner, 2026-12-01: one set of sidebar lines). The phone list keeps 30 in
-// 62 (`botsRailPhone`).
+// Column Grid: 24 px faces in cells on the rows' gutter, as wide as puts the first face's edge on the column's text
+// edge, with the rows' glyphs and labels under it (owner, 2026-12-01: one set of sidebar lines). The phone list keeps
+// 30 in 62 (`botsRailPhone`).
 const COLUMN_FACE_PX = 24;
 const FACES_METRICS: Readonly<Record<HomeBotFacesPresentation, FacesMetrics>> = {
-  home: { facePx: 44, cellPx: 60, nameLines: 1 },
+  home: { facePx: 44, cellPx: 60, nameLines: 1, names: true },
   column: {
     facePx: COLUMN_FACE_PX,
     cellPx: COLUMN_FACE_PX + 2 * (HAPPIER_COLLECTION_LIST_METRICS.contentInset - HAPPIER_COLLECTION_LIST_METRICS.rowInset),
     nameLines: 2,
+    names: true,
   },
-  phoneList: { facePx: 30, cellPx: 62, nameLines: 2 },
+  phoneList: { facePx: 30, cellPx: 62, nameLines: 2, names: true },
+};
+/**
+ * The sidebar's Row: the faces alone, left-aligned from the column's text edge with even gaps, each in a hover chip
+ * that holds it with a little air (owner, 2026-12-01: wide names spilled past the text edge). Grid keeps the names.
+ */
+const COLUMN_ROW_FACE_INSET_PX = 4;
+const COLUMN_ROW_METRICS: FacesMetrics = {
+  facePx: COLUMN_FACE_PX,
+  cellPx: COLUMN_FACE_PX + 2 * COLUMN_ROW_FACE_INSET_PX,
+  nameLines: 1,
+  names: false,
 };
 
 const MICRO_LINE_HEIGHT_PX = Number(Typography.variant('micro').lineHeight ?? 0);
@@ -145,10 +159,11 @@ export function HomeBotFacesRowView(
 ) {
   const { bots, names, visible, presentation, onOpenBot, onOpenRoster } = props;
   const { theme } = useUnistyles();
-  const metrics = FACES_METRICS[presentation];
   const rail = presentation !== 'home';
   // A row windows its faces along x. Grid faces use the list's vertical viewport in useBotFaceMotionEligibility.
   const grid = rail && props.layout === 'grid';
+  const facesOnly = presentation === 'column' && !grid;
+  const metrics = facesOnly ? COLUMN_ROW_METRICS : FACES_METRICS[presentation];
   const pitch = metrics.cellPx + (rail ? 0 : theme.space.s12);
   const strip = useBotFacesStripTracker(!grid, pitch);
   const faces = (
@@ -191,7 +206,7 @@ export function HomeBotFacesRowView(
       </View>
     );
   }
-  return <ScrollableBotFaces rail={rail} strip={strip} accessibilityLabel={accessibilityLabel}>{faces}</ScrollableBotFaces>;
+  return <ScrollableBotFaces rail={rail} facesOnly={facesOnly} strip={strip} accessibilityLabel={accessibilityLabel}>{faces}</ScrollableBotFaces>;
 }
 
 /**
@@ -274,6 +289,7 @@ const BotFaceStripCell = React.memo(function BotFaceStripCell(props: Readonly<{
 
 function ScrollableBotFaces(props: Readonly<{
   rail: boolean;
+  facesOnly: boolean;
   strip: NearViewportTracker | null;
   accessibilityLabel: string;
   children: React.ReactNode;
@@ -295,7 +311,7 @@ function ScrollableBotFaces(props: Readonly<{
       showsHorizontalScrollIndicator={false}
       accessibilityLabel={props.accessibilityLabel}
       style={mask.scrollerStyle}
-      contentContainerStyle={props.rail ? styles.railRow : styles.row}
+      contentContainerStyle={props.facesOnly ? styles.facesRow : props.rail ? styles.railRow : styles.row}
       onScroll={onScroll}
       onLayout={onLayout}
       onContentSizeChange={mask.onContentSizeChange}
@@ -322,14 +338,14 @@ function FaceCell(
   const { theme } = useUnistyles();
   const reducedMotion = useReducedMotionPreference();
   const { metrics } = props;
-  return (
+  const cell = (
     <HappierPressable
       testID={props.testID}
       accessibilityRole="button"
       accessibilityLabel={props.accessibilityLabel}
       onPress={props.onPress}
       style={(state) => [
-        props.rail ? styles.railCell : styles.homeCell,
+        props.rail ? metrics.names ? styles.railCell : styles.faceCell : styles.homeCell,
         { width: metrics.cellPx },
         state.hovered ? styles.cellHovered : null,
         happierPressTransitionStyle(state.pressed, ['transform', 'background-color'], reducedMotion),
@@ -338,21 +354,25 @@ function FaceCell(
       ]}
     >
       {props.children}
-      <Text
-        variant="micro"
-        emphasis={props.emphasized ? 'medium' : undefined}
-        numberOfLines={metrics.nameLines}
-        style={[
-          styles.name,
-          props.emphasized ? styles.nameEmphasized : null,
-          // Two-line names keep both lines' height, so a short name never lifts its face off the row's line.
-          metrics.nameLines === 2 ? styles.nameTwoLines : null,
-        ]}
-      >
-        {props.name}
-      </Text>
+      {metrics.names ? (
+        <Text
+          variant="micro"
+          emphasis={props.emphasized ? 'medium' : undefined}
+          numberOfLines={metrics.nameLines}
+          style={[
+            styles.name,
+            props.emphasized ? styles.nameEmphasized : null,
+            // Two-line names keep both lines' height, so a short name never lifts its face off the row's line.
+            metrics.nameLines === 2 ? styles.nameTwoLines : null,
+          ]}
+        >
+          {props.name}
+        </Text>
+      ) : null}
     </HappierPressable>
   );
+  // Faces alone: the name is the face's tooltip (the shared tooltip owner); the cell stays the tab stop.
+  return metrics.names ? cell : <Tooltip label={props.name} focusable={false}>{cell}</Tooltip>;
 }
 
 /** All Bots stands where a face would, as a quiet round mark, so the row ends on the roster instead of a count. */
@@ -391,6 +411,20 @@ const styles = StyleSheet.create((theme) => ({
   },
   wrappedRail: {
     flexWrap: 'wrap',
+  },
+  // Faces alone: the first face on the column's text edge (its chip's inset before it), the row one rail step tall
+  // with the faces centred in it.
+  facesRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: HAPPIER_COLLECTION_LIST_METRICS.contentInset - HAPPIER_COLLECTION_LIST_METRICS.rowInset - COLUMN_ROW_FACE_INSET_PX,
+    paddingVertical: theme.space.s4,
+  },
+  faceCell: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: COLUMN_ROW_FACE_INSET_PX,
+    borderRadius: HAPPIER_COLLECTION_LIST_METRICS.rowRadius,
   },
   homeCell: {
     alignItems: 'center',
