@@ -19,7 +19,7 @@ import {
 import { workflowRunRowFromAutomationRun, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createAutomationDefinitionFromDetail } from '@/sync/domains/automations/automationDefinitionProjection';
-import { useAutomation, useAutomationRunNextCursor, useAutomationRuns, useAutomations, storage } from '@/sync/domains/state/storage';
+import { useAutomation, useAutomationCatalogRead, useAutomationRunNextCursor, useAutomationRuns, useAutomations, storage } from '@/sync/domains/state/storage';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -532,6 +532,41 @@ describe('Sync Server/Account lifetime reset boundary', () => {
         expect(requests.filter(request => request.path === runPath())).toHaveLength(2);
     });
 
+    it('keeps catalog wakes idle after the last visible reader leaves and refreshes once on return', async () => {
+        const path = '/v3/automations';
+        const summary = automationSummary();
+        answer(path, { automations: [summary], nextCursor: null });
+        await sync.refreshAutomations();
+        const open = () => renderHook(() => useAutomationCatalogRead(true));
+        const earlierReader = await open();
+        const lastReader = await open();
+        await earlierReader.unmount();
+        requests.length = 0;
+        answer(path, { automations: [{ ...summary, name: 'Visible change', updatedAt: 11 }], nextCursor: null });
+        emitAutomationUpdate({ t: 'automation-source-status-updated' }, homeSocket, 11);
+        await vi.waitFor(() => expect(storage.getState().automations[summary.id]?.name).toBe('Visible change'));
+        expect(requests.filter(request => request.path === path)).toHaveLength(1);
+        await lastReader.unmount();
+
+        requests.length = 0;
+        answer(path, { automations: [{ ...summary, name: 'Hidden change', updatedAt: 13 }], nextCursor: null });
+        answer('/v2/changes', { changes: [
+            { cursor: 12, kind: 'automation', entityId: 'automation-source-status', changedAt: 12 },
+            { cursor: 13, kind: 'automation', entityId: 'automation-source-status', changedAt: 13 },
+        ], nextCursor: 13 });
+        emitAutomationUpdate({ t: 'automation-source-status-updated' }, homeSocket, 12);
+        emitAutomationUpdate({ t: 'account-change', changeKinds: ['automation'], entityIds: ['automation-source-status'] }, homeSocket, 13);
+        await vi.waitFor(() => expect(Reflect.get(sync, 'changesCursor')).toBe('13'));
+        await drainAutomationQueue();
+        expect(requests.filter(request => request.path === path)).toHaveLength(0);
+
+        const reopened = await open();
+        try {
+            await vi.waitFor(() => expect(storage.getState().automations[summary.id]?.name).toBe('Hidden change'));
+            expect(requests.filter(request => request.path === path)).toHaveLength(1);
+        } finally { await reopened.unmount(); }
+    });
+
     it('G1 budget: deduplicates paired socket + /v2/changes automation wakes at the same cursor and coalesces concurrent equal-input reads while preserving fresh invalidations', async () => {
         const { listAutomationDefinitions } = await import('@/sync/api/automations/apiAutomations');
         const { listAutomationDefinitionRuns } = await import('@/sync/api/automations/apiAutomationRuns');
@@ -541,6 +576,7 @@ describe('Sync Server/Account lifetime reset boundary', () => {
         requests.length = 0;
 
         // Paired socket + /v2/changes at the exact same cursor must issue 1 GET /v3/automations, not 2.
+        await renderHook(() => useAutomationCatalogRead(true));
         answer('/v3/automations', { automations: [{ ...summary, name: 'Cursor 11 status', updatedAt: 11 }], nextCursor: null });
         answer('/v2/changes', { changes: [{ cursor: 11, kind: 'automation', entityId: 'automation-source-status', changedAt: 11 }], nextCursor: 11 });
         emitAutomationUpdate({ t: 'automation-source-status-updated' }, homeSocket, 11);

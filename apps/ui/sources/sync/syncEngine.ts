@@ -8,7 +8,7 @@ import { readSessionOrganizationWorkspaceLabel } from '@/sync/domains/session/or
 import { requireSessionOrganizationMutationScope, writeSessionOrganizationWorkspaceLabels } from '@/sync/ops/sessionOrganization';
 import { registerSyncRuntime } from './sync';
 import { ViewDemandSync, type PeripheralFeed } from './engine/viewDemandSync';
-import { readAutomationRunHistoryDemand, readAutomationDefinitionDetailsDemand } from './domains/automations/automationReadDemand';
+import { readAutomationCatalogDemand, readAutomationRunHistoryDemand, readAutomationDefinitionDetailsDemand } from './domains/automations/automationReadDemand';
 import type { ArtifactSavedByV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { SESSION_MESSAGES_PAGE_SIZE, type SessionMessageV1, type SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1, isMachineProjectionChangeKindV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
@@ -9243,7 +9243,7 @@ class Sync {
               [
                   () => invalidateBounded(this.artifactsSync, this.syncTuning.invalidateSyncAwaitTimeoutMs),
                   async () => {
-                      if (!isCurrent() || !this.automationCatalogRequested()) return { status: 'completed' } as const;
+                      if (!isCurrent() || this.deferUndemandedAutomationCatalogRefresh()) return { status: 'completed' } as const;
                       this.automationRunRefreshPending = true;
                       return invalidateBounded(this.automationsSync, this.syncTuning.invalidateSyncAwaitTimeoutMs);
                   },
@@ -9390,9 +9390,8 @@ class Sync {
     }
 
     /**
-     * A mounted reader needs the Account's current Automations, not another list read:
-     * once this Account's list was read, Account wakes keep it current, so join any
-     * pending pass instead. Writers that just changed a definition use refreshAutomations.
+     * A clean catalog can answer another reader immediately. Changes observed with
+     * no readers make the next open refresh it. Writers can request a fresh read.
      */
     public ensureAutomationsRead = async (): Promise<void> => {
         const lifetime = captureActiveServerAccountScopeLifetime();
@@ -9408,12 +9407,18 @@ class Sync {
     }
 
     private automationCatalogRequested(): boolean {
-        return (this.automationsReadForCredentials !== null && this.automationsReadForCredentials === this.credentials)
+        return readAutomationCatalogDemand(captureActiveServerAccountScopeLifetime())
             || this.automationsSync.hasPendingWork();
     }
 
+    private deferUndemandedAutomationCatalogRefresh(): boolean {
+        if (this.automationCatalogRequested()) return false;
+        this.automationsReadForCredentials = null;
+        return true;
+    }
+
     private requestAutomationsRefresh(options?: AutomationRefreshOptions, coalesced = false, cursor?: number): void {
-        if (!this.automationCatalogRequested()) return;
+        if (this.deferUndemandedAutomationCatalogRefresh()) return;
         const effectiveCursor = typeof cursor === 'number' && Number.isFinite(cursor) && cursor > 0 ? cursor : options?.maxCursor;
         if (typeof effectiveCursor === 'number' && effectiveCursor > 0) {
             this.automationRefreshRequestedCursor = Math.max(this.automationRefreshRequestedCursor, effectiveCursor);
@@ -14209,7 +14214,7 @@ class Sync {
                             friends: () => invalidateForResume(this.friendsSync),
                             feed: () => invalidateForResume(this.feedSync),
                             automations: async options => {
-                                if (!this.automationCatalogRequested()) return;
+                                if (this.deferUndemandedAutomationCatalogRefresh()) return;
                                 const maxCursor = options?.maxCursor;
                                 const needsRuns = !options?.summariesOnly
                                     && readAutomationRunHistoryDemand(captureActiveServerAccountScopeLifetime()).length > 0;

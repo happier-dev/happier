@@ -13,6 +13,14 @@ function retain(lifetime: ServerAccountScopeLifetime | null, demand: Demand): ()
     return () => { retirement.dispose(); demands.delete(demand); };
 }
 
+export function retainAutomationCatalogDemand(lifetime: ServerAccountScopeLifetime | null): () => void {
+    return retain(lifetime, {});
+}
+
+export function readAutomationCatalogDemand(lifetime: ServerAccountScopeLifetime | null): boolean {
+    return !!lifetime?.isCurrent() && (consumers.get(lifetime)?.size ?? 0) > 0;
+}
+
 export function retainAutomationRunHistoryDemand(lifetime: ServerAccountScopeLifetime | null,
     automationIds: readonly string[]): () => void {
     return automationIds.length ? retain(lifetime, { runIds: automationIds }) : () => {};

@@ -1,7 +1,7 @@
 import { readSessionArchivePending, readSessionArchiveOperationsForServers, projectSessionArchiveRow, projectSessionArchiveRowsByServerId } from '../domains/session/listing/sessionArchiveState';
 import { resolveSessionRpcAvailabilityState } from '../domains/session/sessionRpcAvailability';
 import React from 'react';
-import { retainAutomationRunHistoryDemand } from '../domains/automations/automationReadDemand';
+import { retainAutomationCatalogDemand, retainAutomationRunHistoryDemand } from '../domains/automations/automationReadDemand';
 import { readMachineField, type MachineFieldContent } from './machineFieldRead';
 import { subscribeMachineField, subscribeMachineFields } from './machineFieldSubscription';
 import { useSetting, useLocalSetting } from './settingsReadHooks';
@@ -3866,7 +3866,9 @@ export function useAutomationCatalogRead(enabled: boolean, serverId?: string | n
   const lifetime = useActiveServerAccountScopeLifetime(enabled);
   React.useEffect(() => {
     if (!lifetime?.isCurrent() || (serverId !== undefined && !areServerProfileIdentifiersEquivalent(serverId ?? '', lifetime.scope.serverId))) return;
+    const release = retainAutomationCatalogDemand(lifetime);
     void sync.ensureAutomationsRead().catch(() => {});
+    return release;
   }, [lifetime, serverId]);
 }
 

@@ -12,7 +12,8 @@ import { Item } from '@/components/ui/lists/Item';
 import { workStatusGlyphColor, workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
 import { WORKFLOWS_NEW_ROUTE } from '@/components/workflows/workflowsRoutes';
 import { useAutomationsSupport } from '@/hooks/server/useAutomationsSupport';
-import { useAutomations } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScopeLifetime, useAutomations } from '@/sync/domains/state/storage';
+import { retainAutomationCatalogDemand } from '@/sync/domains/automations/automationReadDemand';
 import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -53,6 +54,7 @@ export const AutomationsLatestRunsSection = React.memo(function AutomationsLates
 function AutomationsLatestRunsWidget(props: HubSectionProps) {
     const router = useRouter();
     const presented = useLayoutPresentationActive();
+    const lifetime = useActiveServerAccountScopeLifetime(presented);
     const automations = useAutomations();
     const runWindow = useWorkflowRunWindow('automationLatest', { demanded: presented });
     const rows = React.useMemo(() => projectLatestAutomationRuns({
@@ -65,7 +67,8 @@ function AutomationsLatestRunsWidget(props: HubSectionProps) {
     const [retryRevision, retryDefinitions] = React.useReducer((revision: number) => revision + 1, 0);
     const lastRetryRevisionRef = React.useRef(0);
     React.useEffect(() => {
-        if (!presented) return;
+        if (!lifetime?.isCurrent()) return;
+        const release = retainAutomationCatalogDemand(lifetime);
         let current = true;
         const forceRefresh = retryRevision !== lastRetryRevisionRef.current;
         lastRetryRevisionRef.current = retryRevision;
@@ -73,8 +76,8 @@ function AutomationsLatestRunsWidget(props: HubSectionProps) {
             () => { if (current) setDefinitions('loaded'); },
             () => { if (current) setDefinitions('failed'); },
         );
-        return () => { current = false; };
-    }, [presented, retryRevision]);
+        return () => { current = false; release(); };
+    }, [lifetime, retryRevision]);
     const refresh = () => {
         retryDefinitions();
         runWindow.retry();
