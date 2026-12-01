@@ -1459,6 +1459,7 @@ class Sync {
       private authoringMemoryRuntime: Promise<ReturnType<typeof createAuthoringMemorySync>> | null = null;
       private projectAccountRowsRuntime: Promise<ReturnType<typeof createProjectAccountRowsSync>> | null = null;
       private readonly sessionDraftRuntimeHydrationGate = new SessionDraftRuntimeHydrationGate();
+      private readonly sessionDraftNewSessionHydrationGate = new SessionDraftRuntimeHydrationGate();
       private readonly sessionDraftCollectionObservers = new Set<object>();
       private readonly sessionDraftRuntimePreparationGate = new SessionDraftRuntimeHydrationGate();
       private readonly sessionSystemRecordRepositories = new Map<string, SessionSystemRecordRepository>();
@@ -3519,6 +3520,7 @@ class Sync {
     private async ensureSessionDraftRepositoryRuntimeReady(params: Readonly<{
         forceSnapshotHydration?: boolean;
         isCurrent?: () => boolean;
+        addressKind?: 'newSession';
     }> = {}): Promise<void> {
         const scope = getActiveServerAccountScope();
         const generation = this.serverScopeGeneration;
@@ -3536,6 +3538,22 @@ class Sync {
             this.sessionDraftSnapshotPasses += 1;
             return true;
         };
+        if (params.addressKind === 'newSession') {
+            await this.sessionDraftNewSessionHydrationGate.run({
+                scope,
+                force: false,
+                hydrate: async () => {
+                    await this.prepareSessionDraftRepositoryRuntime();
+                    return isCurrent() && await ensureSessionDraftRepositoryHydrated(scope, { addressKind: 'newSession', isCurrent });
+                },
+            });
+            // An earlier explicit recovery may have a known gap. Repair that
+            // gap by address without reopening the ordinary Account census.
+            if (this.sessionDraftSnapshotIncomplete && isCurrent()) {
+                await this.sessionDraftRuntimeHydrationGate.run({ scope, force: true, hydrate: hydrate(true) });
+            }
+            return;
+        }
         const passesBefore = this.sessionDraftSnapshotPasses;
         await this.sessionDraftRuntimeHydrationGate.run({
             scope,
@@ -3550,7 +3568,7 @@ class Sync {
         await this.sessionDraftRuntimeHydrationGate.run({ scope, force: true, hydrate: hydrate(true) });
     }
 
-    /** The active Sessions list owns collection demand, including draft previews on existing rows. */
+    /** The active New Session section owns its collection demand. */
     public observeSessionDraftCollection(scope: ServerAccountScope): () => void {
         if (!areServerAccountScopesEqual(getActiveServerAccountScope(), scope)) return () => {};
         const firstObserver = this.sessionDraftCollectionObservers.size === 0;
@@ -3568,9 +3586,13 @@ class Sync {
     }
 
     /** Foreground editors prepare the repository and materialize their exact addresses. */
-    public async prepareSessionDraftSurface(lifetime: ServerAccountScopeLifetime, addresses: readonly Extract<SessionDraftAddressV2, { kind: 'session' | 'newSession' }>[]): Promise<boolean> {
+    public async prepareSessionDraftSurface(
+        lifetime: ServerAccountScopeLifetime,
+        addresses: readonly Extract<SessionDraftAddressV2, { kind: 'session' | 'newSession' }>[],
+        options: Readonly<{ demand?: 'held'; isDemandCurrent?: () => boolean }> = {},
+    ): Promise<boolean> {
         const scope = lifetime.scope;
-        if (!lifetime.isCurrent()) return false;
+        if (!lifetime.isCurrent() || options.isDemandCurrent?.() === false) return false;
         if (!areServerAccountScopesEqual(getActiveServerAccountScope(), scope)) {
             // Inactive Homes keep their existing invocation-owned authority;
             // never configure the active singleton for a background surface.
@@ -3595,14 +3617,15 @@ class Sync {
         }
         const generation = this.serverScopeGeneration;
         const credentials = this.credentials;
-        const isCurrent = () => lifetime.isCurrent() && credentials !== null && credentials === this.credentials
+        const isCurrent = () => lifetime.isCurrent() && (options.isDemandCurrent?.() ?? true)
+            && credentials !== null && credentials === this.credentials
             && generation === this.serverScopeGeneration
             && areServerAccountScopesEqual(getActiveServerAccountScope(), scope);
         if (!isCurrent()) return false;
         try {
             await this.prepareSessionDraftRepositoryRuntime();
             if (!isCurrent()) return false;
-            return await ensureSessionDraftAddressesHydrated(scope, addresses) && isCurrent();
+            return await ensureSessionDraftAddressesHydrated(scope, addresses, options.demand, isCurrent);
         } catch {
             // Match Account hydration's locally durable fallback, without marking the whole list ready.
             log.log('[session-drafts] Foreground hydration unavailable; retaining local drafts');
@@ -3625,7 +3648,11 @@ class Sync {
             && (!params.observedOnly || this.sessionDraftCollectionObservers.size > 0);
         if (!scope || !isCurrent()) return;
         try {
-            await this.ensureSessionDraftRepositoryRuntimeReady({ ...params, isCurrent });
+            await this.ensureSessionDraftRepositoryRuntimeReady({
+                ...params,
+                isCurrent,
+                addressKind: params.observedOnly ? 'newSession' : undefined,
+            });
         } catch {
             // Drafts are locally durable and the hydration gate retries after a failed run.
             // A draft-only outage must not suppress already-loaded account projections.
@@ -3671,6 +3698,7 @@ class Sync {
         this.sessionDraftRepositoryConfiguredScope = null;
         this.sessionDraftRepositoryConfiguration = null;
         this.sessionDraftRuntimeHydrationGate.reset();
+        this.sessionDraftNewSessionHydrationGate.reset();
         this.sessionDraftCollectionObservers.clear();
         this.sessionDraftRuntimePreparationGate.reset();
         configureSessionDraftRepository({ syncEnabled: false });
@@ -8802,8 +8830,8 @@ class Sync {
 
                   if (reason !== 'changes-catch-up') {
                       fireAndForget(this.rearmSessionDraftWrites(), { tag: 'Sync.rearmSessionDraftWrites' });
-                      // Durable changes repair missed pushes by address. Only a visible list
-                      // or explicit refresh consumes a collection snapshot during normal resume.
+                      // Durable changes repair missed pushes by address. The visible
+                      // New Session section and explicit refreshes own collection reads.
                       await this.refreshSessionDraftRepositoryForSync({
                           forceSnapshotHydration: reason === 'manual',
                           observedOnly: reason !== 'manual',

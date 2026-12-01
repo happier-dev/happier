@@ -206,6 +206,7 @@ describe('Session draft collection context batching', () => {
         const tombstones = new Map<string, DraftRecord>();
         let denied = true;
         const counts = { list: 0, read: 0 };
+        const listSelectors: Array<readonly string[] | undefined> = [];
         network.setHttpResponder(async (input, init) => {
             const path = new URL(String(input)).pathname;
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse({ features: {
@@ -216,7 +217,9 @@ describe('Session draft collection context batching', () => {
             if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             if (path === '/v2/account/session-drafts/list') {
                 counts.list += 1;
-                return Response.json({ items: records });
+                const { addressKinds } = JSON.parse(String(init?.body)) as { addressKinds?: string[] };
+                listSelectors.push(addressKinds);
+                return Response.json({ items: records.filter(record => !addressKinds || addressKinds.includes(record.address.kind)) });
             }
             if (path === '/v2/account/session-drafts/read') {
                 counts.read += 1;
@@ -261,10 +264,16 @@ describe('Session draft collection context batching', () => {
         records = await Promise.all(['open', 'denied'].map(suffix => seal(`draft-gap-${suffix}`, `first ${suffix}`, 1)));
         const text = (suffix: string) => drafts.getExistingSessionDraftProjection(scope, `draft-gap-${suffix}`)?.text;
 
-        // The mounted collection takes a snapshot; the denied Session leaves one known address gap.
         counts.list = 0;
         const releaseCollection = sync.observeSessionDraftCollection(scope);
         await sync.resumeSync('app-foreground');
+        expect(listSelectors).toEqual([['newSession']]);
+        expect(text('open')).toBeUndefined();
+        expect(text('denied')).toBeUndefined();
+
+        // Explicit recovery takes the Account snapshot; the denied Session leaves one known address gap.
+        counts.list = 0;
+        await sync.resumeSync('manual');
         expect(text('open')).toBe('first open');
         expect(text('denied')).toBeUndefined();
         expect(counts.list).toBe(1);

@@ -360,14 +360,13 @@ function VisibleSessionsListViewContent(
     const safeArea = useChromeSafeAreaInsets();
     const sourceScopeKey = props.filterController.retentionScopeKey;
     const surfaceOwnership = props.surfaceOwnership;
-    const draftLifetime = useActiveServerAccountScopeLifetime(surfaceOwnership.dataActive && !runsPresentation);
+    const showSessionSections = props.emptyBody == null && props.corpusStorage === 'active'
+        && !runsPresentation && !props.filterController.filterControlsRequired;
+    const draftLifetime = useActiveServerAccountScopeLifetime(surfaceOwnership.dataActive && showSessionSections);
     React.useEffect(() => {
         if (!draftLifetime?.isCurrent()) return;
         return sync.observeSessionDraftCollection(draftLifetime.scope);
     }, [draftLifetime]);
-    const showSessionSections = props.emptyBody == null && props.corpusStorage === 'active'
-        && props.filterController.displayFilters.show !== 'runs'
-        && !props.filterController.filterControlsRequired;
     const layout = useSessionListLayoutChoice();
     const surfaceDataActiveRef = React.useRef(surfaceOwnership.dataActive);
     const pageScrollDemandRef = React.useRef(false);

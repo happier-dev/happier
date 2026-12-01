@@ -20,7 +20,7 @@ import { EXTERNAL_SESSION_STATUS_DEMAND_MAX_ENTRIES_V1 } from '@happier-dev/prot
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getSessionListScrollActive, subscribeSessionListScrollActivity } from '@/sync/domains/session/listing/sessionListScrollActivity';
 import { resolveWorkflowRunParentSessionId } from '@/sync/domains/session/listing/nestSessionListReports';
-import { useWorkspaceRefs, useSetting, useSettingMutable, useProfile, useLocalSetting, useSessionListRowRenderablesForItems, useSessionOrganizationProjections } from '@/sync/domains/state/storage';
+import { useWorkspaceRefs, useSetting, useSettingMutable, useProfile, useLocalSetting, useSessionListRowRenderablesForItems, useSessionOrganizationProjections, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { readProjectAccountWorkspaceRefs, useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { useIsTablet } from '@/utils/platform/responsive';
@@ -2773,6 +2773,22 @@ export const SessionListViewportDemandPublisher = React.memo(function SessionLis
         pauseHydration: scrolling,
         resetVersion: visibilityResetVersion,
     });
+    const draftLifetime = useActiveServerAccountScopeLifetime(props.dataActive && !scrolling);
+    React.useEffect(() => {
+        if (!draftLifetime) return;
+        const addresses = visibleAddresses
+            .filter(address => address.serverId === draftLifetime.scope.serverId)
+            .map(({ sessionId }) => ({ kind: 'session' as const, sessionId }));
+        if (addresses.length === 0) return;
+        let current = true;
+        const read = () => sync.prepareSessionDraftSurface(draftLifetime, addresses, {
+            demand: 'held',
+            isDemandCurrent: () => current,
+        });
+        const rowsReady = rowHydration.current ?? Promise.resolve();
+        fireAndForget(rowsReady.then(read, read), { tag: 'sessionsList.visibleDrafts' });
+        return () => { current = false; };
+    }, [draftLifetime, visibleAddresses, visibilityResetVersion, rowHydration]);
     React.useEffect(() => {
         const entered = replaceSessionListLatestMessageViewport(props.viewportId,
             props.dataActive && props.latestMessageEnabled ? visibleAddresses : [], !scrolling);

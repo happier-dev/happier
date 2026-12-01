@@ -47,6 +47,54 @@ describe('draft census request cost after remote cleanup', () => {
         expect(restarted.listNewSessionDraftProjections(scope)).toHaveLength(draftIds.length);
     });
 
+    it('batches exact Session demand without reading the offscreen draft', async () => {
+        const getSessionContext = () => ({ mode: 'plain' as const });
+        const baseCipher = createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+            getSessionContext, randomBytes: length => new Uint8Array(length) });
+        const contextBatches: string[][] = [];
+        const cipher = { ...baseCipher, async withSessionContexts<T>(
+            sessionIds: readonly string[], open: (cipher: typeof baseCipher) => Promise<T>,
+        ) {
+            contextBatches.push([...sessionIds]);
+            return open(baseCipher);
+        } };
+        const author = createSessionDraftRepository({ storage: memoryStorage(), scope, cipher, syncEnabled: false });
+        const addresses = ['visible-a', 'visible-b', 'offscreen'].map(sessionId => ({ kind: 'session' as const, sessionId }));
+        const records = addresses.map(address => {
+            author.writeExistingSessionDraft({ scope, sessionId: address.sessionId, materializationIntent: 'userEdit',
+                patch: { text: address.sessionId } });
+            const document = author.getSessionDraftSnapshot(scope, address)!.document;
+            return { address, revision: 1, createdAt: 1, updatedAt: 1,
+                content: { t: 'plain' as const, v: createSessionDraftPrivatePayloadV2(address, document) } };
+        });
+        const requested: string[][] = [];
+        const http = countTransportRequests(async (path: string, init?: RequestInit) => {
+            const body = JSON.parse(String(init?.body));
+            if (path.endsWith('/read')) {
+                const { address } = SessionDraftReadRequestV2Schema.parse(body);
+                return Response.json({ status: 'present', record: records.find(record => (
+                    canonicalSessionDraftAddressV2(record.address) === canonicalSessionDraftAddressV2(address)
+                )) });
+            }
+            if (!path.endsWith('/list')) throw new Error(`Unexpected request: ${path}`);
+            const sessionIds: string[] = body.sessionIds;
+            requested.push(sessionIds);
+            return Response.json({ items: records.filter(record => sessionIds.includes(record.address.sessionId)) });
+        }, path => path);
+        const repository = createSessionDraftRepository({ storage: memoryStorage(), scope, cipher,
+            transport: createApiSessionDraftsTransport({ request: http.request }), syncEnabled: true });
+        const visible = addresses.slice(0, 2);
+
+        await repository.ensureSessionDraftAddressesHydrated(scope, visible);
+
+        expect(visible.map(address => repository.getSessionDraftSnapshot(scope, address)?.document.composer.text?.value))
+            .toEqual(['visible-a', 'visible-b']);
+        expect(repository.getSessionDraftSnapshot(scope, addresses[2]!)).toBeNull();
+        expect(http.read()).toEqual({ '/v2/account/session-drafts/list': 1 });
+        expect(requested).toEqual([['visible-a', 'visible-b']]);
+        expect(contextBatches).toEqual([['visible-a', 'visible-b']]);
+    });
+
     it('resumes a cut-off census from its next page and applies nothing until the listing completes', async () => {
         // P03-RECONNECT-REST: a census cut off by a hide/outage restarted from page 1 on the next show.
         const cipher = createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,

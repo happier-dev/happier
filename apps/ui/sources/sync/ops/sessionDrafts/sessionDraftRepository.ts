@@ -2,7 +2,7 @@ import { z } from 'zod/mini';
 import { DocPassageRefV1Schema, type DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
 import type { DiscussionDraftSubmittedContentV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { omit } from 'zod/mini';
-import { parseCanonicalSessionDraftAddressV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import { parseCanonicalSessionDraftAddressV2, SESSION_DRAFT_LIST_MAX_COUNT_V2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { canonicalSessionDraftAddressV2, isAccountOwnedDraftAddressV2, NewSessionDraftDocumentV2Schema, DiscussionDraftDocumentV2Schema, SessionDraftAddressV2Schema, SessionDraftDocumentV2Schema, type AccountOwnedDraftAddressV2, type SessionDraftAddressV2, type SessionDraftDocumentV2, type SessionDraftListResponseV2, type SessionDraftListRequestV2, type SessionDraftMutateRequestV2, type SessionDraftMutateResponseV2, type SessionDraftReadResponseV2, type SessionDraftRecordV2, type SessionDraftStoredContentEnvelopeV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { pluginJsonValuesEqual as areJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
@@ -447,6 +447,11 @@ export type SessionDraftRepositoryCipher = Readonly<{
     open(address: SessionDraftAddressV2, content: SessionDraftStoredContentEnvelopeV2): Promise<SessionDraftDocumentV2 | null>;
     /** One collection page shares a finite Session-context read, never a retained admission cache. */
     withSessionContexts?<T>(sessionIds: readonly string[], operation: (cipher: SessionDraftRepositoryCipher) => Promise<T>): Promise<T>;
+}>;
+
+type SessionDraftExactBatch = Readonly<{
+    read(address: SessionDraftAddressV2): Promise<SessionDraftReadResponseV2>;
+    open(record: SessionDraftRecordV2): Promise<SessionDraftDocumentV2>;
 }>;
 
 type PersistedReplica = {
@@ -2625,7 +2630,7 @@ export class SessionDraftRepository {
      * Every other caller (explicit Actions, wakes with a revision) reads the current authority.
      */
     materializeExact(scope: SessionDraftRepositoryScope, address: SessionDraftAddressV2, invalidationRevision?: number,
-        demand: 'read' | 'held' = 'read'): Promise<void> {
+        demand: 'read' | 'held' = 'read', batch?: SessionDraftExactBatch): Promise<void> {
         const runtime = this.syncRuntime(scope);
         if (!runtime) return this.storage.prepare?.() ?? Promise.resolve();
         const key = this.replicaListenerKey(scope, address);
@@ -2642,6 +2647,7 @@ export class SessionDraftRepository {
             address,
             invalidationRevision,
             runtime,
+            batch,
             isCurrent: () => this.isCurrentRuntime(runtime),
             flushRebasedLocalMutations: () => this.flushSessionDraft({ scope, address }).then(() => undefined),
         }).then(() => { if (this.isCurrentRuntime(runtime)) this.exactMaterialized.set(key, runtime); });
@@ -2655,13 +2661,83 @@ export class SessionDraftRepository {
         return promise;
     }
 
-    /** Foreground addresses share the exact owner; no Account list is needed for admission. */
-    async ensureSessionDraftAddressesHydrated(scope: SessionDraftRepositoryScope, addresses: readonly SessionDraftAddressV2[]): Promise<boolean> {
+    /** Foreground addresses share the exact owner and send only the Sessions the caller needs. */
+    async ensureSessionDraftAddressesHydrated(
+        scope: SessionDraftRepositoryScope,
+        addresses: readonly SessionDraftAddressV2[],
+        demand: 'read' | 'held' = 'read',
+        isCurrent: () => boolean = () => true,
+    ): Promise<boolean> {
         if (this.storage.prepare) await this.storage.prepare();
-        const runtime = this.runtime;
-        if (runtime.scopeKey !== null && runtime.scopeKey !== this.scopeKey(scope)) return false;
-        await Promise.all(addresses.map(address => this.materializeExact(scope, address)));
-        return this.isCurrentRuntime(runtime);
+        if (!isCurrent()) return false;
+        const runtime = this.syncRuntime(scope);
+        if (!runtime) return this.runtime.scopeKey === null || this.runtime.scopeKey === this.scopeKey(scope);
+        const distinct = new Map(addresses.map(address => [canonicalSessionDraftAddressV2(address), address]));
+        const sessions: Array<Extract<SessionDraftAddressV2, { kind: 'session' }>> = [];
+        const pending: Promise<void>[] = [];
+        for (const address of distinct.values()) {
+            const key = this.replicaListenerKey(scope, address);
+            if (address.kind === 'session' && !this.exactReadInFlight.has(key) && !this.flushInFlight.has(key)
+                && !(demand === 'held' && this.exactMaterialized.get(key) === runtime)) {
+                sessions.push(address);
+            } else {
+                pending.push(this.materializeExact(scope, address, undefined, demand));
+            }
+        }
+        for (let offset = 0; offset < sessions.length; offset += SESSION_DRAFT_LIST_MAX_COUNT_V2) {
+            const group = sessions.slice(offset, offset + SESSION_DRAFT_LIST_MAX_COUNT_V2);
+            const batch = group.length > 1 ? this.createSessionDraftExactBatch(scope, runtime, group) : undefined;
+            for (const address of group) pending.push(this.materializeExact(scope, address, undefined, demand, batch));
+        }
+        await Promise.all(pending);
+        return isCurrent() && this.isCurrentRuntime(runtime);
+    }
+
+    private createSessionDraftExactBatch(
+        scope: SessionDraftRepositoryScope,
+        runtime: SessionDraftRepositoryScopedRuntime,
+        addresses: readonly Extract<SessionDraftAddressV2, { kind: 'session' }>[],
+    ): SessionDraftExactBatch {
+        const requested = new Set(addresses.map(address => canonicalSessionDraftAddressV2(address)));
+        // Each exact read records its pre-request revision before this shared fetch starts.
+        const listed = Promise.resolve().then(async () => {
+            const response = await runtime.transport.list({ sessionIds: addresses.map(address => address.sessionId) });
+            const records = new Map<string, SessionDraftRecordV2>();
+            if (response.nextAfter !== undefined) throw new Error('Exact Session draft response has a continuation');
+            for (const record of response.items) {
+                const key = canonicalSessionDraftAddressV2(record.address);
+                if (!requested.has(key) || records.has(key)) throw new Error('Unexpected exact Session draft response address');
+                records.set(key, record);
+            }
+            return records;
+        });
+        let opened: Promise<Map<string, PromiseSettledResult<SessionDraftDocumentV2>>> | undefined;
+        return {
+            read: async address => {
+                const record = (await listed).get(canonicalSessionDraftAddressV2(address));
+                if (!record) return { status: 'absent' };
+                return record.content === null ? { status: 'deleted', record } : { status: 'present', record };
+            },
+            open: async record => {
+                opened ??= listed.then(async records => {
+                    const present = [...records].filter(([, value]) => value.content !== null);
+                    const open = async (cipher: SessionDraftRepositoryCipher) => {
+                        const outcomes = await Promise.allSettled(present.map(([, value]) => (
+                            this.openRequiredDocument(runtime, value, scope, cipher)
+                        )));
+                        return new Map(present.map(([key], index) => [key, outcomes[index]!] as const));
+                    };
+                    const sessionIds = present.flatMap(([, value]) => value.address.kind === 'session' ? [value.address.sessionId] : []);
+                    return runtime.cipher.withSessionContexts
+                        ? runtime.cipher.withSessionContexts(sessionIds, open)
+                        : open(runtime.cipher);
+                });
+                const outcome = (await opened).get(canonicalSessionDraftAddressV2(record.address));
+                if (!outcome) throw new Error('Exact Session draft response has no active content');
+                if (outcome.status === 'rejected') throw outcome.reason;
+                return outcome.value;
+            },
+        };
     }
 
     /**
@@ -2683,9 +2759,10 @@ export class SessionDraftRepository {
         runtime: SessionDraftRepositoryScopedRuntime;
         isCurrent: () => boolean;
         invalidationRevision?: number;
+        batch?: SessionDraftExactBatch;
         flushRebasedLocalMutations?: () => Promise<void>;
     }>): Promise<void> {
-        if (this.storage.prepare) await this.storage.prepare();
+        if (!params.batch && this.storage.prepare) await this.storage.prepare();
         const activeFlush = this.flushInFlight.get(this.replicaListenerKey(params.scope, params.address));
         if (activeFlush) await activeFlush;
         if (!params.isCurrent()) return;
@@ -2699,7 +2776,7 @@ export class SessionDraftRepository {
         )) return;
         let response: SessionDraftReadResponseV2;
         try {
-            response = await params.runtime.transport.read(params.address);
+            response = await (params.batch ? params.batch.read(params.address) : params.runtime.transport.read(params.address));
         } catch (error) {
             if (!params.isCurrent()) return;
             this.writeLatestReplicaStatus(params.scope, params.address, { status: 'offline' });
@@ -2709,7 +2786,8 @@ export class SessionDraftRepository {
         let remoteDocument: SessionDraftDocumentV2 | null = null;
         if (response.status === 'present') {
             try {
-                remoteDocument = await this.openRequiredDocument(params.runtime, response.record, params.scope);
+                remoteDocument = await (params.batch ? params.batch.open(response.record)
+                    : this.openRequiredDocument(params.runtime, response.record, params.scope));
             } catch (error) {
                 if (!params.isCurrent()) return;
                 if (isSessionDraftContextUnavailableError(error)) throw error;
@@ -2895,6 +2973,7 @@ export class SessionDraftRepository {
         /** Re-read only the known unopened addresses; an unknown gap still takes the full census. */
         gapOnly?: boolean;
         isCurrent?: () => boolean;
+        addressKind?: 'newSession';
     }> = {}): Promise<boolean> {
         // Hydration is also the async-storage preparation boundary for local-only callers.
         if (this.storage.prepare) await this.storage.prepare();
@@ -2905,6 +2984,7 @@ export class SessionDraftRepository {
             runtime,
             isCurrent: () => this.isCurrentRuntime(runtime) && (options.isCurrent?.() ?? true),
             gapOnly: options.gapOnly,
+            addressKind: options.addressKind,
         });
     }
 
