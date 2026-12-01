@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, type ReactNode } from 'react';
 import { DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -9,6 +9,8 @@ import {
   type PluginUiTestkit,
 } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { PluginUiHostPresentationScope, type PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
+import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import { TriageDetailSurfaceInputV1Schema } from '@happier-dev/triage-protocol/v1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -145,8 +147,14 @@ afterEach(async () => {
 async function mount(
   input: JsonValue,
   read: (input: Record<string, unknown>, localId: string) => Promise<JsonValue>,
+  presentationHost?: PluginUiPresentationHost,
 ) {
   const calls: Call[] = [];
+  const surfaceContext = createSurfaceContextFixture({
+    locale: 'en-GB',
+    accountScope: { serverId: 'home-1', accountId: 'account-1' },
+  });
+  const environment = projectHappierUiEnvironment(surfaceContext);
   let fixture!: PluginUiTestkit;
   await act(async () => {
     fixture = await createPluginUiTestkit({
@@ -155,11 +163,12 @@ async function mount(
         mountNonce: 'mount-1',
       },
       authorPlugin: { id: 'happier.telemetry', version: '0.0.0' },
-      surface: renderSurface,
-      surfaceContext: createSurfaceContextFixture({
-        locale: 'en-GB',
-        accountScope: { serverId: 'home-1', accountId: 'account-1' },
-      }),
+      surface: presentationHost === undefined ? renderSurface : context => (
+        <PluginUiHostPresentationScope environment={environment} presentationHost={presentationHost}>
+          {renderSurface(context) as ReactNode}
+        </PluginUiHostPresentationScope>
+      ),
+      surfaceContext,
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       launchInput: input,
       handlers: {
@@ -379,6 +388,28 @@ describe('the Happier exception detail', () => {
     });
     expect(document.body.textContent).toContain('TypeError: Cannot read properties of undefined…');
     expect(calls.filter((call) => call.localId === 'capture/query/get')).toHaveLength(1);
+  });
+
+  it('keeps the loaded source excerpt when the host updates unrelated surface fields', async () => {
+    const renderCodeBlock = vi.fn(({ code }: Readonly<{ code: string }>) => <pre>{code}</pre>);
+    const { page, calls } = await mount((await detailInput(false, 'stack-trace')) as unknown as JsonValue, okRead, {
+      renderCodeBlock,
+      renderIcon: () => null,
+      renderMarkdown: () => null,
+      renderPopover: () => null,
+    });
+    await vi.waitFor(() => expect(document.body.textContent).toContain('.currency.toUpperCase()'));
+    renderCodeBlock.mockClear();
+    await act(async () => {
+      for (const textScale of [1.1, 1.2, 1.3]) {
+        await page.updateSurface(createSurfaceContextFixture({
+          locale: 'en-GB', accountScope: { serverId: 'home-1', accountId: 'account-1' }, textScale,
+        }));
+      }
+    });
+    expect(document.body.textContent).toContain('.currency.toUpperCase()');
+    expect(calls.filter(call => call.localId === 'capture/exceptions/occurrences/read')).toHaveLength(2);
+    expect(renderCodeBlock).not.toHaveBeenCalled();
   });
 
   it.each(['capture/trace/get', 'capture/query/get'])('shows the collector cause when %s refuses the read', async (action) => {

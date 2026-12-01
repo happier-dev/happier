@@ -528,9 +528,12 @@ function SourceContext({ excerpt, line }: Readonly<{ excerpt: string; line: numb
   );
 }
 
-function StackFrames({ stacktrace, sourceContext }: Readonly<{ stacktrace: string; sourceContext: string | null }>): React.ReactElement {
-  const text = usePluginTranslation();
-  const frames = React.useMemo(() => parseStackFrames(stacktrace), [stacktrace]);
+const StackFrames = React.memo(function StackFrames({ stacktrace, sourceContext, libraryTitle }: Readonly<{
+  stacktrace: string;
+  sourceContext: string | null;
+  libraryTitle: string;
+}>): React.ReactElement {
+  const frames = parseStackFrames(stacktrace);
   if (frames === null) return <CodeBlock code={stacktrace} selectable />;
   const own = frames.filter((frame) => !frame.library);
   const library = frames.filter((frame) => frame.library);
@@ -553,19 +556,13 @@ function StackFrames({ stacktrace, sourceContext }: Readonly<{ stacktrace: strin
       ) : null}
       {shown.slice(1).map((frame, index) => row(frame, index + 1))}
       {own.length > 0 && library.length > 0 ? (
-        <CountedDisclosureItem
-          title={text(
-            'plugins.telemetry.exceptions.libraryFrames',
-            'Frames from libraries and Node',
-          )}
-          count={library.length}
-        >
+        <CountedDisclosureItem title={libraryTitle} count={library.length}>
           {library.map(row)}
         </CountedDisclosureItem>
       ) : null}
     </>
   );
-}
+});
 
 function StackTracePanel({
   controller,
@@ -659,7 +656,9 @@ function StackTracePanel({
             descriptionKey="plugins.telemetry.exceptions.noStackRecorded.description"
           />
         ) : (
-          <StackFrames stacktrace={stack.stacktrace} sourceContext={stack.sourceContext} />
+          <StackFrames stacktrace={stack.stacktrace} sourceContext={stack.sourceContext} libraryTitle={text(
+            'plugins.telemetry.exceptions.libraryFrames', 'Frames from libraries and Node',
+          )} />
         )}
       </ItemGroup>
       <OccurrenceRequest
