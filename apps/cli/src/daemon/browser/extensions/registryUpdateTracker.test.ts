@@ -83,6 +83,27 @@ describe('browser extension updates through the registry tracker', () => {
         expect(await service.execute('browser.extensions.install', { ...request, reviewedPermissions: review.review }))
           .toMatchObject({ status: 'updated' });
       }
+      const actualFs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+      const recordPaths = ['personal', 'work'].map(profileId =>
+        join(store.resolveProfileDirectory(profileId), 'extensions', 'records', `${extensionId}.json`));
+      const started: string[] = [];
+      let releaseFirstRead = () => {};
+      const firstRead = new Promise<void>(resolve => { releaseFirstRead = resolve; });
+      vi.mocked(readFile).mockImplementation(async (...args) => {
+        const path = String(args[0]);
+        if (recordPaths.includes(path)) started.push(path);
+        if (path === recordPaths[0]) await firstRead;
+        return actualFs.readFile(...args);
+      });
+      const selectedKeys = ['personal', 'work'].map(profileId => JSON.stringify([profileId, extensionId]));
+      const listing = createBrowserExtensionRegistryUpdateTracker({ profileStore: store }).list(selectedKeys);
+      try {
+        await vi.waitFor(() => expect([...started].sort()).toEqual([...recordPaths].sort()));
+      } finally {
+        releaseFirstRead();
+        try { await listing; } finally { vi.mocked(readFile).mockImplementation(actualFs.readFile); }
+      }
+      expect((await listing).map(item => item.key)).toEqual(selectedKeys);
       const work = await store.listExtensions('work');
       if (!work.ok) throw new Error('Expected installed work extension');
       const siblingId = 'a'.repeat(32);

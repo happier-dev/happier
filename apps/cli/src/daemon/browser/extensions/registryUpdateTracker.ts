@@ -29,11 +29,17 @@ export function createBrowserExtensionRegistryUpdateTracker(input: Readonly<{
       }
       const profiles = selected ? (await Promise.all([...selected.keys()].map(id => store.loadPersistentProfile(id))))
         .filter(profile => profile !== null) : await store.listPersistentProfiles();
-      for (const profile of profiles) {
-        input.signal?.throwIfAborted();
-        const result = await store.listExtensions(profile.profileId, selected?.get(profile.profileId));
+      input.signal?.throwIfAborted();
+      const reports = await Promise.allSettled(profiles.map(async ({ profileId }) => ({
+        profileId,
+        result: await store.listExtensions(profileId, selected?.get(profileId)),
+      })));
+      input.signal?.throwIfAborted();
+      for (const report of reports) {
+        if (report.status === 'rejected') throw report.reason;
+        const { profileId, result } = report.value;
         if (!result.ok) continue;
-        items.push(...result.extensions.filter(extension => !selected || selected.get(profile.profileId)?.includes(extension.id)).map(extension => ({ key: JSON.stringify([profile.profileId, extension.id]),
+        items.push(...result.extensions.filter(extension => !selected || selected.get(profileId)?.includes(extension.id)).map(extension => ({ key: JSON.stringify([profileId, extension.id]),
           installedVersion: extension.version,
           ...(extension.provenance ? { provenance: extension.provenance } : {}),
           ...(extension.upstream ? { upstream: extension.upstream } : {}) })));
