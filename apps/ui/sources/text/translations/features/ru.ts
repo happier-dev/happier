@@ -1105,6 +1105,8 @@ const deploymentPlatformLinkTranslations = {
     choicesFailed: ({ platform }) => `Не удалось прочитать варианты ${platform}`,
     choicesFailedBody: "Проверьте, что подключению видны ваши проекты, и повторите.",
     connection: "Подключение",
+    account: "Аккаунт",
+    connectAnother: "Подключить другой аккаунт…",
     hostNeedsSetup: "Эта машина еще не настроена для размещения развертываний",
     hostSetupBody: "Вы проверяете каждое изменение до запуска. Сохранение этого окружения может подождать.",
     hostSetupAction: ({ machine }) => `Настроить ${machine}`,

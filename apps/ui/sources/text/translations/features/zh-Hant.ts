@@ -1091,6 +1091,8 @@ const deploymentPlatformLinkTranslations = {
     choicesFailed: ({ platform }) => `無法讀取你的 ${platform} 選項`,
     choicesFailedBody: "請確認該連線能看到你的專案，然後重試。",
     connection: "連線",
+    account: "帳號",
+    connectAnother: "連結其他帳號…",
     hostNeedsSetup: "這台機器尚未設定為可託管部署",
     hostSetupBody: "在任何操作執行前，你都會審核每項變更。儲存此環境可以等到那時再進行。",
     hostSetupAction: ({ machine }) => `設定 ${machine}`,

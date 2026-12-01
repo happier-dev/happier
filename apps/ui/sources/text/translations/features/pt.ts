@@ -1112,6 +1112,8 @@ const deploymentPlatformLinkTranslations = {
     choicesFailed: ({ platform }) => `Não foi possível ler suas opções do ${platform}`,
     choicesFailedBody: "Verifique se a conexão vê seus projetos e tente novamente.",
     connection: "Conexão",
+    account: "Conta",
+    connectAnother: "Conectar outra conta…",
     hostNeedsSetup: "Esta máquina ainda não está preparada para alojar implantações",
     hostSetupBody: "Você revisa cada mudança antes de qualquer execução. Salvar este ambiente pode esperar até lá.",
     hostSetupAction: ({ machine }) => `Preparar ${machine}`,

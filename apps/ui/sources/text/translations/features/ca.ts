@@ -1113,6 +1113,8 @@ const deploymentPlatformLinkTranslations = {
     choicesFailed: ({ platform }) => `No s’han pogut llegir les opcions de ${platform}`,
     choicesFailedBody: "Comprova que la connexió pot veure els teus projectes i torna-ho a provar.",
     connection: "Connexió",
+    account: "Compte",
+    connectAnother: "Connecta un altre compte…",
     hostNeedsSetup: "Aquesta màquina encara no està preparada per allotjar desplegaments",
     hostSetupBody: "Revises cada canvi abans que s’executi res. Desar aquest entorn pot esperar fins aleshores.",
     hostSetupAction: ({ machine }) => `Prepara ${machine}`,

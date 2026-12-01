@@ -1101,6 +1101,8 @@ const deploymentPlatformLinkTranslations = {
     choicesFailed: ({ platform }) => `${platform} の選択肢を読み込めませんでした`,
     choicesFailedBody: "接続からプロジェクトが見えることを確認して、もう一度お試しください。",
     connection: "接続",
+    account: "アカウント",
+    connectAnother: "別のアカウントを接続…",
     hostNeedsSetup: "このマシンはまだデプロイをホストする設定になっていません",
     hostSetupBody: "実行前にすべての変更を確認できます。この環境の保存はそれまで待てます。",
     hostSetupAction: ({ machine }) => `${machine} をセットアップ`,
