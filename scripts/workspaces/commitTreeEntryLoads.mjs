@@ -4,11 +4,12 @@ import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, renameSync
 import { lstat, mkdir, mkdtemp, readdir, rename, rm, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isRuntimeImportProgressLine } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
 import { readProcessJobScopeOomCount } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
+import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
 
 const self = fileURLToPath(import.meta.url);
 const tooling = new URL('../../', import.meta.url);
@@ -57,8 +58,13 @@ function gitAt(repo) {
 
 /** Workspace packages of a tree, from its Git objects: `{ name -> { root, manifest } }`. */
 function treeWorkspacePackages(git, tree) {
-  const manifests = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', 'apps', 'packages']).toString()
-    .split('\0').filter(path => path.endsWith('/package.json') && !path.includes('/node_modules/'));
+  const treeFiles = git(['ls-tree', '-r', '--name-only', '-z', tree]).toString().split('\0');
+  const patterns = treeFiles.includes('pnpm-workspace.yaml')
+    ? parsePnpmWorkspacePackages(git(['show', `${tree}:pnpm-workspace.yaml`]).toString())
+    : ['apps/*', 'packages/*', 'packages/plugins/*'];
+  const manifests = treeFiles.filter(path => path.endsWith('/package.json')
+    && patterns.some(pattern => !pattern.startsWith('!') && posix.matchesGlob(posix.dirname(path), pattern))
+    && !patterns.some(pattern => pattern.startsWith('!') && posix.matchesGlob(posix.dirname(path), pattern.slice(1))));
   const packages = new Map();
   if (!manifests.length) return packages;
   const out = git(['cat-file', '--batch'], `${manifests.map(path => `${tree}:${path}`).join('\n')}\n`);

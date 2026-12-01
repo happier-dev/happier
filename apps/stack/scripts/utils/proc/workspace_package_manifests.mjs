@@ -33,6 +33,10 @@ async function readWorkspaceStringBlock(monorepoRoot, field, { mapping = false, 
     if (optional && error.code === 'ENOENT') return [];
     throw error;
   }
+  return parseWorkspaceStringBlock(contents, workspacePath, field, { mapping, optional });
+}
+
+function parseWorkspaceStringBlock(contents, workspacePath, field, { mapping = false, optional = false } = {}) {
   const lines = contents.split(/\r?\n/u);
   const header = lines.findIndex(line => line.startsWith(`${field}:`));
   const unsupported = () => new Error(`Unsupported ${field} syntax in ${workspacePath}: expected a block ${mapping ? 'mapping of string paths' : 'sequence of string globs'}.`);
@@ -52,6 +56,10 @@ async function readWorkspaceStringBlock(monorepoRoot, field, { mapping = false, 
     values.push(mapping ? [readWorkspaceString(item[1], unsupported), value] : value);
   }
   return values;
+}
+
+export function parsePnpmWorkspacePackages(contents, workspacePath = 'pnpm-workspace.yaml') {
+  return parseWorkspaceStringBlock(contents, workspacePath, 'packages');
 }
 
 export async function readWorkspacePatchPaths(monorepoRoot) {

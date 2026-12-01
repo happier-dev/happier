@@ -62,7 +62,6 @@ const BROAD_SCOPE = 'broad';
 const RUNTIME_ENTRY_LANE = 'entryloads';
 const ROLLING_TURN_SCOPES = [...ROLLING_APP_SCOPES, BROAD_SCOPE];
 const isAppScope = dir => ROLLING_APP_SCOPES.includes(dir);
-const PACKAGE_PATH = /^packages\/([^/]+)\//u;
 const GLOBAL_DIAGNOSTIC = /^error TS(\d+): (.+)$/u;
 const nulList = text => text.split('\0').filter(Boolean);
 
@@ -100,72 +99,57 @@ function readBlobs(repo, specs) {
   return blobs;
 }
 
-/** The packages/<name> workspaces whose source typecheck a packet can change, producers first. */
-export function commitTypecheckPackages({ repo, base, tree }) {
-  const git = gitAt(repo);
-  const changed = nulList(git(['diff-tree', '-r', '-z', '--name-only', '--no-renames', base, tree]));
-  if (!changed.some(path => path.startsWith('packages/'))) return { touched: [], packages: [] };
-  const names = nulList(git(['ls-tree', '-z', '--name-only', `${tree}:packages`]));
-  const blobs = readBlobs(repo, names.flatMap(name => [`${tree}:packages/${name}/package.json`, `${tree}:packages/${name}/tsconfig.json`]));
-  const packages = new Map();
-  for (const [index, name] of names.entries()) {
-    const [manifestText, config] = [blobs[index * 2], blobs[index * 2 + 1]];
-    if (name === 'plugins' || manifestText === undefined || config === undefined) continue;
-    const manifest = JSON.parse(manifestText);
-    if (!manifest.scripts?.typecheck) continue;
-    packages.set(manifest.name, { dir: `packages/${name}`, dependencies: Object.keys({ ...manifest.dependencies,
-      ...manifest.devDependencies, ...manifest.peerDependencies, ...manifest.optionalDependencies }) });
-  }
-  const byDir = new Map([...packages].map(([name, entry]) => [entry.dir, name]));
-  const touched = new Set(changed.filter(path => COMPILER_INPUT.test(path))
-    .map(path => PACKAGE_PATH.exec(path)?.[1]).filter(name => name && name !== 'plugins')
-    .map(name => byDir.get(`packages/${name}`)).filter(Boolean));
-  // Dependents read the touched package's types: a producer change can break them without
-  // touching them (2026-11-15: a Protocol schema union broke plugin-sdk hostingOperationActions).
+function commitWorkspaceCompilerInputs({ repo, base, tree }) {
+  const changed = nulList(gitAt(repo)(['diff-tree', '-r', '-z', '--name-only', '--no-renames', base, tree]))
+    .filter(path => COMPILER_INPUT.test(path) || path === 'pnpm-workspace.yaml');
+  if (!changed.length) return { workspaces: new Map(), typed: new Set(), touched: new Set() };
+  const workspaces = readCommitTreeWorkspacePackages(repo, tree);
+  const names = [...workspaces.keys()];
+  const dirs = names.map(name => workspaces.get(name).root);
+  const configs = readBlobs(repo, dirs.map(dir => `${tree}:${dir}/tsconfig.json`));
+  const typed = new Set(names.filter((_, index) => configs[index] !== undefined));
+  const roots = dirs.map((dir, index) => [dir, names[index]]).sort(([a], [b]) => b.length - a.length);
+  const touched = new Set(changed.includes('pnpm-workspace.yaml') ? names : changed
+    .map(path => roots.find(([dir]) => path.startsWith(`${dir}/`))?.[1]).filter(Boolean));
+  return { workspaces, typed, touched };
+}
+
+const workspaceDependencies = manifest => Object.keys({ ...manifest.dependencies, ...manifest.devDependencies,
+  ...manifest.peerDependencies, ...manifest.optionalDependencies });
+
+/** Typed workspaces affected by this range, in producer order. The three dedicated app lanes are separate. */
+export function commitTypecheckPackages(request) {
+  const { workspaces, typed, touched } = commitWorkspaceCompilerInputs(request);
   const selected = new Set(touched);
   for (let grew = true; grew;) {
     grew = false;
-    for (const [name, entry] of packages) {
-      if (!selected.has(name) && entry.dependencies.some(dependency => selected.has(dependency))) {
+    for (const [name, { manifest }] of workspaces) {
+      if (!selected.has(name) && workspaceDependencies(manifest).some(dependency => selected.has(dependency))) {
         selected.add(name);
         grew = true;
       }
     }
   }
+  const eligible = name => typed.has(name) && !isAppScope(workspaces.get(name).root);
+  const visited = new Set();
   const ordered = [];
-  const visit = (name, path = new Set()) => {
-    if (ordered.includes(name) || path.has(name)) return;
-    path.add(name);
-    for (const dependency of packages.get(name).dependencies) if (selected.has(dependency)) visit(dependency, path);
-    path.delete(name);
-    ordered.push(name);
+  const visit = name => {
+    if (visited.has(name)) return;
+    visited.add(name);
+    for (const dependency of workspaceDependencies(workspaces.get(name).manifest)) if (selected.has(dependency)) visit(dependency);
+    if (eligible(name)) ordered.push(workspaces.get(name).root);
   };
   for (const name of [...selected].sort()) visit(name);
-  return {
-    touched: [...touched].map(name => packages.get(name).dir).sort(),
-    packages: ordered.map(name => packages.get(name).dir),
-  };
+  return { touched: [...touched].filter(eligible).map(name => workspaces.get(name).root).sort(), packages: ordered };
 }
 
-/** The compile scopes whose own compiler inputs a packet changes, without dependents (the commit gate's selection):
- * packages/<name> and packages/plugins/<name> with a typecheck script and tsconfig.json, and the rolling app scopes. */
-export function commitTouchedScopes({ repo, base, tree }) {
-  const changed = nulList(gitAt(repo)(['diff-tree', '-r', '-z', '--name-only', '--no-renames', base, tree])).filter(path => COMPILER_INPUT.test(path));
-  const candidates = new Set();
-  for (const path of changed) {
-    const app = ROLLING_APP_SCOPES.find(dir => path.startsWith(`${dir}/`));
-    const match = /^packages\/(plugins\/[^/]+|[^/]+)\//u.exec(path);
-    if (app) candidates.add(app);
-    else if (match && match[1] !== 'plugins') candidates.add(`packages/${match[1]}`);
-  }
-  const dirs = [...candidates].sort();
-  const packages = dirs.filter(dir => !isAppScope(dir));
-  const blobs = readBlobs(repo, packages.flatMap(dir => [`${tree}:${dir}/package.json`, `${tree}:${dir}/tsconfig.json`]));
-  const typed = new Set(packages.filter((dir, index) => {
-    const [manifest, config] = [blobs[index * 2], blobs[index * 2 + 1]];
-    try { return config !== undefined && Boolean(JSON.parse(manifest).scripts?.typecheck); } catch { return false; }
-  }));
-  return dirs.filter(dir => isAppScope(dir) || typed.has(dir));
+/** Compiler inputs directly changed by the packet, without transitive consumers. */
+export function commitTouchedScopes(request) {
+  const { workspaces, typed, touched } = commitWorkspaceCompilerInputs(request);
+  return [...touched].filter(name => typed.has(name)).flatMap(name => {
+    const { root, manifest } = workspaces.get(name);
+    return isAppScope(root) || (root.startsWith('packages/') && manifest.scripts?.typecheck) ? [root] : [];
+  }).sort();
 }
 
 /**
@@ -1059,14 +1043,16 @@ function rollingStallDetail(state, scope, head, status) {
   if (!existsSync(verdicts)) return summary;
   const verdict = readFileSync(verdicts, 'utf8').split('\n').findLast(line =>
     line.includes(` ROLLING-INCOMPLETE scope=${scope} `) && line.includes(` head=${head} `));
+  const stale = verdict?.match(/ stalePackages=([^ ]+)/u)?.[1];
+  const summaryWithPackages = stale ? `${summary} Stale workspaces: ${stale.split(',').join(', ')}.` : summary;
   const key = ' failureDetail=';
   const offset = verdict?.indexOf(key) ?? -1;
-  if (offset < 0) return summary;
+  if (offset < 0) return summaryWithPackages;
   // Keep the board notification small. The rolling log has the full partition streams.
   const excerpt = JSON.parse(verdict.slice(offset + key.length))
     .flatMap(({ detail }) => detail.split('\n')).slice(0, 4)
     .map(line => `- ${line.slice(0, 400)}`).join('\n');
-  return `${summary}\n\n${excerpt}`;
+  return `${summaryWithPackages}\n\n${excerpt}`;
 }
 
 /** Each scope records its own last checked HEAD; the packages scope keeps its original file. */
@@ -1076,8 +1062,7 @@ const rollingHeadPath = (state, scope) => join(state, scope === 'packages' ? ROL
 const rollingScopeDirs = ({ repo, base, head, scope, baseline = false }) => {
   const from = baseline ? EMPTY_TREE : base;
   return scope === 'packages'
-    ? [...new Set([...commitTypecheckPackages({ repo, base: from, tree: head }).packages,
-      ...commitGateTypecheckPlan({ repo, base: from, tree: head }).blocking])]
+    ? commitTypecheckPackages({ repo, base: from, tree: head }).packages
     : commitTypecheckApps({ repo, base: from, tree: head }).filter(dir => dir === scope);
 };
 
@@ -1312,12 +1297,14 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
       renameSync(`${recordedPath}.tmp`, recordedPath);
     }
     const gaps = verdict === 'ok' ? '' : ` incomplete=${result.incomplete.join(',') || '-'} unavailable=${result.unavailable.join(',') || '-'}`;
+    const stale = [...new Set([...result.incomplete, ...result.unavailable, ...result.failures.map(({ dir }) => dir)])];
+    const staleSignal = stale.length ? ` stalePackages=${stale.join(',')}` : '';
     const failures = result.failures.length ? ` failure=${result.failures.map(({ side, dir, code }) => `${side}:${dir}:${code}`).join(',')}` : '';
     const invalidated = invalidatedBaseline ? ` invalidatedBaseline=${invalidatedBaseline}` : '';
     const evidence = result.headTree ? ` headTree=${result.headTree} diagnostics=${result.diagnostics}` : '';
     const details = result.failures.filter(failure => failure.detail);
     const failureDetail = details.length ? ` failureDetail=${JSON.stringify(details)}` : '';
-    appendFileSync(join(state, 'verdicts.log'), `${new Date().toISOString()} ROLLING-${verdict} scope=${scope} base=${base} head=${head} packages=${result.packages.join(',') || '-'} new=${result.fresh ?? result.attributions.reduce((sum, entry) => sum + entry.rows.length, 0)}${gaps}${failures}${invalidated}${evidence} ${((Date.now() - started) / 1000).toFixed(1)}s${result.attributions.map(entry => ` | ${entry.commit.slice(0, 11)}: ${entry.rows.length}`).join('')}${failureDetail}\n`);
+    appendFileSync(join(state, 'verdicts.log'), `${new Date().toISOString()} ROLLING-${verdict} scope=${scope} base=${base} head=${head} packages=${result.packages.join(',') || '-'} new=${result.fresh ?? result.attributions.reduce((sum, entry) => sum + entry.rows.length, 0)}${gaps}${failures}${staleSignal}${invalidated}${evidence} ${((Date.now() - started) / 1000).toFixed(1)}s${result.attributions.map(entry => ` | ${entry.commit.slice(0, 11)}: ${entry.rows.length}`).join('')}${failureDetail}\n`);
   };
   const packages = rollingScopeDirs({ repo, base, head, scope, baseline: needsBaseline });
   result.packages = packages;

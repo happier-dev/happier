@@ -58,6 +58,9 @@ async function workspace(t) {
   await pkg('packages/untyped', '@x/untyped', {}, {});
   await pkg('packages/plugins/codex', '@x/plugin-codex', { '@x/protocol': 'workspace:*' });
   await pkg('apps/cli', '@x/cli', { '@x/protocol': 'workspace:*' });
+  await pkg('apps/desktop', '@x/desktop', { '@x/plugin-codex': 'workspace:*' });
+  await pkg('packages/sdk/examples/not-a-workspace', '@x/example');
+  await write('pnpm-workspace.yaml', 'packages:\n  - apps/*\n  - packages/*\n  - packages/plugins/[a-z]*\n');
   git('add', '-A');
   git('commit', '--quiet', '-m', 'base');
   const commit = async (path, content, message = `change ${path}`) => {
@@ -69,21 +72,26 @@ async function workspace(t) {
   return { repo, commit };
 }
 
-test('a producer change selects the touched package and its transitive packages/* dependents, producers first', async t => {
+test('a producer change selects transitive typed workspaces including plugins and non-app-lane consumers', async t => {
   const { repo, commit } = await workspace(t);
   const sha = await commit('packages/protocol/src/index.ts', 'export const value = 2;\n');
   assert.deepEqual(commitTypecheckPackages({ repo, base: `${sha}^`, tree: sha }), {
     touched: ['packages/protocol'],
-    packages: ['packages/protocol', 'packages/sdk', 'packages/ui-kit'],
+    packages: ['packages/protocol', 'packages/plugins/codex', 'apps/desktop', 'packages/sdk', 'packages/ui-kit'],
   });
 });
 
-test('apps/*, packages/plugins/*, non-source and typecheck-less packages are not checked here', async t => {
+test('the package lane includes typed workspaces with no script and excludes app lanes and nested fixtures', async t => {
   const { repo, commit } = await workspace(t);
-  for (const path of ['apps/cli/src/index.ts', 'packages/plugins/codex/src/index.ts', 'packages/protocol/README.md', 'packages/untyped/src/index.ts']) {
+  for (const path of ['apps/cli/src/index.ts', 'packages/protocol/README.md']) {
     const sha = await commit(path, 'export const value = 3;\n');
     assert.deepEqual(commitTypecheckPackages({ repo, base: `${sha}^`, tree: sha }).packages, [], path);
   }
+  const typed = await commit('packages/untyped/src/index.ts', 'export const value = 2;\n');
+  assert.deepEqual(commitTypecheckPackages({ repo, base: `${typed}^`, tree: typed }).packages, ['packages/untyped']);
+  const fixture = await commit('packages/sdk/examples/not-a-workspace/src/index.ts', 'export const value = 2;\n');
+  const result = commitTypecheckPackages({ repo, base: `${fixture}^`, tree: fixture });
+  assert.ok(!result.packages.includes('packages/sdk/examples/not-a-workspace'));
 });
 
 test('compiler output parses located and global errors; a failed compile without diagnostics is incomplete', () => {
@@ -1106,7 +1114,7 @@ test('rolling includes changed plugins and checks the newest tree of a green ran
   await commit(file, 'export const value = 22;');
   const head = await commit(file, 'export const value = 23;');
   const result = await rollingHeadTypecheckPass(options);
-  assert.deepEqual(requests, [[git('rev-parse', `${head}^{tree}`), ['packages/plugins/codex']]]);
+  assert.deepEqual(requests, [[git('rev-parse', `${head}^{tree}`), ['packages/plugins/codex', 'apps/desktop']]]);
   assert.deepEqual(result.unavailable, []);
   assert.deepEqual(result.attributions, []);
 });
@@ -1219,7 +1227,7 @@ test('a rolling worker declaration failure retains its typed stage in the verdic
   const remote = workerTreeRows({ repo, state, env, scope, workers: ['nl1'], transport, log: () => {} });
   await rollingHeadTypecheckPass({ repo, env, scope, remote, log: () => {} });
   assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'),
-    /ROLLING-INCOMPLETE .*failure=head:apps\/cli:declaration-preparation:UNKNOWN.*tsconfig\.test\.json: TS2322 worker evidence/u);
+    /ROLLING-INCOMPLETE .*failure=head:apps\/cli:declaration-preparation:UNKNOWN stalePackages=apps\/cli.*tsconfig\.test\.json: TS2322 worker evidence/u);
 });
 
 async function exactTreeWorkerFixture(t) {
@@ -1262,6 +1270,11 @@ exec /bin/bash -c "$2"
     'scripts/board/postBoardEntry.mjs',
     'packages/cli-common/packageExportMatch.cjs',
     'scripts/workspaces/commitPackageTypecheck.mjs',
+    'scripts/workspaces/commitGateStatus.mjs',
+    'scripts/workspaces/commitGateScratch.mjs',
+    'apps/stack/scripts/utils/proc/workspace_package_manifests.mjs',
+    'apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs',
+    'apps/stack/scripts/utils/dev_targets/registered_scratch.mjs',
     'scripts/workspaces/commitTypeCoherenceDiagnostics.mjs',
     'scripts/workspaces/commitTreeEntryLoads.mjs',
     'scripts/workspaces/workspaceBundleLock.mjs',
