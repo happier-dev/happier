@@ -2790,6 +2790,34 @@ describe('consumed workspace navigation owner', () => {
             expect(boundary.layouts).toBe(layouts);
             expect(boundary.mirrors).toEqual([]);
         });
+    // ADEMark A11: a sidebar re-open of a recently previewed Session reveals its parked preview tab instead of
+    // retargeting the one preview tab (a cold Session mount per click). Desktop web, page loaded on a Session route.
+    it('re-opens recently previewed Sessions in their parked preview tabs', async () => {
+        const previous = { platform: boundary.platform, tablet: boundary.tablet, pathname: boundary.pathname, params: boundary.params };
+        onTestFinished(() => { Object.assign(boundary, previous); });
+        boundary.platform = 'web'; boundary.tablet = true;
+        boundary.pathname = '/session/SHORT'; boundary.params = { id: 'SHORT', serverId: 'home-a' };
+        installBrowserBoundary({ location: { pathname: '/session/SHORT', search: '?serverId=home-a', hash: '' },
+            history: { state: null, replaceState() {}, pushState() {}, go() {} } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>{navigation => React.createElement('WorkspaceOwner', { navigation })}</WorkspaceProvider>);
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        const activeTab = () => { const state = navigation().state; return state.tabs[state.groups[state.focusedGroupId].activeTabId]; };
+        await act(async () => {});
+        expect(activeTab().target.params.id).toBe('SHORT');
+        const shortTab = activeTab().id;
+        await act(async () => { navigation().openHref('/session/LONG?serverId=home-a'); });
+        expect(activeTab().target.params.id).toBe('LONG');
+        const longTab = activeTab().id;
+        const visits: string[] = [];
+        for (const id of ['SHORT', 'LONG', 'SHORT', 'LONG']) {
+            await act(async () => { navigation().openHref(`/session/${id}?serverId=home-a`); });
+            expect(activeTab().target.params.id).toBe(id);
+            visits.push(activeTab().id);
+        }
+        expect({ distinct: longTab !== shortTab, visits }).toEqual({ distinct: true, visits: [shortTab, longTab, shortTab, longTab] });
+    });
+
     it.each(['home', 'back', 'forward'] as const)('continues the title strip %s through the real workspace after one discard decision', async (operation) => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
         const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>{navigation => <>
