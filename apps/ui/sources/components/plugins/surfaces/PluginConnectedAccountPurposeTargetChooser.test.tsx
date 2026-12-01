@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 import { ConnectedAccountPurposeTargetChooser } from '@happier-dev/plugin-ui/components';
@@ -9,7 +8,7 @@ import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { renderScreen, standardCleanup, teamSummaryFixture } from '@/dev/testkit';
 import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { SelectionList } from '@/components/ui/selectionList';
+import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
@@ -38,12 +37,12 @@ it('offers and selects the entitled Team resource through the public chooser in 
             teamCredentialScope={{ serverId }} teamResourcesOnly />
     </PluginUiHostPresentationScope></ModalProvider>);
     await screen.pressByTestIdAsync('public-team-account');
-    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Shared review account'));
-    const list = screen.findByType(SelectionList);
-    const option = list.props.rootStep.sections.flatMap((section: { options: readonly { id: string; label: string }[] }) => section.options)
-        .find((row: { label: string }) => row.label === 'Shared review account');
-    if (!option) throw new Error('Expected the entitled Team resource');
-    await act(async () => { list.props.onSelect(option.id, option); });
-    expect(onChange).toHaveBeenCalledWith(null, { teamId: 'team-review',
-        selection: { source: 'team_resource', resourceId: 'shared-review', deliveryMode: 'brokered' } });
+    // The chooser's anchored menu lists the choice; pressing its row selects through the menu's own path.
+    const choice = () => (screen.findAllByType(DropdownMenu).find((node) => node.props.open === true)?.props.items as
+        ReadonlyArray<DropdownMenuItem> | undefined)?.find((item) => item.title === 'Shared review account');
+    await waitForHomeGovernance(() => expect(choice()?.testID).toBeTruthy());
+    await screen.pressByTestIdAsync(choice()!.testID!);
+    // The menu commits a pressed row on the next frame, after it closes.
+    await waitForHomeGovernance(() => expect(onChange).toHaveBeenCalledWith(null, { teamId: 'team-review',
+        selection: { source: 'team_resource', resourceId: 'shared-review', deliveryMode: 'brokered' } }));
 });

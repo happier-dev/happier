@@ -26,7 +26,7 @@ const { ModalProvider, Modal } = await import('@/modal');
 let unmount: (() => Promise<void>) | undefined;
 afterEach(async () => { await act(async () => Modal.hideAll()); await unmount?.(); unmount = undefined; await account.reset(); });
 
-it('exposes the connected account field as a named button that opens the picker', async () => {
+it('exposes the connected account field as a named button that opens its menu of choices', async () => {
     declarations.reset();
     installBundledProviderDeclarationsRpcBoundary(declarations);
     await account.restore({ accountId: 'admin', currentAccount: true,
@@ -46,6 +46,10 @@ it('exposes the connected account field as a named button that opens the picker'
     await waitForHomeGovernance(() => expect(row()).not.toBeNull());
     expect(row()!.getAttribute('role')).toBe('button');
     expect(row()!.getAttribute('aria-label')).toBeTruthy();
+    expect(row()!.getAttribute('aria-expanded')).toBe('false');
     await act(async () => { row()!.focus(); row()!.click(); });
-    await waitForHomeGovernance(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull());
+    // The anchored menu hangs from the field and lists the choices; no centred dialog opens.
+    await waitForHomeGovernance(() => expect(document.querySelector('[data-testid="service:choice:none"]')).not.toBeNull());
+    expect(row()!.getAttribute('aria-expanded')).toBe('true');
+    expect(document.querySelector('[role="dialog"][aria-modal="true"]')).toBeNull();
 });

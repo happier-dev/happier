@@ -20,6 +20,9 @@ vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts',
     BUNDLED_PLUGIN_UI_APP_ARTIFACTS: Object.freeze([]), BUNDLED_PLUGIN_UI_APP_DECLARATIONS: Object.freeze([]),
     BUNDLED_PLUGIN_BRAND_MARKS: Object.freeze([]), BUNDLED_PLUGIN_PACKAGED_RESOURCES: Object.freeze([]),
 }));
+// The chooser's anchored menu measures the window; its popover renders inline so the real rows and selection run.
+vi.mock('@/components/ui/popover', async (importOriginal) =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
 vi.mock('@react-navigation/native', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 // test-policy-boundary: Substitute Metro's deferred module loading only; the real catalog Action still executes.
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => {
@@ -124,6 +127,8 @@ it.each(['personal-project', 'project'] as const)('uses the %s audience for the 
     await waitForHomeGovernance(() => expect(screen.findAll(node => node.props.testID === rowId
         && String(node.props.accessibilityLabel).includes('My Muse'))).not.toHaveLength(0));
     await screen.pressByTestIdAsync(rowId);
+    // The menu opens on the next frame after its row's press.
+    await waitForHomeGovernance(() => expect(screen.findByTestId(`${rowId}:choice:none`)).not.toBeNull());
     await screen.pressByTestIdAsync(`${rowId}:choice:none`);
     await waitForHomeGovernance(() => expect(writes).toHaveLength(2));
     expect(writes[1]?.connectedServicesByAgentTargetKey).toBeUndefined();

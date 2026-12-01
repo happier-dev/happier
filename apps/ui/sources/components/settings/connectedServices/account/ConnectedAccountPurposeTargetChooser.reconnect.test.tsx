@@ -1,7 +1,7 @@
 import * as React from 'react';
 import * as purposeChoices from '@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices';
 import * as metadataEngine from '@/sync/engine/settings/connectedMetadataCatalogEngine';
-import { SelectionList } from '@/components/ui/selectionList';
+import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
 import { act } from 'react-test-renderer';
 import { View } from 'react-native';
@@ -182,38 +182,17 @@ afterEach(async () => {
   descriptorSource.status = 'ready';
 });
 
-type CapturedPurposeTargetModalConfig = Readonly<{
-  props: Readonly<{
-    onSelect: React.ComponentProps<typeof SelectionList>['onSelect'];
-    refresh: Readonly<{ onRefresh: () => void }> | null;
-    rootStep: Readonly<{
-      sections: readonly [Readonly<{
-        virtualization?: string;
-        options: ReadonlyArray<Readonly<{
-          id: string;
-          label: string;
-          subtitle?: string;
-          accessibilityLabel?: string;
-          disabled?: boolean;
-        }>>;
-      }>];
-    }>;
-  }>;
-}>;
+type Screen = Awaited<ReturnType<typeof renderScreen>>;
 
-function latestPurposeTargetModalConfig(): CapturedPurposeTargetModalConfig {
-  const config = modalSpies.show.mock.calls.at(-1)?.[0];
-  if (!config) throw new Error('Expected the purpose-target modal to be shown');
-  const captured = config as ModalBoundaryConfig;
-  const props = modalScreen.findByType(SelectionList).props;
-  const section = props.rootStep?.sections[0];
-  if (!section || section.kind !== 'static') throw new Error('Expected a static purpose-target list');
-  const refresh = captured.props.refresh;
-  const refreshProps = refresh && typeof refresh === 'object' ? refresh : null;
-  const onRefresh = refreshProps ? Reflect.get(refreshProps, 'onRefresh') : null;
-  return { ...captured, props: { ...captured.props, ...props, onSelect: props.onSelect, rootStep: { sections: [section] },
-    refresh: typeof onRefresh === 'function' ? { ...refreshProps, onRefresh: () => { onRefresh(); } } : null } };
+function openMenuNode(screen: Screen) {
+  const menu = screen.findAllByType(DropdownMenu).find(node => node.props.open === true);
+  if (!menu) throw new Error('Expected the purpose-target menu to be open');
+  return menu;
 }
+
+const menuItems = (screen: Screen): ReadonlyArray<DropdownMenuItem> => openMenuNode(screen).props.items;
+/** DropdownMenu opens on the next frame after its trigger's press (its own scheduling). */
+const nextFrame = () => new Promise<void>((resolve) => { setTimeout(resolve, 0); });
 
 function findItemByTestId(screen: Awaited<ReturnType<typeof renderScreen>>, testID: string) {
   return screen.findAllByType(Item).find((node) => node.props?.testID === testID);
@@ -221,7 +200,7 @@ function findItemByTestId(screen: Awaited<ReturnType<typeof renderScreen>>, test
 
 // The sign-in-again case lives beside the owner's suite while that file carries another lane's unfinished harness edits.
 describe('ConnectedAccountPurposeTargetChooser signed-out rows', () => {
-  it.each(['needs_reauth', 'connected'] as const)('offers a new credential only if the retained sign-ins all need reconnect (%s)', async status => {
+  it.each(['needs_reauth', 'connected'] as const)('offers a new credential under the choices whatever the retained sign-ins say (%s)', async status => {
     const { ConnectedAccountPurposeTargetChooser } = await import('./ConnectedAccountPurposeTargetChooser');
     connectedAccountState.primaryStatus = status;
     connectedAccountState.additionalAccounts = [{
@@ -241,14 +220,11 @@ describe('ConnectedAccountPurposeTargetChooser signed-out rows', () => {
       onChange={vi.fn()}
       addAccount={{ label: 'Add token', onPress: onAddAccount }}
     />);
-    await act(async () => { findItemByTestId(screen, testID)?.props.onPress(); });
-    if (status === 'connected') {
-      expect(modalScreen.findByTestId(`${testID}:add-account`)).toBeNull();
-    } else {
-      await modalScreen.pressByTestIdAsync(`${testID}:add-account`);
-      expect(onAddAccount).toHaveBeenCalledOnce();
-      expect(modalBoundary.config).toBeNull();
-    }
+    await act(async () => { findItemByTestId(screen, testID)?.props.onPress(); await nextFrame(); });
+    const addAccount = menuItems(screen).find(item => item.testID === `${testID}:add-account`);
+    expect(addAccount).toEqual(expect.objectContaining({ title: 'Add token', category: 'actions' }));
+    await act(async () => { openMenuNode(screen).props.onSelect(addAccount!.id); });
+    expect(onAddAccount).toHaveBeenCalledOnce();
   });
 
   it('lets a signed-out account sign in again from the picker through the shared connect sheet (PAGE-ACCEPT-176 R8-D6)', async () => {
@@ -268,14 +244,13 @@ describe('ConnectedAccountPurposeTargetChooser signed-out rows', () => {
       accountsOnly
       onChange={vi.fn()}
     />);
-    await act(async () => { findItemByTestId(screen, testID)?.props.onPress(); });
-    const opened = latestPurposeTargetModalConfig();
-    const signedOut = opened.props.rootStep.sections[0].options.find(option => option.id.includes('6b0f2c1e'))!;
+    await act(async () => { findItemByTestId(screen, testID)?.props.onPress(); await nextFrame(); });
+    const signedOut = menuItems(screen).find(item => item.id.includes('6b0f2c1e'))!;
     // The row says what fixes it and is the way to do it, not a disabled dead end.
     expect({ disabled: signedOut.disabled ?? false, subtitle: signedOut.subtitle }).toEqual({ disabled: false,
       subtitle: expect.stringContaining(t('connectedServices.purposeTargets.accountReconnect')) });
     const shownBefore = modalSpies.show.mock.calls.length;
-    await act(async () => { opened.props.onSelect(signedOut.id); });
+    await act(async () => { openMenuNode(screen).props.onSelect(signedOut.id); });
     const sheet = modalSpies.show.mock.calls.slice(shownBefore).map(([config]) => (config as { chrome?: { testID?: string } }).chrome?.testID);
     expect(sheet).toContain('connect-sheet');
   });

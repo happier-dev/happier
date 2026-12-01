@@ -199,13 +199,25 @@ function connection(overrides: Record<string, unknown> = {}) {
     };
 }
 
-/** Opens a purpose chooser's sheet and presses its one Refresh (the modal boundary is mocked). */
+/** Opens a purpose chooser's menu and chooses its one Refresh through the menu's own select contract. */
 async function refreshPurposeTargets(screen: Awaited<ReturnType<typeof renderScreen>>, chooserTestID: string): Promise<void> {
-    const { Modal } = await import('@/modal');
-    await pressAndFlush(screen.findAllByType(Item).find((item) => item.props.testID === chooserTestID));
-    const sheet = vi.mocked(Modal.show).mock.calls.at(-1)?.[0] as
-        { props?: { refresh?: { onRefresh(): void } | null } } | undefined;
-    await pressAndFlush({ props: { onPress: sheet?.props?.refresh?.onRefresh } });
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    // The open popover's placement listens to the browser window, which this web-mode unit test lacks.
+    const hadWindow = 'window' in globalThis;
+    if (!hadWindow) Object.assign(globalThis, { window: { addEventListener: () => {}, removeEventListener: () => {} } });
+    const menu = () => screen.findAllByType(DropdownMenu).find((node) => node.props.testID === `${chooserTestID}:menu` && node.props.open === true);
+    try {
+        await pressAndFlush(screen.findAllByType(Item).find((item) => item.props.testID === chooserTestID));
+        await waitForHomeGovernance(() => expect(menu()).toBeDefined());
+        const reload = (menu()!.props.items as ReadonlyArray<{ id: string; testID?: string }>)
+            .find((item) => item.testID === `${chooserTestID}:reload`);
+        expect(reload).toBeDefined();
+        await act(async () => { menu()!.props.onSelect(reload!.id); });
+        await flushHookEffects();
+        await act(async () => { menu()?.props.onOpenChange(false); });
+    } finally {
+        if (!hadWindow) delete (globalThis as { window?: unknown }).window;
+    }
 }
 
 type RenderedScreen = Awaited<ReturnType<typeof renderScreen>>;
@@ -3226,7 +3238,7 @@ describe('ProviderConnectionDetailScreen', () => {
 
         await refreshPurposeTargets(screen, 'provider-connection-managed-purpose-chooser:telemetry');
 
-        expect(account.home.requestsFor('/v1/account/profile').length).toBeGreaterThan(0);
+        await waitForHomeGovernance(() => expect(account.home.requestsFor('/v1/account/profile').length).toBeGreaterThan(0));
     });
 
     it('requires a structured target for required purposes and cancellation performs no write', async () => {

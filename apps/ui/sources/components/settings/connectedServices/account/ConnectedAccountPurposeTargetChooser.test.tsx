@@ -1,7 +1,7 @@
 import * as React from 'react';
 import * as purposeChoices from '@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices';
 import * as metadataEngine from '@/sync/engine/settings/connectedMetadataCatalogEngine';
-import { SelectionList } from '@/components/ui/selectionList';
+import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
 import { act } from 'react-test-renderer';
 import { View } from 'react-native';
@@ -28,39 +28,6 @@ const connectedAccountState = vi.hoisted(() => ({
   profileId: 'account-a' as string,
   serverId: 'server-a',
 }));
-type ModalBoundaryConfig = Readonly<{
-  component: React.ComponentType<Record<string, unknown>>;
-  props: Record<string, unknown>;
-}>;
-const modalBoundary = vi.hoisted(() => ({
-  config: null as ModalBoundaryConfig | null,
-  listeners: new Set<() => void>(),
-}));
-const modalSpies = vi.hoisted(() => ({
-  show: vi.fn((config: unknown) => {
-    modalBoundary.config = config as ModalBoundaryConfig;
-    for (const listener of modalBoundary.listeners) listener();
-    return 'purpose-target-modal';
-  }),
-  hide: vi.fn(() => {
-    modalBoundary.config = null;
-    for (const listener of modalBoundary.listeners) listener();
-  }),
-  update: vi.fn((_id: string, props: Record<string, unknown>) => {
-    if (modalBoundary.config) modalBoundary.config = { ...modalBoundary.config, props };
-    for (const listener of modalBoundary.listeners) listener();
-  }),
-}));
-function ModalBoundaryHost() {
-  const config = React.useSyncExternalStore(
-    React.useCallback((listener: () => void) => { modalBoundary.listeners.add(listener); return () => { modalBoundary.listeners.delete(listener); }; }, []),
-    () => modalBoundary.config,
-    () => modalBoundary.config,
-  );
-  return config ? React.createElement(config.component, { ...config.props, onClose: () => modalSpies.hide() }) : null;
-}
-let modalScreen: Awaited<ReturnType<typeof renderBaseScreen>>;
-beforeEach(async () => { modalScreen = await renderBaseScreen(<ModalBoundaryHost />); });
 const localizationSpies = vi.hoisted(() => ({ resolve: vi.fn((_pluginId: string, value: string | { key: string; fallback: string }) => (
   typeof value === 'string' ? value : `localized:${value.key}`
 )) }));
@@ -80,14 +47,6 @@ vi.mock('expo-router', async () => {
   const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
   return createExpoRouterMock({ pathname: () => routeState.pathname }).module;
 });
-
-vi.mock('@/modal', () => ({
-  Modal: {
-    show: modalSpies.show,
-    hide: modalSpies.hide,
-    update: modalSpies.update,
-  },
-}));
 
 vi.mock('@expo/vector-icons', () => ({
   Ionicons: (props: Record<string, unknown>) => React.createElement('Ionicons', props),
@@ -145,7 +104,8 @@ vi.mock('@/components/appShell/plugins/AppShellPluginUiProjection', async () => 
       })),
     }),
     useProjectedPluginLocalizedTextResolver: () => localizationSpies.resolve,
-    useAppShellPluginUiProjection: () => ({ reloadConnectedAccountProjection: descriptorReload }),
+    useAppShellPluginUiProjection: <T,>(select: (value: { reloadConnectedAccountProjection: () => void }) => T) =>
+      select({ reloadConnectedAccountProjection: descriptorReload }),
   };
 });
 vi.mock('@/sync/domains/features/featureDecisionRuntime', () => ({
@@ -158,8 +118,6 @@ vi.mock('@/sync/domains/features/featureDecisionRuntime', () => ({
 }));
 
 afterEach(async () => {
-  await modalScreen.unmount();
-  modalBoundary.config = null;
   storage.setState(initialStorageState, true);
   featureRuntimeState.status = 'ready';
   featureRuntimeState.qualifiedAccounts = true;
@@ -167,46 +125,48 @@ afterEach(async () => {
   connectedAccountState.additionalAccounts = [];
   connectedAccountState.profileId = 'account-a';
   connectedAccountState.serverId = 'server-a';
-  modalSpies.show.mockClear();
-  modalSpies.hide.mockClear();
-  modalSpies.update.mockClear();
   localizationSpies.resolve.mockClear();
   descriptorReload.mockReset();
   descriptorSource.readable = true;
   descriptorSource.status = 'ready';
 });
 
-type CapturedPurposeTargetModalConfig = Readonly<{
-  props: Readonly<{
-    onSelect: React.ComponentProps<typeof SelectionList>['onSelect'];
-    refresh: Readonly<{ onRefresh: () => void }> | null;
-    rootStep: Readonly<{
-      sections: readonly [Readonly<{
-        virtualization?: string;
-        options: ReadonlyArray<Readonly<{
-          id: string;
-          label: string;
-          subtitle?: string;
-          accessibilityLabel?: string;
-          disabled?: boolean;
-        }>>;
-      }>];
-    }>;
-  }>;
-}>;
+type Screen = Awaited<ReturnType<typeof renderBaseScreen>>;
 
-function latestPurposeTargetModalConfig(): CapturedPurposeTargetModalConfig {
-  const config = modalSpies.show.mock.calls.at(-1)?.[0];
-  if (!config) throw new Error('Expected the purpose-target modal to be shown');
-  const captured = config as ModalBoundaryConfig;
-  const props = modalScreen.findByType(SelectionList).props;
-  const section = props.rootStep?.sections[0];
-  if (!section || section.kind !== 'static') throw new Error('Expected a static purpose-target list');
-  const refresh = captured.props.refresh;
-  const refreshProps = refresh && typeof refresh === 'object' ? refresh : null;
-  const onRefresh = refreshProps ? Reflect.get(refreshProps, 'onRefresh') : null;
-  return { ...captured, props: { ...captured.props, ...props, onSelect: props.onSelect, rootStep: { sections: [section] },
-    refresh: typeof onRefresh === 'function' ? { ...refreshProps, onRefresh: () => { onRefresh(); } } : null } };
+function openMenuNode(screen: Screen) {
+  const menu = screen.findAllByType(DropdownMenu).find(node => node.props.open === true);
+  if (!menu) throw new Error('Expected the purpose-target menu to be open');
+  return menu;
+}
+
+function hasOpenMenu(screen: Screen) {
+  return screen.findAllByType(DropdownMenu).some(node => node.props.open === true);
+}
+
+/** The open menu's choices and Refresh, read through the shared DropdownMenu's own item and select contract. */
+function purposeMenu(screen: Screen) {
+  const items: ReadonlyArray<DropdownMenuItem> = openMenuNode(screen).props.items;
+  const options = items.filter(item => item.category === 'targets').map(item => ({
+    id: item.id, label: item.title, subtitle: item.subtitle, accessibilityLabel: item.accessibilityLabel,
+    disabled: item.disabled === true, checked: item.checked === true,
+  }));
+  const reload = items.find(item => item.testID?.endsWith(':reload'));
+  return {
+    options,
+    select: async (id: string) => { await act(async () => { openMenuNode(screen).props.onSelect(id); }); },
+    refresh: reload ? {
+      status: reload.subtitle,
+      refreshing: reload.loading === true,
+      onRefresh: () => { openMenuNode(screen).props.onSelect(reload.id); },
+    } : null,
+  };
+}
+
+/** DropdownMenu opens on the next frame after its trigger's press (its own scheduling). */
+const nextFrame = () => new Promise<void>((resolve) => { setTimeout(resolve, 0); });
+
+async function closePurposeMenu(screen: Screen) {
+  await act(async () => { openMenuNode(screen).props.onOpenChange(false); });
 }
 
 function findItemByTestId(screen: Awaited<ReturnType<typeof renderScreen>>, testID: string) {
@@ -261,19 +221,19 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
       expect(commits).toHaveBeenCalledTimes(0);
       expect(choices).toHaveBeenCalledTimes(0);
       expect(demand).toHaveBeenCalledTimes(0);
-      await act(async () => { findItemByTestId(screen, 'slot-0')?.props.onPress(); });
+      await act(async () => { findItemByTestId(screen, 'slot-0')?.props.onPress(); await nextFrame(); });
       expect(choices).toHaveBeenCalledTimes(1);
       expect(demand).toHaveBeenCalledTimes(1);
-      expect(latestPurposeTargetModalConfig().props.rootStep.sections[0].options).toHaveLength(201);
+      expect(purposeMenu(screen).options).toHaveLength(201);
       await act(async () => {
         const profile = storage.getState().profile;
         storage.setState({ profile: { ...profile, connectedAccountsV4: (profile.connectedAccountsV4 ?? []).map((account, index) =>
           index === 0 ? { ...account, displayName: 'Current personal account' } : account) } });
       });
-      expect(latestPurposeTargetModalConfig().props.rootStep.sections[0].options.some(option => option.label === 'Current personal account')).toBe(true);
+      expect(purposeMenu(screen).options.some(option => option.label === 'Current personal account')).toBe(true);
       expect(findItemByTestId(screen, 'slot-0')?.props.detail).toBe('Current personal account');
-      await act(async () => { modalScreen.findByType(SelectionList).props.onRequestClose(); });
-      expect(modalScreen.findAllByType(SelectionList)).toHaveLength(0);
+      await closePurposeMenu(screen);
+      expect(hasOpenMenu(screen)).toBe(false);
       expect(released).toHaveBeenCalledTimes(1);
       choices.mockClear();
       await act(async () => {
@@ -282,9 +242,9 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
       });
       expect(choices).toHaveBeenCalledTimes(0);
       expect(demand).toHaveBeenCalledTimes(1);
-      await act(async () => { findItemByTestId(screen, 'slot-0')?.props.onPress(); });
+      await act(async () => { findItemByTestId(screen, 'slot-0')?.props.onPress(); await nextFrame(); });
       expect(demand).toHaveBeenCalledTimes(2);
-      expect(latestPurposeTargetModalConfig().props.rootStep.sections[0].options.some(option => option.label === 'Current personal account')).toBe(true);
+      expect(purposeMenu(screen).options.some(option => option.label === 'Current personal account')).toBe(true);
       await screen.unmount();
       unmounted = true;
       expect(released).toHaveBeenCalledTimes(2);
@@ -320,11 +280,11 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
       subtitle: 'Switch server Accounts to continue',
       onPress: undefined,
     });
-    expect(modalSpies.show).not.toHaveBeenCalled();
+    expect(hasOpenMenu(screen)).toBe(false);
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it('closes its portal-backed menu when a retained settings screen changes route', async () => {
+  it('names its purpose and choices in words, never by routing identity', async () => {
     const { ConnectedAccountPurposeTargetChooser } = await import('./ConnectedAccountPurposeTargetChooser');
     const props = {
       testID: 'provider-connection-managed-purpose-chooser:openai-upstream',
@@ -354,8 +314,9 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
     expect(trigger?.props.title).not.toContain('gateway');
     await act(async () => {
       trigger?.props.onPress();
+      await nextFrame();
     });
-    const options = latestPurposeTargetModalConfig().props.rootStep.sections[0].options;
+    const options = purposeMenu(screen).options;
     expect(options).toEqual(expect.arrayContaining([
       expect.objectContaining({
         label: 'Personal OpenAI',
@@ -371,14 +332,6 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
       expect(item.subtitle ?? '').not.toContain('35f1d8ec-633c-4bda-9e0d-7055ac95b8af');
       expect(item.accessibilityLabel ?? '').not.toContain('35f1d8ec-633c-4bda-9e0d-7055ac95b8af');
     }
-    expect(modalSpies.show).toHaveBeenCalledTimes(1);
-
-    routeState.pathname = '/settings/connected-services';
-    await act(async () => {
-      screen.tree.update(<ConnectedAccountPurposeTargetChooser {...props} />);
-    });
-
-    expect(modalSpies.hide).toHaveBeenCalledWith('purpose-target-modal');
   });
 
   it('offers the entitled Team selections only when its surface supplies the Team catalog', async () => {
@@ -413,8 +366,9 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
     const withoutCatalog = await renderScreen(<ConnectedAccountPurposeTargetChooser {...props} />);
     await act(async () => {
       findItemByTestId(withoutCatalog, props.testID)?.props.onPress();
+      await nextFrame();
     });
-    expect(latestPurposeTargetModalConfig().props.rootStep.sections[0].options
+    expect(purposeMenu(withoutCatalog).options
       .some((option) => option.label === 'Acme shared pool')).toBe(false);
 
     const screen = await renderScreen(<ConnectedAccountPurposeTargetChooser
@@ -428,15 +382,13 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
     />);
     await act(async () => {
       findItemByTestId(screen, props.testID)?.props.onPress();
+      await nextFrame();
     });
-    const config = latestPurposeTargetModalConfig();
-    const teamOption = config.props.rootStep.sections[0].options
+    const teamOption = purposeMenu(screen).options
       .find((option) => option.label === 'Acme shared pool');
     expect(teamOption).toEqual(expect.objectContaining({ disabled: false }));
     if (!teamOption) throw new Error('Expected the entitled Team option');
-    await act(async () => {
-      config.props.onSelect(teamOption.id, teamOption);
-    });
+    await purposeMenu(screen).select(teamOption.id);
     // The Team choice reaches the writer as the canonical Team selection of
     // its Team, never as a purpose target (lane 10 child 02 :271).
     expect(onChange).toHaveBeenCalledWith(null, {
@@ -577,7 +529,7 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
     expect(findItemByTestId(screen, 'provider-connection-managed-purpose-chooser:legacy')?.props.detail).toBe('Unavailable');
   });
 
-  it('keeps Refresh inside its picker sheet and reflects the reload there', async () => {
+  it('keeps Refresh inside its menu and reflects the reload there', async () => {
     const { ConnectedAccountPurposeTargetChooser } = await import('./ConnectedAccountPurposeTargetChooser');
     let finishReload: () => void = () => undefined;
     const onReload = vi.fn(() => new Promise<void>((resolve) => { finishReload = resolve; }));
@@ -601,26 +553,25 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
 
     await act(async () => {
       findItemByTestId(screen, testID)?.props.onPress();
+      await nextFrame();
     });
-    type RefreshProps = Readonly<{ refresh?: Readonly<{ status?: string; refreshing: boolean; onRefresh: () => void }> | null }>;
-    const shown = (latestPurposeTargetModalConfig() as { props: RefreshProps }).props.refresh;
+    const shown = purposeMenu(screen).refresh;
     expect(shown).toEqual(expect.objectContaining({ status: 'Ready', refreshing: false }));
+    expect(openMenuNode(screen).props.items.find((item: DropdownMenuItem) => item.testID === `${testID}:reload`)?.keepMenuOpen).toBe(true);
 
     await act(async () => {
       shown?.onRefresh();
     });
     expect(onReload).toHaveBeenCalledTimes(1);
-    const latestUpdate = () => modalSpies.update.mock.calls.at(-1)?.[1] as RefreshProps | undefined;
-    expect(modalSpies.update.mock.calls.at(-1)?.[0]).toBe('purpose-target-modal');
-    expect(latestUpdate()?.refresh?.refreshing).toBe(true);
+    expect(purposeMenu(screen).refresh?.refreshing).toBe(true);
 
     await act(async () => {
       finishReload();
     });
-    expect(latestUpdate()?.refresh?.refreshing).toBe(false);
+    expect(purposeMenu(screen).refresh?.refreshing).toBe(false);
   });
 
-  it('re-reads the connected-account descriptors together with the owner reload from the same open sheet', async () => {
+  it('re-reads the connected-account descriptors together with the owner reload from the same open menu', async () => {
     const { ConnectedAccountPurposeTargetChooser } = await import('./ConnectedAccountPurposeTargetChooser');
     const onReload = vi.fn(async () => undefined);
     const testID = 'agent-connected-account-purpose:primary';
@@ -632,14 +583,14 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
       onChange={vi.fn()}
       onReload={onReload}
     />);
-    await act(async () => { findItemByTestId(screen, testID)?.props.onPress(); });
-    const shown = (latestPurposeTargetModalConfig() as { props: { refresh: { onRefresh: () => void } } }).props.refresh;
+    await act(async () => { findItemByTestId(screen, testID)?.props.onPress(); await nextFrame(); });
+    const shown = purposeMenu(screen).refresh!;
     await act(async () => { shown.onRefresh(); });
     expect(onReload).toHaveBeenCalledTimes(1);
     expect(descriptorReload).toHaveBeenCalledTimes(1);
   });
 
-  it('turns an unreadable-descriptor choice usable in the same open sheet once Refresh re-reads a recovered source', async () => {
+  it('turns an unreadable-descriptor choice usable in the same open menu once Refresh re-reads a recovered source', async () => {
     const { ConnectedAccountPurposeTargetChooser } = await import('./ConnectedAccountPurposeTargetChooser');
     descriptorSource.readable = false;
     descriptorReload.mockImplementation(() => { descriptorSource.readable = true; });
@@ -652,18 +603,14 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
       onChange={vi.fn()}
       onReload={() => new Promise<void>((resolve) => { setTimeout(resolve, 0); })}
     />);
-    await act(async () => { findItemByTestId(screen, testID)?.props.onPress(); });
-    type Opts = Readonly<{ rootStep: { sections: ReadonlyArray<{ options: ReadonlyArray<{ id: string; subtitle?: string; disabled?: boolean }> }> };
-      refresh: { onRefresh: () => void } }>;
-    const account = (props: Opts) => props.rootStep.sections[0]!.options.find((option) => option.subtitle?.includes('Personal OpenAI') || option.id.includes('35f1d8ec'))!;
-    const opened = latestPurposeTargetModalConfig() as { props: Opts };
-    expect(account(opened.props).disabled).toBe(true);
-    expect(account(opened.props).subtitle).toContain(t('connectedServices.purposeTargets.serviceLookupFailed'));
-    await act(async () => { opened.props.refresh.onRefresh(); });
+    await act(async () => { findItemByTestId(screen, testID)?.props.onPress(); await nextFrame(); });
+    const account = () => purposeMenu(screen).options.find((option) => option.subtitle?.includes('Personal OpenAI') || option.id.includes('35f1d8ec'))!;
+    expect(account().disabled).toBe(true);
+    expect(account().subtitle).toContain(t('connectedServices.purposeTargets.serviceLookupFailed'));
+    await act(async () => { purposeMenu(screen).refresh!.onRefresh(); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
-    const refreshed = latestPurposeTargetModalConfig().props as Opts;
-    expect(account(refreshed).disabled).toBe(false);
-    expect(modalSpies.show).toHaveBeenCalledTimes(1);
+    // The same menu stays open and its row turns usable.
+    expect(account().disabled).toBe(false);
   });
 
   it('says Loading, not a failed check, while the descriptor registry is still answering', async () => {
@@ -678,9 +625,8 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
       value={null}
       onChange={vi.fn()}
     />);
-    await act(async () => { findItemByTestId(screen, testID)?.props.onPress(); });
-    const opened = latestPurposeTargetModalConfig() as { props: { rootStep: { sections: ReadonlyArray<{ options: ReadonlyArray<{ subtitle?: string }> }> } } };
-    const subtitles = opened.props.rootStep.sections[0]!.options.map((option) => option.subtitle ?? '').join('|');
+    await act(async () => { findItemByTestId(screen, testID)?.props.onPress(); await nextFrame(); });
+    const subtitles = purposeMenu(screen).options.map((option) => option.subtitle ?? '').join('|');
     expect(subtitles).toContain(t('common.loading'));
     expect(subtitles).not.toContain(t('connectedServices.purposeTargets.serviceLookupFailed'));
   });
@@ -697,8 +643,8 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
       onReload={vi.fn(async () => undefined)}
       registry={{ scopeKey: 'other', status: 'ready', errorReason: null, entries: [] }}
     />);
-    await act(async () => { findItemByTestId(screen, testID)?.props.onPress(); });
-    const shown = (latestPurposeTargetModalConfig() as { props: { refresh: { onRefresh: () => void } } }).props.refresh;
+    await act(async () => { findItemByTestId(screen, testID)?.props.onPress(); await nextFrame(); });
+    const shown = purposeMenu(screen).refresh!;
     await act(async () => { shown.onRefresh(); });
     expect(descriptorReload).not.toHaveBeenCalled();
   });
@@ -738,8 +684,8 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
     // A saved pool that cannot serve (D14) keeps its value and says what fixes it.
     await act(async () => { screen.tree.update(render('codex')); });
     expect(row().props.subtitle).toBe(t('connectedServices.purposeTargets.poolEmpty'));
-    await act(async () => { row().props.onPress(); });
-    expect(latestPurposeTargetModalConfig().props.rootStep.sections[0].options.length).toBeGreaterThan(0);
+    await act(async () => { row().props.onPress(); await nextFrame(); });
+    expect(purposeMenu(screen).options.length).toBeGreaterThan(0);
   });
 
   it('offers accounts only, and asks for an account, when its consumer stores one exact account', async () => {
@@ -766,8 +712,10 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
     });
     const row = () => findItemByTestId(screen, testID)!;
     const offeredLabels = async () => {
-      await act(async () => { row().props.onPress(); });
-      return latestPurposeTargetModalConfig().props.rootStep.sections[0].options.map((option) => option.label);
+      await act(async () => { row().props.onPress(); await nextFrame(); });
+      const labels = purposeMenu(screen).options.map((option) => option.label);
+      await closePurposeMenu(screen);
+      return labels;
     };
     expect(await offeredLabels()).toEqual(expect.arrayContaining(['Personal OpenAI', 'Work pool']));
 
@@ -808,8 +756,9 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
     expect(findItemByTestId(screen, testID)?.props.detail).toBe('Claude’s own sign-in');
     await act(async () => {
       findItemByTestId(screen, testID)?.props.onPress();
+      await nextFrame();
     });
-    const options = latestPurposeTargetModalConfig().props.rootStep.sections[0].options;
+    const options = purposeMenu(screen).options;
     expect(options[0]).toEqual(expect.objectContaining({ id: 'none', label: 'Claude’s own sign-in' }));
   });
 
@@ -866,12 +815,13 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
 
     await act(async () => {
       findItemByTestId(screen, testID)?.props.onPress();
+      await nextFrame();
     });
 
-    const section = latestPurposeTargetModalConfig().props.rootStep.sections[0];
-    expect(section.options).toHaveLength(601);
-    expect(section.virtualization).toBeUndefined();
-    expect(section.options[0]?.label).toBe('Personal OpenAI');
-    expect(section.options.map((option) => option.label)).toContain('Scale account 599');
+    // Every choice reaches the menu, whose list owner windows a long inventory itself.
+    const options = purposeMenu(screen).options;
+    expect(options).toHaveLength(601);
+    expect(options[0]?.label).toBe('Personal OpenAI');
+    expect(options.map((option) => option.label)).toContain('Scale account 599');
   });
 });

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { ConnectedAccountPurposeTargetChooser } from '@happier-dev/plugin-ui/components';
 import { PluginUiHostPresentationScope } from '@happier-dev/plugin-ui/advanced';
 import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
@@ -12,7 +12,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { installConnectedAccountDescriptorProjection } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { storage } from '@/sync/domains/state/storageStore';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
-import { SelectionList } from '@/components/ui/selectionList';
+import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 
 // Substitute the platform modal host while rendering the actual chooser content and selection owner.
 vi.mock('@/modal', async () =>
@@ -53,10 +53,11 @@ it('selects an eligible personal account through the public chooser and native h
             declaration={{ purpose: 'review', service }} value={null} onChange={onChange} accountsOnly />
     </PluginUiHostPresentationScope></ModalProvider>);
     await screen.pressByTestIdAsync('public-review-account');
-    const list = screen.findByType(SelectionList);
-    const option = list.props.rootStep.sections.flatMap((section: { options: readonly { id: string; label: string }[] }) => section.options)
-        .find((row: { label: string }) => row.label === 'Personal review account');
-    if (!option) throw new Error('Expected the eligible personal account');
-    await act(async () => { list.props.onSelect(option.id, option); });
-    expect(onChange).toHaveBeenCalledWith({ kind: 'account', account: { service, accountId } }, null);
+    // The chooser's anchored menu lists the choice; pressing its row selects through the menu's own path.
+    const choice = () => (screen.findAllByType(DropdownMenu).find((node) => node.props.open === true)?.props.items as
+        ReadonlyArray<DropdownMenuItem> | undefined)?.find((item) => item.title === 'Personal review account');
+    await vi.waitFor(() => expect(choice()?.testID).toBeTruthy());
+    await screen.pressByTestIdAsync(choice()!.testID!);
+    // The menu commits a pressed row on the next frame, after it closes.
+    await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith({ kind: 'account', account: { service, accountId } }, null));
 });

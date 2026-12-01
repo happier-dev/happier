@@ -625,9 +625,13 @@ describe('managed provisioner credential purposes', () => {
         await waitForHomeGovernance(() => expect(screen.findByTestId('connected-account-purpose-unavailable')).toBeNull());
         await screen.pressByTestIdAsync(`connected-account-purpose:${buildQualifiedPluginContributionKey(cloud.service)}`);
         const { connectedAccountPurposeTargetChoiceId } = await import('@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices');
-        await screen.pressByTestIdAsync(`connected-account-purpose:${buildQualifiedPluginContributionKey(cloud.service)}:choice:${connectedAccountPurposeTargetChoiceId({ kind: 'account', account: cloud }, null)}`);
+        const cloudChoice = `connected-account-purpose:${buildQualifiedPluginContributionKey(cloud.service)}:choice:${connectedAccountPurposeTargetChoiceId({ kind: 'account', account: cloud }, null)}`;
+        // The chooser's menu opens on the next frame after its row's press.
+        await waitForHomeGovernance(() => expect(screen.findByTestId(cloudChoice)).not.toBeNull());
+        await screen.pressByTestIdAsync(cloudChoice);
+        // The menu commits its pressed row on the next frame; the connect sheet then closes.
+        await waitForHomeGovernance(() => expect(screen.findByTestId('connect-sheet:account')).toBeNull());
         expect(vi.mocked(Modal.alert).mock.calls).toEqual([]);
-        expect(screen.findByTestId('connect-sheet:account')).toBeNull();
         expect(screen.tree.findByType(ManagedMachineConfigurator)).toBe(configurator);
         await waitForHomeGovernance(() => expect(credentialControl(screen, 'cloud-account')).toBeDefined());
         await pressCredentialOption(screen, 'computer-access', 'Computer access');
@@ -782,14 +786,13 @@ describe('managed provisioner credential purposes', () => {
         const setup = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
         expect(setup?.props?.request).toMatchObject({ account: cloud, purpose: cloudPurpose });
         expect(credentialField(screen, 'cloud-account').props.value).toEqual(cloud);
-        await screen.pressByTestIdAsync(`connected-account-purpose:${buildQualifiedPluginContributionKey(cloud.service)}`);
-        const picker = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
-        const pickerId = vi.mocked(Modal.show).mock.results.at(-1)?.value;
-        expect(pickerId).toBeTypeOf('string');
-        await act(async () => {
-            picker?.onRequestClose?.();
-            if (typeof pickerId === 'string') Modal.hide(pickerId);
-        });
+        const chooserTestID = `connected-account-purpose:${buildQualifiedPluginContributionKey(cloud.service)}`;
+        await screen.pressByTestIdAsync(chooserTestID);
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const picker = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === `${chooserTestID}:menu` && node.props.open === true);
+        await waitForHomeGovernance(() => expect(picker()).toBeDefined());
+        // Dismissing the chooser's menu chooses nothing.
+        await act(async () => { picker()!.props.onOpenChange(false); });
         await act(async () => { setup?.onRequestClose?.(); });
         await flushHookEffects();
         expect(credentialField(screen, 'cloud-account').props.value).toEqual(cloud);
