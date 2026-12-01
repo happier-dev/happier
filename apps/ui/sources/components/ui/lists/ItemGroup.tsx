@@ -166,7 +166,13 @@ const stylesheet = StyleSheet.create((theme) => {
         },
         container: {
             width: '100%',
+            // A group its parent stretches (cards of one row sharing a height) carries that height to its sheet; a group at
+            // its content height is unchanged.
+            flexGrow: 1,
             paddingHorizontal: Platform.select(ITEM_GROUP_CONTAINER_HORIZONTAL_PADDING_PX),
+        },
+        sheetBodyFill: {
+            flexGrow: 1,
         },
         containedContainer: {
             paddingHorizontal: 0,
@@ -452,6 +458,7 @@ export const ItemGroupPageSheetBody = React.memo(function ItemGroupPageSheetBody
             accessibilityLabel={props.accessibilityLabel}
             aria-label={Platform.OS === 'web' ? props.accessibilityLabel : undefined}
             role={itemGroupWebRole(props.accessibilityRole, props.accessibilityLabel)}
+            style={styles.sheetBodyFill}
         >
             <HappierPageSheet
                 colors={colors}

@@ -439,8 +439,8 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
             boxRef: fieldBoxRef,
             // A connected account carries no avatar: its value leads with the neutral account glyph (lab deploy-target dt12).
             leading: selected?.kind === 'group'
-              ? <Icon name="stack" size={14} color={theme.colors.text.secondary} />
-              : selected ? <Icon name="user-circle" size={14} color={theme.colors.text.secondary} /> : undefined,
+              ? <Icon name="stack" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
+              : selected ? <Icon name="user-circle" size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> : undefined,
           }) : undefined}
           accessoryLayout={fieldColors ? 'adaptive' : undefined}
           fieldAccessory={fieldColors ? true : undefined}

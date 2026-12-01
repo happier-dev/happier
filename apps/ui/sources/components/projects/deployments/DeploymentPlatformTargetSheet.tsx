@@ -1355,7 +1355,7 @@ export function showDeploymentPlatformTargetSheet(
 const styles = StyleSheet.create((theme) => ({
   embedded: { gap: theme.space.s16 },
   // Inside Setup's place card the rows keep the card's own rhythm, the one "Your code" beside it keeps (lab dt12).
-  embeddedCard: { gap: theme.space.s8 },
+  embeddedCard: { gap: theme.space.s12 },
   cardAction: { alignItems: 'flex-start', paddingTop: theme.space.s8 },
   createName: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
   createNameTrailing: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },

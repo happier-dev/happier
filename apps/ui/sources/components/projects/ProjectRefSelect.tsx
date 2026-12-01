@@ -5,7 +5,7 @@ import {
   DropdownMenu,
   type DropdownMenuItem,
 } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -44,7 +44,8 @@ export const ProjectRefSelect = React.memo(function ProjectRefSelect(
   const { theme } = useUnistyles();
   const [open, setOpen] = React.useState(false);
   // Every ref is a branch or revision: the value and each ref choice carry the branch mark (lab deploy-target dt9 #6).
-  const branchMark = React.useMemo(() => <Icon name="git-branch" color={theme.colors.text.secondary} />, [theme.colors.text.secondary]);
+  // One glyph size with every field mark (lab dt12: 16), so the value starts where the other fields' values do.
+  const branchMark = React.useMemo(() => <Icon name="git-branch" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, [theme.colors.text.secondary]);
   const items = React.useMemo(
     (): DropdownMenuItem[] => [
       { id: DEFAULT_ID, title: props.defaultLabel, checked: value === null,
