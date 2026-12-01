@@ -1970,8 +1970,8 @@ export function DeployOutcomeBanner(
     );
   }
   if (outcome.kind !== 'refused') return null;
-  // A cancel has no build to explain: an unsupported refusal reads as any other "couldn't cancel".
-  const unsupported = outcome.reason === 'unsupported' && !cancel && !domain;
+  // Only Deploy has an image-build unsupported state; rollback, promote, cancel, settings and domain keep their own copy.
+  const unsupported = outcome.reason === 'unsupported' && (props.copy ?? 'deploy') === 'deploy';
   const failure = outcome.failure ? presentActionFailureOutcome(outcome.failure, 'deployment') : null;
   // The recovery owner's remedy and route for this refusal (E4): a stored generic remedy never hides a typed cause.
   const recoveryContext = { failureCause: outcome.failure?.failureCause, machine: props.machine };

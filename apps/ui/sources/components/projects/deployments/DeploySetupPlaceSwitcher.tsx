@@ -150,7 +150,7 @@ export function DeploySetupPlaceSwitcher(
           testID={`${props.testID}.trigger`}
           accessibilityRole="button"
           accessibilityLabel={props.current.title}
-          accessibilityState={{ expanded: open }}
+          expanded={open}
           onPress={toggle}
           style={{
             flexDirection: 'row',
