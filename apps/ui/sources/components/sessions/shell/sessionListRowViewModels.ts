@@ -284,7 +284,7 @@ export type BuildSessionListRowViewModelInput = Readonly<{
     attentionStandingEnabled?: boolean;
     attentionStandingPolicy?: SessionAttentionStandingPolicy;
     existingDraft?: SessionListRowDraft | null;
-    rowContext?: SessionListSelectedRowContextInput;
+    rowContext?: Omit<SessionListSelectedRowContextInput, 'rowDetailLatestMessage'>;
     scm?: ReturnType<typeof readSessionListScmFacts>;
     pluginContext?: string | null;
     pluginMark?: string | null;
@@ -332,7 +332,7 @@ function basenameOf(path: string): string {
 }
 
 function buildRowContextPresentation(input: Readonly<{
-    context: SessionListSelectedRowContextInput;
+    context: Omit<SessionListSelectedRowContextInput, 'rowDetailLatestMessage'>;
     facts: SessionListRowContextFacts;
     parent: SessionListRowParentContextFacts | null;
     reachableDisplay: SessionReachableDisplay | undefined;

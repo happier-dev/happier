@@ -277,7 +277,7 @@ function FavoriteBackendModelsCollector(props: Readonly<{
     const providerFavoriteRefs = React.useMemo(() => getV1FavoriteModelRefs(matchingFavorites)
         .filter((ref) => ref.providerConnectionId !== null), [matchingFavorites]);
     const providerProjection = useProviderModelProjection({
-        enabled: providersFeatureEnabled && props.selectedMachineId !== null,
+        enabled: providersFeatureEnabled && props.selectedMachineId !== null && providerFavoriteRefs.length > 0,
         machineId: props.selectedMachineId,
         serverId: props.capabilityServerId,
         agentTargetKey: props.entry.backendTargetKey,
@@ -633,9 +633,10 @@ function FavoriteBackendModelsCollector(props: Readonly<{
             : { phase: 'idle' as const, onRefresh: () => { void providerProjection.refresh(); } },
     ]), [favoritesReady, modelProbe, providerProjection.loading, providerProjection.refresh]);
 
+    const { entry, onSnapshot } = props;
     React.useEffect(() => {
-        props.onSnapshot(props.entry.backendTargetKey, {
-            entry: props.entry,
+        onSnapshot(entry.backendTargetKey, {
+            entry,
             modelOptions,
             options,
             favoriteValues,
@@ -653,17 +654,19 @@ function FavoriteBackendModelsCollector(props: Readonly<{
         });
     }, [
         availableValues,
+        entry,
         favoriteValues,
         modelByValue,
         modelOptions,
+        onSnapshot,
         options,
-        props,
         selectedOptionControls,
         selectedOption?.label,
         selectedValue,
         staleFavoriteByValue,
         teamFavorites,
         unifiedProbe,
+        providerProjection.error,
         providerProjection.refreshFailures,
         providerProjection.refresh,
     ]);

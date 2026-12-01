@@ -205,7 +205,6 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
             rowContextStatusWords: props.rowContextStatusWords,
             rowDetailCurrentWork: props.rowDetailCurrentWork,
             rowDetailProgress: props.rowDetailProgress,
-            rowDetailLatestMessage: props.rowDetailLatestMessage,
             rowDetailProject: props.rowDetailProject,
             rowDetailBranch: props.rowDetailBranch,
             rowDetailMachine: props.rowDetailMachine,
@@ -227,7 +226,6 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
         props.rowContextStatusWords,
         props.rowDetailCurrentWork,
         props.rowDetailProgress,
-        props.rowDetailLatestMessage,
         props.rowDetailProject,
         props.rowDetailBranch,
         props.rowDetailMachine,
@@ -266,7 +264,7 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
         previewAddress ? subscribeSessionListLatestMessage(previewAddress, listener) : () => {}, [previewAddress]);
     const readPreview = React.useCallback(() =>
         previewAddress ? readSessionListLatestMessage(previewAddress) : null, [previewAddress]);
-    const latestMessage = React.useSyncExternalStore(subscribePreview, readPreview, readPreview);
+    const latestMessage = useActiveGatedExternalStore(surfaceDataActive, subscribePreview, readPreview);
     const previewRowViewModel = React.useMemo(() => rowViewModel && latestMessage
         ? { ...rowViewModel, latestMessage } : rowViewModel, [rowViewModel, latestMessage]);
     const sessionItem = (

@@ -1,5 +1,4 @@
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
-import { rankHappierQueryMatches } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { openChatWithFindSeed } from '@/components/appShell/panes/fileFindSeedHandoff';
@@ -206,6 +205,8 @@ function useUniversalSearchDynamicCache(
     }, [cache, credentialBinding, key, pluginAccountLifetime]);
     return cache;
 }
+
+const EMPTY_SESSION_ENTITIES: readonly UniversalSearchSessionEntity[] = [];
 
 /**
  * Per-row results kept while every other input of their derivation is unchanged. The store keeps an
@@ -470,59 +471,115 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             return workspace;
         };
     }, [rowWorkspaces, workspaceRefs]);
+    const hasQuery = query.trim().length > 0;
+    const pinnedSessionSearchIds = React.useMemo(() => canonicalScopeServerId && scope.accountId && selectedCredentialIsCurrent
+        ? sessionOrganizationProjection?.pinnedSessionIds.map(sessionId =>
+            buildUniversalSearchSessionTitleKey(scope.accountId!, canonicalScopeServerId, sessionId))
+        : undefined, [canonicalScopeServerId, scope.accountId, selectedCredentialIsCurrent, sessionOrganizationProjection?.pinnedSessionIds]);
     const rowSessionEntities = useRowDerivationCache<UniversalSearchSessionEntity>([sessionCredentialBindings,
         sessionMachineNamesByServerId, sessionHomeNames, allHomeSessions, sessionOrganizationListViewStates, readRowWorkspace]);
     const sessionEntities = React.useMemo<readonly UniversalSearchSessionEntity[]>(() => {
+        if (source !== undefined || terminalScope !== null) return EMPTY_SESSION_ENTITIES;
+        const nowMs = Date.now();
+        const deriveSessionEntity = (
+            binding: ServerCredentialAccountScopeBinding,
+            canonicalServerId: string,
+            session: NonNullable<ReturnType<typeof readSessionListRowsForServerId>>[string],
+            needsYou: boolean,
+        ): UniversalSearchSessionEntity => {
+            const retained = rowSessionEntities.get(session);
+            if (retained) return retained;
+            const sessionTags = sessionOrganizationListViewStates.get(canonicalServerId)?.sessionTagsV1;
+            const metadata = session.metadata;
+            // A no-folder session is a chat, not a project: its private folder is never a label or a scope.
+            const withoutFolder = readSessionDirectoryKind(metadata) === 'managed';
+            const path = !withoutFolder && typeof metadata?.path === 'string' ? metadata.path : '';
+            const machineId = typeof metadata?.machineId === 'string' ? metadata.machineId : '';
+            const workspace = path && machineId
+                ? readRowWorkspace(session, { serverId: canonicalServerId, machineId, rootPath: path })
+                : null;
+            // One quiet meta line: the project, then the machine it runs on ("happier · MacBook Pro").
+            const projectLabel = withoutFolder
+                ? t('session.folderless.chats')
+                : workspace?.label?.trim() || path.split(/[\\/]/).filter(Boolean).pop() || '';
+            const subtitle = [projectLabel, sessionMachineNamesByServerId.get(canonicalServerId)?.get(machineId) ?? '',
+                ...(allHomeSessions ? [sessionHomeNames.get(canonicalServerId) ?? ''] : [])].filter(Boolean).join(' · ');
+            // The Session list's own mark owner decides which Agent leads the row.
+            const agentId = readSessionRowPresentationAgentId(session);
+            const entity: UniversalSearchSessionEntity = {
+                sessionId: session.id,
+                serverId: canonicalServerId,
+                accountId: binding.accountId,
+                title: getSessionName(session, canonicalServerId),
+                ...(subtitle ? { subtitle } : {}),
+                searchText: buildCanonicalSessionListSearchText({
+                    sessionId: session.id,
+                    renderable: session,
+                    tags: (sessionTags?.[sessionTagKey(canonicalServerId, session.id)] ?? [])
+                        .flatMap((tag) => tag.display.status === 'available' ? [tag.display.value] : []),
+                    workspaceDisplayLabel: workspace?.label ?? null,
+                }),
+                exactSearchText: buildCanonicalSessionListPrimarySearchText({
+                    sessionId: session.id,
+                    renderable: session,
+                    workspaceDisplayLabel: workspace?.label ?? null,
+                }),
+                ...(agentId ? { agentId } : {}),
+                updatedAt: session.updatedAt,
+                needsYou,
+            };
+            rowSessionEntities.set(session, entity);
+            return entity;
+        };
+
+        if (!hasQuery) {
+            const pinnedSet = pinnedSessionSearchIds && pinnedSessionSearchIds.length > 0
+                ? new Set(pinnedSessionSearchIds)
+                : null;
+            const pinnedCandidates: Array<{
+                binding: ServerCredentialAccountScopeBinding;
+                canonicalServerId: string;
+                session: NonNullable<ReturnType<typeof readSessionListRowsForServerId>>[string];
+                needsYou: boolean;
+            }> = [];
+            const unpinnedCandidates: Array<{
+                binding: ServerCredentialAccountScopeBinding;
+                canonicalServerId: string;
+                session: NonNullable<ReturnType<typeof readSessionListRowsForServerId>>[string];
+                needsYou: boolean;
+            }> = [];
+            for (const binding of sessionCredentialBindings) {
+                const canonicalServerId = binding.serverId;
+                const rows = readSessionListRowsForServerId(sessionListRowsByServerId, canonicalServerId) ?? {};
+                for (const session of Object.values(rows)) {
+                    if (!isSessionVisible({ serverId: canonicalServerId, sessionId: session.id })) continue;
+                    const needsYou = isWorkStatusNeedsYou(resolveWorkStatusTone({ kind: 'session', facts: readSessionWorkStatusFacts(session, nowMs) }));
+                    const candidate = { binding, canonicalServerId, session, needsYou };
+                    if (pinnedSet?.has(buildUniversalSearchSessionTitleKey(binding.accountId, canonicalServerId, session.id))) {
+                        pinnedCandidates.push(candidate);
+                    } else {
+                        unpinnedCandidates.push(candidate);
+                    }
+                }
+            }
+            unpinnedCandidates.sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || b.session.updatedAt - a.session.updatedAt);
+            const selected = [...pinnedCandidates, ...unpinnedCandidates.slice(0, 5)];
+            return selected
+                .map(({ binding, canonicalServerId, session, needsYou }) => deriveSessionEntity(binding, canonicalServerId, session, needsYou))
+                .sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || b.updatedAt - a.updatedAt);
+        }
+
         return sessionCredentialBindings.flatMap(binding => {
             const canonicalServerId = binding.serverId;
-            const sessionTags = sessionOrganizationListViewStates.get(canonicalServerId)?.sessionTagsV1;
             const rows = readSessionListRowsForServerId(sessionListRowsByServerId, canonicalServerId) ?? {};
-            return Object.values(rows).filter(session => isSessionVisible({ serverId: canonicalServerId, sessionId: session.id })).map((session) => {
-                const retained = rowSessionEntities.get(session);
-                if (retained) return retained;
-                const metadata = session.metadata;
-                // A no-folder session is a chat, not a project: its private folder is never a label or a scope.
-                const withoutFolder = readSessionDirectoryKind(metadata) === 'managed';
-                const path = !withoutFolder && typeof metadata?.path === 'string' ? metadata.path : '';
-                const machineId = typeof metadata?.machineId === 'string' ? metadata.machineId : '';
-                const workspace = path && machineId
-                    ? readRowWorkspace(session, { serverId: canonicalServerId, machineId, rootPath: path })
-                    : null;
-                // One quiet meta line: the project, then the machine it runs on ("happier · MacBook Pro").
-                const projectLabel = withoutFolder
-                    ? t('session.folderless.chats')
-                    : workspace?.label?.trim() || path.split(/[\\/]/).filter(Boolean).pop() || '';
-                const subtitle = [projectLabel, sessionMachineNamesByServerId.get(canonicalServerId)?.get(machineId) ?? '',
-                    ...(allHomeSessions ? [sessionHomeNames.get(canonicalServerId) ?? ''] : [])].filter(Boolean).join(' · ');
-                // The Session list's own mark owner decides which Agent leads the row.
-                const agentId = readSessionRowPresentationAgentId(session);
-                const entity: UniversalSearchSessionEntity = {
-                    sessionId: session.id,
-                    serverId: canonicalServerId,
-                    accountId: binding.accountId,
-                    title: getSessionName(session, canonicalServerId),
-                    ...(subtitle ? { subtitle } : {}),
-                    searchText: buildCanonicalSessionListSearchText({
-                        sessionId: session.id,
-                        renderable: session,
-                        tags: (sessionTags?.[sessionTagKey(canonicalServerId, session.id)] ?? [])
-                            .flatMap((tag) => tag.display.status === 'available' ? [tag.display.value] : []),
-                        workspaceDisplayLabel: workspace?.label ?? null,
-                    }),
-                    exactSearchText: buildCanonicalSessionListPrimarySearchText({
-                        sessionId: session.id,
-                        renderable: session,
-                        workspaceDisplayLabel: workspace?.label ?? null,
-                    }),
-                    ...(agentId ? { agentId } : {}),
-                    updatedAt: session.updatedAt,
-                    needsYou: isWorkStatusNeedsYou(resolveWorkStatusTone({ kind: 'session', facts: readSessionWorkStatusFacts(session, Date.now()) })),
-                };
-                rowSessionEntities.set(session, entity);
-                return entity;
-            });
+            return Object.values(rows)
+                .filter(session => isSessionVisible({ serverId: canonicalServerId, sessionId: session.id }))
+                .map((session) => {
+                    const needsYou = isWorkStatusNeedsYou(resolveWorkStatusTone({ kind: 'session', facts: readSessionWorkStatusFacts(session, nowMs) }));
+                    return deriveSessionEntity(binding, canonicalServerId, session, needsYou);
+                });
         }).sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || b.updatedAt - a.updatedAt);
-    }, [allHomeSessions, isSessionVisible, rowSessionEntities, readRowWorkspace, sessionHomeNames, sessionMachineNamesByServerId, sessionCredentialBindings, sessionListRowsByServerId, sessionOrganizationListViewStates]);
+    }, [allHomeSessions, hasQuery, isSessionVisible, pinnedSessionSearchIds, rowSessionEntities, readRowWorkspace, sessionHomeNames, sessionMachineNamesByServerId, sessionCredentialBindings, sessionListRowsByServerId, sessionOrganizationListViewStates, source, terminalScope]);
     const sessionNameByTarget = React.useMemo(
         () => new Map(sessionEntities.map((session) => [
             buildUniversalSearchSessionTitleKey(session.accountId, session.serverId, session.sessionId),
@@ -1117,17 +1174,12 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         reachable: workspaceScopeReachable, commitOpen: commitReplaceOpen, compact: deviceType === 'phone',
         ...(props.presentation === 'modal' ? { onLeaveForApproval: requestClose } : {}),
     }) : null, [props.presentation, requestClose, commitReplaceOpen, deviceType, fileContentFolderLabel, machineLabel, replaceMatcher, replaceModel, selectedCredentialBinding, workspaceScope, workspaceScopeReachable, workspaceSearchAvailable]);
-    const pinnedSessionSearchIds = React.useMemo(() => canonicalScopeServerId && scope.accountId && selectedCredentialIsCurrent
-        ? sessionOrganizationProjection?.pinnedSessionIds.map(sessionId =>
-            buildUniversalSearchSessionTitleKey(scope.accountId!, canonicalScopeServerId, sessionId))
-        : undefined, [canonicalScopeServerId, scope.accountId, selectedCredentialIsCurrent, sessionOrganizationProjection?.pinnedSessionIds]);
     const handleChooseTarget = useEventCallback((id: string, option: SelectionListOption) => handleSelect(id, option, 'preview', 'ask'));
     const handleAssignShortcut = useEventCallback((id: string, option: SelectionListOption) => handleSelect(id, option, 'preview', 'assign'));
     const commandActions = React.useMemo<CommandPaletteOptionActions>(() => ({
         onChooseTarget: handleChooseTarget,
         onAssignShortcut: handleAssignShortcut,
     }), [handleChooseTarget, handleAssignShortcut]);
-    const hasQuery = query.trim().length > 0;
     const externalConversationSearchConfig = React.useMemo(() => (
         (conversationMachineId || scope.machineScope === 'all') && canonicalScopeServerId && selectedCredentialIsCurrent
             ? {
@@ -1175,15 +1227,16 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const hasLocalQueryMatch = React.useMemo(() => {
         const trimmed = query.trim();
         if (!trimmed || !hasSessionDiscoveryQuery) return false;
+        const normalized = trimmed.toLowerCase();
         return baseSearchSections.sections.some((section) => {
             if (section.kind === 'results') return section.options.length > 0;
             if (section.kind !== 'static' || section.options.length === 0) return false;
-            return rankHappierQueryMatches(section.options, trimmed, (option) => ({
-                label: option.label,
-                subtitle: option.subtitle,
-                searchText: option.searchText,
-                exactSearchText: option.exactSearchText,
-            })).length > 0;
+            return section.options.some((option) => (
+                option.label.toLowerCase().includes(normalized)
+                || (option.subtitle?.toLowerCase().includes(normalized) ?? false)
+                || (option.searchText?.toLowerCase().includes(normalized) ?? false)
+                || (option.exactSearchText?.split('\n').some((value) => value.trim().toLowerCase() === normalized) ?? false)
+            ));
         });
     }, [baseSearchSections.sections, hasSessionDiscoveryQuery, query]);
     const savedWorkflowsDemandedRef = React.useRef(false);

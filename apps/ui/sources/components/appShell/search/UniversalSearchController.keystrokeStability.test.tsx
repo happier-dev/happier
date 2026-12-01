@@ -135,4 +135,100 @@ describe('UniversalSearchController keystroke descriptor stability', () => {
             await screen.unmount();
         }
     });
+
+    it('skips full session-entity derivation on Cmd+P / empty Ctrl+K and avoids duplicate rankHappierQueryMatches per keystroke (L9)', async () => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const searchTextModule = await import('@/components/sessions/shell/useSessionListSearchTextByKey');
+        const queryMatchModule = await import('@happier-dev/plugin-ui/presentation');
+
+        const { serverId } = getActiveServerSnapshot();
+        const rows: Record<string, any> = {};
+        for (let i = 0; i < 30; i += 1) {
+            rows[`sess-${i}`] = {
+                id: `sess-${i}`,
+                serverId,
+                seq: i + 1,
+                createdAt: 1_000 + i,
+                updatedAt: 10_000 + i * 100,
+                active: true,
+                activeAt: 10_000 + i * 100,
+                metadata: { path: `/repo/proj-${i}`, host: 'devbox', name: `Session ${i}` },
+                metadataVersion: 1,
+                agentState: null,
+                agentStateVersion: 1,
+            };
+        }
+        storage.setState((state) => ({
+            ...state,
+            sessionListRowsByServerId: {
+                ...state.sessionListRowsByServerId,
+                [serverId]: rows,
+            },
+        }));
+
+        const buildSearchTextSpy = vi.spyOn(searchTextModule, 'buildCanonicalSessionListSearchText');
+        const rankSpy = vi.spyOn(queryMatchModule, 'rankHappierQueryMatches');
+        const catalog = buildLargeCatalog(20);
+        const AuthedProviders = ({ children }: React.PropsWithChildren) => (
+            <InjectedAuthProvider credentials={{ token: 'hdr.eyJzdWIiOiJhY2NvdW50LWEifQ.sig', secret: 'test-secret' }}>
+                {children}
+            </InjectedAuthProvider>
+        );
+        const renderAuthedScreen = (element: React.ReactElement) => renderScreenWithTestkit(element, { wrapper: AuthedProviders });
+
+        try {
+            // 1. Cmd+P (initialSource="files"): 0 session entities should be built!
+            buildSearchTextSpy.mockClear();
+            const filesScreen = await renderAuthedScreen(
+                <UniversalSearchController
+                    commands={catalog}
+                    initialSource="files"
+                    onRequestClose={vi.fn()}
+                    presentation="modal"
+                />,
+            );
+            expect(buildSearchTextSpy).toHaveBeenCalledTimes(0);
+            await filesScreen.unmount();
+
+            // 2. Empty Ctrl+K: at most 5 recent (+ pinned) sessions should be derived, NOT all 30!
+            buildSearchTextSpy.mockClear();
+            const emptyScreen = await renderAuthedScreen(
+                <UniversalSearchController
+                    commands={catalog}
+                    onRequestClose={vi.fn()}
+                    presentation="modal"
+                />,
+            );
+            expect(buildSearchTextSpy.mock.calls.length).toBeLessThanOrEqual(5);
+
+            // 3. Keystroke in Ctrl+K: hasLocalQueryMatch must NOT invoke rankHappierQueryMatches (SelectionList already ranks).
+            const input = emptyScreen.find(node => typeof node.props?.onChangeText === 'function');
+            await act(async () => {
+                input.props.onChangeText('choose');
+            });
+            // Measure a steady-state keystroke once dynamic sections are settled: SelectionList ranks each static section at most once.
+            rankSpy.mockClear();
+            await act(async () => {
+                input.props.onChangeText('choos');
+            });
+            const selectionList = emptyScreen.findByType(SelectionList);
+            const staticSectionCount = (selectionList.props.rootStep.sections as ReadonlyArray<{ kind: string; options?: unknown[] }>)
+                .filter((s) => s.kind === 'static' && (s.options?.length ?? 0) > 0).length;
+            // SelectionList ranks static sections for controlled query updates; UniversalSearchController adds 0 duplicate rank passes.
+            expect(rankSpy.mock.calls.length).toBeLessThanOrEqual(staticSectionCount * 2);
+
+            await emptyScreen.unmount();
+        } finally {
+            buildSearchTextSpy.mockRestore();
+            rankSpy.mockRestore();
+            storage.setState((state) => ({
+                ...state,
+                sessionListRowsByServerId: {
+                    ...state.sessionListRowsByServerId,
+                    [serverId]: {},
+                },
+            }));
+        }
+    });
 });

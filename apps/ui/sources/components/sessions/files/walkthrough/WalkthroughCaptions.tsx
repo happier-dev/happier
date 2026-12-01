@@ -307,7 +307,7 @@ const CaptionCell = React.memo(function CaptionCell(
   );
 });
 
-function CaptionCellColumn(
+const CaptionCellColumn = React.memo(function CaptionCellColumn(
   props: Readonly<{
     path: string;
     entry: CaptionCellEntry;
@@ -324,8 +324,22 @@ function CaptionCellColumn(
 ) {
   const { theme } = useUnistyles();
   const { caption, first, last } = props.entry;
-  const active = useCaptionFileState(props.focus, props.path).active;
-  const on = active?.key === caption.key;
+  const subscribeFocus = React.useCallback(
+    (listener: () => void) => props.focus.subscribe(props.path, listener),
+    [props.focus, props.path],
+  );
+  // Narrow primitive selector: continuation rows only observe `on` ('on' | 'rest'), and marker rows
+  // only observe `'on' | 'dim' | 'rest'`, so hovering one caption never re-renders unaffected rows.
+  const letterState = React.useSyncExternalStore<'on' | 'dim' | 'rest'>(
+    subscribeFocus,
+    () => {
+      const active = props.focus.read(props.path).active;
+      if (active?.key === caption.key) return 'on';
+      return first && active ? 'dim' : 'rest';
+    },
+    () => 'rest',
+  );
+  const on = letterState === 'on';
   const bracketColor = on
     ? theme.colors.accent.blue
     : theme.colors.border.strong;
@@ -368,7 +382,7 @@ function CaptionCellColumn(
         >
           <WalkthroughCaptionLetter
             letter={caption.letter}
-            state={on ? 'on' : active ? 'dim' : 'rest'}
+            state={letterState}
           />
         </HappierPressable>
       ) : null}
@@ -385,7 +399,7 @@ function CaptionCellColumn(
       )}
     </View>
   );
-}
+});
 
 /**
  * The code lane of one file's captions: places them on the drawn diff, owns the hover intent (the shared hover

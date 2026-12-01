@@ -12,9 +12,12 @@ import { readStoredSessionMessage } from '@/sync/runtime/readStoredSessionConten
 import type { ApiUpdateContainer } from '@/sync/api/types/apiTypes';
 
 type Preview = Readonly<{ seq: number; revision: number; text: string | null }>;
+type RetainedPreview = Readonly<{ preview: Preview; rowVersion: string | null }>;
 type Demand = Readonly<{ address: SessionAddress; viewports: Set<string> }> & { preview?: Preview };
+const RETAINED_PREVIEWS_MAX_ENTRIES = 128;
 const viewports = new Map<string, Map<string, Demand>>();
 const demands = new Map<string, Demand>();
+const retainedPreviews = new Map<string, RetainedPreview>();
 const rowListeners = new Map<string, Set<() => void>>();
 const demandListeners = new Set<() => void>();
 
@@ -30,32 +33,70 @@ function readDemand(address: SessionAddress): Demand | undefined {
     return demands.get(sessionAddressKey(address));
 }
 
-/** Publishes only the viewport entrants. Departing rows release their opened text. */
+function readRowPreviewVersion(address: SessionAddress): string | null {
+    const row = readSessionListRowForServerId(
+        readRegisteredStorageState()?.sessionListRowsByServerId,
+        address.serverId,
+        address.sessionId,
+    );
+    return row ? `${row.seq}:${row.updatedAt}` : null;
+}
+
+function retainDepartedPreview(key: string, demand: Demand): void {
+    if (!demand.preview) return;
+    retainedPreviews.delete(key);
+    retainedPreviews.set(key, {
+        preview: demand.preview,
+        rowVersion: readRowPreviewVersion(demand.address),
+    });
+    while (retainedPreviews.size > RETAINED_PREVIEWS_MAX_ENTRIES) {
+        const oldestKey = retainedPreviews.keys().next().value;
+        if (oldestKey === undefined) break;
+        retainedPreviews.delete(oldestKey);
+    }
+}
+
+/** Publishes only the viewport entrants. Departing rows release their opened text unless retained across temporary cover. */
 export function replaceSessionListLatestMessageViewport(
-    viewportId: string, addresses: readonly SessionAddress[], admitNewRows = true,
+    viewportId: string,
+    addresses: readonly SessionAddress[],
+    admitNewRows = true,
+    options?: Readonly<{ retainDeparted?: boolean }>,
 ): readonly Demand[] {
     const previous = viewports.get(viewportId);
     const next = new Map<string, Demand>();
     const entered: Demand[] = [];
+    let demandAdded = false;
     for (const address of addresses) {
         const key = sessionAddressKey(address);
         if (!admitNewRows && !previous?.has(key)) continue;
         let demand = demands.get(key);
         if (!demand) {
-            demand = { address, viewports: new Set() };
+            const retained = retainedPreviews.get(key);
+            if (retained) retainedPreviews.delete(key);
+            demand = { address, viewports: new Set(), ...(retained ? { preview: retained.preview } : {}) };
             demands.set(key, demand);
-            entered.push(demand);
+            demandAdded = true;
+            const unchangedWhileCovered = retained !== undefined
+                && retained.rowVersion !== null
+                && retained.rowVersion === readRowPreviewVersion(address);
+            if (!unchangedWhileCovered) entered.push(demand);
         }
         demand.viewports.add(viewportId);
         next.set(key, demand);
     }
-    let changed = entered.length > 0;
+    let changed = demandAdded;
     for (const [key, demand] of previous ?? []) {
         if (next.has(key)) continue;
         demand.viewports.delete(viewportId);
         if (demand.viewports.size !== 0) continue;
         demands.delete(key);
-        if (demand.preview?.text) publishRowChange(key);
+        if (options?.retainDeparted === true && demand.preview) {
+            retainDepartedPreview(key, demand);
+        } else {
+            retainedPreviews.delete(key);
+            if (demand.preview?.text) publishRowChange(key);
+        }
         changed = true;
     }
     if (next.size) viewports.set(viewportId, next);
@@ -65,6 +106,7 @@ export function replaceSessionListLatestMessageViewport(
 }
 
 subscribeSessionSurfaceVisibilityReset(() => {
+    retainedPreviews.clear();
     for (const viewportId of viewports.keys()) replaceSessionListLatestMessageViewport(viewportId, []);
 });
 
@@ -79,7 +121,8 @@ export function subscribeLatestMessageDemand(listener: () => void): () => void {
 }
 
 export function readSessionListLatestMessage(address: SessionAddress): string | null {
-    return readDemand(address)?.preview?.text ?? null;
+    const key = sessionAddressKey(address);
+    return demands.get(key)?.preview?.text ?? retainedPreviews.get(key)?.preview.text ?? null;
 }
 
 export function subscribeSessionListLatestMessage(address: SessionAddress, listener: () => void): () => void {

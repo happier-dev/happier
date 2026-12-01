@@ -2790,8 +2790,12 @@ export const SessionListViewportDemandPublisher = React.memo(function SessionLis
         return () => { current = false; };
     }, [draftLifetime, visibleAddresses, visibilityResetVersion, rowHydration]);
     React.useEffect(() => {
-        const entered = replaceSessionListLatestMessageViewport(props.viewportId,
-            props.dataActive && props.latestMessageEnabled ? visibleAddresses : [], !scrolling);
+        const entered = replaceSessionListLatestMessageViewport(
+            props.viewportId,
+            props.dataActive && props.latestMessageEnabled ? visibleAddresses : [],
+            !scrolling,
+            { retainDeparted: props.latestMessageEnabled },
+        );
         if (entered.length > 0) fireAndForget(sync.readSessionListLatestMessages(entered, rowHydration.current),
             { tag: 'sessionsList.latestMessages' });
     }, [props.viewportId, props.dataActive, props.latestMessageEnabled, scrolling, visibleAddresses, visibilityResetVersion, rowHydration]);

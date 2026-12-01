@@ -1558,7 +1558,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         active: isActive,
         readBlame: scmSnapshot?.capabilities?.readBlame === true,
         sessionAddress, compact: phonePage,
-        revision: scmSnapshot?.branch.headOid ?? scmSnapshot?.fetchedAt ?? null,
+        revision: scmSnapshot?.branch.headOid ?? null,
         refreshContent: refreshAll,
         editor: isEditingFile ? readyEditorHandle : null,
         onOpenCommit: (sha) => {

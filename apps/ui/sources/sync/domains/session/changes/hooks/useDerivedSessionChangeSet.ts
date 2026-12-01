@@ -49,6 +49,13 @@ export type UseDerivedSessionChangeSetOptions = Readonly<{
      * card's link opens that exact turn). A turn without published evidence presents nothing.
      */
     presentedTurnId?: string | null;
+    /**
+     * Whether to compute per-file diff maps (`latestTurnDiffByPath`, `latestTurnAgentReportedDiffByPath`,
+     * `latestTurnCheckpointDiffByPath`, `providerDiffByPath`) and `latestTurnScopedChangeSet`.
+     * Defaults to `true`; consumers that only read `sessionChangeSet.turns` and `turnRequestersById`
+     * pass `false` to skip O(4 * F) diff derivation.
+     */
+    includeDiffs?: boolean;
 }>;
 
 export function useDerivedSessionChangeSet(
@@ -56,6 +63,7 @@ export function useDerivedSessionChangeSet(
     repoRootPath?: string | null,
     options?: UseDerivedSessionChangeSetOptions,
 ): UseDerivedSessionChangeSetResult {
+    const includeDiffs = options?.includeDiffs !== false;
     const presentedTurnId = typeof options?.presentedTurnId === 'string' && options.presentedTurnId.trim().length > 0
         ? options.presentedTurnId.trim()
         : null;
@@ -130,38 +138,43 @@ export function useDerivedSessionChangeSet(
     ]);
 
     const latestTurnScopedChangeSet = React.useMemo(() => {
+        if (!includeDiffs) return null;
         return deriveLatestTurnScopedChangeSet({
             sessionId,
             repoRootPath,
             latestTurnChangeSet,
         });
-    }, [latestTurnChangeSet, repoRootPath, sessionId]);
+    }, [includeDiffs, latestTurnChangeSet, repoRootPath, sessionId]);
 
     const latestTurnDiffByPath = React.useMemo(() => {
+        if (!includeDiffs) return null;
         return buildDiffByPath(latestTurnScopedChangeSet);
-    }, [latestTurnScopedChangeSet]);
+    }, [includeDiffs, latestTurnScopedChangeSet]);
 
     const latestTurnAgentReportedDiffByPath = React.useMemo(() => {
+        if (!includeDiffs) return null;
         return buildDiffByPath(deriveLatestTurnScopedChangeSet({
             sessionId,
             repoRootPath,
             latestTurnChangeSet,
             evidenceScope: 'agent_reported',
         }));
-    }, [latestTurnChangeSet, repoRootPath, sessionId]);
+    }, [includeDiffs, latestTurnChangeSet, repoRootPath, sessionId]);
 
     const latestTurnCheckpointDiffByPath = React.useMemo(() => {
+        if (!includeDiffs) return null;
         return buildDiffByPath(deriveLatestTurnScopedChangeSet({
             sessionId,
             repoRootPath,
             latestTurnChangeSet,
             evidenceScope: 'checkpoint',
         }));
-    }, [latestTurnChangeSet, repoRootPath, sessionId]);
+    }, [includeDiffs, latestTurnChangeSet, repoRootPath, sessionId]);
 
     const providerDiffByPath = React.useMemo(() => {
+        if (!includeDiffs) return null;
         return buildDiffByPath(sessionChangeSet);
-    }, [sessionChangeSet]);
+    }, [includeDiffs, sessionChangeSet]);
 
     return {
         turnChangeSets,

@@ -350,13 +350,38 @@ export function BlameCard({
   );
 }
 
-function BlameCell({
+type OpenRunStore = Readonly<{
+  get: () => string | null;
+  subscribe: (listener: () => void) => () => void;
+  set: (next: string | null) => void;
+}>;
+
+function createOpenRunStore(): OpenRunStore {
+  let current: string | null = null;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => current,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    set: (next) => {
+      if (next === current) return;
+      current = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+const BlameCell = React.memo(function BlameCell({
   line,
   width,
   compact,
   agentId,
   recency,
-  active,
+  openRunStore,
   nowMs,
   onPress,
   registerAnchor,
@@ -366,12 +391,18 @@ function BlameCell({
   compact: boolean;
   agentId: string | null;
   recency: number;
-  active: boolean;
+  openRunStore: OpenRunStore;
   nowMs: number;
   onPress: (run: FileBlameRun) => void;
   registerAnchor: (runId: string, node: View | null) => void;
 }>) {
   const { theme } = useUnistyles();
+  const runId = line?.run.id ?? null;
+  const active = React.useSyncExternalStore(
+    openRunStore.subscribe,
+    () => runId !== null && openRunStore.get() === runId,
+    () => false,
+  );
   const frame = { width, flex: 1, flexDirection: 'row' as const };
   if (!line) return <View style={frame} />;
   const { run, start } = line;
@@ -453,7 +484,7 @@ function BlameCell({
       />
     </View>
   );
-}
+});
 
 export type FileBlameRegionInput = Readonly<{
   scope: FileBlameScope | null;
@@ -492,18 +523,19 @@ export function useFileBlameRegion(
   input: FileBlameRegionInput,
 ): FileBlameRegion {
   const { theme } = useUnistyles();
-  const sessionId = input.sessionAddress?.sessionId ?? '';
-  const serverId = input.sessionAddress?.serverId;
-  // Narrow reads: each selector returns a primitive or the stored reference, so unrelated Session
-  // updates do not re-render the code view.
+  const blameSessionActive = input.enabled && input.readBlame && input.active !== false;
+  const sessionId = blameSessionActive ? (input.sessionAddress?.sessionId ?? '') : '';
+  const serverId = blameSessionActive ? input.sessionAddress?.serverId : undefined;
+  // Narrow reads: each selector returns a primitive or the stored reference, and stays unsubscribed
+  // while blame is inactive, so Session turn updates do not re-render the code view when Blame is OFF.
   const turns = useSessionSelector(sessionId, serverId, selectSessionTurns);
   const agentId = useSessionSelector(sessionId, serverId, selectSessionAgentId);
   const sessionTitle = useSessionSelector(sessionId, serverId, React.useCallback((session: Session | null) => session ? getSessionName(session, serverId) : '', [serverId]));
   const authorship = useSessionMessageAuthorshipScope(sessionId, serverId);
-  const session = React.useMemo<FileBlameSession | null>(() => input.sessionAddress ? {
+  const session = React.useMemo<FileBlameSession | null>(() => blameSessionActive && input.sessionAddress ? {
     address: input.sessionAddress, agentLabel: agentId ? resolveAgentCatalogTitle(agentId) : t('files.blame.agentFallback'),
     title: sessionTitle, authorship,
-  } : null, [agentId, authorship, input.sessionAddress, sessionTitle]);
+  } : null, [agentId, authorship, blameSessionActive, input.sessionAddress, sessionTitle]);
   const turnLabel = React.useCallback(
     (turnId: string) => {
       const number = resolveSessionTurnNumber(turns, turnId);
@@ -531,6 +563,10 @@ export function useFileBlameRegion(
   });
   const [nowMs] = React.useState(() => Date.now());
   const [openRunId, setOpenRunId] = React.useState<string | null>(null);
+  const [openRunStore] = React.useState(createOpenRunStore);
+  React.useLayoutEffect(() => {
+    openRunStore.set(openRunId);
+  }, [openRunId, openRunStore]);
   const anchors = React.useRef(new Map<string, View>());
   const anchorRef = React.useRef<View | null>(null);
   const registerAnchor = React.useCallback(
@@ -609,7 +645,7 @@ export function useFileBlameRegion(
                 agentId={agentId}
                 nowMs={nowMs}
                 recency={entry ? recencyOpacity(entry.run, ages) : 0}
-                active={entry?.run.id === openRunId}
+                openRunStore={openRunStore}
                 onPress={openRun}
                 registerAnchor={registerAnchor}
               />
@@ -624,7 +660,7 @@ export function useFileBlameRegion(
       blame.runs,
       nowMs,
       openRun,
-      openRunId,
+      openRunStore,
       registerAnchor,
       width,
     ],

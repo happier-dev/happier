@@ -174,19 +174,31 @@ const providerProjectionInputs: Array<Readonly<{
     agentTargetKey: string;
 }>> = [];
 
+const EMPTY_PROVIDER_FAILURES: any[] = [];
+const EMPTY_PROVIDER_GROUPS: any[] = [];
+const stableProviderRefreshByTargetKey = new Map<string, ReturnType<typeof vi.fn>>();
+function getStableProviderRefresh(targetKey: string) {
+    let fn = stableProviderRefreshByTargetKey.get(targetKey);
+    if (!fn) {
+        fn = vi.fn();
+        stableProviderRefreshByTargetKey.set(targetKey, fn);
+    }
+    return fn;
+}
+
 vi.mock('@/hooks/server/useFeatureEnabled', () => ({ useFeatureEnabled: () => providersFeatureEnabled }));
 vi.mock('@/providers/hooks/useProviderModelProjection', () => ({
     useProviderModelProjection: (input: { enabled: boolean; agentTargetKey: string }) => {
         providerProjectionInputs.push(input);
         return {
             data: input.enabled || retainStaleProviderProjectionDataWhenDisabled
-                ? { status: 'success', agentTargetKey: input.agentTargetKey, groups: providerGroupsByTargetKey[input.agentTargetKey] ?? [] }
+                ? { status: 'success', agentTargetKey: input.agentTargetKey, groups: providerGroupsByTargetKey[input.agentTargetKey] ?? EMPTY_PROVIDER_GROUPS }
                 : null,
             error: providerErrorsByTargetKey[input.agentTargetKey] ?? null,
-            refreshFailures: input.enabled ? (providerFailuresByTargetKey[input.agentTargetKey] ?? []) : [],
+            refreshFailures: input.enabled ? (providerFailuresByTargetKey[input.agentTargetKey] ?? EMPTY_PROVIDER_FAILURES) : EMPTY_PROVIDER_FAILURES,
             loading: false,
             status: input.enabled ? 'success' : 'disabled',
-            refresh: vi.fn(),
+            refresh: getStableProviderRefresh(input.agentTargetKey),
         };
     },
 }));
@@ -359,7 +371,16 @@ describe('NewSessionFavoriteModelsDetail', () => {
         });
         const { NewSessionFavoriteModelsDetail } = await import('./NewSessionFavoriteModelsDetail');
         await renderScreen(<NewSessionFavoriteModelsDetail
-            favoriteModelSelections={[favoriteModel('agent:happier.agent.codex/codex', 'gpt-5.5', {
+            favoriteModelSelections={[FavoriteModelSelectionV1Schema.parse({
+                selection: {
+                    v: 1,
+                    updatedAt: 1,
+                    ref: {
+                        agentTargetKey: 'agent:happier.agent.codex/codex',
+                        providerConnectionId: 'pc_secret',
+                        modelId: 'gpt-5.5',
+                    },
+                },
                 catalogAgentId: 'codex', builtInAgentId: 'codex', backendLabel: 'Codex', modelLabel: 'GPT 5.5',
             })]}
             resolvedBackendEntries={[createBuiltInEntry('codex', 'Codex')]}
@@ -396,7 +417,16 @@ describe('NewSessionFavoriteModelsDetail', () => {
         ];
         const { NewSessionFavoriteModelsDetail } = await import('./NewSessionFavoriteModelsDetail');
         await renderScreen(<NewSessionFavoriteModelsDetail
-            favoriteModelSelections={[favoriteModel('agent:happier.agent.codex/codex', 'gpt-5.5', {
+            favoriteModelSelections={[FavoriteModelSelectionV1Schema.parse({
+                selection: {
+                    v: 1,
+                    updatedAt: 1,
+                    ref: {
+                        agentTargetKey: 'agent:happier.agent.codex/codex',
+                        providerConnectionId: 'pc_secret',
+                        modelId: 'gpt-5.5',
+                    },
+                },
                 catalogAgentId: 'codex', builtInAgentId: 'codex', backendLabel: 'Codex', modelLabel: 'GPT 5.5',
             })]}
             resolvedBackendEntries={[createBuiltInEntry('codex', 'Codex')]}
@@ -1268,5 +1298,81 @@ describe('NewSessionFavoriteModelsDetail', () => {
             { reasoning_effort: 'high' },
         );
         expect(onSelectFavoriteModelOptionValue).not.toHaveBeenCalled();
+    });
+
+    it('disables useProviderModelProjection when a backend has no provider favorites and avoids snapshot churn across sibling updates (L9)', async () => {
+        preflightModelsByTargetKey['agent:happier.agent.claude/claude'] = {
+            modelOptions: [{ value: 'claude-sonnet-4-6', label: 'Sonnet 4.6', description: 'Balanced' }],
+            preflightModels: null,
+        };
+        preflightModelsByTargetKey['agent:happier.agent.codex/codex'] = {
+            modelOptions: [{ value: 'gpt-5-codex', label: 'GPT-5 Codex', description: 'Coding' }],
+            preflightModels: null,
+        };
+        const claudeEntry = createBuiltInEntry('claude', 'Claude');
+        const codexEntry = createBuiltInEntry('codex', 'Codex');
+        const codexTargetKey = 'agent:happier.agent.codex/codex';
+        const favoriteSelections = [
+            favoriteModel('agent:happier.agent.claude/claude', 'claude-sonnet-4-6'),
+            FavoriteModelSelectionV1Schema.parse({
+                selection: {
+                    v: 1,
+                    updatedAt: 1,
+                    ref: { agentTargetKey: codexTargetKey, providerConnectionId: 'conn-openai', modelId: 'gpt-5-codex' },
+                },
+                modelLabel: 'GPT-5 Codex',
+                backendLabel: 'Codex',
+                catalogAgentId: 'codex',
+                builtInAgentId: 'codex',
+            }),
+        ];
+        const backendEntries = [claudeEntry, codexEntry];
+        const onSelect = vi.fn();
+        const onToggle = vi.fn();
+        const { NewSessionFavoriteModelsDetail } = await import('./NewSessionFavoriteModelsDetail');
+
+        const screen = await renderScreen(<NewSessionFavoriteModelsDetail
+            favoriteModelSelections={favoriteSelections}
+            resolvedBackendEntries={backendEntries}
+            selectedBackendTargetKey="agent:happier.agent.claude/claude"
+            selectedModelId="claude-sonnet-4-6"
+            selectedMachineId="machine-1"
+            capabilityServerId="server-1"
+            projectionCurrent
+            settings={settings}
+            onSelectFavoriteModel={onSelect}
+            onToggleFavoriteModel={onToggle}
+        />);
+
+        // Native-only backend (claude) must NOT enable useProviderModelProjection; provider-favorite backend (codex) MUST enable it.
+        const claudeCalls = providerProjectionInputs.filter((input) => input.agentTargetKey === 'agent:happier.agent.claude/claude');
+        const codexCalls = providerProjectionInputs.filter((input) => input.agentTargetKey === 'agent:happier.agent.codex/codex');
+        expect(claudeCalls.length).toBeGreaterThan(0);
+        expect(claudeCalls.every((input) => input.enabled === false)).toBe(true);
+        expect(codexCalls.length).toBeGreaterThan(0);
+        expect(codexCalls.some((input) => input.enabled === true)).toBe(true);
+
+        // Re-rendering with unchanged backend inputs (e.g. from sibling state updates) must not re-fire collector snapshot effects.
+        const overlayPropsBefore = optionPickerOverlayProps.length;
+        try {
+            await act(async () => {
+                screen.update(<NewSessionFavoriteModelsDetail
+                    favoriteModelSelections={favoriteSelections}
+                    resolvedBackendEntries={backendEntries}
+                    selectedBackendTargetKey="agent:happier.agent.claude/claude"
+                    selectedModelId="claude-sonnet-4-6"
+                    selectedMachineId="machine-1"
+                    capabilityServerId="server-1"
+                    projectionCurrent
+                    settings={settings}
+                    onSelectFavoriteModel={onSelect}
+                    onToggleFavoriteModel={onToggle}
+                />);
+            });
+            // Only the parent rerender itself renders OptionPickerOverlay (1); collectors emit 0 redundant snapshots.
+            expect(optionPickerOverlayProps.length - overlayPropsBefore).toBe(1);
+        } finally {
+            await screen.unmount();
+        }
     });
 });
