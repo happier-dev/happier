@@ -101,7 +101,7 @@ describe('installRemoteFirstPartyComponent', () => {
       await writeFile(archivePath, Buffer.from(payload.archive.contentsBase64, 'base64'));
       const unpacked = await extractTarFixture({ archivePath });
       try {
-        expect(await readFile(join(unpacked.extractRoot, payload.archive.rootDirectory, 'happier'), 'utf8'))
+        expect(await readFile(join(unpacked.extractRoot, basename(fixture.payloadRoot), 'happier'), 'utf8'))
           .toBe(await readFile(join(fixture.payloadRoot, 'happier'), 'utf8'));
         expect(JSON.stringify(payload)).not.toContain('never-in-build-input');
       } finally { await unpacked.cleanup(); }
@@ -118,6 +118,12 @@ describe('installRemoteFirstPartyComponent', () => {
       const installedBinary = prepared.binaryPath.replace('$HOME', imageHome);
       expect(await readFile(join(dirname(dirname(installedBinary)), 'current.version'), 'utf8')).toBe(`local-${payload.identity}\n`);
       expect(await readFile(installedBinary, 'utf8')).toBe(await readFile(join(fixture.payloadRoot, 'happier'), 'utf8'));
+      const transferredArchive = join(buildRoot, prepared.files[0]!.path);
+      await writeFile(transferredArchive, Buffer.concat([await readFile(transferredArchive), Buffer.alloc(512)]));
+      await expect(execFileAsync('/bin/sh', ['-c', prepared.installScript], { cwd: buildRoot,
+        env: { ...process.env, HOME: join(buildRoot, 'corrupt-image-home') } })).rejects.toMatchObject({
+        code: 1, stderr: expect.stringContaining('checksum verification failed'),
+      });
       vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA', JSON.stringify({ root: `${fixture.payloadRoot}-other`, identity: 'a'.repeat(64) }));
       await expect(prepareManagedGuestCliLocalBuildPayload({ os: 'linux', arch: 'x64' })).rejects.toMatchObject({ code: 'guest_cli_identity_unavailable' });
     } finally { await fixture.cleanup(); }

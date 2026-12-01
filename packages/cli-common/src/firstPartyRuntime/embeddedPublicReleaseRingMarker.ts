@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 
 import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
-const EMBEDDED_PUBLIC_RELEASE_RING_MARKER_FILE = 'public-release-ring.id';
+import { EMBEDDED_PUBLIC_RELEASE_RING_MARKER_FILE } from './installLayoutContract.js';
 
 function readOptionalTrimmedFileSync(path: string): string | null {
   try {

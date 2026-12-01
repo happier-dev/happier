@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { createCliPayloadFixture } from '../testkit/createCliPayloadFixture.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
+import { resolveRemoteFirstPartyInstallLayout } from './remoteFirstPartyInstallPath.js';
 
 import {
   buildRemoteSelfDownloadFirstPartyInstallCommand,
@@ -152,6 +153,76 @@ describe('remote self-download first-party installer command', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it.skipIf(process.platform === 'win32').each(['stable', 'publicdev', 'alpha'] as const)(
+    'publishes the canonical %s layout without booting the fresh guest CLI, then uses it for upgrades', async channel => {
+      const root = await mkdtemp(join(tmpdir(), 'happier-guest-promotion-parity-'));
+      const fixture = await createCliPayloadFixture();
+      const archivePath = join(root, 'payload.tar.gz');
+      const boots = join(root, 'boots');
+      const run = promisify(execFile);
+      const contents = async (path: string): Promise<unknown> => {
+        const info = await lstat(path);
+        if (info.isSymbolicLink()) return { link: await readlink(path) };
+        const mode = info.mode & 0o7777;
+        if (info.isDirectory()) return { mode, entries: await Promise.all((await readdir(path)).sort().map(async name => [name, await contents(join(path, name))])) };
+        return { mode, bytes: await readFile(path) };
+      };
+      try {
+        const bin = join(fixture.payloadRoot, 'tools');
+        await mkdir(bin);
+        await writeFile(join(bin, 'tool'), 'tool bytes', { mode: 0o550 });
+        await writeFile(join(bin, 'data'), 'data bytes', { mode: 0o666 });
+        await symlink('tool', join(bin, 'tool-link'));
+        await chmod(bin, 0o555);
+        await writeFile(join(fixture.payloadRoot, 'public-release-ring.id'), 'original\n', { mode: 0o444 });
+        await writeFile(join(fixture.payloadRoot, 'package.json'), '{"name":"@happier-dev/cli","version":"1.2.3-beta.1"}', { mode: 0o444 });
+        try { await run('tar', ['-czf', archivePath, '-C', dirname(fixture.payloadRoot), basename(fixture.payloadRoot)]); }
+        finally { await chmod(bin, 0o755); }
+        const expectedSha256 = createHash('sha256').update(await readFile(archivePath)).digest('hex');
+        const install = async (home: string, versionId: string, managedGuest: boolean, options?: { os?: 'win32'; path?: string }) => {
+          const command = buildRemoteSelfDownloadFirstPartyInstallCommand({
+            componentId: 'happier-cli', channel, versionId, archivePath, expectedSha256, managedGuest, os: options?.os ?? 'linux',
+          });
+          return run('/bin/sh', ['-c', `umask 027; ${command}`], { env: {
+            ...process.env, HOME: home, HAPPIER_TEST_PAYLOAD_INSTALL_BOOTS: boots, PATH: options?.path ?? process.env.PATH,
+          } });
+        };
+        const guest = join(root, 'guest with spaces');
+        const reference = join(root, 'reference');
+        await install(guest, '1.2.3', true);
+        expect(await readdir(root)).not.toContain('boots');
+        await install(reference, '1.2.3', false);
+        expect(await contents(join(guest, '.happier'))).toEqual(await contents(join(reference, '.happier')));
+        expect(await readFile(boots, 'utf8')).toBe('self __install-payload\n');
+
+        const layout = resolveRemoteFirstPartyInstallLayout({ componentId: 'happier-cli', channel, versionId: '1.2.4' });
+        await install(guest, '1.2.4', true);
+        expect(await readFile(boots, 'utf8')).toBe('self __install-payload\n'.repeat(2));
+        expect(await readlink(layout.currentPath.replace('$HOME', guest))).toBe('versions/1.2.4');
+        expect(await readlink(layout.previousPath.replace('$HOME', guest))).toBe('versions/1.2.3');
+        expect(await readFile(join(layout.installRoot.replace('$HOME', guest), 'previous.version'), 'utf8')).toBe('1.2.3\n');
+
+        if (channel === 'stable') {
+          const tools = join(root, 'boundary-tools');
+          await mkdir(tools);
+          const path = `${tools}:${process.env.PATH}`;
+          const unsupported = join(root, 'unsupported');
+          await install(unsupported, '1.2.3', true, { os: 'win32' });
+          expect(await readFile(boots, 'utf8')).toBe('self __install-payload\n'.repeat(3));
+
+          // A verified archive whose extraction fails still releases private staging.
+          await writeFile(join(tools, 'tar'), '#!/bin/sh\nmkdir "$4/partial" && chmod 555 "$4/partial"\nexit 41\n', { mode: 0o755 });
+          const failed = join(root, 'failed');
+          await expect(install(failed, '1.2.3', true, { path })).rejects.toMatchObject({ code: 41 });
+          expect(await readdir(join(failed, '.happier/cli'))).toEqual([]);
+          expect(await readFile(boots, 'utf8')).toBe('self __install-payload\n'.repeat(3));
+        }
+      } finally {
+        await fixture.cleanup();
+        await rm(root, { recursive: true, force: true });
+      }
+    });
 
   it('resolves release metadata locally before building the remote install command', async () => {
     const fetchImpl = vi.fn(async (url: string | URL | Request) => {

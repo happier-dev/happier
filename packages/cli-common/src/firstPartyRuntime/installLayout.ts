@@ -6,7 +6,7 @@ import type { FirstPartyComponentId } from './componentCatalog.js';
 import {
   resolveFirstPartyComponentPublicReleaseVariant,
 } from './componentCatalog.js';
-import { FIRST_PARTY_INSTALL_HOME_ENV_KEY, assertValidFirstPartyVersionId } from './installLayoutContract.js';
+import { FIRST_PARTY_ACTIVATION_LOCK_TARGET, FIRST_PARTY_INSTALL_HOME_ENV_KEY, assertValidFirstPartyVersionId } from './installLayoutContract.js';
 export { FIRST_PARTY_INSTALL_HOME_ENV_KEY, InvalidFirstPartyVersionIdError, assertValidFirstPartyVersionId } from './installLayoutContract.js';
 
 export interface FirstPartyInstallLayout {
@@ -65,7 +65,7 @@ export function resolveFirstPartyInstallLayout(params: Readonly<{
 
 /** The home-wide activation lock's target (`<home>/first-party-activation`; lock file `.lock`). */
 export function resolveFirstPartyActivationLockTarget(layout: Pick<FirstPartyInstallLayout, 'happyHomeDir'>): string {
-  return joinPathForPathShape(layout.happyHomeDir, 'first-party-activation');
+  return joinPathForPathShape(layout.happyHomeDir, FIRST_PARTY_ACTIVATION_LOCK_TARGET);
 }
 
 export function resolveFirstPartyVersionInstallPath(params: Readonly<{

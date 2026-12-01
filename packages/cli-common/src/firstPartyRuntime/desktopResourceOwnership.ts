@@ -4,6 +4,7 @@ import { dirname, win32 } from 'node:path';
 
 import { isWin32ShapedAbsolutePath } from '../path/pathShape.js';
 import { withFirstPartyPayloadMutationLock } from './withFirstPartyPayloadMutationLock.js';
+import { DESKTOP_RESOURCE_OWNERSHIP_SUFFIX } from './installLayoutContract.js';
 
 export type DesktopResourceOwnership = Readonly<{
   version: 1;
@@ -23,7 +24,7 @@ export function validateDesktopBundleId(value: string): string {
 }
 
 export function resolveDesktopResourceOwnershipPath(resourcePath: string): string {
-  return `${resourcePath}.desktop-ownership.json`;
+  return `${resourcePath}${DESKTOP_RESOURCE_OWNERSHIP_SUFFIX}`;
 }
 
 export async function readDesktopResourceOwnership(resourcePath: string): Promise<DesktopResourceOwnership | null> {

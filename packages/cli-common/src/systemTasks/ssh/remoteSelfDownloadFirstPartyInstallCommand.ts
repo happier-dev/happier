@@ -15,11 +15,11 @@ import { REMOTE_SHA256_FILE_FUNCTION } from '../../ssh/shellSha256.js';
 import { buildRemoteFirstPartyStagingCleanupCommand } from './remoteFirstPartyStagingCleanup.js';
 import {
   buildRemoteFirstPartyPromotionCommand,
+  buildRemoteManagedGuestCliStagingCommand,
   normalizeRemoteFirstPartyHomeDir,
   pruneRemoteFirstPartyVersions,
   resolveRemoteFirstPartyInstallLayout,
   resolveRemoteInstalledFirstPartyBinaryPath,
-  sanitizeRemoteFirstPartyPathSegment,
 } from './remoteFirstPartyInstallPath.js';
 
 type RemoteInstallAsset = Readonly<{
@@ -84,14 +84,16 @@ export function buildRemoteSelfDownloadFirstPartyInstallCommand(params: Readonly
   componentId: FirstPartyComponentId;
   channel?: string;
   versionId: string;
-  archive: RemoteInstallAsset;
-  /** Archive already delivered through the admitted install transport. */
-  archivePath?: string;
   archiveCacheDir?: string;
   expectedSha256: string;
+  /** The target selected by the acquisition or probed by the install transport. */
+  os?: 'linux' | 'darwin' | 'win32';
   remoteHomeDir?: string;
   managedGuest?: boolean;
-}>): string {
+}> & (
+  Readonly<{ archive: RemoteInstallAsset; archivePath?: never }>
+  | Readonly<{ archivePath: string; archive?: never }>
+)): string {
   const channel = normalizeChannel(params.channel);
   const layout = resolveRemoteFirstPartyInstallLayout({
     componentId: params.componentId,
@@ -99,7 +101,7 @@ export function buildRemoteSelfDownloadFirstPartyInstallCommand(params: Readonly
     versionId: params.versionId,
     remoteHomeDir: params.remoteHomeDir,
   });
-  const archiveName = sanitizeRemoteFirstPartyPathSegment(params.archive.name);
+  const managedGuestStaged = params.managedGuest === true && params.componentId === 'happier-cli';
   const expectedSha256 = String(params.expectedSha256 ?? '').trim().toLowerCase();
   if (!/^[0-9a-f]{64}$/u.test(expectedSha256)) {
     throw new Error('[native-ssh-bootstrap] expectedSha256 must be a SHA-256 hex digest.');
@@ -109,17 +111,18 @@ export function buildRemoteSelfDownloadFirstPartyInstallCommand(params: Readonly
     'set -eu',
     'require_cmd() { command -v "$1" >/dev/null 2>&1 || { echo "missing required command: $1" >&2; exit 127; }; }',
     'require_cmd tar',
-    ...(params.archivePath ? [] : [REMOTE_DOWNLOAD_FUNCTION]),
+    ...(params.archivePath === undefined ? [REMOTE_DOWNLOAD_FUNCTION] : []),
     REMOTE_SHA256_FILE_FUNCTION,
-    `mkdir -p ${quoteRemotePathWithHomeExpansion(layout.remoteHomeDir)} || exit $?`,
-    `stage="$(mktemp -d ${quoteRemotePathWithHomeExpansion(`${layout.remoteHomeDir}/bootstrap-self-download.XXXXXX`)})" || exit $?`,
-    `cleanup() { ${buildRemoteFirstPartyStagingCleanupCommand('"$stage"')}; }`,
-    'trap cleanup EXIT',
-    ...(params.archivePath ? [`archive_path=${safeBashSingleQuote(params.archivePath)}`] : [
+    ...(managedGuestStaged ? [buildRemoteManagedGuestCliStagingCommand(layout)] : [
+      `mkdir -p ${quoteRemotePathWithHomeExpansion(layout.remoteHomeDir)} || exit $?`,
+      `stage="$(mktemp -d ${quoteRemotePathWithHomeExpansion(`${layout.remoteHomeDir}/bootstrap-self-download.XXXXXX`)})" || exit $?`,
+      `cleanup() { ${buildRemoteFirstPartyStagingCleanupCommand('"$stage"')}; }`,
+      'trap cleanup EXIT',
+    ]),
+    ...(params.archivePath !== undefined ? [`archive_path=${safeBashSingleQuote(params.archivePath)}`] : [
       'archive_path="$stage/archive"',
       `download ${safeBashSingleQuote(params.archive.url)} "$archive_path" || exit $?`,
     ]),
-    `archive_name=${safeBashSingleQuote(archiveName)}`,
     `expected_sha=${safeBashSingleQuote(expectedSha256)}`,
     'actual_sha="$(sha256_file "$archive_path")" || exit $?',
     'if [ "$expected_sha" != "$actual_sha" ]; then echo "checksum verification failed" >&2; exit 1; fi',
@@ -138,6 +141,7 @@ export function buildRemoteSelfDownloadFirstPartyInstallCommand(params: Readonly
     buildRemoteFirstPartyPromotionCommand({
       layout,
       payloadRootExpression: '"$payload_root"',
+      managedGuestStaged: managedGuestStaged && (params.os === 'linux' || params.os === 'darwin'),
       ...(params.componentId === 'happier-cli' || params.componentId === 'happier-daemon'
         ? { cliInstall: { componentId: params.componentId, channel, versionId: params.versionId, managedGuest: params.managedGuest } }
         : {}),
@@ -220,6 +224,7 @@ export async function resolveRemoteSelfDownloadFirstPartyInstallPlan(params: Rea
     versionId: bundle.version,
     archive: bundle.archive,
     expectedSha256,
+    os: params.os,
     managedGuest: params.managedGuest,
     ...(params.remoteHomeDir ? { remoteHomeDir: params.remoteHomeDir } : {}),
   });

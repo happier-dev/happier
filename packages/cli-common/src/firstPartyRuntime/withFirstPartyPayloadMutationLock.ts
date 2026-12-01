@@ -1,6 +1,7 @@
 import { mkdir } from 'node:fs/promises';
 
 import type { FirstPartyInstallLayout } from './installLayout.js';
+import { FIRST_PARTY_MUTATION_LOCK_SUFFIX } from './installLayoutContract.js';
 
 type ProperLockfileRelease = () => Promise<void>;
 type ProperLockfileApi = Readonly<{
@@ -53,7 +54,7 @@ export async function withFirstPartyPayloadMutationLock<T>(params: Readonly<{
   const lockParentDir = 'layout' in params ? params.layout.happyHomeDir : params.lockParentDir;
   return await withProperLockfile({
     target: installRoot,
-    lockfilePath: `${installRoot}.mutation.lock`,
+    lockfilePath: `${installRoot}${FIRST_PARTY_MUTATION_LOCK_SUFFIX}`,
     lockParentDir,
     operation: params.operation,
     onReleaseFailure: params.onReleaseFailure,

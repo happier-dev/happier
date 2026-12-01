@@ -4,6 +4,7 @@ import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRi
 import { doesVersionMatchReleaseRing } from '../update/releaseRingVersion.js';
 import { compareVersions } from '../update/compareVersions.js';
 import { getFirstPartyComponentCatalogEntry } from './componentCatalog.js';
+import { MANAGED_GUEST_CLI_EXACT_VERSION_PATTERN } from './installLayoutContract.js';
 import { resolveFirstPartyReleaseArtifactSource, type FirstPartyReleaseArtifactSource } from './releaseArtifactSource.js';
 
 export type ManagedGuestCliReleaseErrorCode =
@@ -19,9 +20,10 @@ export class ManagedGuestCliReleaseError extends Error {
   }
 }
 
+const EXACT_VERSION = new RegExp(`^${MANAGED_GUEST_CLI_EXACT_VERSION_PATTERN}$`);
+
 function readExactVersionLine(version: string): string | null {
-  const match = /^(\d+)\.(\d+)\.\d+(?:-[0-9A-Za-z.-]+)?$/.exec(version);
-  return match ? `${match[1]}.${match[2]}` : null;
+  return EXACT_VERSION.exec(version)?.[1] ?? null;
 }
 
 function assertReleaseLine(line: string): void {

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, writeFile, chmod, rm, mkdir, readFile, access, readdir, symlink, cp } from 'node:fs/promises';
+import { mkdtemp, writeFile, chmod, rm, mkdir, readFile, access, readdir, symlink, cp, readlink, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -57,7 +57,10 @@ describe('managed guest CLI source supplier', () => {
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     try {
       await mkdir(home);
+      await writeFile(join(fixture.payloadRoot, 'package.json'), JSON.stringify({ name: '@happier-dev/cli', version: '0.3.0' }), { mode: 0o444 });
+      await chmod(fixture.payloadRoot, 0o555);
       await exec('tar', ['-czf', archivePath, '-C', dirname(fixture.payloadRoot), basename(fixture.payloadRoot)]);
+      await chmod(fixture.payloadRoot, 0o755);
       const tools = join(root, 'tools');
       const extraction = join(root, 'extracted');
       const actualTar = (await exec('/bin/sh', ['-c', 'command -v tar'])).stdout.trim();
@@ -69,7 +72,9 @@ describe('managed guest CLI source supplier', () => {
           if (name !== 'curl' && name !== 'wget' && name !== 'tar') await symlink(join('/usr/bin', name), join(tools, name));
         }
       }
-      await writeFile(join(tools, 'tar'), `#!/bin/sh\nprintf extracted > ${safeBashSingleQuote(extraction)}\nexec ${safeBashSingleQuote(actualTar)} "$@"\n`, { mode: 0o755 });
+      await writeFile(join(tools, 'tar'), `#!/bin/sh\nprintf '%s' "$4" > ${safeBashSingleQuote(extraction)}\nexec ${safeBashSingleQuote(actualTar)} "$@"\n`, { mode: 0o755 });
+      const boots = join(root, 'boots');
+      const installBoots = async () => (await readFile(boots, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean);
       archive = new Uint8Array(await readFile(archivePath));
       const sha256 = createHash('sha256').update(archive).digest('hex');
       const address = server.address();
@@ -92,7 +97,7 @@ describe('managed guest CLI source supplier', () => {
           if (transport === 'native') nativeInstallCommands++;
           // A controller-only origin must never become a guest HTTP request.
           expect(command).not.toContain(homeUrl);
-          try { return { status: 0, ...await exec('/bin/sh', ['-c', command], { env: { ...process.env, HOME: home, PATH: noDownloader ? tools : `${tools}:${process.env.PATH}` } }) }; }
+          try { return { status: 0, ...await exec('/bin/sh', ['-c', command], { env: { ...process.env, HOME: home, HAPPIER_TEST_PAYLOAD_INSTALL_BOOTS: boots, PATH: noDownloader ? tools : `${tools}:${process.env.PATH}` } }) }; }
           catch (error) {
             if (!(error instanceof Error) || !('stdout' in error) || !('stderr' in error)) throw error;
             return { status: 1, stdout: String(error.stdout), stderr: String(error.stderr) };
@@ -142,7 +147,16 @@ describe('managed guest CLI source supplier', () => {
         await install;
         expect(await readFile(join(home, '.happier/cli/current.version'), 'utf8')).toBe(`local-${sha256}\n`);
         await exec(join(home, '.happier/cli/current/happier'), []);
-        expect(await readFile(extraction, 'utf8')).toBe('extracted');
+        const installRoot = join(home, '.happier/cli');
+        expect.soft(await installBoots()).toEqual([]);
+        expect.soft(await readFile(extraction, 'utf8')).toMatch(`${installRoot}/bootstrap-`);
+        expect(await readlink(join(installRoot, 'current'))).toBe(`versions/local-${sha256}`);
+        expect(await readlink(join(home, '.happier/bin/happier'))).toBe('../cli/current/happier');
+        expect(await readFile(join(installRoot, 'current/public-release-ring.id'), 'utf8')).toBe('stable\n');
+        expect(await readFile(join(home, '.happier/default-cli-release-channel.json'), 'utf8')).toBe('{"releaseChannel":"stable"}\n');
+        expect((await stat(join(installRoot, 'current/package.json'))).mode & 0o777).toBe(0o644);
+        expect((await stat(join(installRoot, 'current'))).mode & 0o777).toBe(0o755);
+        expect((await readdir(installRoot)).sort()).toEqual(['current', 'current.version', 'versions']);
         if (transport === 'native') {
           // Four text calls for delivery and three for promotion (including retention).
           expect(nativeInstallCommands).toBe(7);
@@ -236,7 +250,7 @@ describe('managed guest CLI source supplier', () => {
     const prepare = (identity: string) => prepareManagedGuestCliBuildInput({ homeUrl: 'https://home.example',
       target: { os: 'linux', arch: 'x64' }, fetchImpl: homeFetch('home-payload').boundary,
       prepareLocalPayload: async () => ({ identity, target: { os: 'linux', arch: 'x64' }, versionId: '0.3.0',
-        archive: { contentsBase64: 'cGF5bG9hZA==', rootDirectory: 'payload' },
+        archive: { contentsBase64: 'cGF5bG9hZA==', sha256: '239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5' },
         ...{ accountToken: 'must-not-enter-image', homeUrl: 'https://private-home.example' } }),
     });
     const first = await prepare('a'.repeat(64));
@@ -288,7 +302,7 @@ describe('managed guest CLI source supplier', () => {
   });
   it('refuses a Home payload for another image target', async () => {
     const local = { identity: 'a'.repeat(64), versionId: '0.3.0', target: { os: 'linux', arch: 'x64' } as const,
-      archive: { contentsBase64: 'cGF5bG9hZA==', rootDirectory: 'payload' } };
+      archive: { contentsBase64: 'cGF5bG9hZA==', sha256: '239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5' } };
     await expect(prepareManagedGuestCliBuildInput({ homeUrl: 'https://home.example', target: { os: 'linux', arch: 'arm64' },
       fetchImpl: homeFetch('home-payload').boundary,
       prepareLocalPayload: async () => local,

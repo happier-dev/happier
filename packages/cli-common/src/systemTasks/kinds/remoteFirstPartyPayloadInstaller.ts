@@ -1,4 +1,5 @@
 import { access, mkdtemp, open, readFile, rm, stat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { constants } from 'node:fs';
 import { basename, join, posix } from 'node:path';
@@ -218,9 +219,10 @@ export async function prepareManagedGuestCliLocalBuildPayload(target: ManagedGue
   const { identity, versionId, payloadRoot } = await readManagedGuestCliLocalBuildPayloadSource(target);
   const archive = await createScpReadyPayloadArchive(payloadRoot, identity);
   try {
+    const bytes = await readFile(join(archive.archiveStageRoot, archive.archiveFileName));
     return { identity, versionId, target, archive: {
-      contentsBase64: (await readFile(join(archive.archiveStageRoot, archive.archiveFileName))).toString('base64'),
-      rootDirectory: archive.extractedPayloadDirName,
+      contentsBase64: bytes.toString('base64'),
+      sha256: createHash('sha256').update(bytes).digest('hex'),
     } };
   } finally { await archive.cleanup(); }
 }

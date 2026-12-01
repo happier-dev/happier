@@ -30,7 +30,7 @@ beforeAll(async () => {
     target: { os: 'linux', arch: 'x64' }, remoteHomeDir: '/opt/happier',
     fetchImpl: async () => Response.json({ capabilities: { guestCli: { source: 'home-payload', line: '0.3', channel: 'stable' } } }),
     prepareLocalPayload: async () => ({ identity: 'a'.repeat(64), versionId: '0.3.0', target: { os: 'linux', arch: 'x64' },
-      archive: { contentsBase64: 'cGF5bG9hZA==', rootDirectory: 'payload' } }),
+      archive: { contentsBase64: 'cGF5bG9hZA==', sha256: '239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5' } }),
   });
   const { provider, schemaVersion, choices } = definition.launch!;
   buildInput = { launch: { provider, schemaVersion, choices }, cli };

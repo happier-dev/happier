@@ -10,7 +10,7 @@ import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { buildRemoteFirstPartyStagingCleanupCommand } from './remoteFirstPartyStagingCleanup.js';
 import { quoteRemotePathWithHomeExpansion, safeBashSingleQuote } from '../../ssh/shellQuote.js';
 import { REMOTE_SHA256_FILE_FUNCTION } from '../../ssh/shellSha256.js';
-import { REMOTE_RELEASE_ARCHITECTURES, buildRemoteFirstPartyPromotionCommand, resolveRemoteFirstPartyInstallLayout, resolveRemoteInstalledFirstPartyBinaryPath } from './remoteFirstPartyInstallPath.js';
+import { REMOTE_RELEASE_ARCHITECTURES, buildRemoteManagedGuestCliInstallRootCommand, resolveRemoteFirstPartyInstallLayout, resolveRemoteInstalledFirstPartyBinaryPath } from './remoteFirstPartyInstallPath.js';
 import { buildRemoteSelfDownloadFirstPartyInstallCommand, executeRemoteSelfDownloadFirstPartyInstallPlan, resolveRemoteSelfDownloadFirstPartyInstallPlan,
   type RemoteSelfDownloadFirstPartyInstallPlan } from './remoteSelfDownloadFirstPartyInstallCommand.js';
 
@@ -105,7 +105,7 @@ export type ManagedGuestCliLocalBuildPayload = Readonly<{
   identity: string;
   versionId: string;
   target: ManagedGuestCliBuildTarget;
-  archive: Readonly<{ contentsBase64: string; rootDirectory: string }>;
+  archive: Readonly<{ contentsBase64: string; sha256: string }>;
 }>;
 
 export type ManagedGuestCliBuildInput = ManagedGuestCliBuildInputV1;
@@ -188,18 +188,13 @@ export async function prepareManagedGuestCliBuildInput(input: Omit<ManagedGuestC
   const { local } = selection;
   const versionId = `local-${local.identity}`;
   const layout = resolveRemoteFirstPartyInstallLayout({ componentId: 'happier-cli', channel, versionId, remoteHomeDir: input.remoteHomeDir });
-  const installScript = [
-    'set -eu',
-    'stage="$(mktemp -d)"',
-    'trap \'rm -rf -- "$stage"\' EXIT',
-    'tar -xf happier-cli-payload.tar.gz -C "$stage"',
-    buildRemoteFirstPartyPromotionCommand({ layout,
-      payloadRootExpression: `"$stage"/${safeBashSingleQuote(local.archive.rootDirectory)}`,
-      cliInstall: { componentId: 'happier-cli', channel, versionId, managedGuest: true },
-    }),
-  ].join('; ');
+  const archivePath = 'happier-cli-payload.tar.gz';
+  const installScript = buildRemoteSelfDownloadFirstPartyInstallCommand({
+    componentId: 'happier-cli', channel, versionId, remoteHomeDir: input.remoteHomeDir,
+    archivePath, expectedSha256: local.archive.sha256, managedGuest: true, os: target.os,
+  });
   return { identity: selection.identity, versionId: selection.versionId, binaryPath: layout.binaryPath,
-    installScript, files: [{ path: 'happier-cli-payload.tar.gz', contentsBase64: local.archive.contentsBase64 }] };
+    installScript, files: [{ path: archivePath, contentsBase64: local.archive.contentsBase64 }] };
 }
 
 /** Consumers with this installer can use the Home's pinned export without a controller. */
@@ -221,9 +216,11 @@ function buildManagedGuestCliPayloadInstallPlan(input: Readonly<{
     versionId, source: 'home-payload', command: buildRemoteSelfDownloadFirstPartyInstallCommand({
       componentId: 'happier-cli', channel: input.channel, versionId, remoteHomeDir: input.remoteHomeDir,
       managedGuest: input.managedGuest ?? true,
-      archive: { name: `happier-${payload.target.os}-${payload.target.arch}.tar.gz`, url: payload.url },
+      os: payload.target.os,
       expectedSha256: payload.sha256,
-      ...(input.archivePath ? { archivePath: input.archivePath } : {}),
+      ...(input.archivePath ? { archivePath: input.archivePath } : {
+        archive: { name: `happier-${payload.target.os}-${payload.target.arch}.tar.gz`, url: payload.url },
+      }),
       ...(input.archiveCacheDir ? { archiveCacheDir: input.archiveCacheDir } : {}),
     }),
   };
@@ -281,10 +278,11 @@ export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
       // is the lookup key. A private hard link pins the checked bytes for this
       // attempt even if another admitted version replaces the slot.
       const archiveCacheDir = input.cacheHomeArchive ? `${layout.installRoot}/bootstrap-archive-cache` : undefined;
-      const stageTemplate = quoteRemotePathWithHomeExpansion(`${layout.remoteHomeDir}/bootstrap-upload.XXXXXXXX`);
+      const uploadRoot = archiveCacheDir ? layout.installRoot : layout.remoteHomeDir;
+      const stageTemplate = quoteRemotePathWithHomeExpansion(`${uploadRoot}/bootstrap-upload.XXXXXXXX`);
       const staged = await input.runRemoteText([
         'set -eu',
-        `mkdir -p ${quoteRemotePathWithHomeExpansion(layout.remoteHomeDir)}`,
+        archiveCacheDir ? buildRemoteManagedGuestCliInstallRootCommand(layout) : `mkdir -p ${quoteRemotePathWithHomeExpansion(uploadRoot)}`,
         `stage="$(mktemp -d ${stageTemplate})"`,
         'printf "%s\\n" "$stage"',
         ...(archiveCacheDir ? [

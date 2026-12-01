@@ -346,8 +346,11 @@ app or controller fetches the admitted Home archive and delivers it over the exi
 native file or SSH transport. A cold Session or workspace target with an admitted
 byte channel streams the gzip archive directly into private staging. Its install
 root retains one compressed archive for digest-verified reuse. The guest verifies
-the admitted SHA-256 before extraction. A new POSIX version consumes its filtered
-staging tree with one same-filesystem rename and changes only noncanonical modes.
+the admitted SHA-256 before extraction under the install root. A fresh POSIX
+managed guest with a finalized CLI payload publishes the version with a
+same-filesystem rename and writes the standard release markers and command links
+without starting the installer CLI. Existing installations and payloads without
+the finalized CLI manifest use `self __install-payload`.
 The guest needs no HTTP downloader and receives no
 controller-local Home URL for installation; its Home profile still consumes the
 existing remote-carrier decision. Copied Add Machine commands for
