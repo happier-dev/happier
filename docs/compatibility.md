@@ -16443,6 +16443,8 @@ A match returns a bodyless 204. A Home that rejects the field with
 Requests that omit a validator get the existing full response on either route.
 Cold starts and retired Account scopes take full censuses. A bodyless match
 confirms the applied Project rows as ready without reopening their content.
+When a temporary connection failure leaves the applied rows in place, the
+next retry uses their validator.
 
 ## Compact revoked Machine census rows (unreleased 0.3)
 

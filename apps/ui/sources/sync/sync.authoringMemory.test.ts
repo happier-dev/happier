@@ -163,6 +163,10 @@ describe('Sync authoring-memory runtime', () => {
                 expect(JSON.parse(String(init?.body))).toMatchObject({ validator });
                 return pendingRows.promise;
             }
+            if (path === '/v1/account/project-rows/list' && rowStatus === 204) {
+                expect(JSON.parse(String(init?.body))).toMatchObject({ validator });
+                return new Response(null, { status: 204 });
+            }
             if (path === '/v1/account/project-rows/list') return rowStatus === 200
                 ? Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: [ref] }), { headers: { ETag: validator } })
                 : Response.json({}, { status: rowStatus });
@@ -198,8 +202,9 @@ describe('Sync authoring-memory runtime', () => {
         expect(rowReads()).toBe(readsBeforeRecency);
         expect(storage.getState().projectAccountRows).toMatchObject({ status: 'error', coverage: 'complete', lastReadyAtMs: 1_500 });
         clock.mockReturnValue(4_000);
-        rowStatus = 200;
+        rowStatus = 204;
         await sync.refreshProjectAccountRows();
+        expect(rowReads()).toBe(readsBeforeRecency + 1);
         expect(storage.getState().projectAccountRows).toMatchObject({ status: 'ready', coverage: 'complete', lastReadyAtMs: 4_000,
             workspaceRefs: [{ ...ref, lastOpenedAtMs: 42 }] });
         rowStatus = 401;

@@ -18,6 +18,7 @@ import type { ProjectAccountRowsSnapshot, ProjectAccountRowsMaterialization } fr
 import { NO_PINNED_ENVIRONMENTS } from '@/sync/domains/workspaces/projectAccountRows';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { isTransientConnectivityError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { ProjectSessionDefaultsV1Schema, type ProjectSessionDefaultsV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsV1';
 
 export type ProjectAccountRowsTransport = Readonly<{
@@ -142,7 +143,9 @@ export function createProjectAccountRowsSync(options: Readonly<{
         refreshInFlight = task;
         try { return await task; }
         catch (error: unknown) {
-            censusValidator = undefined;
+            // A transient read leaves the same admitted census in place. Its validator
+            // stays usable until a successful replacement or authoritative failure.
+            if (!isTransientConnectivityError(error)) censusValidator = undefined;
             notifyMaterialization(error);
             if (options.isCurrent()) options.onRefreshFailure?.(error);
             throw error;
