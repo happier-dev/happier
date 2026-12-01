@@ -47,6 +47,7 @@ export type NativeUsageCollectorDependencies = Readonly<{
         changedFiles?: readonly string[]): Promise<AgentExternalSessionsResult<AgentExternalSessionsReadAccountingResult>>;
     subscribeSource(source: NativeUsageCaptureSource, onChange: (changedNativeSessionIds?: readonly string[]) => void, signal: AbortSignal): Promise<{
         readonly retirementSignal?: AbortSignal;
+        readonly readAccounting?: NativeUsageCollectorDependencies['readAccounting'];
         readObservation?(): Readonly<{ changedFiles?: readonly string[] }>;
         dispose(): void | Promise<void>;
     }>;
@@ -297,7 +298,8 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             // Failed source reads leave the retained cursor uncertain; the next
             // admitted invalidation reconciles it rather than skipping evidence.
             const uncertain = source.error && !isNativeIngestError(source.error) && source.error !== 'native_project_identity_unavailable';
-            const result = await input.readAccounting(source, life.controller.signal,
+            const readAccounting = life.subscription?.readAccounting ?? input.readAccounting;
+            const result = await readAccounting(source, life.controller.signal,
                 uncertain ? undefined : changedNativeSessionIds, uncertain ? undefined : observedFiles);
             // A continuation or replacement replay resumes the whole frontier.
             observedFiles = undefined;

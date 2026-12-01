@@ -2,7 +2,13 @@ import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from '@happie
 import { getResolvedContributionRegistry, getResolvedContributionRegistryForPlugin } from '@/plugins/projection/registry/builtIn/snapshot';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
+
+function readAdmittedContributions(): ResolvedContributionRegistry | undefined {
+  const activeRegistry = pluginReloadController.getState().activeRegistry;
+  if (activeRegistry && pluginReloadController.isRuntimeRegistryCurrent(activeRegistry)) {
+    return activeRegistry.contributes;
+  }
+}
 
 /**
  * The one active-first reader for the current contribution registry.
@@ -16,11 +22,8 @@ import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/run
  * and a retained active registry can outlive its generation.
  */
 export function readCurrentContributionRegistry(pluginId?: string): ResolvedContributionRegistry {
-  const activeRegistry = pluginReloadController.getState().activeRegistry;
-  if (activeRegistry && pluginReloadController.isRuntimeRegistryCurrent(activeRegistry)) {
-    return activeRegistry.contributes;
-  }
-  return pluginId === undefined ? getResolvedContributionRegistry() : getResolvedContributionRegistryForPlugin(pluginId);
+  return readAdmittedContributions()
+    ?? (pluginId === undefined ? getResolvedContributionRegistry() : getResolvedContributionRegistryForPlugin(pluginId));
 }
 
 /**
@@ -44,8 +47,5 @@ export function readAgentCatalogSnapshot(selection?: Readonly<{ agentId: string 
 
 /** Read the daemon's admitted catalog for a new request. */
 export async function readAdmittedAgentCatalogSnapshotForRequest(): Promise<ResolvedContributionRegistry | undefined> {
-  const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
-  try {
-    return lease?.registry.contributes;
-  } finally { await lease?.release(); }
+  return readAdmittedContributions();
 }

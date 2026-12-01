@@ -390,6 +390,7 @@ describe('native usage daemon lifetime', () => {
         });
         let settledWakes = 0;
         let runtime: ReturnType<typeof createNativeUsageDaemonRuntime> | undefined;
+        const acquireRegistry = vi.spyOn(pluginReloadController, 'tryAcquireRuntimeRegistry');
         try {
             const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
             const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
@@ -432,11 +433,13 @@ describe('native usage daemon lifetime', () => {
                 expect.objectContaining({ consent: 'enabled', pendingCount: 1, asOfMs: 1767225601000 }),
             ]));
             await appendInference('after-reload', 1767225602000);
+            const leasesBeforeFileChange = acquireRegistry.mock.calls.length;
             watches[1].onChange(sessionFile);
             await vi.waitFor(async () => expect(await runtime!.owner.service.get(selected.sourceId)).toEqual([
                 expect.objectContaining({ consent: 'enabled', pendingCount: 2, asOfMs: 1767225602000 }),
             ]));
             await runtime.flushPending();
+            expect(acquireRegistry.mock.calls.length - leasesBeforeFileChange).toBe(0);
             ingestAvailable = true;
             readCredentials.mockClear();
             const wakesBefore = settledWakes;
@@ -453,7 +456,7 @@ describe('native usage daemon lifetime', () => {
             expect(publishedBearers).toHaveLength(2);
         } finally {
             await runtime?.dispose(); await observation.dispose(); await replacement?.dispose(); await admitted.dispose();
-            profileRead.mockRestore(); featuresRead.mockRestore(); ingest.mockRestore();
+            profileRead.mockRestore(); featuresRead.mockRestore(); ingest.mockRestore(); acquireRegistry.mockRestore();
             resetActiveAccountSettingsSnapshotForTests(); await rm(directory, { recursive: true, force: true });
         }
     });

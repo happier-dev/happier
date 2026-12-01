@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { readAdmittedAgentCatalogSnapshotForRequest } from '@/agent/catalog/snapshot';
 
 import {
     acquireAuthoritativePluginRuntimeRegistryLease,
@@ -41,6 +43,25 @@ describe('acquireAuthoritativePluginRuntimeRegistryLease', () => {
         vi.doUnmock('./singleton');
         vi.resetModules();
         vi.restoreAllMocks();
+    });
+
+    it('serves repeated admitted declaration reads without retaining the executable registry', async () => {
+        const { pluginReloadController } = await import('./singleton');
+        const acquire = vi.spyOn(pluginReloadController, 'tryAcquireRuntimeRegistry');
+        await expect(readAdmittedAgentCatalogSnapshotForRequest()).resolves.toBeUndefined();
+        const first = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
+        let next: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+        try {
+            await expect(readAdmittedAgentCatalogSnapshotForRequest()).resolves.toBe(first.registry.contributes);
+            next = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
+            await expect(readAdmittedAgentCatalogSnapshotForRequest()).resolves.toBe(next.registry.contributes);
+        } finally {
+            await next?.dispose();
+            await first.dispose();
+            await pluginReloadController.shutdown();
+        }
+        await expect(readAdmittedAgentCatalogSnapshotForRequest()).resolves.toBeUndefined();
+        expect(acquire).toHaveBeenCalledTimes(0);
     });
 
     it('delegates to the controller runtime lease when an active registry exists', async () => {

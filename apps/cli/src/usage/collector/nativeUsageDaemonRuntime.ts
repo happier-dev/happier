@@ -19,7 +19,7 @@ import type { StoredCredentials } from '@/persistence';
 import type { createExternalSessionObservationDaemonProjection } from '@/api/session/external/leases/createExternalSessionObservationDaemonProjection';
 import { createUsageObservationPublisher } from '../createUsageObservationPublisher';
 import { createNativeUsageCaptureStore, type NativeUsageCaptureAuthority, type NativeUsageCaptureSource } from './nativeUsageCaptureState';
-import { createNativeUsageCollector } from './nativeUsageCollector';
+import { createNativeUsageCollector, type NativeUsageCollectorDependencies } from './nativeUsageCollector';
 import { discoverNativeUsageSourceMetadata, resolveNativeUsageSourceMetadata, type NativeUsageSourceBoundary } from './nativeUsageSourceDiscovery';
 import { logger } from '@/ui/logger';
 import { lookupClaimedExternalSessionIdentities } from '@/api/session/external/linking/externalSessionIdentity';
@@ -74,14 +74,33 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
         const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
         if (!lease) return null;
         try {
+            const registryGeneration = pluginReloadController.getState().generation;
             const agents = lease.registry.contributes.agents;
             // Restored consent resumes through this boundary without a discovery request.
             sourceAgents = agents;
             const agentId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(agents), agent);
             if (!agentId) return null;
             const boundary = await resolveBoundary(lease.registry, agentId);
-            return boundary ? { agents, agentId, boundary } : null;
+            return boundary ? { agents, agentId, boundary, registryGeneration } : null;
         } finally { await lease.release(); }
+    };
+    const readAccounting = async (
+        source: NativeUsageCaptureSource,
+        signal: AbortSignal,
+        changedNativeSessionIds?: readonly string[],
+        changedFiles?: readonly string[],
+        subscribed?: NonNullable<Awaited<ReturnType<typeof acquireBoundary>>>,
+    ): ReturnType<NativeUsageCollectorDependencies['readAccounting']> => {
+        if (signal.aborted || lifetime.signal.aborted) return { ok: false, code: 'unavailable' };
+        const current = subscribed && pluginReloadController.getState();
+        const acquired = subscribed && current?.activeRegistry && current.generation === subscribed.registryGeneration
+            && subscribed.boundary.isCurrent() && !subscribed.boundary.retirementSignal.aborted
+            ? subscribed : await acquireBoundary(source.agent);
+        if (!acquired) return { ok: false, code: 'unavailable' };
+        return await readNativeUsageAccountingAtAdmission({ ...acquired, source: source.source, cursor: source.cursor,
+            changedNativeSessionIds, changedFiles,
+            admittedSourceKey: source.sourceKey, activeServerDir: input.activeServerDir,
+            signal: AbortSignal.any([signal, lifetime.signal]) });
     };
     const metadata = async (source: NativeUsageCaptureSource, signal: AbortSignal, admittedSourceKey?: string) => {
         if (signal.aborted || lifetime.signal.aborted) return null;
@@ -149,17 +168,10 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
             if (!resolved) throw new Error('usage_source_root_invalid');
             return { ...resolved.descriptor, rootKind: root === null ? 'default' as const : 'override' as const };
         },
-        readAccounting: async (source, signal, changedNativeSessionIds, changedFiles) => {
-            if (signal.aborted || lifetime.signal.aborted) return { ok: false, code: 'unavailable' };
-            const acquired = await acquireBoundary(source.agent);
-            if (!acquired) return { ok: false, code: 'unavailable' };
-            return await readNativeUsageAccountingAtAdmission({ ...acquired, source: source.source, cursor: source.cursor,
-                changedNativeSessionIds, changedFiles,
-                admittedSourceKey: source.sourceKey, activeServerDir: input.activeServerDir,
-                signal: AbortSignal.any([signal, lifetime.signal]) });
-        },
+        readAccounting,
         subscribeSource: async (source, onChange, signal) => {
             let demand: Awaited<ReturnType<NativeUsageDaemonRuntimeInput['observation']['registerAccountingSource']>> | null = null;
+            let subscribed: NonNullable<Awaited<ReturnType<typeof acquireBoundary>>> | undefined;
             let disposed = false;
             let refreshDemand: Promise<void> | null = null;
             let refreshRequested = false;
@@ -185,6 +197,8 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
                 if (disposed || signal.aborted || lifetime.signal.aborted) { await next.dispose(); return; }
                 const previous = demand;
                 demand = next;
+                const { agents, agentId, boundary, registryGeneration } = resolved;
+                subscribed = { agents, agentId, boundary, registryGeneration };
                 await previous?.dispose();
                 return resolved.boundary.retirementSignal;
             };
@@ -207,6 +221,8 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
             const retirementSignal = await bind();
             return {
                 retirementSignal,
+                readAccounting: (source, signal, changedNativeSessionIds, changedFiles) =>
+                    readAccounting(source, signal, changedNativeSessionIds, changedFiles, subscribed),
                 readObservation: () => demand?.readObservation() ?? {},
                 async dispose() { disposed = true; await refreshDemand?.catch(() => {}); await demand?.dispose(); },
             };

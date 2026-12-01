@@ -278,7 +278,8 @@ import {
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { startDaemonExternalSessionIdentityBackfill } from './startup/externalSessionIdentityBackfill';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
+import { acquireAuthoritativePluginRuntimeRegistryLease, PluginDaemonRuntimeUnavailableError } from '@/plugins/runtime/reload/runtimeLease';
+import { readAdmittedAgentCatalogSnapshotForRequest } from '@/agent/catalog/snapshot';
 import { resolveLegacyPluginGenerationRoot } from '@/plugins/store/pathLayout';
 import type { DaemonPluginChangeOwner } from '@/plugins/daemon/changeService';
 import { createDaemonPluginRuntimeOwner, createDaemonPluginTransferRpcResolver } from '@/plugins/daemon/runtimeOwner';
@@ -3741,13 +3742,10 @@ export async function startDaemon(
         return [];
       });
     const resolveConnectedAccountUsageIdentity: NonNullable<Parameters<typeof startDaemonRuntimeBootstrap>[0]['resolveConnectedAccountUsageIdentity']> = async (service) => {
-        const lease = await acquireAuthoritativePluginRuntimeRegistryLease({
-          happyHomeDir: configuration.happyHomeDir, controller: pluginReloadController,
-        });
-        try {
-          return lease.registry.contributes.connectedAccountDescriptorsById
+        const contributes = await readAdmittedAgentCatalogSnapshotForRequest();
+        if (!contributes) throw new PluginDaemonRuntimeUnavailableError();
+        return contributes.connectedAccountDescriptorsById
             .get(buildQualifiedPluginContributionKey(service))?.definition.usageIdentity ?? null;
-        } finally { await lease.release(); }
     };
     const nativeAccountRefresh = await captureNativePublicProfileRefresh({
         credentials, serverId: configuration.activeServerId, get serverHttpBaseUrl() { return readDaemonHomeServerHttpBaseUrl(); },
