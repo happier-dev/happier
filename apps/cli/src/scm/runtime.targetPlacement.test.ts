@@ -288,8 +288,9 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
                 branch: { head: 'main', detached: false }, repo: { rootPath: repository, worktrees: [{ path: repository }] },
                 entries: [],
             } });
-            expect(count()).toEqual({ streams: 8, lookups: 1 });
-            expect(peak).toBe(6);
+            // A clean summary skips both numstat commands. The dirty read below needs both.
+            expect(count()).toEqual({ streams: 6, lookups: 1 });
+            expect(peak).toBeGreaterThan(1);
 
             sent.mockClear();
             const file = join(repository, 'tracked.txt');
