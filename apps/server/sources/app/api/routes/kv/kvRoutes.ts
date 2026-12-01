@@ -6,7 +6,7 @@ import { sendTransactionUnavailable } from '@/app/api/utils/sendTransactionUnava
 import { Fastify } from "../../types";
 import { kvGet } from "@/app/kv/kvGet";
 import { kvList } from "@/app/kv/kvList";
-import { kvBulkGet } from "@/app/kv/kvBulkGet";
+import { ACCOUNT_KV_BULK_READ_MAX, kvBulkGet } from "@/app/kv/kvBulkGet";
 import { kvMutate, KvMutationRequestSchema } from "@/app/kv/kvMutate";
 import {
     enforceCurrentAccountStoredContentCompatibilityForHttpRequest,
@@ -172,7 +172,7 @@ export function kvRoutes(app: Fastify) {
         preHandler: app.authenticate,
         schema: {
             body: z.object({
-                keys: z.array(z.string()).check(z.minLength(1), z.maxLength(100))
+                keys: z.array(z.string()).check(z.minLength(1), z.maxLength(ACCOUNT_KV_BULK_READ_MAX))
             }),
             response: {
                 200: z.object({

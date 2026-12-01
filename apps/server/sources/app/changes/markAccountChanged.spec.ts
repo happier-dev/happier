@@ -375,22 +375,14 @@ describe("markAccountChanged", () => {
         });
     });
 
-    it("keeps a retained full Collection reread broad in the Prisma fallback", async () => {
+    it("preserves the prior Collection cursor for replay in the Prisma fallback", async () => {
         process.env.HAPPIER_DB_PROVIDER = "sqlite";
-        const existingHint = {
-            pluginDomain: "dataCollection",
-            pluginId: "example.tasks",
-            collectionId: "tasks",
-            contractDigest: "a".repeat(43),
-            revision: 4,
-            full: true,
-        };
         const tx: any = {
             account: {
                 update: vi.fn().mockResolvedValue({ seq: 7 }),
             },
             accountChange: {
-                findUnique: vi.fn().mockResolvedValue({ hint: existingHint }),
+                findUnique: vi.fn().mockResolvedValue({ cursor: 6 }),
                 upsert: vi.fn().mockResolvedValue({ hint: null }),
             },
         };
@@ -417,7 +409,7 @@ describe("markAccountChanged", () => {
                     entityId: "pluginDomain/example.tasks/data-collection/tasks",
                 },
             },
-            select: { hint: true, cursor: true },
+            select: { cursor: true },
         });
         expect(tx.accountChange.upsert).toHaveBeenCalledWith(expect.objectContaining({
             create: expect.objectContaining({
@@ -427,7 +419,8 @@ describe("markAccountChanged", () => {
                     collectionId: "tasks",
                     contractDigest: "b".repeat(43),
                     revision: 5,
-                    full: true,
+                    rowIds: ["task-1"],
+                    previousCollectionCursor: 6,
                 },
             }),
             update: expect.objectContaining({
@@ -437,7 +430,8 @@ describe("markAccountChanged", () => {
                     collectionId: "tasks",
                     contractDigest: "b".repeat(43),
                     revision: 5,
-                    full: true,
+                    rowIds: ["task-1"],
+                    previousCollectionCursor: 6,
                 },
             }),
         }));

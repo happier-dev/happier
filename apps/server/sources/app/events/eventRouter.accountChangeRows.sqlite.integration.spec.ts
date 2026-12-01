@@ -161,7 +161,7 @@ describe('Account wake with per-socket authorized change rows (SQLite)', () => {
         const address = http.address();
         if (!address || typeof address === 'string') throw new Error('Missing test address');
         eventRouter.setIo(io);
-        const open = (machineId: string, evidence: unknown[], kinds = ['session', 'share', 'account']) => connect(`http://127.0.0.1:${address.port}`, {
+        const open = (machineId: string, evidence: unknown[], kinds = ['session', 'share', 'account', 'pluginDomain']) => connect(`http://127.0.0.1:${address.port}`, {
             path: '/v1/updates', transports: ['websocket'], reconnection: false,
             auth: { test: { machineId, evidence },
                 accountStoredContentCompatibility: { v: 1, protocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION_PROTOCOL_VERSION },
@@ -237,6 +237,29 @@ describe('Account wake with per-socket authorized change rows (SQLite)', () => {
             expect.soft(received.get(automationOnly)).toHaveLength(1);
             expect.soft(received.get(automationOnly)?.at(-1)?.body.rows).toEqual({ after: 0,
                 v: 1, page: caughtUp.status === 'ok' ? caughtUp.page : undefined });
+
+            const collection = { pluginDomain: 'dataCollection', pluginId: 'example.contract',
+                collectionId: 'channel-state', contractDigest: 'a'.repeat(43) } as const;
+            const publishCollection = (tx: Parameters<typeof markAccountChanged>[0], hint: unknown) =>
+                markAccountChanged(tx, { accountId: account.id, kind: 'pluginDomain',
+                    entityId: buildPluginDomainAccountChangeEntityId(hint), hint });
+            const full = { ...collection, revision: 1, full: true };
+            const first = { ...collection, revision: 2, rowIds: ['first'] };
+            const second = { ...collection, revision: 3, rowIds: ['second'] };
+            await inTx(async tx => {
+                await publishCollection(tx, full);
+                await publishCollection(tx, first);
+            });
+            await vi.waitFor(() => clients.forEach(client => expect(received.get(client)).toHaveLength(WAKES + 1)));
+            const repaired = received.get(clients[0]!)!.at(-1)!.body.rows!;
+            expect(repaired.page.changes.map(row => row.hint)).toEqual([{ ...full, revision: 2 }]);
+            await inTx(tx => publishCollection(tx, second));
+            await vi.waitFor(() => clients.forEach(client => expect(received.get(client)).toHaveLength(WAKES + 2)));
+            for (const client of clients) {
+                const exact = received.get(client)!.at(-1)!.body.rows!;
+                expect(exact.after).toBe(repaired.page.nextCursor);
+                expect(exact.page.changes.map(row => row.hint)).toEqual([second]);
+            }
         } finally {
             stop();
             broadcasts.mockRestore();

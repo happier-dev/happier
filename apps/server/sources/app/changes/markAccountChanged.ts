@@ -6,7 +6,6 @@ import { eventRouter } from "@/app/events/connectionEventRouter";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { ChangeKindSchema, readAccountSettingsVersionChangeV1, readArtifactKindsV1, readArtifactKindsChangeHintV1, readWorkflowRunChangeHintV1, sessionChangeAffectsTeamSharedResourcesV1, type ChangeKind } from '@happier-dev/protocol/changes';
 import { PluginDomainChangeHintSchema, buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
-import { AccountKvChangeHintV1Schema } from '@happier-dev/protocol/changes/accountKv';
 import { mergeReviewCommentChangesHintV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { DISCUSSION_CHANGE_HINT_V1, readDiscussionChangeHintV1, type DiscussionChangeHintV1 } from '@happier-dev/protocol/discussions';
 import { isSessionSystemRecordUnchangedHintV1, readSessionSystemRecordChangeV1, type SessionSystemRecordInvalidationV1 } from '@happier-dev/protocol/sessions/board/changeHint';
@@ -16,6 +15,7 @@ import { coalesceSessionProjectionChangeHintInTx, retainSessionSourceChangeHint,
 import { acquireAccountSessionOwnerMetadataFencesInTx, acquireAccountSessionOwnerMetadataPublicationFencesInTx, type AccountAdmissionIntent } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { logger } from '@/utils/logging/log';
 import { summarizeAccountChangeRowsForLog } from './accountChangeDiagnostic';
+import { coalesceAccountKvChangeHintInTx, compactAccountKvChangeHint } from './accountKvChangeHint';
 import type { AccountChangeRowFacts } from './readAccountChangesPage';
 
 /** An allocation intent, resolved only by the transaction's publication phase. */
@@ -143,36 +143,6 @@ export async function flushAccountChangesInTx(tx: Tx): Promise<void> {
     state.phase = 'complete';
 }
 
-function preserveCollectionFullHint(existingHint: unknown, nextHint: unknown): unknown {
-    const existing = PluginDomainChangeHintSchema.safeParse(existingHint);
-    const next = PluginDomainChangeHintSchema.safeParse(nextHint);
-    if (
-        !existing.success
-        || !next.success
-        || existing.data.pluginDomain !== "dataCollection"
-        || next.data.pluginDomain !== "dataCollection"
-        || !("full" in existing.data && existing.data.full === true)
-        || ("full" in next.data && next.data.full === true)
-        || existing.data.pluginId !== next.data.pluginId
-        || existing.data.collectionId !== next.data.collectionId
-    ) {
-        return nextHint;
-    }
-
-    // AccountChange coalesces one plugin/collection entity across every
-    // compatible retained Collection contract. An exact successor cannot
-    // narrow a pending full reread, but its newer digest/revision remains the
-    // most current diagnostic fact for the qualified collection.
-    return {
-        pluginDomain: "dataCollection" as const,
-        pluginId: next.data.pluginId,
-        collectionId: next.data.collectionId,
-        contractDigest: next.data.contractDigest,
-        revision: next.data.revision,
-        full: true as const,
-    };
-}
-
 async function coalesceDiscussionChangeHintInTx(
     tx: Tx, accountId: string, entityId: string, hint: unknown,
 ): Promise<DiscussionChangeHintV1> {
@@ -209,49 +179,6 @@ async function coalesceDiscussionChangeHintInTx(
         ...(settingsChangedAt === undefined ? {} : { settingsChangedAt }),
         ...(messageChanges ? { messageChanges } : {}),
     };
-}
-
-function compactHint(_kind: ChangeKind, hint: unknown): unknown {
-    if (!hint || typeof hint !== "object" || Array.isArray(hint)) {
-        return hint;
-    }
-
-    const record = hint as Record<string, unknown>;
-
-    // Keep `keys` hints small (primarily used by KV/todos). If the hint is too large, degrade to
-    // a "full refresh" hint to avoid bloating the DB row.
-    const keys = record.keys;
-    if (Array.isArray(keys)) {
-        const cleaned = keys
-            .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
-            .slice(0, 200);
-
-        // If we had to drop anything, force a full refresh rather than risking partial catch-up.
-        if (cleaned.length !== keys.length) {
-            return { full: true };
-        }
-
-        return { ...record, keys: cleaned };
-    }
-
-    // For unknown hint shapes, keep as-is. The write paths should keep hints small.
-    return hint;
-}
-
-async function coalesceAccountKvChangeHintInTx(tx: Tx, accountId: string, entityId: string, hint: unknown): Promise<unknown> {
-    const next = AccountKvChangeHintV1Schema.safeParse(hint);
-    if (!next.success) return hint;
-    // Publication holds the Account writer fence. The retained row must name
-    // every changed key a reader may not have consumed yet, just as full hints
-    // must stay broad. Reuse the existing hint compaction budget for the union.
-    const current = await tx.accountChange.findUnique({
-        where: { accountId_kind_entityId: { accountId, kind: 'kv', entityId } },
-        select: { hint: true },
-    });
-    if (!current) return next.data;
-    const previous = AccountKvChangeHintV1Schema.safeParse(current.hint);
-    if (!previous.success || 'full' in previous.data || 'full' in next.data) return { full: true };
-    return compactHint('kv', { keys: [...new Set([...previous.data.keys, ...next.data.keys])] });
 }
 
 function scheduleAccountChangeWake(
@@ -560,7 +487,7 @@ export async function markAccountProjectionChanges(
     recipientsByEntity: ReadonlyMap<string, readonly string[]>,
     hint?: unknown,
 ): Promise<AccountChangePublication[]> {
-    const capturedHint = hint === undefined ? undefined : structuredClone(compactHint(kind, hint));
+    const capturedHint = hint === undefined ? undefined : structuredClone(hint);
     const recipients = new Map([...recipientsByEntity].map(([entityId, accountIds]) =>
         [entityId, [...new Set(accountIds)].sort()] as const));
     const accountIds = [...new Set([...recipients.values()].flat())].sort();
@@ -790,7 +717,7 @@ export async function markAccountChanged(tx: Tx, params: MarkAccountChangedParam
         ...(params.wakeEntityId ? { wakeEntityId: params.wakeEntityId } : {}),
         ...(params.currentViewSessionId ? { currentViewSessionId: params.currentViewSessionId } : {}),
         ...(params.sessionRowWrittenInTx && kind === "session" ? { sessionRowWrittenInTx: true as const } : {}),
-        ...(params.hint === undefined ? {} : { hint: structuredClone(compactHint(kind, params.hint)) }),
+        ...(params.hint === undefined ? {} : { hint: structuredClone(kind === 'kv' ? compactAccountKvChangeHint(params.hint) : params.hint) }),
         ...(params.accountEncryptionTransitionActivation ? {
             accountEncryptionTransitionActivation: structuredClone(params.accountEncryptionTransitionActivation),
         } : {}),
@@ -834,7 +761,7 @@ async function publishAccountChanged(
     }
     const hint = pluginDomainHint?.success
         ? pluginDomainHint.data
-        : compactHint(kind, params.hint);
+        : params.hint;
 
     const wakeEntityIds = params.wakeEntityId ? [entityId, params.wakeEntityId] : [entityId];
     const now = new Date();
@@ -909,21 +836,10 @@ async function publishAccountChanged(
                     WHEN EXCLUDED."hint"->>'pluginDomain' = 'dataCollection'
                         AND jsonb_typeof(EXCLUDED."hint"->'indexChanges') = 'object'
                     THEN jsonb_set(EXCLUDED."hint", '{indexChanges,previousCursor}', to_jsonb("AccountChange"."cursor"))
-                    WHEN
-                        "AccountChange"."hint"->>'pluginDomain' = 'dataCollection'
-                        AND "AccountChange"."hint"->>'full' = 'true'
-                        AND "AccountChange"."hint"->>'pluginId' = EXCLUDED."hint"->>'pluginId'
-                        AND "AccountChange"."hint"->>'collectionId' = EXCLUDED."hint"->>'collectionId'
+                    WHEN EXCLUDED."kind" = 'pluginDomain'
                         AND EXCLUDED."hint"->>'pluginDomain' = 'dataCollection'
-                        AND COALESCE(EXCLUDED."hint"->>'full', 'false') <> 'true'
-                    THEN jsonb_build_object(
-                        'pluginDomain', 'dataCollection',
-                        'pluginId', EXCLUDED."hint"->'pluginId',
-                        'collectionId', EXCLUDED."hint"->'collectionId',
-                        'contractDigest', EXCLUDED."hint"->'contractDigest',
-                        'revision', EXCLUDED."hint"->'revision',
-                        'full', true
-                    )
+                        AND EXCLUDED."hint" ? 'rowIds'
+                    THEN EXCLUDED."hint" || jsonb_build_object('previousCollectionCursor', "AccountChange"."cursor")
                     ELSE EXCLUDED."hint"
                 END,
                 "sessionId" = EXCLUDED."sessionId",
@@ -1011,11 +927,9 @@ async function publishAccountChanged(
     const cursor = next.seq;
 
     // The Account update above is the shared per-Account writer fence for the
-    // Prisma providers. Read the coalesced row only after it, so a later
-    // exact Collection write cannot observe and overwrite a stale full scope.
-    const parsedCollectionHint = kind === 'pluginDomain' ? PluginDomainChangeHintSchema.safeParse(hint) : undefined;
-    const collectionHint = parsedCollectionHint?.success && parsedCollectionHint.data.pluginDomain === 'dataCollection'
-        ? parsedCollectionHint.data : undefined;
+    // Prisma providers. Use the actual predecessor covered by that fence.
+    const collectionHint = pluginDomainHint?.success && pluginDomainHint.data.pluginDomain === 'dataCollection'
+        ? pluginDomainHint.data : undefined;
     const current = collectionHint && !('full' in collectionHint)
         ? await tx.accountChange.findUnique({
             where: {
@@ -1025,11 +939,13 @@ async function publishAccountChanged(
                     entityId,
                 },
             },
-            select: { hint: true, cursor: true },
+            select: { cursor: true },
         })
         : null;
-    const preciseCollectionHint = collectionHint && 'indexChanges' in collectionHint && collectionHint.indexChanges
-        ? { ...collectionHint, indexChanges: { ...collectionHint.indexChanges, previousCursor: current?.cursor ?? 0 } }
+    const preciseCollectionHint = collectionHint && 'rowIds' in collectionHint
+        ? collectionHint.indexChanges
+            ? { ...collectionHint, indexChanges: { ...collectionHint.indexChanges, previousCursor: current?.cursor ?? 0 } }
+            : current ? { ...collectionHint, previousCollectionCursor: current.cursor } : collectionHint
         : undefined;
     const persistedHint = kind === 'artifact'
         ? await coalesceArtifactChangeHintInTx(tx, accountId, entityId, hint, artifactKinds)
@@ -1037,7 +953,7 @@ async function publishAccountChanged(
         ? await coalesceDiscussionChangeHintInTx(tx, accountId, entityId, hint)
         : kind === 'session' ? await coalesceSessionProjectionChangeHintInTx(tx, accountId, entityId, hint, cursor)
         : kind === 'kv' ? await coalesceAccountKvChangeHintInTx(tx, accountId, entityId, hint)
-        : preciseCollectionHint ?? (current ? preserveCollectionFullHint(current.hint, hint) : hint);
+        : preciseCollectionHint ?? hint;
 
     const stored = await tx.accountChange.upsert({
         where: {

@@ -785,7 +785,7 @@ class EventRouter {
                             ? await read(tx => readAccountChangeRowsSessionAccess(tx, delivery.accountId, group.visibleRows,
                                 () => readSessionAccessAuthenticationFromSocket(group.socket)))
                             : [];
-                    pages.set(group, projectAccountChangesPage({ visibleRows: group.visibleRows, nextCursor, full,
+                    pages.set(group, projectAccountChangesPage({ visibleRows: group.visibleRows, after: beforeWake, nextCursor, full,
                         pendingRunIdsBySessionId, sessionAccessResolutions }));
                 }
             };

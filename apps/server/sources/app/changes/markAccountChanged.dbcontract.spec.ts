@@ -931,7 +931,7 @@ describe("AccountChange coalescing database contract", () => {
             indexChanges: { ...precise.indexChanges, previousCursor: first.resolveCursor() } } });
     });
 
-    it(`keeps a retained Collection full hint broad across a later exact hint on ${provider}`, async () => {
+    it(`stores the cursor of a replaced Collection full hint with the exact successor on ${provider}`, async () => {
         const account = await db.account.create({
             data: { publicKey: `${publicKeyPrefix}${randomUUID()}` },
             select: { id: true },
@@ -990,12 +990,13 @@ describe("AccountChange coalescing database contract", () => {
                 collectionId,
                 contractDigest: "b".repeat(43),
                 revision: 5,
-                full: true,
+                rowIds: ["task-1"],
+                previousCollectionCursor: fullCursor,
             },
         });
     });
 
-    it(`coalesces queued Collection hints without narrowing a full reread on ${provider}`, async () => {
+    it(`coalesces queued Collection hints with the actual predecessor on ${provider}`, async () => {
         const account = await db.account.create({
             data: { publicKey: `${publicKeyPrefix}${randomUUID()}` }, select: { id: true },
         });
@@ -1021,7 +1022,7 @@ describe("AccountChange coalescing database contract", () => {
             select: { entityId: true, cursor: true, hint: true } })).resolves.toEqual([{
             entityId, cursor: exact.resolveCursor(),
             hint: { pluginDomain: "dataCollection", pluginId, collectionId,
-                contractDigest: "b".repeat(43), revision: 5, full: true },
+                contractDigest: "b".repeat(43), revision: 5, rowIds: ["task-1"], previousCollectionCursor: full.resolveCursor() },
         }]);
     });
 
@@ -1036,7 +1037,7 @@ describe("AccountChange coalescing database contract", () => {
         const exactEntityId = `pluginDomain/${pluginId}/data-collection/${exactCollectionId}`;
         const fullEntityId = `pluginDomain/${pluginId}/data-collection/${fullCollectionId}`;
 
-        await inTx(async (tx) => (
+        const original = await inTx(async (tx) => (
             await markAccountChanged(tx, {
                 accountId: account.id,
                 kind: "pluginDomain",
@@ -1098,6 +1099,7 @@ describe("AccountChange coalescing database contract", () => {
                 contractDigest: "c".repeat(43),
                 revision: 2,
                 rowIds: ["second"],
+                previousCollectionCursor: original.resolveCursor(),
             },
         }, {
             cursor: fullCursor,

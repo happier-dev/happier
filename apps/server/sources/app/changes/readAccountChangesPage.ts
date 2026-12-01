@@ -6,6 +6,8 @@ import type { SessionAccessAuthentication } from "@/app/session/access/sessionAc
 import { listQueuedExecutionRunPendingTargetsForSessions } from "@/app/session/pending/pendingMessageService";
 import { ChangeKindSchema, readAuthoritativeSessionDeletionChangeV1, type ChangesResponse } from '@happier-dev/protocol/changes';
 import { isPairedProviderAccountUsageChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
+import { projectAccountKvChangeHint } from './accountKvChangeHint';
+import { PluginDomainDataCollectionChangeHintSchema } from '@happier-dev/protocol/changes/pluginDomain';
 
 function isPendingStateChangeHint(value: unknown): value is Record<string, unknown> {
     if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -27,6 +29,20 @@ function canProjectPendingExecutionRunTargets(value: unknown): boolean {
 
 /** One committed AccountChange row as stored (the feed reads it; a publishing write returns it). */
 export type AccountChangeRowFacts = Readonly<{ cursor: number; kind: string; entityId: string; changedAt: Date; hint: unknown }>;
+
+/** Project the stored predecessor without widening the wire hint. */
+function projectCollectionChangeHint(hint: unknown, after: number): unknown {
+    if (!hint || typeof hint !== 'object' || Array.isArray(hint)
+        || !('previousCollectionCursor' in hint)) return hint;
+    const { previousCollectionCursor, ...latest } = hint;
+    const parsed = PluginDomainDataCollectionChangeHintSchema.safeParse(latest);
+    if (!parsed.success || !('rowIds' in parsed.data)) return null;
+    if (typeof previousCollectionCursor === 'number' && after >= previousCollectionCursor) return parsed.data;
+
+    // Coalescence may have replaced a full invalidation or other changed rows.
+    const { rowIds: _rowIds, indexChanges: _indexChanges, ...scope } = parsed.data;
+    return { ...scope, full: true };
+}
 
 type SessionAccessResolutionEntry = Readonly<{
     sessionId: string;
@@ -109,6 +125,7 @@ export async function withAccountChangesReads<T>(
  */
 export function projectAccountChangesPage(input: Readonly<{
     visibleRows: readonly AccountChangeRowFacts[];
+    after: number;
     nextCursor: number;
     /** More rows may follow `nextCursor`. Omitted on the released HTTP envelope. */
     full?: boolean;
@@ -141,6 +158,8 @@ export function projectAccountChangesPage(input: Readonly<{
                 const deletion = readAuthoritativeSessionDeletionChangeV1({ ...base, hint: row.hint ?? null });
                 return { ...base, hint: deletion ? row.hint : null };
             }
+            if (row.kind === 'pluginDomain') return { ...base, hint: projectCollectionChangeHint(row.hint, input.after) ?? null };
+            if (row.kind === 'kv') return { ...base, hint: projectAccountKvChangeHint(row.hint, input.after) ?? null };
             return { ...base,
                 hint: row.kind === 'session' && canProjectPendingExecutionRunTargets(row.hint)
                     ? {
@@ -273,6 +292,6 @@ export async function readAccountChangesPage(input: Readonly<{
     const nextCursor = readThroughSnapshot && !full
         ? account.seq
         : rows.length > 0 ? rows[rows.length - 1]!.cursor : after;
-    return projectAccountChangesPage({ visibleRows: page.visibleRows, nextCursor, ...(supportsFull ? { full } : {}),
+    return projectAccountChangesPage({ visibleRows: page.visibleRows, after, nextCursor, ...(supportsFull ? { full } : {}),
         pendingRunIdsBySessionId: page.pendingRunIdsBySessionId, sessionAccessResolutions: page.sessionAccessResolutions });
 }

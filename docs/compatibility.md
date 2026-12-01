@@ -11067,6 +11067,11 @@ before using their state. If catch-up or coalescing loses earlier row IDs, the
 host sends `reset`; reread the watched selection on reset or if a host omits IDs.
 The callback carries no row values. AccountChange and stored Collection formats
 keep their existing versions.
+Load matching 0.3 development Home and Collection readers together. A single
+mutation's exact AccountChange hint may now name up to 300 rows, including
+admitted relation nullifications. Home projects private Collection and KV
+coverage metadata into the existing feed hints for HTTP and pushed pages.
+Existing persisted hints remain readable.
 
 Exact answering-client selection is authority-bearing and cannot be an optional
 field an older relay silently ignores. The canonical reverse RPC transport uses

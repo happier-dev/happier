@@ -381,8 +381,9 @@ async function kvMutateWithStoredContentPolicyInTx(
         if (storedContentPolicy.kind === "regular") {
             await publishTaskKvMutationChangesInTx(tx, ctx.uid, uniqueKeys);
         }
-        const hint = uniqueKeys.length <= 50 ? { keys: uniqueKeys } : { full: true };
-        const cursor = await markAccountChanged(tx, { accountId: ctx.uid, kind: 'kv', entityId: 'self', hint });
+        const cursor = await markAccountChanged(tx, {
+            accountId: ctx.uid, kind: 'kv', entityId: 'self', hint: { keys: uniqueKeys },
+        });
 
         // Send single bundled notification for all changes
         afterTx(tx, async () => {

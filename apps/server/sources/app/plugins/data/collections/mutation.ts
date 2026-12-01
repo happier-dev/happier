@@ -1,5 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import { PLUGIN_COLLECTION_REVISION_MAX } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
+import { PLUGIN_COLLECTION_RELATION_DELETE_MAX_EDGES_V1, PLUGIN_COLLECTION_REVISION_MAX } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
 import { PluginAccountPluginIntentV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
 import { PluginCollectionContentEnvelopeV1Schema, PluginCollectionMutationErrorV1Schema, PluginCollectionMutationRequestV1Schema, PluginCollectionMutationResultV1Schema, PluginCollectionProjectionV1Schema, assertPluginCollectionContentEnvelopeForModeV1, encodePluginCollectionIndexSortKeyV1, getPluginCollectionScalarKindV1, measurePluginCollectionMutationRequestEncodedBytesV1, type NormalizedPluginAccountCollectionContractV1, type PluginCollectionMutationErrorCodeV1, type PluginCollectionMutationErrorV1, type PluginCollectionMutationOperationV1, type PluginCollectionMutationRequestV1, type PluginCollectionMutationResultV1, PluginCollectionForgetRequestV1Schema, PluginCollectionForgetResultV1Schema, type PluginCollectionForgetResultV1, type PluginCollectionProjectionV1, type PluginCollectionRelationRestrictionContinuationV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
@@ -1410,7 +1410,7 @@ async function applyIncomingRelationDeletesTx(input: Readonly<{
             { sourceRowId: "asc" },
             { targetRowId: "asc" },
         ],
-        take: 201,
+        take: PLUGIN_COLLECTION_RELATION_DELETE_MAX_EDGES_V1 + 1,
         select: {
             sourcePluginId: true,
             sourceCollectionId: true,
@@ -1526,7 +1526,7 @@ async function applyIncomingRelationDeletesTx(input: Readonly<{
     const firstRestriction = restrictions[0];
     if (firstRestriction) {
         throw new PluginCollectionMutationOperationError("collection_relation_restricted", {
-            dependentCount: Math.min(restrictions.length, 200),
+            dependentCount: Math.min(restrictions.length, PLUGIN_COLLECTION_RELATION_DELETE_MAX_EDGES_V1),
             continuation: {
                 pluginId: firstRestriction.sourcePluginId,
                 collectionId: firstRestriction.sourceCollectionId,
@@ -1546,7 +1546,7 @@ async function applyIncomingRelationDeletesTx(input: Readonly<{
     }
     // A known restriction is actionable even when the bounded incoming page
     // overflows. Only automatic nullification requires the complete edge set.
-    if (incoming.length > 200) {
+    if (incoming.length > PLUGIN_COLLECTION_RELATION_DELETE_MAX_EDGES_V1) {
         throw new PluginCollectionMutationOperationError("collection_relation_unavailable");
     }
 
@@ -1989,7 +1989,7 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
         const retiredCollection = input.physicallyRetiresRequestedRow === true
             && collection.resolved.contract.pluginId === resolved.contract.pluginId
             && collection.resolved.contract.collectionId === resolved.contract.collectionId;
-        const hint = rows.length <= 200 && !retiredCollection
+        const hint = !retiredCollection
             ? {
                 pluginDomain: "dataCollection" as const,
                 pluginId: collection.resolved.contract.pluginId,

@@ -12,6 +12,9 @@ import { markAccountChanged, markAccountProjectionChanges, markAccountsChanged, 
 import { recordConnectedServiceAccountProfileChange } from '@/app/api/routes/connect/connectedServicesAccountProfileChange';
 import { markDiscussionPrivateReaderChangedInTx } from '@/app/discussions/changes';
 import { logger } from '@/utils/logging/log';
+import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { evaluateAccountStoredContentSocketCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
+import { readAccountChangesPage } from './readAccountChangesPage';
 
 describe("terminal AccountChange publication on SQLite", () => {
     let harness: LightSqliteHarness | undefined;
@@ -498,7 +501,7 @@ describe("terminal AccountChange publication on SQLite", () => {
             .resolves.toEqual({ seq: 0 });
     });
 
-    it("defers allocation until domain work finishes and preserves queued full Collection invalidation", async () => {
+    it("defers allocation and stores the queued Collection predecessor with the exact successor", async () => {
         const account = await db.account.create({ data: { publicKey: "queued-collection-publication" } });
         const pluginId = "example.contract";
         const collectionId = "queued";
@@ -537,8 +540,99 @@ describe("terminal AccountChange publication on SQLite", () => {
             select: { entityId: true, cursor: true, hint: true } })).resolves.toEqual([{
             entityId, cursor: result.cursor,
             hint: { pluginDomain: "dataCollection", pluginId, collectionId,
-                contractDigest: "b".repeat(43), revision: 2, full: true },
+                contractDigest: "b".repeat(43), revision: 2, rowIds: ["task-1"], previousCollectionCursor: result.fullCursor },
         }]);
+    });
+
+    it('sends exact Collection rows after a consumed full invalidation and repairs skipped predecessors', async () => {
+        const account = await db.account.create({ data: { publicKey: 'collection-checkpoint-hints' } });
+        const identity = { pluginDomain: 'dataCollection', pluginId: 'example.contract',
+            collectionId: 'channel-state', contractDigest: 'a'.repeat(43) } as const;
+        const entityId = `pluginDomain/${identity.pluginId}/data-collection/${identity.collectionId}`;
+        const compatibility = evaluateAccountStoredContentSocketCompatibility({
+            accountStoredContentCompatibility: {
+                v: 1, protocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION_PROTOCOL_VERSION,
+            },
+        }).evaluation;
+        const publish = async (hint: unknown) => (await inTx(tx => markAccountChanged(tx, {
+            accountId: account.id, kind: 'pluginDomain', entityId, hint,
+        }))).resolveCursor();
+        const read = async (after: number) => {
+            const result = await readAccountChangesPage({ accountId: account.id, after, limit: 1,
+                compatibility, readAuthentication: () => ({ env: process.env, authority: 'present_user',
+                    authenticationEvidence: undefined }) });
+            if (result.status !== 'ok') throw new Error(`Unexpected Collection page: ${result.status}`);
+            expect(result.page.changes).toHaveLength(1);
+            return result.page.changes[0]!.hint;
+        };
+        const full = { ...identity, revision: 1, full: true };
+        let observed = await publish(full);
+        expect(await read(0)).toEqual(full);
+
+        let fullReads = 0;
+        for (const revision of [2, 3, 4, 5]) {
+            const exact = { ...identity, revision, rowIds: [`channel-${revision}`] };
+            const next = await publish(exact);
+            const hint = await read(observed);
+            if (hint && typeof hint === 'object' && 'full' in hint) fullReads += 1;
+            expect(hint).toEqual(exact);
+            expect(await read(0)).toEqual({ ...identity, revision, full: true });
+            observed = next;
+        }
+        expect(fullReads).toBe(0);
+    });
+
+    it('accepts all direct and relation-nullified Collection rows of one admitted mutation', async () => {
+        const account = await db.account.create({ data: { publicKey: 'collection-admitted-row-budget' } });
+        const identity = { pluginDomain: 'dataCollection', pluginId: 'example.contract',
+            collectionId: 'channel-state', contractDigest: 'a'.repeat(43) } as const;
+        const rowIds = Array.from({ length: 300 }, (_, index) => `row-${index}`);
+        const hint = { ...identity, revision: 1, rowIds };
+        const entityId = `pluginDomain/${identity.pluginId}/data-collection/${identity.collectionId}`;
+        const publication = await inTx(tx => markAccountChanged(tx, {
+            accountId: account.id, kind: 'pluginDomain', entityId, hint,
+        }));
+        await expect(db.accountChange.findUniqueOrThrow({ where: {
+            accountId_kind_entityId: { accountId: account.id, kind: 'pluginDomain', entityId },
+        }, select: { hint: true } })).resolves.toEqual({ hint });
+        await expect(inTx(tx => markAccountChanged(tx, {
+            accountId: account.id, kind: 'pluginDomain', entityId,
+            hint: { ...hint, rowIds: [...rowIds, 'over-admission'] },
+        }))).rejects.toThrow('pluginDomain hint is invalid');
+        expect((await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } })).seq)
+            .toBe(publication.resolveCursor());
+    });
+
+    it('widens Account KV recovery only for readers before the physical bulk-read budget was exceeded', async () => {
+        const account = await db.account.create({ data: { publicKey: 'kv-checkpoint-hints' } });
+        const compatibility = evaluateAccountStoredContentSocketCompatibility({
+            accountStoredContentCompatibility: {
+                v: 1, protocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION_PROTOCOL_VERSION,
+            },
+        }).evaluation;
+        const publish = async (hint: unknown) => (await inTx(tx => markAccountChanged(tx, {
+            accountId: account.id, kind: 'kv', entityId: 'self', hint,
+        }))).resolveCursor();
+        const read = async (after: number) => {
+            const result = await readAccountChangesPage({ accountId: account.id, after, limit: 1,
+                compatibility, readAuthentication: () => ({ env: process.env, authority: 'present_user',
+                    authenticationEvidence: undefined }) });
+            if (result.status !== 'ok') throw new Error(`Unexpected KV page: ${result.status}`);
+            expect(result.page.changes).toHaveLength(1);
+            return result.page.changes[0]!.hint;
+        };
+        const legacyFull = await publish({ full: true });
+        const keys = Array.from({ length: 100 }, (_, index) => `key-${index}`);
+        const covered = await publish({ keys });
+        expect(await read(0)).toEqual({ full: true });
+        expect(await read(legacyFull)).toEqual({ keys });
+        const first = await publish({ keys: ['new-a'] });
+        expect(await read(legacyFull)).toEqual({ full: true });
+        expect(await read(covered)).toEqual({ keys: ['new-a'] });
+        await publish({ keys: ['new-b'] });
+        expect(await read(legacyFull)).toEqual({ full: true });
+        expect(await read(covered)).toEqual({ keys: ['new-a', 'new-b'] });
+        expect(await read(first)).toEqual({ keys: ['new-b'] });
     });
 
     it("rolls back terminal allocation and suppresses wakes when result projection fails", async () => {

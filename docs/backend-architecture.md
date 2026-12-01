@@ -336,6 +336,15 @@ alike. Every page, read or pushed, says whether more rows follow (`full`),
 judged on the stored rows before any filter, so a page the filter shortened
 still reads on.
 
+An unindexed Collection successor keeps its exact row IDs and predecessor
+cursor in the stored row. A page that covers the predecessor sends the row
+IDs. An older checkpoint gets one Collection-scoped recovery hint for the
+missing facts. An exact hint can name the 100 rows in a mutation batch plus
+up to 200 rows affected by its admitted relation nullifications. Account KV
+catch-up retains the addresses that fit in one 100-key bulk read. A reader
+whose checkpoint covers the displaced addresses keeps receiving exact keys.
+The shared projector strips storage-only coverage fields.
+
 Settings-only allocations in current 0.3 development use the existing
 `account-settings-changed` body with the latest committed Settings version.
 The shared Protocol reader accepts only an exact, nonnegative integer

@@ -10,6 +10,7 @@ import {
   PLUGIN_COLLECTION_INDEX_SORT_KEY_MAX_BYTES_V1,
 } from '../plugins/data/collectionsV1.js';
 import { PluginCollectionMemberNameV1Schema } from '../plugins/data/collectionContributionV1.js';
+import { PLUGIN_COLLECTION_CHANGE_MAX_ROW_IDS_V1 } from '../plugins/data/collectionLimitsV1.js';
 import { PluginIdSchema } from '../plugins/pluginId.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
 
@@ -37,7 +38,7 @@ const PluginDomainDataCollectionRowIdsChangeHintSchema = lazyZodSchema(() => z.s
   collectionId: asProtocolZod(PluginContributionLocalIdSchema),
   contractDigest: PluginCollectionContractDigestV1Schema,
   revision: AccountChangeRevisionSchema,
-  rowIds: z.array(PluginCollectionRowIdV1Schema).check(z.minLength(1), z.maxLength(200), z.refine(uniqueArray, 'Collection invalidation row IDs must be unique.')),
+  rowIds: z.array(PluginCollectionRowIdV1Schema).check(z.minLength(1), z.maxLength(PLUGIN_COLLECTION_CHANGE_MAX_ROW_IDS_V1), z.refine(uniqueArray, 'Collection invalidation row IDs must be unique.')),
   indexChanges: z.optional(PluginCollectionIndexChangesSchema),
 }));
 const PluginDomainDataCollectionFullChangeHintSchema = lazyZodSchema(() => z.strictObject({

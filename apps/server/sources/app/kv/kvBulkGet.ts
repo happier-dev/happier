@@ -3,6 +3,8 @@ import * as privacyKit from "privacy-kit";
 
 import { assertPublicGenericKvKey } from "./accountScopedKv";
 
+export const ACCOUNT_KV_BULK_READ_MAX = 100;
+
 export interface KVBulkGetResult {
     values: Array<{
         key: string;

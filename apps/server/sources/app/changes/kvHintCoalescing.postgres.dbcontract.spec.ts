@@ -24,7 +24,7 @@ describe('KV addresses in the coalesced Account feed', () => {
             v: 1, protocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION_PROTOCOL_VERSION,
         },
     }).evaluation;
-    const read = (accountId: string) => readAccountChangesPage({ accountId, after: 0, limit: 100,
+    const read = (accountId: string, after = 0) => readAccountChangesPage({ accountId, after, limit: 100,
         compatibility, readAuthentication: () => ({ env: process.env, authority: 'present_user',
             authenticationEvidence: undefined }) });
     const createKeys = (accountId: string, keys: string[]) => kvMutate({ uid: accountId }, keys.map(key => ({
@@ -42,16 +42,20 @@ describe('KV addresses in the coalesced Account feed', () => {
             hint: { keys: ['backup-owner-a', 'backup-owner-b'] } })]);
     });
 
-    it('keeps an incumbent full invalidation broad after a later exact-key write', async () => {
+    it('scopes overflow recovery to a reader that missed the displaced keys', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        // The mutation owner already publishes full above its exact-key budget.
-        expect(await createKeys(account.id, Array.from({ length: 51 }, (_, index) => `backup-${index}`)))
+        expect(await createKeys(account.id, Array.from({ length: 100 }, (_, index) => `backup-${index}`)))
             .toMatchObject({ success: true });
+        const { seq } = await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } });
         expect(await createKeys(account.id, ['backup-later'])).toMatchObject({ success: true });
         const result = await read(account.id);
         expect(result.status).toBe('ok');
         if (result.status !== 'ok') throw new Error('Expected an available Account feed');
         expect(result.page.changes).toEqual([expect.objectContaining({ kind: 'kv', entityId: 'self',
             hint: { full: true } })]);
+        const caughtUp = await read(account.id, seq);
+        expect(caughtUp).toMatchObject({ status: 'ok', page: {
+            changes: [expect.objectContaining({ kind: 'kv', entityId: 'self', hint: { keys: ['backup-later'] } })],
+        } });
     });
 });
