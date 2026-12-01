@@ -360,6 +360,19 @@ export const DeploymentEnvironmentDraft = React.memo(
     const { answer: answerStepConfirmation, confirm: stepConfirm } = stepConfirmation;
     const stepReview = stepConfirmation.pending;
     const reviewingCheckout = isProjectWorkspaceSyncOpenActionV1(stepReview?.actionId);
+    // Stepped fresh Compose pre-publishes its contentArtifactId in mode: 'preview', so the committed confirmation's
+    // preview omits deploymentReview. Carry the preview's review into the confirmation so creation facts and live
+    // port/container_name collision checks stay intact.
+    // A hook: it stays above the Machine-creation early return (hooks run in the same order every render).
+    const stepReviewPreview = React.useMemo(() => {
+      if (!stepReview || !steppedReview || stepReview.actionId !== DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) {
+        return stepReview?.preview;
+      }
+      const record = readRecord(stepReview.preview);
+      return record.deploymentReview !== undefined
+        ? stepReview.preview
+        : { ...record, deploymentReview: steppedReview };
+    }, [stepReview, steppedReview]);
     const checkoutLocation = useDeploymentCheckoutLocation(stepped ? props.lifetime : null);
     // Stepped (Deploy an app), Setup is the person's review and its named press is the answer: the controller's
     // confirmation counts that press, unless it carries facts of its own, which open under the result before the next
@@ -1051,18 +1064,6 @@ export const DeploymentEnvironmentDraft = React.memo(
     // The account this platform acts through, once Configure has named it: Review says which of its plans it is on.
     const platformAccount = onPlatform ? readPreparedPlatformAccount(platformProvider) : null;
     const authoredCompose = definitionKind === 'compose' && !props.copyFrom && !hasCatalogApp ? composeDocument : undefined;
-    // Stepped fresh Compose pre-publishes its contentArtifactId in mode: 'preview', so the committed confirmation's
-    // preview omits deploymentReview. Carry the preview's review into the confirmation so creation facts and live
-    // port/container_name collision checks stay intact.
-    const stepReviewPreview = React.useMemo(() => {
-      if (!stepReview || !steppedReview || stepReview.actionId !== DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) {
-        return stepReview?.preview;
-      }
-      const record = readRecord(stepReview.preview);
-      return record.deploymentReview !== undefined
-        ? stepReview.preview
-        : { ...record, deploymentReview: steppedReview };
-    }, [stepReview, steppedReview]);
     const reviewFacts = stepReview ? (
             <ActionConfirmationReviewFacts actionId={stepReview.actionId} actionArgs={stepReview.actionArgs}
               summaryPlacement="host" authoredCompose={authoredCompose}
