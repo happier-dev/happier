@@ -267,7 +267,7 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         let joinedInFlight: NonNullable<SharedAttachedEntry['inFlight']> | null = null;
         let readPromise: Promise<Awaited<ReturnType<typeof listWorkflowTriggerPage>>>;
         if (sharedEntry && cursor === undefined) {
-            const forceRefresh = attempt.revision > 0 || sharedEntry.stale;
+            const forceRefresh = attempt.revision > 0 || (shareAttachedPage && sharedEntry.stale);
             if (sharedEntry.inFlight && (!forceRefresh || sharedEntry.inFlight.forceRefresh)) {
                 joinedInFlight = sharedEntry.inFlight;
                 joinedInFlight.subscribers += 1;

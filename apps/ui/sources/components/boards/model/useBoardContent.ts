@@ -168,17 +168,19 @@ function useNeedsYouRefs(enabled: boolean, activeServerId: string | null) {
     return { refs: stable, complete: refs !== null };
 }
 
-function useRunningRefs(enabled: boolean, activeServerId: string | null) {
-    const window = useWorkflowRunWindow('active', { enabled, readMode: 'complete' });
+function useRunningRefs(enabled: boolean, activeServerId: string | null, needsYouOnly = false) {
+    const runWindowId = needsYouOnly ? ('attention' as const) : ('active' as const);
+    const window = useWorkflowRunWindow(runWindowId, { enabled, ...(needsYouOnly ? {} : { readMode: 'complete' as const }) });
     const lifetime = useActiveServerAccountScopeLifetime();
-    const scope = React.useMemo(() => ({}), [enabled, activeServerId, lifetime]);
+    const scope = React.useMemo(() => ({}), [enabled, activeServerId, lifetime, needsYouOnly]);
     const refs = React.useMemo(() => {
         if (!enabled || !activeServerId || window.status === 'loading') return null;
         return window.rows.map((row) => runRef(activeServerId, row.id));
     }, [activeServerId, enabled, window.rows, window.status]);
-    const complete = activeServerId !== null && window.status === 'loaded'
-        && !window.hasMore && !window.loadingMore && !window.loadMoreFailed;
-    const stable = useStableRefs(refs, complete, scope);
+    const ready = activeServerId !== null && window.status === 'loaded'
+        && !window.loadingMore && !window.loadMoreFailed && (needsYouOnly || !window.hasMore);
+    const complete = ready && !window.hasMore;
+    const stable = useStableRefs(refs, ready, scope);
     return { refs: stable, complete, settled: stable !== null };
 }
 
@@ -308,11 +310,12 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
     const readsRuns = includesRuns && homes.activeServerId !== null
         && filter.homeServerIds.some((home) => areServerProfileIdentifiersEquivalent(home, homes.activeServerId));
     // A Board filter demands the whole relation; a pinned needs-you badge only counts attention-requiring
-    // workflow runs and reads the server's indexed `attention` window instead of draining every completed run page.
+    // workflow runs and reads page 1 of the server's indexed `attention` window (reporting a "N+" floor
+    // when more pages exist) instead of draining every run page on Session routes.
     const runWindowId = filter?.underSessionId
         ? (`under:${filter.underSessionId}` as const)
         : needsYouOnly ? ('attention' as const) : ('all' as const);
-    const window = useWorkflowRunWindow(runWindowId, { enabled: readsRuns, readMode: 'complete' });
+    const window = useWorkflowRunWindow(runWindowId, { enabled: readsRuns, ...(needsYouOnly ? {} : { readMode: 'complete' as const }) });
     // A Board's Project facet asks its Home for every key the Project's Sessions may carry (owner 11-08).
     const queryWorkspaceRefs = useWorkspaceRefs();
     const projectRefs = filter?.projects?.include.length || filter?.projects?.exclude.length ? queryWorkspaceRefs : undefined;
@@ -368,7 +371,7 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
     // Home's settled cards; no page prefix can replace that source's last settled relation.
     const sourceMembership = React.useMemo<{
         sessions: Map<string, SessionFilterSnapshot>;
-        runs?: Readonly<{ rows: typeof window.rows; context: unknown; answer: FilterSourceAnswer }>;
+        runs?: Readonly<{ rows: typeof window.rows; context: unknown; hasMore?: boolean; answer: FilterSourceAnswer }>;
         combined?: Readonly<{ sources: readonly FilterSourceAnswer[]; answer: FilterSourceAnswer }>;
     }>(() => ({ sessions: new Map() }), [board.id, selectionKey, homes.activeServerId, credentialScopeKey]);
     const predicateContext = React.useMemo(() => ({
@@ -437,10 +440,14 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
             if (snapshot?.answer.undetermined.count) complete = false;
         }
         if (readsRuns && homes.activeServerId) {
-            const ready = window.status === 'loaded' && !window.hasMore && !window.loadingMore && !window.loadMoreFailed;
-            if (ready && (sourceMembership.runs?.rows !== window.rows || sourceMembership.runs.context !== predicateContext)) {
+            const ready = window.status === 'loaded' && !window.loadingMore && !window.loadMoreFailed
+                && (needsYouOnly || !window.hasMore);
+            const hasUnloadedAttention = needsYouOnly && window.hasMore;
+            if (ready && (sourceMembership.runs?.rows !== window.rows || sourceMembership.runs.context !== predicateContext
+                || Boolean(sourceMembership.runs.hasMore) !== hasUnloadedAttention)) {
                 const refs: BoardItemRefV1[] = [];
                 const counts = new Map<SessionFilterCandidate['reason'], number>();
+                if (hasUnloadedAttention) counts.set('filter_facts_unavailable', 1);
                 for (const row of window.rows) {
                     let fields: readonly string[] = [];
                     const match = row.summary ? predicateContext.runs!(row.summary, homes.activeServerId, runViewerAccountId,
@@ -451,10 +458,10 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
                         counts.set(reason, (counts.get(reason) ?? 0) + 1);
                     }
                 }
-                sourceMembership.runs = { rows: window.rows, context: predicateContext,
+                sourceMembership.runs = { rows: window.rows, context: predicateContext, hasMore: hasUnloadedAttention,
                     answer: filterAnswer(refs, [...counts].map(([reason, count]) => ({ kind: 'workflow_run', reason, count }))) };
             }
-            if (!ready) complete = false;
+            if (!ready || hasUnloadedAttention) complete = false;
             if (sourceMembership.runs) {
                 sources.push(sourceMembership.runs.answer);
                 if (sourceMembership.runs.answer.undetermined.count) complete = false;
@@ -473,7 +480,7 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
             sourceMembership.combined = { sources, answer: filterAnswer(sources.flatMap(source => source.refs), [...counts.values()]) };
         }
         return { ...sourceMembership.combined!.answer, complete, settled };
-    }, [filter, filterNowMs, homes.activeServerId, homes.isHomeMounted, homes.mountedServerIds, includesRuns, includesSessions, queryHomes, readsRuns, workspaceRefs, viewerBindings,
+    }, [filter, filterNowMs, homes.activeServerId, homes.isHomeMounted, homes.mountedServerIds, includesRuns, includesSessions, needsYouOnly, queryHomes, readsRuns, workspaceRefs, viewerBindings,
         predicateContext, projectReaderAnswered, readsProjects, sourceMembership, states.coverageComplete, states.membershipByServerId, states.statesByServerId, window.hasMore, window.loadMoreFailed,
         window.loadingMore, window.rows, window.status]);
     const answered = useSessionListRowsByServerId(includesSessions ? filter.homeServerIds : NO_IDS, selectAnswered);
@@ -494,7 +501,7 @@ export function useBoardMembership(board: WorkBoardV1, homes: BoardHomes, enable
     const sections = new Set(board.source.sections ?? []);
     const machineLists = useBoardMachineLists(readsSources && sections.has('my_machines'));
     const needsYou = useNeedsYouRefs(readsSources && boardReadsNeedsYou(board), homes.activeServerId);
-    const running = useRunningRefs(readsSources && sections.has('running'), homes.activeServerId);
+    const running = useRunningRefs(readsSources && sections.has('running'), homes.activeServerId, needsYouOnly);
     const myMachines = useMachineRefs(readsSources && sections.has('my_machines'), homes, machineLists);
     const filtered = useFilteredWorkRefs(board, homes, readsSources, needsYouOnly);
     const tasks = useBoardTaskItems(homes.activeServerId, board.source.picked, filtered.refs, readsSources);

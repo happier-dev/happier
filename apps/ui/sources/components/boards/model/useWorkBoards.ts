@@ -109,7 +109,7 @@ function useBoardStore(bodyDemand = 'headers') {
                         inventoryRequired ||= inventory;
                         invalidation.invalidate();
                     };
-                    refresh = () => invalidate(domain.getReadState().status !== 'ready');
+                    refresh = () => invalidate(false);
                     // Existing Artifact socket and catch-up materialization own publication; observe their projection.
                     const unsubscribeArtifacts = storage.subscribe((state, previous) => {
                         if (!shouldContinue() || state.artifacts === previous.artifacts) return;
@@ -121,9 +121,12 @@ function useBoardStore(bodyDemand = 'headers') {
                         for (const id of changed) {
                             const next = state.artifacts[id], old = previous.artifacts[id];
                             if (next !== old && (next?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1 || old?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1)) {
-                                if (old === undefined && next?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1
-                                    && next.bodyVersion === undefined && domain.holdsHeaderVersion(id, next.headerVersion)) continue;
-                                const membershipChanged = (next?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1) !== (old?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1);
+                                if (old === undefined && next?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1) {
+                                    if (next.bodyVersion === undefined && domain.holdsHeaderVersion(id, next.headerVersion)) continue;
+                                    if (next.bodyVersion !== undefined && domain.holdsRevision(id, next.headerVersion, next.bodyVersion)) continue;
+                                }
+                                const membershipChanged = (next?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1) !== (old?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1)
+                                    && !(old === undefined && next?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1 && domain.holdsHeaderVersion(id, next.headerVersion));
                                 structural ||= membershipChanged;
                                 if (!membershipChanged && next?.headerVersion === old?.headerVersion
                                     && (next?.bodyVersion === old?.bodyVersion || next?.bodyVersion === undefined)) continue;

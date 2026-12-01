@@ -1235,4 +1235,60 @@ describe('Board shared Run filter membership', () => {
             expect(requestedFilters[0]?.runIds).toEqual([validRun.id]);
         } finally { await mixedHook.unmount(); }
     });
+
+    it('bounds pinned needsYouOnly filtered and running boards to page 1 of attention without draining sequential pages (W8-FIN-01)', async () => {
+        const waitingPage1 = createWorkflowRunSummaryFixture({ id: 'waiting-p1', startedBy: 'user',
+            invocationAttentionRequired: true, attentionRequired: true });
+        const waitingPage2 = createWorkflowRunSummaryFixture({ id: 'waiting-p2', startedBy: 'user',
+            invocationAttentionRequired: true, attentionRequired: true });
+        const finished = createWorkflowRunSummaryFixture({ id: 'finished-p2', startedBy: 'user', state: 'succeeded' });
+        const attentionPage1 = { ...(await boardRunStoragePage([waitingPage1])), nextCursor: 'att-page-2' };
+        const attentionPage2 = await boardRunStoragePage([waitingPage2]);
+        const allPage1 = { ...(await boardRunStoragePage([waitingPage1])), nextCursor: 'all-page-2' };
+        const allPage2 = await boardRunStoragePage([waitingPage2, finished]);
+        const requestedFilters: Array<Record<string, unknown>> = [];
+        runAnswer.mockImplementation(input => {
+            const req = (input && typeof input === 'object' && 'request' in input
+                ? (input as { request?: Record<string, unknown> }).request : undefined) ?? {};
+            requestedFilters.push(req);
+            if (req.attention === 'required') {
+                return { body: req.cursor === 'att-page-2' ? attentionPage2 : attentionPage1 };
+            }
+            return { body: req.cursor === 'all-page-2' ? allPage2 : allPage1 };
+        });
+
+        const filteredBoard = runsBoard(['you']);
+        const pinnedFiltered = await renderHook(() => useBoardLiveSummary(filteredBoard, { needsYouOnly: true }));
+        try {
+            await waitForHomeGovernance(() => expect(pinnedFiltered.getCurrent().needYou).toBe(1));
+            // Must NOT drain page 2 of attention when needsYouOnly is true; instead reports undetermined floor ("1+").
+            expect(requestedFilters).toHaveLength(1);
+            expect(requestedFilters[0]?.attention).toBe('required');
+            expect(requestedFilters[0]?.cursor).toBeUndefined();
+            expect(pinnedFiltered.getCurrent().undetermined?.count).toBeGreaterThan(0);
+        } finally { await pinnedFiltered.unmount(); }
+
+        // A pinned board with sections: ['running'] must also stay on page 1 of attention under needsYouOnly.
+        requestedFilters.length = 0;
+        const runningBoard: WorkBoardV1 = {
+            ...createWorkBoardV1({ id: 'pinned-running', name: 'Pinned running' }),
+            pinnedInSessions: true,
+            source: { picked: [], sections: ['running'] },
+        };
+        const pinnedRunning = await renderHook(() => useBoardLiveSummary(runningBoard, { needsYouOnly: true }));
+        try {
+            await waitForHomeGovernance(() => expect(pinnedRunning.getCurrent().needYou).toBe(1));
+            expect(requestedFilters.every(req => req.cursor === undefined)).toBe(true);
+            expect(requestedFilters.every(req => req.attention === 'required')).toBe(true);
+        } finally { await pinnedRunning.unmount(); }
+
+        // Opening the full filtered board still drains all pages completely.
+        requestedFilters.length = 0;
+        const fullHook = await renderHook(() => useBoardMembership(filteredBoard, homes));
+        try {
+            await waitForHomeGovernance(() => expect(fullHook.getCurrent().members.map(member => member.ref.qualifiedId.id))
+                .toEqual(['waiting-p1', 'waiting-p2', 'finished-p2']));
+            expect(fullHook.getCurrent().complete).toBe(true);
+        } finally { await fullHook.unmount(); }
+    });
 });

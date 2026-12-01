@@ -606,6 +606,8 @@ export function publishHomeAccountChangeForRouting(
     // Explicit record routing is produced only when no unknown Account fact
     // joined this wake. Retain its Session ids too: legacy workflow readers on
     // a secondary Home have no detailed feed cursor to recover a mixed wake.
+    const isUnscopedCatchUpRecovery = details?.source === 'catch-up-pending'
+        && entityIds === undefined && rawKinds === undefined;
     const coarse = unknownKinds || (advisory && (rawKinds === undefined
         || (rawKinds.includes('account') && details?.sessionSystemRecords === undefined && !disclosureOnly && !scopedAccountPlan)));
     const changeKinds = coarse ? undefined : rawKinds;
@@ -717,7 +719,7 @@ export function publishHomeAccountChangeForRouting(
         if (projectAccountRowsOnly && !projectAccountRows) continue;
         if (serverIds.length > 0 && !serverIds.some(serverId => areServerProfileIdentifiersEquivalent(serverId, event.serverId))) continue;
         if (event.source === 'catch-up-pending' && !includeCatchUpPending) continue;
-        if (includeCatchUpPending === 'recovery' && ((event.source === 'catch-up-pending' && event.entityIds !== undefined)
+        if (includeCatchUpPending === 'recovery' && ((event.source === 'catch-up-pending' && !isUnscopedCatchUpRecovery)
             || (event.source === 'socket' && event.changesCatchUp === true))) continue;
         if (artifactKinds !== undefined && !homeAccountChangeAffectsArtifactKinds(event, artifactKinds)) continue;
         if (usageSourcesMachineIds !== undefined) {

@@ -18,7 +18,7 @@ import { projectSessionWorkflowTriggerSets } from '@/sync/domains/workflows/work
 import { matchesWorkflowTriggerQuery, workflowTriggerQueryKey } from '@/sync/domains/workflows/workflowTriggerQuery';
 
 import type { StoreGet, StoreSet } from './_shared';
-import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createRowInventoryReceiptOrdering } from '@/sync/store/settings/rowInventoryReceiptOrdering';
 import {
     mergeWorkflowRunBodies,
@@ -506,8 +506,9 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
         hasSettledFocusedAccountTriggerRead: lifetime => {
             const state = get();
             const settled = state.focusedAccountTriggerCensus?.settled;
-            return settled?.lifetime === lifetime && lifetime.isCurrent()
-                && settled.revision === selectFocusedAccountTriggerRevision(state);
+            return Boolean(settled && settled.lifetime.isCurrent() && lifetime.isCurrent()
+                && (settled.lifetime === lifetime || areServerAccountScopesEqual(settled.lifetime.scope, lifetime.scope))
+                && settled.revision === selectFocusedAccountTriggerRevision(state));
         },
         resetWorkflowTriggerSets: () => {
             triggerReceiptOrdering.reset();

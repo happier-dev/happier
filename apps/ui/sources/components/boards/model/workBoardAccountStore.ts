@@ -148,6 +148,10 @@ export function createWorkBoardAccountStore(transport: WorkBoardArtifactTranspor
             const held = revisions.get(id);
             return Boolean(held && held.headerVersion >= headerVersion);
         },
+        holdsRevision: (id: string, headerVersion: number, bodyVersion: number): boolean => {
+            const held = revisions.get(id);
+            return Boolean(held && held.headerVersion >= headerVersion && held.bodyVersion >= bodyVersion);
+        },
         getReadState: () => readState,
         getBoardReadState: (id: string): WorkBoardReadState => readState.status !== 'ready' ? readState
             : bodyReadStates.get(id) ?? (!summaries.some(board => board.id === id) ? readState : UNREAD_BOARD),

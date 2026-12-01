@@ -245,4 +245,50 @@ describe('Board body reads', () => {
             expect(requests.filter(request => request === 'GET /v1/artifacts'), requests.join(' | ')).toEqual([]);
         } finally { await hook.unmount(); }
     });
+
+    it('coalesces concurrent summary+board mounts during initial inventory and ignores body hydration matching held revision (W8-FIN-05)', async () => {
+        const id = '22222222-2222-4222-8222-222222222226';
+        const executor = createDefaultActionExecutor();
+        const context = { serverId: runtime.serverId, surface: 'ui', bypassApprovals: true } as const;
+        expect(await executor.execute('boards.apply', { intent: { kind: 'create', board: { id, name: 'Coalesced Board' } } }, context))
+            .toMatchObject({ ok: true });
+        const hydratedRow = storage.getState().artifacts[id]!;
+        expect(hydratedRow).toBeDefined();
+        await act(async () => {
+            const { [id]: _removed, ...rest } = storage.getState().artifacts;
+            storage.setState({ artifacts: rest });
+        });
+        requests.length = 0;
+
+        // Hold initial GET /v1/artifacts?kind=work_board in flight while a second hook (useWorkBoard) mounts.
+        const started = createDeferred<void>();
+        const releaseList = createDeferred<void>();
+        pendingList = { started: () => started.resolve(), response: releaseList.promise };
+
+        const hook = await renderHook(({ readBody }: { readBody: boolean }) => ({
+            summaries: useWorkBoardSummaries(),
+            board: useWorkBoard(readBody ? id : null),
+        }), { initialProps: { readBody: false }, wrapper: runtime.Wrapper });
+        try {
+            await started.promise;
+            // Mounting board body demand while inventory is still in flight must NOT queue a second GET /v1/artifacts.
+            await hook.rerender({ readBody: true });
+            await act(async () => { releaseList.resolve(); });
+            await vi.waitFor(() => expect(hook.getCurrent().board?.name).toBe('Coalesced Board'));
+            expect(requests.filter(request => request === 'GET /v1/artifacts'), requests.join(' | ')).toHaveLength(1);
+
+            requests.length = 0;
+            // Full artifact hydration into storage.artifacts matching the already-held revision must NOT re-list or re-read.
+            await act(async () => {
+                storage.getState().applyArtifacts([{ ...hydratedRow }]);
+            });
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 400)); });
+            expect(requests.filter(request => request === 'GET /v1/artifacts'), requests.join(' | ')).toEqual([]);
+            expect(requests.filter(request => request === `GET /v1/artifacts/${id}`), requests.join(' | ')).toEqual([]);
+        } finally {
+            pendingList = null;
+            releaseList.resolve();
+            await hook.unmount();
+        }
+    });
 });

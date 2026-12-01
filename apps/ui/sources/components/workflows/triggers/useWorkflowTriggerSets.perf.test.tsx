@@ -38,6 +38,7 @@ vi.mock('@/sync/domains/state/storageStore', async () => {
     const store = create(() => ({
         workflowTriggerSetIdsByQuery: {},
         workflowTriggerSetsById: {},
+        workflowTriggerChanges: { version: 0, byQuery: {}, managedRestatements: {} },
         selectFocusedAccountTriggerRevision: () => 1,
         hasSettledFocusedAccountTriggerRead: () => mocks.settledFocusedRead,
     }));
@@ -193,5 +194,34 @@ describe('useWorkflowTriggerSets perf contracts (W2-10)', () => {
         expect(hook.getCurrent().libraryHome.status).toBe('ready');
         expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
         await hook.unmount();
+    });
+
+    it('shares in-flight account_all walk even after an account wake marks shared entries stale (W8-FIN-02)', async () => {
+        const lifetime = createLifetime('home-1', 'acc-1');
+        mocks.activeLifetime = lifetime;
+        mocks.settledFocusedRead = false;
+        let resolveFetch!: (value: unknown) => void;
+        mocks.listWorkflowTriggerPage.mockImplementation(() => new Promise(resolve => { resolveFetch = resolve; }));
+
+        const first = await renderHook(() => useWorkflowTriggerSets({ scope: 'account_all' }, undefined, { demanded: true }));
+        await flushHookEffects({ cycles: 2 });
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
+
+        // An account wake arrives while Walk 1 is still in flight, then a second caller mounts.
+        for (const listener of [...mocks.homeAccountChangeListeners]) {
+            listener({ serverId: 'home-1', workflowTriggersAffect: true });
+        }
+        const second = await renderHook(() => useWorkflowTriggerSets({ scope: 'account_all' }, lifetime, { demanded: true }));
+        await flushHookEffects({ cycles: 2 });
+
+        // Must join the in-flight account_all walk rather than spawning a concurrent duplicate walk.
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
+
+        resolveFetch({ sets: [] });
+        await flushHookEffects({ cycles: 4 });
+        expect(first.getCurrent().status).toBe('ready');
+        expect(second.getCurrent().status).toBe('ready');
+        await first.unmount();
+        await second.unmount();
     });
 });

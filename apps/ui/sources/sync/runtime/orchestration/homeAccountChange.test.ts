@@ -118,6 +118,31 @@ describe('Home Account change subscriptions', () => {
                 .toEqual({ siblingCalls: 1, failures: 1 });
         } finally { unsubscribeFailing(); unsubscribeSibling(); logged.mockRestore(); }
     });
+
+    it('does not deliver coarse socket catch-up-pending wakes to recovery-only observers while keeping blocked-cursor recovery (W8-FIN-02)', () => {
+        const recoveryObserver = vi.fn();
+        const eagerObserver = vi.fn();
+        const releaseRecovery = subscribeHomeAccountChange(recoveryObserver, { includeCatchUpPending: 'recovery' });
+        const releaseEager = subscribeHomeAccountChange(eagerObserver, { includeCatchUpPending: true });
+        try {
+            // Ordinary socket account-change wake whose coarse account kind strips event.entityIds to undefined.
+            publishHomeAccountChangeWake('primary-home', {
+                t: 'account-change',
+                changeKinds: ['account'],
+                entityIds: ['self'],
+            }, 'catch-up-pending');
+            expect(recoveryObserver).not.toHaveBeenCalled();
+            expect(eagerObserver).toHaveBeenCalledTimes(1);
+
+            // Actual unscoped blocked-cursor recovery (no entityIds and no changeKinds) must still reach recovery observers.
+            publishHomeAccountChange('primary-home', undefined, { source: 'catch-up-pending' });
+            expect(recoveryObserver).toHaveBeenCalledTimes(1);
+            expect(eagerObserver).toHaveBeenCalledTimes(2);
+        } finally {
+            releaseRecovery();
+            releaseEager();
+        }
+    });
     it('routes Session-only wakes without waking unrelated Home catalogs', () => {
         const event = publishHomeAccountChangeForRouting('session-home', ['session-a'], {
             source: 'socket', changeKinds: ['session'], sessionSystemRecords: [] });
