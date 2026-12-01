@@ -87,7 +87,7 @@ const findingActionPresentation: PluginUiPresentationHost = {
   renderIcon: () => null,
   renderMarkdown: () => null,
   renderPopover: () => null,
-  renderActionControl: ({ control, presentation }) => <Button title={presentation.title} disabled={!control} />,
+  renderActionControl: ({ control, presentation }) => <Button title={presentation.title} disabled={!control} onPress={() => undefined} />,
 };
 
 function statements(): DatabaseStatsObservationV1 {
@@ -860,9 +860,14 @@ describe('Database Insights surfaces', () => {
       }
       return { digest: `sha256:${'a'.repeat(64)}` };
     });
+    const renderMarkdown = vi.fn<NonNullable<PluginUiPresentationHost['renderMarkdown']>>(() => null);
+    const presentationHost: PluginUiPresentationHost = { ...findingActionPresentation, renderMarkdown };
     const page = await createPluginUiTestkit({
       identity: { instanceId: 'insight-source', mountNonce: 'insight-source' },
-      authorPlugin: { id: pluginId, version: '0.0.0' }, surface: renderPage, subPath: 'insights',
+      authorPlugin: { id: pluginId, version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={presentationHost}>{renderPage(context)}</PluginUiHostPresentationScope>,
+      subPath: 'insights',
       surfaceContext: presentSource('source-a'), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
       handlers: { ...resourceHandlers(), selectActionInput: pick, actionControl: actionControl.handler,
@@ -924,6 +929,7 @@ describe('Database Insights surfaces', () => {
       expect(prepare).not.toHaveBeenCalled();
       expect(handoff).not.toHaveBeenCalled();
       const selectionsOnOpen = pick.mock.calls.length;
+      renderMarkdown.mockClear();
       await act(async () => { await actionControl.press('Ask for investigation'); });
       expect(prepare).toHaveBeenCalledOnce();
       expect(pick).toHaveBeenCalledTimes(selectionsOnOpen);
@@ -933,7 +939,7 @@ describe('Database Insights surfaces', () => {
           pluginId: contributorPluginId, contributionId: sourceRef.localId, sourceCustody: { kind: 'development', registeredRootId: 'source-root' },
         } } });
       expect(handoff).toHaveBeenCalledOnce();
-      expect(await page.queryByText('Investigate repeated queries.')).toBeUndefined();
+      expect(renderMarkdown).toHaveBeenCalledTimes(0);
       expect(handoff).toHaveBeenCalledWith(expect.objectContaining({ action: 'session.input.handoff',
         input: expect.objectContaining({ delivery: 'compose', input: expect.objectContaining({ text: 'Investigate repeated queries.', forgeEvidence: {
           v: 1, items: [{ source: { kind: 'databaseFinding', label: 'Repeated query' }, author: { kind: 'process' }, text: 'Source evidence' }],
