@@ -17,6 +17,7 @@ import { getDbProviderFromEnv, isPrismaErrorCode, prismaRuntime } from "@/storag
 import { jsonPathEquals } from "@/storage/jsonPathFilter";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { AsyncLock } from "@/utils/runtime/lock";
+import { nativeUsageBatchReader } from "./readNativeUsageBatchRows";
 import { LegacyUsageReportDataSchema, legacyUsageReportAgentId, legacyUsageReportCanonicalOrder, readLegacyUsageReportKey } from "./legacyUsageReportSchema";
 import {
     normalizeLegacyUsageCost,
@@ -812,10 +813,12 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
     const keys = [...new Set(keyed.map(row => row.key))];
 
     return inTx(async tx => {
-        const authority = await readNativeUsageBatchAuthorityInTx(tx, accountId, events);
+        const provider = getDbProviderFromEnv(process.env, 'postgres');
+        const reader = nativeUsageBatchReader(tx, provider, accountId);
+        const authority = await readNativeUsageBatchAuthority(reader, events);
         const existing = new Map<string, UsageEvent>();
         for (const inKeys of portableQueryChunks({ values: keys, bindingsPerValue: 1, fixedBindings: 2 })) {
-            const rows = await tx.usageEvent.findMany({ where: { idempotencyKey: { in: [...inKeys] } } });
+            const rows = await reader.readReplays(inKeys);
             for (const row of rows) if (row.idempotencyKey !== null) existing.set(row.idempotencyKey, row);
         }
 
@@ -831,7 +834,7 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
                 result = await tx.$transaction(rowTx => recordUsageEventInTx(rowTx, accountId, event, batch));
             } catch (cause) {
                 if (cause instanceof TransactionReplayRequiredError
-                    || isRetryableTransactionError({ provider: getDbProviderFromEnv(process.env, 'postgres'), err: cause })) throw cause;
+                    || isRetryableTransactionError({ provider, err: cause })) throw cause;
                 return { acknowledgedCount, writeError: { cause } };
             }
             if (!result.ok) return { acknowledgedCount, refusal: result.error };
@@ -843,41 +846,38 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
     });
 }
 
-async function readNativeUsageBatchAuthorityInTx(
-    tx: Tx, accountId: string, events: readonly NativeUsageEvent[],
+async function readNativeUsageBatchAuthority(
+    reader: ReturnType<typeof nativeUsageBatchReader>, events: readonly NativeUsageEvent[],
 ): Promise<NativeUsageBatchAuthority> {
+    const sessionIds = new Set<string>();
+    for (const { sessionId, subject, nativeSessionLink } of events) {
+        const linkedSessionId = sessionId ?? subject.linkedSessionId;
+        if (linkedSessionId) sessionIds.add(linkedSessionId);
+        if (nativeSessionLink?.externalIdentityTag) sessionIds.add(nativeSessionLink.sessionId);
+    }
+    // Session teardown locks the Session before touching its Runner or bindings.
+    const ownedSessions = new Map<string, { id: string; externalIdentityTag: string | null }>();
+    for (const ids of portableQueryChunks({ values: [...sessionIds], bindingsPerValue: 1, fixedBindings: 3 })) {
+        for (const row of await reader.readSessions(ids)) ownedSessions.set(row.id, row);
+    }
+
     const machines = [...new Set(events.map(event => event.subject.machineId))];
     const ownedMachines = new Set<string>();
     for (const ids of portableQueryChunks({ values: machines, bindingsPerValue: 1, fixedBindings: 3 })) {
-        const rows = await tx.machine.findMany({ where: { accountId, id: { in: [...ids] } }, select: { id: true } });
-        for (const { id } of rows) ownedMachines.add(id);
+        for (const { id } of await reader.readMachines(ids)) ownedMachines.add(id);
     }
 
-    const sessionIds = new Set<string>();
     const candidates = new Map<string, { machineId: string; sessionId: string }>();
-    for (const { sessionId, subject, nativeSessionLink } of events) {
+    for (const { sessionId, subject } of events) {
         const linkedSessionId = sessionId ?? subject.linkedSessionId;
-        if (linkedSessionId) {
-            sessionIds.add(linkedSessionId);
-            if (!ownedMachines.has(subject.machineId)) {
-                candidates.set(nativeUsageBindingKey(subject.machineId, linkedSessionId),
-                    { machineId: subject.machineId, sessionId: linkedSessionId });
-            }
+        if (linkedSessionId && !ownedMachines.has(subject.machineId)) {
+            candidates.set(nativeUsageBindingKey(subject.machineId, linkedSessionId),
+                { machineId: subject.machineId, sessionId: linkedSessionId });
         }
-        if (nativeSessionLink?.externalIdentityTag) sessionIds.add(nativeSessionLink.sessionId);
     }
-    const ownedSessions = new Map<string, { id: string; externalIdentityTag: string | null }>();
-    for (const ids of portableQueryChunks({ values: [...sessionIds], bindingsPerValue: 1, fixedBindings: 3 })) {
-        const rows = await tx.session.findMany({ where: { accountId, id: { in: [...ids] } },
-            select: { id: true, externalIdentityTag: true } });
-        for (const row of rows) ownedSessions.set(row.id, row);
-    }
-
     const bindings = new Set<string>();
     for (const chunk of portableQueryChunks({ values: [...candidates.values()], bindingsPerValue: 2, fixedBindings: 3 })) {
-        const rows = await tx.accessKey.findMany({ where: { accountId, OR: [...chunk] },
-            select: { machineId: true, sessionId: true } });
-        for (const row of rows) bindings.add(nativeUsageBindingKey(row.machineId, row.sessionId));
+        for (const row of await reader.readBindings(chunk)) bindings.add(nativeUsageBindingKey(row.machineId, row.sessionId));
     }
     return { ownedMachines, ownedSessions, bindings };
 }
