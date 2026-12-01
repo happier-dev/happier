@@ -70,6 +70,15 @@ describe('portable coupled Account setting mutations', () => {
         expect(owner.mutate(settings, identity)).toEqual({ externalSessionsSettingsV1: {
             ...settings.externalSessionsSettingsV1, autoLinkSourcePolicies: [{ ...sibling, enabledAtMs: 2 }],
         } });
+        const retained = {
+            ...settings.externalSessionsSettingsV1,
+            futureNested: { revision: 2 },
+        };
+        expect(buildBuiltInAccountSettingMutationV1(declaration, { externalSessionsSettingsV1: retained }, identity))
+            .toEqual({ externalSessionsSettingsV1: {
+                ...retained,
+                autoLinkSourcePolicies: [{ ...sibling, enabledAtMs: 2 }],
+            } });
         expect(owner.parse({ ...identity, sourcePolicyId: 'not-a-policy' }).success).toBe(false);
         expect(owner.parse({ ...identity, enabled: true }).success).toBe(false);
     });

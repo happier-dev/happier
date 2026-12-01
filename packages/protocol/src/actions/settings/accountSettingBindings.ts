@@ -54,6 +54,8 @@ export type PortableAccountSettingBindingV1 = Readonly<{
     read: (settings: CoupledSettings) => unknown;
     parse: (value: unknown) => Readonly<{ success: true; value: SettingDomainValueV1 }> | Readonly<{ success: false }>;
     mutate: (settings: CoupledSettings, value: SettingDomainValueV1) => Partial<CoupledSettings> | null;
+    // For sparse intents whose storage schema preserves fields outside the read projection.
+    mutatePersisted?: (settings: Readonly<Record<string, unknown>>, value: SettingDomainValueV1) => Partial<CoupledSettings> | null;
     reset?: (key: unknown) => Readonly<{ success: true; value: SettingDomainValueV1 }> | Readonly<{ success: false }>;
 }>;
 export type PortableAccountSettingPreparationResultV1 =
@@ -70,6 +72,13 @@ const owner = { scope: 'account', kind: 'owner', access: 'read_write' } as const
 const ExternalSessionsAutoLinkSourceIntentSchema = z.union([
     ExternalSessionsAutoLinkSourcePolicyV1Schema, ExternalSessionsAutoLinkSourcePolicyIdentityV1Schema,
 ]);
+function mutateExternalSessionsAutoLinkSource(settings: Readonly<{ externalSessionsSettingsV1?: unknown }>, value: SettingDomainValueV1): Partial<CoupledSettings> | null {
+    const parsed = ExternalSessionsAutoLinkSourceIntentSchema.safeParse(value);
+    if (!parsed.success) return null;
+    return { externalSessionsSettingsV1: 'enabledAtMs' in parsed.data
+        ? upsertExternalSessionsAutoLinkSourcePolicyV1(settings.externalSessionsSettingsV1, parsed.data)
+        : removeExternalSessionsAutoLinkSourcePolicyV1(settings.externalSessionsSettingsV1, parsed.data) };
+}
 /** Upsert one complete policy, or remove its exact identity, against the latest Account value. */
 export const externalSessionsAutoLinkSourceStorage: PortableAccountSettingBindingV1 = { ...owner,
     read: settings => readExternalSessionsSettingsV1(settings.externalSessionsSettingsV1)?.autoLinkSourcePolicies ?? [],
@@ -77,13 +86,8 @@ export const externalSessionsAutoLinkSourceStorage: PortableAccountSettingBindin
         const parsed = ExternalSessionsAutoLinkSourceIntentSchema.safeParse(value);
         return parsed.success ? { success: true, value: parsed.data } : { success: false };
     },
-    mutate: (settings, value) => {
-        const parsed = ExternalSessionsAutoLinkSourceIntentSchema.safeParse(value);
-        if (!parsed.success) return null;
-        return { externalSessionsSettingsV1: 'enabledAtMs' in parsed.data
-            ? upsertExternalSessionsAutoLinkSourcePolicyV1(settings.externalSessionsSettingsV1, parsed.data)
-            : removeExternalSessionsAutoLinkSourcePolicyV1(settings.externalSessionsSettingsV1, parsed.data) };
-    },
+    mutate: mutateExternalSessionsAutoLinkSource,
+    mutatePersisted: mutateExternalSessionsAutoLinkSource,
 };
 export const sessionReminderPresetStorage: PortableAccountSettingBindingV1 = { ...owner,
     read: settings => settings.sessionReminderPresetsV1,

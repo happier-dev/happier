@@ -332,7 +332,10 @@ export function buildBuiltInAccountSettingMutationV1(declaration: AccountSetting
   const owner = readPortableAccountSettingBindingV1(declaration);
   if (owner) {
     const admitted = parseBuiltInAccountSettingValueV1(declaration, value);
-    return admitted.success ? owner.mutate(accountSettingsParse(settings), admitted.value) : null;
+    if (!admitted.success) return null;
+    return owner.mutatePersisted
+      ? owner.mutatePersisted(settings, admitted.value)
+      : owner.mutate(accountSettingsParse(settings), admitted.value);
   }
   const definition = accountDefinition(declaration);
   const admitted = parseBuiltInAccountSettingValueV1(declaration, value);
