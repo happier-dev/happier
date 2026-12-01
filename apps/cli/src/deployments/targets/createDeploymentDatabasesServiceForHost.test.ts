@@ -54,12 +54,12 @@ vi.mock('mysql2', () => ({ createConnection }));
 afterEach(() => { vi.restoreAllMocks(); createConnection.mockReset(); });
 
 describe('managed database attachment at the deployment owner', () => {
-    it('uses the Home admission for a held read and rejects a different target without an Environment read', async () => {
+    it.each([undefined, 'held'])('uses Home admission without an Environment read (subscription: %s)', async subscriptionId => {
         const stored = createDeploymentTargetRoleAdmissionFixture('inspect');
         const { id: environmentId, projectSourceId, revision } = stored.state.environment.environment;
         const target = { kind: 'deployment_service', environment: { serverId: 'home', environmentId, projectSourceId },
             deploymentId: 'deployment-a', targetLinkId: 'target-link', serviceId: 'db', database: 'selected' } as const;
-        const request = { operation: 'statement.run', target, subscriptionId: 'held', mode: 'read',
+        const request = { operation: 'statement.run', target, ...(subscriptionId === undefined ? {} : { subscriptionId }), mode: 'read',
             statement: { sql: 'select 1', parameters: [] } } satisfies DatabaseOperationInputV1;
         const action = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1)!;
         const machine = { kind: 'machine', machineId: stored.host.machineId } as const;
@@ -159,6 +159,7 @@ describe('managed database attachment at the deployment owner', () => {
         selected.targetLink.source = { kind: 'plugin', contribution: { pluginId: provider.id, localId: definition.id } };
         selected.targetLink.targetKind = definition.targetKind;
         const readReceipt = stored.host.readReceipt;
+        const readEnvironment = vi.fn(stored.host.readEnvironment);
         let receiptBarrier: Promise<void> | undefined;
         const receiptStarted = createDeferred<void>();
         let providerStarts = 0;
@@ -168,7 +169,7 @@ describe('managed database attachment at the deployment owner', () => {
             approvalContext: { ...stored.request.context, authority: 'present_user' }, isOccurrenceCurrent: () => true,
         }, contributes: { deploymentTargets: [{ pluginId: provider.id, identity: { pluginId: provider.id, localId: definition.id },
             definition, provenance: 'first_party', source: { kind: 'bundled' }, manifestPath: '/fixture/neon/plugin.json' }],
-            activationTargets: [] }, targetRegistrations: [], readHost: async () => ({ ...stored.host,
+            activationTargets: [] }, targetRegistrations: [], readHost: async () => ({ ...stored.host, readEnvironment,
             async readReceipt(input) { if (receiptBarrier) { receiptStarted.resolve(); await receiptBarrier; } return readReceipt(input); },
         }), async prepareTarget() {
             providerStarts++;
@@ -187,9 +188,11 @@ describe('managed database attachment at the deployment owner', () => {
             // A held workbench read is admitted per request from the current Environment, with no connection.
             const native = { operation: 'describe' as const, target: { kind: 'deployment_service' as const, environment,
                 deploymentId: 'deployment-a', targetLinkId: 'target-link', serviceId: 'db', database: 'deployed' } };
+            readEnvironment.mockClear();
             expect(await service.admit(native, 'read')).toEqual({ access: { canRead: true, canWrite: true },
                 environment: { serverId: stored.state.environment.environment.serverId, environmentId: environment.environmentId,
                     revision: stored.state.environment.environment.revision } });
+            expect(readEnvironment.mock.calls.map(([request]) => request.targetLinkId)).toEqual([undefined]);
             stored.state.environment.environment.dataEditorMode = 'off';
             stored.state.environment.environment.capabilities.editData = false;
             await expect(service.admit(native, 'write')).rejects.toMatchObject({ code: 'database_editing_off' });

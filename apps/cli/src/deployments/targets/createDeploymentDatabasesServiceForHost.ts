@@ -231,7 +231,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
         const target = request.target;
         const signedAccess = readSignedAccess(target, operation);
         if (target.kind === 'deployment_service') {
-            const admission = await readEnvironment({ kind: 'environment', environment: target.environment }, target.targetLinkId, { nativeMember: true });
+            const admission = await readEnvironment({ kind: 'environment', environment: target.environment }, undefined, { nativeMember: true });
             return { target, admission, signedAccess, summary: signedAccess?.summary ?? access(admission, operation) };
         }
         if (target.kind !== 'managed_deployment') return refuse('target_mismatch');
@@ -394,8 +394,8 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
             if (!decision.ok) return refuse(decision.refusal);
         },
         async admit(request, operation) {
-            const { target, subscriptionId } = request;
-            if (operation === 'read' && subscriptionId
+            const { target } = request;
+            if (operation === 'read'
                 && (target.kind === 'deployment_service' || target.kind === 'managed_deployment')) {
                 const signedAccess = readSignedAccess(target, operation);
                 if (signedAccess) return { access: signedAccess.summary, environment: { serverId: target.environment.serverId,
