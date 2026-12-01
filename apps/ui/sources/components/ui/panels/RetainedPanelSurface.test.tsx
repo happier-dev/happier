@@ -117,6 +117,31 @@ describe('RetainedPanelSurface', () => {
         await tree.unmount();
     });
 
+    it.each([
+        ['suspended', { suspendWhenHidden: true }],
+        ['activity', { hiddenMode: 'activity' as const }],
+    ] as const)('activates a %s surface in one commit and defers its freeze to a later commit on deactivation', async (_label, options) => {
+        const commits: string[] = [];
+        const body = <></>;
+        const panel = (active: boolean) => (
+            <React.Profiler id="panel" onRender={(_id, phase) => { commits.push(phase); }}>
+                <RetainedPanelSurface isActive={active} {...options}>{body}</RetainedPanelSurface>
+            </React.Profiler>
+        );
+        const tree = await renderScreen(panel(false));
+        commits.length = 0;
+        await tree.update(panel(true));
+        expect(commits).toHaveLength(1);
+        commits.length = 0;
+        await tree.update(panel(false));
+        // The freeze stays deferred: children commit their inactive presentation before suspension.
+        expect(commits.length).toBeGreaterThan(1);
+        commits.length = 0;
+        await tree.update(panel(true));
+        expect(commits).toHaveLength(1);
+        await tree.unmount();
+    });
+
     it.each(['web', 'ios', 'android'] as const)('suspends hidden %s renders, preserving background effects and draft state and revealing current data', async platform => {
         const originalPlatform = Platform.OS;
         Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });

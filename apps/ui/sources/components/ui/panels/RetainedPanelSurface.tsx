@@ -120,17 +120,21 @@ export const RetainedPanelSurface = React.memo((props: Readonly<{
     const isWeb = Platform.OS === 'web';
     const attachScrollRoot = useRetainedWebScroll(active, isWeb);
 
-    React.useLayoutEffect(() => {
-        if (active) {
-            setHasMounted(true);
-        }
-    }, [active]);
+    // Activation resets both flags during render so revealing a surface costs one commit.
+    if (active && !hasMounted) {
+        setHasMounted(true);
+    }
+    if (active && frozen) {
+        setFrozen(false);
+    }
 
-    // Let children commit the new presentation before either suspension boundary disconnects them.
-    // Freeze preserves passive effects but disconnects layout effects. Generic
-    // retained content (including external plugin renderers) must stay connected.
+    // Deactivation stays deferred: let children commit the inactive presentation before either
+    // suspension boundary disconnects them. Freeze preserves passive effects but disconnects
+    // layout effects. Generic retained content (including external plugin renderers) must stay connected.
     React.useEffect(() => {
-        setFrozen(!active);
+        if (!active) {
+            setFrozen(true);
+        }
     }, [active]);
 
     if (!active && !hasMounted) {
