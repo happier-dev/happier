@@ -365,8 +365,8 @@
   .dg__body { display: flex; flex-direction: column; margin-top: 10px; gap: 12px; }
   .dg__panel { display: contents; }
   .dg__count { order: 0; margin-top: 4px; } .dgp .dg__panel h3 { order: 0; margin-top: 0; } .dg__say { order: 0; margin-top: 0 !important; min-height: calc(1.5em * 4); font-size: 14.5px; line-height: 1.5; }
-  /* The board is cropped under the actors the current step has brought in (diagram.js crop(): --dgh), and the proof frame
-     takes the current picture's height (fitShots(): --shh), so the picture always sits right under the painted board. */
+  /* The board ends under the whole walkthrough's painted set (diagram.js crop(): --dgh) and the proof frame takes its tallest
+     picture (fitShots(): --shh), both reserved before it plays, so pictures start right under the board and nothing moves. */
   .dg--stage .dg__map { order: 1; aspect-ratio: var(--nar, 360 / 480); height: var(--dgh, auto); min-height: 0; margin: 0; overflow-x: visible; overflow-y: clip; }
   .dg__shots { order: 2; aspect-ratio: 1.25; height: var(--shh, auto); margin-top: 4px; }
   .dg__shot, .dg__shots .dg-pic--desk { place-items: start center; }
@@ -400,8 +400,4 @@
   /* The rail bleeds to the stage edge (the stage pads 14px at this width) instead of the page gutter. */
   .ed-dg .dg > .ed-loop__rail { margin-inline: -14px; }
   .ed-dg .dg > .ed-loop__rail:not([data-scroll]) { padding-inline: 14px; scroll-padding-inline: 14px; }
-}
-@media (max-width: 720px) and (prefers-reduced-motion: no-preference) {
-  /* A step that brings in a lower actor or a taller picture grows the stage with the shot's own cross-fade. */
-  .dg--stage .dg__map, .dg__shots { transition: height .45s var(--ease-out); }
 }
