@@ -12,13 +12,19 @@ export interface DatabasePoolStats {
     readonly open: number;
     readonly idle: number;
     readonly waiting: number;
+    readonly max?: number;
+    readonly poolTimeoutSeconds?: number;
 }
 
 let readPoolStats: (() => DatabasePoolStats | null) | null = null;
 
-/** The runtime database client registers how to read its pool; read only when scraped. */
+/** The runtime database client registers how to sample its pool on demand. */
 export function registerDatabasePoolStatsReader(reader: (() => DatabasePoolStats | null) | null): void {
     readPoolStats = reader;
+}
+
+export function readDatabasePoolStats(): DatabasePoolStats | null {
+    return readPoolStats?.() ?? null;
 }
 
 function poolGauge(name: string, help: string, read: (stats: DatabasePoolStats) => number): Gauge {
@@ -27,7 +33,7 @@ function poolGauge(name: string, help: string, read: (stats: DatabasePoolStats) 
         help,
         registers: [register],
         collect() {
-            const stats = readPoolStats?.() ?? null;
+            const stats = readDatabasePoolStats();
             if (stats) this.set(read(stats));
         },
     }));

@@ -6,6 +6,7 @@ import { applyEnvValues, restoreEnv, snapshotEnv } from "@/testkit/env";
 import { installDbModuleMock, inTxPostgresControlStatementMock } from "../app/api/testkit/dbMocks";
 import { withWebLatencyTrace } from "@/utils/webLatencyTrace";
 import { initDbPostgres, prismaRuntime, shutdownDbClient } from "@/storage/prisma";
+import { registerDatabasePoolStatsReader } from "@/app/monitoring/metrics/databaseDriverMetrics";
 import type { Tx } from "./inTx";
 
 // PostgreSQL command execution is the database boundary, including LOCAL settings.
@@ -66,7 +67,7 @@ describe("inTx", () => {
     it("keeps transaction admission within the initialized pool budget until database reinitialization", async () => {
         applyEnvValues({
             HAPPIER_DB_PROVIDER: "postgres",
-            DATABASE_URL: "postgresql://test:test@localhost:5432/test?connection_limit=3",
+            DATABASE_URL: "postgresql://test:test@localhost:5432/test?connection_limit=3&pool_timeout=7.5",
             HAPPIER_DB_CONNECTION_LIMIT: "2",
             HAPPY_DB_CONNECTION_LIMIT: undefined,
         });
@@ -83,6 +84,10 @@ describe("inTx", () => {
             process.env.HAPPIER_DB_CONNECTION_LIMIT = "5";
             await expect(inTx(async () => "unexpected admission", { maxWaitMs: 20 }))
                 .rejects.toBeInstanceOf(inTxModule.TransactionAcquisitionUnavailableError);
+            expect(logMock.mock.calls).toEqual([[expect.objectContaining({
+                phase: "local-admission",
+                pool: { totalCount: 0, idleCount: 0, waitingCount: 0, max: 2, pool_timeout: 7.5 },
+            }), "Database transaction acquisition is unavailable"]]);
         } finally {
             release();
             await holder;
@@ -821,6 +826,38 @@ describe("inTx", () => {
         expect(rejection).toBeInstanceOf(inTxModule.TransactionAcquisitionUnavailableError);
         expect(rejection).toMatchObject({ code: "P2028", cause: acquisitionError });
         expect(transactionBody).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { code: "P2028", callerDeadline: false },
+        { code: "P2024", callerDeadline: false },
+        { code: "P2028", callerDeadline: true },
+    ])("logs one PostgreSQL pool snapshot when $code maps a failed start (caller deadline: $callerDeadline)", async ({ code, callerDeadline }) => {
+        applyEnvValues({ HAPPY_DB_PROVIDER: undefined, HAPPIER_DB_PROVIDER: "postgres", HAPPIER_WEB_LATENCY_TRACE: undefined });
+        // Stand in for the pg driver boundary. The mapping and request context are real.
+        registerDatabasePoolStatsReader(() => ({ open: 8, idle: 0, waiting: 5, max: 8, poolTimeoutSeconds: 2.5 }));
+        const requestId = "req-142h";
+        const privateDetail = "private-statement-argument";
+        const acquisitionError = Object.assign(new Error("Unable to start a transaction in the given time."), {
+            code, meta: { error: `Unable to start a transaction in the given time. ${privateDetail}` },
+        });
+        transaction.mockRejectedValue(acquisitionError);
+        const transactionBody = vi.fn(async () => 791);
+        try {
+            await expect(withWebLatencyTrace(requestId, () => inTx(transactionBody, {
+                ...(callerDeadline ? { deadlineAtMs: Date.now() + 10_000 } : {}),
+            }))).rejects.toBeInstanceOf(callerDeadline
+                ? inTxModule.TransactionDeadlineExceededError : inTxModule.TransactionAcquisitionUnavailableError);
+            expect(transactionBody).not.toHaveBeenCalled();
+            expect(logMock.mock.calls).toEqual([[expect.objectContaining({
+                module: "storage-tx", level: "warn", event: "transaction-acquisition", phase: "transaction-start",
+                requestId, prismaCode: code,
+                pool: { totalCount: 8, idleCount: 0, waitingCount: 5, max: 8, pool_timeout: 2.5 },
+            }), "Database transaction acquisition is unavailable"]]);
+            expect(JSON.stringify(logMock.mock.calls)).not.toContain(privateDetail);
+        } finally {
+            registerDatabasePoolStatsReader(null);
+        }
     });
 
     it.each(["P2028", "P2024"])("does not classify %s thrown after the callback starts as transaction acquisition", async (code) => {

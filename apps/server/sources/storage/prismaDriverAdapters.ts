@@ -26,7 +26,7 @@ import { parseSqliteDatabaseUrl, SqliteDriverAdapterFactory } from "./sqliteDriv
  */
 export interface PrismaDriverAdapter {
     readonly factory: SqlDriverAdapterFactory;
-    /** Current pool state, read when metrics are scraped. */
+    /** Current pool state, read on demand. */
     readonly poolStats: () => DatabasePoolStats | null;
 }
 
@@ -178,7 +178,7 @@ function createPostgresAdapter(
     const ssl = resolvePostgresTls(url);
     const driverUrl = new URL(stripPrismaParameters(url));
     for (const name of ["sslmode", "sslcert"]) driverUrl.searchParams.delete(name);
-    return deferNetworkDriver("postgres", "@prisma/adapter-pg", async () => {
+    const driver = deferNetworkDriver("postgres", "@prisma/adapter-pg", async () => {
         const [{ PrismaPg }, { default: pg }] = await Promise.all([
             import("@prisma/adapter-pg"),
             import("pg"),
@@ -197,6 +197,13 @@ function createPostgresAdapter(
             poolStats: () => ({ open: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount }),
         };
     });
+    return {
+        factory: driver.factory,
+        poolStats: () => {
+            const stats = driver.poolStats();
+            return stats && { ...stats, max: connectionLimit, poolTimeoutSeconds };
+        },
+    };
 }
 
 function createMysqlAdapter(databaseUrl: string): PrismaDriverAdapter {

@@ -3,6 +3,7 @@ export { TransactionConflictExhaustedError, TransactionAcquisitionUnavailableErr
     isTransactionConflictExhaustedError, isTransactionAcquisitionUnavailableError, isTransactionDeadlineExceededError } from "@/storage/transactionErrors";
 import { readDatabaseTransactionConfigFromEnv, resolveTransactionRetryDelayMs, type DatabaseTransactionConfig } from "@/config/databaseTransactions";
 import { recordDatabaseTransactionRetry } from "@/app/monitoring/metrics/sessionWriteMetrics";
+import { readDatabasePoolStats } from "@/app/monitoring/metrics/databaseDriverMetrics";
 import { delay } from "@/utils/runtime/delay";
 import { db } from "@/storage/db";
 import { getDbProviderFromEnv, getPooledTransactionAdmission, isPrismaErrorCode, prismaRuntime, withSqliteReadSnapshot, type TransactionClient } from "@/storage/prisma";
@@ -433,6 +434,7 @@ export async function inTx<T>(fn: (tx: Tx) => Promise<T>, options?: InTxOptions)
         }
     }
     while (true) {
+        let transactionStartSubmitted = false;
         transactionCallbackEntered = false;
         transactionCallbackCompleted = false;
         attemptTrace = process.env.HAPPIER_WEB_LATENCY_TRACE === '1' ? createWebLatencyTransactionAttempt({
@@ -489,6 +491,7 @@ export async function inTx<T>(fn: (tx: Tx) => Promise<T>, options?: InTxOptions)
                     attemptTrace.boundedTimeoutMs = boundedTimeoutMs;
                 }
                 const trace = attemptTrace;
+                transactionStartSubmitted = true;
                 return await timeWebLatencyPhase('db.transaction.attempt', () => db.$transaction(tx => wrapped(tx, boundedTimeoutMs, attemptAcquisitionDeadlineAtMs, fence, trace), txOpts), options?.transactionClass, trace);
             };
             const result = admission
@@ -518,6 +521,7 @@ export async function inTx<T>(fn: (tx: Tx) => Promise<T>, options?: InTxOptions)
             // a failure after callback entry must retain its outcome certainty.
             const acquisitionTimeout = !transactionCallbackEntered
                 && (isLockAdmissionDeadlineExceededError(e) || isTransactionAcquisitionTimeout(e) || isPrismaErrorCode(e, "P2024"));
+            const postgresAcquisitionTimeout = provider === "postgres" && acquisitionTimeout;
             const sqlState = provider === "postgres" ? readPostgresTransactionSqlState(e) : undefined;
             const driverErrorMessage = sqlState ? readContentFreeDriverErrorMessage(e) : undefined;
             const expired = isTransactionDeadlineExceededError(e) || isExpiredTransactionError(e)
@@ -559,9 +563,17 @@ export async function inTx<T>(fn: (tx: Tx) => Promise<T>, options?: InTxOptions)
                     : acquisitionTimeout ? "acquisition-unavailable"
                     : isExpiredTransactionError(e) ? "expired-timeout"
                     : isMissingPrismaTransactionError(e) ? "transaction-not-found" : "unclassified";
+                const pool = postgresAcquisitionTimeout ? readDatabasePoolStats() : null;
                 log({
                     requestId, callSite: readTransactionCallSite(invocation.stack),
                     module: "storage-tx", level: "warn", event: acquisitionTimeout ? "transaction-acquisition" : "transaction-rollback",
+                    ...(postgresAcquisitionTimeout ? {
+                        phase: !transactionStartSubmitted && isLockAdmissionDeadlineExceededError(e) ? "local-admission" : "transaction-start",
+                        pool: pool ? {
+                            totalCount: pool.open, idleCount: pool.idle, waitingCount: pool.waiting,
+                            max: pool.max, pool_timeout: pool.poolTimeoutSeconds,
+                        } : null,
+                    } : {}),
                     transactionClass: options?.transactionClass ?? "unspecified",
                     provider, sqlState, prismaCode, prismaTransactionErrorKind, failedStatementRelation,
                     outcome: acquisitionTimeout ? "acquisition-unavailable" : expired ? "deadline-exceeded" : "conflict-exhausted",
@@ -576,6 +588,7 @@ export async function inTx<T>(fn: (tx: Tx) => Promise<T>, options?: InTxOptions)
             };
             if (expired && transactionCallbackEntered) reportFailure();
             const throwExhausted = (): never => {
+                if (postgresAcquisitionTimeout) reportFailure();
                 if (isTransactionDeadlineExceededError(e)) {
                     throw ambiguousAttemptFailure
                         ? new TransactionDeadlineExceededError(ambiguousAttemptFailure.error, options?.transactionClass)
@@ -586,7 +599,7 @@ export async function inTx<T>(fn: (tx: Tx) => Promise<T>, options?: InTxOptions)
                 }
                 if (ambiguousAttemptFailure) throw ambiguousAttemptFailure.error;
                 if (confirmedRollback || acquisitionTimeout) {
-                    if (!expired || !transactionCallbackEntered) reportFailure();
+                    if (!postgresAcquisitionTimeout && (!expired || !transactionCallbackEntered)) reportFailure();
                     if (acquisitionTimeout) throw new TransactionAcquisitionUnavailableError(e);
                     if (expired) throw new TransactionDeadlineExceededError(e, options?.transactionClass, 'rolled_back');
                     throw new TransactionConflictExhaustedError(e);
