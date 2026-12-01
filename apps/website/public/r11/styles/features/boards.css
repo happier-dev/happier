@@ -2571,3 +2571,13 @@ html.light .ed--boards {
 @media (max-width: 720px) {
   .ed--boards .bx-facts { justify-content: flex-start; flex-direction: column; align-items: flex-start; padding-inline: 4px; }
 }
+
+/* R18 · Phones show each demo's one moment; the full window stays on wider screens.
+   #board-studio: one live board sorted by what needs you. "Needs you" keeps every card; each other status keeps its
+   first card; widgets and the quiet Offline status return on wider screens. */
+@media (max-width: 720px) {
+  .bx-col:not(.bx-col--attn) .bx-col__list > li:nth-child(n+2), .bx-win--board .bx-wgroup, .bx-board > .bx-col--off { display: none; }
+  /* #agent-app: the agent answers with a review you tick through. The file list carries the selection on phones; the
+     change map (too wide to read at this size) returns on wider screens. */
+  .bxv__p--map .bxv__map, .bxv__bar .bx-toggle, .bx-ftable thead { display: none; }
+}

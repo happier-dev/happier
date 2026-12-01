@@ -974,3 +974,9 @@
   .ed--machines .ms-se__card { gap: 14px; padding: 14px; }
   .ed--machines .ms-se__tile { width: 52px; height: 52px; font-size: 25px; }
 }
+
+/* R18 · #picker on phones: one menu chooses where the agent runs. The provider wall around it returns on wider screens;
+   the page's Providers section lists the same providers. */
+@media (max-width: 720px) {
+  .ed--machines .ms-pk__plate > .mp-orbit { display: none; }
+}

@@ -1362,3 +1362,12 @@ html.light .ed--artifacts {
   .ed--artifacts .bal-rows > div { flex-wrap: wrap; padding: 8px 0; }
   .ed--artifacts .bas-menu { left: 22%; }
 }
+
+/* R18 · Phones show each demo's one moment; the full window stays on wider screens.
+   #library: search and filter what you and your agents saved. Six cards stay in the grid; a filter brings any kind forward. */
+@media (max-width: 720px) {
+  .bab-grid > li:nth-child(n+7), .bab-list > li:nth-child(n+7) { display: none; }
+  /* #living-doc: a comment thread and an agent's suggested edit on one shared document. The intro line and the
+     Refunds bullets return on wider screens. */
+  .bdd-lead, [data-bdd-refunds] > ul { display: none; }
+}

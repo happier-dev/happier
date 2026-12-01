@@ -437,7 +437,7 @@ const reviewWidgetHTML = () => `<article class="bxv" data-bx-widget>
 </article>`;
 
 const SESSION_SEED = `<div class="bx-msg bx-msg--you">Is this ready? Show me what changed before I merge.</div>
-<div class="bx-msg bx-msg--agent"><p class="bx-msg__by">${agentAv('Claude Code', 12)}Claude Code</p>Yes. Totals are rounded once on the server, so cart, invoice and receipt agree. Here is a review you can work through: tick files on the map as you read them, check latency under load, then approve or send it back.</div>
+<div class="bx-msg bx-msg--agent"><p class="bx-msg__by">${agentAv('Claude Code', 12)}Claude Code</p>Yes. Totals are rounded once on the server, so cart, invoice and receipt agree. Here is a review you can work through: tick each file as you read it, check latency under load, then approve or send it back.</div>
 ${reviewWidgetHTML()}`;
 
 /* ── Showcase markup ─────────────────────────────────────────────────────────────────────── */

@@ -687,3 +687,9 @@ html.light .ed--teams {
 .ed--teams .tfl__menu .aui-pop__it { height: auto; white-space: normal; align-items: start; }
 .ed--teams .tfl__menu .aui-pop__it small { margin-left: 0; }
 .ed--teams .tfl__menu .aui-pop__it > svg:last-child:not(:first-child) { margin-left: 0; }
+
+/* R18 · #team-setup on phones: one click sets up everything the Team shares. Each kind keeps its first row (Recipes keeps
+   all three, with the sign-in that waits for you); the role summary beside it returns on wider screens. */
+@media (max-width: 720px) {
+  .ed--teams .tsu__kind:not(:first-child) .tsu__item:nth-child(n+2), .ed--teams .tsu__aside, .ed--teams .tsu__clones { display: none; }
+}

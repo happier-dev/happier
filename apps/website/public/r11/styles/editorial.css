@@ -605,6 +605,9 @@ a.ed-gets__row:focus-visible { outline: 2px solid var(--azure); outline-offset: 
   .ed-tabs__rail li { scroll-snap-align: start; }
   .ed-tabs__tab { font-size: 14.5px; padding: 8px 14px; }
   .ed-tabs__panel { row-gap: 20px; }
+  /* A phone shows only the chosen panel, so a short panel never leaves the tallest one's empty band; the tap that switches
+     panels sits above the change. */
+  .ed-tabs__panel:not([data-on]) { display: none; }
   .ed-tabs__plate { padding: 16px; }
   .ed-lg__rows { border-radius: var(--r-3); }
   .ed-lg__h button { padding: 18px 52px 18px 18px; }

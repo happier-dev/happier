@@ -666,3 +666,17 @@
 @media (prefers-reduced-motion: reduce) { .pw__sw i, .pw__sw i::after { transition: none; } }
 /* Phones: the captions reserve one more line (after the base rules, so it wins). */
 @media (max-width: 760px) { .ed .ho__status { min-height: 4.35em; } .ed .bk__msg { min-height: calc(4.35em + 14px); } }
+
+/* R18 · Phones show each demo's one moment; the full window stays on wider screens.
+   #handoff: a tracked entry goes to an agent, and its session starts with the evidence attached. Two entries stay to pick
+   from; the entry's tabs and overview return on wider screens (the session's evidence chips carry the same facts). */
+@media (max-width: 720px) {
+  .ho .tr-list [data-ho-entry]:nth-child(n+3), .ho .tr-list__h, .ho [data-ho-tabs], .ho [data-ho-over], .ho [data-ho-why] { display: none; }
+  .ho .tr-list { padding-bottom: 6px; }
+  .ho .tr-feed { height: 320px; }
+  /* #pr-watch: the session that opened the pull request sees its CI failure and answers in the mode you chose. The ladder
+     keeps every mode by name and describes only the chosen one; its rarer settings return on wider screens. */
+  .pw__ladder button:not([aria-checked="true"]) small, .pw__sub, .ed .pw__foot { display: none; }
+  .pw__ladder button { padding-block: 7px; }
+  .pw__feed { height: 400px; }
+}

@@ -494,3 +494,13 @@
 }
 @media (prefers-reduced-motion: reduce) { .ed--workflows .wfa__panel { transition: none; } }
 .ed--workflows .wfi__foot > .ed-loop__rail { margin-bottom: 14px; }
+
+/* R18 · #in-session on phones: you ask in the thread and a multi-agent workflow runs from it. The thread keeps its newest
+   rows (the plan and its start) without the composer, the run sits right under it (the caption below says what moves
+   between them), and the single-step nodes sit on one line. The inspector keeps its reserved height so steps never shift. */
+@media (max-width: 720px) {
+  .ed--workflows .wfi__sess { height: 330px; }
+  .ed--workflows .wfi__sess .aui-comp, .ed--workflows .wfi__link { display: none; }
+  .ed--workflows .wfi__graph > .wfi__node { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 10px; }
+  .ed--workflows .wfi__graph > .wfi__node .wfi__nh { gap: 8px; }
+}

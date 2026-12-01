@@ -291,3 +291,7 @@
   .dsr__m, .dsr__draft, .dsr__warn, .dsr__menu, .dwf__body.is-in .dwf__now, .dwf__body.is-in .dwf__synth, .dwf__body.is-in .dwf__rows > li { animation: none; }
   .dwf__spin { animation: none; }
 }
+
+/* R18 · #ask-by-name on phones: you mention agents by name and they answer in the room. The Participants panel (each
+   agent's answer policy) returns on wider screens; the thread already shows a draft waiting for approval. */
+@media (max-width: 720px) { .dsr .dsr__panel { display: none; } }

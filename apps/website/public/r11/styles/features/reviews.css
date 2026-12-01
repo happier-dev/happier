@@ -534,3 +534,17 @@
 .rv-b__conv li small { font-size: 12px; color: var(--fg-3); }
 .ed .rv-b__conv p { margin: 10px 0 0; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12.5px; line-height: 1.5; color: var(--fg-3); }
 .rv-chip > .rp-av { flex: none; }
+
+/* R18 · Phones show each demo's one moment; the full window stays on wider screens.
+   #build-a-review: one reviewer of each kind (agent, Bot, teammate, engine) lands in one round. The other rows return under a filter. */
+@media (max-width: 720px) {
+  .rv-b .rv-chips:not(:has(> li[hidden])) > li:is(:nth-child(3), :nth-child(6), :nth-child(8), :nth-child(9), :nth-child(10)) { display: none; }
+  .rv-b .rv-opts, .rv-b .rv-b__side > .ed-code, .rv-b [data-rb-save], .ed .rv-b__conv p { display: none; }
+  /* #decide-fix: ask about one finding in its thread, then send the fix you chose. */
+  [data-rd] .rp-steps, [data-rd] .rp-tabs, [data-rd] [data-rd-pills], [data-rd] [data-rd-qwrap],
+  [data-rd] [data-rd-group="Should fix"], [data-rd] [data-rd-group="Nits"] { display: none !important; }
+  [data-rd] .rp-f__body > :is(h6:not(:nth-of-type(n+4)), .rp-code, .rp-f__ver, .rp-f__who), [data-rd] .rp-h__meta { display: none; }
+  /* #rounds: round 2 marks each finding Not found, Still there or New on the same Review. One row of each mark stays. */
+  [data-rr] :is(.rp-parts, .rp-foot-lines, .rp-h__meta, .rp-notice, .rp-gt small, .rp-step:nth-child(2), [data-rr-row="1"], [data-rr-row="3"]) { display: none; }
+  [data-rr] .rp-step { padding-block: 10px; }
+}
