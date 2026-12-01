@@ -305,6 +305,7 @@ import {
 } from '@/keyboard/composer';
 import { withShortcut } from '@/keyboard/withShortcut';
 import { useKeyboardShortcutHandlers, type KeyboardShortcutHandlers } from '@/keyboard';
+import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { SyncPerformanceReactProfiler } from '@/components/ui/performance/SyncPerformanceReactProfiler';
 import type { PromptInvocationSuggestionMetadata } from '@/sync/domains/input/slashCommands/promptInvocationSuggestion';
@@ -3765,7 +3766,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     }, [canStopFromComposer, handleComposerAbortShortcut, handleComposerFocusShortcut, isInputFocused, dictationEditable, controlsOnly, surfacePresented, openPromptPicker, promptLibraryAvailable,
         sessionModeChipInteraction, props.onAcpSessionModeChange, handleModeCycle, showPermissionChip, handlePermissionPress,
         props.onPermissionModeChange, permissionModeOrder, effectivePermissionPolicy.effectiveMode, hasAgentPickerOptions, openModelPicker, extraActionChips]);
-    useKeyboardShortcutHandlers(keyboardShortcutHandlers, undefined, { isComposerTarget: isInputFocused });
+    const layoutPresentation = useLayoutPresentationSignal();
+    useKeyboardShortcutHandlers(keyboardShortcutHandlers, props.surfacePresentation ?? layoutPresentation, { isComposerTarget: isInputFocused });
 
     // Identity-stable handlers: these feed the action-menu and control-row memos, which an inline
     // arrow would invalidate on every keystroke render.

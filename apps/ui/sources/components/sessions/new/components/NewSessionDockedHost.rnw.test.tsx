@@ -40,15 +40,18 @@ const { NewSessionShellHostProvider, useNewSessionDockHoldsComposerSeat, useOpen
 const { NavigationContext } = await import('@react-navigation/native');
 const { HeaderHeightContext } = await import('@react-navigation/elements');
 const { TextInput } = await import('react-native');
+const { KeyboardShortcutProvider, useKeyboardCommand } = await import('@/keyboard/KeyboardShortcutProvider');
 await import('../NewSessionScreen');
 
 afterEach(async () => { await account.reset(); });
 
 function SessionPage() {
     const open = useOpenNewSession();
+    const keyboardCommand = useKeyboardCommand();
     const dockHoldsComposerSeat = useNewSessionDockHoldsComposerSeat();
     return <main>
         <button type="button" onClick={() => open()}>New Session</button>
+        <button type="button" data-testid="focus-composer" onClick={() => keyboardCommand('composer.focus')}>Focus composer</button>
         {!dockHoldsComposerSeat ? <TextInput testID="session-composer-input" multiline value="A Session draft" /> : null}
     </main>;
 }
@@ -58,26 +61,36 @@ it('mounts a single RN Web composer when the dock opens over a desktop Session p
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);
+    const sessionInput = () => host.querySelector<HTMLTextAreaElement>('textarea[data-testid="session-composer-input"]');
+    const focusComposer = () => React.act(async () => {
+        host.querySelector<HTMLElement>('[data-testid="focus-composer"]')!.click();
+    });
     try {
         await React.act(async () => root.render(
             <NavigationContext.Provider value={createNavigationPropMock()}>
                 <HeaderHeightContext.Provider value={0}>
-                    <NewSessionShellHostProvider>
-                        <NewSessionDockedHost><SessionPage /></NewSessionDockedHost>
-                    </NewSessionShellHostProvider>
+                    <KeyboardShortcutProvider handlers={{ 'composer.focus': () => { sessionInput()?.focus(); } }}>
+                        <NewSessionShellHostProvider>
+                            <NewSessionDockedHost><SessionPage /></NewSessionDockedHost>
+                        </NewSessionShellHostProvider>
+                    </KeyboardShortcutProvider>
                 </HeaderHeightContext.Provider>
             </NavigationContext.Provider>,
         ));
-        const sessionInput = () => host.querySelector<HTMLTextAreaElement>('textarea[data-testid="session-composer-input"]');
         const dockInput = () => host.querySelector<HTMLElement>('[data-testid="new-session-composer-input"]');
         expect(sessionInput()?.value).toBe('A Session draft');
         await React.act(async () => host.querySelector('button')!.click());
         await vi.waitFor(() => expect(dockInput()).toBeInstanceOf(HTMLElement));
         expect(host.querySelectorAll('[data-testid$="composer-input"]')).toHaveLength(1);
         expect(sessionInput()).toBeNull();
+        await React.act(async () => host.querySelector<HTMLElement>('[data-testid="focus-composer"]')!.focus());
+        await focusComposer();
+        expect(dockInput()?.contains(document.activeElement)).toBe(true);
 
         await React.act(async () => host.querySelector<HTMLElement>('[data-testid="new-session-docked-collapse"]')!.click());
         expect(sessionInput()?.value).toBe('A Session draft');
+        await focusComposer();
+        expect(document.activeElement).toBe(sessionInput());
         expect(host.querySelector('[data-testid="new-session-docked-retained"]')?.hasAttribute('inert')).toBe(true);
 
         await React.act(async () => host.querySelector<HTMLElement>('[data-testid="new-session-docked-pill"]')!.click());
