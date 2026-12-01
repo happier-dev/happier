@@ -14,7 +14,6 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import type { ActionDefinitionV1, ActionExecuteResult, ActionSpec, SignedRootActionId } from '@happier-dev/protocol';
 import { parseActionExecuteFailure, withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatCliActionFailureText, normalizeCliActionThrownError, projectCliActionFailure, throwCliActionFailure as throwActionFailure } from './session/shared/normalizeActionExecuteResult';
-import { FilesystemUploadInputSchema, FilesystemDownloadInputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import { ACTION_CLI_PROJECT_TARGET_VALUE_FLAGS, readActionCliExecutionTarget } from '@/cli/actions/executionTarget';
 import { finiteActionExitCode, supportsFiniteActionOutcome, readFiniteActionOutcome, readFiniteActionOperationAddress } from '@/cli/actions/finiteOutcome';
@@ -27,10 +26,7 @@ import {
 } from '@/cli/actions/adapters/savedSecretsInput';
 
 import { compileActionCliFields, compileActionCliFieldsFromJsonSchema } from '@/cli/actions/compileSingleCommand';
-import {
-  runCompiledActionCliCommand,
-  type ActionCliExecutionDeps,
-} from '@/cli/actions/executeCommand';
+import type { ActionCliExecutionDeps } from '@/cli/actions/executeCommand';
 import {
   ACTION_CLI_HELP_FLAGS,
   ACTION_CLI_JSON_OUTPUT_FLAG,
@@ -539,7 +535,10 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   let data: unknown;
   let automationNotices: ActionExecuteResult['automationNotices'];
   if ((isUpload || isDownload) && machineId && fixedServer && credentials) {
-    const { createCredentialedFilesystemTransferClient } = await import('@/machines/transfer/createCredentialedFilesystemTransferClient');
+    const [{ createCredentialedFilesystemTransferClient }, { FilesystemUploadInputSchema, FilesystemDownloadInputSchema }] = await Promise.all([
+      import('@/machines/transfer/createCredentialedFilesystemTransferClient'),
+      import('@happier-dev/protocol/actions/filesystemActionFamily'),
+    ]);
     const transfer = await createCredentialedFilesystemTransferClient({ credentials, ...fixedServer,
       executeAction: async (actionId, input, context) => await executeAction(actionId, input, { ...invocationOptions, ...context }),
       ...(signal ? { signal } : {}),
@@ -618,6 +617,7 @@ export async function handleActionsCommand(
   if (subcommand === 'search' || subcommand === 'get' && !isDeploymentCiStepCommand(['actions', ...args])) {
     const command = await resolveAdmittedActionCliCommand(['actions', subcommand]);
     if (!command) throw new Error(`Missing compiled actions ${subcommand} command.`);
+    const { runCompiledActionCliCommand } = await import('@/cli/actions/executeCommand');
     await runCompiledActionCliCommand({
       command,
       argv: ['actions', ...args],

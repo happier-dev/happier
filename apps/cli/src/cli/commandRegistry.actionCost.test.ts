@@ -160,6 +160,12 @@ describe('Action command admission cost', () => {
     }
   }, 60_000);
 
+  it('keeps filesystem transfer and the compiled command runner out of generic Action admission', async () => {
+    const eager = await readEagerStaticGraph('src/cli/commands/actions.ts');
+    expect(eager.filter(path => path.endsWith('/actions/filesystemActionFamily.ts')
+      || path.endsWith('/cli/actions/executeCommand.ts'))).toEqual([]);
+  }, 60_000);
+
   it('keeps the bundled startup manifest below the full Action path table size', async () => {
     const manifest = await readFile(join(projectPath(),
       'src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts'));
