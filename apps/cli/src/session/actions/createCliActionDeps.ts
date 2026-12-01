@@ -1710,9 +1710,9 @@ export function createCliActionDeps(params: CliActionDepsParams,
           throw Object.assign(new Error('server_target_mismatch'), { code: 'server_target_mismatch' });
         }
         const { withCliPromptLibraryArtifactReader } = await import("@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks");
-        return withCliPromptLibraryArtifactReader(reader => Promise.all(refs.map(async ref =>
-          (await reader.readArtifactHeader(ref.serverId && isSameActionHomeId(ref.serverId)
-            ? { ...ref, serverId } : ref))?.header ?? null)), {
+        const addressed = refs.map(ref => ref.serverId && isSameActionHomeId(ref.serverId) ? { ...ref, serverId } : ref);
+        return withCliPromptLibraryArtifactReader(async reader =>
+          (await reader.readArtifactHeaders(addressed)).map(row => row?.header ?? null), {
           credentials: params.credentials, serverId, signal: context.signal,
         });
       },

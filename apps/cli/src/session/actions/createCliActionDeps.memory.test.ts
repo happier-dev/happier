@@ -667,7 +667,7 @@ describe('createCliActionDeps memory bindings', () => {
       requesterSessionCredentialScope: { serverId, serverHttpBaseUrl } };
     const refs = ['instruction-1', 'instruction-2', 'memory'].map(artifactId => ({ kind: 'doc' as const, artifactId, serverId }));
     const reads: string[] = [];
-    const headerReads: string[] = [];
+    const headerReads: string[][] = [];
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       reads.push(path);
@@ -679,7 +679,7 @@ describe('createCliActionDeps memory bindings', () => {
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
       expect(new URL(String(url)).pathname).toBe('/v1/artifacts/read');
       const input = ArtifactReadHeadersBatchInputV1Schema.parse(body);
-      headerReads.push(...input.artifactIds);
+      headerReads.push(input.artifactIds);
       return { status: 200, data: ArtifactReadHeadersBatchResponseV1Schema.parse({ projection: 'headers', items: input.artifactIds.map(artifactId => {
         expect(refs.some(ref => ref.artifactId === artifactId)).toBe(true);
         return { artifactId, ok: true, artifact: { id: artifactId, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
@@ -694,7 +694,7 @@ describe('createCliActionDeps memory bindings', () => {
     await expect(deps.memoryLibrary!.readArtifactHeaders!(refs, { surface: 'cli' })).resolves.toMatchObject([
       { kind: 'prompt_doc.v2' }, { kind: 'prompt_doc.v2' }, { kind: 'memory_doc.v1' },
     ]);
-    expect(headerReads).toEqual(refs.map(ref => ref.artifactId));
+    expect(headerReads).toEqual([refs.map(ref => ref.artifactId)]);
     expect(reads.filter(path => path === '/v1/artifacts')).toHaveLength(0);
     expect(reads.some(path => path.startsWith('/v1/artifacts/'))).toBe(false);
   });
