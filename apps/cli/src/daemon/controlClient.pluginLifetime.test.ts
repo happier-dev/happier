@@ -19,8 +19,7 @@ const calls = [
 ];
 
 function abortReason(signal: RequestInit['signal']): unknown {
-  try { signal?.throwIfAborted(); }
-  catch (reason) { return reason; }
+  if (signal?.aborted && 'reason' in signal) return signal.reason;
   return new DOMException('Request cancelled', 'AbortError');
 }
 

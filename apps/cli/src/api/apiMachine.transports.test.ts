@@ -1285,7 +1285,7 @@ describe('ApiMachineClient transports', () => {
       synthesizeTts: vi.fn<VoiceInferenceWorkerHandle['synthesizeTts']>(async (_input) => ({
         requestId: 'tts-1',
         output: { codec: 'wav', mimeType: 'audio/wav' } as const,
-        filePath: '/tmp/fake.wav',
+        bytes: new Uint8Array(4),
         sizeBytes: 4,
         name: 'fake.wav',
       })),

@@ -13,14 +13,14 @@ describe('bundled Agent launch declaration consistency', () => {
             const sourceRoot = fileURLToPath(new URL(`../../../../../../packages/plugins/${pluginPackageId}/src/`, import.meta.url));
             type ActivationModule = Parameters<typeof createPluginTestkit>[0]['module'];
             type AuthoredManifestModule = Readonly<{
-                PLUGIN_MANIFEST: unknown;
+                PLUGIN_MANIFEST: Parameters<typeof createPluginTestkit>[0]['manifest'];
                 activate?: ActivationModule['activate'];
             }>;
             const authored: AuthoredManifestModule = await import(`${sourceRoot}manifest.ts`);
             const manifest = readCanonicalPluginManifest(authored.PLUGIN_MANIFEST);
             if (!manifest) throw new Error(`Invalid bundled manifest: ${pluginPackageId}`);
             const module: ActivationModule = authored.activate ? { activate: authored.activate } : await import(`${sourceRoot}activate.ts`);
-            const activation = await createPluginTestkit({ manifest, module });
+            const activation = await createPluginTestkit({ manifest: authored.PLUGIN_MANIFEST, module });
             try {
                 const admittedKeys = new Set([...manifest.hostAccess.required,
                     ...manifest.hostAccess.optional].flatMap(request =>
