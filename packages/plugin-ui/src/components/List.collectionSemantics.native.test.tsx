@@ -186,7 +186,7 @@ describe('plugin-ui selectable List collection semantics on native', () => {
     expect(renderer!.root.findAllByType(Body).map(node => node.props.label)).toEqual(entries.map(() => 'Updated draft'));
   });
 
-  it('gives the collection its native row count', () => {
+  it('supplies the complete Android collection metadata when TalkBack inspects the list', () => {
     renderSelectableList();
 
     // `role="listbox"` is a React Native Web alias; Android reads
@@ -196,6 +196,7 @@ describe('plugin-ui selectable List collection semantics on native', () => {
     expect(frame('FlatList', 'repositories').accessibilityCollection).toEqual({
       rowCount: entries.length,
       columnCount: 1,
+      hierarchical: false,
     });
   });
 

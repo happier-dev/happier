@@ -162,7 +162,7 @@ function NativeCollectionVirtualizer<Item>({ request }: Readonly<{ request: Coll
   } satisfies Omit<FlatListProps<Item>, 'role' | 'data' | 'renderItem'> & Readonly<{
     'aria-rowcount'?: number;
     'aria-multiselectable'?: boolean;
-    accessibilityCollection?: Readonly<{ rowCount: number; columnCount: number }>;
+    accessibilityCollection?: CollectionVirtualizerRequest<Item>['nativeCollection'];
   }>;
   const list = request.kind === 'sections' ? (
     <SectionList<Item, Readonly<{ key: string }>>

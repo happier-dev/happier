@@ -1801,7 +1801,8 @@ function VirtualizedList<Item>(
   // deliberately withholds the native `list` role that would contradict its
   // `option` rows — so on Android a selectable list is not a collection at all
   // unless it states its extent here. React Native's Android view config accepts
-  // `accessibilityCollection` while its published types omit it.
+  // `accessibilityCollection` while its published types omit it. The Android
+  // scroll-view delegate requires the hierarchy flag even for flat traversal.
   //
   // The extent and the per-row `accessibilityCollectionItem` are ONE fact and
   // have to be counted over the same traversal. Grid rows use collection-wide
@@ -1813,7 +1814,7 @@ function VirtualizedList<Item>(
     !selectionEnabled ||
     (visibleSections !== undefined && accessibilityPattern !== 'grid')
       ? undefined
-      : { rowCount: collectionRowCount, columnCount: 1 };
+      : { rowCount: collectionRowCount, columnCount: 1, hierarchical: false };
   // A band no collection styles stands on the page row inset (a page sheet's own, else the shared page row
   // inset a table band uses), so a group label lines up with its rows' marks and the pane's title, never the edge.
   // Above it, the pause a group edge makes, so the label reads as the start of its rows rather than a tail of
