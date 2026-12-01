@@ -126,7 +126,7 @@ export const RetainedPanelSurface = React.memo((props: Readonly<{
         }
     }, [active]);
 
-    // Commit presentation=false once so demand/focus owners withdraw before suspending renders.
+    // Let children commit the new presentation before either suspension boundary disconnects them.
     // Freeze preserves passive effects but disconnects layout effects. Generic
     // retained content (including external plugin renderers) must stay connected.
     React.useEffect(() => {
@@ -139,7 +139,7 @@ export const RetainedPanelSurface = React.memo((props: Readonly<{
 
     const content = (
         <PluginSurfaceFocusEligibilityProvider active={active} presentationActive={props.presentationActive ?? active}>
-            <React.Activity mode={props.hiddenMode === 'activity' && !active ? 'hidden' : 'visible'}>
+            <React.Activity mode={props.hiddenMode === 'activity' && !active && frozen ? 'hidden' : 'visible'}>
                 <Freeze freeze={props.hiddenMode !== 'activity' && props.suspendWhenHidden === true && !active && frozen}>{props.children}</Freeze>
             </React.Activity>
         </PluginSurfaceFocusEligibilityProvider>

@@ -6,7 +6,7 @@ import { createStore } from 'zustand/vanilla';
 import { useStore } from 'zustand';
 
 import { renderScreen } from '@/dev/testkit';
-import { usePluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useLayoutPresentationActive, usePluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useMachineTabCompactLayout } from '@/components/machines/page/useMachineTabCompactLayout';
 import { RetainedPanelSurface } from './RetainedPanelSurface';
 
@@ -94,6 +94,26 @@ describe('RetainedPanelSurface', () => {
         await tree.update(panel(false));
         await act(async () => { store.setState({ result: 'settled' }); });
         expect(observed).toEqual(['pending', 'settled']);
+        await tree.unmount();
+    });
+
+    it('withdraws presentation from a visited tab before suspending it for another tab', async () => {
+        const presentation: boolean[] = [];
+        function SessionsTab() {
+            const presented = useLayoutPresentationActive();
+            React.useLayoutEffect(() => { presentation.push(presented); }, [presented]);
+            return null;
+        }
+        const sessions = <SessionsTab />;
+        const tabs = (active: 'sessions' | 'projects') => <>
+            <RetainedPanelSurface isActive={active === 'sessions'} hiddenMode="activity">{sessions}</RetainedPanelSurface>
+            <RetainedPanelSurface isActive={active === 'projects'} hiddenMode="activity"><></></RetainedPanelSurface>
+        </>;
+        const tree = await renderScreen(tabs('sessions'));
+        await tree.update(tabs('projects'));
+        expect(presentation).toEqual([true, false]);
+        await tree.update(tabs('sessions'));
+        expect(presentation).toEqual([true, false, true]);
         await tree.unmount();
     });
 
