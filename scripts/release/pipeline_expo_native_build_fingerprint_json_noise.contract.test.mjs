@@ -48,6 +48,8 @@ test('expo native-build fingerprint mode tolerates noisy EAS build:list JSON out
     ].join('\n'),
   );
 
+  fs.copyFileSync(npxPath, path.join(binDir, 'yarn'));
+
   const stdout = execFileSync(
     process.execPath,
     [
