@@ -868,7 +868,7 @@ describe('UI Workflow Action front door', () => {
             expect(h.transport).not.toHaveBeenCalled();
         } finally { h.account.dispose(); }
     });
-    it.each(['plain', 'e2ee'] as const)('shares admitted %s identity across 200 Workflow projection arrivals while detail authority stays fresh', async mode => {
+    it.each(['plain', 'e2ee'] as const)('shares admitted %s identity across Workflow list and detail projections', async mode => {
         const h = await createHarness(mode);
         const request = runtimeFetch.getMockImplementation()!;
         let currentnessReads = 0;
@@ -900,7 +900,7 @@ describe('UI Workflow Action front door', () => {
             expect.soft(currentnessReads - before).toBeLessThanOrEqual(1);
             const beforeDetail = currentnessReads;
             await expect(h.executeDefault('workflow.run.get', { runId }, h.context)).resolves.toMatchObject({ ok: true });
-            expect(currentnessReads - beforeDetail).toBe(1);
+            expect(currentnessReads - beforeDetail).toBe(0);
         } finally { h.account.dispose(); await connection?.dispose(); }
     });
     it('keeps concurrent Automation set selections distinct at the shared read transport', async () => {
@@ -2978,6 +2978,57 @@ describe('UI Workflow Action front door', () => {
         return value.runId === runId && (value.operation === 'get'
             || (value.operation === 'invocations.list' && value.progressEnvelopes === true && value.cursor === undefined));
     };
+
+    it('shares one pending Account currentness read for concurrent Run detail and invocation content', async () => {
+        const h = await createHarness();
+        const invocation = createWorkflowInvocationIndexFixture({
+            id: '44444444-4444-4444-8444-444444444444', runId, lifecycle: 'completed',
+        });
+        const request = runtimeFetch.getMockImplementation()!;
+        const joined = createDeferred<void>();
+        const release = createDeferred<void>();
+        let currentnessReads = 0;
+        let contentReads = 0;
+        runtimeFetch.mockImplementation(async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/account/encryption/currentness') {
+                currentnessReads++;
+                await release.promise;
+            }
+            if (path === '/v3/automations/runs/workflow-storage') {
+                const operation = JSON.parse(String(init?.body)) as { operation?: string };
+                if (operation.operation === 'get' || operation.operation === 'invocations.list') {
+                    if (++contentReads === 2) joined.resolve();
+                }
+                if (operation.operation === 'invocations.list') {
+                    const snapshot = await (await request(url, { ...init, body: JSON.stringify({ operation: 'get', runId }) })).json();
+                    return json({ invocations: [invocation], parentRevision: snapshot.run.revision,
+                        keyCensus: snapshot.keyCensus, progressEnvelopesByInvocationId: {} });
+                }
+            }
+            return request(url, init);
+        });
+        try {
+            const executeDetail = h.createUiWorkflowAction({ account: h.account, transport: h.transport });
+            const invocationAccount = await captureLazyActionAccountContext(h.account.serverId);
+            try {
+                const executeInvocations = h.createUiWorkflowAction({ account: invocationAccount, transport: h.transport });
+                const pending = Promise.all([
+                    executeDetail({ actionId: 'workflow.run.get', input: { runId, includeUsage: false }, context: h.context }),
+                    executeInvocations({ actionId: 'workflow.run.invocations.list',
+                        input: { runId, includeContent: true, knownProgressRevisions: { [invocation.id]: invocation.contentRevision } },
+                        context: h.context }),
+                ]);
+                await joined.promise;
+                await vi.waitFor(() => expect(currentnessReads).toBeGreaterThan(0));
+                release.resolve();
+                const [detail, invocations] = await pending;
+                expect(detail).toMatchObject({ run: { id: runId } });
+                expect(invocations).toMatchObject({ invocations: [{ id: invocation.id }], invocationDetails: [] });
+                expect(currentnessReads).toBe(1);
+            } finally { invocationAccount.dispose(); }
+        } finally { release.resolve(); h.account.dispose(); }
+    });
 
     it('refuses malformed content and mismatched Account scope before disclosure', async () => {
         const h = await createHarness('e2ee', { malformed: true });
