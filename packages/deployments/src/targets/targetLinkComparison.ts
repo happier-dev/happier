@@ -15,7 +15,27 @@ type TargetLinkSelection = NonNullable<DeploymentTargetLinksListInputV1['selecti
 type TargetLinkReads = Readonly<{
     list(selection: TargetLinkSelection, cursor?: string): Promise<DeploymentTargetLinksListResultV1>;
     artifact(link: DeploymentTargetLinkHeaderV1): Promise<DeploymentArtifactDocumentV1 | null>;
+    artifacts?(links: readonly DeploymentTargetLinkHeaderV1[]): Promise<readonly PromiseSettledResult<DeploymentArtifactDocumentV1 | null>[]>;
 }>;
+
+async function readTargetLinkArtifacts(
+    links: readonly DeploymentTargetLinkHeaderV1[],
+    reads: Pick<TargetLinkReads, 'artifact' | 'artifacts'>,
+): Promise<readonly PromiseSettledResult<DeploymentArtifactDocumentV1 | null>[]> {
+    if (links.length === 0) return [];
+    if (!reads.artifacts) return Promise.allSettled(links.map(link => reads.artifact(link)));
+    const uniqueLinks: DeploymentTargetLinkHeaderV1[] = [];
+    const seen = new Set<string>();
+    for (const link of links) {
+        if (seen.has(link.contentArtifactId)) continue;
+        seen.add(link.contentArtifactId);
+        uniqueLinks.push(link);
+    }
+    const outcomes = await reads.artifacts(uniqueLinks);
+    if (uniqueLinks.length === links.length) return outcomes;
+    const byId = new Map(uniqueLinks.map((link, index) => [link.contentArtifactId, outcomes[index]!]));
+    return links.map(link => byId.get(link.contentArtifactId)!);
+}
 
 async function* readableTargetLinks(selection: TargetLinkSelection, reads: TargetLinkReads) {
     let cursor: string | undefined;
@@ -39,7 +59,7 @@ export async function findExistingDeploymentTargetLinkV1(input: ProviderLinkCand
     for await (const items of readableTargetLinks({ source: input.source, targetKind: input.targetKind }, reads)) {
         const candidates = items.filter(({ environment, targetLink }) =>
             !(environment.id === input.environmentId && targetLink.id === input.replacesLinkId));
-        const outcomes = await Promise.allSettled(candidates.map(({ targetLink }) => reads.artifact(targetLink)));
+        const outcomes = await readTargetLinkArtifacts(candidates.map(({ targetLink }) => targetLink), reads);
         for (let index = 0; index < candidates.length; index++) {
             const { environment, targetLink } = candidates[index]!;
             const outcome = outcomes[index]!;
@@ -66,7 +86,7 @@ export async function findExistingNativeComposeTargetLinkV1(input: Readonly<{
             environment.runtimeTargetLinkId === targetLink.id
             && targetLink.members.some(member => member.machineId === input.machineId && member.state === 'active'
                 && member.installationId === input.origin.capture?.installationId));
-        const outcomes = await Promise.allSettled(candidates.map(({ targetLink }) => reads.artifact(targetLink)));
+        const outcomes = await readTargetLinkArtifacts(candidates.map(({ targetLink }) => targetLink), reads);
         for (let index = 0; index < candidates.length; index++) {
             const item = candidates[index]!;
             const outcome = outcomes[index]!;
@@ -102,6 +122,7 @@ export async function checkDeploymentTargetV1(input: DeploymentTargetCheckInputV
     inspect(action: Readonly<{ pluginId: string; localId: string }>, input: unknown, machineId?: string): Promise<ActionExecuteResult>;
     list(owner: ProjectSourceV1['owner'], selection: TargetLinkSelection, cursor?: string): Promise<DeploymentTargetLinksListResultV1>;
     artifact: TargetLinkReads['artifact'];
+    artifacts?: TargetLinkReads['artifacts'];
 }>): Promise<DeploymentTargetCheckResultV1 | ActionExecuteFailure> {
     const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
     await host.assertCurrent();
@@ -144,7 +165,8 @@ export async function checkDeploymentTargetV1(input: DeploymentTargetCheckInputV
     const association = await findExistingDeploymentTargetLinkV1({ serverId: input.serverId,
         ...(input.environmentId === undefined ? {} : { environmentId: input.environmentId }),
         source: target.source, targetKind: target.targetKind, provider,
-    }, { list: (selection, cursor) => host.list(source.source.owner, selection, cursor), artifact: host.artifact });
+    }, { list: (selection, cursor) => host.list(source.source.owner, selection, cursor),
+        artifact: host.artifact, ...(host.artifacts ? { artifacts: host.artifacts } : {}) });
     await host.assertCurrent();
     return association ? { kind: 'alreadyLinked', association } : inspection;
 }

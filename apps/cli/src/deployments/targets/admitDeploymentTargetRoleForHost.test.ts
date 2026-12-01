@@ -553,6 +553,113 @@ describe('deployment role host admission', () => {
             .rejects.toMatchObject({ code: 'deployment_conflict' });
     });
 
+    it('reuses the already-read Environment for same-environment rollback and overlaps cross-environment prior reads', async () => {
+        const deferred = <T>() => {
+            let resolve!: (value: T) => void;
+            let reject!: (reason?: unknown) => void;
+            const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+            return { promise, resolve, reject };
+        };
+
+        // 1. Same-environment rollback skips duplicate readEnvironment.
+        const rollbackFixture = createDeploymentTargetRoleAdmissionFixture('rollback');
+        const priorSameReceipt = structuredClone(rollbackFixture.state.receipt);
+        priorSameReceipt.deployment.id = 'prior-same-deployment';
+        priorSameReceipt.content.platform!.observation.providerDeploymentId = 'prior-same-provider';
+        rollbackFixture.state.receipt.deployment.operation = 'rollback';
+        rollbackFixture.state.receipt.deployment.rollbackOfDeploymentId = priorSameReceipt.deployment.id;
+        const rollbackInput = normalizeStrictJsonValue({
+            ...rollbackFixture.input,
+            priorDeployment: {
+                environmentId: rollbackFixture.input.environmentId,
+                deploymentId: priorSameReceipt.deployment.id,
+                expectedRevision: priorSameReceipt.deployment.revision,
+                providerDeploymentId: 'prior-same-provider',
+            },
+        });
+        let envReads = 0;
+        const rollbackResult = await admitDeploymentTargetRoleForHost({ ...rollbackFixture.request, input: rollbackInput }, {
+            ...rollbackFixture.host,
+            readEnvironment: async params => {
+                envReads++;
+                return rollbackFixture.host.readEnvironment(params);
+            },
+            readReceipt: async params => params.deploymentId === priorSameReceipt.deployment.id
+                ? priorSameReceipt : rollbackFixture.host.readReceipt(params),
+        });
+        expect(rollbackResult.role).toBe('rollback');
+        expect(envReads).toBe(1);
+
+        // 2. Cross-environment promote overlaps readEnvironment and readReceipt and preserves prior_environment refusal precedence.
+        const promoteFixture = createDeploymentTargetRoleAdmissionFixture('promote');
+        const priorEnvironment = structuredClone(promoteFixture.state.environment);
+        priorEnvironment.environment.id = 'source-environment';
+        priorEnvironment.environment.capabilities.deploy = true;
+        const priorCrossReceipt = structuredClone(promoteFixture.state.receipt);
+        priorCrossReceipt.deployment.id = 'source-deployment';
+        priorCrossReceipt.deployment.environmentId = priorEnvironment.environment.id;
+        priorCrossReceipt.content.platform!.observation.providerDeploymentId = 'source-provider-deployment';
+        promoteFixture.state.receipt.deployment.operation = 'promote';
+        promoteFixture.state.receipt.deployment.promotedFromDeploymentId = priorCrossReceipt.deployment.id;
+        const promoteInput = normalizeStrictJsonValue({
+            ...promoteFixture.input,
+            priorDeployment: {
+                environmentId: priorEnvironment.environment.id,
+                deploymentId: priorCrossReceipt.deployment.id,
+                expectedRevision: priorCrossReceipt.deployment.revision,
+                providerDeploymentId: 'source-provider-deployment',
+            },
+        });
+        const priorEnvGate = deferred<void>();
+        const priorReceiptGate = deferred<void>();
+        let priorInFlight = 0;
+        let maxPriorInFlight = 0;
+        const promotePromise = admitDeploymentTargetRoleForHost({ ...promoteFixture.request, input: promoteInput }, {
+            ...promoteFixture.host,
+            readEnvironment: async params => {
+                if (params.environmentId !== priorEnvironment.environment.id) return promoteFixture.host.readEnvironment(params);
+                priorInFlight++;
+                maxPriorInFlight = Math.max(maxPriorInFlight, priorInFlight);
+                await priorEnvGate.promise;
+                priorInFlight--;
+                return priorEnvironment;
+            },
+            readReceipt: async params => {
+                if (params.environmentId !== priorEnvironment.environment.id) return promoteFixture.host.readReceipt(params);
+                priorInFlight++;
+                maxPriorInFlight = Math.max(maxPriorInFlight, priorInFlight);
+                await priorReceiptGate.promise;
+                priorInFlight--;
+                return priorCrossReceipt;
+            },
+        });
+        await vi.waitFor(() => expect(maxPriorInFlight).toBe(2));
+        priorReceiptGate.resolve();
+        priorEnvGate.resolve();
+        expect((await promotePromise).role).toBe('promote');
+
+        // 3. Denied prior environment takes precedence over a faster prior receipt rejection.
+        priorEnvironment.environment.capabilities.deploy = false;
+        const deniedEnvGate = deferred<void>();
+        const deniedPromise = admitDeploymentTargetRoleForHost({ ...promoteFixture.request, input: promoteInput }, {
+            ...promoteFixture.host,
+            readEnvironment: async params => {
+                if (params.environmentId !== priorEnvironment.environment.id) return promoteFixture.host.readEnvironment(params);
+                await deniedEnvGate.promise;
+                return priorEnvironment;
+            },
+            readReceipt: async params => {
+                if (params.environmentId !== priorEnvironment.environment.id) return promoteFixture.host.readReceipt(params);
+                throw Object.assign(new Error('prior_receipt_failed_faster'), { code: 'deployment_conflict' });
+            },
+        });
+        deniedEnvGate.resolve();
+        await expect(deniedPromise).rejects.toMatchObject({
+            code: 'deployment_access_denied',
+            data: { failureCause: { phase: 'deployment.target.admission.prior_environment' } },
+        });
+    });
+
     it('projects credential principal refusal before reading protected content', async () => {
         const fixture = createDeploymentTargetRoleAdmissionFixture('uploadDeploy');
         const failure = await admitDeploymentTargetRoleForHost({ ...fixture.request, input: { ...fixture.input,

@@ -168,13 +168,26 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
             return refuse({ ok: false, errorCode: 'required_fact_unavailable', error: 'required_fact_unavailable',
                 details: activeDomainMembersDetails });
         }
-        const source = input.projectSourceId ? await readProjectSource(input.projectSourceId, context) : undefined;
-        const current = input.environment.kind === 'existing'
-            ? await host.readEnvironment({ environmentId: input.environment.environmentId, context }) : undefined;
+        const [sourceOutcome, currentOutcome, installationOutcome, templateOutcome] = await Promise.allSettled([
+            input.projectSourceId ? readProjectSource(input.projectSourceId, context) : Promise.resolve(undefined),
+            input.environment.kind === 'existing'
+                ? host.readEnvironment({ environmentId: input.environment.environmentId, context }) : Promise.resolve(undefined),
+            input.target ? host.readInstallation(input.machineId, context) : Promise.resolve(undefined),
+            readPinnedTemplate(input, context),
+        ]);
+        if (sourceOutcome.status === 'rejected') throw sourceOutcome.reason;
+        const source = sourceOutcome.value;
+        if (currentOutcome.status === 'rejected') throw currentOutcome.reason;
+        const current = currentOutcome.value;
         // Catalog preview may still be resolving creation defaults. An authored
         // controller or persisted Environment always owns the original root.
-        if (current && input.destination.kind !== 'repositoryPullRequest' && current.environment.controllerMachineId !== host.machineId
-            || input.target && await host.readInstallation(input.machineId, context) !== input.target.installationId) return refuse('target_mismatch');
+        if (current && input.destination.kind !== 'repositoryPullRequest' && current.environment.controllerMachineId !== host.machineId) {
+            return refuse('target_mismatch');
+        }
+        if (input.target) {
+            if (installationOutcome.status === 'rejected') throw installationOutcome.reason;
+            if (installationOutcome.value !== input.target.installationId) return refuse('target_mismatch');
+        }
         if (current) {
             const target = input.target ?? refuse('target_mismatch');
             if (input.environment.kind !== 'existing' || current.environment.id !== input.environment.environmentId
@@ -194,7 +207,8 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
             } else if (current.environment.runtimeTargetLinkId || !current.environment.capabilities.manageTargets
                 || !context.actionRequestId) return refuse('target_mismatch');
         }
-        const template = await readPinnedTemplate(input, context);
+        if (templateOutcome.status === 'rejected') throw templateOutcome.reason;
+        const template = templateOutcome.value;
         const sourceDocument = await parseNativeComposeSource(template.compose.document);
         let repositoryFiles: RepositoryFilesPullRequestHost | undefined;
         let repositoryCwd: string | undefined;

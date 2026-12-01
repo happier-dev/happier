@@ -2,7 +2,8 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentObservationGetInputV1Schema,
-    DeploymentObservationGetResultV1Schema, DeploymentReceiptGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+    DeploymentObservationGetResultV1Schema, DeploymentReceiptGetResultV1Schema,
+    hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/deployment-protocol';
 import { type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import type { z } from 'zod/mini';
@@ -25,25 +26,50 @@ export async function readDeploymentObservationForHost(
         readEnvironment(environmentId: string, context: ActionExecutorContext): Promise<Extract<z.infer<typeof DeploymentEnvironmentGetResultV1Schema>, { ok: true }>>;
         readReceipt(environmentId: string, deploymentId: string, context: ActionExecutorContext): Promise<Extract<z.infer<typeof DeploymentReceiptGetResultV1Schema>, { ok: true }>>;
         open(artifactId: string, context: ActionExecutorContext): Promise<DeploymentArtifactDocumentV1 | null>;
+        openMany?(artifactIds: readonly string[], context: ActionExecutorContext): Promise<readonly PromiseSettledResult<DeploymentArtifactDocumentV1 | null>[]>;
         assertCurrent(context: ActionExecutorContext): Promise<void>;
     }>,
 ): Promise<z.infer<typeof DeploymentObservationGetResultV1Schema> | ActionExecuteFailure> {
-    const detail = await host.readEnvironment(input.environmentId, context);
+    const [detailOutcome, receiptOutcome] = await Promise.allSettled([
+        host.readEnvironment(input.environmentId, context),
+        input.deploymentId === undefined ? Promise.resolve(undefined)
+            : host.readReceipt(input.environmentId, input.deploymentId, context),
+    ]);
+    if (detailOutcome.status === 'rejected') throw detailOutcome.reason;
+    const detail = detailOutcome.value;
     const mismatch = () => { throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' }); };
     if (detail.environment.id !== input.environmentId) return mismatch();
     if (!detail.environment.capabilities.read) return { ok: false, error: 'deployment_access_denied' };
     const targetLink = detail.targetLinks.find(link => link.id === input.targetLinkId);
     if (!targetLink || targetLink.environmentId !== input.environmentId) return mismatch();
-    const receipt = input.deploymentId === undefined ? undefined
-        : (await host.readReceipt(input.environmentId, input.deploymentId, context)).deployment;
+    if (receiptOutcome.status === 'rejected') throw receiptOutcome.reason;
+    const receipt = receiptOutcome.value?.deployment;
     if (receipt && (receipt.id !== input.deploymentId || receipt.environmentId !== input.environmentId
         || receipt.targetLinkId !== input.targetLinkId)) return mismatch();
     const targetFailure = readDeploymentObservationTargetFailure(targetLink.targetKind);
     if (targetFailure) return targetFailure;
-    const link = readDeploymentTargetLinkArtifactV1(targetLink, await host.open(targetLink.contentArtifactId, context));
+    const [linkOutcome, receiptArtifactOutcome] = receipt && hasDeploymentReceiptContentV1(receipt)
+        ? host.openMany
+            ? await host.openMany([targetLink.contentArtifactId, receipt.contentArtifactId], context)
+            : await Promise.allSettled([
+                host.open(targetLink.contentArtifactId, context),
+                host.open(receipt.contentArtifactId, context),
+            ])
+        : [await host.open(targetLink.contentArtifactId, context).then(
+            value => ({ status: 'fulfilled' as const, value }),
+            reason => ({ status: 'rejected' as const, reason }),
+        )];
+    if (linkOutcome?.status === 'rejected') throw linkOutcome.reason;
+    const link = readDeploymentTargetLinkArtifactV1(targetLink, linkOutcome?.value ?? null);
     if (!link.ok) return link;
     if (!link.content.credentialPrincipal) return { ok: false, error: 'deployment_content_unavailable' };
-    const opened = receipt && await openDeploymentReceiptForHost(receipt, context, host);
+    const opened = receipt && await openDeploymentReceiptForHost(receipt, context, {
+        assertCurrent: host.assertCurrent,
+        async open() {
+            if (receiptArtifactOutcome?.status === 'rejected') throw receiptArtifactOutcome.reason;
+            return receiptArtifactOutcome?.value ?? null;
+        },
+    });
     const providerDeploymentId = opened?.content.platform?.observation.providerDeploymentId;
     if (receipt && !providerDeploymentId) return { ok: false, error: 'deployment_content_unavailable' };
     if (!receipt) await host.assertCurrent(context);

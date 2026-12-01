@@ -87,6 +87,17 @@ export async function prepareTargetLinkForHost(request: Readonly<{ input: LinkIn
                     step = 'provider_content_compare';
                     return artifact;
                 },
+                ...(context.externalActionExecutionAuthorization ? {} : {
+                    async artifacts(targetLinks) {
+                        step = 'provider_content_read';
+                        const artifacts = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => host.artifacts.readArtifactContents(
+                            targetLinks.map(link => link.contentArtifactId),
+                            { signal: context.signal, authorizationHeaders: host.artifactAuthorization(context) },
+                        ));
+                        step = 'provider_content_compare';
+                        return artifacts;
+                    },
+                }),
             });
             if (existing) return existing;
         }

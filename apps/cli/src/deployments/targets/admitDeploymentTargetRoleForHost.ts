@@ -400,13 +400,28 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
             const expected = candidates.some(candidate => candidate.binding.role === 'rollback')
                 ? header.rollbackOfDeploymentId : header.promotedFromDeploymentId;
             if (expected !== prior.deploymentId) return refuse('target_mismatch');
-            if (!candidates.some(({ binding }) => binding.role === admittedOperation)) {
-                const source = await host.readEnvironment({ environmentId: prior.environmentId, context: request.context });
+            const needsPriorEnvironmentCheck = !candidates.some(({ binding }) => binding.role === admittedOperation);
+            let previous: DeploymentReceiptDetailV1;
+            if (needsPriorEnvironmentCheck && prior.environmentId === environment.id) {
+                if (environment.deletedAtMs !== undefined || !environment.capabilities.deploy) {
+                    return refuse('deployment_access_denied', 'deployment.target.admission.prior_environment');
+                }
+                previous = await host.readReceipt({ environmentId: prior.environmentId, deploymentId: prior.deploymentId, context: request.context });
+            } else if (needsPriorEnvironmentCheck) {
+                const [sourceOutcome, previousOutcome] = await Promise.allSettled([
+                    host.readEnvironment({ environmentId: prior.environmentId, context: request.context }),
+                    host.readReceipt({ environmentId: prior.environmentId, deploymentId: prior.deploymentId, context: request.context }),
+                ]);
+                if (sourceOutcome.status === 'rejected') throw sourceOutcome.reason;
+                const source = sourceOutcome.value;
                 if (source.environment.id !== prior.environmentId || source.environment.deletedAtMs !== undefined
                     || !source.environment.capabilities.deploy)
                     return refuse('deployment_access_denied', 'deployment.target.admission.prior_environment');
+                if (previousOutcome.status === 'rejected') throw previousOutcome.reason;
+                previous = previousOutcome.value;
+            } else {
+                previous = await host.readReceipt({ environmentId: prior.environmentId, deploymentId: prior.deploymentId, context: request.context });
             }
-            const previous = await host.readReceipt({ environmentId: prior.environmentId, deploymentId: prior.deploymentId, context: request.context });
             if (previous.deployment.id !== prior.deploymentId || previous.deployment.environmentId !== prior.environmentId
                 || previous.deployment.revision !== prior.expectedRevision
                 || previous.content.platform?.observation.providerDeploymentId !== prior.providerDeploymentId) return refuse('deployment_conflict');

@@ -232,19 +232,33 @@ it.each(['exact tag', 'script name'] as const)('checks an owned Cloudflare Worke
     }
     throw new Error(`Unexpected Home request ${url.pathname}`);
   });
+  const storedTargetLinkArtifact = {
+    id: targetLink.contentArtifactId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+    dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+    header: encodePlainArtifactStoredContent({ kind: 'deployment-target-link.v1', title: 'Existing Worker' }),
+    body: encodePlainArtifactStoredContent({ body: JSON.stringify({ providerIdentity }) }),
+    headerVersion: targetLink.contentHeaderVersion, bodyVersion: targetLink.contentBodyVersion,
+    seq: 1, createdAt: 1, updatedAt: 1,
+  };
+  let batchArtifactReads = 0;
+  vi.spyOn(axios, 'post').mockImplementation(async (value, data) => {
+    const { pathname } = new URL(String(value));
+    if (pathname === '/v1/artifacts/read') {
+      batchArtifactReads++;
+      const { artifactIds } = data as { artifactIds: readonly string[] };
+      expect(artifactIds).toEqual([targetLink.contentArtifactId]);
+      return { status: 200, data: { items: artifactIds.map(artifactId => ({
+        artifactId, ok: true, artifact: storedTargetLinkArtifact, recipientCensus: null,
+      })) } };
+    }
+    throw new Error(`Unexpected Home post ${pathname}`);
+  });
   vi.spyOn(axios, 'get').mockImplementation(async value => {
     const { pathname } = new URL(value);
     if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
     if (pathname === '/v1/account/encryption/currentness') return { status: 200,
       data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
-    if (pathname === `/v1/artifacts/${targetLink.contentArtifactId}`) return { status: 200, data: {
-      id: targetLink.contentArtifactId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
-      dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
-      header: encodePlainArtifactStoredContent({ kind: 'deployment-target-link.v1', title: 'Existing Worker' }),
-      body: encodePlainArtifactStoredContent({ body: JSON.stringify({ providerIdentity }) }),
-      headerVersion: targetLink.contentHeaderVersion, bodyVersion: targetLink.contentBodyVersion,
-      seq: 1, createdAt: 1, updatedAt: 1,
-    } };
+    if (pathname === `/v1/artifacts/${targetLink.contentArtifactId}`) return { status: 200, data: storedTargetLinkArtifact };
     throw new Error(`Unexpected Home read ${pathname}`);
   });
   const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: 'cli-global', mode: 'plain', ctx: null,
@@ -265,6 +279,7 @@ it.each(['exact tag', 'script name'] as const)('checks an owned Cloudflare Worke
       ...(selection === 'exact tag' ? { providerIdentity } : { providerAccountId: providerIdentity.providerAccountId }) },
   }, { surface: 'agent', authority: 'account_automation', serverId });
   expect(inventoryReads, JSON.stringify(result)).toBe(1);
+  expect(batchArtifactReads, JSON.stringify(result)).toBe(1);
   expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'alreadyLinked', association: {
     targetLinkId: targetLink.id, environment: { serverId, projectSourceId, environmentId: environment.id },
   } } });

@@ -902,6 +902,17 @@ export function createCliActionDeps(params: CliActionDepsParams,
     return withProjectHome(() => roleArtifactStore.read(artifactId, { signal: context.signal,
       prepareRecipients: false, includeSharedAudience: false }));
   };
+  const readAdmittedDeploymentArtifacts = async (artifactIds: readonly string[], context: ActionExecutorContext) => {
+    if (artifactIds.length === 0) return [];
+    if (context.externalActionExecutionAuthorization) {
+      return Promise.allSettled(artifactIds.map(artifactId => readAdmittedDeploymentArtifact(artifactId, context)));
+    }
+    if (!roleArtifactStore) {
+      const reason = Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
+      return artifactIds.map(() => ({ status: 'rejected' as const, reason }));
+    }
+    return withProjectHome(() => roleArtifactStore.readArtifactContents(artifactIds, { signal: context.signal }));
+  };
   const openDeploymentArtifact = async (artifactId: string, context: ActionExecutorContext) => {
     await assertDeploymentReadCurrent(context);
     return readAdmittedDeploymentArtifact(artifactId, context);
@@ -1428,6 +1439,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
           return DeploymentTargetLinksListResultV1Schema.parse(response.data);
         },
         artifact: link => readAdmittedDeploymentArtifact(link.contentArtifactId, context),
+        artifacts: links => readAdmittedDeploymentArtifacts(links.map(link => link.contentArtifactId), context),
       });
     },
     deploymentBackupAction: async (actionId, input, context) => {
@@ -1960,10 +1972,15 @@ export function createCliActionDeps(params: CliActionDepsParams,
           if ('errorCode' in raw) throw createActionExecuteFailureError(raw);
           const page = decodeDeploymentReceiptHistoryPageV1(raw, environmentId);
           if (!page.ok) throw failure(page.error);
-          const documents = await Promise.allSettled(page.items.map(row =>
-            hasDeploymentReceiptContentV1(row) ? readAdmittedDeploymentArtifact(row.contentArtifactId, context) : null));
+          const artifactIds = [...new Set(page.items.filter(hasDeploymentReceiptContentV1).map(row => row.contentArtifactId))];
+          const batch = await readAdmittedDeploymentArtifacts(artifactIds, context);
+          const byId = new Map(artifactIds.map((id, index) => [id, batch[index]]));
           context.signal?.throwIfAborted();
-          return projectDeploymentReceiptHistoryPageV1(page, documents.map(read => read.status === 'fulfilled' ? read.value : null));
+          return projectDeploymentReceiptHistoryPageV1(page, page.items.map(row => {
+            if (!hasDeploymentReceiptContentV1(row)) return null;
+            const read = byId.get(row.contentArtifactId);
+            return read?.status === 'fulfilled' ? read.value : null;
+          }));
         },
         async listOperations(machineId, cursor, filters) {
           const raw = await machineDeps.actionOperationAction!({ actionId: ACTION_OPERATION_LIST_ACTION_ID_V1,

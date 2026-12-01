@@ -261,3 +261,67 @@ it('returns an earlier candidate match even if a later candidate artifact fetch 
     firstGate.resolve();
     await expect(promise).resolves.toMatchObject({ ok: false, error: 'provider_scope_already_linked', targetLinkId: 'first' });
 });
+
+it('batches candidate artifact reads via reads.artifacts when provided for both provider and native link comparisons', async () => {
+    const environment = createDeploymentEnvironmentHeaderV1({ id: 'env-batch' });
+    const first = createDeploymentTargetLinkHeaderV1({ id: 'first', environmentId: environment.id,
+        contentArtifactId: 'artifact-first',
+        members: [{ machineId: 'machine-a', installationId: 'inst-a', state: 'active' }] });
+    const second = createDeploymentTargetLinkHeaderV1({ id: 'second', environmentId: environment.id,
+        contentArtifactId: 'artifact-second',
+        members: [{ machineId: 'machine-a', installationId: 'inst-a', state: 'active' }] });
+    const providerIdentity = { providerAccountId: 'acct-1', providerResourceId: 'res-1', providerEnvironment: 'prod' };
+    const singleArtifact = vi.fn(async () => { throw new Error('must not call single artifact when batch artifacts is provided'); });
+    const batchArtifacts = vi.fn(async (links: readonly typeof first[]) => links.map((link, index) => index === 0
+        ? {
+            status: 'fulfilled' as const,
+            value: {
+                artifactId: link.contentArtifactId,
+                revision: { headerVersion: 1, bodyVersion: 1 },
+                header: { kind: 'deployment-target-link.v1', title: '' },
+                body: JSON.stringify({ providerIdentity }),
+            },
+        }
+        : { status: 'rejected' as const, reason: new Error('later_candidate_failed') }));
+
+    const providerMatch = await findExistingDeploymentTargetLinkV1({
+        serverId: environment.serverId,
+        source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.vercel', localId: 'vercel' } },
+        targetKind: 'vercel',
+        provider: { providerIdentity },
+    }, {
+        list: async () => createDeploymentTargetLinksListResultV1({
+            items: [first, second].map(targetLink => ({ environment, targetLink })),
+            nextCursor: null,
+        }),
+        artifact: singleArtifact,
+        artifacts: batchArtifacts,
+    });
+    expect(providerMatch).toMatchObject({ ok: false, error: 'provider_scope_already_linked', targetLinkId: 'first' });
+    expect(batchArtifacts).toHaveBeenCalledTimes(1);
+    expect(batchArtifacts).toHaveBeenCalledWith([first, second]);
+    expect(singleArtifact).not.toHaveBeenCalled();
+
+    const origin = { projectName: 'shop', dockerEndpoint: 'default', workingDirectory: '/shop', capture: { installationId: 'inst-a' } };
+    const nativeBatch = vi.fn(async (links: readonly typeof first[]) => links.map((link, index) => ({
+        status: 'fulfilled' as const,
+        value: {
+            artifactId: link.contentArtifactId,
+            revision: { headerVersion: 1, bodyVersion: 1 },
+            header: { kind: 'deployment-target-link.v1', title: '' },
+            body: JSON.stringify({ nativeOrigin: index === 1 ? origin : { ...origin, projectName: 'other' } }),
+        },
+    })));
+    const nativeMatch = await findExistingNativeComposeTargetLinkV1({ machineId: 'machine-a', origin }, {
+        list: async () => createDeploymentTargetLinksListResultV1({
+            items: [first, second].map(targetLink => ({ environment: { ...environment, runtimeTargetLinkId: targetLink.id }, targetLink })),
+            nextCursor: null,
+        }),
+        artifact: singleArtifact,
+        artifacts: nativeBatch,
+    });
+    expect(nativeMatch).toMatchObject({ targetLink: { id: 'second' } });
+    expect(nativeBatch).toHaveBeenCalledTimes(1);
+    expect(nativeBatch).toHaveBeenCalledWith([first, second]);
+    expect(singleArtifact).not.toHaveBeenCalled();
+});

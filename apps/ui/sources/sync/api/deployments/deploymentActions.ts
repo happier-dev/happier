@@ -237,6 +237,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext):
                     return answer.value;
                 },
                 artifact: link => account.readArtifactContent(link.contentArtifactId, { signal: context.signal }),
+                artifacts: links => account.readArtifactContents(links.map(link => link.contentArtifactId), { signal: context.signal }),
             });
         },
         deploymentSuggestionTargets: async () => {

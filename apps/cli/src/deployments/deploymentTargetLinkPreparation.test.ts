@@ -185,7 +185,7 @@ describe('provider link preparation through the installed Action host', () => {
             body: encode({ body: JSON.stringify({ providerIdentity }) }), headerVersion: 1, bodyVersion: 1,
             seq: 1, createdAt: 1, updatedAt: 1 };
         const requests: string[] = [];
-        const artifactWrites = vi.spyOn(axios, 'post').mockImplementation(async () => { throw new Error('Duplicate preparation must not write'); });
+        const artifactWrites: string[] = [];
         const envelopes: string[] = [];
         for (const recipient of ['first-recipient', 'second-recipient']) {
             const secret = randomBytes(32);
@@ -194,6 +194,33 @@ describe('provider link preparation through the installed Action host', () => {
             const envelope = mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : encodeBase64(sealEncryptedDataKeyEnvelopeV1({
                 dataKey, recipientPublicKey: x25519.getPublicKey(comparison === 'wrong-key' ? randomBytes(32) : secret), randomBytes }));
             envelopes.push(envelope);
+            vi.spyOn(axios, 'post').mockImplementation(async (url, data) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/artifacts/read') {
+                    const { artifactIds } = data as { artifactIds: readonly string[] };
+                    expect(artifactIds).toEqual([link.contentArtifactId]);
+                    if (comparison === 'denied') {
+                        return { status: 200, data: { items: artifactIds.map(artifactId => ({
+                            artifactId, ok: false, status: 403, error: 'artifact_access_forbidden', retryable: false,
+                        })) } };
+                    }
+                    const artifact = { ...stored, dataEncryptionKey: envelope,
+                        ...(comparison === 'mode-mismatch' ? { encryptionMode: 'e2ee' as const } : {}) };
+                    const censusKey = comparison === 'mode-mismatch'
+                        ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: x25519.getPublicKey(secret), randomBytes }))
+                        : artifact.dataEncryptionKey;
+                    return { status: 200, data: { items: artifactIds.map(artifactId => ({
+                        artifactId, ok: true, artifact,
+                        recipientCensus: artifact.encryptionMode === 'plain' ? null : {
+                            artifactId, ownerAccountId: artifact.ownerAccountId, access: artifact.access,
+                            encryptionMode: artifact.encryptionMode, dataEncryptionKey: censusKey,
+                            callerDataEncryptionKey: censusKey, recipients: [],
+                        },
+                    })) } };
+                }
+                artifactWrites.push(path);
+                throw new Error('Duplicate preparation must not write');
+            });
             vi.spyOn(axios, 'get').mockImplementation(async url => {
                 const path = new URL(String(url)).pathname;
                 if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
@@ -239,7 +266,7 @@ describe('provider link preparation through the installed Action host', () => {
         }
         if (mode === 'e2ee') expect(envelopes[0]).not.toEqual(envelopes[1]);
         expect(requests.filter(path => path === '/v1/deployments/targets/list')).toHaveLength(comparison === 'partial' ? 2 : 4);
-        expect(artifactWrites).not.toHaveBeenCalled();
+        expect(artifactWrites).toEqual([]);
     });
 });
 

@@ -1077,6 +1077,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         return DeploymentTargetLinksListResultV1Schema.parse(response.data);
                     },
                     artifact: targetLink => open(targetLink.contentArtifactId, context),
+                    ...(context.externalActionExecutionAuthorization ? {} : {
+                        artifacts: targetLinks => openMany(targetLinks.map(link => link.contentArtifactId), context),
+                    }),
                 });
                 if (existing) return { existingNative: { environmentId: existing.environment.id,
                     revision: existing.environment.revision, targetLinkId: existing.targetLink.id } };
@@ -2229,6 +2232,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 if (selected.data.serverId !== host.serverId) return failure('target_mismatch');
                 try {
                     return await readDeploymentObservationForHost(selected.data, context, { open, assertCurrent,
+                        ...(context.externalActionExecutionAuthorization ? {} : { openMany }),
                         readEnvironment: (environmentId, context) => readEnvironmentMetadata({ environmentId, context }),
                         readReceipt: readReceiptMetadata });
                 } catch (error) { return failure(context.signal?.aborted ? 'cancelled' : errorCode(error), error); }

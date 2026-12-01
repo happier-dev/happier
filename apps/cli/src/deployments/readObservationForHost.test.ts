@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
@@ -96,5 +96,86 @@ it('preserves exact private content reference failures instead of returning an u
     expect(await readDeploymentObservationForHost(h.input, {}, h.host)).toEqual({ ok: false, error: 'deployment_conflict',
         failureCause: { phase: 'deployment.artifact.revision', errorClass: 'TypeError',
             errorCode: 'deployment_conflict', httpStatus: null } });
+});
+
+function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+}
+
+it('overlaps metadata reads and opens link and receipt artifacts concurrently (or via openMany when supplied)', async () => {
+    const h = fixture();
+    const envGate = deferred<void>();
+    const receiptGate = deferred<void>();
+    const linkOpenGate = deferred<void>();
+    const receiptOpenGate = deferred<void>();
+    let metaInFlight = 0;
+    let maxMetaInFlight = 0;
+    let openInFlight = 0;
+    let maxOpenInFlight = 0;
+
+    const promise = readDeploymentObservationForHost({ ...h.input, deploymentId: h.detail.deployment.id }, {}, {
+        async readEnvironment() {
+            metaInFlight++;
+            maxMetaInFlight = Math.max(maxMetaInFlight, metaInFlight);
+            await envGate.promise;
+            metaInFlight--;
+            return h.host.readEnvironment();
+        },
+        async readReceipt() {
+            metaInFlight++;
+            maxMetaInFlight = Math.max(maxMetaInFlight, metaInFlight);
+            await receiptGate.promise;
+            metaInFlight--;
+            return h.host.readReceipt();
+        },
+        async open(id) {
+            openInFlight++;
+            maxOpenInFlight = Math.max(maxOpenInFlight, openInFlight);
+            await (id === h.targetLink.contentArtifactId ? linkOpenGate.promise : receiptOpenGate.promise);
+            openInFlight--;
+            return h.host.open(id);
+        },
+        assertCurrent: h.host.assertCurrent,
+    });
+
+    await vi.waitFor(() => expect(maxMetaInFlight).toBe(2));
+    expect(maxOpenInFlight).toBe(0);
+    receiptGate.resolve();
+    envGate.resolve();
+    await vi.waitFor(() => expect(maxOpenInFlight).toBe(2));
+    receiptOpenGate.resolve();
+    linkOpenGate.resolve();
+    expect(await promise).toMatchObject({ ok: true, receipt: { providerDeploymentId: 'native-1' } });
+
+    const openMany = vi.fn(async (ids: readonly string[]) =>
+        ids.map(id => ({ status: 'fulfilled' as const, value: h.documents.get(id) ?? null })));
+    const singleOpen = vi.fn(async () => { throw new Error('must use openMany when supplied'); });
+    expect(await readDeploymentObservationForHost({ ...h.input, deploymentId: h.detail.deployment.id }, {}, {
+        ...h.host, open: singleOpen, openMany,
+    })).toMatchObject({ ok: true, receipt: { providerDeploymentId: 'native-1' } });
+    expect(openMany).toHaveBeenCalledTimes(1);
+    expect(openMany).toHaveBeenCalledWith([h.targetLink.contentArtifactId, h.detail.deployment.contentArtifactId], {});
+    expect(singleOpen).not.toHaveBeenCalled();
+});
+
+it('preserves environment error precedence over a faster receipt rejection without opening artifacts', async () => {
+    const h = fixture(false);
+    const envGate = deferred<void>();
+    const promise = readDeploymentObservationForHost({ ...h.input, deploymentId: h.detail.deployment.id }, {}, {
+        ...h.host,
+        async readEnvironment() {
+            await envGate.promise;
+            return h.host.readEnvironment();
+        },
+        async readReceipt() {
+            throw Object.assign(new Error('receipt_failed_faster'), { code: 'deployment_unavailable' });
+        },
+    });
+    envGate.resolve();
+    expect(await promise).toEqual({ ok: false, error: 'deployment_access_denied' });
+    expect(h.opened).toEqual([]);
 });
 

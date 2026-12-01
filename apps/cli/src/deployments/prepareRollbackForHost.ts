@@ -12,10 +12,16 @@ export async function prepareRollbackForHost(request: Readonly<{
     createCandidate(environment: DeploymentEnvironmentDetailV1, content: DeploymentContentV1): Promise<DeploymentArtifactContentReferenceV1>;
 }>): Promise<Readonly<{ environment: DeploymentEnvironmentDetailV1; input: DeploymentRollbackInputV1; retained: DeploymentReceiptDetailV1 }>> {
     const { input, context } = request;
-    const environment = await host.readEnvironment({ environmentId: input.environmentId, context });
+    const [environmentOutcome, retainedOutcome] = await Promise.allSettled([
+        host.readEnvironment({ environmentId: input.environmentId, context }),
+        host.readReceipt({ environmentId: input.environmentId, deploymentId: input.deploymentId, context }),
+    ]);
+    if (environmentOutcome.status === 'rejected') throw environmentOutcome.reason;
+    const environment = environmentOutcome.value;
     const link = environment.targetLinks.find(item => item.targetLink.id === environment.environment.runtimeTargetLinkId)?.targetLink;
     if (!link) throw deploymentUnavailableError('deployment.rollback.prepare.runtime_target_link', 'not_found');
-    const retained = await host.readReceipt({ environmentId: input.environmentId, deploymentId: input.deploymentId, context });
+    if (retainedOutcome.status === 'rejected') throw retainedOutcome.reason;
+    const retained = retainedOutcome.value;
     // Keep provenance, not the previous approval or observed outcomes. Native
     // review still proves this candidate against the selected retained content.
     const { ownServer: _priorReview, ...provenance } = retained.content;
