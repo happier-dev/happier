@@ -213,6 +213,33 @@ describe("Availability intent reads on SQLite", () => {
         expect(replaced.size).toBe(0);
     });
 
+    it("resolves a bundled plugin from its split declaration and trusted Machine materialization", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        const pluginId = "com.acme.sqlite-split-machine";
+        const serverIdentityId = "srv_sqlite_split_machine";
+        const declaration = wideDeclaration(pluginId, "sqlite-split-machine-body");
+        await operations.claimCollectionWriters({ accountId: account.id, input: { manifest: declaration.manifest },
+            publisher: { machineId, installationId } });
+        await db.machine.create({ data: { id: machineId, accountId: account.id, installationId,
+            metadata: "{}", pluginMaterializationRevision: 1n } });
+        await db.pluginMachineMaterialization.create({ data: { accountId: account.id, machineId,
+            serverIdentityId, materializationId: "test-materialization", pluginId, version: declaration.manifest.version,
+            sourceClass: "bundledFirstParty", portableRelease: false, uiArtifacts: [], enabled: true,
+            trustState: "trusted", observedAt: new Date() } });
+
+        const materialization = await inTx(tx => resolveCurrentClaimablePluginMachineMaterializationTx({ tx,
+            accountId: account.id, serverIdentityId, machineId, machineInstallationId: installationId,
+            materializationId: "test-materialization", pluginId, version: declaration.manifest.version }));
+        expect(materialization).toMatchObject({ kind: "current", declarationDigestSha256: declaration.manifestDigestSha256 });
+
+        const current = await inTx(tx => resolveCurrentPluginDeclarationsTx({ tx, accountId: account.id,
+            refs: [{ pluginId, version: declaration.manifest.version, machineId, machineInstallationId: installationId }] }));
+        expect([...current.values()]).toEqual([{ manifest: declaration.manifest,
+            declarationDigestSha256: declaration.manifestDigestSha256 }]);
+    });
+
     it("rejoins digest claims without transferring stored manifest bodies, and a new Machine's digest claim stores the full body", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const pluginId = "com.acme.sqlite-digest-claim";

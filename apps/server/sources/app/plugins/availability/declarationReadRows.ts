@@ -42,7 +42,8 @@ function mysqlReleaseLessDeclarationIdentitySql() {
  */
 function sqliteReleaseLessDeclarationIdentitySql() {
     const prisma = getActivePrismaRuntime();
-    // json_object keeps null members, like PostgreSQL's jsonb_build_object.
+    // SQLite drops the JSON subtype across the scalar subquery. Reparse the
+    // aggregate so the outer json_object embeds an array instead of a string.
     const identityMembers = (path: string) => `
         'manifestDigestSha256', d.v -> (${path} || '.manifestDigestSha256'),
         'manifest', json_object(
@@ -55,13 +56,13 @@ function sqliteReleaseLessDeclarationIdentitySql() {
         SELECT json_object(${prisma.raw(identityMembers("'$'"))},
             'schemaVersion', CASE WHEN CAST(d.v -> '$.schemaVersion' AS TEXT) = '3' THEN 2 ELSE d.v -> '$.schemaVersion' END,
             'legacyDeclaration', json_object(${prisma.raw(identityMembers("'$.legacyDeclaration'"))}),
-            'machines', CASE WHEN json_type(d.v, '$.machines') = 'array'
+            'machines', json(CASE WHEN json_type(d.v, '$.machines') = 'array'
                 THEN (SELECT json_group_array(json_object(
                     'machineId', d.v -> ('$.machines[' || e.key || '].machineId'),
                     'machineInstallationId', d.v -> ('$.machines[' || e.key || '].machineInstallationId'),
                     'declaration', json_object(${prisma.raw(identityMembers("('$.machines[' || e.key || '].declaration')"))})))
                     FROM (SELECT key FROM json_each(d.v, '$.machines') ORDER BY key) e)
-                ELSE NULL END)
+                ELSE NULL END))
         FROM (SELECT CASE WHEN json_valid(i."releaseLessDeclaration") AND json_type(i."releaseLessDeclaration") = 'object'
             THEN jsonb(i."releaseLessDeclaration") ELSE jsonb('{}') END AS v) d
     )`;
