@@ -83,6 +83,7 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
 export const PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE = 'application/vnd.happier.plugin-availability-census-v1+json';
 export const PLUGIN_AVAILABILITY_GROUP_REPORT_TIME_QUERY = 'groupReportTime';
 export const PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY = 'includeIntentCensus';
+export const PLUGIN_AVAILABILITY_OMIT_INTENT_DECLARATIONS_QUERY = 'omitIntentDeclarations';
 
 const artifactSlotIdentityFields = [
   'contributionId', 'artifactId', 'tier', 'platform', 'artifactDigest', 'hostUiApiRange',

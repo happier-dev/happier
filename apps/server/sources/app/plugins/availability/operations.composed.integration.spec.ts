@@ -847,8 +847,12 @@ describe("plugin Availability operations", () => {
     it('serves the canonical first intent page with the opted-in materialization census', async () => {
         await seedAccountAndMachine();
         const accountOnly = 'com.acme.account-only';
+        const declarationDigest = `sha256:${'a'.repeat(64)}`;
         await db.accountPluginIntent.create({ data: { accountId: ACCOUNT_ID, pluginId: accountOnly,
-            desiredVersion: null, enabled: true, offlineUiHosting: 'disabled', writableCollections: [] } });
+            desiredVersion: null, enabled: true, offlineUiHosting: 'disabled', writableCollections: [],
+            releaseLessDeclaration: { schemaVersion: 2, legacyDeclaration: null,
+                machines: [{ machineId: MACHINE_ID, machineInstallationId: 'account-only-installation',
+                    declaration: { manifest: { ...releaseFacts().normalizedManifest, id: accountOnly }, manifestDigestSha256: declarationDigest } }] } } });
         const reported = await operations().reportMaterializations({ accountId: ACCOUNT_ID, publisherMachineId: MACHINE_ID,
             input: { expectedRevision: null, snapshot: { serverIdentityId: SERVER_IDENTITY_ID, machineId: MACHINE_ID,
                 materializations: [{ serverIdentityId: SERVER_IDENTITY_ID, machineId: MACHINE_ID,
@@ -863,10 +867,12 @@ describe("plugin Availability operations", () => {
             const path = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'];
             const accept = 'application/vnd.happier.plugin-availability-census-v1+json';
             const bundled = await post(`${path}?includeIntentCensus=1`, {}, accept);
+            const factsOnly = await post(`${path}?includeIntentCensus=1&omitIntentDeclarations=1`, {}, accept);
             const legacy = await post(path, {}, accept);
             const separatePage = await post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'],
                 { knownPluginIds: [PLUGIN_ID] });
             expect(bundled.statusCode, bundled.body).toBe(200);
+            expect(factsOnly.statusCode, factsOnly.body).toBe(200);
             expect(legacy.statusCode, legacy.body).toBe(200);
             expect(separatePage.statusCode, separatePage.body).toBe(200);
             const { intentCensus, ...inventory } = PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse(bundled.json());
@@ -874,6 +880,15 @@ describe("plugin Availability operations", () => {
             expect(legacy.json()).not.toHaveProperty('intentCensus');
             expect(intentCensus).toEqual(PluginAvailabilityIntentsListActionOutputV1Schema.parse(separatePage.json()));
             expect(intentCensus?.intentReads.find(entry => entry.pluginId === PLUGIN_ID)?.response.intent).toBeNull();
+            expect(intentCensus?.intentReads.find(entry => entry.pluginId === accountOnly)?.response.machineDeclarations)
+                .toMatchObject([{ machineId: MACHINE_ID, declaration: { declarationDigestSha256: declarationDigest } }]);
+            const { intentCensus: factsCensus, ...factsInventory } = PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse(factsOnly.json());
+            expect(factsInventory).toEqual(inventory);
+            expect(factsCensus?.intentReads).toEqual(intentCensus?.intentReads.map(({ pluginId, response }) => {
+                const { currentDeclaration: _current, machineDeclarations: _machines, ...facts } = response;
+                return { pluginId, response: facts };
+            }));
+            expect(factsOnly.body.length).toBeLessThan(bundled.body.length);
         });
     });
 

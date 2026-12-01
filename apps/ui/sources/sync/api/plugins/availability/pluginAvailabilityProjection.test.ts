@@ -374,7 +374,9 @@ describe('active Plugin Account Availability projection hydrator', () => {
             PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'],
             PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'],
         ]);
-        expect(JSON.parse(String(request.mock.calls[1]?.[1]?.body))).toEqual({ knownPluginIds: [pluginId, removedPluginId].sort() });
+        expect(JSON.parse(String(request.mock.calls[1]?.[1]?.body))).toEqual({
+            knownPluginIds: [pluginId, removedPluginId].sort(), omitDeclarations: true,
+        });
         expect(result).toMatchObject({
             failedPluginIds: [], snapshot: { intentReads: expect.arrayContaining(reads),
                 materializations: [expect.objectContaining({ pluginId })] },

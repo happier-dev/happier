@@ -6,6 +6,7 @@ import {
     PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
     PLUGIN_AVAILABILITY_GROUP_REPORT_TIME_QUERY,
     PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY,
+    PLUGIN_AVAILABILITY_OMIT_INTENT_DECLARATIONS_QUERY,
 } from '@happier-dev/protocol/plugins/availability/v1';
 import type { FastifyReply } from "fastify";
 import { EPHEMERAL_HOSTED_WEB_ASSET_DELIVERY_HEADERS_V1 } from '@happier-dev/protocol/plugins/ui/hostedWebAssetPolicy';
@@ -258,6 +259,7 @@ export function registerPluginAvailabilityRoutes(
     app.post<{ Querystring: {
         [PLUGIN_AVAILABILITY_GROUP_REPORT_TIME_QUERY]?: string;
         [PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY]?: string;
+        [PLUGIN_AVAILABILITY_OMIT_INTENT_DECLARATIONS_QUERY]?: string;
     } }>(materializationsReadPath, {
         preHandler: app.authenticate,
     }, async (request, reply) => {
@@ -284,7 +286,10 @@ export function registerPluginAvailabilityRoutes(
                     for (const row of snapshot.materializations) knownPluginIds.add(row.pluginId);
                 }
                 try {
-                    const intentCensus = await operations.listIntentIds({ accountId, input: { knownPluginIds: [...knownPluginIds] } });
+                    const omitDeclarations = request.query[PLUGIN_AVAILABILITY_OMIT_INTENT_DECLARATIONS_QUERY] === '1';
+                    const intentCensus = await operations.listIntentIds({ accountId, input: {
+                        knownPluginIds: [...knownPluginIds], ...(omitDeclarations ? { omitDeclarations: true } : {}),
+                    } });
                     body = { ...body, intentCensus };
                 } catch (error) {
                     // Preserve the admitted inventory and let the existing census

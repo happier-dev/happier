@@ -43,6 +43,11 @@ const readerStore = createPluginAccountAvailabilityReaderStore({
         const { sync } = await import('@/sync/sync');
         return await sync.readPluginAccountDeclarationBodies(pluginId, digests);
     },
+    loadEventDeclarationIntent: async (scope, pluginId) => {
+        if (!currentProjectionLifetime(scope)) return null;
+        const { sync } = await import('@/sync/sync');
+        return sync.readPluginEventDeclarationIntent(scope, pluginId);
+    },
     loadHostBundledUi: () => {
         if (!BUNDLED_PLUGIN_UI_APP_DECLARATIONS) throw new Error('Bundled Plugin UI declarations are not prepared');
         return BUNDLED_PLUGIN_UI_APP_DECLARATIONS;

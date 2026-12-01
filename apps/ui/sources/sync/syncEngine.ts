@@ -4805,6 +4805,9 @@ class Sync {
     public readPluginAccountDeclarationBodies = (pluginId: string, digests: readonly string[]) =>
         this.pluginAvailabilityProjectionHydrator.readDeclarationBodies(pluginId, digests);
 
+    public readPluginEventDeclarationIntent = (scope: ServerAccountScope, pluginId: string) =>
+        this.pluginAvailabilityProjectionHydrator.readEventDeclarationIntent(scope, pluginId);
+
     public readExactPluginMaterializations = (scope: ServerAccountScope, pluginId: string, signal: AbortSignal) =>
         this.pluginAvailabilityProjectionHydrator.readExactMaterializations(scope, pluginId, signal);
 

@@ -6295,7 +6295,7 @@ projections (intent, release, UI Artifact links, package assets and hosting
 capability), including explicit null intents for removed or machine-only ids.
 The server delegates each projection to the same exact-read owner; bootstrap
 does not issue one HTTP request per plugin or maintain another freshness cache.
-A cold client requests `materializations.read?groupReportTime=1&includeIntentCensus=1`.
+A cold client requests `materializations.read?groupReportTime=1&includeIntentCensus=1&omitIntentDeclarations=1`.
 In the compact inventory, Machine rows with a shared report timestamp can
 refer to the snapshot's `reportObservedAt`. Rows recorded at a different time
 carry their own timestamp. The Home feeds the discovered Machine plugin ids into the same first intent
@@ -6321,7 +6321,14 @@ page's known-id window plus one lookahead, using the same server page-size owner
 A failed or non-advancing
 page preserves admitted materializations and successful reads and publishes
 `intentCensusIncomplete` through the existing retry owner. This includes failure
-of the first intent page after a successful materialization read. Retained rows
+of the first intent page after a successful materialization read. The UI sends
+`omitDeclarations: true` on separate intent pages and named refreshes. The
+Automation Event composer reads declaration identities through `intent.read`
+when a release-less watcher and monitoring Machine are selected. The selected
+Machine and its installation must match the admitted declaration. Missing
+declaration bodies are fetched once by digest. Older Homes can still include
+identities in the first page, and the composer uses those identities directly.
+Retained rows
 remain stale rather than becoming absent; no total plugin-count or census-byte
 ceiling substitutes for paging. Account lifetime,
 server generation and superseded-request fences still apply before adoption.

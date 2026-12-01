@@ -7,6 +7,9 @@ import {
     PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
     PLUGIN_AVAILABILITY_GROUP_REPORT_TIME_QUERY,
     PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY,
+    PLUGIN_AVAILABILITY_OMIT_INTENT_DECLARATIONS_QUERY,
+    type PluginAccountAvailabilityIntentReadResponseV1,
+    type PluginAvailabilityIntentReadActionInputV1,
     type PluginAccountDeclarationBodyV1,
     type PluginAvailabilityMaterializationsReadActionOutputV1,
 } from '@happier-dev/protocol/plugins/availability';
@@ -86,6 +89,7 @@ export type ActivePluginAccountAvailabilityProjectionHydrator = Readonly<{
      * stays with the projection: a digest names immutable content.
      */
     readDeclarationBodies: (pluginId: string, digests: readonly string[]) => Promise<readonly PluginAccountDeclarationBodyV1[]>;
+    readEventDeclarationIntent: (scope: ServerAccountScope, pluginId: string) => Promise<PluginAccountAvailabilityIntentReadResponseV1 | null>;
     readExactMaterializations: (scope: ServerAccountScope, pluginId: string, signal: AbortSignal) => Promise<ExactPluginMaterializations | null>;
 }>;
 
@@ -162,6 +166,7 @@ async function postIntentList(
         // the entire materialized/remembered inventory on every request.
         knownPluginIds: knownPluginIds.filter(pluginId => !cursor || pluginId > cursor)
             .slice(0, PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE + 1),
+        omitDeclarations: true,
         ...(cursor ? { cursor } : {}),
     }, signal, 'intent_census', scope);
 }
@@ -276,7 +281,7 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
         const pageReads = await Promise.allSettled(pages.map(async page => parsePluginAvailabilityResponse(
             PluginAvailabilityIntentsListActionOutputV1Schema,
             await postJson(authority, PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'],
-                { pluginIds: page }, signal, 'intent_census', scope),
+                { pluginIds: page, omitDeclarations: true }, signal, 'intent_census', scope),
             'intent_census', scope,
         )));
         return pages.flatMap((page, index): PromiseSettledResult<NamedIntentRead>[] => {
@@ -411,7 +416,7 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
             if (!materializations) {
                 const path = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'];
                 const censusPath = knownPluginIds.size === 0
-                    ? `${path}?${PLUGIN_AVAILABILITY_GROUP_REPORT_TIME_QUERY}=1&${PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY}=1`
+                    ? `${path}?${PLUGIN_AVAILABILITY_GROUP_REPORT_TIME_QUERY}=1&${PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY}=1&${PLUGIN_AVAILABILITY_OMIT_INTENT_DECLARATIONS_QUERY}=1`
                     : path;
                 const materializationsBody = await postJson(
                     capturedAuthority,
@@ -555,30 +560,45 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
         }
     };
 
-    const readDeclarationBodies = async (pluginId: string, digests: readonly string[]): Promise<readonly PluginAccountDeclarationBodyV1[]> => {
-        const lifetime = dependencies.captureLifetime();
-        if (!lifetime || !lifetime.isCurrent() || digests.length === 0) return [];
+    const readDeclarationIntent = async (
+        lifetime: ActiveServerAccountScopeLifetime,
+        input: PluginAvailabilityIntentReadActionInputV1,
+    ): Promise<PluginAccountAvailabilityIntentReadResponseV1 | null> => {
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
         let authority: ProjectionRequestAuthority | null = null;
         try {
             authority = await dependencies.captureRequestAuthority(lifetime.scope);
+            if (!lifetime.isCurrent()) return null;
             const body = await postJson(authority, PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'],
-                { pluginId, declarationDigests: digests }, controller.signal, 'intent_census', lifetime.scope);
-            if (!lifetime.isCurrent()) return [];
+                input, controller.signal, 'intent_census', lifetime.scope);
+            if (!lifetime.isCurrent()) return null;
             const response = parsePluginAvailabilityResponse(PluginAvailabilityIntentReadActionOutputV1Schema, body,
                 'intent_census', lifetime.scope);
-            assertIntentResponseIdentity({ pluginId, response }, lifetime.scope);
-            const requested = new Set(digests);
-            return Object.freeze((response.declarationBodies ?? []).filter(entry => requested.has(entry.declarationDigestSha256)
-                && entry.manifest.id === pluginId));
+            assertIntentResponseIdentity({ pluginId: input.pluginId, response }, lifetime.scope);
+            return response;
         } catch (error) {
-            if (!lifetime.isCurrent()) return [];
+            if (!lifetime.isCurrent()) return null;
             throw error;
         } finally {
             await authority?.release?.();
             retirement.dispose();
         }
+    };
+
+    const readDeclarationBodies = async (pluginId: string, digests: readonly string[]): Promise<readonly PluginAccountDeclarationBodyV1[]> => {
+        const lifetime = dependencies.captureLifetime();
+        if (!lifetime?.isCurrent() || digests.length === 0) return [];
+        const response = await readDeclarationIntent(lifetime, { pluginId, declarationDigests: [...digests] });
+        const requested = new Set(digests);
+        return Object.freeze((response?.declarationBodies ?? []).filter(entry => requested.has(entry.declarationDigestSha256)
+            && entry.manifest.id === pluginId));
+    };
+
+    const readEventDeclarationIntent: ActivePluginAccountAvailabilityProjectionHydrator['readEventDeclarationIntent'] = (scope, pluginId) => {
+        const lifetime = dependencies.captureLifetime();
+        if (!lifetime?.isCurrent() || !scopesEqual(lifetime.scope, scope)) return Promise.resolve(null);
+        return readDeclarationIntent(lifetime, { pluginId });
     };
 
     const readExactMaterializations: ActivePluginAccountAvailabilityProjectionHydrator['readExactMaterializations'] = async (scope, pluginId, signal) => {
@@ -612,5 +632,8 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
         }
     };
 
-    return Object.freeze({ invalidate, requestPlugins, requireFullRefresh, reset, refresh, readDeclarationBodies, readExactMaterializations });
+    return Object.freeze({
+        invalidate, requestPlugins, requireFullRefresh, reset, refresh,
+        readDeclarationBodies, readEventDeclarationIntent, readExactMaterializations,
+    });
 }

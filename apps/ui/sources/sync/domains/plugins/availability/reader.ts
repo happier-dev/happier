@@ -2434,6 +2434,10 @@ function readReleaseLessDeclarationDigest(
     return response.currentDeclaration?.declarationDigestSha256 ?? null;
 }
 
+function needsEventDeclarationIntent(response: PluginAccountAvailabilityIntentReadResponseV1): boolean {
+    return response.currentDeclaration === undefined && response.machineDeclarations === undefined;
+}
+
 function createBoundReader(input: Readonly<{
     scope: ServerAccountScope;
     readInitialFailure: (pluginId?: string) => ReturnType<ReturnType<typeof createPluginAccountAvailabilityInitialReadiness>['read']>;
@@ -2450,8 +2454,40 @@ function createBoundReader(input: Readonly<{
     /** Content-addressed release-less declaration bodies held for this scope, admitted once. */
     readDeclarationBody: (digest: string) => PluginPortableReleaseManifestV1 | undefined;
     ensureDeclarationBodies: (pluginId: string, digests: readonly string[]) => Promise<void>;
+    loadEventDeclarationIntent?: (pluginId: string) => Promise<PluginAccountAvailabilityIntentReadResponseV1 | null>;
+    notifyDeclarationChange: (pluginId: string) => void;
 }>): PluginAccountAvailabilityReader {
     const exactMaterializations = new WeakMap<object, Map<string, readonly PluginMachineMaterializationV1[]>>();
+    // Key exact reads to the held intent row. Account retirement or a new row
+    // must resolve the currently admitted declaration again.
+    const eventDeclarationIntents = new WeakMap<PluginAccountAvailabilityIntentReadResponseV1, PluginAccountAvailabilityIntentReadResponseV1>();
+    const eventDeclarationIntentLoads = new WeakMap<PluginAccountAvailabilityIntentReadResponseV1, Promise<void>>();
+    const readProjectedEventIntent = (pluginId: string) => {
+        const state = input.readState();
+        if (!state || !areServerAccountScopesEqual(state.scope, input.scope) || state.retiredPluginIds?.includes(pluginId)) return undefined;
+        const reads = state.intentReadsByPluginId.get(pluginId);
+        return reads?.length === 1 ? reads[0]!.response : undefined;
+    };
+    const readEventDeclarationIntent = (projected: PluginAccountAvailabilityIntentReadResponseV1) =>
+        needsEventDeclarationIntent(projected) ? eventDeclarationIntents.get(projected) : projected;
+    const ensureEventDeclarationIntent = async (pluginId: string, projected: PluginAccountAvailabilityIntentReadResponseV1) => {
+        const load = input.loadEventDeclarationIntent;
+        if (!load || readEventDeclarationIntent(projected)) return;
+        const pending = eventDeclarationIntentLoads.get(projected);
+        if (pending) return pending;
+        const operation = load(pluginId).then(exact => {
+            if (!exact || readProjectedEventIntent(pluginId) !== projected
+                || exact.availabilityCursor < projected.availabilityCursor) return;
+            eventDeclarationIntents.set(projected, exact);
+            if (exact.intent?.enabled === true && exact.intent.desiredVersion === null
+                && (exact.machineDeclarations?.some(entry => input.readDeclarationBody(entry.declaration.declarationDigestSha256))
+                    || (exact.currentDeclaration && input.readDeclarationBody(exact.currentDeclaration.declarationDigestSha256)))) {
+                input.notifyDeclarationChange(pluginId);
+            }
+        }).finally(() => eventDeclarationIntentLoads.delete(projected));
+        eventDeclarationIntentLoads.set(projected, operation);
+        await operation;
+    };
     const readCurrentAccountIntent = (pluginId: string): PluginAccountPluginIntentV1 | null | undefined => {
         const state = input.readState();
         if (!state || !readProjectionForScope(state, input.scope) || state.retiredPluginIds?.includes(pluginId)) return undefined;
@@ -2504,16 +2540,13 @@ function createBoundReader(input: Readonly<{
         readCurrentAccountExecution: (pluginId: string) => input.readInitialFailure(pluginId)
             ?? readAccountExecutionSelection(input.readState(), input.scope, pluginId),
         readCurrentAutomationEventContribution: (request) => {
-            const state = input.readState();
-            if (!readProjectionForScope(state, input.scope) || state?.retiredPluginIds?.includes(request.pluginId)) return null;
-            const reads = state!.intentReadsByPluginId.get(request.pluginId);
-            if (reads?.length !== 1) return null;
-            const response = reads[0]!.response;
-            if (response.intent?.enabled !== true) return null;
+            const response = readProjectedEventIntent(request.pluginId);
+            if (response?.intent?.enabled !== true) return null;
             // Portable release facts already carry the exact selected declaration.
             // Release-less reads require the server's claim, never a local bundle.
-            const digest = response.intent.desiredVersion === null
-                ? readReleaseLessDeclarationDigest(response, request.machineId, request.machineInstallationId) : null;
+            const declaration = response.intent.desiredVersion === null ? readEventDeclarationIntent(response) : undefined;
+            const digest = declaration?.intent?.enabled === true && declaration.intent.desiredVersion === null
+                ? readReleaseLessDeclarationDigest(declaration, request.machineId, request.machineInstallationId) : null;
             const manifest = response.intent.desiredVersion === null
                 ? digest ? input.readDeclarationBody(digest) ?? null : null
                 : response.release && response.intent.desiredVersion === response.release.ref.version ? response.release.normalizedManifest : null;
@@ -2522,13 +2555,13 @@ function createBoundReader(input: Readonly<{
                 eventLocalId: request.eventLocalId, sourceContractVersion: request.sourceContractVersion });
         },
         ensureAutomationEventDeclarations: async ({ pluginId, machineId }) => {
-            const state = input.readState();
-            if (!readProjectionForScope(state, input.scope) || state?.retiredPluginIds?.includes(pluginId)) return;
-            const reads = state!.intentReadsByPluginId.get(pluginId);
-            if (reads?.length !== 1) return;
-            const response = reads[0]!.response;
-            if (response.intent?.enabled !== true || response.intent.desiredVersion !== null) return;
-            const digest = readReleaseLessDeclarationDigest(response, machineId);
+            const response = readProjectedEventIntent(pluginId);
+            if (response?.intent?.enabled !== true || response.intent.desiredVersion !== null) return;
+            await ensureEventDeclarationIntent(pluginId, response);
+            if (readProjectedEventIntent(pluginId) !== response) return;
+            const declaration = readEventDeclarationIntent(response);
+            if (declaration?.intent?.enabled !== true || declaration.intent.desiredVersion !== null) return;
+            const digest = readReleaseLessDeclarationDigest(declaration, machineId);
             if (digest && !input.readDeclarationBody(digest)) await input.ensureDeclarationBodies(pluginId, [digest]);
         },
         ensureCurrentAccountExecution: async (pluginId: string) => {
@@ -2720,6 +2753,8 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
     /** Reads release-less declaration bodies by digest (admitted at that read) for a demanded plugin. */
     loadDeclarationBodies?: (scope: ServerAccountScope, pluginId: string, digests: readonly string[])
         => Promise<readonly PluginAccountDeclarationBodyV1[]>;
+    loadEventDeclarationIntent?: (scope: ServerAccountScope, pluginId: string)
+        => Promise<PluginAccountAvailabilityIntentReadResponseV1 | null>;
     loadExactMaterializations?: (scope: ServerAccountScope, pluginId: string, signal: AbortSignal)
         => Promise<ExactPluginMaterializations | null>;
 }> = {}): PluginAccountAvailabilityReaderStore {
@@ -2918,6 +2953,14 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
     };
     const readDeclarationBody = (scope: ServerAccountScope, digest: string) => declarationBodies
         && areServerAccountScopesEqual(declarationBodies.scope, scope) ? declarationBodies.byDigest.get(digest) : undefined;
+    const notifyDeclarationChange = (pluginId: string) => {
+        if (!observations) return;
+        const prior = observations.byPluginId.get(pluginId);
+        observations = Object.freeze({ ...observations, all: Object.freeze({}),
+            byPluginId: prior ? new Map(observations.byPluginId).set(pluginId, Object.freeze({ ...prior, token: Object.freeze({}) }))
+                : observations.byPluginId });
+        notify();
+    };
     /** Reads only digests this scope does not hold; one in-flight read per digest. */
     const ensureDeclarationBodies = async (scope: ServerAccountScope, pluginId: string, digests: readonly string[]) => {
         const load = input.loadDeclarationBodies;
@@ -2938,13 +2981,7 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
                     declarationBodies.byDigest.set(body.declarationDigestSha256, freezeDeepDeclaration(body.manifest));
                     added = true;
                 }
-                if (!added || !observations) return;
-                // Body arrival changes what this plugin's readers can resolve.
-                const prior = observations.byPluginId.get(pluginId);
-                observations = Object.freeze({ ...observations, all: Object.freeze({}),
-                    byPluginId: prior ? new Map(observations.byPluginId).set(pluginId, Object.freeze({ ...prior, token: Object.freeze({}) }))
-                        : observations.byPluginId });
-                notify();
+                if (added) notifyDeclarationChange(pluginId);
             }).finally(() => { for (const digest of started) declarationBodyLoads.delete(key(digest)); });
             for (const digest of started) declarationBodyLoads.set(key(digest), operation);
             pending.push(operation);
@@ -3125,6 +3162,8 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
                 readTargetedDeclaration: loader => targetedDeclarationLoads.get(loader)?.manifest,
                 readDeclarationBody: (digest) => readDeclarationBody(scoped, digest),
                 ensureDeclarationBodies: (pluginId, digests) => ensureDeclarationBodies(scoped, pluginId, digests),
+                loadEventDeclarationIntent: input.loadEventDeclarationIntent?.bind(undefined, scoped),
+                notifyDeclarationChange,
             });
             if (!state || areServerAccountScopesEqual(state.scope, scoped)) boundReader = { scope: scoped, reader };
             return reader;

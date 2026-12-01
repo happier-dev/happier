@@ -2289,8 +2289,9 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 : listDeclaration?.machineDeclarations ?? readCurrentMachinePluginDeclarationsV1(intentRow, pluginId).map(entry => ({
                     machineId: entry.machineId, machineInstallationId: entry.machineInstallationId,
                     declaration: { declarationDigestSha256: entry.declaration.declarationDigestSha256 } }));
-            const currentDeclaration = listDeclaration ? listDeclaration.currentDeclaration
-                : readCurrentPluginDeclarationV1({ pluginId, intent: intentRow, release });
+            const currentDeclaration = omitDeclarations ? null
+                : listDeclaration ? listDeclaration.currentDeclaration
+                    : readCurrentPluginDeclarationV1({ pluginId, intent: intentRow, release });
             // Releases written before package assets have no immutable descriptor.
             // They are intentionally unavailable to the current release-facts ABI
             // rather than being populated with a guessed empty archive.

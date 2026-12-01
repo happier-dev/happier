@@ -229,7 +229,7 @@ describe('Plugin Account Availability reader', () => {
         expect(reader.getObservationSnapshot(focus)).not.toBe(focusObservation);
     });
 
-    it('keeps each Machine Event declaration current across equal-version claims and same-Machine edits', async () => {
+    it.each([false, true])('keeps Machine Event declarations current across claims when the census omits identities: %s', async omitDeclarations => {
         const base = intentRead();
         const sourceConfigSchema = { type: 'object', properties: {}, additionalProperties: false } as const;
         const full = PluginPortableReleaseManifestV1Schema.parse({ ...base.release!.normalizedManifest,
@@ -254,19 +254,31 @@ describe('Plugin Account Availability reader', () => {
         // exact read and body producer feed this reader in the cross-package
         // pluginAvailability.hydration.composed.test.ts keeper.
         const bodyReads: string[][] = [];
-        const store = createPluginAccountAvailabilityReaderStore({ loadDeclarationBodies: async (_scope, _pluginId, digests) => {
-            bodyReads.push([...digests]);
-            return [full, smaller].filter(manifest => digests.includes(digestOf(manifest)))
-                .map(manifest => ({ declarationDigestSha256: digestOf(manifest), manifest }));
-        } });
-        const publish = (machineDeclarations: readonly ReturnType<typeof entry>[]) => store.replace({ scope,
-            snapshot: snapshot({ intentReads: [{ pluginId: full.id, response: response(machineDeclarations) }] }) });
+        const identityReads: string[] = [];
+        let exact = response([]);
+        const store = createPluginAccountAvailabilityReaderStore({
+            loadEventDeclarationIntent: async (_scope, pluginId) => { identityReads.push(pluginId); return exact; },
+            loadDeclarationBodies: async (_scope, _pluginId, digests) => {
+                bodyReads.push([...digests]);
+                return [full, smaller].filter(manifest => digests.includes(digestOf(manifest)))
+                    .map(manifest => ({ declarationDigestSha256: digestOf(manifest), manifest }));
+            },
+        });
+        const publish = (machineDeclarations: readonly ReturnType<typeof entry>[]) => {
+            exact = { ...response(machineDeclarations), availabilityCursor: exact.availabilityCursor + 1 };
+            const { currentDeclaration: _current, machineDeclarations: _machines, ...facts } = exact;
+            store.replace({ scope, snapshot: snapshot({ intentReads: [{ pluginId: full.id, response: omitDeclarations ? facts : exact }] }) });
+        };
         publish([entry('machine-a')]);
         const reader = store.bind(scope);
         const request = { pluginId: full.id, version: full.version, eventLocalId: 'changed', sourceContractVersion: 1,
             machineId: 'machine-a', machineInstallationId: 'machine-a-installation' };
         expect(reader.readCurrentAutomationEventContribution(request)).toBeNull();
-        await reader.ensureAutomationEventDeclarations({ pluginId: full.id, machineId: 'machine-a' });
+        expect(identityReads).toEqual([]);
+        await Promise.all([
+            reader.ensureAutomationEventDeclarations({ pluginId: full.id, machineId: 'machine-a' }),
+            reader.ensureAutomationEventDeclarations({ pluginId: full.id, machineId: 'machine-a' }),
+        ]);
         expect(reader.readCurrentAutomationEventContribution(request)).not.toBeNull();
         publish([entry('machine-a'), entry('machine-b', smaller)]);
         await reader.ensureAutomationEventDeclarations({ pluginId: full.id, machineId: 'machine-b' });
@@ -278,6 +290,7 @@ describe('Plugin Account Availability reader', () => {
         expect(reader.readCurrentAutomationEventContribution({ ...request, machineId: 'absent-machine' })).toBeNull();
         publish([entry('machine-a', smaller), entry('machine-b')]);
         expect(reader.readCurrentAutomationEventContribution(request)).toBeNull();
+        await reader.ensureAutomationEventDeclarations({ pluginId: full.id, machineId: 'machine-b' });
         expect(reader.readCurrentAutomationEventContribution({ ...request,
             machineId: 'machine-b', machineInstallationId: 'machine-b-installation' })).not.toBeNull();
         const legacy = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ ...base,
@@ -286,6 +299,7 @@ describe('Plugin Account Availability reader', () => {
         expect(reader.readCurrentAutomationEventContribution(request)).not.toBeNull();
         // Each digest was read once, however many Machines and publications named it.
         expect(bodyReads).toEqual([[digestOf(full)], [digestOf(smaller)]]);
+        expect(identityReads).toEqual(omitDeclarations ? [full.id, full.id, full.id] : []);
     });
 
     it('publishes a plugin lifecycle only when its observed facts change', () => {
