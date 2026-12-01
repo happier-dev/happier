@@ -22,6 +22,8 @@ import type { ProtocolComposableSchema, ProtocolSchemaOutput } from './protocol/
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ResourceAccessGrantRowV1, ResourceCallerAccessV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import type { PluginCollectionSharingListRequestV1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
+import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
+export { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 };
 
 /**
  * Target-artifact code for one static Collection migration identity. The host
@@ -131,7 +133,7 @@ export type PluginCollectionSharing<
     }>>;
     revokeGrant(rowId: string, request: Readonly<{ principal: PrincipalRefV1 }>, options?: PluginCancellationOptions): Promise<Readonly<{ changed: boolean }>>;
     sharedWithMe(request?: Readonly<Pick<PluginCollectionSharingListRequestV1, 'cursor' | 'limit' | 'sharedWithTeamId'> & {
-        query?: PluginCollectionQuery<TIndexId>;
+        query?: PluginCollectionQuery<TIndexId | typeof PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1>;
     }>, options?: PluginCancellationOptions): Promise<Readonly<{
         rows: readonly PluginSharedCollectionRow<TValue>[];
         nextCursor?: string;
@@ -140,7 +142,7 @@ export type PluginCollectionSharing<
     put(request: Readonly<{ ownerAccountId: string; value: TValue; expectedRevision: number }>, options?: PluginCancellationOptions): Promise<PluginSharedCollectionRow<TValue>>;
 }>;
 
-/** One bounded keyset query against one statically declared collection index. */
+/** One bounded keyset query against a declared index or native row recency. */
 export type PluginCollectionQuery<TIndexId extends string = string> = Readonly<{
     index: TIndexId;
     prefix?: readonly PluginCollectionIndexScalarValueV1[];
@@ -340,7 +342,7 @@ export interface PluginAccountCollection<
             signal?: AbortSignal;
         }>,
     ): Promise<Readonly<{ rowId: string; forgotten: true }>>;
-    query<TIndexId extends PluginCollectionIndexId<TIndexes>>(
+    query<TIndexId extends PluginCollectionIndexId<TIndexes> | typeof PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1>(
         request: PluginCollectionQuery<TIndexId>,
         options?: PluginCancellationOptions,
     ): Promise<PluginCollectionPage<TValue>>;

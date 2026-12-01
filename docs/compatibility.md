@@ -11061,6 +11061,12 @@ readers reject the additional field, so indexed callers use matching Host,
 Protocol and Home sources. Omission uses the existing shared-list contract.
 The response envelope and stored index format keep their existing versions.
 
+The reserved row-recency query selector, `@updated-at`, uses the existing
+server row write time and physical row ID. It requires matching 0.3 Home,
+Protocol and answering host sources. Declared indexes and the unindexed share
+list retain their query behavior. The Triage source consumes its continuation
+during the active scan and starts a fresh scan after an upgrade.
+
 Independently upgraded apps retain their compiled Collection reader refs. A
 current writer admits an exact compatible reader through Data's existing access
 resolver or refuses that Collection with `collection_update_required`; the app

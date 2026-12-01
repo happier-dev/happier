@@ -7519,6 +7519,15 @@ filters and bounds index positions before loading the authorized row bodies.
 The shared list retains its existing top-level cursor and limit for unindexed
 pages.
 
+In 0.3 development, an Account Collection can page by its server row write
+time through `PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1` from
+`@happier-dev/plugin-sdk/collections`. Use an empty `prefix` in `query` or
+`sharing.sharedWithMe({ query })`. The Home orders by row write time and then
+physical row ID in the requested direction. Its cursor applies to that Account
+or sharing scope and order. The answering client opens the returned page.
+See [native exception issues](encryption.md#native-exception-issues-03-development)
+for the encryption boundary.
+
 Plugin-owned navigation remains with the plugin's page and SDK handle. Existing host surfaces that
 list plugin content retain their missing-plugin presentation naming `pluginId`
 when the plugin is absent or disabled. A future Inbox share notification with a

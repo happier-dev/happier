@@ -119,7 +119,7 @@ import type {
   PluginDataCollectionsCapabilities,
 } from '../../features/payload/capabilities/pluginDataCollectionsCapabilities.js';
 import { asProtocolZod } from "../actions/internalProtocolZodAdapter.js";
-import { PluginCollectionIndexScalarValueV1Schema, isPluginCollectionQuerySelectionV1,
+import { PluginCollectionIndexScalarValueV1Schema, PluginCollectionQueryIndexV1Schema, isPluginCollectionQuerySelectionV1,
   pluginCollectionQueryShapeV1, type PluginCollectionIndexScalarValueV1 } from './collectionQueryWireV1.js';
 export { PluginCollectionIndexScalarValueV1Schema, PluginCollectionQueryRangeV1Schema,
   type PluginCollectionIndexScalarValueV1, type PluginCollectionQueryRangeV1 } from './collectionQueryWireV1.js';
@@ -830,7 +830,7 @@ export const PluginCollectionQueryRequestV1Schema = lazyZodSchema(() => z.strict
   pluginId: asProtocolZod(PluginIdSchema),
   collectionId: asProtocolZod(PluginContributionLocalIdSchema),
   readerContext: PluginCollectionContractRefV1Schema,
-  indexId: PluginCollectionMemberNameV1Schema,
+  indexId: PluginCollectionQueryIndexV1Schema,
   ...pluginCollectionQueryShapeV1(),
 }).check(z.refine(isPluginCollectionQuerySelectionV1,
   'A collection query supplies either prefix or prefixes.')));

@@ -4844,6 +4844,8 @@ model PluginCollectionRow {
 
     @@unique([accountId, pluginId, collectionId, rowId], map: "PluginCollectionRow_account_identity_key")
     @@index([accountId, pluginId, collectionId, deletedAt, revision], map: "PluginCollectionRow_account_live_idx")
+    @@index([accountId, pluginId, collectionId, deletedAt, updatedAt, id], map: "PluginCollectionRow_own_recency_idx")
+    @@index([pluginId, collectionId, deletedAt, updatedAt, id], map: "PluginCollectionRow_shared_recency_idx")
     @@index([accountId, pluginId, collectionId, contractDigest], map: "PluginCollectionRow_account_contract_idx")
     /// Serves Account-wide activation scans and explicit usage recomputation.
     /// Ordinary mutations read retained totals and only their changed rows.

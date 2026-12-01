@@ -1,4 +1,7 @@
 import { PluginAccountPluginIntentV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
+import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
+import type { Prisma } from '@prisma/client';
+import { mergeResourceGrantArmPages } from '@/app/teams/resourceGrantAccess';
 import { PluginCollectionContractReadResultV1Schema, PluginCollectionGetResultV1Schema, PluginCollectionQueryResultV1Schema, PluginCollectionRowV1Schema, PluginCollectionUiQueryTransportResultV1Schema, PLUGIN_COLLECTION_INDEX_SORT_KEY_MAX_BYTES_V1, assertPluginCollectionContentEnvelopeForModeV1, comparePluginCollectionIndexSortKeysV1, encodePluginCollectionIndexTuplePrefixV1, getPluginCollectionScalarKindV1, nextPluginCollectionIndexPrefixV1, resolvePluginCollectionContractReadPlanV1, validatePluginCollectionUiQueryResultV1, type NormalizedPluginAccountCollectionContractV1, type PluginCollectionContractAccessReadResultV1, type PluginCollectionContractReadRequestV1, type PluginCollectionContractReadResultV1, type PluginCollectionIndexScalarV1, type PluginCollectionGetRequestV1, type PluginCollectionGetResultV1, type PluginCollectionIndexScalarValueV1, type PluginCollectionQueryRequestV1, type PluginCollectionQueryResultV1, type PluginCollectionReadErrorCodeV1, type PluginCollectionRowV1, type PluginCollectionUiQueryTransportResultV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PluginCollectionContractRefV1Schema, pluginCollectionContractKeyV1, type PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 import { PluginCollectionPresenceResultV1Schema, type PluginCollectionPresenceRequestV1, type PluginCollectionPresenceResultV1 } from '@happier-dev/protocol/plugins/data/collectionPresenceV1';
@@ -329,6 +332,68 @@ function decodeCursor(input: Readonly<{
     } catch {
         throw new PluginCollectionUiQueryOperationError("collection_cursor_invalid");
     }
+}
+
+type RecencyQuery = Pick<PluginCollectionQueryRequestV1, 'prefix' | 'prefixes' | 'range' | 'cursor' | 'limit' | 'order'>;
+
+/** Pages the Account or grant-authorized position set using existing server row metadata. */
+async function readCollectionRecencyPageInTx(input: Readonly<{
+    tx: Tx;
+    scope: readonly Prisma.PluginCollectionRowWhereInput[];
+    scopeIdentity: readonly string[];
+    query: RecencyQuery;
+}>) {
+    const { query } = input;
+    if (query.prefix.length || query.prefixes !== undefined || query.range !== undefined) {
+        throw new PluginCollectionReadOperationError('collection_query_invalid');
+    }
+    const queryFingerprint = computeCanonicalDomainSeparatedDigest(
+        'happier.plugin.collection-row-recency.cursor.v1', [...input.scopeIdentity, query.order]);
+    const direction = query.order;
+    let after: Prisma.PluginCollectionRowWhereInput = {};
+    if (query.cursor) {
+        try {
+            const key = decodeCursor({ cursor: query.cursor, queryFingerprint });
+            const position: unknown = JSON.parse(new TextDecoder().decode(key));
+            if (!Array.isArray(position) || position.length !== 2) throw new Error('Invalid row recency position');
+            const [time, id]: readonly unknown[] = position;
+            if (typeof time !== 'number' || !Number.isSafeInteger(time) || typeof id !== 'string' || !/^[a-z0-9]+$/u.test(id)) {
+                throw new Error('Invalid row recency position');
+            }
+            const updatedAt = new Date(time);
+            if (!Number.isFinite(updatedAt.getTime())) throw new Error('Invalid row recency time');
+            after = {
+                updatedAt: direction === 'desc' ? { lte: updatedAt } : { gte: updatedAt },
+                OR: [
+                    { updatedAt: direction === 'desc' ? { lt: updatedAt } : { gt: updatedAt } },
+                    { updatedAt, id: direction === 'desc' ? { lt: id } : { gt: id } },
+                ],
+            };
+        } catch {
+            throw new PluginCollectionReadOperationError('collection_cursor_invalid');
+        }
+    }
+    const take = query.limit + 1;
+    const pages = await Promise.all(input.scope.map(scope => input.tx.pluginCollectionRow.findMany({
+        where: { AND: [scope, after] },
+        select: { id: true, rowId: true, revision: true, updatedAt: true },
+        orderBy: [{ updatedAt: direction }, { id: direction }],
+        take,
+    })));
+    const merged = mergeResourceGrantArmPages(pages, (left, right) => {
+        const time = left.updatedAt.getTime() - right.updatedAt.getTime();
+        if (time) return direction === 'desc' ? -time : time;
+        const id = left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+        return direction === 'desc' ? -id : id;
+    }, take);
+    const positions = merged.slice(0, query.limit);
+    const last = positions.at(-1);
+    return {
+        positions: positions.map(({ id, rowId, revision }) => ({ id, rowId, rowRevision: revision })),
+        nextCursor: merged.length > query.limit && last
+            ? encodeCursor({ queryFingerprint, lastSortKey: new TextEncoder().encode(JSON.stringify([last.updatedAt.getTime(), last.id])) })
+            : null,
+    };
 }
 
 /**
@@ -889,6 +954,7 @@ export async function readSharedCollectionIndexPageInTx(input: Readonly<{
     actorAccountId: string;
     request: PluginCollectionSharingListRequestV1;
     query: NonNullable<PluginCollectionSharingListRequestV1["query"]>;
+    candidates: readonly Prisma.PluginCollectionRowWhereInput[];
 }>) {
     const { tx, actorAccountId, request, query } = input;
     const { pluginId, collectionId, readerContext, sharedWithTeamId } = request;
@@ -898,6 +964,15 @@ export async function readSharedCollectionIndexPageInTx(input: Readonly<{
     const stored = await findExactMaterializedPluginCollectionContractTx({ tx, ref: readerContext });
     if (!stored) throw new PluginCollectionReadOperationError("collection_update_required");
     const contract = readMaterializedPluginCollectionContract(stored);
+    if (query.index === PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1) {
+        return readCollectionRecencyPageInTx({
+            tx,
+            scope: input.candidates.map(arm => ({ pluginId, collectionId, AND: [arm] })),
+            scopeIdentity: ['shared', actorAccountId, pluginId, collectionId, contract.contractDigest,
+                sharedWithTeamId ?? '', request.projection ?? ''],
+            query,
+        });
+    }
     const bounds = buildDirectQueryBounds({
         accountId: actorAccountId, contract, request: { ...query, indexId: query.index },
     });
@@ -1064,23 +1139,24 @@ export async function queryPluginCollection(input: Readonly<{
 }>): Promise<PluginCollectionQueryResultV1> {
     const snapshot = await inReadSnapshot(async (tx) => {
         const current = await resolveCurrentContract(input, tx);
-        const bounds = buildDirectQueryBounds({
-            accountId: input.accountId,
-            contract: current.contract,
-            request: input.request,
-        });
-        const page = await readCollectionIndexPageInTx({
-            tx,
-            accountId: input.accountId,
-            current,
-            indexId: input.request.indexId,
-            bounds,
-            cursor: input.request.cursor,
-            order: input.request.order,
-            limit: input.request.limit,
-            projectedFields: current.contract.serverReadable,
-            error: (code) => new PluginCollectionReadOperationError(code),
-        });
+        const page = input.request.indexId === PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1
+            ? await readOwnCollectionRecencyPageInTx(tx, input, current)
+            : await readCollectionIndexPageInTx({
+                tx,
+                accountId: input.accountId,
+                current,
+                indexId: input.request.indexId,
+                bounds: buildDirectQueryBounds({
+                    accountId: input.accountId,
+                    contract: current.contract,
+                    request: input.request,
+                }),
+                cursor: input.request.cursor,
+                order: input.request.order,
+                limit: input.request.limit,
+                projectedFields: current.contract.serverReadable,
+                error: (code) => new PluginCollectionReadOperationError(code),
+            });
         const keys = await readCollectionRecipientKeysInTx(tx, { ownerAccountId: input.accountId, actorAccountId: input.accountId,
             pluginId: input.request.pluginId, collectionId: input.request.collectionId, rowIds: page.pageEntries.map(entry => entry.rowId),
             recipient: current.account.recipient });
@@ -1104,6 +1180,38 @@ export async function queryPluginCollection(input: Readonly<{
         };
     });
     return snapshot.result;
+}
+
+async function readOwnCollectionRecencyPageInTx(
+    tx: Tx,
+    input: Readonly<{ accountId: string; request: PluginCollectionQueryRequestV1 }>,
+    current: CurrentCollectionQuery,
+) {
+    const scope = {
+        accountId: input.accountId,
+        pluginId: current.storageContract.pluginId,
+        collectionId: current.storageContract.collectionId,
+        schemaVersion: current.storageContract.schemaVersion,
+        contractDigest: current.storageContract.contractDigest,
+        deletedAt: null,
+    };
+    const page = await readCollectionRecencyPageInTx({
+        tx,
+        scope: [scope],
+        scopeIdentity: ['own', scope.accountId, scope.pluginId, scope.collectionId, scope.contractDigest, current.contract.contractDigest],
+        query: input.request,
+    });
+    const rows = page.positions.length ? await tx.pluginCollectionRow.findMany({
+        where: { ...scope, id: { in: page.positions.map(position => position.id) } },
+        select: { rowId: true, revision: true, contentEnvelope: true,
+            projections: { where: { fieldId: { in: [...current.contract.serverReadable] } },
+                select: { fieldId: true, typedEncodedValue: true, rowRevision: true } } },
+    }) : [];
+    return {
+        pageEntries: page.positions,
+        rowsById: new Map(rows.map(row => [row.rowId, row])),
+        nextCursor: page.nextCursor,
+    };
 }
 
 /**

@@ -19,7 +19,7 @@ import {
 import {
     type JsonValue,
 } from '@happier-dev/plugin-sdk';
-import { projectPluginAccountCollectionDeclaration } from '@happier-dev/plugin-sdk/collections';
+import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, projectPluginAccountCollectionDeclaration } from '@happier-dev/plugin-sdk/collections';
 import {
     defineAccountCollection,
 } from '@happier-dev/plugin-sdk/collections';
@@ -336,6 +336,18 @@ describe('Plugin UI Data client', () => {
         expect(reads).toHaveLength(1);
         expect(JSON.parse(String(reads[0]?.[1]?.body))).toMatchObject({ indexId: 'by-status', prefixes });
     });
+    it('can request a server row-recency page without declaring an index', async () => {
+        const { client, transport } = await loadClient();
+        await expect(client.collection(collectionDefinition).query({
+            index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc', limit: 3,
+        })).resolves.toMatchObject({ rows: [], changeCursor: 1 });
+        const reads = transport.mock.calls.filter(([path]) => path === '/v1/plugins/data/query');
+        expect(reads).toHaveLength(1);
+        expect(JSON.parse(String(reads[0]?.[1]?.body))).toMatchObject({
+            indexId: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, prefix: [], order: 'desc', limit: 3,
+        });
+    });
+
     it('normalizes one Collection definition once, however many bindings and operations reach it', async () => {
         // Channels calls `collection(DEFINITION)` per operation, from a fresh binding per Action
         // invocation; each normalization digests the whole contract (a 322 KB schema for Channels).

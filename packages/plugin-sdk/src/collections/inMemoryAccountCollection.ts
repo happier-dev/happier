@@ -1,5 +1,5 @@
 import { PluginError } from '../errors.js';
-import { PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1 } from '../collections.js';
+import { PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '../collections.js';
 import type { JsonValue } from '../identity.js';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '../manifest.js';
 import type {
@@ -25,6 +25,7 @@ type CollectionValue = Readonly<Record<string, JsonValue>>;
 
 type StoredRow = {
     revision: number;
+    writeOrder: number;
     value: Readonly<Record<string, JsonValue>>;
     deleted: boolean;
 };
@@ -104,6 +105,7 @@ export function createInMemoryAccountCollection<TDefinition extends PluginAccoun
 
     const rows = new Map<string, StoredRow>();
     let changeCursor = 0;
+    let writeOrder = 0;
     let getCallCount = 0;
     type Selection = Parameters<PluginAccountCollection<CollectionValue>['watch']>[0];
     type WatchListener = Parameters<PluginAccountCollection<CollectionValue>['watch']>[1];
@@ -184,12 +186,12 @@ export function createInMemoryAccountCollection<TDefinition extends PluginAccoun
             const revision = (stored?.revision ?? 0) + 1;
             // Deleting erases content, projections and index entries; the row
             // identity and its revision survive as a tombstone.
-            rows.set(operation.rowId, { revision, value: {}, deleted: true });
+            rows.set(operation.rowId, { revision, writeOrder: ++writeOrder, value: {}, deleted: true });
             return { rowId: operation.rowId, revision, deleted: true };
         }
         const rowId = rowIdOf(operation.value);
         const revision = (rows.get(rowId)?.revision ?? 0) + 1;
-        rows.set(rowId, { revision, value: operation.value, deleted: false });
+        rows.set(rowId, { revision, writeOrder: ++writeOrder, value: operation.value, deleted: false });
         return { rowId, revision, deleted: false };
     };
 
@@ -261,12 +263,17 @@ export function createInMemoryAccountCollection<TDefinition extends PluginAccoun
             cursor?: string;
             limit?: number;
         }>) {
-            const index = admitSelection(request);
+            const recency = request.index === PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1;
+            if (recency && (request.prefix?.length || request.prefixes !== undefined || request.range !== undefined)) {
+                throw invalidValueError('Row recency does not accept a projection filter');
+            }
+            const index = recency ? undefined : admitSelection(request);
             const live = [...rows.entries()]
                 .filter(([, stored]) => !stored.deleted)
                 .map(([rowId, stored]) => ({ rowId, stored }));
-            const matching = live.filter(({ stored }) => matchesSelection(stored.value, request));
+            const matching = index ? live.filter(({ stored }) => matchesSelection(stored.value, request)) : live;
             matching.sort((left, right) => {
+                if (!index) return left.stored.writeOrder - right.stored.writeOrder;
                 for (const field of index.fields) {
                     const comparison = compareScalar(
                         readScalar(left.stored.value, field.field),
@@ -352,7 +359,7 @@ export function createInMemoryAccountCollection<TDefinition extends PluginAccoun
             const rowId = rowIdOf(value);
             const previous = rows.get(rowId);
             const revision = (rows.get(rowId)?.revision ?? 0) + 1;
-            rows.set(rowId, { revision, value, deleted: false });
+            rows.set(rowId, { revision, writeOrder: ++writeOrder, value, deleted: false });
             if (watchers.size > 0) {
                 changeCursor += 1;
                 publishChanges([...(previous && !previous.deleted ? [previous.value] : []), value]);
@@ -362,7 +369,7 @@ export function createInMemoryAccountCollection<TDefinition extends PluginAccoun
         tombstone: (rowId) => {
             const previous = rows.get(rowId);
             const revision = (rows.get(rowId)?.revision ?? 0) + 1;
-            rows.set(rowId, { revision, value: {}, deleted: true });
+            rows.set(rowId, { revision, writeOrder: ++writeOrder, value: {}, deleted: true });
             if (watchers.size > 0 && previous && !previous.deleted) {
                 changeCursor += 1;
                 publishChanges([previous.value]);

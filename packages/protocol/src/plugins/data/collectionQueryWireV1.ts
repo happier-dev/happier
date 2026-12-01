@@ -5,6 +5,12 @@ import { PluginCollectionOpaqueCursorV1Schema } from './collectionOpaqueCursorV1
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from './collectionLimitsV1.js';
 import { asProtocolZod } from '../actions/internalProtocolZodAdapter.js';
 
+/** Native row metadata, outside the namespace of plugin-declared indexes. */
+export const PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 = '@updated-at';
+export const PluginCollectionQueryIndexV1Schema = lazyZodSchema(() => z.union([
+  z.literal(PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1), PluginCollectionMemberNameV1Schema,
+]));
+
 /** Logical operands shared by the authenticated and hosted Collection adapters. */
 export const PluginCollectionIndexScalarValueV1Schema = lazyZodSchema(() => z.union([
   z.null(), z.boolean(), z.string(), PluginCollectionFiniteNumberV1Schema,
@@ -30,7 +36,7 @@ export function pluginCollectionQueryShapeV1() {
 }
 
 export const PluginCollectionLogicalQueryV1Schema = lazyZodSchema(() => z.strictObject({
-  index: PluginCollectionMemberNameV1Schema,
+  index: PluginCollectionQueryIndexV1Schema,
   ...pluginCollectionQueryShapeV1(),
 }).check(z.refine(isPluginCollectionQuerySelectionV1,
   'A collection query supplies either prefix or prefixes.')));

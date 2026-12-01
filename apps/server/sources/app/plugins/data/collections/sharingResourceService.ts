@@ -146,7 +146,8 @@ export function listSharedCollectionResources(actorAccountId: string, request: P
         const candidates = await sharedCollectionCandidatesInTx(tx, actorAccountId, request.sharedWithTeamId);
         const pageWhere = { pluginId: request.pluginId, collectionId: request.collectionId, ...(request.cursor ? { id: { gt: request.cursor } } : {}) };
         const indexPage = request.query && candidates.length > 0
-            ? await readSharedCollectionIndexPageInTx({ tx, actorAccountId, request, query: request.query }) : null;
+            ? await readSharedCollectionIndexPageInTx({ tx, actorAccountId, request, query: request.query, candidates })
+            : null;
         // Several arms merge their page-sized keyset positions before one content read.
         const positions = indexPage ? indexPage.positions : candidates.length <= 1 ? null
             : mergeResourceGrantArmPages(await Promise.all(candidates.map(arm =>

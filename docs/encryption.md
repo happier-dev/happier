@@ -1466,6 +1466,12 @@ Coordination's encryption review and loaded-runtime replay.
 
 ### Native exception issues (0.3 development)
 
+The Triage exception scan orders each Account or shared issue group by the
+server's existing Collection row write time and physical row ID. The server
+pages authorized rows before the keyholding client opens their bodies. The
+issue's logical `updatedAtMs` remains private in E2EE mode. A metadata write
+that advances the server row clock can move an issue earlier in a later scan.
+
 Raw telemetry stays on the Environment's collector Machine. That includes each
 exception occurrence and its stack, in the collector's daemon database (P5
 retention). The shared secret redactor runs once at OTLP ingest, before storage,

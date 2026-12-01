@@ -1,4 +1,5 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
+import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
 import type { PluginAccountStorageConsumerContext } from '@happier-dev/plugin-sdk/storage';
 import {
   projectTriageDisplayTextV1,
@@ -12,7 +13,6 @@ import {
   type TriageSourceInstanceDraftV1,
 } from '@happier-dev/triage-protocol/v1';
 import {
-  TELEMETRY_EXCEPTION_ENVIRONMENT_INDEX,
   TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1,
   type ExceptionIssueRecord,
 } from './issueRecord.js';
@@ -109,7 +109,6 @@ type Item = Readonly<{
   rowId: string;
   value: ExceptionIssueRecord;
   ownerAccountId?: string;
-  access?: 'view' | 'edit' | 'owner';
 }>;
 
 function state(record: ExceptionIssueRecord) {
@@ -221,101 +220,74 @@ function collection(context: IssueReadContext) {
   );
 }
 
-/** Own records first (newest update first), then records Teams shared with this Account (D34). */
-async function readAll(
-  context: IssueReadContext,
-): Promise<Readonly<{ items: readonly Item[]; sharedUnavailable: boolean }> | null> {
-  const issues = collection(context);
-  if (!issues) return null;
-  const newestFirst = (left: Item, right: Item) => right.value.updatedAtMs - left.value.updatedAtMs || left.rowId.localeCompare(right.rowId);
-  const ownPages = async () => {
-    const items: Item[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await issues.query(
-        { index: TELEMETRY_EXCEPTION_ENVIRONMENT_INDEX, order: 'asc', ...(cursor ? { cursor } : {}) },
-        { signal: context.signal },
-      );
-      items.push(...page.rows.map(({ rowId, value }) => ({ rowId, value })));
-      cursor = page.nextCursor;
-    } while (cursor);
-    return items.sort(newestFirst);
-  };
-  const sharedPages = async () => {
-    const items: Item[] = [];
-    let cursor: string | undefined;
-    try {
-      do {
-        const page = await issues.sharing.sharedWithMe(cursor ? { cursor } : {}, { signal: context.signal });
-        items.push(...page.rows.map(({ rowId, value, ownerAccountId }) => ({ rowId, value, ownerAccountId })));
-        cursor = page.nextCursor;
-      } while (cursor);
-    } catch (error) {
-      // Own records stay readable when shared reads are unavailable; coverage says so.
-      if (context.signal.aborted) throw error;
-      return null;
-    }
-    return items.sort(newestFirst);
-  };
-  const [own, shared] = await Promise.all([ownPages(), sharedPages()]);
-  return shared === null ? { items: own, sharedUnavailable: true } : { items: [...own, ...shared], sharedUnavailable: false };
+type ScanPosition = Readonly<{ scope: 'own' | 'shared'; cursor?: string; limit: number }>;
+
+function readScanPosition(page: TriageScanInputV1['page']): ScanPosition | null {
+  if (page.kind === 'initial') return { scope: 'own', limit: page.limit };
+  try {
+    const value: unknown = JSON.parse(page.continuation.token);
+    if (!value || typeof value !== 'object'
+      || !('scope' in value) || (value.scope !== 'own' && value.scope !== 'shared')
+      || !('limit' in value) || typeof value.limit !== 'number' || !Number.isSafeInteger(value.limit) || value.limit < 1) return null;
+    const cursor = 'cursor' in value ? value.cursor : undefined;
+    if (cursor !== undefined && typeof cursor !== 'string') return null;
+    return { scope: value.scope, limit: value.limit, cursor };
+  } catch {
+    return null;
+  }
 }
 
+/** Own records first, then Team-shared records. Each group uses the Home's row write order. */
 export async function scanTelemetryExceptions(
   input: TriageScanInputV1,
   context: IssueReadContext,
 ): Promise<TriageScanResultV1> {
-  if (!isTelemetryExceptionInstanceV1(input.instance))
-    return { kind: 'failed', failure: INVALID };
-  let read: Awaited<ReturnType<typeof readAll>>;
+  const position = readScanPosition(input.page);
+  if (!isTelemetryExceptionInstanceV1(input.instance) || !position) return { kind: 'failed', failure: INVALID };
+  let next = position;
+  const items: Item[] = [];
+  const completed = (sharedUnavailable: boolean): TriageScanResultV1 => ({
+    kind: 'complete',
+    observations: items.map(observation),
+    evidence: sharedUnavailable ? { kind: 'partial', reason: 'sharedIssuesUnavailable' } : { kind: 'walkFinished' },
+  });
+  const cancellation = { signal: context.signal };
   try {
-    read = await readAll(context);
+    const issues = collection(context);
+    if (!issues) return { kind: 'failed', failure: UNAVAILABLE };
+    while (items.length < position.limit) {
+      const query = {
+        index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc',
+        cursor: next.cursor, limit: Math.min(position.limit - items.length, PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1),
+      } as const;
+      if (next.scope === 'own') {
+        const own = await issues.query(query, cancellation);
+        items.push(...own.rows);
+        next = own.nextCursor
+          ? { ...next, cursor: own.nextCursor }
+          : { scope: 'shared', limit: position.limit };
+        continue;
+      }
+      try {
+        const shared = await issues.sharing.sharedWithMe({ query }, cancellation);
+        items.push(...shared.rows);
+        if (!shared.nextCursor) return completed(false);
+        next = { ...next, cursor: shared.nextCursor };
+      } catch (error) {
+        if (context.signal.aborted) throw error;
+        return completed(true);
+      }
+    }
   } catch (error) {
     if (context.signal.aborted) throw error;
-    return {
-      kind: 'failed',
-      failure: {
-        ...UNAVAILABLE,
-        ...(isPluginError(error) ? { code: error.code } : {}),
-      },
-    };
+    return { kind: 'failed', failure: { ...UNAVAILABLE, ...(isPluginError(error) ? { code: error.code } : {}) } };
   }
-  if (read === null) return { kind: 'failed', failure: UNAVAILABLE };
-  const { items, sharedUnavailable } = read;
-  let start = 0;
-  let limit: number;
-  if (input.page.kind === 'initial') limit = input.page.limit;
-  else {
-    try {
-      const cursor: unknown = JSON.parse(input.page.continuation.token);
-      if (
-        typeof cursor !== 'object' ||
-        cursor === null ||
-        !('start' in cursor) ||
-        !('limit' in cursor) ||
-        typeof cursor.start !== 'number' ||
-        typeof cursor.limit !== 'number'
-      )
-        return { kind: 'failed', failure: INVALID };
-      start = cursor.start;
-      limit = cursor.limit;
-    } catch {
-      return { kind: 'failed', failure: INVALID };
-    }
-  }
-  const observations = items.slice(start, start + limit).map(observation);
-  return start + limit >= items.length
-    ? { kind: 'complete', observations, evidence: sharedUnavailable
-        ? { kind: 'partial', reason: 'sharedIssuesUnavailable' } : { kind: 'walkFinished' } }
-    : {
-        kind: 'page',
-        observations,
-        evidence: { kind: 'partial', reason: 'pageLimit' },
-        continuation: {
-          v: 1,
-          token: JSON.stringify({ start: start + limit, limit }),
-        },
-      };
+  return {
+    kind: 'page',
+    observations: items.map(observation),
+    evidence: { kind: 'partial', reason: 'pageLimit' },
+    continuation: { v: 1, token: JSON.stringify(next) },
+  };
 }
 
 export async function getTelemetryException(

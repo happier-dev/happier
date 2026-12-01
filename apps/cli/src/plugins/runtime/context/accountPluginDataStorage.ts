@@ -1,4 +1,5 @@
 import axios from '@/api/client/credentialAxios';
+import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes as nodeRandomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -2541,7 +2542,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     async query(requestInput: PluginCollectionQuery, options?: Readonly<{ signal?: AbortSignal }>) {
                         const credentials = await currentCredentials(options?.signal);
                         const encryption = await currentEncryption(credentials, options?.signal, 'observed');
-                        if (!collection.contract.indexes.some((index) => index.id === requestInput.index)) {
+                        if (requestInput.index !== PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1
+                            && !collection.contract.indexes.some((index) => index.id === requestInput.index)) {
                             throw dataError(COLLECTION_INVALID_VALUE_CODE, 'Collection query names an undeclared index');
                         }
                         let requestBody: ReturnType<typeof PluginCollectionQueryRequestV1Schema.parse>;

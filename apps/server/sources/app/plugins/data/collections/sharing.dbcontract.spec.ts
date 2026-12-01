@@ -6,6 +6,7 @@ import { encodeBase64, computeContentPublicKeyFingerprint, sealEncryptedDataKeyE
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1 } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
+import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
 import { decodeBase64 } from 'privacy-kit';
 import { listArtifactHeaderPageForCaller } from '@/app/artifacts/artifactAccessService';
 import { createDiscussion } from '@/app/discussions/mutations';
@@ -24,6 +25,7 @@ import { materializePluginCollectionContractsFromManifestTx } from './contracts'
 import { mutatePluginCollection } from './mutation';
 import { setCollectionGrant, revokeCollectionGrant, readCollectionRecipientCensus, commitCollectionRecipientKeys, listCollectionGrants } from './sharingAccessService';
 import { countTeamSharedCollectionsInTx, readSharedCollectionResource, putSharedCollectionResource, listSharedCollectionResources } from './sharingResourceService';
+import { queryPluginCollection } from './uiQuery';
 
 function json(value: unknown): Prisma.InputJsonValue {
     return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
@@ -187,6 +189,33 @@ describe('Collection sharing database contract', () => {
                 expect(plan).toContain('PluginCollectionGrant_teamId_rowDbId_idx');
                 expect(plan).not.toMatch(/Seq Scan on "PluginCollection(?:Row|IndexEntry|IndexState|Grant)"/);
             }
+
+            // Write-time ties use the physical row identity across Accounts. Give the
+            // ungranted row the newest timestamp to make disclosure detectable.
+            const newest = new Date('2100-01-03T00:00:00Z');
+            const tied = new Date('2100-01-02T00:00:00Z');
+            await db.pluginCollectionRow.updateMany({ where: { ...identity, accountId: owner.id, rowId: 'issue-2' },
+                data: { updatedAt: newest } });
+            await db.pluginCollectionRow.updateMany({ where: { ...identity, accountId: owner.id, rowId: { in: ['issue-0', 'issue-1'] } },
+                data: { updatedAt: tied } });
+            const tiedOrder = rows.filter(row => ['issue-0', 'issue-1'].includes(row.rowId))
+                .sort((left, right) => left.id > right.id ? -1 : 1).map(row => row.rowId);
+            const query = { index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, prefix: [], order: 'desc' as const, limit: 1 };
+            const sharedRequest = { ...identity, readerContext: ref, query };
+            const ownRequest = { ...identity, readerContext: ref, ...query, indexId: query.index };
+            bodyReads.length = 0;
+            const own = await queryPluginCollection({ accountId: owner.id, request: ownRequest });
+            const first = await listSharedCollectionResources(member.id, sharedRequest);
+            expect(own.rows.map(row => row.rowId)).toEqual(['issue-2']);
+            expect(first.resources.map(row => row.rowId)).toEqual([tiedOrder[0]]);
+            expect(first.nextCursor).toEqual(expect.any(String));
+            const second = await listSharedCollectionResources(member.id, {
+                ...sharedRequest, query: { ...query, cursor: first.nextCursor! },
+            });
+            expect(second.resources.map(row => row.rowId)).toEqual([tiedOrder[1]]);
+            expect(bodyReads).toEqual([1, 1, 1]);
+            await expect(listSharedCollectionResources(member.id, { ...sharedRequest, query: { ...query, cursor: own.nextCursor! } }))
+                .rejects.toMatchObject({ code: 'collection_cursor_invalid' });
         } finally {
             snapshots.mockRestore();
             await db.team.delete({ where: { id: team.id } });
