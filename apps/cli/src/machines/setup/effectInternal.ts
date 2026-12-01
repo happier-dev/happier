@@ -12,7 +12,7 @@ import { createMachineSetupDaemonUserRunner } from './effectInternalDaemonUser';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isMachineSetupBootstrapBasisV1, MachineRecipeTargetFactUnavailableErrorV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
-import { prepareMachineRecipeProgramV1 } from './prepareMachineRecipeProgram';
+import { prepareMachineRecipeProgramV1, prepareMachineSetupInOrder } from './prepareMachineRecipeProgram';
 import { createRailpackArchiveEffects } from './railpackArchiveEffects';
 
 type ProcessIo = Readonly<{
@@ -58,6 +58,11 @@ async function* readFrames(stdin: Readable): AsyncGenerator<string> {
 
 function parseFrame(frame: string) {
     try { return JSON.parse(frame) as unknown; } catch { return undefined; }
+}
+
+function isUnconfirmedNativeProcessStop(error: unknown): boolean {
+    return error !== null && typeof error === 'object' && 'code' in error
+        && error.code === 'plugin_exec_termination_incomplete';
 }
 
 /** Fixed root interpreter; ordinary JSON+EOF or an explicit reviewed CHECK→APPLY dialogue. */
@@ -109,7 +114,9 @@ export async function runMachineSetupEffectInternal(args: readonly string[], io:
             machineSetup.runMachineSetupNativeCommand(command, { terminateOnAbort: terminateProcessTree }));
         const railpackArchive = createRailpackArchiveEffects({ platform: io.platform, arch: io.arch,
             machineStateRoot: io.machineStateRoot, signal: controller.signal });
+        const nativePreparation = { signal: controller.signal, isUnsettled: isUnconfirmedNativeProcessStop };
         if ('preparation' in request) {
+            const { basis, recipes } = request.preparation;
             if (currentInvocation.installationId !== undefined
                 || request.preparation.basis.operationId !== currentInvocation.operationId) return refused('plan_changed', 'plan_stale');
             for await (const extra of frames) if (extra.trim()) return refused('unavailable', 'invalid_request');
@@ -118,12 +125,19 @@ export async function runMachineSetupEffectInternal(args: readonly string[], io:
                 ...(io.platform ? { platform: io.platform } : {}),
                 ...(io.readNativeInit ? { readNativeInit: io.readNativeInit } : {}) });
             const plans: { plan: machineSetup.MachineSetupEffectPlanV1 }[] = [];
-            for (const { recipe, selection } of request.preparation.recipes) {
-                const plan = await prepareMachineRecipeProgramV1({ basis: request.preparation.basis,
-                    recipe, selection, program: 'steps', backend, signal: controller.signal });
+            for await (const plan of prepareMachineSetupInOrder(recipes,
+                ({ recipe, selection }) => prepareMachineRecipeProgramV1({ basis,
+                    recipe, selection, program: 'steps', backend, signal: controller.signal }), {
+                    ...nativePreparation,
+                    // Non-APT package probes can share repository locks or mutable caches.
+                    // A bound manager may also resolve to one of those managers.
+                    canOverlap: ({ recipe }) => ![...recipe.steps, ...(recipe.checks ?? [])].some(step =>
+                        (step.kind === 'package' || step.kind === 'packageHold') && step.manager !== 'apt'),
+                })) {
                 if (!plan) return refused('unavailable', 'invalid_request');
                 plans.push({ plan });
             }
+            if (controller.signal.aborted) return refused('cancelled', 'cancelled');
             if (request.mode === 'check') return finish({ status: 'checked', plans });
             return finish(await machineSetup.applyMachineSetupEffectPlans({ plans, backend, signal: controller.signal, onProgress }));
         }
@@ -218,6 +232,7 @@ export async function runMachineSetupEffectInternal(args: readonly string[], io:
             ...(connectorMaterializer ? { materializeSecretGrant: connectorMaterializer.materialize } : {}) });
         if (request.mode === 'check') {
             const plans: { plan: machineSetup.MachineSetupEffectPlanV1 }[] = [];
+            let programs: readonly Pick<machineSetup.MachineSetupEffectPlanV1, 'basis' | 'steps' | 'checks' | 'selectedCheckIds'>[];
             if ('firewallIntent' in request) {
                 const observation = await backend.observe(machineSetup.createMachineFirewallTransitionObservationStepV1(request.firewallIntent));
                 const native = machineSetup.readMachineFirewallTransitionFactsV1(observation);
@@ -225,20 +240,19 @@ export async function runMachineSetupEffectInternal(args: readonly string[], io:
                 if (materialized.status === 'review_required') return refused(
                     materialized.reason === 'required_fact_unavailable' ? 'unavailable' : 'plan_changed',
                     materialized.reason, materialized.requiredFact);
-                for (const step of materialized.steps) {
-                    plans.push({ plan: await machineSetup.checkMachineSetupEffectPlan({ basis: request.basis, steps: [step], backend }) });
-                }
+                const { basis } = request;
+                programs = materialized.steps.map(step => ({ basis, steps: [step] }));
             } else if ('plans' in request) {
-                for (const { plan } of request.plans) {
-                    plans.push({ plan: await machineSetup.checkMachineSetupEffectPlan({
-                        basis: plan.basis, steps: plan.steps,
-                        ...(plan.checks !== undefined ? { checks: plan.checks } : {}),
-                        ...(plan.selectedCheckIds !== undefined ? { selectedCheckIds: plan.selectedCheckIds } : {}), backend,
-                    }) });
-                }
+                programs = request.plans.map(({ plan }) => plan);
             } else {
-                plans.push({ plan: await machineSetup.checkMachineSetupEffectPlan({ basis: request.basis, steps: request.steps,
-                    ...(request.checks !== undefined ? { checks: request.checks } : {}), backend }) });
+                programs = [request];
+            }
+            for await (const plan of prepareMachineSetupInOrder(programs,
+                ({ basis, steps, checks, selectedCheckIds }) => machineSetup.checkMachineSetupEffectPlan({ basis, steps,
+                    ...(checks !== undefined ? { checks } : {}),
+                    ...(selectedCheckIds !== undefined ? { selectedCheckIds } : {}), backend,
+                }), nativePreparation)) {
+                plans.push({ plan });
             }
             if (controller.signal.aborted) return refused('cancelled', 'cancelled');
             finish('plans' in request || 'firewallIntent' in request ? { status: 'checked', plans } : { status: 'checked', plan: plans[0]!.plan });
@@ -287,8 +301,7 @@ export async function runMachineSetupEffectInternal(args: readonly string[], io:
     } catch (error) {
         // Native stderr, parse diagnostics and thrown payloads are never part
         // of the retained operation channel.
-        if (error !== null && typeof error === 'object' && 'code' in error
-            && error.code === 'plugin_exec_termination_incomplete') return refused('outcome_unknown', error.code);
+        if (isUnconfirmedNativeProcessStop(error)) return refused('outcome_unknown', 'plugin_exec_termination_incomplete');
         if (error instanceof MachineRecipeTargetFactUnavailableErrorV1) return refused('unavailable', error.code, error.fact);
         return refused(mutationStarted ? 'outcome_unknown' : controller.signal.aborted ? 'cancelled' : 'unavailable',
             controller.signal.aborted ? 'cancelled' : 'native_effect_failed');

@@ -21,6 +21,7 @@ import { PLUGIN_MANIFEST } from '@happier-dev/plugins-machine-recipes/manifest';
 import { createEmptyMachineSetupDesiredV1, machineSetupItemKeyV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { prepareMachineSetupPlanV1 } from './prepareMachineSetupPlan';
 import { observeMachineSetupInitialPresence } from './initialPresence';
+import { createDeferred } from '@/testkit/async/deferred';
 
 // Genuine OS boundary only. All file bytes, native backend, schema/digest,
 // elevation framing, root entry and undo execution remain real.
@@ -79,6 +80,7 @@ async function fixture(mode: 'ask' | 'preauthorized', delayProgress = false) {
     os.interfaces = {};
     const calls: MachineSetupNativeCommand[] = [];
     let docker: ((command: MachineSetupNativeCommand) => Promise<MachineSetupNativeCommandResult>) | undefined;
+    let beforeFirewallProbe: (() => Promise<void>) | undefined;
     const runNative = async (command: MachineSetupNativeCommand): Promise<MachineSetupNativeCommandResult> => {
         calls.push(command); events.push('native'); const args = command.args;
         if (command.executable === 'docker' && docker) return docker(command);
@@ -91,7 +93,10 @@ async function fixture(mode: 'ask' | 'preauthorized', delayProgress = false) {
             return { code: 0, stdout: args.includes('passwd') ? `${account}:x:${uid}:${uid}::/home/test:/bin/sh\n` : `${account}:x:${uid}:\n`, stderr: '' };
         }
         if (command.executable === '/usr/sbin/nft') {
-            if (args.includes('--version')) return { code: 0, stdout: 'nftables v1.0.9\n', stderr: '' };
+            if (args.includes('--version')) {
+                await beforeFirewallProbe?.();
+                return { code: 0, stdout: 'nftables v1.0.9\n', stderr: '' };
+            }
             if (args.includes('-c')) return { code: 0, stdout: '', stderr: '' };
             if (args.includes('tables')) return { code: 0, stdout: JSON.stringify({ nftables: table ? [{ table: { family: 'inet', name: 'happier' } }] : [] }), stderr: '' };
             if (args.includes('-j') && args.includes('table')) return {
@@ -162,6 +167,7 @@ async function fixture(mode: 'ask' | 'preauthorized', delayProgress = false) {
         setEffectiveTable(value: string) { table = value; },
         setNativePolicy(value: unknown) { nativePolicy = value; },
         setDocker(run: NonNullable<typeof docker>) { docker = run; },
+        holdFirewallProbe(run: NonNullable<typeof beforeFirewallProbe>) { beforeFirewallProbe = run; },
         async setFirewallFacts(input: Readonly<{ interfaces: NodeJS.Dict<NetworkInterfaceInfo[]>; routes4?: unknown; routes6?: unknown;
             ssh4?: string; ssh6?: string; sshExecutableOwnedBy?: number }>) {
             os.interfaces = input.interfaces;
@@ -581,7 +587,10 @@ table inet happier {
         const controller = new AbortController(), stages: number[] = [];
         const recovery: unknown[] = [], stageAuthorityReads: number[] = [];
         let closedPosture = false;
-        const result = await runElevatedMachineFirewallPlans({ machineId: 'machine', operationId: 'operation', plans,
+        const releaseFirst = createDeferred();
+        let probes = 0;
+        if (retained) f.holdFirewallProbe(async () => { if (++probes === 1) await releaseFirst.promise; });
+        const pending = runElevatedMachineFirewallPlans({ machineId: 'machine', operationId: 'operation', plans,
             signal: controller.signal,
             async onStage(stage) {
                 const authorityReads = f.verifyCurrent.mock.calls.length;
@@ -597,6 +606,16 @@ table inet happier {
                 return decision === 'commit' ? 'commit' : 'undo';
             },
         }, f.deps);
+        if (retained) {
+            try {
+                await expect.poll(() => probes).toBe(2);
+                expect(stages).toEqual([]);
+            } finally {
+                releaseFirst.resolve();
+                await pending;
+            }
+        }
+        const result = await pending;
         expect(f.boundaryFailures).toEqual([]);
         if (decision === 'cancel') expect(f.lateProgressAfterCancel()).toBe(true);
         expect(MachineElevatedResultV1Schema.parse(result)).toEqual(result);

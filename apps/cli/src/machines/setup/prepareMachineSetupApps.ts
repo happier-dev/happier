@@ -13,6 +13,7 @@ import { deriveWorkflowReplacementId } from '@happier-dev/protocol';
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
 import { readDeploymentEnvironmentArtifactV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import { readMachineSetupAcceptedAppRuns, type MachineSetupAcceptedAppRunObservation } from './acceptedAppRuns';
+import { prepareMachineSetupInOrder } from './prepareMachineRecipeProgram';
 
 type AppObservation = NonNullable<MachineSetupPlanReviewV1['apps']>[number];
 type AppRuntime = Pick<Parameters<typeof readMachineSetupAcceptedAppRuns>[0], 'execute' | 'isCurrent'>;
@@ -194,8 +195,8 @@ export async function prepareMachineSetupApps(input: MachineSetupLocalPlanInputV
     && input.mode === 'effects'
     && effects.size !== executable.length) return failure('machine_setup_app_preparation_unavailable');
   const reviews: MachineSetupAppReviewV1[] = [];
-  for (const child of executable) {
-    const prepared = await prepareApp(input, plan, child, context, host);
+  for await (const prepared of prepareMachineSetupInOrder(executable,
+    child => prepareApp(input, plan, child, context, host), { signal: context.signal })) {
     if (prepared && 'errorCode' in prepared) return prepared;
     if (prepared) reviews.push(prepared);
   }

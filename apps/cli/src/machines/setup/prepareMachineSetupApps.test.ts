@@ -15,15 +15,19 @@ import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/se
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createMachineSetupPlanAction } from './machineSetupAction';
 import { MachineSetupPlanResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecuteResult, projectCliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { DeploymentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
+import { createDeferred } from '@/testkit/async/deferred';
+import { prepareMachineSetupApps, type MachineSetupAppPreparationHost } from './prepareMachineSetupApps';
+import { MachineSetupLocalPlanInputV1Schema, prepareMachineSetupPlanV1 } from './prepareMachineSetupPlan';
 
 afterEach(() => vi.restoreAllMocks());
 
-it.each(['none', 'missing', 'bound', 'selected', 'plaintext', 'required'] as const)('prepares saved catalog setup intent before effects, retaining template inputs: %s', async address => {
+it.each(['none', 'missing', 'bound', 'selected', 'plaintext', 'required', 'parallel', 'parallel-refusal'] as const)('prepares saved catalog setup intent before effects, retaining template inputs: %s', async address => {
     const requiredAddress = address !== 'none';
+    const parallel = address === 'parallel' || address === 'parallel-refusal';
     const domainBindings = requiredAddress && address !== 'missing'
         ? [{ templateDomainId: 'SERVICE_URL_REDISINSIGHT_5540', hostname: 'insight.example.test' }] : undefined;
     const bindings = address === 'selected' ? [
@@ -53,14 +57,18 @@ it.each(['none', 'missing', 'bound', 'selected', 'plaintext', 'required'] as con
     if (address === 'required') descriptor.generatedSecrets = [];
     const source: RegistrySourceDescriptorV1 = { id: 'apps', title: 'Apps', format: 'happier-catalog', kinds: ['app'],
         url: 'https://apps.test/catalog.json', enabled: true, addedAt: 1, origin: { kind: 'user' }, removable: true };
-    const catalog = { schemaVersion: 1, apps: [{ itemId: 'app', app: descriptor }] };
+    const catalog = { schemaVersion: 1, apps: (parallel ? ['app', 'second-app'] : ['app'])
+        .map(itemId => ({ itemId, app: descriptor })) };
     const registry = createRegistryHostV1({ host: 'node', readSources: async () => [source], http: {
         getJson: async () => ({ ok: true, value: catalog, fetchedAt: 1 }),
         getText: async () => { throw new Error('No text fetch'); }, getBytes: async () => { throw new Error('No binary fetch'); },
     } });
-    const selected = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(await registry.execute('registries.items.read', {
-        sourceId: source.id, kind: 'app', itemId: 'app' })).item;
-    if (selected.payload.kind !== 'app') throw new Error('Expected App');
+    const readTemplateRef = async (itemId: string) => {
+        const selected = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(await registry.execute('registries.items.read', {
+            sourceId: source.id, kind: 'app', itemId })).item;
+        if (selected.payload.kind !== 'app') throw new Error('Expected App');
+        return { sourceId: source.id, itemId, version: selected.summary.version!, ref: selected.payload.ref };
+    };
     const { origin: _origin, removable: _removable, ...sourceRow } = source;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(catalog));
     fixture.setHomeRead(url => {
@@ -75,9 +83,16 @@ it.each(['none', 'missing', 'bound', 'selected', 'plaintext', 'required'] as con
     });
     const sourceTransport = vi.spyOn(axios, 'request').mockImplementation(async () => { throw new Error('No unsaved Source exists'); });
     let contentWrites = 0;
+    let installationReads = 0;
+    const releaseFirst = createDeferred();
+    const finished: string[] = [];
+    const refusals: ActionExecuteFailure[] = [];
     const templates = createDeploymentTemplateInstantiationForHost({ credentials, serverId: 'home', machineId: 'target',
         serverHttpBaseUrl: 'https://home.test', savedSecretOperationContext: operation, assertCurrent: async () => {},
-        readInstallation: async () => identity.installationId,
+        readInstallation: async () => {
+            if (parallel && ++installationReads === 1) await releaseFirst.promise;
+            return identity.installationId;
+        },
         headers: async () => ({ Authorization: `Bearer ${token}` }),
         // These are the actual server storage/Artifact transport boundaries. Preview must issue neither.
         storage: async () => { throw new Error('Preview cannot write an Environment'); },
@@ -90,26 +105,69 @@ it.each(['none', 'missing', 'bound', 'selected', 'plaintext', 'required'] as con
             readAccountSnapshot: operation.readSnapshot,
         }),
     });
-    const templateRef = { sourceId: source.id, itemId: 'app', version: selected.summary.version!, ref: selected.payload.ref };
+    const templateRef = await readTemplateRef('app');
     // Normal Preset Use sends saved app intent, not preconstructed P45 operands.
+    const appPreparation = { async prepareDeploymentTemplateInstantiation({ input, context }) {
+        const prepared = await templates.prepare(input, context);
+        if (input.environment.kind === 'create') finished.push(input.environment.name);
+        if ('errorCode' in prepared) refusals.push(prepared);
+        return prepared;
+    } } satisfies MachineSetupAppPreparationHost;
     const setupPlan = createMachineSetupPlanAction({ homeId: 'home', machineId: 'target', installation: fixture.installation,
-        apiMachine: fixture.client, appPreparation: {
-            prepareDeploymentTemplateInstantiation: ({ input, context }) => templates.prepare(input, context),
-        } });
+        apiMachine: fixture.client, appPreparation });
     const preset = { kind: 'accountPresetOpaque' as const, presetId: 'app-preset', presetRevision: 1,
         contentEncryptionMode: 'plain' as const };
     const direct = { kind: 'direct' as const, setup: {} };
     const request = { homeId: 'home', machineId: 'target', mode: 'effects' as const, sources: [preset, direct] };
+    const first = { kind: 'app', definition: { name: 'App', project: { kind: 'create' },
+        definition: { from: 'catalogApp', templateRef }, bindings,
+        ...(domainBindings && address !== 'parallel-refusal' ? { domainBindings } : {}) } };
     // Home resolves the saved recipient carrier; opening and preparation stay real.
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
         expect(new URL(String(url)).pathname).toBe('/v1/machines/setup/resolve');
         expect(body).toEqual({ homeId: 'home', machineId: 'target', sources: request.sources });
         return { status: 200, data: { sources: [{ ...preset, presetContent: { content: { t: 'plain', v: { v: 1, name: 'App preset',
-            setup: { items: [{ kind: 'app', definition: { name: 'App', project: { kind: 'create' },
-                definition: { from: 'catalogApp', templateRef }, bindings,
-                ...(domainBindings ? { domainBindings } : {}) } }] } } }, recipientEnvelope: null } }, direct] } };
+            setup: { items: [first] } } }, recipientEnvelope: null } }, direct] } };
     });
     const context = { ...fixture.context('machines.setup.plan'), runtimeAccountId: 'owner' };
+    if (parallel) {
+        const second = { ...first, definition: { ...first.definition, name: 'Second app',
+            definition: { from: 'catalogApp', templateRef: await readTemplateRef('second-app') },
+            ...(domainBindings ? { domainBindings } : {}),
+            ...(address === 'parallel-refusal' ? { bindings: [{ purpose: 'variable', phase: 'runtime',
+                name: 'SERVICE_PASSWORD_RI_ENCRYPTION_KEY', source: { kind: 'value', value: 'not-a-secret-reference' } }] } : {}) } };
+        const input = MachineSetupLocalPlanInputV1Schema.parse({ ...request,
+            sources: [{ kind: 'direct', setup: { items: [first, second] } }] });
+        const current = await getMachineSetupDesiredV1({
+            read: async () => ({ status: 'ready', metadata: {}, metadataVersion: 0 }),
+            compareAndSwap: async () => { throw new Error('Planning must not write desired setup'); },
+        });
+        const plan = await prepareMachineSetupPlanV1({ input, current });
+        if ('errorCode' in plan) throw new Error(JSON.stringify(plan));
+        const pending = prepareMachineSetupApps(input, plan, context, { ...appPreparation, installationId: identity.installationId });
+        try {
+            // P45 must finish the second review while the first is held at the OS identity read.
+            await expect.poll(() => ({ installationReads, finished: [...finished] }), { timeout: 5000 })
+                .toEqual({ installationReads: 2, finished: ['Second app'] });
+        } finally {
+            releaseFirst.resolve();
+            await pending;
+        }
+        const result = await pending;
+        expect(finished).toEqual(['Second app', 'App']);
+        if (address === 'parallel-refusal') {
+            expect(refusals.map(value => value.errorCode)).toEqual(['template_secret_reference_required', 'template_domain_required']);
+            expect(result).toEqual(refusals[1]);
+        } else {
+            expect(result).toMatchObject({
+                appChildren: [{ itemIndex: 0, input: { environment: { name: 'App' } } },
+                    { itemIndex: 1, input: { environment: { name: 'Second app' } } }],
+                appReviews: [{ itemIndex: 0 }, { itemIndex: 1 }],
+            });
+        }
+        expect(contentWrites).toBe(0);
+        return;
+    }
     const result = await setupPlan({ input: request, context });
     if (address === 'missing') {
         expect(result).toMatchObject({ ok: false, effectAttempted: false, errorCode: 'template_domain_required',

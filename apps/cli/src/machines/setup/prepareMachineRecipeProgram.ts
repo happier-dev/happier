@@ -11,6 +11,31 @@ import { createMachineSetupEffectPlan, isMachineSetupPackageUnavailableV1,
 import type { AccessProviderSelectionV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import { machineConnectorCredentialFilePath as credentialFilePath } from '@happier-dev/cli-common/machineSetup/credentialFile';
 
+/** Settle a pair before consuming its results in input order or starting another pair. */
+export async function* prepareMachineSetupInOrder<T, R>(items: readonly T[], prepare: (item: T) => Promise<R>,
+  options: Readonly<{
+    signal?: AbortSignal | undefined;
+    canOverlap?: (item: T) => boolean;
+    isUnsettled?: (error: unknown) => boolean;
+  }>): AsyncGenerator<R> {
+  for (let index = 0; index < items.length && !options.signal?.aborted;) {
+    const first = items[index++]!;
+    const batch = [first];
+    if (index < items.length && (!options.canOverlap
+      || options.canOverlap(first) && options.canOverlap(items[index]!))) {
+      batch.push(items[index++]!);
+    }
+    const outcomes = await Promise.allSettled(batch.map(item => prepare(item)));
+    // An unconfirmed native process exit must remain visible even if a sibling refused first.
+    const unsettled = outcomes.find(outcome => outcome.status === 'rejected' && options.isUnsettled?.(outcome.reason));
+    if (unsettled?.status === 'rejected') throw unsettled.reason;
+    for (const outcome of outcomes) {
+      if (outcome.status === 'rejected') throw outcome.reason;
+      yield outcome.value;
+    }
+  }
+}
+
 /** Setup and declared removal share declaration expansion and native observation. */
 export async function prepareMachineRecipeProgramV1(input: Readonly<{
   installationId?: string;
