@@ -34,6 +34,7 @@ import { sameRelation } from '../location.js';
 import { workbenchTargetKey } from '../workbench.js';
 import { approxRowsLabel } from './sizes.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
+import { databaseWriteAccessReason } from './databaseAccessCopy.js';
 import { databaseFacts } from './engines.js';
 import { CataloguePagination } from './CataloguePagination.js';
 import { NavigationList } from '@happier-dev/plugin-ui/components';
@@ -114,20 +115,8 @@ function databaseAccessLine(t: PluginTranslate, access: DatabaseAccessSummaryV1,
   if (access.canWrite) {
     return t('plugins.database.access.canEditLine', 'You can edit rows here. Every change is reviewed before it’s applied.');
   }
-  switch (access.reason) {
-    case 'database_editing_off':
-      return isEnvironment
-        ? t('plugins.database.access.editingOff', 'Database editing is off for this Environment.')
-        : t('plugins.database.access.readOnlyLine', 'You can browse tables and run read-only SQL.');
-    case 'database_not_an_editor':
-      return t('plugins.database.access.notEditor', 'You aren’t in this Environment’s database editors.');
-    case 'database_agent_access_none':
-      return t('plugins.database.access.agentsOff', 'Agents can’t use this database.');
-    case 'database_agent_access_read_only':
-      return t('plugins.database.access.agentsRead', 'Agents can read this database.');
-    default:
-      return t('plugins.database.access.readOnlyLine', 'You can browse tables and run read-only SQL.');
-  }
+  return databaseWriteAccessReason(t, access.reason, isEnvironment)
+    ?? t('plugins.database.access.readOnlyLine', 'You can browse tables and run read-only SQL.');
 }
 
 const setAgentAccess = databaseActionLocalIdV1(DATABASE_ACCESS_SET_ACTION_ID_V1);

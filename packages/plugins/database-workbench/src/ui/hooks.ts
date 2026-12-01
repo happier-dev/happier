@@ -140,13 +140,15 @@ export function useRelationPage(location: WorkbenchLocation) {
     const snapshot = useResource(resource);
     const access = useDatabaseAccess(location.targetKey, false);
     const denied = access.environmentTarget !== null && !access.canWrite;
+    const accessReason = denied ? access.summary?.reason : undefined;
     return useMemo(() => ({ ...snapshot.data, columns: snapshot.data?.columns ?? emptyColumns, rows: snapshot.data?.rows ?? emptyRows,
         page: snapshot.data?.page ?? { offset: location.page.offset, limit: location.page.rows, approxTotal: null, hasNext: false },
         sort: location.sort, conditions: location.conditions,
         capabilities: denied || !snapshot.data ? { edit: false, insert: false, delete: false } : snapshot.data.capabilities,
+        accessReason,
         status: projectWorkbenchStatus(snapshot, snapshot.data?.rows.length === 0), error: snapshot.error,
         cellValue: snapshot.data?.cellValue, inspectJson: snapshot.data?.inspectJson, foreignKey: snapshot.data?.foreignKey,
-        exportInput: snapshot.data?.exportInput, refresh: () => resource.invalidate() }), [snapshot, resource, location, denied]);
+        exportInput: snapshot.data?.exportInput, refresh: () => resource.invalidate() }), [snapshot, resource, location, denied, accessReason]);
 }
 export function useStructure(relation: DatabaseRelationV1) {
     const instance = useWorkbenchInstance();
@@ -255,7 +257,7 @@ export function useDatabaseConsole(targetKey: string) {
     const getExecution = useCallback(() => controller.execution.get('run'), [controller]);
     const execution = useSyncExternalStore(subscribeExecution, getExecution, getExecution);
     return useMemo(() => ({ history, ...execution, setText: controller.setText, setMode: controller.setMode,
-        run: controller.run, explain: controller.explain, cancel: controller.cancel }), [controller, execution, history]);
+        run: controller.run, explain: controller.explain, cancel: controller.cancel, dismissError: controller.dismissError }), [controller, execution, history]);
 }
 
 /** Only the editor and its diagnostics need every draft change. */

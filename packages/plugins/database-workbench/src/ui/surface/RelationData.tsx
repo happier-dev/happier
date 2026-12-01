@@ -55,6 +55,7 @@ import { RelationHeader } from './RelationHeader.js';
 import { RowFilters } from './RowFilters.js';
 import { RowsExport } from './RowsExport.js';
 import { formatCount } from './sizes.js';
+import { databaseWriteAccessReason } from './databaseAccessCopy.js';
 
 type PageColumn = ReturnType<typeof useRelationPage>['columns'][number];
 type PageRow = ReturnType<typeof useRelationPage>['rows'][number];
@@ -268,8 +269,8 @@ function RowDetail(
             props.reason ??
             (identity
               ? translate(
-                  'plugins.database.row.readOnly',
-                  'Editing is off for this database.',
+                  'plugins.database.access.readOnly',
+                  'Read only',
                 )
               : translate(
                   'plugins.database.row.noKey',
@@ -803,9 +804,7 @@ export function RelationData(
               inlineHeader={detailContext.headerHosted ? null : { onClose: closeRow }}
               editable={page.capabilities.edit}
               editCell={editCell}
-              {...(page.capabilities.reason
-                ? { reason: page.capabilities.reason }
-                : {})}
+              reason={databaseWriteAccessReason(translate, page.accessReason, true) ?? page.capabilities.reason}
             />
           </WorkbenchProvider>
         ) : null

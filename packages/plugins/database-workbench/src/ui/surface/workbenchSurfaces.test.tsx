@@ -2257,12 +2257,17 @@ describe('Database workbench surfaces', () => {
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor: connected }), subPath: 'data/public/invoices',
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
         pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ detailsPane: { available: true } }),
       handlers: { ...connectionResourceHandlers(connected), executeAction },
     });
     try {
-      await fixture.findByRole('button', { name: '48212' });
+      const row = await fixture.findByRole('button', { name: '48212' });
       expect(Boolean(await fixture.queryByRole('button', { name: 'New row' }))).toBe(canWrite);
+      if (!canWrite) {
+        await fixture.press(row);
+        expect(await fixture.getByText('Only this Environment’s database editors can make changes.')).toBeTruthy();
+        expect(await fixture.queryByRole('button', { name: 'Delete row' })).toBeUndefined();
+      }
       expect(executeAction.mock.calls.map(([request]) => request.action))
         .not.toContain(databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1));
     } finally { await fixture.dispose(); }
@@ -2462,6 +2467,76 @@ describe('Database workbench surfaces', () => {
       expect(replacePageLocation).toHaveBeenCalledWith(expect.objectContaining({ subPath: 'data/public/invoice_lines' }));
     } finally { await fixture.dispose(); }
   });
+  it('offers write login setup after a refused Console Write and leaves Run to the person', async () => {
+    const target = { kind: 'deployment_service', environment: { serverId: 'home', environmentId: 'env', projectSourceId: 'source' },
+      deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'postgres', database: 'billing_dev' } as const;
+    const connected = { ...descriptor, target, access: { canRead: true, canWrite: true } };
+    const sql = 'CREATE TABLE invoices (id integer primary key)';
+    let configured = false;
+    const write = vi.fn(async (_request: Parameters<Parameters<typeof createPluginUiActionControlTestHost>[0]>[0]) => configured
+      ? { ok: true as const, result: { ok: true, operation: 'statement.run', results: [] } }
+      : { ok: false as const, errorCode: 'write_role_setup_required', error: 'Write login required' });
+    const control = createPluginUiActionControlTestHost(write);
+    const databaseWorkbench = {
+      activityResource: () => { throw new Error('Unexpected Activity demand'); },
+      lastLook: () => { throw new Error('Unexpected Last Look demand'); },
+      renderWriteSetup: (input: { target: unknown; code: string; onConfigured(): void }) => {
+        expect(input).toMatchObject({ target, code: 'write_role_setup_required' });
+        return <Button title="Set up write login" onPress={() => { configured = true; input.onConfigured(); }} />;
+      },
+    };
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'console-write-setup', mountNonce: 'console-write-setup' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={{ renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null,
+          renderPopover: () => null, databaseWorkbench }}>
+        {renderPage(context)}
+      </PluginUiHostPresentationScope>,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: connected }), subPath: 'console',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(connected), executeAction: daemonAnswers([connected]), actionControl: control.handler,
+        deviceState: request => ({ status: 'ready', value: request.operation === 'read' && request.key?.includes('database-console')
+          ? { sql, history: [] } : null }),
+      },
+    });
+    try {
+      await settle(20);
+      await fixture.press(await fixture.getByRole('radio', { name: 'Write' }));
+      expect(await fixture.queryByRole('button', { name: 'Set up write login' })).toBeUndefined();
+      await act(async () => control.press('Run'));
+      expect(write.mock.calls[0]?.[0].input).toMatchObject({ target, mode: 'write', statements: [{ sql }] });
+      await fixture.press(await fixture.getByRole('button', { name: 'Set up write login' }));
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(await fixture.queryByRole('button', { name: 'Set up write login' })).toBeUndefined();
+      await act(async () => control.press('Run'));
+      expect(write.mock.calls[1]?.[0].input).toEqual(write.mock.calls[0]?.[0].input);
+      expect(await fixture.getByText('Done')).toBeTruthy();
+    } finally { await fixture.dispose(); }
+  });
+
+  it('explains why Write is unavailable to a Console viewer outside the Environment editors', async () => {
+    const target = { kind: 'deployment_service', environment: { serverId: 'home', environmentId: 'env', projectSourceId: 'source' },
+      deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'postgres', database: 'billing_dev' } as const;
+    const connected: DatabaseDescriptorV1 = { ...descriptor, target,
+      access: { canRead: true, canWrite: false, reason: 'database_not_an_editor' } };
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'console-non-editor', mountNonce: 'console-non-editor' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: connected }), subPath: 'console',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(connected), executeAction: daemonAnswers([connected]) },
+    });
+    try {
+      await settle(20);
+      expect(await fixture.getByRole('radio', { name: 'Write, Only this Environment’s database editors can make changes.' })).toBeTruthy();
+    } finally { await fixture.dispose(); }
+  });
+
   it('offers one typed field per placeholder in the Console statement, text by default', async () => {
     const renderParameters = vi.fn();
     const initialSql = 'select number from invoices where customer_id = $1 and status = $2';

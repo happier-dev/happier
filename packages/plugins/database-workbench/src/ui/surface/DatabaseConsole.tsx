@@ -23,7 +23,7 @@ import {
   useHappierCollection,
   type CodeEditorHandle,
 } from '@happier-dev/plugin-ui/components';
-import { isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
+import { isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1, useHostDatabaseWorkbench, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
 import { useDatabaseAccess, useDatabaseConsole, useDatabaseConsoleEditor, useDatabaseConsoleParameters, useDatabaseTargets, useWorkbenchInstance } from '../hooks.js';
 import type { ConsoleExecution } from '../console.js';
 import type { WorkbenchLaunchInput } from './mount.js';
@@ -32,6 +32,8 @@ import { CellText } from './cells.js';
 import { ConsoleParameters } from './ConsoleParameters.js';
 import { ExplainResult } from './ExplainResult.js';
 import { isIdentifierColumn, useGridAnatomy, type GridColumn, type GridRow } from './grid.js';
+import { databaseWriteAccessReason } from './databaseAccessCopy.js';
+import { renderWorkbenchWriteSetup } from './writeSetup.js';
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const NO_PARAMETERS: readonly never[] = Object.freeze([]);
@@ -274,11 +276,18 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: Work
   const translate = usePluginTranslation();
   const instance = useWorkbenchInstance();
   const sql = useDatabaseConsole(props.targetKey);
+  const host = useHostDatabaseWorkbench();
+  const error = sql.error;
   const nativeErrorCode = sql.result && !sql.result.ok && 'cause' in sql.result ? sql.result.cause?.code : undefined;
   const descriptor = instance.target(props.targetKey);
   const access = useDatabaseAccess(props.targetKey, false);
   const machineLabel = useDatabaseTargets(props.scope).targets.find((candidate) => candidate.targetKey === props.targetKey)?.machineLabel ?? null;
-  const canWrite = access.canWrite;
+  const writeUnavailableReason = access.canWrite ? undefined
+    : databaseWriteAccessReason(translate, access.summary?.reason, access.environmentTarget !== null)
+      ?? translate('plugins.database.access.readOnly', 'Read only');
+  const writeSetup = error
+    ? renderWorkbenchWriteSetup(host, access.environmentTarget, error.code, () => sql.dismissError(error))
+    : null;
   const run = sql.run();
   const explain = sql.explain();
   const modes = React.useMemo(
@@ -290,17 +299,10 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: Work
       {
         value: 'write',
         label: translate('plugins.database.console.write', 'Write'),
-        ...(canWrite
-          ? {}
-          : {
-              unavailableReason: translate(
-                'plugins.database.console.writeOff',
-                'Editing is off for this database',
-              ),
-            }),
+        ...(writeUnavailableReason ? { unavailableReason: writeUnavailableReason } : {}),
       },
     ],
-    [canWrite, translate],
+    [writeUnavailableReason, translate],
   );
   const engineIsMysql = descriptor.engine === 'mysql';
   // The run bar sits between what is sent and what comes back: statement, its parameters, then Run (lab p7AddNow/params).
@@ -352,7 +354,7 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: Work
         <Action.Control
           {...run}
           title={translate('plugins.database.console.run', 'Run')}
-          variant="primary"
+          variant={writeSetup != null ? 'secondary' : 'primary'}
           disabled={sql.running}
         />
         {sql.running ? (
@@ -378,7 +380,7 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: Work
             tone="secondary"
             value={translate('plugins.database.console.stopped', 'Stopped. Nothing was changed.')}
           />
-        ) : sql.error ? (
+        ) : writeSetup ?? (sql.error ? (
           <ErrorState
             layout="line"
             kind="error"
@@ -390,7 +392,7 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: Work
           />
         ) : (
           <ConsoleResult result={sql.result} translate={translate} />
-        )}
+        ))}
       </Stack>
     </Stack>
   );

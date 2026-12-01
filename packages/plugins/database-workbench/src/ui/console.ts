@@ -131,6 +131,10 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
             if (!closed) text.stageDraft(sql);
         },
         flushDraft,
+        dismissError(error: NonNullable<ConsoleExecution['error']>) {
+            const held = execution.get('run');
+            if (held.error === error) execution.set('run', { mode: held.mode, running: false });
+        },
         setSelection: (value: ConsoleSelection) => { const held = selection.get('selection'); if (held.start !== value.start || held.end !== value.end) selection.set('selection', value); },
         setMode: (mode: ConsoleExecution['mode']) => { const held = execution.get('run'); if (held.mode !== mode) execution.set('run', { ...held, mode }); },
         setParameters: (value: readonly (readonly DatabaseValueV1[])[]) => { parameterInputs.set('parameters', value.map(inputs => inputs.map(parameterInput))); },

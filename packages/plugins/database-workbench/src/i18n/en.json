@@ -82,7 +82,7 @@
   "plugins.database.access.level.none": "None",
   "plugins.database.access.level.read": "Read",
   "plugins.database.access.level.write": "Read and write (no approval)",
-  "plugins.database.access.notEditor": "You aren’t in this Environment’s database editors.",
+  "plugins.database.access.notEditor": "Only this Environment’s database editors can make changes.",
   "plugins.database.access.pending": "Waiting for approval.",
   "plugins.database.access.readOnlyLine": "You can browse tables and run read-only SQL.",
   "plugins.database.access.save": "Save",
