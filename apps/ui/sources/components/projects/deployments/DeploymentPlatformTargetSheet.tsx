@@ -266,6 +266,7 @@ export function DeploymentPlatformTargetEditor(
   const router = useRouter();
   const controllerLabel = useServerScopedMachineLabel(props.lifetime.scope.serverId, props.environment.controllerMachineId ?? null);
   const [mode, setMode] = React.useState<'existing' | 'create'>(props.initialRecovery ? 'create' : 'existing');
+  const [knownResourceNames, setKnownResourceNames] = React.useState<ReadonlySet<string> | null>(null);
   const [requestKey, setRequestKey] = React.useState<string | null>(null);
   const [linkSettlement, setLinkSettlement] = React.useState<LinkRefusal | null>(() => props.initialRecovery
     ? { ok: false, error: 'deployment_link_incomplete', recovery: props.initialRecovery } : null);
@@ -415,7 +416,19 @@ export function DeploymentPlatformTargetEditor(
   const takesRepositoryBranch = create?.fields.some(field => field.path === 'productionBranch') === true;
   const usesDraftBranch = takesRepositoryBranch && props.environment.repositoryBranch !== undefined;
   const repositoryName = source?.repository?.repository.nameWithOwner.split('/').at(-1);
-  const suggestedName = takesRepositoryBranch && repositoryName ? deriveRepositoryName(repositoryName) : '';
+  const resourceNameRule = create?.resourceField?.nameRule;
+  const suggestedName = React.useMemo(() => {
+    if (!takesRepositoryBranch || !repositoryName) return '';
+    const base = deriveRepositoryName(repositoryName);
+    if (!knownResourceNames?.has(base)) return base;
+    let name = base;
+    for (let index = 2; knownResourceNames.has(name); index++) {
+      const suffix = `-${index}`;
+      const length = resourceNameRule?.maxLength === undefined ? base.length : resourceNameRule.maxLength - suffix.length;
+      name = base.slice(0, Math.max(0, length)).replace(/-+$/u, '') + suffix;
+    }
+    return name;
+  }, [knownResourceNames, repositoryName, resourceNameRule, takesRepositoryBranch]);
   const draftBranch = usesDraftBranch ? props.environment.repositoryBranch
     : source?.defaultRef ?? source?.repository?.repository.defaultBranch;
   const values = React.useMemo(() => seedPlatformTargetDraftValues(form?.fields, {
@@ -554,6 +567,7 @@ export function DeploymentPlatformTargetEditor(
     && !isValidPluginJsonSchemaValue(createNameValidator, createName) ? createNameRule?.description : undefined;
 
   const resetValues = (createFields: readonly EffectiveActionInputField[] | null = create?.fields ?? null) => {
+    setKnownResourceNames(null);
     setValues(createFields ? seedInputByFieldHints({ inputHints: { fields: [...createFields] } }, EMPTY_VALUES) : EMPTY_VALUES);
   };
   const resetFrom = React.useCallback(() => {
@@ -596,7 +610,11 @@ export function DeploymentPlatformTargetEditor(
       return value !== undefined && asked && nextForm?.fields.some(entry => entry.path === field.path && entry.inputType
         && 'pluginId' in entry.inputType && buildQualifiedPluginContributionKey(entry.inputType) === asked) ? [[field.path, value]] : [];
     })) : {};
-    setValues(Object.keys(kept).length ? { ...seeded, ...kept } : seeded);
+    const existing = next === 'create' && keepAccount
+      ? fields.find(field => field.path === target.create?.resourceField?.existingPath) : undefined;
+    // Leaving Existing retires its options query. Keep the names from the menu for the Create default.
+    setKnownResourceNames(existing ? new Set(resolveOptions(existing).map(option => option.label.toLowerCase())) : null);
+    setValues({ ...seeded, ...kept });
     setCursors({});
     resetFrom();
   }

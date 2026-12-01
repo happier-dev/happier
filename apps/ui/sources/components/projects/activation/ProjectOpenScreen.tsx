@@ -342,7 +342,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
     return open.submit();
   };
   const submitDisabled = !effectiveDraft || (!(open.result && 'kind' in open.result && open.result.kind === 'opened')
-      && !buildProjectOpenInput(effectiveDraft, Array.isArray(checkouts) ? checkouts : [])) || open.pending
+      && !buildProjectOpenInput(effectiveDraft, Array.isArray(checkouts) ? checkouts : [], machineHomeDir)) || open.pending
     || (open.result && 'kind' in open.result && open.result.kind === 'outcomeUnknown') === true;
   const actionsRef = React.useRef({ cancel, submit });
   actionsRef.current = { cancel, submit };

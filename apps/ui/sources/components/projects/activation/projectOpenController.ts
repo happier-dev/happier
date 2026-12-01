@@ -31,6 +31,7 @@ export type ProjectOpenControllerOptions = Readonly<{
     executor: Pick<ReturnType<typeof createDefaultActionExecutor>, 'execute' | 'executeConfirmed'>;
     captureLifetime(): ServerAccountScopeLifetime | null;
     getCheckouts?(): readonly WorkspaceRefV1[];
+    getMachineHomeDir?(machineId: string): string | null | undefined;
     onOpened(result: Extract<OpenProjectResultV1, { kind: 'opened' }>, isCurrent: () => boolean): void | Promise<void>;
 }>;
 export type ProjectOpenController = Readonly<{
@@ -138,7 +139,8 @@ export function createProjectOpenController(options: ProjectOpenControllerOption
             if (!lifetime?.isCurrent() || lifetime.scope.accountId !== scope.accountId
                 || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, input.serverId)) return Promise.resolve();
             const capture = selectionCurrentness();
-            const selected = snapshot.draft ? buildProjectOpenInput(snapshot.draft, options.getCheckouts?.() ?? []) : null;
+            const selected = snapshot.draft ? buildProjectOpenInput(snapshot.draft, options.getCheckouts?.() ?? [],
+                snapshot.draft.machineId ? options.getMachineHomeDir?.(snapshot.draft.machineId) : undefined) : null;
             const selectionIsOriginal = selected !== null
                 && createCanonicalJsonSigningInput(selected) === createCanonicalJsonSigningInput(input);
             const abort = new AbortController();
@@ -210,7 +212,8 @@ export function createProjectOpenController(options: ProjectOpenControllerOption
                 });
                 return attempt.promise;
             }
-            const input = snapshot.draft ? buildProjectOpenInput(snapshot.draft, options.getCheckouts?.() ?? []) : null;
+            const input = snapshot.draft ? buildProjectOpenInput(snapshot.draft, options.getCheckouts?.() ?? [],
+                snapshot.draft.machineId ? options.getMachineHomeDir?.(snapshot.draft.machineId) : undefined) : null;
             if (!input) {
                 publish({ ...snapshot, result: failure('invalid_parameters') });
                 return Promise.resolve();

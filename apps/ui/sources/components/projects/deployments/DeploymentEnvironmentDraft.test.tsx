@@ -2,7 +2,8 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
-import { act, createMachineFixture, flushHookEffects, renderScreen, standardCleanup, teamGroupFixture, teamSummaryFixture, teamCapabilitiesFixture, waitForTestEvent } from '@/dev/testkit';
+import { act, createDeferred, createMachineFixture, flushHookEffects, renderScreen, standardCleanup, teamGroupFixture, teamSummaryFixture, teamCapabilitiesFixture, waitForTestEvent } from '@/dev/testkit';
+import { createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 vi.mock('react-native', async () => {
@@ -1652,6 +1653,9 @@ describe('Environment draft Machine Home', () => {
     refusal: { code: string; details?: unknown } = { code: 'provider_request_failed' },
     continuation?: 'approve' | 'decline' | 'occupied' | 'existing' | 'unlinked' | 'otherPlace' | 'unlinkedOtherPlace' | 'unlinkedUnknownPlace' | 'provisioned') {
     const checkout = continuation === 'approve' || continuation === 'decline' || continuation === 'occupied' ? continuation : undefined;
+    const holdDeploy = checkout === 'approve';
+    const deploymentResult = createDeferred<void>();
+    let admitted = false;
     const repeat = continuation === 'existing' || continuation === 'unlinked' || continuation === 'otherPlace'
       || continuation === 'unlinkedOtherPlace' || continuation === 'unlinkedUnknownPlace' ? continuation : undefined;
     const provisioned = continuation === 'provisioned';
@@ -1704,7 +1708,7 @@ describe('Environment draft Machine Home', () => {
           creates++;
           return { ok: true, environmentId: 'created-environment', revision: 1 };
         } });
-      const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+      const { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
       const existing = createDeploymentEnvironmentHeaderV1({ id: 'existing-environment', projectSourceId: 'source-app',
         serverId: `srv_${'f'.repeat(32)}`, controllerMachineId: 'runtime', protection: 'production',
         runtimeTargetLinkId: repeat?.startsWith('unlinked') ? undefined : 'existing-link',
@@ -1795,6 +1799,12 @@ describe('Environment draft Machine Home', () => {
             workspace: { serverId, machineId: 'runtime', workspaceId: 'checkout', rootPath: `/work/${directory}` } };
         },
       });
+      let pendingReceipt = createDeploymentReceiptHeaderV1({
+        id: 'receipt', environmentId: 'created-environment', state: 'running', contentArtifactId: null,
+      });
+      if (holdDeploy) homes.answer(serverId, 'GET /v1/deployments/environments/created-environment/deployments', {
+        select: () => ({ body: { ok: true, items: admitted ? [pendingReceipt] : [], nextCursor: null } }),
+      });
       const { projectDeploymentSourceCheckoutRequiredV1 } = await import('@happier-dev/protocol/deployments/deploymentFailureRecoveryV1');
       if (checkout) await answerExternalActionAccountForHome(homes, serverId, {
         machineId: 'runtime', installationId: 'runtime-installation', actionId: 'deployments.deploy', tokenEpoch: 0,
@@ -1802,18 +1812,27 @@ describe('Environment draft Machine Home', () => {
         failure: result => readRecord(result).checkoutRequired === true ? {
           errorCode: 'deployment_source_checkout_required', error: 'deployment_source_checkout_required',
           details: projectDeploymentSourceCheckoutRequiredV1(openInput), effectAttempted: false,
+        } : readRecord(result).buildFailed === true ? {
+          errorCode: 'provider_request_failed', error: 'provider_request_failed', effectAttempted: true,
+          details: { serverId, environmentId: 'created-environment', targetLinkId: 'railway-link', deploymentId: pendingReceipt.id,
+            failure: { code: 'provider_request_failed', phase: 'build' } },
         } : null,
-        execute: input => {
+        execute: async input => {
           expect(input).toMatchObject({ environmentId: 'created-environment', targetLinkId: 'railway-link', sourceMethod: 'gitIntegration' });
           attempts.push('deploy');
           if (attempts.length === 1) return { checkoutRequired: true };
+          if (holdDeploy) {
+            await deploymentResult.promise;
+            return { buildFailed: true };
+          }
           return { ok: true, environmentId: 'created-environment', revision: 2,
             deploymentId: 'receipt', deploymentRevision: 1, state: 'succeeded' };
         },
       });
       const actions = createDeploymentActions(account.accountLifetime, 'source-app');
       await publishMachineInventoryForTest(account.accountLifetime.scope,
-        [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
+        [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now(),
+          metadata: createMachineMetadataFixture({ homeDir: '/work' }) })]);
       const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
       // Where's platform cards read their account's plan through the session's auth owner.
       const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -1863,6 +1882,13 @@ describe('Environment draft Machine Home', () => {
       expect(frame().primary.title).toBe(t('newApp.deploy.createAndDeploy'));
       await act(async () => frame().press());
       if (repeat === 'existing' || repeat === 'unlinked') {
+        const conflict = 'project-deployments.draft.duplicateEnvironment';
+        await settle(() => expect(screen.findByTestId(conflict)).not.toBeNull());
+        expect(frame().step).toBe('configure');
+        expect(saved).toEqual([]);
+        const card = screen.findAllByType((await import('@/components/ui/surfaces/SurfaceStateCard')).SurfaceStateCard)
+          .find(node => node.props.testID === conflict);
+        await act(async () => card?.props.action?.onPress());
         await settle(() => expect(saved[0]?.[0]).toBe('existing-environment'));
         expect(creates).toBe(0);
         expect(links).toBe(0);
@@ -1887,7 +1913,10 @@ describe('Environment draft Machine Home', () => {
           expect(frame().primary.title).toBe('Use acknowledged-service');
           expect(frame().primary.disabled).toBe(true);
           expect(frame().waitingFor).toBe(t('projects.open.destinationExists'));
-          await act(async () => screen.changeTextByTestId(location, '/work/app-recovery'));
+          await act(async () => screen.changeTextByTestId(location, 'app-recovery'));
+          expect(frame().primary.disabled).toBe(true);
+          expect(frame().waitingFor).toBe(t('errors.invalidFormat'));
+          await act(async () => screen.changeTextByTestId(location, '~/app-recovery'));
           expect(frame().primary.disabled).toBe(false);
           await act(async () => frame().press());
         }
@@ -1895,6 +1924,24 @@ describe('Environment draft Machine Home', () => {
         expect(screen.getTextContent()).toContain('/work');
         expect(attempts).toEqual(['deploy']);
         await act(async () => checkout === 'decline' ? frame().back() : frame().press());
+        if (holdDeploy) {
+          await settle(() => expect(attempts).toEqual(['deploy', 'open', 'deploy']));
+          expect(frame().step).toBe('configure');
+          const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+          const { buildDeploymentAccountChangeV1 } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+          admitted = true;
+          const publishReceipt = () => act(async () => publishHomeAccountChange(serverId, [buildDeploymentAccountChangeV1({
+            projectSourceId: 'source-app', environmentId: 'created-environment', revision: pendingReceipt.revision,
+            deploymentId: pendingReceipt.id,
+          }).entityId], { changeKinds: ['account'] }));
+          await publishReceipt();
+          await settle(() => expect(frame().handoff?.phase).toBe('deploying'));
+          expect(frame().step).toBe('deploying');
+          pendingReceipt = { ...pendingReceipt, state: 'failed', revision: pendingReceipt.revision + 1 };
+          await act(async () => deploymentResult.resolve());
+          await publishReceipt();
+          await settle(() => expect(frame().handoff?.phase).toBe('failed'));
+        }
         if (checkout !== 'decline') {
           await settle(() => expect(frame().step).toBe('deploying'));
           expect(attempts).toEqual(['deploy', 'open', 'deploy']);
@@ -1942,6 +1989,7 @@ describe('Environment draft Machine Home', () => {
       expect(saved[0]![0]).toBe('created-environment');
       await screen.unmount();
     } finally {
+      deploymentResult.resolve();
       standardCleanup();
       if (provisioned && !previousDocument) Reflect.deleteProperty(globalThis, 'document');
       restoreWebGlobals?.();
@@ -1972,7 +2020,7 @@ describe('Environment draft Machine Home', () => {
       { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, checkout);
   });
 
-  it.each(['existing', 'unlinked'] as const)('opens the %s Production Environment on a repeated wizard run', async repeat => {
+  it.each(['existing', 'unlinked'] as const)('offers to open the %s Production Environment on a repeated wizard run', async repeat => {
     await refusePlatformCreateAfterSave('draft-platform-' + repeat,
       { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, repeat);
   });

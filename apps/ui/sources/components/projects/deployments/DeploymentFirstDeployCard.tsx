@@ -106,9 +106,10 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       : null;
   const liveUrl = liveAddress?.url ?? null;
   const { onPhase } = props;
+  const admitted = latest !== null;
   React.useEffect(() => {
-    onPhase(phase, liveUrl ? formatDeploymentLiveAddress(liveUrl) : null);
-  }, [onPhase, phase, liveUrl]);
+    if (admitted) onPhase(phase, liveUrl ? formatDeploymentLiveAddress(liveUrl) : null);
+  }, [onPhase, admitted, phase, liveUrl]);
   const open = {
     label: t('projects.deployments.openEnvironment'),
     testID: 'newApp.deploy.live.openEnvironment',

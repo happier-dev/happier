@@ -9,6 +9,8 @@ import { buildSessionHandoffWorkspaceAction } from '@/sync/domains/sessionHandof
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { resolveWorkspaceRefByAddress, resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
 
+import { resolveAbsolutePath } from '@/utils/path/pathUtils';
+
 export type ProjectOpenSubject =
   | Readonly<{ kind: 'source'; source: Pick<ProjectSourceV1, 'id' | 'revision' | 'repository' | 'defaultRef' | 'subdir'> & Partial<Pick<ProjectSourceV1, 'name'>> }>
   | Readonly<{ kind: 'repository'; selector: ProjectSourceRepositorySelectorV1 }>
@@ -147,8 +149,8 @@ export function resolveProjectOpenDefaults(state: ProjectOpenChoiceState): Parti
   return patch;
 }
 
-function splitDestination(path: string): { parent: string; name: string } | null {
-  const trimmed = path.trim().replace(/[\\/]+$/u, '');
+function splitDestination(path: string, machineHomeDir?: string | null): { parent: string; name: string } | null {
+  const trimmed = resolveAbsolutePath(path.trim(), machineHomeDir ?? undefined).replace(/[\\/]+$/u, '');
   const at = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
   if (at < 0 || at === trimmed.length - 1) return null;
   return { parent: at === 0 ? trimmed.slice(0, 1) : trimmed.slice(0, at), name: trimmed.slice(at + 1) };
@@ -184,7 +186,7 @@ export function buildProjectOpenDraft(state: ProjectOpenChoiceState): OpenProjec
       break;
     }
     case 'clone': {
-      const destination = splitDestination(state.destination);
+      const destination = splitDestination(state.destination, state.machineHomeDir);
       const candidate = { kind: 'clone' as const, destinationParentPath: destination?.parent ?? '',
         destinationDirectoryName: destination?.name ?? '' };
       const parsed = OpenProjectDraftSelectionV1Schema.shape.materialization.safeParse(candidate);
@@ -221,7 +223,7 @@ export function buildProjectOpenDraft(state: ProjectOpenChoiceState): OpenProjec
 }
 
 /** Project retained editing choices to a strict executable Open request. */
-export function buildProjectOpenInput(selection: OpenProjectDraftSelectionV1, checkouts: readonly WorkspaceRefV1[]): OpenProjectInputV1 | null {
+export function buildProjectOpenInput(selection: OpenProjectDraftSelectionV1, checkouts: readonly WorkspaceRefV1[], machineHomeDir?: string | null): OpenProjectInputV1 | null {
   const { editing, ...input } = selection;
   const needsCheckout = selection.source?.kind === 'workspace'
     || selection.source?.kind === 'source' && selection.materialization?.kind !== 'clone'
@@ -244,7 +246,7 @@ export function buildProjectOpenInput(selection: OpenProjectDraftSelectionV1, ch
   let materialization = input.materialization;
   // Retained raw text is the displayed editing authority, not an older normalized sibling.
   if (materialization?.kind === 'clone' && editing?.destination !== undefined) {
-    const destination = splitDestination(editing.destination);
+    const destination = splitDestination(editing.destination, machineHomeDir);
     if (!destination) return null;
     materialization = { ...materialization, destinationParentPath: destination.parent, destinationDirectoryName: destination.name };
   } else if (materialization?.kind === 'worktree' && editing?.branch !== undefined) {

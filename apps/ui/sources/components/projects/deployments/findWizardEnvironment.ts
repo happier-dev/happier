@@ -3,17 +3,22 @@ import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deploy
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { HappyError } from '@/utils/errors/errors';
 
-import { createDeploymentReadTransport } from './deploymentReadTransport';
+import { createDeploymentReadTransport, type DeploymentEnvironmentNamePage } from './deploymentReadTransport';
 import type { DeploymentPlatformTarget } from './platformTargetLink';
 
-/** Repeated Deploy an app starts from a saved Environment before it spends Create or Link. */
+export type WizardEnvironmentMatch = Readonly<{
+  kind: 'open' | 'name-taken';
+  environment: DeploymentEnvironmentNamePage['items'][number];
+}>;
+
+/** Resolve a saved Environment before the wizard spends Create or Link. */
 export async function findWizardEnvironment(lifetime: ServerAccountScopeLifetime, choice: Readonly<{
   projectSourceId: string;
   name: string;
   protection: DeploymentEnvironmentHeaderV1['protection'];
   machineId: string;
   platform: Pick<DeploymentPlatformTarget, 'pluginId' | 'targetId'> | null;
-}>): Promise<DeploymentEnvironmentHeaderV1 | null> {
+}>): Promise<WizardEnvironmentMatch | null> {
   const transport = createDeploymentReadTransport(lifetime);
   const scope = { ...lifetime.scope, projectSourceId: choice.projectSourceId };
   const signal = new AbortController().signal;
@@ -34,7 +39,7 @@ export async function findWizardEnvironment(lifetime: ServerAccountScopeLifetime
           ? link.source.kind === 'plugin' && link.source.contribution.pluginId === choice.platform.pluginId
             && link.source.contribution.localId === choice.platform.targetId
           : link.source.kind === 'host' && link.machines.includes(choice.machineId);
-        if (samePlace) return environment;
+        if (samePlace) return { kind: choice.platform ? 'name-taken' : 'open', environment };
       } else if (choice.platform && !environment.runtimeTargetLinkId && environment.controllerMachineId === choice.machineId) {
         // Create may have settled before Link refused. Recover the draft only for its intended place.
         const detail = await transport.readEnvironment(scope, environment.id, { signal });
@@ -43,7 +48,9 @@ export async function findWizardEnvironment(lifetime: ServerAccountScopeLifetime
           throw new HappyError(code, retryable, { code, ...failure });
         }
         const intended = detail.value.content.intendedPlatform;
-        if (intended?.pluginId === choice.platform.pluginId && intended.localId === choice.platform.targetId) return environment;
+        if (intended?.pluginId === choice.platform.pluginId && intended.localId === choice.platform.targetId) {
+          return { kind: 'name-taken', environment };
+        }
       }
     }
     partial ||= page.value.coverage === 'partial';

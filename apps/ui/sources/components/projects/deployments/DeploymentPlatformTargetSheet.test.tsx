@@ -749,7 +749,7 @@ it.each(['push', 'retry'] as const)('continues with an acknowledged platform tok
   }
 });
 
-it('uses the sole Pages account and prepares one repository branch and normalized project name', async () => {
+it('keeps the Pages account and suggests an unused project name from its menu', async () => {
   const accountId = 'pages-owner';
   const serverId = await homes.addHome({ name: 'Pages target', serverUrl: 'https://pages-preselection.test',
     serverIdentityId: `srv_${'c'.repeat(32)}`, accountId, currentAccount: true });
@@ -809,7 +809,8 @@ it('uses the sole Pages account and prepares one repository branch and normalize
         if (input.fieldPath !== 'providerAccountId') answeredAccounts.push(input.draftInput?.providerAccountId);
         return getActionSpec('action.options.resolve').outputSchema!.parse({
           actionId: input.actionId ?? null, fieldPath: input.fieldPath ?? null, optionsSourceId: input.optionsSourceId ?? null,
-          options: input.fieldPath === 'providerAccountId' ? [{ value: 'provider-pages', label: 'Pages Account' }] : [],
+          options: input.fieldPath === 'providerAccountId' ? [{ value: 'provider-pages', label: 'Pages Account' }]
+            : [{ value: 'rye-orders', label: 'rye-orders' }],
         });
       } });
     storage.setState({ profileScope: context.accountLifetime.scope, profile: AccountProfileSchema.parse({ id: '' }) });
@@ -818,7 +819,7 @@ it('uses the sole Pages account and prepares one repository branch and normalize
     const screen = await renderScreen(<ModalProvider><DeploymentPlatformTargetEditor
       name="Site" environment={draftEnvironment} ownerAccountId={accountId}
       lifetime={context.accountLifetime} actions={createDeploymentActions(context.accountLifetime, projectSourceId)}
-      initialTargetKey={`${manifest.id}/pages`} onClose={() => {}} onApproval={() => {}} onPrepared={prepared} /></ModalProvider>);
+      initialTargetKey={`${manifest.id}/pages`} presentation="card" onClose={() => {}} onApproval={() => {}} onPrepared={prepared} /></ModalProvider>);
     const chooser = () => screen.root.findByType(ConnectedAccountPurposeTargetChooser);
     await waitForHomeGovernance(() => expect(chooser().props.value).toBeNull());
     await act(async () => {
@@ -836,26 +837,29 @@ it('uses the sole Pages account and prepares one repository branch and normalize
       expect(drawn.some(node => node.props.fields[0]?.path === 'providerAccountId')).toBe(false);
       expect(answeredAccounts.at(-1), screen.getTextContent()).toBe('provider-pages');
     };
-    const mode = screen.root.findAllByType(SegmentedChoiceItem)
-      .find(node => node.props.testID === 'project-deployments.platform.mode');
-    expect(mode?.props.value).toBe('existing');
     await waitForHomeGovernance(expectProviderAccount);
-    await act(async () => mode?.props.onChange('create'));
+    const existingProjectField = () => screen.root.findAllByType(ActionInputFields)
+      .find(node => node.props.fields[0]?.path === 'preparedNative.projectName');
+    await waitForHomeGovernance(() => {
+      const field = existingProjectField();
+      expect(field?.props.resolveFieldOptions(field.props.fields[0])).toContainEqual(
+        expect.objectContaining({ value: 'rye-orders', label: 'rye-orders' }));
+    });
+    const field = existingProjectField()!;
+    const createNew = field.props.resolveChoiceAction?.(field.props.fields[0]);
+    expect(createNew).toBeDefined();
+    await act(async () => createNew!.run());
     expect(chooser().props.value).toEqual({ kind: 'account', account: ref });
     await waitForHomeGovernance(expectProviderAccount);
     await waitForHomeGovernance(() => {
       expect(screen.root.findAllByType(ActionInputFields)
         .some(node => node.props.fields.some((field: { path: string }) => field.path === 'productionBranch'))).toBe(false);
       expect(prepared).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'create', providerCreate: expect.objectContaining({
-        productionBranch: 'master', resourceName: 'rye-orders',
+        productionBranch: 'master', resourceName: 'rye-orders-2',
       }) }));
     });
-    const nameField = screen.root.findAllByType(ActionInputFields)
-      .find(node => node.props.fields[0]?.path === 'resourceName');
-    if (!nameField) throw new Error('Expected the editable Pages project name');
-    await act(async () => nameField.props.onPatch({ ...nameField.props.input, resourceName: '' }));
+    await act(async () => screen.changeTextByTestId('project-deployments.platform.field:resourceName', ''));
     expect(prepared).toHaveBeenLastCalledWith(null);
-    expect(screen.getTextContent()).toMatch(/project name.*still needed/i);
   } finally {
     storage.setState({ profile: previous.profile, profileScope: previous.profileScope });
     await installed.dispose();

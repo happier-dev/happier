@@ -77,6 +77,17 @@ const base: ProjectOpenChoiceState = {
 };
 
 describe('Project Open choices', () => {
+  it.each([
+    ['/home/me', '~/src/app', '/home/me/src'],
+    ['C:\\Users\\me', '~\\src/app', 'C:\\Users\\me\\src'],
+  ])('expands a clone destination on the chosen Machine (%s)', (home, destination, parent) => {
+    const draft = buildProjectOpenDraft({ ...base, use: 'clone', destination, machineHomeDir: home });
+    const materialization = { kind: 'clone', destinationParentPath: parent, destinationDirectoryName: 'app' };
+    expect(draft.materialization).toEqual(materialization);
+    expect(draft.editing?.destination).toBe(destination);
+    expect(buildProjectOpenInput(draft, [], home)?.materialization).toEqual(materialization);
+  });
+
   it('opens an explicitly selected unregistered origin match through Folder attach without inventing a checkout', () => {
     const request = buildProjectOpenCloneDiscoveryRequest({ folderPath: '/home/me/src', sources: [source] });
     expect(request).toEqual({ cwd: '/home/me/src', repositories: [

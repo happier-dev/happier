@@ -6,7 +6,8 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { useOpenProject } from '../useOpenProject';
 import { createProjectOpenController, type ProjectOpenController } from './projectOpenController';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { useWorkspaceRefs } from '@/sync/domains/state/storage';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { storage, useWorkspaceRefs } from '@/sync/domains/state/storage';
 import type { ProjectAttachedDashboardSelection } from '../detail/projectRouteState';
 import { getSessionDraftSnapshot, subscribeSessionDraft, writeProjectOpenDraft, flushSessionDraftLocally, flushProjectOpenDraftForAdmission,
     captureSessionDraftCurrentness } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
@@ -47,6 +48,7 @@ export function useProjectOpen(options: UseProjectOpenOptions) {
                 captureSessionDraftCurrentness },
             executor: createDefaultActionExecutor(), captureLifetime: captureActiveServerAccountScopeLifetime,
             getCheckouts: () => Array.isArray(checkoutsRef.current) ? checkoutsRef.current : [],
+            getMachineHomeDir: machineId => resolveServerScopedMachine(storage.getState(), options.scope.serverId, machineId)?.metadata?.homeDir,
             onOpened: async (result, isCurrent) => {
                 if (onSelectedRef.current) {
                     if (isCurrent()) onSelectedRef.current(result);

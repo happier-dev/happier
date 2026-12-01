@@ -4,6 +4,8 @@ import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProj
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { storage } from '@/sync/domains/state/storage';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
@@ -36,7 +38,10 @@ export function useDeploymentCheckoutLocation(lifetime: ServerAccountScopeLifeti
       resolveLocation.current = null;
     };
   }, [lifetime, answer]);
-  const input = request ? buildProjectOpenInput({ ...request.input, editing: { destination } }, []) : null;
+  const homeDir = request && lifetime
+    ? resolveServerScopedMachine(storage.getState(), lifetime.scope.serverId, request.input.machineId)?.metadata?.homeDir
+    : undefined;
+  const input = request ? buildProjectOpenInput({ ...request.input, editing: { destination } }, [], homeDir) : null;
   return { request, destination, setDestination, input, chooseLocation, answer };
 }
 
