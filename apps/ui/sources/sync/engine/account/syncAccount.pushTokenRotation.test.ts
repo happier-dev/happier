@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PermissionStatus } from 'expo-modules-core';
 import { AccountEncryptionModeResponseSchema} from '@happier-dev/protocol/account/encryptionMode';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { PushTokenRegisterRequestSchema } from '@happier-dev/protocol/push/pushTokenRegistration';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import * as homes from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -45,6 +46,7 @@ const { registerPushTokenIfAvailable } = await import('./syncAccount');
 
 type PushRequest = { origin: string; method: string; token: string; authorization: string | null; body?: unknown };
 const requests: PushRequest[] = [];
+const registeredTokens = new Map<string, Set<string>>();
 const createdHomeScopes: Array<{ serverUrl: string; serverId: string }> = [];
 const registrationFailures = new Set<string>();
 const cleanupFailures = new Set<string>();
@@ -74,14 +76,28 @@ function permission(status: PermissionStatus) {
 const network: RuntimeFetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+    const authorization = new Headers(init?.headers).get('Authorization');
+    const scope = JSON.stringify([url.origin, authorization]);
     if (url.pathname === '/v1/push-tokens' && method === 'POST') {
-        const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
-        requests.push({ origin: url.origin, method, token: '', authorization: new Headers(init?.headers).get('Authorization'), body });
-        return registrationFailures.has(url.origin) ? new Response(null, { status: 503 }) : new Response(null, { status: 204 });
+        const body = PushTokenRegisterRequestSchema.parse(typeof init?.body === 'string' ? JSON.parse(init.body) : null);
+        requests.push({ origin: url.origin, method, token: '', authorization, body });
+        if (registrationFailures.has(url.origin)) return new Response(null, { status: 503 });
+        const tokens = registeredTokens.get(scope) ?? new Set<string>();
+        tokens.add(body.token);
+        registeredTokens.set(scope, tokens);
+        return new Response(null, { status: 204 });
+    }
+    if (url.pathname === '/v1/push-tokens' && method === 'GET') {
+        return Response.json({ tokens: [...(registeredTokens.get(scope) ?? [])].map(token => ({
+            id: token, token, createdAt: 1, updatedAt: 1, clientServerUrl: url.origin,
+        })) });
     }
     if (url.pathname.startsWith('/v1/push-tokens/') && method === 'DELETE') {
-        requests.push({ origin: url.origin, method, token: decodeURIComponent(url.pathname.slice('/v1/push-tokens/'.length)), authorization: new Headers(init?.headers).get('Authorization') });
-        return cleanupFailures.has(url.origin) ? new Response(null, { status: 503 }) : Response.json({ success: true });
+        const token = decodeURIComponent(url.pathname.slice('/v1/push-tokens/'.length));
+        requests.push({ origin: url.origin, method, token, authorization });
+        if (cleanupFailures.has(url.origin)) return new Response(null, { status: 503 });
+        registeredTokens.get(scope)?.delete(token);
+        return Response.json({ success: true });
     }
     if (url.pathname === '/v1/account/encryption') return Response.json(AccountEncryptionModeResponseSchema.parse({ mode: 'plain', updatedAt: 0 }));
     if (url.pathname === '/v2/account/settings') {
@@ -119,6 +135,7 @@ beforeEach(async () => {
     setRuntimeFetch(network);
     await resetDeviceState();
     requests.length = 0;
+    registeredTokens.clear();
     registrationFailures.clear();
     cleanupFailures.clear();
     settingsUnavailable.clear();

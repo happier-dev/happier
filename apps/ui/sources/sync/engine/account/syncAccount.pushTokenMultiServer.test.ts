@@ -140,6 +140,9 @@ describe('registerPushTokenIfAvailable (multi-server)', () => {
                     serverIdentityId: new URL(url).origin === homeAOrigin ? 'srv_native_push_a' : 'srv_native_push_b',
                 } },
             });
+            if (url === `${homeAOrigin}/v1/push-tokens?projectionVersion=2`) return Response.json({
+                tokens: [{ id: 'a', token: 'ExponentPushToken[native]', createdAt: 1, updatedAt: 1, clientServerUrl: homes[0]!.serverUrl }],
+            });
             return Response.json({ ok: true, success: true });
         });
         await disposeIrohHomeTunnelRuntime();
@@ -386,6 +389,45 @@ describe('registerPushTokenIfAvailable (multi-server)', () => {
         expect(registrations).toHaveLength(1);
     });
 
+    it('repairs a removed generic push registration on the next wake without Session Follow', async () => {
+        const token = 'ExponentPushToken[generic-recovery]';
+        vi.mocked(Notifications.getPermissionsAsync).mockResolvedValue({
+            status: PermissionStatus.GRANTED, expires: 'never', granted: true, canAskAgain: false,
+        });
+        vi.mocked(Notifications.getExpoPushTokenAsync).mockResolvedValue({ type: 'expo', data: token });
+        const home = await serverProfiles.upsertServerProfile({ serverUrl: 'https://generic-push.example.test', name: 'Generic push' });
+        await serverProfiles.setActiveServerId(home.id, { scope: 'device' });
+        const credentials = { token: tokenForAccount('generic-account') };
+        await TokenStorage.setCredentials(credentials);
+        let row: { id: string; token: string; createdAt: number; updatedAt: number; clientServerUrl: string } | null = null;
+        let registrations = 0;
+        runtimeFetchMock.mockImplementation(async ({ url, init }: { url: string; init?: RequestInit }) => {
+            if (/\/v1\/features(?:\/authenticated)?$/.test(url)) {
+                return Response.json({ features: {}, capabilities: {} });
+            }
+            if (new URL(url).pathname === '/v1/push-tokens') {
+                if (init?.method !== 'POST') return Response.json({ tokens: row ? [row] : [] });
+                expect(JSON.parse(String(init.body))).toEqual({ token, clientServerUrl: home.serverUrl });
+                row = { id: String(++registrations), token, createdAt: registrations, updatedAt: registrations, clientServerUrl: home.serverUrl };
+            }
+            return Response.json({ success: true });
+        });
+        const wake = () => registerPushTokenIfAvailable({
+            credentials, log: { log: vi.fn() }, getAccountSettings: () => ({}), getHomeAccountSettings: async () => ({}),
+        });
+
+        await wake();
+        expect(row).toMatchObject({ id: '1', token });
+        await wake();
+        expect(registrations).toBe(1);
+
+        row = null;
+        await wake();
+        expect(row).toMatchObject({ id: '2', token });
+        await wake();
+        expect(registrations).toBe(2);
+    });
+
     it('does not register or rewrite an existing enrollment when this cycle could not read Home consent', async () => {
         activityNotificationCapabilities.mockReturnValue({ v: 1, platform: 'ios', events: ['ready'] });
         vi.mocked(Notifications.getPermissionsAsync).mockResolvedValue({ status: PermissionStatus.GRANTED, expires: 'never', granted: true, canAskAgain: false });
@@ -553,6 +595,12 @@ describe('registerPushTokenIfAvailable (multi-server)', () => {
         // An Account settings wake belongs to one Home. It can update native
         // enrollment there without re-registering an unchanged device token.
         runtimeFetchMock.mockClear();
+        runtimeFetchMock.mockImplementation(async ({ url }) => {
+            if (String(url) === `${company.serverUrl}/v1/push-tokens?projectionVersion=2`) return Response.json({
+                tokens: [{ id: 'company', token: 'ExponentPushToken[secret-token]', createdAt: 1, updatedAt: 1, clientServerUrl: company.serverUrl }],
+            });
+            return Response.json({ success: true });
+        });
         const getHomeAccountSettings = vi.fn(async () => ({}));
         await registerPushTokenIfAvailable({
             log, serverIds: new Set([company.id]), getHomeAccountSettings,
@@ -561,6 +609,8 @@ describe('registerPushTokenIfAvailable (multi-server)', () => {
             expect.objectContaining({ id: company.id }), { token: 't_company', secret: 's' },
         );
         expect(runtimeFetchMock.mock.calls.every(([request]) => new URL(request.url).hostname === 'company.example.test')).toBe(true);
+        expect(runtimeFetchMock.mock.calls.some(([request]) =>
+            String(request.url) === `${company.serverUrl}/v1/push-tokens?projectionVersion=2`)).toBe(true);
         expect(runtimeFetchMock.mock.calls.filter(([request]) =>
             request.init?.method === 'POST' && String(request.url).endsWith('/v1/push-tokens'))).toEqual([]);
     });

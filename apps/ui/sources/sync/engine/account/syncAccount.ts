@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 import { readAccountNameFromLegacyProfileV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import { AccountModeDowngradeUnverifiedError, admitReportedAccountMode } from '@happier-dev/sync-client';
 
-import { deletePushToken as deletePushTokenApi, registerPushToken as registerPushTokenApi } from '@/sync/api/session/apiPush';
+import { deletePushToken as deletePushTokenApi, fetchPushTokenRegistrationProjection, registerPushToken as registerPushTokenApi } from '@/sync/api/session/apiPush';
 import type { Encryption } from '@/sync/encryption/encryption';
 import type { Profile } from '@/sync/domains/profiles/profile';
 import { profileParse, tryParseProfile } from '@/sync/domains/profiles/profile';
@@ -745,10 +745,35 @@ export async function registerPushTokenIfAvailable(params: {
                         credential: serverCredentials.token, token,
                         url: transport.canonicalServerUrl,
                     };
-                    const alreadyRegistered = previousRegistration?.credential === registration.credential
+                    const previouslyConfirmed = previousRegistration?.credential === registration.credential
                         && previousRegistration.token === registration.token
                         && previousRegistration.url === registration.url;
+                    // A confirmation can outlive the row after delivery cleanup
+                    // or a Home restore. Both V1 and V2 can confirm the exact token.
+                    const projection = previouslyConfirmed ? await fetchPushTokenRegistrationProjection(
+                        serverCredentials,
+                        createServerRequestForExplicitServerScope({
+                            serverUrl: transport.canonicalServerUrl,
+                            ...(transport.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
+                            token: serverCredentials.token,
+                        }),
+                    ) : null;
+                    const alreadyRegistered = projection?.tokens.some(row => row.token === token) === true;
                     if (!alreadyRegistered) {
+                        if (previouslyConfirmed) {
+                            confirmedRegistrations.delete(profileScopeId);
+                            if (settingsScope) {
+                                persistHomeRemoteAlertPreparedContext({
+                                    kind: 'remove', serverId: profileScopeId, accountId: settingsScope.accountId,
+                                });
+                            }
+                            const currentPermission = await readPushPermission();
+                            if (!currentPermission.ok || !currentPermission.permission.granted
+                                || !await isPushRegistrationStillCurrent({
+                                    ...registrationBasis,
+                                    knownAccountSettings: await readCurrentHomeSettings(),
+                                })) return;
+                        }
                         await registerPushTokenApi(serverCredentials, token, {
                             serverId: profileScopeId,
                             apiEndpoint: transport.canonicalServerUrl,
@@ -818,7 +843,7 @@ export async function registerPushTokenIfAvailable(params: {
                         ...(transport.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
                         serverId: profileScopeId,
                         accountId: settingsScope?.accountId ?? '',
-                        accountSettings: homeSettings,
+                        accountSettings: currentHomeSettings,
                         accountConsentKnown: true,
                         localSettings: readLocalSettings(),
                         readCurrentPolicyInputs: async () => {
@@ -827,11 +852,7 @@ export async function registerPushTokenIfAvailable(params: {
                             return { accountSettings, localSettings: readLocalSettings() };
                         },
                         scheduleReconciliation: () => schedulePushTokenReconciliationForHome(profileScopeId),
-                        ...(alreadyRegistered ? { onMissingRegistration: () => {
-                            if (confirmedRegistrations.get(profileScopeId) !== registration) return;
-                            confirmedRegistrations.delete(profileScopeId);
-                            schedulePushTokenReconciliationForHome(profileScopeId);
-                        } } : {}),
+                        ...(alreadyRegistered ? { registrationProjection: projection?.remoteAlerts ?? null } : {}),
                         isStillCurrent: () => isPushRegistrationStillCurrent({
                             ...registrationBasis,
                             knownAccountSettings: currentHomeSettings,

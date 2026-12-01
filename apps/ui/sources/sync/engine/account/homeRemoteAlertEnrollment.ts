@@ -1,4 +1,5 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import type { PushTokensRemoteAlertProjectionV2 } from '@happier-dev/protocol/push/pushTokenRegistration';
 import {
     areDeviceRemoteAlertPoliciesEqual,
     deriveDeviceRemoteAlertPolicyV1,
@@ -66,7 +67,7 @@ export async function reconcileHomeRemoteAlertEnrollment(params: Readonly<{
         localSettings: unknown;
     }> | null>;
     scheduleReconciliation: () => void;
-    onMissingRegistration?: () => void;
+    registrationProjection?: PushTokensRemoteAlertProjectionV2 | null;
     isStillCurrent: () => Promise<boolean>;
     log: { log: (message: string) => void };
 }>): Promise<void> {
@@ -94,14 +95,13 @@ export async function reconcileHomeRemoteAlertEnrollment(params: Readonly<{
         ...(params.runtimeOrigin ? { runtimeOrigin: params.runtimeOrigin } : {}),
         token: params.credentials.token,
     });
-    const projection = await fetchPushTokensRemoteAlertProjection(params.credentials, request).catch(() => null);
+    const projection = params.registrationProjection === undefined
+        ? await fetchPushTokensRemoteAlertProjection(params.credentials, request)
+        : params.registrationProjection;
     if (!projection) return;
 
     const row = projection.tokens.find((candidate) => candidate.token === params.token);
-    if (!row) {
-        params.onMissingRegistration?.();
-        return;
-    }
+    if (!row) return;
     const writePolicy = async (policy: ReturnType<typeof deriveDeviceRemoteAlertPolicyV1>): Promise<void> => {
         await registerPushToken(params.credentials, params.token, {
             serverId,

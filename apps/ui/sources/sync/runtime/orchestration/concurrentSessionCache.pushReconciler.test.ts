@@ -40,7 +40,8 @@ vi.mock('@/activity/notifications/permission/pushNotificationAccess', () => ({
     },
 }));
 
-vi.mock('@/sync/api/session/apiPush', () => ({
+vi.mock('@/sync/api/session/apiPush', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/api/session/apiPush')>(),
     registerPushToken: (...args: unknown[]) => mocks.registerPushToken(...args),
     deletePushToken: (...args: unknown[]) => mocks.deletePushToken(...args),
 }));
@@ -52,6 +53,9 @@ vi.mock('@/sync/runtime/connectivity/serverReachabilityRuntimeFetch', () => ({
             ?? createPlainAccountEncryptionCurrentnessHttpResponse(pathname);
         if (probe) return probe;
         if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+        if (pathname === '/v1/push-tokens') return Response.json({
+            tokens: [{ id: 'row', token: 'ExponentPushToken[device]', createdAt: 1, updatedAt: 1 }],
+        });
         if (pathname === '/v2/account/settings') {
             return Response.json({
                 content: { t: 'plain', v: {} },
