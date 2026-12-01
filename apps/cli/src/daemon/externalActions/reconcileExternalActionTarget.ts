@@ -188,6 +188,8 @@ export type ExternalActionTargetReconciliation =
         'defaultSessionId' | 'executionRunTargetMachineId'
       >;
       executionRunRequiresMachineTarget: boolean;
+      /** The exact Session target supplies placement when the Action has no Session operand. */
+      sessionPlacementFromTarget?: true;
       /** Present only after schema-admitted input has reached placement classification. */
       executionPlacement?: ReturnType<typeof resolveActionExecutionPlacementForInput>;
     }>
@@ -205,6 +207,8 @@ export function reconcileExternalActionTarget(input: Readonly<{
   rawInput: unknown;
   target: ExternalActionTargetV1 | undefined;
   currentMachineId: string;
+  /** Exact Session already selected by the requesting host. Never read from Action input. */
+  selectedSessionId?: string;
   context?: Pick<ActionExecutorContext, 'actionCaller' | 'surface'>;
 }>): ExternalActionTargetReconciliation {
   const spec = getActionSpec(input.actionId);
@@ -269,29 +273,35 @@ export function reconcileExternalActionTarget(input: Readonly<{
   const bindsEnvelopeSession = isContributedActionInvocation || isSessionBoundApproval
     || executionPlacement === 'client' || input.actionId.startsWith('computer.');
   const sessionSelectorId = distinctSessionSelectorIds[0] ?? null;
+  const sessionPlacementFromTarget = executionPlacement === 'session' && !spec.sessionTarget && !sessionSelectorId;
+  const target = sessionPlacementFromTarget && input.target?.kind !== 'session' && input.selectedSessionId
+    ? { kind: 'session' as const, sessionId: input.selectedSessionId }
+    : input.target;
 
-  if (executionPlacement === 'machine') {
+  if (executionPlacement === 'machine' || sessionPlacementFromTarget && target?.kind === 'session' && input.currentMachineId) {
     const machineSelectorIds = readMachineSelectorIds(input.actionId, parsedInput);
     if (machineSelectorIds.some((machineId) => machineId !== input.currentMachineId)) {
       return { kind: 'rejected', execution: targetNotLocal('target_machine_locality') };
     }
   }
 
-  if (input.target?.kind === 'session') {
+  if (target?.kind === 'session') {
     if (!canDeriveSessionTarget && !bindsEnvelopeSession) {
       return { kind: 'rejected', execution: targetRequired() };
     }
-    if (!bindsEnvelopeSession && !sessionSelectorId) {
+    if (!bindsEnvelopeSession && !sessionSelectorId && !sessionPlacementFromTarget) {
       return { kind: 'rejected', execution: targetRequired() };
     }
-    if (sessionSelectorId && sessionSelectorId !== input.target.sessionId) {
+    if (sessionSelectorId && sessionSelectorId !== target.sessionId
+      || input.selectedSessionId && input.selectedSessionId !== target.sessionId) {
       return { kind: 'rejected', execution: targetNotLocal('target_session_selection') };
     }
     return {
       kind: 'ready',
-      target: input.target,
-      context: { defaultSessionId: input.target.sessionId },
+      target,
+      context: { defaultSessionId: target.sessionId },
       executionRunRequiresMachineTarget: false,
+      ...(sessionPlacementFromTarget ? { sessionPlacementFromTarget: true } : {}),
     };
   }
 

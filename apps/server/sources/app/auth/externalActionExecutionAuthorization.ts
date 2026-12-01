@@ -1080,8 +1080,8 @@ export async function hasCurrentOriginalSessionActionTargetInTx(
     target: ExternalActionTargetV1 = binding.target,
 ): Promise<boolean> {
     const action = SignedRootActionIdSchema.safeParse(binding.actionId);
-    if (!('authentication' in binding) || binding.handoffAdmission
-        || !action.success || getActionSpec(action.data).executionPlacement !== 'session') return true;
+    const spec = action.success ? getActionSpec(action.data) : null;
+    if (!('authentication' in binding) || binding.handoffAdmission || spec?.executionPlacement !== 'session') return true;
     // The installed transition coordinator reads ancestry before routing the
     // incumbent. Its exact HTTP/RPC purpose owners retain ordinary Session
     // access; a pre-existing Session/Machine access key is not its root contract.
@@ -1091,10 +1091,21 @@ export async function hasCurrentOriginalSessionActionTargetInTx(
     if (binding.workflowActionOrigin) return binding.workflowActionOrigin.sessionAuthority !== undefined
         && binding.target.kind === 'session' && target.kind === 'session' && target.sessionId === binding.target.sessionId
         && hasCurrentMachineAccessForSessionInTx({ tx: reader, accountId: binding.accountId, sessionId: target.sessionId });
-    return target.kind === 'machine'
-        ? target.machineId === binding.machineId
-        : hasCurrentSessionScopedMachineAccessInTx({ tx: reader, accountId: binding.accountId,
-            machineId: binding.machineId, sessionId: target.sessionId });
+    if (target.kind === 'machine') return target.machineId === binding.machineId;
+    if (spec.originalExecution?.sessionReceiver === 'linked_source_machine' && binding.authentication.kind === 'account'
+        && !binding.sessionActionOrigin && binding.target.kind === 'session') {
+        if (target.sessionId !== binding.target.sessionId || binding.custodianAccountId !== binding.accountId) return false;
+        // Home proves Account and installation custody. The receiving daemon
+        // opens the opaque link and checks its exact Machine and native record.
+        return (await reader.session.findFirst({
+            where: { id: target.sessionId, accountId: binding.accountId, currentStorageState: 'machine_only',
+                account: { Machine: { some: { id: binding.machineId, installationId: binding.installationId,
+                    revokedAt: null, replacedByMachineId: null } } } },
+            select: { id: true },
+        })) !== null;
+    }
+    return hasCurrentSessionScopedMachineAccessInTx({ tx: reader, accountId: binding.accountId,
+        machineId: binding.machineId, sessionId: target.sessionId });
 }
 
 /** Issuance and currentness share FIN's assigned publisher and retained origin proof. */

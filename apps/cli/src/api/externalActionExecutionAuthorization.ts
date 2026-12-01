@@ -851,6 +851,8 @@ type OriginalAccountActionInput = Readonly<{
   input: unknown;
   requestId: string;
   target: ExternalActionTargetV1;
+  /** The installed receiver selected from the exact linked Session's owner metadata. */
+  sessionMachineId?: string;
   /** Private result retained by the fresh preset origin, never read from Action input. */
   managedPresetOrigin?: Extract<ManagedPresetAcquireOriginV1, { kind: 'bound' }>;
   credentials: StoredCredentials;
@@ -1172,7 +1174,17 @@ async function prepareOriginalAccountAction(
   const provenance = readAuthTokenProvenance(claims, { allowLegacyHome: input.installedWorkflow !== undefined });
   const publisherAccountId = readAccountIdFromToken(input.credentials.token);
   const homeUrl = normalizeServerHttpBaseUrl(input.serverHttpBaseUrl);
-  if (input.target.kind === 'session' && input.actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1) return fail('target_unavailable', 'dispatch.target_kind');
+  if (input.target.kind === 'session') {
+    const action = ActionIdSchema.safeParse(input.actionId);
+    if (!action.success) return fail('target_unavailable', 'dispatch.target_kind');
+    const placement = resolveOriginalAccountActionPlacement(getActionSpec(action.data), input.input, {
+      actionCaller: input.invocation?.caller, surface: input.invocation?.surface ?? 'cli',
+    });
+    if (!placement.ok) return placement;
+    if (placement.placement !== 'session' && action.data !== SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+      return fail('target_unavailable', 'dispatch.target_kind');
+    }
+  }
   let requiresMachineProof = input.invocation?.caller.kind === 'plugin'
     || requiresOriginalAccountInvocationMachineProofV1(input.actionId) && input.invocation !== undefined
     || input.managedContinuation !== undefined
@@ -1524,6 +1536,16 @@ async function prepareOriginalAccountAction(
     return input.executeOnRequester.run();
   }
   let body: unknown = envelope;
+  if (input.sessionMachineId) {
+    const action = ActionIdSchema.safeParse(input.actionId);
+    if (input.target.kind !== 'session' || !action.success || authentication.data.kind !== 'account'
+      || getActionSpec(action.data).originalExecution?.sessionReceiver !== 'linked_source_machine') {
+      return fail('target_unavailable', 'dispatch.target_kind');
+    }
+    body = ExternalActionExecutionAuthorizationRequestV1Schema.parse({
+      v: 1, machineId: input.sessionMachineId, envelope,
+    });
+  }
   const access = machine?.access;
   // Sealing the requester's sign-in to a Machine another person holds is
   // ordinary use (owner ruling 2026-11-23): no prompt and no refusal for

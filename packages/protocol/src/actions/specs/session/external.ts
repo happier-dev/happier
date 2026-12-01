@@ -674,6 +674,7 @@ function createExternalSessionActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'sessions.external.transcript.readAfter', executionPlacement: 'session', approval: {result: 'required'},
+    originalExecution: { sessionReceiver: 'linked_source_machine' },
     title: 'Read external session transcript after cursor',
     description: 'Read bounded transcript deltas after a cursor for an external provider session.',
     safety: 'safe',

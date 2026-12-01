@@ -110,6 +110,8 @@ export type ExternalActionDaemonDispatcher = (
         actionId: ExternalActionActionIdV1;
         envelope: ExternalActionRequestEnvelope;
         principal: ExternalActionServerPrincipalV1;
+        /** The Account front door's receiver hint for a linked Session. */
+        linkedSessionMachineId?: string;
         managedContinuation?: ExternalActionExecutionAuthorizationBindingV1['managedContinuation'];
         sessionActionSource?: ExternalActionExecutionAuthorizationBindingV1['sessionActionSource'];
         workflowAdmission?: WorkflowExternalActionAdmission;
@@ -696,6 +698,9 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         let sessionId: string | undefined;
         if (target.kind === "machine") {
             machineId = target.machineId;
+        } else if (request.linkedSessionMachineId) {
+            sessionId = target.sessionId;
+            machineId = request.linkedSessionMachineId;
         } else {
             sessionId = target.sessionId;
             const resolved = await runDispatchPhase('session_machine_resolution', undefined, () => (

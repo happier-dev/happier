@@ -204,6 +204,19 @@ it('identifies a conflicting Session selector without disclosing either target',
       details: { phase: 'target_session_selection' } } });
 });
 
+it('preserves selected Session placement and rejects a conflicting authored transcript Machine', () => {
+  const actionId = 'sessions.external.transcript.readAfter';
+  const rawInput = { machineId: 'source', agentId: 'codex', remoteSessionId: 'record',
+    source: { kind: 'codexHome', home: 'user' }, cursor: 'last-seen' };
+  const target = { kind: 'session' as const, sessionId: 'linked-session' };
+  expect(reconcileExternalActionTarget({ actionId, rawInput, target: undefined,
+    currentMachineId: '', selectedSessionId: target.sessionId }))
+    .toMatchObject({ kind: 'ready', target, context: { defaultSessionId: target.sessionId } });
+  expect(reconcileExternalActionTarget({ actionId, rawInput, target, currentMachineId: 'other' }))
+    .toMatchObject({ kind: 'rejected', execution: { errorCode: 'target_not_local',
+      details: { phase: 'target_machine_locality' } } });
+});
+
 it('binds plugin installation to its semantic Machine at caller selection and actual daemon ingress', () => {
   const install = { actionId: 'plugins.install' as const,
     rawInput: { machineId: 'selected-machine', source: { kind: 'marketplace' as const,

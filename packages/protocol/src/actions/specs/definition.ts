@@ -448,6 +448,8 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
     nativePurpose: z.optional(z.enum(['quota_read', 'session_board_write', 'pending_reset_start', 'machine_npm_profile_acquisition'])),
     /** Origin hosts that delegate admission to the receiving daemon. Never serialized. */
     daemonIngressSurfaces: z.optional(z.readonly(z.array(z.enum(['cli', 'ui'])))),
+    /** The native source stays on the owner's installed Machine without a live Session publisher. */
+    sessionReceiver: z.optional(z.literal('linked_source_machine')),
     /**
      * The signed Action is its requester's own Session, Project or server work on the receiving Machine.
      * Home admits it with Use (owner ruling 2026-11-23 ~15:10Z) instead of its private raw route's policy;

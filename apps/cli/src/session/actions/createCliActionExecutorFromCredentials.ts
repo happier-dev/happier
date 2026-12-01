@@ -2243,7 +2243,11 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         if (spec.inputSchema.safeParse(withDefault).success) admittedInput = withDefault;
       }
       const reconciliation = reconcileExternalActionTarget({ actionId: spec.id, rawInput: admittedInput,
-        target: context.externalActionTarget, currentMachineId: params.machineId ?? '', context });
+        target: context.externalActionTarget, currentMachineId: params.machineId ?? '', context,
+        ...(originalCliCaller && sessionPlaced && sessionDefault ? { selectedSessionId: sessionDefault } : {}) });
+      if (originalCliCaller && sessionPlaced && context.externalActionTarget?.kind === 'session'
+        && reconciliation.kind === 'rejected') return { context,
+          invocation: createOneShotPatInvocation(async () => reconciliation.execution) };
       const sessionTarget = sessionPlaced && reconciliation.kind === 'ready' && reconciliation.target?.kind === 'session'
         ? reconciliation.target.sessionId : null;
       if (sessionTarget && originalCliCaller && !machineAdmissionTransport
@@ -2309,7 +2313,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           // The resolved id must also reach receiver reconciliation and the
           // Action owner; routing a prefix while retaining it as an operand
           // would disagree with the exact Session target at the destination.
-          if (readRecord(admittedInput)?.sessionId === sessionTarget) {
+          if (transport.sessionId !== sessionTarget && readRecord(admittedInput)?.sessionId === sessionTarget) {
             admittedInput = { ...readRecord(admittedInput), sessionId: transport.sessionId };
           }
         }
@@ -2406,9 +2410,11 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           ?? (workspaceMachineId ? { kind: 'machine' as const, machineId: workspaceMachineId } : undefined);
         if (sessionDispatch) {
           // Message input uses its live publisher or the Machine enqueue/resume
-          // path. Other Session Actions enter the owning Machine's executor.
-          target = actionId === 'session.message.send' ? resolveProtectedSessionInputActionTarget(sessionDispatch)
-            : { kind: 'machine', machineId: sessionDispatch.machineId };
+          // path. Placement-only Actions keep their exact Session in the envelope.
+          target = reconciliation.kind === 'ready' && reconciliation.sessionPlacementFromTarget
+            ? { kind: 'session', sessionId: sessionDispatch.sessionId }
+            : actionId === 'session.message.send' ? resolveProtectedSessionInputActionTarget(sessionDispatch)
+              : { kind: 'machine', machineId: sessionDispatch.machineId };
         }
         if (originalMachineSetup?.success) {
           if (target && (target.kind !== 'machine' || target.machineId !== originalMachineSetup.data.machineId)) return { context: originalContext,
@@ -2435,8 +2441,10 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           if (sessionDispatch && target?.kind === 'session') {
             try {
               return await dispatchOriginalAccountAction({ actionId: parsedActionId.data,
-                input: { ...readRecord(admittedInput), sessionId: sessionDispatch.sessionId },
+                input: admittedInput,
                 requestId: context.actionRequestId ?? randomUUID(), target, credentials,
+                ...(ordinary && spec.originalExecution?.sessionReceiver === 'linked_source_machine'
+                  ? { sessionMachineId: sessionDispatch.machineId } : {}),
                 serverHttpBaseUrl: resolveActionServerApiUrl(), serverIdentityId: context.serverIdentityId,
                 ...(originalContext.authority ? { authority: originalContext.authority } : {}),
                 ...(signal ? { signal } : {}) });

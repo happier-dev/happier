@@ -1232,7 +1232,21 @@ export function registerExternalActionRoutes(
                 principal = installedPrincipal === 'access_removed' ? null : installedPrincipal;
             }
             if (!principal) return sendExternalActionCredentialScopeRefusal(reply, request, refusal);
-            const envelope = wrapped.success && (admittedRoot || continuation || wrapped.data.sessionActionOrigin || wrapped.data.workflowActionOrigin)
+            // The Account supplies the receiver separately from the exact Session
+            // target and sealed input. Origin and continuation packets keep their own admission.
+            let linkedSessionMachineId: string | undefined;
+            if (wrapped.success && Object.keys(wrapped.data).length === 3
+                && wrapped.data.envelope.target?.kind === 'session'
+                && !wrapped.data.envelope.pluginInvocation && !wrapped.data.envelope.handoffAdmission
+                && 'authentication' in principal && principal.authentication.kind === 'account'
+                && principal.authority === 'present_user') {
+                const signedRootAction = SignedRootActionIdSchema.safeParse(actionId.data);
+                if (signedRootAction.success
+                    && getActionSpec(signedRootAction.data).originalExecution?.sessionReceiver === 'linked_source_machine') {
+                    linkedSessionMachineId = wrapped.data.machineId;
+                }
+            }
+            const envelope = wrapped.success && (linkedSessionMachineId || admittedRoot || continuation || wrapped.data.sessionActionOrigin || wrapped.data.workflowActionOrigin)
                 ? wrapped.data.envelope
                 : rawEnvelope?.success ? rawEnvelope.data : null;
             if (!envelope) {
@@ -1287,6 +1301,7 @@ export function registerExternalActionRoutes(
                 actionId: actionId.data,
                 envelope: envelope,
                 principal,
+                ...(linkedSessionMachineId ? { linkedSessionMachineId } : {}),
                 ...(workflowAdmission ? { workflowAdmission } : {}),
                 ...(admittedRoot ? { executionAuthorization: admittedRoot.authorization,
                     admittedMachine: admittedRoot.machineAdmission,
