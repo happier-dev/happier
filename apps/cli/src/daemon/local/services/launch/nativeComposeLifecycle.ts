@@ -19,6 +19,7 @@ import type { NativeComposeConfigurationMatcher } from './nativeComposeConfigura
 import { createHash } from 'node:crypto';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { authorizePluginExecLaunchForHost, type HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocation/services/exec';
 import { createProviderRedactionLease, type ProviderRedactionLease } from '@/providers/spawn/redaction';
@@ -312,30 +313,88 @@ function nativeBytes(value: unknown): number | null {
     return Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : null;
 }
 
-function nativeAccounting(stdout: string, containers: readonly ProjectNativeContainerObservation[]): ProjectNativeAccountingResult {
-    const ids = containers.map(row => row.id);
-    const restarts = new Map(containers.map(row => [row.id, row.restartCount ?? null]));
-    const samples = new Map<string, Extract<ProjectNativeAccountingResult, { kind: 'sample' }>['samples'][number]>();
+type NativeComposeUsage = Omit<Extract<ProjectNativeAccountingResult, { kind: 'sample' }>['samples'][number], 'restartCount'>;
+
+function nativeAccounting(stdout: string, ids: ReadonlySet<string>): ReadonlyMap<string, NativeComposeUsage> | undefined {
+    const samples = new Map<string, NativeComposeUsage>();
     try {
         for (const line of stdout.split('\n').filter(line => line.trim())) {
             const row: unknown = JSON.parse(line);
-            if (!record(row) || typeof row.ID !== 'string' || !ids.includes(row.ID) || samples.has(row.ID)) {
-                return { kind: 'unavailable', reason: 'unavailable' };
+            if (!record(row) || typeof row.ID !== 'string' || !ids.has(row.ID) || samples.has(row.ID)) {
+                return undefined;
             }
             const cpu = typeof row.CPUPerc === 'string' && /^\d+(?:\.\d+)?%$/u.test(row.CPUPerc) ? Number(row.CPUPerc.slice(0, -1)) : null;
             samples.set(row.ID, { nativeResourceId: row.ID, cpuPercent: cpu !== null && Number.isFinite(cpu) ? cpu : null,
                 memoryBytes: nativeBytes(typeof row.MemUsage === 'string' ? row.MemUsage.split('/')[0] : null),
                 networkReceivedBytes: nativeBytes(typeof row.NetIO === 'string' ? row.NetIO.split('/')[0] : null),
-                networkSentBytes: nativeBytes(typeof row.NetIO === 'string' ? row.NetIO.split('/')[1] : null),
-                restartCount: restarts.get(row.ID) ?? null });
+                networkSentBytes: nativeBytes(typeof row.NetIO === 'string' ? row.NetIO.split('/')[1] : null) });
         }
     } catch (error) {
         logger.warnLocalFile('[Native Compose] Accounting parse failed', projectActionFailureCauseV1(error, 'native_compose.accounting.parse', { allowUnknownErrorCode: false }));
-        return { kind: 'unavailable', reason: 'unavailable' };
+        return undefined;
     }
-    // Docker omits stopped containers. Absence is unknown usage, never zero.
-    return { kind: 'sample', samples: ids.map(id => samples.get(id) ?? { nativeResourceId: id, cpuPercent: null, memoryBytes: null,
-        networkReceivedBytes: null, networkSentBytes: null, restartCount: restarts.get(id) ?? null }) };
+    return samples;
+}
+
+export type NativeComposeAccountingCapture = Readonly<{
+    engineId: string | undefined;
+    launch: Readonly<{ command: string; cwd: string; env: HostAuthorizedPluginExecLaunch['env'] }>;
+    prefix: readonly string[];
+    io: NativeComposeObservationIo;
+    containers: readonly ProjectNativeContainerObservation[];
+    assertCurrent?(): Promise<void>;
+    finish(samples: ReadonlyMap<string, NativeComposeUsage> | undefined):
+        ProjectNativeAccountingResult | Promise<ProjectNativeAccountingResult>;
+}>;
+
+const unavailableNativeAccounting = { kind: 'unavailable', reason: 'unavailable' } as const;
+
+async function sampleNativeComposeAccounting(capture: NativeComposeAccountingCapture,
+    containers: readonly ProjectNativeContainerObservation[], signal: AbortSignal) {
+    signal.throwIfAborted();
+    try {
+        const { command, cwd, env } = capture.launch;
+        const ids = containers.map(row => row.id).sort();
+        const output = await capture.io.run({ command, cwd,
+            env: Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
+            args: [...capture.prefix, 'stats', '--no-stream', '--no-trunc', '--format', '{{json .}}', ...ids], signal });
+        signal.throwIfAborted();
+        return output.exitCode === 0 ? nativeAccounting(output.stdout, new Set(ids)) : null;
+    } catch (error) {
+        // Unsettled probe custody is not an ordinary missing observation.
+        if (error !== null && typeof error === 'object' && 'code' in error
+            && error.code === 'plugin_exec_termination_incomplete') throw error;
+        signal.throwIfAborted();
+        logger.warnLocalFile('[Native Compose] Accounting read failed', projectActionFailureCauseV1(error, 'native_compose.accounting', { allowUnknownErrorCode: false }));
+        return undefined;
+    }
+}
+
+/** One history read may borrow compatible retained transports for its admitted services. */
+export function readNativeComposeAccountingBatches(captures: readonly NativeComposeAccountingCapture[], signal: AbortSignal) {
+    const groups: Array<[NativeComposeAccountingCapture, ...NativeComposeAccountingCapture[]]> = [];
+    for (const capture of captures) {
+        const group = groups.find(([first]) => first.engineId !== undefined && first.engineId === capture.engineId
+            && first.io === capture.io && isDeepStrictEqual(first.launch, capture.launch)
+            && isDeepStrictEqual(first.prefix, capture.prefix));
+        if (group) group.push(capture);
+        else groups.push([capture]);
+    }
+    return new Map(groups.flatMap(group => {
+        const [first] = group;
+        const containers = [...new Map(group.flatMap(capture => capture.containers.map(row => [row.id, row] as const))).values()];
+        const result = sampleNativeComposeAccounting(first, containers, signal);
+        return group.map(capture => [capture, result.then(async sample => {
+            // Docker exits before rendering any rows when one requested ID
+            // fails. Recover the other services' observations independently.
+            if (sample === null && group.length > 1) {
+                if (capture === first) logger.warnLocalFile('[Native Compose] Batched accounting unavailable; reading admitted services independently');
+                await capture.assertCurrent?.();
+                sample = await sampleNativeComposeAccounting(capture, capture.containers, signal);
+            }
+            return capture.finish(sample ?? undefined);
+        })] as const);
+    }));
 }
 
 /** Docker 29.9 inspect arrays retain immutable IDs even after the Compose YAML is removed. */
@@ -495,34 +554,37 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
         stageOutput?.assertWritten();
         return output;
     };
-    const accounting = createManagedServiceAccountingRead(async (signal): Promise<ProjectNativeAccountingResult> => {
+    const captureAccounting = (): NativeComposeAccountingCapture | null => {
         const { accounting: previousAccounting, ...facts } = runtimeFacts;
         const startedAtMs = previousAccounting?.startedAtMs;
         runtimeFacts = startedAtMs === undefined ? facts : { ...facts, accounting: { startedAtMs } };
-        const selected = nativeContainers?.filter(row => row.service === target).map(row => row.id).sort();
-        if (!selected?.length) return { kind: 'unavailable', reason: 'unavailable' };
-        try {
-            const result = await run(['stats', '--no-stream', '--no-trunc', '--format', '{{json .}}', ...selected], signal);
-            signal.throwIfAborted();
+        const selected = nativeContainers?.filter(row => row.service === target).sort((a, b) => a.id.localeCompare(b.id));
+        if (!selected?.length || !launch?.cwd || cleared) return null;
+        const capturedLaunch = launch;
+        const { command, cwd, env } = launch;
+        return { engineId, launch: { command, cwd, env }, prefix, io: input.io, containers: selected, finish(samples) {
             const current = nativeContainers?.filter(row => row.service === target).sort((a, b) => a.id.localeCompare(b.id));
-            if (!current || JSON.stringify(current.map(row => row.id)) !== JSON.stringify(selected) || result.exitCode !== 0) {
-                return { kind: 'unavailable', reason: 'unavailable' };
+            if (cleared || launch !== capturedLaunch || !current || current.length !== selected.length
+                || current.some((row, index) => row.id !== selected[index]!.id)) {
+                return unavailableNativeAccounting;
             }
-            const sampled = nativeAccounting(result.stdout, current);
-            if (sampled.kind === 'sample' && sampled.samples.length && sampled.samples.every(sample => sample.memoryBytes !== null)) {
+            if (!samples) return unavailableNativeAccounting;
+            // Docker omits stopped containers. Absence is unknown usage.
+            const sampled = { kind: 'sample' as const, samples: current.map(row => ({
+                ...(samples.get(row.id) ?? { nativeResourceId: row.id, cpuPercent: null, memoryBytes: null,
+                    networkReceivedBytes: null, networkSentBytes: null }),
+                restartCount: row.restartCount ?? null,
+            })) };
+            if (sampled.samples.length && sampled.samples.every(sample => sample.memoryBytes !== null)) {
                 runtimeFacts = { ...runtimeFacts, accounting: { ...runtimeFacts.accounting,
                     memoryBytes: sampled.samples.reduce((total, sample) => total + sample.memoryBytes!, 0) } };
             }
             return sampled;
-        } catch (error) {
-            // Unsettled probe custody belongs to the native IO owner;
-            // it is not an ordinary missing accounting observation.
-            if (error !== null && typeof error === 'object' && 'code' in error
-                && error.code === 'plugin_exec_termination_incomplete') throw error;
-            signal.throwIfAborted();
-            logger.warnLocalFile('[Native Compose] Accounting read failed', projectActionFailureCauseV1(error, 'native_compose.accounting', { allowUnknownErrorCode: false }));
-            return { kind: 'unavailable', reason: 'unavailable' };
-        }
+        } };
+    };
+    const accounting = createManagedServiceAccountingRead(async (signal): Promise<ProjectNativeAccountingResult> => {
+        const capture = captureAccounting();
+        return capture ? await readNativeComposeAccountingBatches([capture], signal).get(capture)! : unavailableNativeAccounting;
     });
     const read = async (signal?: AbortSignal) => {
         const listed = await run(['ps', '--all', '--no-trunc', '--filter', `label=com.docker.compose.project=${project}`,
@@ -668,6 +730,7 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
             ];
         },
         runtimeFacts: () => runtimeFacts,
+        captureAccounting,
         readAccounting: options => accounting.read(options),
         async observe(listener, options) {
             if (!launch?.cwd) throw new Error('native_service_admission_required');

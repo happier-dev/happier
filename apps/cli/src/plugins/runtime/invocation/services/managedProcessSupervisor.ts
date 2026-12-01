@@ -219,6 +219,7 @@ export type ProjectBuiltinNativeLifecycle = Readonly<{
     runtimeFacts?(): ProjectNativeRuntimeFacts;
     /** One requested native batch; these metrics are not host process totals. */
     readAccounting?(options?: Readonly<{ signal?: AbortSignal }>): Promise<ProjectNativeAccountingResult>;
+    captureAccounting?(): import('@/daemon/local/services/launch/nativeComposeLifecycle').NativeComposeAccountingCapture | null;
     redactedValues?: readonly string[];
 }>;
 

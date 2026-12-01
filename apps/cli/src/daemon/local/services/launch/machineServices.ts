@@ -11,6 +11,7 @@ import { MachineServiceWatchV1Schema, MachineServiceWatchesFieldV1, getMachineSe
 import type { MachineMetadataFieldPortV1, MachineMetadataFieldReadV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { ProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
+import type { ProjectNativeAccountingResult } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import type { MachineManagedServiceHandle } from '@/plugins/runtime/invocation/services/machineManagedServices';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
@@ -333,10 +334,16 @@ export function createMachineServicesRuntime(input: Readonly<{
         }
         return { kind: 'snapshot', candidates, failures };
     }
-    async function accounting(handle: ServiceHandle, signal?: AbortSignal): Promise<MachineServiceAccountingV1> {
+    const accountingFailure = (error: unknown, signal?: AbortSignal) => {
+        preserveUnconfirmedNativeProcess(error);
+        if (!signal?.aborted) logger.warnLocalFile('[Machine service] Accounting failed', projectActionFailureCauseV1(error, 'machine_service.accounting', { allowUnknownErrorCode: false }));
+        return unavailable(signal?.aborted ? 'cancelled' : 'unavailable');
+    };
+    async function accounting(handle: ServiceHandle, signal?: AbortSignal,
+        nativeSample?: Promise<ProjectNativeAccountingResult>): Promise<MachineServiceAccountingV1> {
         if (!handle.readAccounting) return unavailable('unsupported');
         try {
-            const result = await handle.readAccounting(signal ? { signal } : undefined);
+            const result = await (nativeSample ?? handle.readAccounting(signal ? { signal } : undefined));
             if (result.kind !== 'sample') return unavailable(result.kind === 'unsupported' ? 'unsupported' : result.kind === 'cancelled' ? 'cancelled' : 'unavailable');
             const samples = result.samples.map(sample => {
                 if ('instance' in sample) {
@@ -349,9 +356,7 @@ export function createMachineServicesRuntime(input: Readonly<{
             });
             return MachineServiceAccountingV1Schema.parse({ kind: 'sample', samples });
         } catch (error) {
-            preserveUnconfirmedNativeProcess(error);
-            if (!signal?.aborted) logger.warnLocalFile('[Machine service] Accounting failed', projectActionFailureCauseV1(error, 'machine_service.accounting', { allowUnknownErrorCode: false }));
-            return unavailable(signal?.aborted ? 'cancelled' : 'unavailable');
+            return accountingFailure(error, signal);
         }
     }
     async function execute(request: Invocation): Promise<MachineServiceActionOutput | ActionExecuteFailure> {
@@ -585,9 +590,18 @@ export function createMachineServicesRuntime(input: Readonly<{
             });
             const matches = await selectServerProfileHomeIdentityMatches(candidates.map(candidate => candidate.serverId), target.serverId);
             const projects = candidates.filter(candidate => matches.has(candidate.serverId)).map(candidate => candidate.handle);
-            const handles: ServiceHandle[] = [...projects, ...owner.listMachineServices().filter(exact)];
-            return await Promise.all(handles.filter(handle => handle.isCurrent() && !handle.retirementSignal.aborted).map(async handle => {
-                const result = await accounting(handle, lifetime.signal);
+            const handles: ServiceHandle[] = [...projects, ...owner.listMachineServices().filter(exact)]
+                .filter(handle => handle.isCurrent() && !handle.retirementSignal.aborted);
+            const signal = lifetime.signal;
+            const prepared = await Promise.allSettled(handles.map(handle => 'captureAccounting' in handle
+                ? handle.captureAccounting?.(signal) : undefined));
+            const captures = prepared.flatMap(entry => entry.status === 'fulfilled' && entry.value ? [entry.value] : []);
+            const batches = captures.length ? (await import('./nativeComposeLifecycle')).readNativeComposeAccountingBatches(captures, signal) : undefined;
+            return await Promise.all(handles.map(async (handle, index) => {
+                const entry = prepared[index]!;
+                const result = entry.status === 'rejected' ? accountingFailure(entry.reason, signal)
+                    : entry.value === null ? unavailable('unavailable')
+                    : await accounting(handle, signal, entry.value ? batches?.get(entry.value) : undefined);
                 const samples = result.kind === 'sample' ? result.samples : [];
                 const sumKnown = (values: readonly (number | null)[]) => values.length && values.every(value => value !== null)
                     ? values.reduce<number>((sum, value) => sum + (value ?? 0), 0) : null;

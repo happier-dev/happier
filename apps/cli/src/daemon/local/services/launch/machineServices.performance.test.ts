@@ -21,6 +21,7 @@ import { createLinuxMachineVitalsReader } from '@/daemon/vitals/readers/linux';
 import { registerDaemonMachineVitalsRpcHandlers } from '@/rpc/handlers/daemonMachineVitals';
 import type { RpcHandlerMap, RpcHandlerContext } from '@/api/rpc/types';
 import { createMachineServicesRuntime } from './machineServices';
+import { createNativeComposeLifecycle } from './nativeComposeLifecycle';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
@@ -48,11 +49,13 @@ describe('Machine Services exact demand cost', () => {
         const readSettings = vi.spyOn(persistence, 'readSettings').mockResolvedValue({ ...savedSettings, servers: {
             local: profile('local', target.serverId), foreign: profile('foreign', 'srv_accounting_foreign'),
         } });
-        const accounted: string[] = [];
+        const statsCommands: string[][] = [];
+        let failedContainer: string | undefined;
+        const handles: Array<Awaited<ReturnType<typeof fixture.registry.projectManagedServices.superviseProject>>> = [];
         try {
             expect(await runtime.sampleUsage()).toEqual([]);
             expect(readSettings).toHaveBeenCalledTimes(0);
-            const services = ['web', 'worker', 'foreign'];
+            const services = ['web', 'worker', 'other-context', 'foreign'];
             const document = `services:\n${services.map(service => `  ${service}:\n    image: example/web\n`).join('')}`;
             const materializer = createDeploymentSourceMaterializationPort({ registry: createScmBackendRegistry([]), async admit() {
                 return { environmentId: 'environment', environmentInstanceId: 'instance', deploymentId: 'deployment',
@@ -63,29 +66,55 @@ describe('Machine Services exact demand cost', () => {
             } });
             const release = await materializer.materialize({ environmentId: 'environment', deploymentId: 'deployment' });
             await release.commit();
-            for (const composeService of services) {
-                await fixture.registry.projectManagedServices.superviseProject({ kind: 'environment',
+            const nativeIds = services.map((_, index) => String(index + 1).repeat(64));
+            const projectName = 'minute-accounting';
+            const args = ['compose', '--project-name', projectName, '--file', join(release.rootPath, 'compose.yaml')];
+            const io = {
+                async events() { return { async dispose() {} }; },
+                async run(request: Readonly<{ args: readonly string[] }>) {
+                    if (request.args[0] === 'stats') {
+                        const ids = request.args.slice(5);
+                        statsCommands.push([...ids]);
+                        if (failedContainer && ids.includes(failedContainer)) return { exitCode: 1, stdout: '' };
+                        return { exitCode: 0, stdout: ids.map(id =>
+                            JSON.stringify({ ID: id, CPUPerc: '25%', MemUsage: '256B / 1GiB' })).join('\n') };
+                    }
+                    return { exitCode: 0, stdout: JSON.stringify(request.args.slice(3).map(id => ({
+                        Id: id, Config: { Labels: { 'com.docker.compose.project': projectName,
+                            'com.docker.compose.service': services[nativeIds.indexOf(id)] } },
+                        State: { Status: 'running' }, NetworkSettings: { Ports: {} },
+                    }))) };
+                },
+            };
+            for (const [index, composeService] of services.entries()) {
+                const capture = createNativeComposeLifecycle({ args, engineId: 'minute-accounting', io,
+                    environment: { composeService, containerIds: [nativeIds[index]] } });
+                capture.bindLaunch({ command: '/docker', args, cwd: release.rootPath,
+                    env: composeService === 'other-context' ? { DOCKER_CONTEXT: 'other' } : {}, release() {} });
+                handles.push(await fixture.registry.projectManagedServices.superviseProject({ kind: 'environment',
                     serverId: composeService === 'foreign' ? 'foreign' : 'local',
                     machineId: target.machineId,
                     environmentId: release.environmentId, environmentInstanceId: release.environmentInstanceId,
                     deploymentId: release.deploymentId, release, composeService, serviceId: `instance/${composeService}`,
                     specIdentity: composeService, isCurrent: () => true, releaseObservation: async () => {}, nativeEffects: { keys: [] },
-                    processSpec: { mode: { kind: 'native', observationOnly: true, builtinLifecycle: {
-                        async inspect() { return { phase: 'running', readiness: 'not_reported', endpoint: null }; },
-                        async readAccounting() { accounted.push(composeService); return { kind: 'sample', samples: [
-                            { nativeResourceId: composeService, cpuPercent: 25, memoryBytes: 256 },
-                        ] }; },
-                        async stop() { throw new Error('Accounting cannot stop native work'); },
-                    } } },
-                });
+                    processSpec: { mode: { kind: 'native', observationOnly: true, builtinLifecycle: capture.lifecycle } },
+                }));
             }
             readSettings.mockClear();
-            expect(await runtime.sampleUsage()).toEqual(['web', 'worker'].map(service =>
+            expect(await runtime.sampleUsage()).toEqual(['web', 'worker', 'other-context'].map(service =>
                 ({ serviceId: `instance/${service}`, cpuPercent: 25, memoryBytes: 256 })));
-            expect(accounted).toEqual(['web', 'worker']);
+            expect(statsCommands).toEqual([nativeIds.slice(0, 2), [nativeIds[2]]]);
             expect(readSettings).toHaveBeenCalledTimes(1);
+            failedContainer = nativeIds[1];
+            expect(await runtime.sampleUsage()).toEqual([
+                { serviceId: 'instance/web', cpuPercent: 25, memoryBytes: 256 },
+                { serviceId: 'instance/worker', cpuPercent: null, memoryBytes: null },
+                { serviceId: 'instance/other-context', cpuPercent: 25, memoryBytes: 256 },
+            ]);
         } finally {
-            readSettings.mockRestore(); await runtime.dispose(); await fixture.dispose();
+            readSettings.mockRestore();
+            for (const handle of handles) await handle.dispose();
+            await runtime.dispose(); await fixture.dispose();
         }
     });
 

@@ -244,6 +244,7 @@ export type ProjectManagedServiceHandle = ManagedServiceHandle & ProjectManagedS
     readLogs?(options?: ManagedServiceNativeLogReadOptionsForHost): Promise<ManagedServiceNativeLogResultV1>;
     watchLogs?: NonNullable<ManagedServiceProcessHandle['watchNativeLogs']>;
     readAccounting?: ProjectBuiltinNativeLifecycle['readAccounting'];
+    captureAccounting?(signal: AbortSignal): Promise<ReturnType<NonNullable<ProjectBuiltinNativeLifecycle['captureAccounting']>>>;
     /** Incumbent capture only; this read never inspects the engine or opens custody. */
     readNativeContainers?: ProjectBuiltinNativeLifecycle['nativeContainers'];
     readNativeDocker?: ProjectBuiltinNativeLifecycle['nativeDocker'];
@@ -4780,6 +4781,11 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 ? { ...snapshot, ...retainManagedServiceDiagnostic(snapshot, { code: dependencyFailure.errorCode,
                     severity: 'error', message: 'A retained service reference is unavailable. Retry or redeploy the Environment.' }) }
                 : snapshot;
+            const assertAccountingCurrent = async (signal?: AbortSignal) => {
+                assertCurrent(); signal?.throwIfAborted();
+                if (witness.kind === 'environment') await witness.release.assertCurrent();
+                signal?.throwIfAborted(); assertCurrent();
+            };
             const handle = Object.freeze({
                 ...wrapped,
                 ...witness,
@@ -4821,15 +4827,25 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 } : {}),
                 ...(request.processSpec.mode.kind === 'native' && request.processSpec.mode.builtinLifecycle?.readAccounting ? {
                     async readAccounting(options?: Readonly<{ signal?: AbortSignal }>) {
-                        assertCurrent(); options?.signal?.throwIfAborted();
-                        if (witness.kind === 'environment') await witness.release.assertCurrent();
-                        assertCurrent();
+                        await assertAccountingCurrent(options?.signal);
                         const native = request.processSpec.mode;
                         if (native.kind !== 'native' || !native.builtinLifecycle?.readAccounting) return { kind: 'unavailable' as const, reason: 'unavailable' as const };
                         const result = await native.builtinLifecycle.readAccounting(options);
-                        if (witness.kind === 'environment') await witness.release.assertCurrent();
-                        options?.signal?.throwIfAborted(); assertCurrent();
+                        await assertAccountingCurrent(options?.signal);
                         return result;
+                    },
+                } : {}),
+                ...(request.processSpec.mode.kind === 'native' && request.processSpec.mode.builtinLifecycle?.captureAccounting ? {
+                    async captureAccounting(signal: AbortSignal) {
+                        await assertAccountingCurrent(signal);
+                        const native = request.processSpec.mode;
+                        const capture = native.kind === 'native' ? native.builtinLifecycle?.captureAccounting?.() : null;
+                        if (!capture) return null;
+                        return { ...capture, assertCurrent: () => assertAccountingCurrent(signal),
+                            async finish(samples: Parameters<typeof capture.finish>[0]) {
+                                await assertAccountingCurrent(signal);
+                                return capture.finish(samples);
+                            } };
                     },
                 } : {}),
                 ...(witness.kind === 'environment' && request.kind === 'environment' ? {
