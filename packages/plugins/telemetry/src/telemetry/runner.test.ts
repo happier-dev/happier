@@ -10,6 +10,66 @@ import { createCaptureSqliteFixture } from '../testing/sqlite.js';
 import { runTelemetryCollector, telemetryCollectorRunner } from './runner.js';
 
 describe('registered production collector runner', () => {
+    it('parks both unconfigured capture roles until an assignment is pushed', async () => {
+        const fixture = createCaptureSqliteFixture();
+        const owner = createCaptureBackgroundOwner();
+        const lifetime = new AbortController();
+        const findingCatalogReady = Promise.withResolvers<void>();
+        const subscribe = vi.fn(() => ({ dispose() {} }));
+        const execute = vi.fn(async (id: string, input: unknown) => {
+            if (id === 'automation.event.sources.list') return { kind: 'page', revision: '1', definitions: [], nextCursor: null };
+            if (id === 'automation.event.source.status.report') {
+                if (typeof input === 'object' && input && 'state' in input && input.state === 'current') findingCatalogReady.resolve();
+                return { ok: true };
+            }
+            throw new Error(`Unexpected fixture Action ${id}`);
+        });
+        const daemon: DaemonDatabaseService = { async database(_name, options) {
+            for (const migration of options.migrations ?? []) await migration.up(fixture.db);
+            return fixture.db;
+        } };
+        const readAssignments = vi.fn(async () => []);
+        const exposeEndpoint = vi.fn(() => () => {});
+        let pushAssignment: (() => Promise<void>) | undefined;
+        const findingsContext = {
+            plugin: { id: 'happier.telemetry', version: '1.0.0' },
+            materialization: { pluginId: 'happier.telemetry', machineId: 'collector', materializationId: 'installed' },
+            services: { events: { host: { subscribe } }, actions: { execute }, logger: { warn: vi.fn() } },
+        } as unknown as BackgroundServiceContext;
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+        const local = owner.run({ signal: lifetime.signal, services: { storage: { daemon },
+            events: findingsContext.services.events } });
+        const collector = runTelemetryCollector({ signal: lifetime.signal,
+            findings: { context: findingsContext, serverId: 'home', machineId: 'collector' },
+            services: { storage: { daemon }, deploymentTelemetry: {
+                readAssignments,
+                subscribeAssignmentsChanged(refresh) { pushAssignment = refresh; return () => { pushAssignment = undefined; }; },
+                exposeEndpoint,
+            } },
+        }, owner);
+        const settled = Promise.all([local, collector]);
+        try {
+            await Promise.race([findingCatalogReady.promise, settled]);
+            const startupQueries = fixture.statements.length;
+            const startupActions = execute.mock.calls.length;
+            expect(readAssignments).toHaveBeenCalledTimes(1);
+            expect(vi.getTimerCount()).toBe(0);
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(vi.getTimerCount()).toBe(0);
+            expect(readAssignments).toHaveBeenCalledTimes(1);
+            expect(fixture.statements).toHaveLength(startupQueries);
+            expect(execute).toHaveBeenCalledTimes(startupActions);
+            expect(exposeEndpoint).not.toHaveBeenCalled();
+
+            await pushAssignment!();
+            expect(readAssignments).toHaveBeenCalledTimes(2);
+        } finally {
+            lifetime.abort();
+            try { await settled; }
+            finally { vi.useRealTimers(); fixture.close(); }
+        }
+    });
+
     it.each(['machine', 'deployed-app', 'machine-with-unavailable-findings'] as const)('publishes the %s collector, joins shutdown and resumes assigned telemetry after role restart', async placement => {
         let deployedAppPort: number | undefined;
         if (placement === 'deployed-app') {
