@@ -26,6 +26,11 @@ export function doesArtifactInventoryViewMatchRow(view: ArtifactInventoryView, a
     return typeof artifact.kindHint === 'string' && PROMPT_LIBRARY_ARTIFACT_KINDS.includes(artifact.kindHint);
 }
 
+export type ArtifactInventoryReadWindow = Readonly<{
+    isSatisfied: (read: readonly DecryptedArtifact[]) => boolean;
+    readFirstPageLimit: () => number | undefined;
+}>;
+
 /** Omitted selects the full Account census; browser membership includes unknown ordinary kinds. */
 export type ArtifactInventorySelection = readonly string[] | 'browserListed' | 'inboxOpen'
     | Readonly<{ approvalSessionIds: readonly string[] }>

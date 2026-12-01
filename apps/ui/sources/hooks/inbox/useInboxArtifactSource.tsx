@@ -72,8 +72,13 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
         setRowsWanted(false);
     }, [exhausted, rowDemand]);
     const accountId = scope?.accountId;
-    const countWindow = React.useMemo(() => ({ window: (read: readonly DecryptedArtifact[]) =>
-        !rowsWantedNow.current && countInboxArtifactRows(read, accountId) > BADGE_COUNT_MAX }), [accountId]);
+    const countWindow = React.useMemo(() => ({
+        window: {
+            isSatisfied: (read: readonly DecryptedArtifact[]) =>
+                !rowsWantedNow.current && countInboxArtifactRows(read, accountId) > BADGE_COUNT_MAX,
+            readFirstPageLimit: () => rowsWantedNow.current ? undefined : BADGE_COUNT_MAX + 1,
+        },
+    }), [accountId]);
     const windowSatisfied = !rowsWanted && !exhausted && items.count > BADGE_COUNT_MAX;
     const inventory = useArtifactInventoryRead(!exhausted && !windowSatisfied, 'inboxOpen', countWindow);
     // The count reads header facts. Approval bodies are read only while a presenting consumer is mounted.

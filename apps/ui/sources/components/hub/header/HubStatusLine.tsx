@@ -22,7 +22,7 @@ export const HubStatusLine = React.memo(function HubStatusLine(props: Readonly<{
     inboxPresented?: boolean;
 }>) {
     const summary = useActivityOverviewSummary();
-    const inbox = useSharedInboxSummary();
+    const inbox = useSharedInboxSummary(true, { exactArtifactCounts: !props.inboxPresented });
     const router = useRouter();
     const openInbox = React.useCallback(() => router.push('/inbox'), [router]);
     return <HubStatusLineView working={summary.workingCount} inbox={inbox.count} inboxPresented={props.inboxPresented} onOpenInbox={openInbox} isDataReady={summary.isDataReady} home={props.home} />;

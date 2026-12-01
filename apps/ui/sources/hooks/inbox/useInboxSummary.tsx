@@ -4,6 +4,7 @@ import type { StoreApi } from 'zustand/vanilla';
 import { AccountNoticeInvestigationBoundary } from './AccountNoticeInvestigationProvider';
 
 import { useActivityOverviewSummary } from '@/activity/source/useActivityOverview';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useFriendsEnabled } from '@/hooks/server/useFriendsEnabled';
 import { useFriendsIdentityReadiness } from '@/hooks/server/useFriendsIdentityReadiness';
 import { useInboxActionOperationSummary } from '@/sync/domains/actionOperations/useActionOperations';
@@ -12,7 +13,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { countInboxDiscussionItems, countInboxItems, countInboxNeedsYou } from '@/components/inbox/inboxCounts';
 import { useInboxDiscussionAttention } from './useInboxDiscussionSource';
 import { InboxExecutionRunSourceBoundary, useInboxExecutionRunCount, useInboxExecutionRunNeedsYouCount } from './useInboxExecutionRunSource';
-import { InboxArtifactSourceBoundary, useInboxArtifactSource, useInboxArtifactOpenCount, useInboxArtifactNeedsYouCount } from './useInboxArtifactSource';
+import { InboxArtifactSourceBoundary, useInboxArtifactSource, useInboxArtifactOpenCount, useInboxArtifactNeedsYouCount, useInboxArtifactRowDemand } from './useInboxArtifactSource';
 
 import { useAutomationAttentionSource, useWorkflowAttentionSource, WorkflowAttentionSourceBoundary } from './useWorkflowAttentionSource';
 import { useManagedMachineDeletionAttention } from '@/activity/source/useManagedMachineDeletionSource';
@@ -147,7 +148,9 @@ export function InboxSummaryProvider(props: Readonly<{ children: React.ReactNode
 
 const subscribeNothing = () => () => {};
 
-export function useSharedInboxSummary(presented = true): InboxSummary {
+export function useSharedInboxSummary(presented = true, options?: Readonly<{ exactArtifactCounts: boolean }>): InboxSummary {
+    const layoutPresented = useLayoutPresentationActive();
+    useInboxArtifactRowDemand(presented && layoutPresented && options?.exactArtifactCounts === true);
     const store = React.useContext(InboxSummaryContext);
     if (!store) throw new Error('useSharedInboxSummary must be rendered under InboxSummaryProvider');
     const held = React.useRef(store.getState());

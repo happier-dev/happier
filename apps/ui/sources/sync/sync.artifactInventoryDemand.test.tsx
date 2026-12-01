@@ -439,7 +439,8 @@ describe('Sync mounted Artifact inventory demand', () => {
         try {
             await vi.waitFor(() => expect(summary.count).not.toBeNull());
             await fixture.settleInventory();
-            const cold = { pages: censusPages().length, headers: Object.keys(storage.getState().artifacts).length, count: summary.count };
+            const cold = { pages: censusPages().length, headers: Object.keys(storage.getState().artifacts).length,
+                requestedLimit: censusPages()[0]?.searchParams.get('limit'), count: summary.count };
             await act(async () => { openInbox(true); });
             await vi.waitFor(() => expect(model?.artifactSource.phase).toBe('current'));
             await fixture.settleInventory();
@@ -447,10 +448,32 @@ describe('Sync mounted Artifact inventory demand', () => {
             const opened = { pages: pages.length, firstPages: pages.filter(url => !url.searchParams.get('cursor')).length,
                 rows: (model as InboxModel | null)?.openApprovals.length, count: summary.count };
             console.log('INBOX3 badge census counts', JSON.stringify({ cold, opened }));
-            expect(cold.pages).toBe(1);
-            expect(cold.count).toBeGreaterThan(99);
+            expect(cold).toEqual({ pages: 1, headers: 100, requestedLimit: '100', count: 100 });
             expect(opened).toEqual({ pages: 5, firstPages: 2, rows: 1600, count: 1600 });
         } finally { await screen.unmount(); }
+    });
+
+    it('exhausts the shared Inbox inventory only for a presented consumer of exact counts', async () => {
+        const { storage } = await import('./domains/state/storage');
+        const { InboxSummaryProvider, useSharedInboxSummary } = await import('@/hooks/inbox/useInboxSummary');
+        const scope = storage.getState().profileScope!;
+        const request = ApprovalRequestV1Schema.parse({ v: 1, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent' }, requestedSurface: 'agent', actionId: 'session.list', actionArgs: {}, summary: 'Count' });
+        const header = buildApprovalRequestArtifactHeaderV1(request, { legacyServerId: scope.serverId });
+        const base = fixture.inventory[0]!;
+        fixture.inventory = Array.from({ length: 550 }, (_, index): Artifact => ({ ...base,
+            id: `11111111-1111-4111-8111-9${String(index).padStart(11, '0')}`, updatedAt: index,
+            kindHint: APPROVAL_ARTIFACT_KINDS_V1.builtIn, ...deriveApprovalArtifactQueryHintsV1(header),
+            header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body: JSON.stringify(request) }) }));
+        const hook = await renderHook(({ presented }) => useSharedInboxSummary(presented, { exactArtifactCounts: true }), {
+            initialProps: { presented: false }, wrapper: InboxSummaryProvider,
+        });
+        try {
+            await vi.waitFor(() => expect(Object.keys(storage.getState().artifacts)).toHaveLength(100));
+            await hook.rerender({ presented: true });
+            await vi.waitFor(() => expect(hook.getCurrent().count).toBe(550));
+            expect(fixture.bodyReads).toEqual([]);
+        } finally { await hook.unmount(); }
     });
 
     it('keeps one Inbox census when its row consumer remounts while the census is unfinished', async () => {

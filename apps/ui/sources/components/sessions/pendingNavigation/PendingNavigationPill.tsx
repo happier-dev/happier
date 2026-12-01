@@ -48,7 +48,10 @@ export const PendingNavigationPill = React.memo(function PendingNavigationPill(p
 function PendingNavigationPillContent(props: PendingNavigationPillProps) {
     // Behind another tab the pill shows nothing the person can see: its pending projection parks until shown.
     const presented = useLayoutPresentationActive();
-    const summary = useSharedInboxSummary(presented);
+    const phoneDevice = useDeviceType() === 'phone';
+    const showsCount = props.address !== null && props.presentation !== 'composer'
+        && (props.presentation !== 'header' || !phoneDevice);
+    const summary = useSharedInboxSummary(presented, { exactArtifactCounts: showsCount });
     const currentNeedsYou = useInboxSessionNeedsYou(props.address, presented);
     const count = Math.max(0, (summary.needsYouCount ?? 0) - (currentNeedsYou ? 1 : 0));
     const serverId = props.address?.serverId;
@@ -56,7 +59,6 @@ function PendingNavigationPillContent(props: PendingNavigationPillProps) {
     const answerToken = useSessionPendingAnswerToken(props.address);
     const landing = usePendingNavigationLanding(props.address);
     const shortcut = useKeyboardShortcutLabel('session.pending.next');
-    const phoneDevice = useDeviceType() === 'phone';
     // A tight session header keeps the title readable: the pill says only its count there.
     const compactHeader = useDetailsTabHeaderActionsCompact() && props.presentation === 'header';
     const onPress = React.useCallback(() => {

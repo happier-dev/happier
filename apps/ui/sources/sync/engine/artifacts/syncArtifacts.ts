@@ -792,6 +792,7 @@ export async function fetchAndApplyArtifactsList(params: {
      * certifying membership or retiring absent rows, and the read resolves `'windowed'`.
      */
     windowSatisfied?: (read: readonly DecryptedArtifact[]) => boolean;
+    readFirstPageLimit?: () => number | undefined;
 }): Promise<'windowed' | void> {
     const { credentials, encryption, artifactDataKeys } = params;
     const applyArtifacts: typeof params.applyArtifacts = (artifacts, source) =>
@@ -936,7 +937,9 @@ export async function fetchAndApplyArtifactsList(params: {
                 readPage: async (options) => {
                     // A satisfied window also skips the legacy-membership walk.
                     if (!shouldContinue() || windowed) return { items: [] };
-                    const page = await fetchArtifactListPage(credentials, { ...options, request: params.request,
+                    const firstPageLimit = options?.cursor || options?.unclassified ? undefined : params.readFirstPageLimit?.();
+                    const limit = firstPageLimit ?? options?.limit;
+                    const page = await fetchArtifactListPage(credentials, { ...options, limit, request: params.request,
                         includeStoredSize: params.browserListed,
                         readTransport: params.readTransport, signal: params.signal, retry: 'none' });
                     if (!shouldContinue()) return { items: [] };
@@ -964,7 +967,8 @@ export async function fetchAndApplyArtifactsList(params: {
                     // Keep filtering at the canonical selector and publish without certifying
                     // completeness, retiring absent rows or advancing the warm checkpoint.
                     const last = page.items.at(-1);
-                    if (last && page.items.length === options?.limit) {
+                    const hasFullPage = last !== undefined && page.items.length === limit;
+                    if (hasFullPage) {
                         const admitted = selectArtifactHeaderPageV1({ items, options: selectionOptions,
                             encodeCursor: encodeArtifactListCursor }).items;
                         if (admitted.length > 0) applyArtifacts(admitted.map(item => item.artifact), 'partial');
@@ -980,7 +984,7 @@ export async function fetchAndApplyArtifactsList(params: {
                     return { items, ...(page.kindCoverage ? { kindCoverage: page.kindCoverage } : {}),
                         ...(page.hasUnclassified !== undefined ? { hasUnclassified: page.hasUnclassified } : {}),
                         ...(opened.some(artifact => !artifact?.isDecrypted) ? { coverage: 'partial' as const } : {}),
-                        ...(last && page.items.length === options?.limit
+                        ...(hasFullPage
                         ? { nextCursor: encodeArtifactListCursor({ artifactId: last.id, updatedAt: last.updatedAt }) } : {}) };
                 },
             });

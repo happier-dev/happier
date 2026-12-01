@@ -59,12 +59,11 @@ export type AttentionItem = Readonly<{
 }>;
 
 /**
- * What waits in the Inbox, as its own count: the rail badge's number, so approvals, runs, notices and
- * Sessions are all in it and Home never keeps a smaller census of its own. A count still being read
- * is left out rather than shown as nothing.
+ * Home displays the Inbox total, including approvals, runs, notices and Sessions. It shares the
+ * rail's census and lets it finish while the total is visible. An unfinished count stays hidden.
  */
 function useInboxNeedingAttention(): AttentionItem[] {
-    const { count } = useSharedInboxSummary();
+    const { count } = useSharedInboxSummary(true, { exactArtifactCounts: true });
     const router = useRouter();
     const { theme } = useUnistyles();
     return React.useMemo(() => count !== null && count > 0 ? [{

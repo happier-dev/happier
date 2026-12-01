@@ -569,7 +569,7 @@ import {
     type ArtifactViewRead,
 } from './engine/artifacts/syncArtifacts';
 import { runWithServerAccountScopeRequestGuard } from './runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
-import { artifactInventorySelectionOptions, doesArtifactInventorySelectionCover, isApprovalSessionInventorySelection, isApprovalStateInventorySelection, isArtifactInventoryLoaded, type ArtifactInventorySelection } from './domains/artifacts/artifactInventory';
+import { artifactInventorySelectionOptions, doesArtifactInventorySelectionCover, isApprovalSessionInventorySelection, isApprovalStateInventorySelection, isArtifactInventoryLoaded, type ArtifactInventoryReadWindow, type ArtifactInventorySelection } from './domains/artifacts/artifactInventory';
 import { selectArtifactInventoryRows } from './store/domains/artifactInventoryIndex';
 import { createThemeProfileArtifactAdapter } from '@/theme/profiles/themeProfileArtifactAdapter';
 import { createThemeProfileLibrary, createThemeProfileSourceAdapter, readThemeProfileCardRedo, retainThemeProfileCardRedo,
@@ -1597,7 +1597,7 @@ class Sync {
         selection?: ArtifactInventorySelection;
         includeProvenance: boolean;
         onSettled?: (outcome: 'success' | 'failed') => void;
-        window?: (read: readonly DecryptedArtifact[]) => boolean;
+        window?: ArtifactInventoryReadWindow;
     }>>();
     private artifactInventoryRefreshes: readonly Readonly<{
         controller: AbortController; selection: ArtifactInventorySelection | undefined;
@@ -9890,7 +9890,7 @@ class Sync {
         refreshOnAdmission?: boolean;
         onSettled?: (outcome: 'success' | 'failed') => void;
         /** This consumer needs only a leading window of its selection (see `fetchAndApplyArtifactsList`). */
-        window?: (read: readonly DecryptedArtifact[]) => boolean;
+        window?: ArtifactInventoryReadWindow;
     }>): () => void {
         if (Array.isArray(selection) && selection.length === 0) return () => {};
         // The store can publish this scope before restore finishes binding Sync.
@@ -9959,12 +9959,20 @@ class Sync {
     }
 
     /** A selection is read as a window only while every consumer it serves needs just a window. */
-    private readArtifactInventoryWindow(selection: ArtifactInventorySelection | undefined):
-        ((read: readonly DecryptedArtifact[]) => boolean) | undefined {
+    private readArtifactInventoryWindow(selection: ArtifactInventorySelection | undefined): ArtifactInventoryReadWindow | undefined {
         const served = this.readArtifactInventoryConsumers().filter(consumer => doesArtifactInventorySelectionCover(selection, consumer.selection));
         const windows = served.flatMap(consumer => consumer.window ? [consumer.window] : []);
         if (windows.length === 0 || windows.length !== served.length) return undefined;
-        return read => windows.every(window => window(read));
+        return {
+            isSatisfied: read => windows.every(window => window.isSatisfied(read)),
+            readFirstPageLimit: () => {
+                const limits = windows.flatMap(window => {
+                    const limit = window.readFirstPageLimit();
+                    return limit === undefined ? [] : [limit];
+                });
+                return limits.length === windows.length ? Math.max(...limits) : undefined;
+            },
+        };
     }
 
     /** The read selection and every consumer selection it covers hold rows current as of its start. */
@@ -10007,7 +10015,7 @@ class Sync {
         const state = storage.getState();
         if (isArtifactInventoryLoaded(state, selection)) return true;
         const window = this.readArtifactInventoryWindow(selection);
-        return window !== undefined && window(Object.values(selectArtifactInventoryRows(state, selection)));
+        return window !== undefined && window.isSatisfied(Object.values(selectArtifactInventoryRows(state, selection)));
     }
 
     /**
@@ -10103,8 +10111,11 @@ class Sync {
             ...params,
             ...artifactInventorySelectionOptions(selection),
             // Consumers decide the window at each page, so one that mounts mid-read extends the read.
-            ...(selection !== undefined ? { windowSatisfied: (read: readonly DecryptedArtifact[]) =>
-                this.readArtifactInventoryWindow(selection)?.(read) ?? false } : {}),
+            ...(selection !== undefined ? {
+                windowSatisfied: (read: readonly DecryptedArtifact[]) =>
+                    this.readArtifactInventoryWindow(selection)?.isSatisfied(read) ?? false,
+                readFirstPageLimit: () => this.readArtifactInventoryWindow(selection)?.readFirstPageLimit(),
+            } : {}),
             inventoryScope,
             inventoryReadStartedWith,
             inventorySelectionReadStartedWith,

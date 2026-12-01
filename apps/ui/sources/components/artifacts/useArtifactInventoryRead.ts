@@ -4,19 +4,18 @@ import { sync } from '@/sync/sync';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import type { ArtifactInventorySelection } from '@/sync/domains/artifacts/artifactInventory';
-import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import type { ArtifactInventoryReadWindow, ArtifactInventorySelection } from '@/sync/domains/artifacts/artifactInventory';
 
 /**
  * The Artifact inventory read as a surface sees it: when `enabled` it asks the sync owner's queue for
  * the list (`sync.requestArtifactInventoryRead`, which publishes full or requested-kind membership),
  * reports whether that read failed, and `retry` reads again at once. A surface that waits on membership enables it only while
  * the inventory is unknown; one that opens as the intent to refresh it stays enabled. A surface that
- * needs only a leading window (a capped count) passes `window`; pass a stable function.
+ * needs only a leading window (a capped count) passes a stable `window`.
  */
 export function useArtifactInventoryRead(enabled: boolean, selection?: ArtifactInventorySelection, options?: Readonly<{
     includeProvenance?: boolean;
-    window?: (read: readonly DecryptedArtifact[]) => boolean;
+    window?: ArtifactInventoryReadWindow;
 }>): Readonly<{ failed: boolean; retry: () => void }> {
     const scope = useAccountSettingsScope();
     const presented = useLayoutPresentationActive();
