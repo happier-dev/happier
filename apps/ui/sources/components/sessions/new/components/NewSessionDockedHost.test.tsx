@@ -196,6 +196,41 @@ describe('web shell Docked composer', () => {
     }
   });
 
+  it('keeps the route mounted and delays composer work until signed in', async () => {
+    const { startTestLaunchCurtain } = await import('@/dev/testkit/harness/launchCurtainHarness');
+    const curtain = startTestLaunchCurtain();
+    const queueIdle = vi.fn<(callback: IdleRequestCallback) => number>(() => 1);
+    const cancelIdle = vi.fn();
+    vi.stubGlobal('requestIdleCallback', queueIdle);
+    vi.stubGlobal('cancelIdleCallback', cancelIdle);
+    let routeMounts = 0;
+    let setSignedIn: React.Dispatch<React.SetStateAction<boolean>>;
+    function Route() {
+      React.useEffect(() => { routeMounts += 1; }, []);
+      return <Pressable testID="sign-in-route" />;
+    }
+    function Shell() {
+      const [signedIn, set] = React.useState(false);
+      setSignedIn = set;
+      return <NewSessionDockedHost enabled={signedIn}><Route /></NewSessionDockedHost>;
+    }
+    const screen = await renderScreen(<Shell />);
+    try {
+      await act(async () => { curtain.finish(); });
+      expect(queueIdle).toHaveBeenCalledTimes(0);
+      await act(async () => setSignedIn(true));
+      expect(queueIdle).toHaveBeenCalledTimes(1);
+      expect(routeMounts).toBe(1);
+      await act(async () => setSignedIn(false));
+      expect(cancelIdle).toHaveBeenCalledWith(1);
+      expect(routeMounts).toBe(1);
+    } finally {
+      await screen.unmount();
+      curtain.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('carries its draft actions and its way out as quiet icon buttons on the status row', async () => {
     const { screen } = await openDockedDraft('Refactor the billing retry loop');
     await vi.waitFor(async () => {

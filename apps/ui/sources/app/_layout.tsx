@@ -926,7 +926,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
                     Keep its portal beneath the same keyboard and current-UI contexts. */}
                 <BrowserPresentationRetentionProvider>
                     {fullChrome && !isTerminalConnectRoute
-                        ? <NewSessionDockedHost>{appShellWithRootDesktopDragSurface}</NewSessionDockedHost>
+                        ? <SignedInNewSessionDockedHost>{appShellWithRootDesktopDragSurface}</SignedInNewSessionDockedHost>
                         : appShellWithRootDesktopDragSurface}
                 </BrowserPresentationRetentionProvider>
             </HorizontalSafeAreaRoot>
@@ -1014,6 +1014,11 @@ function AppActivityOwner(props: React.PropsWithChildren): React.ReactElement {
     return <ActivityPersonalSessionMembershipProvider enabled={isAuthenticated}>
         <WorkSources>{props.children}</WorkSources>
     </ActivityPersonalSessionMembershipProvider>;
+}
+
+function SignedInNewSessionDockedHost(props: React.PropsWithChildren) {
+    const { isAuthenticated } = useAuth();
+    return <NewSessionDockedHost enabled={isAuthenticated}>{props.children}</NewSessionDockedHost>;
 }
 
 /** Breakpoint geometry updates this frame without rebuilding the boot/provider/route tree. */

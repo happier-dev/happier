@@ -159,7 +159,14 @@ function DockedBackdrop(props: Readonly<{ shown: boolean; progress: SharedValue<
 }
 
 /** The root keeps the card above the navigator and consumes only the first outside keyboard-dismissal tap. */
-export function NewSessionDockedHost(props: React.PropsWithChildren) {
+export function NewSessionDockedHost(props: React.PropsWithChildren<{ enabled?: boolean }>) {
+    return <View style={{ flex: 1 }}>
+        {props.children}
+        {props.enabled !== false ? <NewSessionDockedRuntime /> : null}
+    </View>;
+}
+
+function NewSessionDockedRuntime() {
     const curtain = useLaunchCurtainState();
     React.useEffect(() => {
         if (curtain !== 'gone') return;
@@ -181,8 +188,7 @@ export function NewSessionDockedHost(props: React.PropsWithChildren) {
             view.toggleAttribute('inert', !active);
         }
     }, [active]);
-    return <View style={{ flex: 1 }}>
-        {props.children}
+    return <>
         {/* Keep one mounted editor after the first open. Its exact document remains readable while
             navigating to a picker, and close releases document authority separately. */}
         {shell?.composerMounted ? <PluginSurfaceFocusEligibilityProvider active={active}>
@@ -196,7 +202,7 @@ export function NewSessionDockedHost(props: React.PropsWithChildren) {
             </View>
         </PluginSurfaceFocusEligibilityProvider> : null}
         {shell?.visible && shell.collapsed ? <DockedPill /> : null}
-    </View>;
+    </>;
 }
 
 function DockedComposer({ shown }: Readonly<{ shown: boolean }>) {
