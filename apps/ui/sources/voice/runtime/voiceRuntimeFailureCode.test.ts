@@ -88,7 +88,7 @@ describe('voiceRuntimeFailureCode', () => {
       new Error('private metadata response body'),
       {
         code: 'VOICE_CONVERSATION_METADATA_COMMIT_FAILED',
-        reason: 'metadata_write_rejected',
+        reason: 'birth_metadata_missing',
         cause: { providerPayload: 'private-provider-payload' },
       },
     );
@@ -106,7 +106,7 @@ describe('voiceRuntimeFailureCode', () => {
     const records = log.getLogs();
     expect(records).toHaveLength(2);
     expect(records[0]).toContain('"diagnosticReason":"session_refresh_failed"');
-    expect(records[1]).toContain('"diagnosticReason":"metadata_write_rejected"');
+    expect(records[1]).toContain('"diagnosticReason":"birth_metadata_missing"');
     expect(records.join('\n')).not.toMatch(
       /private refresh failure|\/Users\/example\/secret|Bearer private-token|private metadata response body|private-provider-payload/,
     );

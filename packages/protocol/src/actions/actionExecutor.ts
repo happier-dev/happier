@@ -7403,6 +7403,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
 
         if (actionId === 'session.spawn_new') {
           const admittedSpawnInput = admitSessionSpawnNewActionInputV2(parsed.data as z.infer<typeof SessionSpawnNewActionInputV2Schema>);
+          if (admittedSpawnInput.initialVoiceConversation
+            && (ctx.authority !== 'present_user' || isAgentCaller(ctx))) {
+            return { ok: false, errorCode: 'permission_denied', error: 'permission_denied' };
+          }
           if (!deps.sessionSpawnNew) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           const profileAdmission = await resolveProfileSkillSeedsAtAdmissionV1(admittedSpawnInput, deps, ctx);
           if (!profileAdmission.ok) return profileAdmission;

@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { AgentState, Metadata, Session } from '@/api/types';
 import { initializeBackendRunSession } from './initializeBackendRunSession';
@@ -83,6 +85,48 @@ describe('initializeBackendRunSession pending first input', () => {
     expect(delivered[0]).toEqual([expect.objectContaining(inputs[0])]);
     expect(environments[0][HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]).toBeUndefined();
     expect(process.env[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]).toBe(hostInput);
+  });
+
+  it('publishes the admitted Voice metadata on runner-side Session birth', async () => {
+    const correspondence = buildSessionCreationCorrespondence({
+      identity: { callerCreationNamespace: 'user', creationKey: 'voice-cold-start' },
+      recipe: {
+        execution: { machineId: 'machine-1', directory: { kind: 'path', path: '/repo' } },
+        organization: { folderId: null, tagIds: [] },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        initialVoiceConversation: {
+          scope: { v: 1, kind: 'session_root', sessionRootId: 'root' },
+          binding: { v: 1, adapterId: 'local_conversation', controlSessionId: 'root',
+            transcriptMode: 'native_session', targetSessionId: 'root', targetServerId: 'home' },
+        },
+        agentSessionStartupInstructionsMarkerV1: { v: 1, id: 'voice-startup', revision: 1 },
+      },
+    });
+    const metadata: Metadata = { path: '/repo', host: 'runner', sessionCreationCorrespondenceV1: correspondence };
+    const state: AgentState = { controlledByUser: false };
+    const sessionId = 'new-voice-carrier';
+    const getOrCreateSession = vi.fn(async (request: { metadata: Metadata }) =>
+      createSessionResponse(sessionId, request.metadata, state));
+
+    await initializeBackendRunSession({
+      api: { getOrCreateSession, sessionSyncClient: () => ({ sessionId }) as ApiSessionClient },
+      sessionTag: correspondence.sessionCreationTag,
+      metadata, state, uiLogPrefix: '[voice birth]',
+      startupMetadataOverrides: { permissionModeOverride: null },
+    }, {
+      reportSessionToDaemonIfRunningFn: async () => undefined,
+      persistTerminalAttachmentInfoIfNeededFn: async () => undefined,
+      sendTerminalFallbackMessageIfNeededFn: () => undefined,
+    });
+
+    expect(getOrCreateSession).toHaveBeenCalledWith(expect.objectContaining({
+      metadata: expect.objectContaining({
+        systemSessionV1: { v: 1, key: 'voice_conversation', hidden: true },
+        voiceConversationScopeV1: { v: 1, kind: 'session_root', sessionRootId: 'root' },
+        voiceConversationBindingV1: { ...correspondence.recipe.initialVoiceConversation?.binding, updatedAt: expect.any(Number) },
+        voiceAgentStartupInstructionsV1: { v: 1, id: 'voice-startup', revision: 1 },
+      }),
+    }));
   });
 
   it('attributes runner construction when the daemon has already committed the Session', async () => {

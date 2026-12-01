@@ -1,4 +1,5 @@
 import { isAbsolute } from 'node:path'
+import { buildVoiceConversationBirthMetadataV1 } from '@happier-dev/protocol/voice/voiceConversationBirthV1'
 
 import type { ApiClient } from '@/api/api'
 import { logger } from '@/ui/logger'
@@ -604,9 +605,11 @@ export async function initializeBackendRunSession(
       ...readSessionCreateOriginFromEnv(),
       ...(manager !== undefined ? { manager } : {}),
       tag: opts.sessionTag,
-      metadata: initialSessionRolesV1
-        ? { ...birthMetadata, work: { ...birthMetadata.work, sessionRolesV1: initialSessionRolesV1 } }
-        : birthMetadata,
+      metadata: {
+        ...birthMetadata,
+        ...buildVoiceConversationBirthMetadataV1(birthMetadata.sessionCreationCorrespondenceV1?.recipe, nowFn),
+        ...(initialSessionRolesV1 ? { work: { ...birthMetadata.work, sessionRolesV1: initialSessionRolesV1 } } : {}),
+      },
       state: opts.state,
       ...(opts.initialAccess !== undefined ? { initialAccess: opts.initialAccess } : {}),
       ...(opts.primaryTeamId !== undefined ? { primaryTeamId: opts.primaryTeamId } : {}),

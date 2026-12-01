@@ -1,3 +1,4 @@
+import { VoiceConversationBirthV1Schema } from '../../voice/voiceConversationBirthV1.js';
 import { MachineInstallationProofV1Schema } from '../../machines/identity/installationKeySchemas.js';
 import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
@@ -137,6 +138,7 @@ const createSessionCreationImmutableRecipeSchema = () => z.strictObject({
   capabilitySelection: z.nullable(SessionCapabilitySelectionAuthoringV1Schema),
   transcriptStorage: z.nullable(z.enum(['persisted', 'direct'])),
   terminal: z.nullable(SessionAuthoringTerminalV1Schema),
+  initialVoiceConversation: z.optional(VoiceConversationBirthV1Schema),
   agentSessionStartupInstructionsMarkerV1:
     z.nullable(AgentSessionStartupInstructionsMarkerV1Schema),
   checkout: z.nullable(z.strictObject({

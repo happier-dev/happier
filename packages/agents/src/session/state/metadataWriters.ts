@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import { buildVoiceConversationBirthMetadataV1 } from '@happier-dev/protocol/voice/voiceConversationBirthV1';
 import { ApprovalProfileIdV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { SessionIdentityAdditionsV1Schema, type SessionIdentityAdditions } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { SessionAttestedContextV1Schema, type SessionAttestedContextV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -506,6 +507,7 @@ export function buildCommittedLaunchMetadata(input: Readonly<{
         ...(options.directoryKind === 'managed' ? { sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } } : {}),
         ...(machineId ? { machineId } : {}),
         ...(options.sessionCreationCorrespondence ? { sessionCreationCorrespondenceV1: options.sessionCreationCorrespondence } : {}),
+        ...buildVoiceConversationBirthMetadataV1(options.sessionCreationCorrespondence?.recipe),
         ...(options.sessionCreationCorrespondence?.recipe.checkout?.branchName !== undefined
             ? { branch: options.sessionCreationCorrespondence.recipe.checkout.branchName } : {}),
         ...(options.placementOrigin ? { placementOrigin: options.placementOrigin } : {}),

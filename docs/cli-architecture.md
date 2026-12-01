@@ -1030,6 +1030,13 @@ admission: the default and its slot intents are resolved together before Session
 creation, and explicit slot choices win. These are 0.3 development semantics;
 the wire retains its existing distinction between omitted and explicit bindings.
 
+New Voice carriers commit their hidden marker, scope, initial binding and
+startup-instructions marker with their Session row. The Voice UI verifies the
+committed owner metadata before opening media. This keeps first-start carrier
+initialization out of the Session tuple used by runner metadata publications.
+The initial selection is tied to the existing creation key and protected by
+the Session owner envelope in both Account modes.
+
 ## Requester native home retention (0.3 development)
 
 Foreign requester Sessions keep their materialized Agent homes beneath

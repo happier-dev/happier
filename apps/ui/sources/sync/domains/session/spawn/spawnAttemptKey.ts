@@ -60,6 +60,7 @@ export function createSpawnAttemptKeyForSessionSpawnNewInput(
         transcriptStorage: parsed.transcriptStorage ?? null,
         terminal: parsed.terminal ?? null,
         checkoutCreationDraft: parsed.checkoutCreationDraft ?? null,
+        ...(parsed.initialVoiceConversation ? { initialVoiceConversation: parsed.initialVoiceConversation } : {}),
         agentSessionStartupInstructionsMarkerV1: parsed.agentSessionStartupInstructionsV1
             ? {
                 v: parsed.agentSessionStartupInstructionsV1.v,

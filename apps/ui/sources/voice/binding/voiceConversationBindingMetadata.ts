@@ -1,16 +1,9 @@
+import type { VoiceConversationBindingIdentityV1 } from '@happier-dev/protocol/voice/voiceConversationBirthV1';
 import type { VoiceSessionBinding } from './voiceConversationBindingTypes';
 import { isVoiceConversationSystemSessionMetadata } from '@/voice/persistence/voiceConversationSystemSessionLookup';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 
-type PersistedVoiceConversationBindingV1 = Readonly<{
-    v: 1;
-    adapterId: string;
-    controlSessionId: string;
-    transcriptMode: VoiceSessionBinding['transcriptMode'];
-    targetSessionId: string | null;
-    targetServerId?: string | null;
-    updatedAt: number;
-}>;
+type PersistedVoiceConversationBindingV1 = Readonly<VoiceConversationBindingIdentityV1 & { updatedAt: number }>;
 
 function normalizeId(value: unknown): string | null {
     if (typeof value !== 'string') return null;
@@ -106,21 +99,26 @@ export function writeVoiceConversationBindingMetadata(
     binding: VoiceSessionBinding,
 ): VoiceConversationBindingMetadataRecord {
     const base = metadata && typeof metadata === 'object' ? { ...(metadata as Record<string, unknown>) } : {};
-    const adapterId = requireNormalizedId(binding.adapterId, 'voice conversation adapter id');
-    const controlSessionId = requireNormalizedId(binding.controlSessionId, 'voice conversation control session id');
-    const targetSessionAddress = binding.targetSessionAddress
-        ? normalizeSessionAddress(binding.targetSessionAddress.serverId, binding.targetSessionAddress.sessionId)
-        : null;
     return {
         ...base,
         voiceConversationBindingV1: {
-            v: 1,
-            adapterId,
-            controlSessionId,
-            transcriptMode: binding.transcriptMode,
-            targetSessionId: targetSessionAddress?.sessionId ?? null,
-            targetServerId: targetSessionAddress?.serverId ?? null,
+            ...projectVoiceConversationBindingIdentity(binding),
             updatedAt: Number.isFinite(binding.updatedAt) ? Number(binding.updatedAt) : 0,
-        } satisfies PersistedVoiceConversationBindingV1,
+        },
+    };
+}
+
+export function projectVoiceConversationBindingIdentity(
+    binding: Pick<VoiceSessionBinding, 'adapterId' | 'controlSessionId' | 'transcriptMode' | 'targetSessionAddress'>,
+): VoiceConversationBindingIdentityV1 {
+    const target = binding.targetSessionAddress;
+    const targetSessionAddress = target ? normalizeSessionAddress(target.serverId, target.sessionId) : null;
+    return {
+        v: 1,
+        adapterId: requireNormalizedId(binding.adapterId, 'voice conversation adapter id'),
+        controlSessionId: requireNormalizedId(binding.controlSessionId, 'voice conversation control session id'),
+        transcriptMode: binding.transcriptMode,
+        targetSessionId: targetSessionAddress?.sessionId ?? null,
+        targetServerId: targetSessionAddress?.serverId ?? null,
     };
 }

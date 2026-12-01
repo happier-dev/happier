@@ -83,6 +83,7 @@ import { projectRuntimeDescriptorV1ForPredecessor } from './compat/runtimeDescri
 import { SessionUsageLimitRecoveryV1Schema } from '../state/valueSchemas/usageLimitRecovery.js';
 import { SessionRollbackTargetSchema } from '../rollback.js';
 import { parseVoiceAgentRunMetadataV1 } from '../../voice/voiceAgentRunMetadataV1.js';
+import { VoiceConversationScopeV1Schema, VoiceConversationBindingV1Schema } from '../../voice/voiceConversationBirthV1.js';
 import { VoiceProviderIdSchema } from '../../voice/realtime/providerSettings.js';
 import { AgentSessionStartupInstructionsMarkerV1Schema } from '../../runtime/agentSessionStartupInstructionsV1.js';
 import { ContentPublicKeyFingerprintSchema } from '../../machines/identity/contentPublicKeyFingerprint.js';
@@ -1430,23 +1431,8 @@ const SessionOwnerSystemV1Schema = lazyZodSchema(() => z.strictObject({
     transcriptContractVersion: z.number().check(z.int(), z.nonnegative()),
     welcomedEpoch: z.optional(z.number().check(z.int(), z.nonnegative())),
   })),
-  voiceConversationScopeV1: z.optional(z.discriminatedUnion('kind', [
-    z.strictObject({ v: z.literal(1), kind: z.literal('voice_home') }),
-    z.strictObject({
-      v: z.literal(1),
-      kind: z.literal('session_root'),
-      sessionRootId: BoundedIdentifierSchema,
-    }),
-  ])),
-  voiceConversationBindingV1: z.optional(z.strictObject({
-    v: z.literal(1),
-    adapterId: BoundedIdentifierSchema,
-    controlSessionId: BoundedIdentifierSchema,
-    transcriptMode: z.enum(['native_session', 'synthetic']),
-    targetSessionId: OptionalOwnerIdentifierSchema,
-    targetServerId: z.optional(OptionalOwnerIdentifierSchema),
-    updatedAt: z.number(),
-  })),
+  voiceConversationScopeV1: z.optional(VoiceConversationScopeV1Schema),
+  voiceConversationBindingV1: z.optional(VoiceConversationBindingV1Schema),
   voiceAgentStartupInstructionsV1:
     z.optional(AgentSessionStartupInstructionsMarkerV1Schema),
   voiceProviderConversationsV1: z.optional(z.strictObject({

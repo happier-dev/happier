@@ -1,3 +1,4 @@
+import { buildVoiceConversationBirthMetadataV1 } from '@happier-dev/protocol/voice/voiceConversationBirthV1';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { decodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -101,7 +102,9 @@ const spawnRequests = vi.fn();
 const listResponse = vi.fn();
 let sessionListWireOverride: ReturnType<typeof V2SessionListResponseSchema.parse> | null = null;
 const metadataPatchResponse = vi.fn<(sessionId: string) => Promise<void>>();
-const metadataPatchModes: ReturnType<typeof SessionMetadataTuplePatchV1Schema.parse>['mode'][] = [];
+const metadataPatchStatuses: number[] = [];
+let runnerInitWritesBeforePatch = 0;
+let omitCommittedVoiceBirth = false;
 const sessionDetailResponse = vi.fn();
 const sessionRpcResponse = vi.fn();
 const operationResponse = vi.fn();
@@ -134,14 +137,9 @@ function sessionCreationCorrespondence(input: Pick<ReturnType<typeof SessionSpaw
       agentSessionStartupInstructionsMarkerV1: input.agentSessionStartupInstructionsV1
         ? { v: 1, id: input.agentSessionStartupInstructionsV1.id, revision: input.agentSessionStartupInstructionsV1.revision }
         : null,
+      ...(input.initialVoiceConversation ? { initialVoiceConversation: input.initialVoiceConversation } : {}),
       checkout: null,
     },
-  });
-}
-
-function rejectMetadataCommitsForSession(sessionId: string, error: Error): void {
-  metadataPatchResponse.mockImplementation(async targetSessionId => {
-    if (targetSessionId === sessionId) throw error;
   });
 }
 
@@ -283,11 +281,17 @@ async function respondToServerRequest(input: RequestInfo | URL, init?: RequestIn
       if (patch.mode !== 'owner_migration' && patch.mode !== 'owner') throw new Error('Expected owner tuple mutation');
       const expectedVersion = patch.mode === 'owner_migration'
         ? patch.source.metadata.version : patch.sharedMetadata.expectedVersion;
+      if (runnerInitWritesBeforePatch > 0) {
+        runnerInitWritesBeforePatch -= 1;
+        // A runner publication wins the shared tuple after the browser read.
+        current = { ...current, metadataVersion: current.metadataVersion + 1 };
+        sessionRecords.set(id, current);
+      }
       if (expectedVersion !== current.metadataVersion) {
+        metadataPatchStatuses.push(409);
         return Response.json({ code: 'session_metadata_version_conflict', metadataLayoutVersion: 1,
           sharedMetadata: { version: current.metadataVersion }, agentState: { version: current.agentStateVersion } }, { status: 409 });
       }
-      metadataPatchModes.push(patch.mode);
       await metadataPatchResponse(id);
       const target = patch.mode === 'owner_migration' ? patch.target : patch;
       const committed = SessionCurrentProjectionRecordV1Schema.parse({
@@ -297,6 +301,7 @@ async function respondToServerRequest(input: RequestInfo | URL, init?: RequestIn
         agentState: target.agentState.ciphertext, agentStateVersion: (current.agentStateVersion ?? 0) + 1,
       });
       sessionRecords.set(id, committed);
+      metadataPatchStatuses.push(200);
       return json({ success: true, metadataLayoutVersion: 1,
         sharedMetadata: { version: committed.metadataVersion }, agentState: { version: committed.agentStateVersion } });
     }
@@ -348,6 +353,17 @@ installDisconnectedServerSocketBoundary(socket => {
   });
 });
 // Synthetic daemon responses sit below the real scoped transport, Action and catalogs.
+function fixtureCommittedBirthMetadata(metadata: Record<string, unknown>,
+  input: ReturnType<typeof SessionSpawnNewInputV2Schema.parse>, disposition?: 'created' | 'rejoined') {
+  const correspondence = sessionCreationCorrespondence(input);
+  const committed = { ...metadata, sessionCreationCorrespondenceV1: correspondence,
+    ...(!omitCommittedVoiceBirth && disposition !== 'rejoined'
+      ? buildVoiceConversationBirthMetadataV1(correspondence.recipe) : {}) };
+  const owner = createSessionOwnerMetadataV1({ metadata: committed });
+  if (!owner.ok) throw new Error(`Synthetic daemon published invalid owner metadata: ${owner.unsupportedFields.join(',')}`);
+  return committed;
+}
+
 async function dispatchMachineRpc(request: { method: string; payload: unknown; machineId: string; serverId?: string }) {
     if (request.method === 'actionOperation.get.v2') return await operationResponse(request.payload);
     if (request.method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
@@ -398,9 +414,7 @@ async function dispatchMachineRpc(request: { method: string; payload: unknown; m
     if (spawned.type !== 'success') return spawned;
     const created = state.sessions[spawned.sessionId];
     if (created?.metadata) {
-      created.metadata.sessionCreationCorrespondenceV1 = sessionCreationCorrespondence(input);
-      const owner = createSessionOwnerMetadataV1({ metadata: created.metadata });
-      if (!owner.ok) throw new Error(`Synthetic daemon published invalid owner metadata: ${owner.unsupportedFields.join(',')}`);
+      created.metadata = fixtureCommittedBirthMetadata(created.metadata, input, spawned.disposition);
     }
     return { ...spawned, disposition: spawned.disposition ?? 'created', executionTarget: input.executionTarget,
       organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } };
@@ -424,7 +438,9 @@ async function restoreAccount(account: Partial<Pick<Parameters<typeof restoreSer
   purposeCatalogReads = 0;
   sessionRecords.clear();
   spawnHttpBoundaries.clear();
-  metadataPatchModes.length = 0;
+  metadataPatchStatuses.length = 0;
+  runnerInitWritesBeforePatch = 0;
+  omitCommittedVoiceBirth = false;
   sessionListWireOverride = null;
   connection = await restoreServerAccountForTest({
     serverIdentityId: 'srv_voice_conversation',
@@ -679,9 +695,10 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     sessionDetailResponse.mockClear();
   });
 
-  it('W4A commits the initial binding with scope and system metadata atomically', async () => {
+  it('cold Voice Home birth commits the initial binding and scope without PATCH conflicts', async () => {
     state.settings.voice.providers.local_conversation.config.conversationMode = 'agent';
     await loadConversationSession();
+    runnerInitWritesBeforePatch = 2;
     const { createBuiltinVoiceAdapterAssembly } = await import('@/dev/testkit/harness/builtinVoiceAdapters');
     const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('@/voice/session/voiceAdapterRegistry');
     const { voiceSessionBindingManager } = await import('@/voice/binding/voiceConversationBindingRuntime');
@@ -698,7 +715,8 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
         systemSessionV1: { key: 'voice_conversation' }, voiceConversationScopeV1: { kind: 'voice_home' },
         voiceConversationBindingV1: { adapterId: 'local_conversation', controlSessionId: '__voice_agent__' },
       });
-      expect(metadataPatchModes.filter(mode => mode === 'owner')).toHaveLength(1);
+      expect(metadataPatchStatuses.filter(status => status === 409)).toHaveLength(0);
+      expect(metadataPatchStatuses).toEqual([]);
     } finally {
       voiceSessionBindingStore.getState().unbind('voice-home-session');
       resetVoiceAdapterRegistryForTests();
@@ -1107,7 +1125,10 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
   it.each(['account-1', 'other-account'])('keeps Voice preparation bound to %s while the canonical creation operation settles without a socket update', async accountId => {
     const spawn = spawnResponse.getMockImplementation()!;
     spawnResponse.mockImplementationOnce(async input => {
-      await spawn(input);
+      const { sessionId } = await spawn(input);
+      const carrier = state.sessions[sessionId];
+      if (!carrier?.metadata) throw new Error('Pending fixture did not commit its Session');
+      carrier.metadata = fixtureCommittedBirthMetadata(carrier.metadata, SessionSpawnNewInputV2Schema.parse(spawnRequests.mock.lastCall?.[0]));
       return { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true,
         operation: { serverId: homeId, machineId: 'machine-1', operationId: 'voice-pending' } };
     });
@@ -1661,16 +1682,9 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
   });
 
   it('preserves the typed metadata failure with only a sanitized compensation identity when retirement also fails', async () => {
-    const metadataFailure = new Error('private provider startup payload');
     const retirementFailure = new Error('private provider retirement payload');
-    let failedPatchCount = 0;
-    metadataPatchResponse.mockImplementation(async (sessionId: string) => {
-      if (sessionId === 'voice-home-session') {
-        const failure = failedPatchCount === 0 ? metadataFailure : retirementFailure;
-        failedPatchCount += 1;
-        throw failure;
-      }
-    });
+    omitCommittedVoiceBirth = true;
+    metadataPatchResponse.mockRejectedValue(retirementFailure);
 
     const {
       ensureVoiceConversationSessionForVoiceHome,
@@ -1688,25 +1702,18 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
       sessionId: 'voice-home-session',
       compensationFailureCode: 'VOICE_CONVERSATION_RETIREMENT_FAILED',
     });
-    // The real HTTP adapter converts the synthetic transport rejection to a Sync error.
-    expect(failedEnsure).toHaveProperty('cause', expect.any(Error));
-    expect(Object.getOwnPropertyDescriptor(failedEnsure, 'cause')?.enumerable).toBe(false);
-    expect(JSON.stringify(failedEnsure)).not.toContain(metadataFailure.message);
+    expect(failedEnsure).toHaveProperty('reason', 'birth_metadata_missing');
     expect(JSON.stringify(failedEnsure)).not.toContain(retirementFailure.message);
   });
 
-  it('preserves metadata_write_rejected behind the typed metadata commit error', async () => {
-    const failure = new Error('private session metadata transport detail');
-    // The old list-refresh failure vector disappears with the unconditional refresh.
-    rejectMetadataCommitsForSession('voice-home-session', failure);
+  it('refuses to open Voice when the committed carrier lacks its birth metadata', async () => {
+    omitCommittedVoiceBirth = true;
     const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
     const rejection = await ensureVoiceConversationSessionForVoiceHome().then(
       () => null,
       (error: unknown) => error,
     );
-    expect(rejection).toMatchObject({ code: 'VOICE_CONVERSATION_METADATA_COMMIT_FAILED', sessionId: 'voice-home-session', reason: 'metadata_write_rejected' });
-    expect(rejection).toHaveProperty('cause', expect.any(Error));
-    expect(JSON.stringify(rejection)).not.toContain(failure.message);
+    expect(rejection).toMatchObject({ code: 'VOICE_CONVERSATION_METADATA_COMMIT_FAILED', sessionId: 'voice-home-session', reason: 'birth_metadata_missing' });
   });
 
   it('finalizes a fresh global carrier by exact address when it is absent from the ordinary Session list', async () => {
@@ -1770,7 +1777,9 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     } } });
     await Promise.resolve();
     expect(settled).toBe(false);
-    const metadata = { path: '/Users/test/.happier/voice-agent', host: 'voice.test', machineId: 'machine-1', flavor: 'codex' };
+    const request = SessionSpawnNewInputV2Schema.parse(spawnRequests.mock.calls[0]?.[0]);
+    const metadata = { path: '/Users/test/.happier/voice-agent', host: 'voice.test', machineId: 'machine-1', flavor: 'codex',
+      ...buildVoiceConversationBirthMetadataV1(sessionCreationCorrespondence(request).recipe) };
     state.sessions['voice-home-session'].metadata = metadata;
     sessionRecords.set('voice-home-session', sessionWireRecord(createSessionFixture({ id: 'voice-home-session', serverId: homeId, metadata })));
     storage.setState({ sessions: { ...storage.getState().sessions, 'voice-home-session': { ...carrier, serverId: homeId, metadata } } });
@@ -1800,9 +1809,7 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     // still reach creation and finalize using that new request's owner facts.
     await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe('voice-home-session');
     expect(spawnResponse).toHaveBeenCalledTimes(2);
-    // The historical fixture needs a value-preserving owner_migration before
-    // the final owner edit; only the latter is Voice finalization.
-    expect(metadataPatchModes.filter(mode => mode === 'owner')).toHaveLength(1);
+    expect(metadataPatchStatuses).toEqual([]);
   });
 
   it('lets a raw online machine record reach the authoritative spawn operation without UI-only readiness projection', async () => {

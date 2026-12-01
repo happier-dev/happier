@@ -134,6 +134,13 @@ export async function createUiPreparedSessionBirthV1(
         configuration: input.configuration ?? null, connectedServices: input.connectedServices ?? null,
         capabilitySelection: input.capabilitySelection ?? null, transcriptStorage: input.transcriptStorage ?? null,
         terminal: input.terminal ?? null, allowedTools: input.allowedTools, unlistedTools: input.unlistedTools,
+        ...(input.initialVoiceConversation ? {
+            initialVoiceConversation: input.initialVoiceConversation,
+            ...(input.agentSessionStartupInstructionsV1 ? { agentSessionStartupInstructionsMarkerV1: {
+                v: input.agentSessionStartupInstructionsV1.v, id: input.agentSessionStartupInstructionsV1.id,
+                revision: input.agentSessionStartupInstructionsV1.revision,
+            } } : {}),
+        } : {}),
         ...(input.checkoutCreationDraft ? { checkoutCreationDraft: input.checkoutCreationDraft } : {}),
     } });
     const accountSettings = await account.readSettings();

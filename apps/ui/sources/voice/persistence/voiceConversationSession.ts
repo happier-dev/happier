@@ -64,7 +64,7 @@ import { resolveVoiceExecutionMachineIdFromState, resolveVoiceExecutionMachineSe
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { createUiSessionSpawnUserAttemptId } from '@/sync/domains/session/spawn/spawnSessionNonce';
 import { resolveVoiceConversationSelection } from '@/voice/binding/resolveVoiceConversationSelection';
-import { writeVoiceConversationBindingMetadata } from '@/voice/binding/voiceConversationBindingMetadata';
+import { projectVoiceConversationBindingIdentity } from '@/voice/binding/voiceConversationBindingMetadata';
 import type { VoiceSessionBinding } from '@/voice/binding/voiceConversationBindingTypes';
 import type { VoiceConversationSelection } from '@/voice/binding/voiceConversationBindingTypes';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
@@ -77,6 +77,7 @@ import { resolveAgentConnectedServicesDefaultBindings } from '@/sync/domains/con
 import { projectVoiceAgentConnectedServices } from '@happier-dev/protocol/voice/settings/localConversation';
 
 import {
+    readVoiceConversationScopeMetadata,
     writeVoiceConversationScopeMetadata,
     type VoiceConversationScopeMetadata,
 } from './voiceConversationScopeMetadata';
@@ -85,7 +86,6 @@ import {
     isVoiceConversationSystemSessionMetadata,
     shouldRetireLegacyVoiceConversationSession,
     VOICE_CONVERSATION_RETIRED_SYSTEM_SESSION_KEY,
-    VOICE_CONVERSATION_SYSTEM_SESSION_KEY,
 } from './voiceConversationSystemSessionLookup';
 
 export {
@@ -117,8 +117,8 @@ export type VoiceConversationSessionMetadataCommitReason =
     | 'session_refresh_failed'
     /** The spawned session never published owner metadata within the wait budget. */
     | 'session_metadata_wait_timed_out'
-    /** The metadata commit write itself was rejected. */
-    | 'metadata_write_rejected'
+    /** The committed row did not carry the admitted Voice birth metadata. */
+    | 'birth_metadata_missing'
     /** No step could be attributed; the cause stays honestly unknown. */
     | 'unknown';
 
@@ -199,10 +199,6 @@ const GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_MARKER = Object.freeze({
     id: GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_ID,
     revision: GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_REVISION,
 });
-
-function buildVoiceConversationSystemSessionMetadata() {
-    return buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_SYSTEM_SESSION_KEY, hidden: true });
-}
 
 function readCanonicalVoiceSettingsFromState(state: any): VoiceSettings {
     return voiceSettingsParse(state?.settings?.voice);
@@ -517,6 +513,8 @@ async function spawnVoiceConversationSession(params: Readonly<{
     connectedServices?: ConnectedServiceBindingsV2;
     modelSelection?: SessionModelSelectionV1 | SessionModelSelectionV2;
     startupInstructions?: AgentSessionStartupInstructionsV1;
+    scope: VoiceConversationScopeMetadata;
+    initialBinding?: VoiceCarrierAttempt['initialBinding'];
     accountLifetime?: ActiveServerAccountScopeLifetime;
     signal?: AbortSignal;
 }>): Promise<Readonly<{ sessionId: string; disposition: 'created' | 'rejoined' }>> {
@@ -560,6 +558,10 @@ async function spawnVoiceConversationSession(params: Readonly<{
         agentTarget,
         permissionMode: params.permissionMode,
         transcriptStorage: 'persisted',
+        initialVoiceConversation: {
+            scope: writeVoiceConversationScopeMetadata({}, params.scope).voiceConversationScopeV1,
+            ...(params.initialBinding ? { binding: projectVoiceConversationBindingIdentity(params.initialBinding) } : {}),
+        },
         ...(modelSelection ? { modelSelection } : {}),
         ...(teamBinding ? { teamCredentialBindings: [teamBinding] } : {}),
         ...(params.connectedServices
@@ -700,32 +702,6 @@ let voiceHomeEnsureSelection: VoiceConversationSelection | undefined;
 let voiceHomeEnsureController: AbortController | null = null;
 const voiceHomeEnsureReaders = new Set<symbol>();
 
-async function touchVoiceConversationSessionWithScope(
-    sessionId: string,
-    scope: VoiceConversationScopeMetadata,
-    startupInstructionsMarker?: AgentSessionStartupInstructionsMarkerV1,
-    initialBinding?: VoiceSessionBinding,
-): Promise<void> {
-    try {
-        // A placeholder must not become an authored title: ordinary Session
-        // naming uses the first content and the Agent's title Action.
-        await sync.patchSessionMetadataWithRetry(sessionId, (metadata) =>
-            writeVoiceConversationScopeMetadata({
-                ...(initialBinding ? writeVoiceConversationBindingMetadata(metadata, initialBinding) : metadata),
-                ...buildVoiceConversationSystemSessionMetadata(),
-                ...(startupInstructionsMarker
-                    ? { voiceAgentStartupInstructionsV1: startupInstructionsMarker }
-                    : {}),
-            }, scope));
-    } catch (cause) {
-        throw new VoiceConversationSessionMetadataCommitError(
-            sessionId,
-            'metadata_write_rejected',
-            cause,
-        );
-    }
-}
-
 async function retireVoiceConversationSession(sessionId: string): Promise<void> {
     await sync.patchSessionMetadataWithRetry(sessionId, (metadata) => {
         const nextMetadata = {
@@ -823,7 +799,6 @@ export async function ensureVoiceConversationRuntime(params: Readonly<{
 async function finalizeSpawnedVoiceConversationSession(params: Readonly<{
     sessionId: string;
     scope: VoiceConversationScopeMetadata;
-    attempt?: VoiceCarrierAttempt;
     startupInstructionsMarker?: AgentSessionStartupInstructionsMarkerV1;
     accountLifetime: ActiveServerAccountScopeLifetime;
     signal?: AbortSignal;
@@ -851,13 +826,13 @@ async function finalizeSpawnedVoiceConversationSession(params: Readonly<{
         await waitForSessionMetadata(address, params.signal);
         params.signal?.throwIfAborted();
         if (params.accountLifetime) assertVoiceConversationAccountCurrent(params.accountLifetime);
-        await touchVoiceConversationSessionWithScope(
-            params.sessionId,
-            params.scope,
-            params.startupInstructionsMarker,
-            params.attempt?.initialBinding ? { ...params.attempt.initialBinding,
-                conversationSessionId: params.sessionId, conversationSessionAddress: address, updatedAt: Date.now() } : undefined,
-        );
+        const metadata = readVoiceSessionOwnerMetadataFromState(storage.getState(), address);
+        if (!isVoiceConversationSystemSessionMetadata(metadata)
+            || stableJsonStringify(readVoiceConversationScopeMetadata(metadata)) !== stableJsonStringify(params.scope)
+            || (params.startupInstructionsMarker
+                && stableJsonStringify(metadata?.voiceAgentStartupInstructionsV1) !== stableJsonStringify(params.startupInstructionsMarker))) {
+            throw new VoiceConversationSessionMetadataCommitError(params.sessionId, 'birth_metadata_missing');
+        }
     } catch (cause) {
         params.signal?.throwIfAborted();
         if (params.accountLifetime) assertVoiceConversationAccountCurrent(params.accountLifetime);
@@ -1043,7 +1018,10 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
     const serverId = accountLifetime.scope.serverId;
     const creationKey = conversationSelection?.kind === 'new'
         ? conversationSelection.creationKey : createUiSessionSpawnUserAttemptId();
+    const scope = { kind: 'voice_home' } as const;
     const spawned = await spawnVoiceConversationSession({
+        scope,
+        initialBinding: attempt?.initialBinding,
         machineId: target.machineId,
         voiceSettings, projectionInputs,
         serverId,
@@ -1076,8 +1054,7 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
     persistVoiceAutoTargetMachineId(target.machineId, expectedSettingsScope);
     await finalizeSpawnedVoiceConversationSession({
         sessionId: spawnedSessionId,
-        scope: { kind: 'voice_home' },
-        attempt,
+        scope,
         accountLifetime,
         signal,
         ...(startupInstructions
@@ -1281,7 +1258,10 @@ export async function ensureVoiceConversationSessionForSessionRoot(params: Reado
     const serverId = rootAddress.serverId;
     const creationKey = params.conversationSelection?.kind === 'new'
         ? params.conversationSelection.creationKey : createUiSessionSpawnUserAttemptId();
+    const scope = { kind: 'session_root', sessionRootId: sessionId } as const;
     const spawned = await spawnVoiceConversationSession({
+        scope,
+        initialBinding: params.attempt?.initialBinding,
         machineId,
         serverId,
         accountLifetime,
@@ -1299,8 +1279,7 @@ export async function ensureVoiceConversationSessionForSessionRoot(params: Reado
 
     await finalizeSpawnedVoiceConversationSession({
         sessionId: spawnedSessionId,
-        scope: { kind: 'session_root', sessionRootId: sessionId },
-        attempt: params.attempt,
+        scope,
         accountLifetime,
         signal: params.signal,
     });

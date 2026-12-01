@@ -725,7 +725,7 @@ describe('VoiceConversationController', () => {
   it.each([
     'session_refresh_failed',
     'session_metadata_wait_timed_out',
-    'metadata_write_rejected',
+    'birth_metadata_missing',
   ] as const)('preserves the bounded %s diagnostic when a coded start failure is recorded', async (reason) => {
     const machine = createMachineFixture();
     const failed = vi.fn(machine.machine.failed);

@@ -20,7 +20,7 @@ const VOICE_RUNTIME_FAILURE_DIAGNOSTIC_REASONS: Readonly<
 > = Object.freeze({
   session_refresh_failed: true,
   session_metadata_wait_timed_out: true,
-  metadata_write_rejected: true,
+  birth_metadata_missing: true,
   unknown: true,
 });
 

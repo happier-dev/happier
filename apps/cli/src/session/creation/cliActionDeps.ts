@@ -1067,6 +1067,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           transcriptStorage: transcriptStorage ?? null,
           terminal: normalizedTerminal?.data ?? null,
           agentSessionStartupInstructionsMarkerV1: startupInstructionsMarker,
+          ...(input.initialVoiceConversation ? { initialVoiceConversation: input.initialVoiceConversation } : {}),
           checkout: immutableCheckout,
         },
       });

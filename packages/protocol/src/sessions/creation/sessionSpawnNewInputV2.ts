@@ -1,3 +1,4 @@
+import { VoiceConversationBirthV1Schema } from '../../voice/voiceConversationBirthV1.js';
 import { ResolvedSessionProjectFilesV1Schema } from '../../machines/machineIsolationV1.js';
 import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -113,6 +114,8 @@ export const SessionSpawnNewInputV2BaseSchema = lazyZodSchema(() => z.strictObje
   initialAccess: zMini.optional(SessionInitialAccessDraftV1Schema),
   manager: zMini.optional(SessionManagerV1Schema),
   agentSessionStartupInstructionsV1: zMini.optional(AgentSessionStartupInstructionsV1Schema),
+  /** Owner-private Voice fields committed with the new carrier. */
+  initialVoiceConversation: z.optional(VoiceConversationBirthV1Schema),
   /**
    * Create this Session as a continuation of an existing one. Because this
    * schema is `.strict()`, a daemon that predates the field REJECTS the request
