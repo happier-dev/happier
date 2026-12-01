@@ -6,7 +6,9 @@ import type {
     ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
 import type {
     ExecService,
-    PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
+    PluginProcessResult,
+    ResolvedSystemTool,
+} from '@happier-dev/plugin-sdk/exec';
 import type {
     PluginProtocolClientHandle,
     PluginJsonRpcConnection,
@@ -17,7 +19,7 @@ import {
     resolveHomeDirFromEnvironment,
 } from '@happier-dev/plugin-sdk/fs';
 
-import { readCodexAppServerRequestTimeoutMs, readCodexAppServerRpcTimeoutMs } from './client/timeout.js';
+import { readCodexAppServerRequestTimeoutMs, readCodexAppServerRpcTimeoutMs, readCodexAppServerStartupRpcTimeoutMs } from './client/timeout.js';
 import { readJsonLineMaxChars } from './client/framing.js';
 import {
     buildCodexAppServerBaseArgs,
@@ -412,6 +414,41 @@ function buildNativeCodexAppServerClientSpec(params: Readonly<{
     };
 }
 
+/** The executable and proven version belong to one native Session or Run open. */
+export function createCodexAppServerLaunchPreparation(exec: ExecService, signal?: AbortSignal) {
+    let tool: ResolvedSystemTool | undefined;
+    let versionOutput: string | undefined;
+    const resolve = async (kind: 'shared' | 'native') => {
+        signal?.throwIfAborted();
+        return tool ??= await exec.systemTools.resolve({
+            toolId: 'codex-cli', purpose: `Launch the Codex ${kind} app-server`, ...(signal ? { signal } : {}),
+        });
+    };
+    return {
+        resolve,
+        async readVersion(kind: 'shared' | 'native', env: CodexAppServerEnv): Promise<string> {
+            signal?.throwIfAborted();
+            if (versionOutput !== undefined) return versionOutput;
+            const { executable } = await resolve(kind);
+            const sharedControl = kind === 'shared';
+            const result = await exec.run({
+                executable,
+                args: ['--version'],
+                cwd: { root: 'workspace', relativePath: '' },
+                env: buildCodexAppServerEnv(env),
+                ...(sharedControl ? { maxStdoutBytes: 4_096, maxStderrBytes: 4_096 } : {}),
+                timeoutMs: sharedControl ? readCodexAppServerStartupRpcTimeoutMs(env) : readCodexAppServerRpcTimeoutMs(env),
+            }, signal ? { signal } : undefined);
+            if (!codexProcessExitedSuccessfully(result) || result.stdoutTruncated || (sharedControl && result.stderrTruncated)) return '';
+            const output = new TextDecoder().decode(result.stdout);
+            if (parseCodexCliStableVersion(output)) versionOutput = output;
+            return output;
+        },
+    };
+}
+
+export type CodexAppServerLaunchPreparation = ReturnType<typeof createCodexAppServerLaunchPreparation>;
+
 type CodexNativeAppServerClientParams = Readonly<{
     exec: ExecService;
     logger?: Pick<LoggerService, 'debug'>;
@@ -431,28 +468,24 @@ type CodexNativeAppServerClientParams = Readonly<{
     onStartupWaiting?: (waiting: boolean) => void;
     transport?: CodexAppServerTransport;
     runtimeStore?: CodexRuntimeStore;
+    launchPreparation?: CodexAppServerLaunchPreparation;
 }>;
 
 export async function createCodexNativeAppServerClient(params: CodexNativeAppServerClientParams): Promise<DisposableCodexAppServerClient> {
     if (params.transport && params.transport.kind !== 'stdio') {
-        const client = await verifyCodexNativeAppServerClient(params, await createUnlockedCodexNativeAppServerClient(params));
+        const needsExecutable = (params.transport.kind === 'unixWebSocket' && params.transport.nativeProxy) || params.toolRestrictionRequired;
+        const executable = params.launchPreparation && needsExecutable
+            ? (await params.launchPreparation.resolve('native')).executable
+            : undefined;
+        const client = await verifyCodexNativeAppServerClient(params, await createUnlockedCodexNativeAppServerClient(params, undefined, executable), executable);
         if (params.transport.kind !== 'daemonProxy') return client;
         const store = resolveCodexDaemonProxyStore({ env: params.processEnv ?? process.env, cwd: params.cwd ?? process.cwd() });
         return bindCodexNativeRuntimeStore(client, store);
     }
     const env = params.processEnv ?? process.env;
-    const resolvedSystemTool = await params.exec.systemTools.resolve({
-        toolId: 'codex-cli', purpose: 'Launch the Codex native app-server',
-    });
-    const readVersion = async () => await params.exec.run({
-        executable: resolvedSystemTool.executable,
-        args: ['--version'], cwd: { root: 'workspace', relativePath: '' },
-        env: buildCodexAppServerEnv(env),
-        timeoutMs: readCodexAppServerRpcTimeoutMs(env),
-    }, params.signal ? { signal: params.signal } : undefined).then(result =>
-        codexProcessExitedSuccessfully(result) && !result.stdoutTruncated
-            ? new TextDecoder().decode(result.stdout) : '',
-    ).catch(error => {
+    const launchPreparation = params.launchPreparation ?? createCodexAppServerLaunchPreparation(params.exec, params.signal);
+    const resolvedSystemTool = await launchPreparation.resolve('native');
+    const readVersion = async () => await launchPreparation.readVersion('native', env).catch(error => {
         if (params.signal?.aborted || readCodexAppServerProbeFailureCode(error)) throw error;
         return '';
     });
@@ -546,7 +579,7 @@ async function createUnlockedCodexNativeAppServerClient(params: CodexNativeAppSe
     executablePath: string;
     realtimeConversationAdvertised: boolean;
     requestedSqliteHome: string | null;
-}>): Promise<DisposableCodexAppServerClient> {
+}>, qualifiedExecutable?: ManagedExecutableRef): Promise<DisposableCodexAppServerClient> {
     const env = params.processEnv ?? process.env;
     const realtimeConversationAdvertised = params.transport?.kind === 'unixWebSocket'
         ? params.transport.realtimeConversationAdvertised
@@ -561,7 +594,7 @@ async function createUnlockedCodexNativeAppServerClient(params: CodexNativeAppSe
                 maxFrameBytes: readJsonLineMaxChars(env), requestTimeoutMs: readCodexAppServerRpcTimeoutMs(env),
             }, params.signal ? { signal: params.signal } : undefined)
             : await params.exec.clients.spawn(buildNativeCodexAppServerClientSpec({
-                executable: prepared?.executable ?? (await params.exec.systemTools.resolve({
+                executable: prepared?.executable ?? qualifiedExecutable ?? (await params.exec.systemTools.resolve({
                     toolId: 'codex-cli', purpose: 'Launch the Codex native app-server',
                 })).executable,
                 env,

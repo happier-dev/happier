@@ -1,12 +1,50 @@
 import { describe, expect, it } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { getVoiceActionFunctionTool } from '@happier-dev/protocol/voice/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { withCodexNativeAttachFixture } from './runtime.nativeAttach.test-support.js';
 import { createCodexAgentRuntime } from '../engine.js';
+import { openCodexNativeAppServerSession } from './native.js';
 
 describe('Codex native host function tools', () => {
+  it.skipIf(process.platform === 'win32')('reuses executable qualification when a placed Session falls back to stdio', async () => {
+    let discoveries = 0;
+    let versions = 0;
+    let stdioLaunches = 0;
+    await withCodexNativeAttachFixture(async fixture => {
+      await fixture.openConfiguredSession();
+      expect(fixture.requests.some(request => request.method === 'thread/start')).toBe(true);
+      expect(stdioLaunches).toBe(1);
+      expect(discoveries).toBe(1);
+      expect(versions).toBe(1);
+    }, {
+      toolRestriction: { allowedTools: [], unlistedTools: 'deny' },
+      sessionFactory: { open: (request, context) => {
+        const exec = context.services.exec;
+        return openCodexNativeAppServerSession(request, { ...context, services: { ...context.services, exec: {
+          ...exec,
+          systemTools: { ...exec.systemTools, async resolve(...args) {
+            discoveries++;
+            return await exec.systemTools.resolve(...args);
+          } },
+          async prepareNativeSocketDirectory() {
+            throw new PluginError({ code: 'plugin_exec_native_socket_unavailable', message: 'Fixture Session placed on a guest' });
+          },
+          async run(...args) {
+            if (args[0].args.includes('--version')) versions++;
+            return await exec.run(...args);
+          },
+          clients: { ...exec.clients, async spawn(spec, options) {
+            if (spec.launch.args?.[0] === 'app-server' && !spec.launch.args.includes('proxy')) stdioLaunches++;
+            return await exec.clients.spawn(spec, options);
+          } },
+        } } });
+      } },
+    });
+  });
+
   it('delivers fresh host functions through the factory despite an ACP coding preference', async () => {
     const runtime = await createCodexAgentRuntime({
       plugin: { id: 'happier.agent.codex', version: '0.0.0' },

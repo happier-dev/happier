@@ -31,17 +31,21 @@ it.skipIf(process.platform !== 'linux').each([994, 996])('uses the admitted UID 
   const socketPath = join(directory, 'private', 'app-server.sock');
   const peer = await createCodexControlSocketFixture(join(root, 'peer.sock'), message => message.id === undefined ? undefined : {});
   let proxyConnections = 0;
+  let serverSpawns = 0;
   let serverDisposed = false;
+  const resolveTool = vi.fn(async () => ({ executable: { kind: 'systemTool', id: 'codex-cli' } }));
+  const runProbe = vi.fn(async (request: Parameters<ExecService['run']>[0]) => result(request.args.includes('--version') ? 'codex-cli 0.162.1' : ''));
   const exec = {
     withSpawnAdmission: admitTestExecSpawn,
-    systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'codex-cli' } }) },
-    run: async (request: Parameters<ExecService['run']>[0]) => result(request.args.includes('--version') ? 'codex-cli 0.162.1' : ''),
+    systemTools: { resolve: resolveTool },
+    run: runProbe,
     prepareNativeSocketDirectory: async (options: { nativeLaunch?: NativeLaunch }) => {
       expect(options.nativeLaunch).toBe(original);
       return { path: directory, nativeLaunch: prepared, nativeProxy: true,
         dispose: async () => { await rm(directory, { recursive: true, force: true }); } };
     },
     spawn: async (request: Parameters<ExecService['spawn']>[0], options: Parameters<ExecService['spawn']>[1]) => {
+      serverSpawns++;
       expect(options?.nativeLaunch).toBe(prepared);
       expect(request.args[request.args.indexOf('--listen') + 1]).toBe(`unix://${socketPath}`);
       // The shim supplies this UID's materialized CODEX_HOME. An explicit
@@ -77,6 +81,16 @@ it.skipIf(process.platform !== 'linux').each([994, 996])('uses the admitted UID 
     expect(proxyConnections).toBe(1);
     await expect(stat(custodianSqliteHome)).rejects.toMatchObject({ code: 'ENOENT' });
     await client.dispose();
+    resolveTool.mockClear();
+    runProbe.mockClear();
+    const warmClient = await server!.createClient({ cwd: root, processEnv, configOverrides: [], disableUserMcpServers: false });
+    try {
+      expect(await warmClient.request('thread/list', {})).toEqual({});
+      expect(proxyConnections).toBe(2);
+      expect(serverSpawns).toBe(1);
+      expect(resolveTool).not.toHaveBeenCalled();
+      expect(runProbe).not.toHaveBeenCalled();
+    } finally { await warmClient.dispose(); }
   } finally {
     await server?.dispose();
     await peer.close();

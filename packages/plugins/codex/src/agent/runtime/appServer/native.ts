@@ -35,7 +35,7 @@ import type {
 import { forkCodexNativeAppServerConversation } from '../../surfaces/sessions/fork/native.js';
 import { OPENAI_CODEX_DEFAULT_RATE_LIMIT_RESET_CREDITS_URL } from '../../auth/services/quota/rateLimitResetCreditsClient.js';
 import { resolveCodexTerminalPermissionPolicy } from '../terminal/permissionPolicy.js';
-import { createCodexNativeAppServerClient, resolveCodexHome } from './client.js';
+import { createCodexAppServerLaunchPreparation, createCodexNativeAppServerClient, resolveCodexHome, type CodexAppServerLaunchPreparation } from './client.js';
 import { CODEX_TOOL_RESTRICTION_RUNTIME_REMEDY } from '../../cli/supportedRuntime.js';
 import {
   createCodexAppServerRuntime,
@@ -198,6 +198,7 @@ export function createCodexNativeAppServerRuntimeHost(params: Readonly<{
   context: AgentSessionRuntimeContext;
   processEnv: Readonly<Record<string, string>>;
   sharedAppServer?: CodexSharedAppServer | null;
+  launchPreparation?: CodexAppServerLaunchPreparation;
   appServerTransport?: 'daemonProxy' | null;
 }>): CodexAppServerRuntimeHost {
   const accountUsage: CodexAccountUsageService = {
@@ -250,6 +251,7 @@ export function createCodexNativeAppServerRuntimeHost(params: Readonly<{
           toolRestrictionAllowedMcpServerKeys: clientRequest.toolRestrictionAllowedMcpServerKeys,
           nativeHome: clientRequest.nativeHome,
           signal: params.context.signal,
+          launchPreparation: params.launchPreparation,
           ...(params.appServerTransport === 'daemonProxy'
             ? { transport: { kind: 'daemonProxy' as const } }
             : {}),
@@ -324,6 +326,7 @@ export function createCodexNativeAppServerExecutionRunRuntimeHost(params: Readon
   context: AgentExecutionRunRuntimeContextV1;
   processEnv: Readonly<Record<string, string>>;
   sharedAppServer?: CodexSharedAppServer | null;
+  launchPreparation?: CodexAppServerLaunchPreparation;
 }>): CodexAppServerRuntimeHost {
   const auth = params.context.executionRun.services.auth;
   const refreshRuntimeAuth: CodexAppServerRuntimeHost['refreshRuntimeAuth'] = auth
@@ -353,6 +356,7 @@ export function createCodexNativeAppServerExecutionRunRuntimeHost(params: Readon
           toolRestrictionAllowedMcpServerKeys: clientRequest.toolRestrictionAllowedMcpServerKeys,
           nativeHome: clientRequest.nativeHome,
           signal: params.context.signal,
+          launchPreparation: params.launchPreparation,
         }),
     dispose: async () => {
       await params.sharedAppServer?.dispose();
@@ -1103,6 +1107,9 @@ export async function openCodexNativeAppServerSession(
     }
   }
 
+  const launchPreparation = appServerTransport === 'daemonProxy'
+    ? undefined
+    : createCodexAppServerLaunchPreparation(context.services.exec, context.signal);
   const sharedAppServer = appServerTransport === 'daemonProxy'
     ? null
     : await createCodexSharedAppServer({
@@ -1110,6 +1117,7 @@ export async function openCodexNativeAppServerSession(
         logger: context.services.logger,
         nativeLaunch: context.session.services.nativeLaunch,
         processEnv,
+        launchPreparation,
         onStartupWaiting: waiting => context.session.services.publishWorkStatus?.(waiting ? 'waiting_for_startup_lock' : null),
         signal: context.signal,
       }).catch(error => { throw logCodexNativeStartupFailure(error, context.services.logger, 'client_start'); });
@@ -1120,6 +1128,7 @@ export async function openCodexNativeAppServerSession(
       context,
       processEnv,
       sharedAppServer,
+      launchPreparation,
       appServerTransport,
     }),
     directory: request.cwd,
@@ -1293,15 +1302,17 @@ export async function openCodexNativeAppServerExecutionRunConversation(
     }
   }
 
+  const launchPreparation = createCodexAppServerLaunchPreparation(context.services.exec, context.signal);
   const sharedAppServer = await createCodexSharedAppServer({
     nativeLaunch: context.executionRun.services.nativeLaunch,
     exec: context.services.exec,
     logger: context.services.logger,
     processEnv,
+    launchPreparation,
     signal: context.signal,
   }).catch(error => { throw logCodexNativeStartupFailure(error, context.services.logger, 'client_start'); });
   const runtime = createCodexAppServerRuntime({
-    host: createCodexNativeAppServerExecutionRunRuntimeHost({ context, processEnv, sharedAppServer }),
+    host: createCodexNativeAppServerExecutionRunRuntimeHost({ context, processEnv, sharedAppServer, launchPreparation }),
     directory: request.cwd,
     executionRunId: request.runId,
     initialProviderSessionId: providerSessionId,

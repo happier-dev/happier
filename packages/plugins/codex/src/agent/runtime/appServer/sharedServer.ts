@@ -16,13 +16,14 @@ import {
   bindCodexNativeRuntimeStore,
   buildCodexAppServerArgs,
   buildCodexAppServerEnv,
+  createCodexAppServerLaunchPreparation,
   createCodexNativeAppServerClient,
   probeCodexRealtimeConversationFeature,
   verifyCodexNativeAppServerClient,
+  type CodexAppServerLaunchPreparation,
   type DisposableCodexAppServerClient,
 } from './client.js';
 import { applyCodexRuntimeStoreEnvironment, type CodexRuntimeStore } from '../../auth/services/state/sharing/files.js';
-import { readCodexAppServerStartupRpcTimeoutMs } from './client/timeout.js';
 import { withCodexNativeStartupLock } from './nativeStartupLock.js';
 import { readCodexAppServerProbeFailureCode } from './startupFailure.js';
 
@@ -229,27 +230,6 @@ type Dependencies = Readonly<{
   probeRealtime: typeof probeCodexRealtimeConversationFeature;
 }>;
 
-async function readCodexVersion(
-  exec: ExecService,
-  executable: ManagedExecutableRef,
-  env: CodexAppServerEnv,
-  signal?: AbortSignal,
-): Promise<string> {
-  const result = await exec.run({
-    executable,
-    args: ['--version'],
-    cwd: { root: 'workspace', relativePath: '' },
-    env: buildCodexAppServerEnv(env),
-    maxStdoutBytes: 4_096,
-    maxStderrBytes: 4_096,
-    timeoutMs: readCodexAppServerStartupRpcTimeoutMs(env),
-  }, signal ? { signal } : undefined);
-  return result.termination.requestedBy.kind === 'none'
-    && result.termination.observed.kind === 'exit' && result.termination.observed.exitCode === 0
-    && !result.stdoutTruncated && !result.stderrTruncated
-    ? new TextDecoder().decode(result.stdout) : '';
-}
-
 function supportsSharedControl(versionOutput: string, platform: NodeJS.Platform): boolean {
   // Shared control currently admits Unix hosts only. Consolidating the host
   // transport does not expand that supported platform set.
@@ -329,7 +309,7 @@ export function buildCodexSharedAppServerSpawnRequest(input: Readonly<{
 
 /** Qualify the same executable that the shared server will start. */
 async function probeCodexSharedControl(input: Readonly<{
-  exec: ExecService;
+  launchPreparation: CodexAppServerLaunchPreparation;
   processEnv: CodexAppServerEnv;
   platform?: NodeJS.Platform;
   signal?: AbortSignal;
@@ -337,13 +317,9 @@ async function probeCodexSharedControl(input: Readonly<{
 }>): Promise<Readonly<{ executable: ManagedExecutableRef; versionOutput: string }> | null> {
   const versionStartedAt = Date.now();
   try {
-    const tool = await input.exec.systemTools.resolve({
-      toolId: 'codex-cli',
-      purpose: 'Launch the Codex shared app-server',
-      ...(input.signal ? { signal: input.signal } : {}),
-    });
+    const tool = await input.launchPreparation.resolve('shared');
     input.logger?.debug('Codex startup phase', { phase: 'tool_resolve', elapsedMs: Date.now() - versionStartedAt });
-    const versionOutput = await readCodexVersion(input.exec, tool.executable, input.processEnv, input.signal);
+    const versionOutput = await input.launchPreparation.readVersion('shared', input.processEnv);
     return supportsSharedControl(versionOutput, input.platform ?? process.platform)
       ? { executable: tool.executable, versionOutput }
       : null;
@@ -362,6 +338,7 @@ export async function createCodexSharedAppServer(params: Readonly<{
   processEnv: CodexAppServerEnv;
   platform?: NodeJS.Platform;
   signal?: AbortSignal;
+  launchPreparation?: CodexAppServerLaunchPreparation;
   dependencies?: Partial<Dependencies>;
   onStartupWaiting?: (waiting: boolean) => void;
 }>): Promise<Readonly<{
@@ -383,7 +360,8 @@ export async function createCodexSharedAppServer(params: Readonly<{
     return nativeDirectory;
   });
   const dependencies = { ...defaults, ...params.dependencies };
-  const admission = await probeCodexSharedControl({ exec: params.exec, processEnv: params.processEnv,
+  const launchPreparation = params.launchPreparation ?? createCodexAppServerLaunchPreparation(params.exec, params.signal);
+  const admission = await probeCodexSharedControl({ launchPreparation, processEnv: params.processEnv,
     ...(params.platform ? { platform: params.platform } : {}), ...(params.signal ? { signal: params.signal } : {}),
     ...(params.logger ? { logger: params.logger } : {}) });
   if (admission === null) return null;
@@ -474,6 +452,7 @@ export async function createCodexSharedAppServer(params: Readonly<{
               configOverrides: request.configOverrides,
               toolRestrictionAllowedMcpServerKeys: request.toolRestrictionAllowedMcpServerKeys,
               signal,
+              launchPreparation,
               ...(params.nativeLaunch ? { nativeLaunch: params.nativeLaunch } : {}),
               transport: { ...transport, realtimeConversationAdvertised },
             }),
@@ -547,6 +526,7 @@ export async function createCodexSharedAppServer(params: Readonly<{
         nativeHome: request.nativeHome,
         configOverrides: request.configOverrides,
         signal: params.signal,
+        launchPreparation,
         ...(params.nativeLaunch ? { nativeLaunch: params.nativeLaunch } : {}),
         transport: {
           ...transport,
