@@ -17,7 +17,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createManagedMachineActionClient, ManagedMachineActionError } from './managedMachineActions';
 import { readManagedMachineActionOutputV1 } from './managedMachineResponse';
 import { executeOriginalAccountActionTransport, executeOriginalAccountMachineAction, readOriginalAccountActionAuthentication,
-    readOriginalAccountActionMachine, resolveOriginalAccountPluginInvocation } from '@/sync/api/externalActionAccountTransport';
+    readOriginalAccountActionMachine, resolveOriginalAccountPluginInvocation, type UiActionResponseRecovery } from '@/sync/api/externalActionAccountTransport';
 import { bindPresentUserActionConfirmation } from '@/sync/ops/actions/presentUserConfirmation';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { TEAM_SETUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/teams';
@@ -25,7 +25,7 @@ import { bindManagedPresetAcquireOriginV1, ManagedMachineControllerError } from 
 import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { executeUiManagedAccountAcquire, executeUiManagedAccountRecovery } from './managedMachineAccountAcquire';
 import { executeUiManagedAccountControl } from './managedMachineAccountControl';
-import { createUiManagedAccountHomeRequest } from './managedMachineAccountHome';
+import { createUiManagedAccountHomeRequest, type ManagedAcquireResponseRecovery } from './managedMachineAccountHome';
 import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
 import type { UiManagedMachineEnrollmentDependencies } from './managedMachineEnrollment';
 import { isHostAdmittedReviewedChildPolicyV1, readHostReviewedChildOperationV1,
@@ -48,7 +48,7 @@ type ManagedMachineNativeActionParams = Readonly<{
     account: LazyActionAccountContext;
     actionId: ManagedMachineActionIdV1 | 'action.operations.list' | 'action.operations.get';
     input: unknown;
-    context: ActionExecutorContext;
+    context: ActionExecutorContext & { managedAcquireResponseRecovery?: ManagedAcquireResponseRecovery };
     confirmInFlow?: boolean;
     /** The receiving Machine's carried review this in-flow confirmation answers. */
     reviewDigest?: string;
@@ -67,6 +67,7 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
     params.signal?.throwIfAborted();
     const { account, actionId } = params;
     let context = params.context;
+    const acquireRecovery = actionId === 'machines.managed.acquire' ? context.managedAcquireResponseRecovery : undefined;
     account.assertCurrent();
     // Parent replay can read the setup Plan through its captured Account; effect children use their own reviewed port.
     const pluginCaller = context.surface === 'plugin' && context.actionCaller?.kind === 'plugin'
@@ -226,6 +227,7 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
         try {
             return validateExecution({ ok: true, result: await executeUiManagedAccountAcquire({
                 account, context, requestId, input: acquireInput, presetSnapshot,
+                acquireResponseRecovery: acquireRecovery,
                 signal: params.signal, installNativePayload: params.installNativePayload,
             }) });
         } catch (error) {
@@ -348,13 +350,26 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
         ...(confirmation ? { presentUserConfirmation: confirmation } : {}),
     }) : undefined;
     if (codecInvocation && !codecInvocation.success) return failure('admission_unavailable');
+    const responseRecovery: UiActionResponseRecovery | undefined = acquireRecovery ? {} : undefined;
     const execution = await executeOriginalAccountActionTransport({ account, binding, input, authority: context.authority,
         ...(codecInvocation?.success ? { invocation: codecInvocation.data } : {}),
         ...(invocation.pluginInvocation ? { pluginInvocation: invocation.pluginInvocation } : {}),
         ...(material ? { material } : {}),
         ...(machineCustody ? { machineCustody } : {}),
+        ...(responseRecovery ? { responseRecovery } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
         ...(actionId === MANAGED_EXEC_ACTION_ID_V1 && context.onTransportIssued ? { onTransportIssued: context.onTransportIssued } : {}),
         invalidResponseCode: 'managed_response_invalid', requestFailureCode: 'managed_request_failed' });
+    const resume = responseRecovery?.resume;
+    if (acquireRecovery && resume) {
+        acquireRecovery.resume = () => acquireRecovery.withAccount(async (current, signal) => validateExecution(await resume({
+            account: current, signal,
+            // The approval observer validates this Artifact against the original
+            // Action, Account, Home and request before consuming its result.
+            readApproval: async artifactId => await current.fetchArtifact(artifactId, { signal, prepareRecipientKeys: false })
+                ? { ok: true, result: { kind: 'approval_request_created', artifactId, actionId } }
+                : null,
+        })));
+    }
     return validateExecution(execution);
 }

@@ -5956,6 +5956,8 @@ export type UiActionExecutorContext = import('@/components/plugins/surfaces/plug
   archiveOperation?: SessionArchiveOperation;
   /** One Roll back press owns its lost-response continuation. Never serialized. */
   rollbackResponseRecovery?: UiActionResponseRecovery;
+  /** One composer pre-warm can join its issued Acquire after a lost response. Never serialized. */
+  managedAcquireResponseRecovery?: import('@/sync/api/machines/managedMachineAccountHome').ManagedAcquireResponseRecovery;
   /** Destination-owner navigation leaf, consumed only in this invocation. */
   openRoute?: (route: string) => void | Promise<void>;
 }>;

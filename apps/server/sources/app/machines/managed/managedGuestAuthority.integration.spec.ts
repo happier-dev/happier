@@ -18,7 +18,7 @@ import { registerManagedMachineRoutes } from './managedRoutes';
 import { applyManagedCreationScopeEndInTx } from './managedCreationBirth';
 import { readManagedMachinePolicyPublicationAudienceInTx, storeOpaquePresetLaunch } from './managedRows';
 import { publishManagedGuestActivityAvailable } from './managedGuestActivity';
-import { ManagedListOutputV1Schema, managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedListOutputV1Schema, ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createCreatorFixture } from './managedCreatorAccess.testkit';
 import tweetnacl from 'tweetnacl';
@@ -39,6 +39,48 @@ describe('managed guest grants and controller Manage', () => {
             initEncrypt: true, env: { HAPPIER_SERVER_IDENTITY_ID: `srv_${'a'.repeat(32)}` } });
     }, 120_000);
     afterAll(async () => { if (harness) await harness.close(); });
+
+    it('lets a Team creator without Manage recover and cancel only their own unclaimed pre-warm', async () => {
+        const { homeId, creator, stranger, controller, row, create } = await createCreatorFixture();
+        const team = await db.team.create({ data: { name: 'Delegated preset requesters' } });
+        for (const actor of [creator, stranger]) {
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: actor.id, role: 'member', status: 'active' } });
+            expect(await inTx(tx => resolveEffectiveMachineRoleInTx(tx, {
+                actorAccountId: actor.id, machineId: controller.id,
+            }))).toBeNull();
+        }
+        const app = createAuthenticatedTestApp();
+        app.addHook('preHandler', async request => { request.authTokenLegacy = false; });
+        registerManagedMachineRoutes(app);
+        const read = (actorAccountId: string, target: { creationRequestId: string } | { managedId: string }) =>
+            app.inject({ method: 'POST', url: managedMachineActionEndpointPathV1('machines.managed.get'),
+                headers: { 'x-test-user-id': actorAccountId }, payload: { homeId, ...target } });
+        const cancel = (managedId: string, expectedIntentRevision: number) =>
+            app.inject({ method: 'POST', url: managedMachineActionEndpointPathV1('machines.managed.cancel'),
+                headers: { 'x-test-user-id': creator.id }, payload: { homeId, managedId, expectedIntentRevision } });
+        try {
+            expect((await read(creator.id, { managedId: row.id })).statusCode).toBe(200);
+            const target = { creationRequestId: row.admittedActionRequestId };
+            const foreign = await read(stranger.id, target);
+            expect(foreign.statusCode).toBe(404);
+            expect(foreign.json()).toMatchObject({ code: 'managed_not_found' });
+            const recovered = await read(creator.id, target);
+            expect(recovered.statusCode, recovered.body).toBe(200);
+            const machine = unwrapManagedMachineReadV1(ManagedMachineActionOutputSchemasV1['machines.managed.get'].parse(recovered.json()));
+            expect(machine).toMatchObject({ id: row.id, enrollmentAccountId: creator.id, creationState: 'active' });
+            const canceled = await cancel(machine.id, machine.intentRevision);
+            expect(canceled.statusCode, canceled.body).toBe(200);
+            expect(ManagedMachineActionOutputSchemasV1['machines.managed.cancel'].parse(canceled.json()))
+                .toMatchObject({ machine: { id: row.id, creationState: 'canceled', allocation: 'confirmed-absent' } });
+
+            const enrolled = await create(creator.id);
+            const guest = await db.machine.create({ data: { id: randomUUID(), accountId: creator.id, metadata: '{}' } });
+            await db.managedMachine.update({ where: { id: enrolled.id }, data: { enrolledMachineId: guest.id } });
+            const refused = await cancel(enrolled.id, enrolled.intentRevision);
+            expect(refused.statusCode, refused.body).toBe(409);
+            expect(refused.json()).toMatchObject({ code: 'intent_changed' });
+        } finally { await app.close(); }
+    });
 
     it('projects requester-specific target access from Home grants and the active committed birth', async () => {
         const { homeId, custodian, creator, stranger, controller, row, launch } = await createCreatorFixture();

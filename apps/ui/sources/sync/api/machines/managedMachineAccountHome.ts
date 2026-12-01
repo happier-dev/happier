@@ -11,6 +11,7 @@ import { isManagedOpaquePresetMachineV1, ManagedMachineFullV1Schema, type Manage
 import type { AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 /** Opaque preset rows are opened locally, then restored to their exact structural wire shape at output boundaries. */
 export type UiManagedAccountMachineNormalizer = Readonly<{
@@ -21,17 +22,24 @@ export type UiManagedAccountMachineNormalizer = Readonly<{
     prepareHomeRequest?(path: string, body: unknown): unknown | null | undefined;
 }>;
 
+/** Process-local recovery of the original pre-warm request. */
+export type ManagedAcquireResponseRecovery = {
+    withAccount: (resume: (account: LazyActionAccountContext, signal: AbortSignal) => Promise<ActionExecuteResult>) => Promise<ActionExecuteResult>;
+    resume?: () => Promise<ActionExecuteResult>;
+};
+
 /** One captured-Account transport for creation and retained control admission/reporting. */
 export function createUiManagedAccountHomeRequest(params: Readonly<{
     account: Pick<LazyActionAccountContext, 'request'>;
     signal?: AbortSignal;
+    onIssued?: () => void;
 }>) {
     return async function post<T>(path: string, body: unknown, schema: Readonly<{ parse(value: unknown): T }>,
         signal: AbortSignal | null | undefined = params.signal): Promise<T> {
         const response = await params.account.request(`/v1/machines/managed/controller/${path}`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
             ...(signal ? { signal } : {}),
-        }, { includeAuth: true, retry: 'none' });
+        }, { includeAuth: true, retry: 'none', ...(params.onIssued ? { onIssued: params.onIssued } : {}) });
         let payload: unknown;
         try { payload = await response.json(); }
         catch { throw new ManagedMachineControllerError(response.ok ? 'managed_response_invalid' : 'managed_request_failed'); }
@@ -48,12 +56,27 @@ export async function admitUiManagedAccountHome(params: Readonly<{
     account: Pick<LazyActionAccountContext, 'request'>;
     requestId: string;
     signal?: AbortSignal;
+    acquireResponseRecovery?: ManagedAcquireResponseRecovery;
 }>, input: ManagedAcquireInputV1, requestEnvelopeDigest: string,
 qualification?: Required<Pick<ManagedAdmissionInputV1, 'presetPolicy' | 'originalActionEnvelope'>>): Promise<ManagedAdmissionOutputV1> {
     const { agentStart, ...computeInput } = input;
     const body = ManagedAdmissionInputV1Schema.parse({ input: computeInput, requestId: params.requestId,
         continuationPresent: agentStart !== undefined, requestEnvelopeDigest, ...qualification });
-    const admitted = await createUiManagedAccountHomeRequest(params)('admit', body, ManagedAdmissionOutputV1Schema);
+    const admit = (request: Parameters<typeof createUiManagedAccountHomeRequest>[0]) =>
+        createUiManagedAccountHomeRequest(request)('admit', body, ManagedAdmissionOutputV1Schema);
+    const recovery = params.acquireResponseRecovery;
+    let issued = false;
+    const admitted = await admit(recovery ? { ...params, onIssued: () => { issued = true; } } : params).catch(error => {
+        if (!recovery || !issued || (error instanceof ManagedMachineControllerError
+            && error.code !== 'managed_response_invalid' && error.code !== 'managed_request_failed')) throw error;
+        // Join the exact Home admission. Recovery needs the reservation ID only
+        // and leaves native provisioning with the original invocation.
+        recovery.resume = () => recovery.withAccount(async (account, signal) => {
+            const result = await admit({ account, signal });
+            return { ok: true, result: { managedId: result.machine.id } };
+        });
+        throw new ManagedMachineControllerError('outcome_unknown');
+    });
     const machine = admitted.machine;
     if (machine.homeId !== input.selection.homeId) throw new ManagedMachineControllerError('managed_response_invalid');
     if (input.selection.kind === 'preset') {
@@ -102,6 +125,7 @@ export function createUiManagedAccountHome(params: Readonly<{
     provisioner: MachineProvisionerContributionV1;
     signal?: AbortSignal;
     normalizer?: UiManagedAccountMachineNormalizer;
+    acquireResponseRecovery?: ManagedAcquireResponseRecovery;
 }>) {
     let submittedIdentity: CapturedManagedNativeIdentity | undefined;
     const post = createUiManagedAccountHomeRequest(params);

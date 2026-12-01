@@ -208,7 +208,9 @@ export async function getManagedMachine(params: Readonly<{ actorAccountId: strin
                     accountEncryptionMode: mode.mode, envelopeVersion: root.envelope.v,
                 })) retainedWorkflowRoot = root;
             }
-            if (facts.roles.resourceRole !== 'manage' && !retainedWorkflowRoot) throw new ManagedMachineError('managed_not_found');
+            if (facts.roles.resourceRole !== 'manage' && !retainedWorkflowRoot && (root || !facts.creator)) {
+                throw new ManagedMachineError('managed_not_found');
+            }
             return { ...await project(row, facts),
                 ...(retainedWorkflowRoot ? { retainedWorkflowRoot } : {}) };
         }

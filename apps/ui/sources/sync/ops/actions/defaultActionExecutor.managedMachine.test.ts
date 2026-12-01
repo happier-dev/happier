@@ -19,6 +19,7 @@ import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/app
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { captureLazyActionAccountContext } from './actionAccountContext';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
@@ -603,7 +604,7 @@ describe('managed native UI Action frontdoor', () => {
         expect(effects).toEqual([]);
     });
 
-    it.each(['sealed', 'offline', 'uncorrelated', 'downgrade'] as const)('keeps E2EE acquisition whole-action and exposes only genuine correlated custody (%s response)', async (responseKind) => {
+    it.each(['sealed', 'offline', 'uncorrelated', 'downgrade', 'lost'] as const)('keeps E2EE acquisition whole-action and exposes only genuine correlated custody (%s response)', async (responseKind) => {
         const target = await upsertServerProfile({ serverUrl: `https://native-encrypted-${responseKind}.test` });
         const homeId = `srv_native_e2ee_${responseKind}`;
         expect(await setServerProfileIdentityForUrl(target.serverUrl, homeId)).toMatchObject({ serverIdentityId: homeId });
@@ -622,13 +623,17 @@ describe('managed native UI Action frontdoor', () => {
         const input = { selection, enrollmentIdentity, agentStart: { directory: { kind: 'path' as const, path: '/repo' },
             agentTarget: { kind: 'agent' as const, identity: { pluginId: 'native.agent', localId: 'agent' } },
             creationKey: 'managed-agent-start', initialInput: { text: 'private bootstrap instruction' } } };
-        let admitted = false;
+        const acquireBodies: string[] = [];
         setRuntimeFetch(async (rawUrl, init) => {
             const url = new URL(String(rawUrl));
             expect(url.origin).toBe(target.serverUrl);
             expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+            if (url.pathname === '/v1/account/encryption/currentness') {
+                return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
+            }
             if (url.pathname === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+            if (responseKind === 'lost' && url.pathname.startsWith('/v1/artifacts/')) return new Response(null, { status: 404 });
             if (url.pathname === '/v1/machines' || url.pathname === '/v1/machines/read-batch') return answerMachineRows(url, init, [{ id: 'controller-a', kind: 'persistent', active: false,
                 revokedAt: null, replacedByMachineId: null, installationId: 'installation-a', dataEncryptionKey: null,
                 storageMode: 'e2ee', metadata: 'opaque Account ciphertext', metadataVersion: 1, daemonState: null,
@@ -643,7 +648,8 @@ describe('managed native UI Action frontdoor', () => {
             const envelope = ExternalActionRequestEnvelopeV2Schema.parse(JSON.parse(String(init?.body)));
             expect(envelope.managedAdmission).toEqual({ actionId: 'machines.managed.acquire', input: { selection, enrollmentIdentity }, continuationPresent: true });
             expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding, material })).toEqual({ input });
-            admitted = true;
+            acquireBodies.push(String(init?.body));
+            if (responseKind === 'lost' && acquireBodies.length === 1) return new Response(null, { status: 502 });
             if (responseKind === 'offline' || responseKind === 'uncorrelated') return Response.json({ error: 'invalid_request', code: 'target_unavailable',
                 ...(responseKind === 'offline' ? { requestId: binding.requestId } : {}),
                 managedAdmission: { managedId: 'offline-managed-a' } }, { status: 409 });
@@ -652,15 +658,32 @@ describe('managed native UI Action frontdoor', () => {
             return Response.json(prepareExternalActionResponseV2({ binding, request: envelope, material, randomBytes: getRandomBytes,
                 executedMachineId: 'controller-a', execution: { ok: true, result: { managedId: 'sealed-managed-a' } } }).response);
         });
+        const recovery: import('@/sync/api/machines/managedMachineAccountHome').ManagedAcquireResponseRecovery = {
+            withAccount: async resume => {
+                const signal = new AbortController().signal;
+                const account = await captureLazyActionAccountContext(target.id, signal);
+                try { return await resume(account, signal); }
+                finally { account.dispose(); }
+            },
+        };
         const result = await createDefaultActionExecutor().execute('machines.managed.acquire', input, {
             serverId: target.id, expectedAccountId: 'account-a', surface: 'ui', authority: 'present_user', actionRequestId: binding.requestId,
+            ...(responseKind === 'lost' ? { managedAcquireResponseRecovery: recovery } : {}),
         });
+        if (responseKind === 'lost') {
+            expect(result).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+            expect(acquireBodies).toHaveLength(1);
+            expect(await recovery.resume?.()).toEqual({ ok: true, result: { managedId: 'sealed-managed-a' } });
+            expect(acquireBodies).toEqual([acquireBodies[0], acquireBodies[0]]);
+            return;
+        }
         expect(result).toEqual(responseKind === 'sealed' ? { ok: true, result: { managedId: 'sealed-managed-a' } }
             : responseKind === 'offline' ? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+                effectAttempted: false, requestId: binding.requestId,
                 details: { error: 'invalid_request', code: 'target_unavailable', requestId: binding.requestId, managedAdmission: { managedId: 'offline-managed-a' } } }
-            : responseKind === 'uncorrelated' ? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }
+            : responseKind === 'uncorrelated' ? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false }
             : { ok: false, errorCode: 'managed_response_invalid', error: 'managed_response_invalid' });
-        expect(admitted).toBe(true);
+        expect(acquireBodies).toHaveLength(1);
     });
     it.each(['own', 'foreign'] as const)('keeps native approval in its real Account custody (%s controller)', async (ownership) => {
         const target = await upsertServerProfile({ serverUrl: 'https://native-target.test' });

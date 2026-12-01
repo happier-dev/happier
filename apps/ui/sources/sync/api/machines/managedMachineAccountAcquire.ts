@@ -38,7 +38,7 @@ import { captureManagedMachinePresetCustodyV1 } from '@/sync/ops/machines/manage
 import { createUiManagedAccountNative, readUiManagedAccountAdmission, type UiManagedAccountNativeAdmission,
 } from './managedMachineAccountNative';
 import { admitUiManagedAccountHome, createUiManagedAccountHome, createUiManagedAccountHomeRequest, normalizeUiManagedAccountMachine,
-    type UiManagedAccountMachineNormalizer } from './managedMachineAccountHome';
+    type ManagedAcquireResponseRecovery, type UiManagedAccountMachineNormalizer } from './managedMachineAccountHome';
 import { completeUiManagedAccountGuest } from './managedMachineAccountGuest';
 import { runUiManagedMachineEnrollment, readUiManagedMachineEnrollmentCapabilities,
     type UiManagedMachineEnrollmentDependencies } from './managedMachineEnrollment';
@@ -288,6 +288,7 @@ function readUiManagedAccountRequestEnvelopeDigest(params: Omit<UiManagedAccount
 export async function executeUiManagedAccountAcquire(params: Omit<UiManagedAccountRecipeParams, 'input'> & Readonly<{
     input: ManagedAcquireInputV1;
     presetSnapshot?: ManagedMachinePresetV1;
+    acquireResponseRecovery?: ManagedAcquireResponseRecovery;
 }>) {
     const host = await readRuntimeFetchHost(params.account.endpointUrl);
     const features = await getServerFeaturesSnapshot({ serverId: params.account.serverId, signal: params.signal });

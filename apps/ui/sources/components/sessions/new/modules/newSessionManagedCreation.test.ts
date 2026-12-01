@@ -399,14 +399,16 @@ describe('New managed durable workflow continuation', () => {
 
 function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promise<void>; enrolled?: boolean; failed?: boolean; setupFails?: boolean; setupSucceeds?: boolean; custodianAccountId?: string; denyCrossMachine?: boolean; preset?: ManagedMachinePresetV1; accountExecution?: boolean;
     requesterConsent?: boolean; trustBeforeConsent?: boolean; administratorAsk?: boolean; serverId?: string; homeId?: string;
-    unreadableMachine?: boolean;
     actionFailure?: Readonly<{ actionId: string; error: Error }>;
     agentStartFailure?: { code: string; machineId: string; agentId: string };
     agentUpdate?: import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1').SessionAgentUpdateNoticeV1;
     createConfirmation?: boolean; pairingReview?: 'admitted' | 'absent' | 'forged' | 'unrelated';
     machineSetup?: ManagedMachineFullV1['machineSetup'];
     beforeAcceptance?: () => Promise<void>; settlePrewarm?: boolean;
-    losesAcquireResponse?: 'accepted' | 'absent'; cancelRace?: 'revise' | 'enroll' | 'conflict' }> = {}) {
+    losesAcquireResponse?: 'accepted' | 'absent' | {
+        commit: Promise<void>;
+        onReadBeforeCommit: () => void;
+    }; cancelRace?: 'revise' | 'enroll' | 'conflict' }> = {}) {
     // Persisted actor policy is fixture input, not a mocked policy decision or production waiver.
     const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
         'machines.setup.apply': ['ui'], 'machines.managed.setup.skip': ['ui'],
@@ -431,6 +433,8 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
         ...(input.requesterConsent ? { enrollmentAccountId: 'account' } : {}),
         ...(input.enrolled ? { enrolledMachineId: 'guest' } : {}),
         ...(input.machineSetup ? { preset: { id: 'preset', revision: 4, contentEncryptionMode: 'plain' as const }, machineSetup: input.machineSetup } : {}) };
+    let pendingAcquireCommit: Promise<void> | undefined;
+    let acquireCommitted = false;
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({
         resolveAgentStartContext: async () => ({ caller: { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 },
             baseline: { machineId: 'parent-machine', directory: '/work' }, roles: {}, ledSubtreeSessionIds: [],
@@ -476,12 +480,26 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
             if (request.actionId === input.actionFailure?.actionId) throw input.actionFailure.error;
             if (request.actionId === 'machines.managed.acquire' && input.losesAcquireResponse) {
                 acceptedAcquireRequestId = request.context.actionRequestId;
+                if (typeof input.losesAcquireResponse === 'object') {
+                    pendingAcquireCommit = input.losesAcquireResponse.commit.then(() => { acquireCommitted = true; });
+                    const context: import('@/sync/ops/actions/defaultActionExecutor').UiActionExecutorContext = request.context;
+                    if (context.managedAcquireResponseRecovery) {
+                        context.managedAcquireResponseRecovery.resume = async () => {
+                            await pendingAcquireCommit;
+                            return { ok: true, result: { managedId: machine.id } };
+                        };
+                    }
+                }
                 return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
             }
             if (request.actionId === 'machines.managed.get') {
                 if ('creationRequestId' in request.input) {
                     expect(request.input).toEqual({ homeId: machine.homeId, creationRequestId: acceptedAcquireRequestId });
                     if (input.losesAcquireResponse === 'absent') {
+                        return { ok: false, errorCode: 'managed_not_found', error: 'managed_not_found' };
+                    }
+                    if (typeof input.losesAcquireResponse === 'object' && !acquireCommitted) {
+                        input.losesAcquireResponse.onReadBeforeCommit();
                         return { ok: false, errorCode: 'managed_not_found', error: 'managed_not_found' };
                     }
                 }
@@ -1404,6 +1422,21 @@ describe('composer Sandbox pre-warm', () => {
             'machines.managed.acquire', 'machines.managed.get', 'machines.managed.cancel',
         ]);
         expect(boundary.readMachine()).toMatchObject({ creationState: 'canceled', allocation: 'confirmed-absent' });
+    });
+
+    it('cancels the guest when a lost Acquire commits after dismissal first reads no row', async () => {
+        const commit = createDeferred<void>();
+        const readBeforeCommit = createDeferred<void>();
+        const boundary = transport({ settlePrewarm: true,
+            losesAcquireResponse: { commit: commit.promise, onReadBeforeCommit: readBeforeCommit.resolve } });
+        const prewarm = startManagedMachinePrewarm({ ...boundary.runInput(), enabled: true })!;
+        await prewarm.acquisition;
+        const abandoned = prewarm.abandon();
+        await readBeforeCommit.promise;
+        commit.resolve();
+        await abandoned;
+        expect(boundary.readMachine()).toMatchObject({ creationState: 'canceled', allocation: 'confirmed-absent' });
+        expect(boundary.actions.filter(value => value.actionId === 'machines.managed.acquire')).toHaveLength(1);
     });
 
     it('dismisses without acquiring or canceling when Home has no matching reservation', async () => {
