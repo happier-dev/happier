@@ -259,6 +259,7 @@ it('groups armed production findings and consumes a recurrence after Clear befor
     let selectedBindings = [binding];
     let openingBinding: Promise<void> | undefined;
     let notifyBindingsChanged: (() => void) | undefined;
+    let updateBindingConnection: ((connected: boolean) => void) | undefined;
     let updateDatabaseDemand: ((demand: true | ReadonlySet<string>) => void) | undefined;
     let databaseDemand: true | ReadonlySet<string> = new Set();
     let selectedBindingReads = 0;
@@ -297,10 +298,11 @@ it('groups armed production findings and consumes a recurrence after Clear befor
                         await openingBinding;
                         return selectUniqueCaptureDatabaseBindings(selectedBindings, databaseDemand);
                     },
-                    subscribeChanged(listener: (change: { kind: 'reset' } | { kind: 'changes'; environmentIds: string[] }) => void) {
+                    subscribeChanged(listener: (change: { kind: 'reset' | 'retired' } | { kind: 'changes'; environmentIds: string[] }) => void) {
                         notifyBindingsChanged = () => listener({ kind: 'changes', environmentIds: [subject.environmentId] });
+                        updateBindingConnection = connected => listener({ kind: connected ? 'reset' : 'retired' });
                         updateDatabaseDemand = demand => { databaseDemand = demand; listener({ kind: 'reset' }); };
-                        return () => { notifyBindingsChanged = undefined; updateDatabaseDemand = undefined; };
+                        return () => { notifyBindingsChanged = undefined; updateBindingConnection = undefined; updateDatabaseDemand = undefined; };
                     },
                 },
                 exposeEndpoint(read: () => string | null) { endpoint = read; return () => { endpoint = undefined; }; },
@@ -481,6 +483,14 @@ it('groups armed production findings and consumes a recurrence after Clear befor
         notifyBindingsChanged?.();
         await sendTrace(token, 'web', [5, 6, 7], 'SELECT $1::integer AS unarmed_id');
         expect(selectedBindingReads).toBe(3);
+        updateDatabaseDemand?.(true);
+        updateBindingConnection?.(false);
+        await sendTrace(token, 'web', [5, 6, 7], 'SELECT $1::integer AS disconnected_id');
+        expect(selectedBindingReads).toBe(3);
+        updateBindingConnection?.(true);
+        await sendTrace(token, 'web', [5, 6, 7], 'SELECT $1::integer AS reconnected_id');
+        await vi.waitFor(() => expect(databaseFindings).toHaveLength(4));
+        expect(selectedBindingReads).toBe(4);
         await vi.waitFor(async () => expect(await store.pendingProductionFindings(partition)).toHaveLength(0));
         await store.clear(partition);
         await sendTrace(token);

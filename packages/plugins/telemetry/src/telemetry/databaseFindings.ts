@@ -106,7 +106,7 @@ export function startDatabaseFindingProjection(input: Readonly<{
     const { context, runtime, source, serverId, machineId } = input;
     const publish = createDatabaseFindingPublisher(runtime, context);
     const bindings = new Map<string, BindingSnapshot>();
-    let retired = false;
+    let bindingsAvailable = true;
     const pending = new Set<Promise<void>>();
     const report = () => {
         if (!context.signal.aborted) context.services.logger.warn('Database Capture finding delivery is unavailable');
@@ -124,11 +124,7 @@ export function startDatabaseFindingProjection(input: Readonly<{
         });
     }
     const unsubscribe = source.subscribeChanged(change => {
-        if (change.kind === 'retired') {
-            retired = true;
-            bindings.clear();
-            return;
-        }
+        bindingsAvailable = change.kind !== 'retired';
         for (const id of change.kind === 'changes' ? change.environmentIds : bindings.keys()) {
             if (!bindings.has(id)) continue;
             bindings.set(id, {});
@@ -136,12 +132,12 @@ export function startDatabaseFindingProjection(input: Readonly<{
     });
     return {
         assignmentsChanged(environmentIds: readonly string[]) {
-            if (retired) return;
             const assigned = new Set(environmentIds);
             for (const id of bindings.keys()) if (!assigned.has(id)) bindings.delete(id);
             for (const id of assigned) if (!bindings.has(id)) bindings.set(id, {});
         },
         tracesCommitted(partition: string, traceIds: readonly string[]) {
+            if (!bindingsAvailable) return;
             const environmentId = partition.slice(TELEMETRY_PARTITION_PREFIX.length);
             const snapshot = bindings.get(environmentId);
             if (!snapshot || partition !== telemetryPartition(environmentId)) return;

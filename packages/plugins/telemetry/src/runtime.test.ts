@@ -4,6 +4,7 @@ import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request } from 'node:http';
+import { gzipSync } from 'node:zlib';
 import protobuf from 'protobufjs';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { createCanonicalJsonSigningInput, type PluginWorktreeDatabaseMemberV1 } from '@happier-dev/plugin-sdk';
@@ -42,12 +43,12 @@ function traceRequest(id = spanId) {
     }] }] }] };
 }
 
-async function fixture() {
+async function fixture(normalizeStatement = createPostgresqlObservationNormalizer()) {
     const sqlite = createCaptureSqliteFixture();
     for (const migration of captureMigrations) await migration.up(sqlite.db);
     const publications: string[][] = [];
     const runtime = await createCaptureRuntime({ database: sqlite.db, publish: keys => publications.push([...keys]),
-        normalizeStatement: createPostgresqlObservationNormalizer(),
+        normalizeStatement,
     });
     return { ...sqlite, runtime, publications };
 }
@@ -57,6 +58,30 @@ async function post(endpoint: string, signal: 'traces' | 'logs' | 'metrics', bod
 }
 
 describe('capture runtime through real HTTP and SQLite', () => {
+    it('decodes an admitted gzip export while the Capture writer is busy', async () => {
+        const normalizeStatement = vi.fn(createPostgresqlObservationNormalizer());
+        const f = await fixture(normalizeStatement);
+        const held = Promise.withResolvers<void>();
+        const releaseWriter = Promise.withResolvers<void>();
+        const writer = f.runtime.ingest.exclusive(async () => { held.resolve(); await releaseWriter.promise; });
+        const receiver = await f.runtime.acquireReceiver({ port: 0, context: { partition },
+            admit: () => ({ accepted: true, context: { partition } }) });
+        await held.promise;
+        const pending = fetch(`${receiver.endpoint}/v1/traces`, { method: 'POST', headers: {
+            'content-type': 'application/json', 'content-encoding': 'gzip',
+        }, body: gzipSync(JSON.stringify(traceRequest())) });
+        try {
+            await vi.waitFor(() => expect(normalizeStatement).toHaveBeenCalledTimes(1));
+            expect(await f.runtime.store.list({ worktree: partition, kind: 'query', limit: 1 })).toEqual([]);
+        } finally {
+            releaseWriter.resolve();
+            try {
+                await writer;
+                expect((await pending).status).toBe(200);
+            } finally { await receiver.release(); await f.runtime.ingest.settled(); f.close(); }
+        }
+    });
+
     it('persists wire observations while an admitted exporter is still uploading', async () => {
         const f = await fixture();
         const admitted = Promise.withResolvers<void>();

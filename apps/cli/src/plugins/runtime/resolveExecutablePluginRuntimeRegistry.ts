@@ -3781,11 +3781,17 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     return reader ? readCollectorDatabaseBindings(reader, environmentId, signal, demand) : [];
                 },
                 subscribeChanged(listener) {
-                    const invalidate = () => listener({ kind: 'reset' });
+                    let environmentAccessAvailable = false;
+                    const invalidate = () => {
+                        if (environmentAccessAvailable) listener({ kind: 'reset' });
+                    };
                     collectorDatabaseDemandListeners.add(invalidate);
                     const accountChanges = acquireRequesterAccountEncryptionCurrentness({ accountId: collectorAccountId,
                         token: collectorCredentials.token, serverBaseUrl: collectorServerHttpBaseUrl });
-                    const unsubscribe = accountChanges.subscribeEnvironmentAccess(listener);
+                    const unsubscribe = accountChanges.subscribeEnvironmentAccess(change => {
+                        environmentAccessAvailable = change.kind !== 'retired';
+                        listener(change);
+                    });
                     return () => {
                         collectorDatabaseDemandListeners.delete(invalidate);
                         unsubscribe();
