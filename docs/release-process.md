@@ -254,7 +254,13 @@ without dotenv or EAS environment acquisition. The UI fingerprint configuration
 sorts autolinking object keys and excludes publicdev release versions/build counters;
 native dependency and configuration changes still change the runtime. Existing dev
 binaries retain their baked runtime: install the next nightly binary after this fix.
-Preview and production OTA continue to use `happierExpoRuntimeVersion`.
+Preview and production native store builds and OTA now share the fixed
+`happierExpoRuntimeVersion` from `apps/ui/package.json`, resolved by
+`scripts/pipeline/expo/mobile-release-environments.mjs` (including APK profiles).
+Existing store binaries keep their embedded fingerprint runtime and need a pinned
+OTA (`ota-update.mjs --runtime-version <id>`) until users install a new store build.
+This source correction takes effect in the next native build; it does not change
+already installed binaries.
 
 ### Early preparation (release-control follow-up)
 

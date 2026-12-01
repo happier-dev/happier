@@ -6,7 +6,8 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-test('native dev and prepared OTA consume the same runtime for the same source and profile', () => {
+for (const environment of ['publicdev', 'internaldev']) {
+test(`native ${environment} and prepared OTA consume the same runtime for the same source and profile`, () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-runtime-parity-'));
   try {
     const bin = path.join(tmp, 'bin'); fs.mkdirSync(bin);
@@ -32,14 +33,16 @@ if (args.includes('fingerprint:generate')) {
     for (const name of ['yarn', 'npx']) fs.writeFileSync(path.join(bin, name), script, { mode: 0o700 });
     const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, CI: 'true', EXPO_TOKEN: 'boundary-fixture', SENTRY_AUTH_TOKEN: '', PARITY_HASH_FILE: path.join(tmp,'hash') };
     const run = (file,args) => execFileSync(process.execPath,[path.join(root,'scripts/pipeline/expo',file),...args],{cwd:root,env,encoding:'utf8',stdio:'pipe'});
-    run('native-build.mjs',['--platform','ios','--profile','publicdev','--out',path.join(tmp,'native.json'),'--build-mode','cloud','--fingerprint-mode','if-changed','--wait','false','--dump-view','false']);
+    run('native-build.mjs',['--platform','ios','--profile',environment,'--out',path.join(tmp,'native.json'),'--build-mode','cloud','--fingerprint-mode','if-changed','--wait','false','--dump-view','false']);
     env.EXPO_TOKEN = '';
-    run('ota-update.mjs',['--phase','prepare','--environment','dev','--platform','ios','--source-sha',execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim(),'--input-dir',path.join(tmp,'ota')]);
+    run('ota-update.mjs',['--phase','prepare','--environment',environment,'--platform','ios','--source-sha',execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim(),'--input-dir',path.join(tmp,'ota')]);
     const metadata = JSON.parse(fs.readFileSync(path.join(tmp,'ota/happier-ota-prepared.json'),'utf8'));
     assert.equal(metadata.runtimeVersion,fs.readFileSync(env.PARITY_HASH_FILE,'utf8'));
     env.EXPO_TOKEN = 'boundary-fixture';
     env.PARITY_BUILD = '1';
-    run('native-build.mjs',['--platform','ios','--profile','publicdev','--out',path.join(tmp,'scheduled.json'),'--build-mode','cloud','--fingerprint-mode','if-changed','--wait','false','--dump-view','false']);
+    run('native-build.mjs',['--platform','ios','--profile',environment,'--out',path.join(tmp,'scheduled.json'),'--build-mode','cloud','--fingerprint-mode','if-changed','--wait','false','--dump-view','false']);
     assert.equal(metadata.runtimeVersion,fs.readFileSync(env.PARITY_HASH_FILE,'utf8'));
   } finally { fs.rmSync(tmp,{recursive:true,force:true}); }
 });
+
+}

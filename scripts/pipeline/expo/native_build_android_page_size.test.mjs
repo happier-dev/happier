@@ -22,7 +22,7 @@ test(`a completed local Android build ${alignment === '4k' ? 'rejects an incompa
     import { PassThrough } from 'node:stream';
     export function execFileSync() { throw new Error('Unexpected synchronous build command'); }
     export function spawn(command, args) {
-      if (command !== 'npx' || (!args.includes('--local') && !args.includes('fingerprint:generate'))) throw new Error('Unexpected build command');
+      if (!(command === 'npx' && args.includes('--local')) && !(command === 'yarn' && args.includes('fingerprint:generate'))) throw new Error('Unexpected build command');
       const child = new EventEmitter();
       child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.kill = () => true;
       queueMicrotask(() => {

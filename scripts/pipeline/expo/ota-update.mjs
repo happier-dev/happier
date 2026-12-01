@@ -17,6 +17,8 @@ import {
   MOBILE_RELEASE_ENVIRONMENT_CHOICES,
   formatMobileReleaseEnvironment,
   normalizeMobileReleaseEnvironment,
+  resolveMobileRuntimeVersion,
+  usesMobileFingerprintRuntime,
   resolveMobileBuildNodeEnvironment,
   resolveMobileAppEnvironmentConfig,
 } from './mobile-release-environments.mjs';
@@ -189,10 +191,10 @@ function validatePreparedUpdateMetadata({ inputDir, expectedSourceSha, environme
   if (requestedRuntimeVersion && metadata.runtimeVersion !== requestedRuntimeVersion) {
     fail('Prepared OTA runtime version does not match the explicit requested promotion runtime.');
   }
-  if (!requestedRuntimeVersion && environment === 'publicdev' && !/^[0-9a-f]{40}$/.test(metadata.runtimeVersion)) {
-    fail('Prepared public dev OTA runtime version must be a canonical fingerprint hash.');
+  if (!requestedRuntimeVersion && usesMobileFingerprintRuntime(environment) && !/^[0-9a-f]{40}$/.test(metadata.runtimeVersion)) {
+    fail('Prepared development OTA runtime version must be a canonical fingerprint hash.');
   }
-  if (!requestedRuntimeVersion && environment !== 'publicdev' && metadata.runtimeVersion !== '') {
+  if (!requestedRuntimeVersion && !usesMobileFingerprintRuntime(environment) && metadata.runtimeVersion !== resolveMobileRuntimeVersion(environment)) {
     fail('Prepared OTA runtime version does not match trusted release policy.');
   }
   if (metadata.updateLane !== updateLane) fail('Prepared OTA update channel does not match trusted release policy.');
@@ -352,7 +354,7 @@ async function main() {
   );
   let runtimeVersion =
     explicitRuntimeVersion ||
-    (phase !== 'publish' && normalizedEnvironment === 'publicdev' && platform !== 'all'
+    resolveMobileRuntimeVersion(normalizedEnvironment, phase !== 'publish' && usesMobileFingerprintRuntime(normalizedEnvironment) && platform !== 'all'
       ? await generateProjectFingerprintHash({
           uiDir,
           platform,
@@ -361,6 +363,7 @@ async function main() {
           capture: (cmd, args, extra) => run(opts, cmd, args, { ...extra, stdio: 'pipe' }),
         })
       : '');
+  if (!usesMobileFingerprintRuntime(normalizedEnvironment)) easCommandEnv.EXPO_UPDATES_FINGERPRINT_OVERRIDE = '';
   if (runtimeVersion) {
     easCommandEnv.HAPPIER_EXPO_RUNTIME_VERSION = runtimeVersion;
   }

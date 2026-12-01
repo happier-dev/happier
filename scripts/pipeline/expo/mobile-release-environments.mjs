@@ -311,3 +311,23 @@ export function resolveMobileImmutableReleaseMetadata({ environment, appVersion 
     notes: '',
   };
 }
+
+/**
+ * Store lanes share the fixed runtime with OTA; development lanes track native inputs.
+ * @param {string} environment
+ */
+export function usesMobileFingerprintRuntime(environment) {
+  return environment === 'publicdev' || environment === 'internaldev';
+}
+
+/**
+ * @param {string} environment
+ * @param {string} [fingerprintRuntimeVersion]
+ * @returns {string}
+ */
+export function resolveMobileRuntimeVersion(environment, fingerprintRuntimeVersion = '') {
+  if (usesMobileFingerprintRuntime(environment)) return fingerprintRuntimeVersion;
+  const runtime = String(require('../../../apps/ui/package.json').happierExpoRuntimeVersion ?? '').trim();
+  if (!runtime) throw new Error('apps/ui/package.json must define happierExpoRuntimeVersion');
+  return runtime;
+}

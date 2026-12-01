@@ -25,6 +25,8 @@ import {
 } from './native-build-log-redaction.mjs';
 import {
   normalizeMobileReleaseEnvironment,
+  resolveMobileRuntimeVersion,
+  usesMobileFingerprintRuntime,
   normalizeMobileReleaseProfile,
   resolveMobileBuildNodeEnvironment,
 } from './mobile-release-environments.mjs';
@@ -722,6 +724,11 @@ async function main() {
     ...easProfileEnv,
   }));
 
+  if (!usesMobileFingerprintRuntime(profileAppEnv)) {
+    easCommandEnv.HAPPIER_EXPO_RUNTIME_VERSION = resolveMobileRuntimeVersion(profileAppEnv);
+    easCommandEnv.EXPO_UPDATES_FINGERPRINT_OVERRIDE = '';
+  }
+
   if (buildMode === 'local') {
     if (platform === 'all') {
       fail("--platform 'all' is not supported in --build-mode local (build per-platform instead).");
@@ -853,9 +860,12 @@ async function main() {
       profile,
       env: easCommandEnv,
     });
-    if (canonicalFingerprintHash) {
+    buildEnv.HAPPIER_EXPO_RUNTIME_VERSION = resolveMobileRuntimeVersion(profileAppEnv, canonicalFingerprintHash);
+    if (usesMobileFingerprintRuntime(profileAppEnv)) {
       buildEnv.EXPO_UPDATES_FINGERPRINT_OVERRIDE = canonicalFingerprintHash;
-      buildEnv.HAPPIER_EXPO_RUNTIME_VERSION = canonicalFingerprintHash;
+    } else {
+      // Command runners merge process.env again, so explicitly clear inherited overrides.
+      buildEnv.EXPO_UPDATES_FINGERPRINT_OVERRIDE = '';
     }
     if (platform === 'ios') {
       // CocoaPods on macOS can crash when locale is `C`/`C.UTF-8` even if the terminal locale is set.
@@ -1044,9 +1054,9 @@ async function main() {
     const scheduled = [];
     for (const p of platformsToBuild) {
       let platformBuildEnv = easCommandEnv;
-      if (profileAppEnv === 'publicdev') {
+      if (usesMobileFingerprintRuntime(profileAppEnv)) {
         const runtimeVersion = admittedFingerprints.get(p) ?? await generateCurrentProjectFingerprintHash({ opts, uiDir, easCliVersion, platform: p, profile, env: easCommandEnv });
-        platformBuildEnv = { ...easCommandEnv, HAPPIER_EXPO_RUNTIME_VERSION: runtimeVersion, EXPO_UPDATES_FINGERPRINT_OVERRIDE: runtimeVersion };
+        platformBuildEnv = { ...easCommandEnv, HAPPIER_EXPO_RUNTIME_VERSION: resolveMobileRuntimeVersion(profileAppEnv, runtimeVersion), EXPO_UPDATES_FINGERPRINT_OVERRIDE: runtimeVersion };
       }
       const easJson = (
         await runCaptureWithHeartbeat(
