@@ -16,6 +16,20 @@ export const ManagedMachinePresetPreparationV1Schema = lazyZodSchema(() =>
     whenHappierUpdates: z.optional(z.enum(['update-at-start', 'rebuild-automatically'])),
   }));
 
+type PreparationPreference = Readonly<z.infer<typeof ManagedMachinePresetPreparationV1Schema>>;
+const defaultLimaPreparation: PreparationPreference = Object.freeze({ enabled: true });
+
+export function isLimaPreparedDefaultV1(provider?: Readonly<{ pluginId: string; localId: string }>): boolean {
+  return provider?.pluginId === 'happier.machine.lima' && provider.localId === 'lima';
+}
+
+/** An absent Lima preference inherits the default. An authored false is always authoritative. */
+export function readManagedMachinePresetPreparationPreferenceV1(
+  provider: Parameters<typeof isLimaPreparedDefaultV1>[0], preparation?: PreparationPreference,
+): PreparationPreference | undefined {
+  return preparation ?? (isLimaPreparedDefaultV1(provider) ? defaultLimaPreparation : undefined);
+}
+
 /** Physical execution selected once for an admitted Machine, separate from its authored source. */
 export function createManagedMachinePresetPreparationExecutionV1Schema<Choices extends z.core.$ZodType>(choices: Choices) {
   return z.strictObject({

@@ -534,6 +534,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         prepareSectionHelpLocal: "可选：新机器启动更快。",
         prepareKeep: "保持镜像就绪",
         prepareKeepHelp: "构建包含 Happier 和此设置的镜像，让新机器跳过安装和设置。",
+        prepareLimaKeepHelp: "没有准备好的镜像时，新沙盒会冷启动。镜像就绪后，后续沙盒会使用它。",
         prepareUpdates: "Happier 更新时",
         prepareUpdateAtStart: "启动时更新",
         prepareRebuildAutomatically: "自动重建",

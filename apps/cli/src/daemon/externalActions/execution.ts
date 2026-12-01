@@ -918,6 +918,7 @@ resolveServerFeaturesSnapshot?: () =>
           { ...requester, readNativeOfferedModel: readers.readNativeOfferedModel });
       };
       const nativeManagedMachineAdapter = createDaemonManagedMachineActionAdapter({
+          preparationShutdownSignal: shutdownCancellationDomains.daemonWorkSignal,
           readGuestHomeHostIdentity,
           credentials,
           controllerCredentials: params.credentials,

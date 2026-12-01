@@ -534,6 +534,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         prepareSectionHelpLocal: "選用：新機器啟動更快。",
         prepareKeep: "保持映像就緒",
         prepareKeepHelp: "建置包含 Happier 與此設定的映像，讓新機器略過安裝與設定。",
+        prepareLimaKeepHelp: "沒有準備好的映像時，新沙箱會冷啟動。映像就緒後，後續沙箱就會使用它。",
         prepareUpdates: "Happier 更新時",
         prepareUpdateAtStart: "啟動時更新",
         prepareRebuildAutomatically: "自動重建",

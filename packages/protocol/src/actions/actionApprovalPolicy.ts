@@ -3,6 +3,8 @@ import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID } from './workflowTriggerActionIds.js
 import { resolveProfiledActionsSettingsV1, type ApprovalProfileResolutionV1, type ActionTargetApprovalV1 } from './approvalProfiles.js';
 import { isAutomationApprovalRequestSurface, canRequestPresentUserApprovalForActionInputV1 } from './decisionAuthority.js';
 import { ActionIdSchema, type ActionId } from './actionIds.js';
+import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '../machines/managed/machinePresetActionIdsV1.js';
+import { resolveUnattendedPresetPreparationPolicyV1, type UnattendedPresetPreparationEvidenceV1, type UnattendedPresetPreparationPolicyV1 } from './managedPresetPreparationApproval.js';
 import type { ActionExecutorContext } from './actionExecutor.js';
 import {
   type ActionApprovalScopeV1,
@@ -41,6 +43,7 @@ export type ActionApprovalRoutingDecision = Readonly<{
   flow: ActionApprovalFlow;
   result: ActionApprovalResult;
   profile?: ApprovalProfileResolutionV1;
+  unattendedPresetPreparation?: UnattendedPresetPreparationPolicyV1;
 }>;
 
 /** Host-private scope and inheritance proved at admission; never caller-authored. */
@@ -122,6 +125,8 @@ export type ResolveActionApprovalRoutingArgs = Readonly<{
   defaultConfirmation?: boolean;
   /** Fresh computer-owner consent, never a caller-authored grant. */
   computerConsentGranted?: boolean;
+  /** Private evidence retained by the exact Home-signed Prepare delivery. */
+  unattendedPresetPreparation?: UnattendedPresetPreparationEvidenceV1;
   /** Exact live host operation proved by the executor's private factory port. */
   retainHostOperationApproval?: boolean;
   /** The executor has the live Session confirmation port. */
@@ -384,6 +389,17 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   const settings = isApprovalRuleChangeActionId(args.actionId) ? args.settings : profiled?.settings ?? args.settings;
   const profile = profiled?.profile ?? (args.context?.approvalProfileId
     ? { status: 'missing' as const, requestedId: args.context.approvalProfileId } : undefined);
+  const unattendedPresetPreparation = args.actionId === MACHINE_PRESET_PREPARE_ACTION_ID_V1
+    && args.unattendedPresetPreparation && !args.approvalReplay
+    ? resolveUnattendedPresetPreparationPolicyV1(args.context?.externalActionExecutionAuthorization, args.unattendedPresetPreparation, args.input,
+      Boolean(args.explicitApprovalRequest || deciderRequirement || args.requiredByPolicy || args.reviewRequired
+        || args.childReviewRequired || args.inputRequired || settings &&
+          readExplicitActionApprovalPreferenceV1(policyActionId, settings, args.context, args.approvalScope) === true))
+    : undefined;
+  if (unattendedPresetPreparation) return {
+    required: unattendedPresetPreparation.kind !== 'unattended_local_preset_preparation',
+    flow: resolveActionApprovalFlow(args.spec.approval), result: args.spec.approval.result, unattendedPresetPreparation,
+  };
   const directReviewInvocation = isOwnUiInvocation(args.actionId, args.context)
     || isSignedCliMachineGrantReviewInvocationV1(args.actionId, args.context);
   const explicitPreference = directReviewInvocation && settings ? readExplicitActionApprovalPreferenceV1(

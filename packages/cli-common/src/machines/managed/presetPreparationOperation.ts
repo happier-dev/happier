@@ -1,3 +1,4 @@
+import { readManagedMachinePresetPreparationPreferenceV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 import type { ManagedMachinePresetV1, PresetMutationResultV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { ManagedMachinePresetPreparedV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -172,7 +173,7 @@ async function advanceOperation(input: OperationInput, current: OpenPreset,
       ? { nativeOperation: incumbent.nativeOperationRef }
       : { operationId: incumbent.operationId, launch: incumbent.binding.configuration.launch.choices }, root(current));
   } else {
-    if (capturedContent.preparation?.enabled !== true || !capturedContent.launch || !input.composeBuild || !input.machineId) {
+    if (readManagedMachinePresetPreparationPreferenceV1(capturedContent.launch?.provider, capturedContent.preparation)?.enabled !== true || !capturedContent.launch || !input.composeBuild || !input.machineId) {
       return { kind: 'refused', code: 'invalid_request' };
     }
     progress.start('prepare-inputs');
@@ -434,7 +435,7 @@ async function settleOpenedPreparation(input: OperationInput & Readonly<{ signal
     current = observed;
     cleanupRevision = observed.preset.revision;
   }
-  if (capturedContent.preparation?.enabled !== true || !capturedContent.launch || !input.composeBuild || !input.machineId) {
+  if (readManagedMachinePresetPreparationPreferenceV1(capturedContent.launch?.provider, capturedContent.preparation)?.enabled !== true || !capturedContent.launch || !input.composeBuild || !input.machineId) {
     return { kind: 'refused', code: 'invalid_request' };
   }
   const cleanup = await follow({ ...input, operationId: incumbent.operationId }, true, cleanupRevision);

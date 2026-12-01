@@ -1,3 +1,4 @@
+import { isLimaPreparedDefaultV1, readManagedMachinePresetPreparationPreferenceV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { buildManagedMachineAcquireInput, runManagedMachineCreation } from './managedMachineCreation';
 import * as React from 'react';
@@ -1430,10 +1431,11 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         {draft && props.presetOnly && catalogProvisioner?.descriptor.preparation ? <ItemGroup testID="managed-config.prepare"
             title={t('machinePresets.prepareSection')}
             description={t(receipt.cost?.kind === 'local' ? 'machinePresets.prepareSectionHelpLocal' : 'machinePresets.prepareSectionHelp')}>
-            <Item testID="managed-config.prepare.row" title={t('machinePresets.prepareKeep')} subtitle={t('machinePresets.prepareKeepHelp')}
+            <Item testID="managed-config.prepare.row" title={t('machinePresets.prepareKeep')} subtitle={isLimaPreparedDefaultV1(catalogProvisioner.contribution)
+                    ? t('machinePresets.prepareLimaKeepHelp') : t('machinePresets.prepareKeepHelp')}
                 subtitleLines={0} showChevron={false}
                 rightElement={<Switch testID="managed-config.prepare.switch" accessibilityLabel={t('machinePresets.prepareKeep')}
-                    value={draft.preparation?.enabled === true} disabled={busy || !teamWritable}
+                    value={readManagedMachinePresetPreparationPreferenceV1(catalogProvisioner.contribution, draft.preparation)?.enabled === true} disabled={busy || !teamWritable}
                     onValueChange={enabled => setDraft(current => current ? { ...current, preparation: { ...current.preparation, enabled } } : current)} />} />
         </ItemGroup> : null}
         {draft && props.presetOnly && props.presetFor !== 'isolation' ? <ItemGroup title={t('machinePresets.runningAtOnce')} description={receipt.cost?.kind === 'local' ? undefined : t('machinePresets.limitHelp')}>

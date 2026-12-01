@@ -58,6 +58,7 @@ type ManagedMachineActionAdapterParams = Readonly<{
     credentials: StoredCredentials;
     /** Installed native custody is separate from an admitted foreign requester's policy/Ask. */
     controllerCredentials?: StoredCredentials;
+    preparationShutdownSignal?: AbortSignal;
     machineId: string;
     serverBaseUrl: string;
     serverId: string;
@@ -166,6 +167,7 @@ async function withBoundDriver<T>(params: ManagedMachineActionAdapterParams, sig
                 ...(params.managedGuestLocalStop ? { managedGuestLocalStop: params.managedGuestLocalStop } : {}),
                 credentials: controllerCredentials,
                 observeRecordedApprovalExecution: params.observeRecordedApprovalExecution,
+                preparationShutdownSignal: params.preparationShutdownSignal,
                 ...(params.waitForActionOperationCompletion ? { waitForActionOperationCompletion: params.waitForActionOperationCompletion } : {}),
                 homeTarget,
                 readGuestHomeHostIdentity: params.readGuestHomeHostIdentity,
@@ -339,8 +341,13 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
         return await executeNativeAction(request);
     };
     return Object.assign(actionAdapter, {
-        preparePreset: (async request => await withBoundDriver(params, request.signal, async (_driver, _credentials, host) =>
-            await prepareMachinePresetOnHost(request, { ...host, machineId: params.machineId, serverBaseUrl: params.serverBaseUrl }))) satisfies NonNullable<ActionExecutorDeps['machinePresetPrepare']>,
+        preparePreset: (async request => {
+            const shutdown = params.preparationShutdownSignal;
+            const signal = shutdown && request.signal ? AbortSignal.any([shutdown, request.signal]) : shutdown ?? request.signal;
+            return await withBoundDriver(params, signal, async (_driver, _credentials, host) =>
+                    await prepareMachinePresetOnHost({ ...request, signal, context: { ...request.context, signal } },
+                        { ...host, machineId: params.machineId, serverBaseUrl: params.serverBaseUrl }));
+        }) satisfies NonNullable<ActionExecutorDeps['machinePresetPrepare']>,
         acquireSessionIsolationSandbox: Object.assign((async request => {
             const origin = await params.resolveCurrentMachineExecutionOriginContext?.(request.signal);
             if (!origin || !params.installationIdentity) throw new ManagedMachineControllerError('controller_unavailable');
@@ -377,6 +384,7 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
             const executeSession = params.executeSessionStart;
             const options: ManagedCreationAcquisitionOptions = enrolledSession && executeSession ? {
                 sessionPresetPlacement: preparedPlacement,
+                freshSession: true,
                 requestId: request.context.externalActionExecutionAuthorization?.binding.requestId,
                 runCreationContinuation: async ({ machine, projectFiles }) => {
                     if (!machine.enrolledMachineId) throw new ManagedMachineControllerError('intent_changed');
@@ -401,7 +409,7 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                     sandboxTypeSupportsNativeSandbox = placement.supportsAgentNativeSandbox === true;
                     nativeSandbox = request.resolveNativeSandbox?.(sandboxTypeSupportsNativeSandbox);
                 },
-                ...(configured?.lifecycle === 'shared-kept' ? { reuseIdle: true } : {}),
+                ...(configured?.lifecycle === 'shared-kept' ? { reuseIdle: true } : { freshSession: true }),
             };
             if (enrolledSession && (!executeSession || preparedPlacement?.placement.kind !== 'remote'
                 || !options.requestId)) throw new ManagedMachineControllerError('admission_unavailable');

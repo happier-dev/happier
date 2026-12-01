@@ -49,14 +49,14 @@ import { readManagedOpaquePresetReview } from './presetHydration';
 import type { ManagedPresetHydrator } from './presetHydration';
 import { readManagedMachinePresetPreparationV1, resolveManagedMachinePresetPreparationV1,
     type ManagedMachinePresetPreparationDecisionV1 } from '@happier-dev/cli-common/machines/managed';
-import type { ManagedMachinePresetPreparationBindingV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
+import { isLimaPreparedDefaultV1, readManagedMachinePresetPreparationPreferenceV1, type ManagedMachinePresetPreparationBindingV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 import { resolveManagedGuestCliBuildIdentity, SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { readManagedGuestCliLocalBuildPayloadMetadata } from '@happier-dev/cli-common/systemTasks/kinds/remoteFirstPartyPayloadInstaller';
 import { MachineProvisionerPreparationInspectResultV1Schema, readMachineProvisionerActionRolesV1,
-    readMachineProvisionerPreparedLaunchV1, type MachineProvisionerRoleV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+    readMachineProvisionerPreparedLaunchV1, readMachineProvisionerSessionPlacementV1, type MachineProvisionerRoleV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { buildManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
-import { rebuildManagedPresetAtFirstUse } from './presetPreparationRebuild';
+import { rebuildManagedPresetAtFirstUse, scheduleManagedPresetPreparationAtFirstUse } from './presetPreparationRebuild';
 import { selectManagedPresetPreparationCliDelivery } from './presetPreparationCli';
 import { logger } from '@/ui/logger';
 
@@ -660,10 +660,14 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
     params.client.assertConnection(params.machine);
     const retainedProvisioner = resolveRetainedMachineProvisioner(
         params.input.runtimeRegistry.contributes.machineProvisioners, params.machine.launch);
+    const presetContent = params.hydrator?.readPresetDefinition(params.machine);
+    const preparationEnabled = readManagedMachinePresetPreparationPreferenceV1(presetContent?.launch?.provider, presetContent?.preparation)?.enabled;
+    const backgroundLima = params.options.freshSession === true && isLimaPreparedDefaultV1(presetContent?.launch?.provider);
+    let schedulePreparation: (() => void) | undefined;
     let credentialConfigurations = params.credentialConfigurations;
     if (params.action !== 'machines.managed.inspect' && params.machine.allocation === 'unsubmitted'
         && params.hydrator?.isOpaque(params.machine) && retainedProvisioner
-        && params.hydrator.readPresetDefinition(params.machine)?.preparation?.enabled) {
+        && preparationEnabled) {
         const descriptor = retainedProvisioner.definition;
         const roleHost = await resolveManagedRoleRuntime(params.input, params.machine.launch.provider.pluginId, descriptor.actions.acquire);
         const authorizations = await resolveManagedRoleCredentialAuthorizations(roleHost, params.machine.launch.provider,
@@ -685,56 +689,81 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
             if (!hydrator?.isOpaque(machine) || !retainedProvisioner) return { machine };
             let content = hydrator.readPresetDefinition(machine);
             if (!content?.launch || !machine.preset) throw new ManagedMachineControllerError('credential_unavailable');
-            if (!configuration && content.preparation?.enabled) configuration = await captureConfiguration();
+            if (!configuration && preparationEnabled) configuration = await captureConfiguration();
             if (!configuration) return { machine };
             let launch = machine.launch;
             let preparationExecution: import('@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1').ManagedMachinePresetPreparationExecutionV1 | undefined;
-            if (content.preparation?.enabled) {
+            if (preparationEnabled) {
                 const projection = configuration.optionProjection;
                 const guest = projection?.kind === 'ready' ? projection.nativeFacts?.preparationGuest : undefined;
-                if (guest) {
-                    // Unsubmitted preparation captures this same basis before constructing native invocations.
-                    const initial = await resolveManagedMachinePresetPreparationV1({ content, credentialConfigurations: credentialConfigurations!,
-                        readCliIdentity: async () => (await resolveManagedGuestCliBuildIdentity({
-                            target: guest.target, ...selectManagedPresetPreparationCliDelivery(retainedProvisioner.definition, machine.homeId),
-                            homeUrl: params.input.serverUrl, readLocalPayloadMetadata: readManagedGuestCliLocalBuildPayloadMetadata,
-                            signal: params.options.signal, ...(params.input.guestCliFetch ? { fetchImpl: params.input.guestCliFetch } : {}),
-                        })).identity });
-                    let decision: ManagedMachinePresetPreparationDecisionV1 = initial;
-                    if (initial.kind === 'rebuild') {
-                        const rebuilt = await rebuildManagedPresetAtFirstUse({ input: params.input, options: params.options, machine, hydrator });
-                        if (rebuilt) {
-                            content = hydrator.readPresetDefinition(machine)!;
-                            decision = readManagedMachinePresetPreparationV1({ content,
-                                cliIdentity: initial.cliIdentity, credentialConfigurations: credentialConfigurations! });
-                        } else {
-                            decision = { ...initial, kind: 'warm', updateCli: true };
+                if (projection?.kind === 'ready' && guest) {
+                    const readCliIdentity = async (signal?: AbortSignal) => (await resolveManagedGuestCliBuildIdentity({
+                        target: guest.target, ...selectManagedPresetPreparationCliDelivery(retainedProvisioner.definition, machine.homeId),
+                        homeUrl: params.input.serverUrl, readLocalPayloadMetadata: readManagedGuestCliLocalBuildPayloadMetadata,
+                        signal, ...(params.input.guestCliFetch ? { fetchImpl: params.input.guestCliFetch } : {}),
+                    })).identity;
+                    const authoredContent = content;
+                    let selectedCliIdentity: string | undefined;
+                    const prepareLater = () => {
+                        if (backgroundLima && authoredContent.launch && credentialConfigurations) {
+                            const definition = { ...authoredContent, launch: authoredContent.launch };
+                            const credentials = credentialConfigurations;
+                            schedulePreparation = () => scheduleManagedPresetPreparationAtFirstUse({
+                                input: params.input, options: params.options, machine, hydrator, content: definition,
+                                credentialConfigurations: credentials,
+                                providerFacts: { provisionerBilling: retainedProvisioner.definition.billing,
+                                    selectedBilling: projection.billing, prices: projection.prices,
+                                    placement: readMachineProvisionerSessionPlacementV1(retainedProvisioner.definition, definition.launch.choices)?.kind ?? null },
+                                readCliIdentity: async signal => selectedCliIdentity ?? await readCliIdentity(signal),
+                            });
                         }
-                    }
-                    if (decision.kind === 'warm') {
-                        const preparedLaunch = readMachineProvisionerPreparedLaunchV1({ provisioner: retainedProvisioner.identity,
-                            descriptor: retainedProvisioner.definition, artifact: decision.artifact });
-                        if (preparedLaunch.success) {
-                            const prepared = content.prepared!;
-                            const observation = MachineProvisionerPreparationInspectResultV1Schema.parse(await native.invoke('preparationInspect',
-                                prepared.nativeOperationRef ? { nativeOperation: prepared.nativeOperationRef }
-                                    : { operationId: prepared.operationId, launch: prepared.binding.configuration.launch.choices }));
-                            if (observation.kind === 'unknown') {
-                                throw new ManagedMachineControllerError(observation.code, undefined,
-                                    observation.nativeCause ? { kind: 'managedNative', nativeCause: observation.nativeCause } : undefined);
-                            }
-                            if (observation.kind === 'pending') throw new ManagedMachineControllerError('native_observation_unavailable');
-                            if (observation.kind === 'ready') {
-                                const currentLaunch = readMachineProvisionerPreparedLaunchV1({ provisioner: retainedProvisioner.identity,
-                                    descriptor: retainedProvisioner.definition, artifact: observation.artifact });
-                                if (!currentLaunch.success) throw new ManagedMachineControllerError('provider_unavailable');
-                                // Retained launch wire values use the canonical mutable JSON vocabulary.
-                                launch = { ...launch, choices: PluginJsonValueV2Schema.parse(currentLaunch.data) };
-                                preparationExecution = { launch, binaryPath: decision.binaryPath,
-                                    ...(decision.updateCli ? { updateCli: decision.updateCli } : {}),
-                                    ...(decision.deferredSetup === undefined ? {} : { deferredSetup: decision.deferredSetup }) };
+                    };
+                    try {
+                        const initial = await resolveManagedMachinePresetPreparationV1({ content, credentialConfigurations: credentialConfigurations!,
+                            readCliIdentity: () => readCliIdentity(params.options.signal) });
+                        if (initial.kind !== 'cold') selectedCliIdentity = initial.cliIdentity;
+                        let decision: ManagedMachinePresetPreparationDecisionV1 = initial;
+                        if (initial.kind === 'cold' && initial.reason !== 'building' && initial.reason !== 'disabled') prepareLater();
+                        if (initial.kind === 'rebuild' && backgroundLima) prepareLater();
+                        if (initial.kind === 'rebuild' && !backgroundLima) {
+                            const rebuilt = await rebuildManagedPresetAtFirstUse({ input: params.input, options: params.options, machine, hydrator });
+                            if (rebuilt) {
+                                content = hydrator.readPresetDefinition(machine)!;
+                                decision = readManagedMachinePresetPreparationV1({ content,
+                                    cliIdentity: initial.cliIdentity, credentialConfigurations: credentialConfigurations! });
+                            } else {
+                                decision = { ...initial, kind: 'warm', updateCli: true };
                             }
                         }
+                        if (decision.kind === 'warm') {
+                            const preparedLaunch = readMachineProvisionerPreparedLaunchV1({ provisioner: retainedProvisioner.identity,
+                                descriptor: retainedProvisioner.definition, artifact: decision.artifact });
+                            if (preparedLaunch.success) {
+                                const prepared = content.prepared!;
+                                const observation = MachineProvisionerPreparationInspectResultV1Schema.parse(await native.invoke('preparationInspect',
+                                    prepared.nativeOperationRef ? { nativeOperation: prepared.nativeOperationRef }
+                                        : { operationId: prepared.operationId, launch: prepared.binding.configuration.launch.choices }));
+                                if (observation.kind === 'unknown') {
+                                    throw new ManagedMachineControllerError(observation.code, undefined,
+                                        observation.nativeCause ? { kind: 'managedNative', nativeCause: observation.nativeCause } : undefined);
+                                }
+                                if (observation.kind === 'pending') throw new ManagedMachineControllerError('native_observation_unavailable');
+                                if (observation.kind === 'ready') {
+                                    const currentLaunch = readMachineProvisionerPreparedLaunchV1({ provisioner: retainedProvisioner.identity,
+                                        descriptor: retainedProvisioner.definition, artifact: observation.artifact });
+                                    if (!currentLaunch.success) throw new ManagedMachineControllerError('provider_unavailable');
+                                    // Retained launch wire values use the canonical mutable JSON vocabulary.
+                                    launch = { ...launch, choices: PluginJsonValueV2Schema.parse(currentLaunch.data) };
+                                    preparationExecution = { launch, binaryPath: decision.binaryPath,
+                                        ...(decision.updateCli ? { updateCli: decision.updateCli } : {}),
+                                        ...(decision.deferredSetup === undefined ? {} : { deferredSetup: decision.deferredSetup }) };
+                                }
+                            }
+                        }
+                        if (decision.kind === 'warm' && !preparationExecution) prepareLater();
+                    } catch (error) {
+                        if (!backgroundLima || params.options.signal?.aborted) throw error;
+                        prepareLater();
                     }
                 }
             }
@@ -810,6 +839,7 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
             params.options.context?.operationOwnerUpdate?.update({ progress });
         },
     });
+    if (machine.resource && !params.options.signal?.aborted) schedulePreparation?.();
     return params.action === 'machines.managed.inspect' ? projectNativeJsonValueForTransport({ machine }) : null;
 }
 

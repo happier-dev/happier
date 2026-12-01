@@ -534,6 +534,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         prepareSectionHelpLocal: "任意：新しいマシンが速く起動します。",
         prepareKeep: "イメージを用意しておく",
         prepareKeepHelp: "Happier とこのセットアップを含むイメージを作成し、新しいマシンがインストールとセットアップを省略できるようにします。",
+        prepareLimaKeepHelp: "準備済みのイメージがない場合、新規サンドボックスは通常どおり起動します。以降は準備済みのイメージを使います。",
         prepareUpdates: "Happier の更新時",
         prepareUpdateAtStart: "起動時に更新",
         prepareRebuildAutomatically: "自動で再ビルド",

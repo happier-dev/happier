@@ -534,6 +534,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         prepareSectionHelpLocal: "Facoltativo: le nuove macchine si avviano più in fretta.",
         prepareKeep: "Tieni pronta un’immagine",
         prepareKeepHelp: "Crea un’immagine con Happier e questa configurazione, così le nuove macchine saltano installazione e configurazione.",
+        prepareLimaKeepHelp: "Una nuova sandbox si avvia a freddo se non c’è un’immagine preparata. Le successive la usano quando è pronta.",
         prepareUpdates: "Quando Happier si aggiorna",
         prepareUpdateAtStart: "Aggiorna all’avvio",
         prepareRebuildAutomatically: "Ricostruisci automaticamente",

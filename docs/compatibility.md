@@ -831,14 +831,24 @@ existing guest installer replaces the CLI during admitted Session startup.
 Launch or setup changes still select a cold launch. The optional encrypted
 `preparation.whenHappierUpdates` preference defaults to `update-at-start`.
 `rebuild-automatically` requests the existing finite Prepare on first use after
-a supplier CLI identity change. Prepare admission checks the requested preset
-revision and the Session starter’s Manage access, then uses the existing cost
-review. A stale revision or a Team Use refusal leaves the selected warm launch
-and CLI replacement in place. No author authority is
-borrowed, and no timer, poller or separate preference store is introduced.
-Foreign controllers holding only the existing codec also retain the warm image
-and CLI replacement, including when the starter can Manage: that custody contains
-no requester sign-in for a fresh Prepare admission.
+a supplier CLI identity change. Outside fresh Lima Session placement, a refusal
+leaves the selected warm launch and CLI replacement in place.
+
+Fresh Lima Session sandboxes reuse a current prepared image by default. If the
+image is missing, stale, failed or still building, the Session starts cold and
+continues independently of Prepare. The controller schedules background Prepare
+after the first cold acquisition and after the image becomes stale. Machine
+activity shows the preset name and the build outcome. Image storage follows
+the existing machine-resources policy. Turn off **Keep an image ready** in the
+preset to disable both prepared clones and background builds.
+
+The Home signs Prepare for the Session starter’s current Manage access and the
+exact preset revision. The approval policy admits this background build when
+the selected provisioner and options describe a local, unbilled build. Remote
+or billed builds and explicit approval requirements use interactive review.
+If the requester or preset changes, or Manage access is lost before admission,
+the Session continues cold. A controller holding only the existing codec can
+use a current image. A new Prepare requires the requester’s sign-in.
 The inspected prospective 0.2 frontier `cfbc463ba8` has neither
 managed preset nor prepared-image schemas; no predecessor wire adapter is added.
 

@@ -1,6 +1,6 @@
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import type { ManagedMachinePresetPreparationBindingV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
+import { readManagedMachinePresetPreparationPreferenceV1, type ManagedMachinePresetPreparationBindingV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 import type { ManagedNativeOperationReferenceV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { splitMachineSetupForPreparationV1, type MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 
@@ -42,7 +42,8 @@ type PreparedCandidate = Readonly<{ kind: 'candidate'; image: PreparedImage; bou
 
 function readPreparedCandidate(params: PreparationSelection): PreparedCandidate | ColdDecision {
   const { content } = params;
-  if (content.preparation?.enabled !== true) return { kind: 'cold', reason: 'disabled' };
+  const preference = readManagedMachinePresetPreparationPreferenceV1(content.launch?.provider, content.preparation);
+  if (preference?.enabled !== true) return { kind: 'cold', reason: 'disabled' };
   const prepared = content.prepared;
   if (prepared === undefined) return { kind: 'cold', reason: 'unprepared' };
   if (content.launch === undefined || !sameStrictJsonValue({ configuration: prepared.binding.configuration,
@@ -59,7 +60,7 @@ function readPreparedCandidate(params: PreparationSelection): PreparedCandidate 
     ...(prepared.bakedSetup === undefined ? {} : { bakedSetup: prepared.bakedSetup }),
     ...(deferredSetup === undefined ? {} : { deferredSetup }) };
   return { kind: 'candidate', image, boundCliIdentity: prepared.binding.cliIdentity,
-    rebuildForCliChange: content.preparation.whenHappierUpdates === 'rebuild-automatically' };
+    rebuildForCliChange: preference.whenHappierUpdates === 'rebuild-automatically' };
 }
 
 function selectPreparedCli(candidate: PreparedCandidate, cliIdentity: string): PreparedImageDecision {

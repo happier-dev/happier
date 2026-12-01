@@ -731,6 +731,7 @@ describe('mounted managed configurator', () => {
       await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create')?.props.disabled, screen.getTextContent()).toBe(false));
       expect(form.props.input.mounts).toEqual([]);
       expect(screen.findByTestId('managed-config.field:mounts')).toBeNull();
+      expect(screen.findByTestId('managed-config.prepare.switch')?.props.value).toBe(true);
       harness.answer(serverId, '/v1/machines/presets/recipient-census', { select: value => {
         ManagedMachinePresetRecipientCensusInputV1Schema.parse(value);
         return { body: ManagedMachinePresetRecipientCensusResultV1Schema.parse({

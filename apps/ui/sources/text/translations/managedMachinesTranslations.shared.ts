@@ -544,6 +544,7 @@ export const managedMachinesEn = {
         prepareSectionHelpLocal: "Optional: new machines start faster.",
         prepareKeep: "Keep an image ready",
         prepareKeepHelp: "Builds an image with Happier and this setup inside, so new machines skip install and setup.",
+        prepareLimaKeepHelp: "A fresh sandbox starts cold when there’s no prepared image. Later sandboxes use the image when it’s ready.",
         prepareUpdates: "When Happier updates",
         prepareUpdateAtStart: "Update at start",
         prepareRebuildAutomatically: "Rebuild automatically",

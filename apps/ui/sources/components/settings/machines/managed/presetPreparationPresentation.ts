@@ -1,3 +1,4 @@
+import { readManagedMachinePresetPreparationPreferenceV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 import type { ActionOperationProgressStepV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { readManagedMachinePresetPreparationV1 } from '@happier-dev/cli-common/machines/managed/presetPreparation';
 
@@ -112,7 +113,7 @@ export function describePresetImage(
   preset: OpenedManagedMachinePresetV1,
   summary: ReturnType<typeof readPresetPreparedSummary> = readPresetPreparedSummary(preset),
 ): PresetImageState {
-  const enabled = preset.preparation?.enabled;
+  const enabled = readManagedMachinePresetPreparationPreferenceV1(preset.launch?.provider, preset.preparation)?.enabled;
   const status = preset.prepared?.status ?? null;
   if (enabled !== true && status === null)
     return enabled === false

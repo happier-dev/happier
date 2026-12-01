@@ -11786,6 +11786,7 @@ export async function startDaemonSessionControlRuntime(
       : undefined;
   };
   const managedMachinePolicyAdapter = createDaemonManagedMachineActionAdapter({
+    preparationShutdownSignal: shutdownCancellationDomains.daemonWorkSignal,
     readGuestHomeHostIdentity,
     credentials: params.credentials,
     executeTeamCredentialBrokerAction: params.executeTeamCredentialBrokerAction,

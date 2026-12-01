@@ -1,3 +1,4 @@
+import { logger } from '@/ui/logger';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { MANAGED_EXEC_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import axios from '@/api/client/credentialAxios';
@@ -65,7 +66,7 @@ import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/app
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
-import type { JsonValue } from '@happier-dev/protocol';
+import type { ActionExecutorContext, JsonValue } from '@happier-dev/protocol';
 import { ManagedMachineControllerError } from './controllerErrors';
 
 const trustBoundary = vi.hoisted(() => ({ stopScan: false }));
@@ -170,15 +171,32 @@ exit 91
 describe('Session-target authority for managed provider channel roles', () => {
     it.each(['manager', 'member', 'same-cli', 'default', 'configuration-changed', 'codec-only',
         'latest-configuration-changed', 'optin-removed', 'deferred-approval', 'latest-already-rebuilt',
-        'cloud-same-cli', 'cloud-new-cli', 'cloud-stale', 'failed-image', 'absent-image', 'unknown-image', 'refused-image'] as const)(
+        'cloud-same-cli', 'cloud-new-cli', 'cloud-stale', 'failed-image', 'absent-image', 'unknown-image', 'refused-image',
+        'lima-first-use', 'lima-ready', 'lima-stale', 'lima-off', 'lima-failed', 'lima-shutdown',
+        'lima-no-manage', 'lima-revision-drift'] as const)(
       'selects prepared or cold launch through first acquisition (%s)', async scenario => {
         await withConfiguredDaemonTestHome({ prefix: 'first-use-preparation-' }, async () => {
             const cloud = scenario.startsWith('cloud-');
+            const lima = scenario.startsWith('lima-');
+            const schedules = lima && scenario !== 'lima-ready' && scenario !== 'lima-off';
+            const homeRefusesPrepare = scenario === 'lima-no-manage' || scenario === 'lima-revision-drift';
+            const shutdown = new AbortController();
+            const prepareStarted = createDeferred();
+            const releasePrepare = createDeferred();
+            const prepareFinished = createDeferred();
+            let observedPrepareAbort = false;
+            const warn = lima ? vi.spyOn(logger, 'warnLocalFile') : undefined;
+            if (warn) onTestFinished(() => { warn.mockRestore(); });
+            onTestFinished(() => { shutdown.abort(); releasePrepare.resolve(); });
             const guest = { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: '/opt/happier' } as const;
             const fixtureManifest = createMachineProvisionerSpecializedPreparationAuthorFixture().manifest;
             const manifest = normalizePluginManifestV2(cloud ? { ...fixtureManifest, contributes: {
                 ...fixtureManifest.contributes, machineProvisioners: fixtureManifest.contributes.machineProvisioners.map(provisioner => ({
                     ...provisioner, preparation: { ...provisioner.preparation!, cliPayloadDelivery: 'guest-download' },
+                })),
+            } } : lima ? { ...fixtureManifest, id: 'happier.machine.lima', contributes: {
+                ...fixtureManifest.contributes, machineProvisioners: fixtureManifest.contributes.machineProvisioners.map(entry => ({
+                    ...entry, id: 'lima', sessionPlacement: { kind: 'controller-local' },
                 })),
             } } : fixtureManifest);
             const provisioner = manifest.contributes.machineProvisioners[0]!;
@@ -192,6 +210,10 @@ describe('Session-target authority for managed provider channel roles', () => {
             const acquired: unknown[] = [];
             const h = harness({ nativeOptions: { fixtureManifest: manifest, nativeRoleResults: {
                 check: { available: true },
+                ...(lima ? {
+                    acquire: { kind: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: { name: 'new' } } },
+                    bootstrap: { kind: 'native', transport: { contributionRef: provider, schemaVersion: 1 } },
+                } : {}),
                 options: { base: { launch: launch.choices, nativeFacts: { preparationGuest: guest } },
                     dimensions: { size: [], image: [], location: [], network: [], duration: [] } },
                 preparationInspect: (): JsonValue => {
@@ -202,7 +224,10 @@ describe('Session-target authority for managed provider channel roles', () => {
                     return { kind: 'ready', artifact: inspectedArtifact };
                 },
             } }, onNativeRole: async (role, body) => {
-                if (role === 'acquire') { acquired.push(body); throw new Error('Fixture stops before guest allocation'); }
+                if (role === 'acquire') {
+                    acquired.push(body);
+                    if (!lima) throw new Error('Fixture stops before guest allocation');
+                }
             } });
             let builtCliIdentity: string;
             if (cloud) {
@@ -233,7 +258,7 @@ describe('Session-target authority for managed provider channel roles', () => {
                 await installableGuestCliPayload();
                 const localPayloadRoot = process.env.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT!;
                 vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA', JSON.stringify({ root: localPayloadRoot, identity: 'a'.repeat(64) }));
-                const currentCli = scenario === 'same-cli' || scenario.endsWith('-image');
+                const currentCli = lima || scenario === 'same-cli' || scenario.endsWith('-image');
                 builtCliIdentity = `home-payload:${(currentCli ? 'a' : 'b').repeat(64)}`;
             }
             const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 0,
@@ -244,12 +269,13 @@ describe('Session-target authority for managed provider channel roles', () => {
                 acquisitionMode: 'resource-bound', allocation: 'unsubmitted', creationState: 'active', desired: 'start', desiredWhen: 'now',
                 intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
             const content = { t: 'plain' as const, v: ManagedMachinePresetContentV1Schema.parse({ v: 1, name: 'Admitted name', launch,
-                preparation: { enabled: true, whenHappierUpdates: scenario === 'default' || scenario === 'cloud-new-cli'
-                    ? 'update-at-start' : 'rebuild-automatically' },
-                prepared: { operationId: 'original-build', status: 'ready', artifact: inspectedArtifact, cliBinaryPath: '/prepared/happier',
-                    binding: createManagedMachinePresetPreparationBindingV1({ content: { launch: scenario === 'configuration-changed' || scenario === 'cloud-stale'
+                ...(lima ? scenario === 'lima-off' ? { preparation: { enabled: false } } : {}
+                    : { preparation: { enabled: true, whenHappierUpdates: scenario === 'default' || scenario === 'cloud-new-cli'
+                        ? 'update-at-start' : 'rebuild-automatically' } }),
+                ...(!lima || scenario === 'lima-ready' || scenario === 'lima-stale' || scenario === 'lima-off' ? { prepared: { operationId: 'original-build', status: 'ready', artifact: inspectedArtifact, cliBinaryPath: '/prepared/happier',
+                    binding: createManagedMachinePresetPreparationBindingV1({ content: { launch: scenario === 'configuration-changed' || scenario === 'cloud-stale' || scenario === 'lima-stale'
                         ? { ...launch, choices: { name: 'other-configuration' } } : launch }, credentialConfigurations: [],
-                        machineId: 'prepare-host', cliIdentity: builtCliIdentity }) } }) };
+                        machineId: 'prepare-host', cliIdentity: builtCliIdentity }) } } : {}) }) };
             let current = row;
             let presetContent = scenario === 'latest-configuration-changed'
                 ? { ...content, v: { ...content.v, launch: { ...launch, choices: { name: 'later-configuration' } } } }
@@ -272,7 +298,7 @@ describe('Session-target authority for managed provider channel roles', () => {
             }
             const operations = createHostActionOperationRuntime({ machineId: machine.controller!.machineId,
                 resolveAccountId: async () => 'owner', generateOperationId: () => 'new-image-operation' });
-            const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
                 const path = new URL(String(url)).pathname;
                 if (path.endsWith('/presets/get')) { presetReads++; return { status: 200, data: { kind: 'found', preset: {
                     id: row.preset.id, homeId, revision: presetRevision, controller: machine.controller, contentEncryptionMode: 'plain',
@@ -282,7 +308,8 @@ describe('Session-target authority for managed provider channel roles', () => {
                     const request = body as { envelope: { v: 1; requestId: string; target: { kind: 'machine'; machineId: string }; input: unknown } };
                     const { expectedRevision } = request.envelope.input as { expectedRevision: number };
                     prepareAdmissions.push(expectedRevision);
-                    if (scenario === 'member' || expectedRevision !== presetRevision) {
+                    if (scenario === 'lima-revision-drift') presetRevision++;
+                    if (scenario === 'member' || scenario === 'lima-no-manage' || expectedRevision !== presetRevision) {
                         return { status: 403, data: { error: 'credential_scope_denied' } };
                     }
                     return { status: 200, data: { v: 1, token: 'fresh-prepare-root', binding: { accountId: 'owner', custodianAccountId: 'owner',
@@ -293,19 +320,53 @@ describe('Session-target authority for managed provider channel roles', () => {
                 }
                 if (path === '/v1/actions/machines.presets.prepare') {
                     prepareCalls++;
-                    const request = body as { envelope: { requestId: string; input: unknown } };
+                    const request = body as { envelope: { requestId: string; input: unknown }; executionAuthorization?: unknown };
+                    const build = async (operation: Pick<ActionExecutorContext, 'operationAcceptance' | 'operationOwnerUpdate'>) => {
+                        const accepted = { status: 'accepted' as const, operationId: operation.operationAcceptance!.operationId,
+                            machineId: machine.controller!.machineId };
+                        operation.operationOwnerUpdate?.update({ subjectLabel: content.v.name });
+                        operation.operationAcceptance!.accept(accepted);
+                        if (schedules) {
+                            prepareStarted.resolve();
+                            try {
+                                if (scenario === 'lima-shutdown') {
+                                    const signal = config?.signal as AbortSignal;
+                                    if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+                                    observedPrepareAbort = signal.aborted;
+                                    return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
+                                }
+                                await releasePrepare.promise;
+                                if (scenario === 'lima-failed') return { ok: false as const, errorCode: 'lima_preparation_setup_failed', error: 'setup failed' };
+                            } finally { prepareFinished.resolve(); }
+                        }
+                        inspectedArtifact = artifact('new-image');
+                        presetContent = { t: 'plain', v: ManagedMachinePresetContentV1Schema.parse({ ...content.v, name: 'Later rename',
+                            prepared: { ...content.v.prepared, operationId: accepted.operationId, artifact: inspectedArtifact,
+                                status: 'ready', cliBinaryPath: '/prepared/happier',
+                                binding: createManagedMachinePresetPreparationBindingV1({ content: { launch }, credentialConfigurations: [],
+                                    machineId: 'prepare-host', cliIdentity: `home-payload:${'a'.repeat(64)}` }) } }) };
+                        presetRevision++;
+                        return { ok: true as const, result: accepted };
+                    };
                     const result = await operations.observeExecution({ actionId: 'machines.presets.prepare', input: request.envelope.input,
                         actionRequestId: request.envelope.requestId, execute: async operation => {
-                            const accepted = { status: 'accepted' as const, operationId: operation.operationAcceptance!.operationId,
-                                machineId: machine.controller!.machineId };
-                            operation.operationAcceptance!.accept(accepted);
-                            inspectedArtifact = artifact('new-image');
-                            presetContent = { t: 'plain', v: ManagedMachinePresetContentV1Schema.parse({ ...content.v, name: 'Later rename',
-                                prepared: { ...content.v.prepared, operationId: accepted.operationId, artifact: inspectedArtifact,
-                                    binding: createManagedMachinePresetPreparationBindingV1({ content: { launch }, credentialConfigurations: [],
-                                        machineId: 'prepare-host', cliIdentity: `home-payload:${'a'.repeat(64)}` }) } }) };
-                            presetRevision++;
-                            return { ok: true, result: accepted };
+                            if (!lima) return await build(operation);
+                            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(request.executionAuthorization);
+                            const executor = createActionExecutor({
+                                actionAutomations: createActionAutomationPortV1({ accountId: authorization.binding.accountId,
+                                    seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
+                                machinePresetPrepare: async ({ context }) => {
+                                    const result = await build(context);
+                                    if (!result.ok) throw ManagedMachineControllerError.fromActionFailure(result, 'machines.presets.prepare');
+                                    return result.result;
+                                },
+                            });
+                            return await executor.execute('machines.presets.prepare', request.envelope.input, {
+                                ...operation, surface: 'agent', authority: 'account_automation',
+                                actionCaller: { kind: 'host' }, runtimeAccountId: authorization.binding.accountId,
+                                externalActionTarget: authorization.binding.target, externalActionExecutionAuthorization: authorization,
+                                actionsSettings: normalizeActionsSettingsV1({ v: 1 }),
+                            });
                         } });
                     if (scenario === 'deferred-approval') {
                         // Home's recorded Artifact is the persistence boundary. The real observer
@@ -324,6 +385,10 @@ describe('Session-target authority for managed provider channel roles', () => {
                                 actionId: 'machines.presets.prepare' } } } };
                     }
                     return { status: 200, data: { v: 1, actionId: 'machines.presets.prepare', requestId: request.envelope.requestId, execution: result } };
+                }
+                if (lima && path.endsWith('/report')) {
+                    const { result } = body as { result: { kind: string } };
+                    if (result.kind === 'bound') current = ManagedOpaquePresetMachineV1Schema.parse({ ...current, allocation: 'bound' });
                 }
                 if (path.endsWith('/submit')) { current = { ...current, allocation: 'may-exist' }; return { status: 200, data: { submitted: true, machine: current } }; }
                 return { status: 200, data: { machine: current } };
@@ -366,30 +431,82 @@ describe('Session-target authority for managed provider channel roles', () => {
                 serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: h.input.serverUrl, isCurrent: async () => true });
             if (!requester) throw new Error('Expected admitted starter custody');
             onTestFinished(() => requester.dispose());
-            const input = { ...h.input, token, credentials, externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+            const input = { ...h.input, token, credentials, preparationShutdownSignal: shutdown.signal, externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
                 waitForActionOperationCompletion: operations.runner.waitForCompletion,
                 ...(scenario === 'deferred-approval' ? { observeRecordedApprovalExecution: createCliActionExecutorHarness({ token, credentials,
                     sessionId: '', mode: 'plain', ctx: null, serverId: configuration.activeServerId,
                     serverHttpBaseUrl: h.input.serverUrl }).observeRecordedApprovalExecution } : {}) };
             const hydrator = createManagedPresetHydrator(input);
-            const opened = await hydrator.open(row, { content, recipients: [] });
             const executor = createActionExecutor({
                 // The Account automation index is a network boundary; retain real admission with an empty Home index.
                 actionAutomations: createActionAutomationPortV1({ accountId: 'owner',
                     seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
                 managedMachineAction: async ({ context }) => ManagedMachineControllerError.withActionFailure('machines.managed.acquire', async () => {
-                    const options = { requestId: 'first-use', acquisitionMode: 'resource-bound' as const, context, signal: context.signal };
+                    const opened = await hydrator.open(row, { content: lima ? presetContent : content, recipients: [] });
+                    const options = { requestId: 'first-use', acquisitionMode: 'resource-bound' as const, freshSession: lima, context, signal: context.signal };
                     await reconcileManagedMachine({ input, options, hydrator, machine: opened, action: 'machines.managed.acquire',
                         client: createManagedMachineControllerClient(input, options, 'machines.managed.acquire', hydrator) });
-                    return {};
+                    return lima ? { managedId: row.id } : {};
                 }) });
-            const result = await executor.execute('machines.managed.acquire', acquisition, {
+            const acquire = async () => {
+                current = row;
+                return executor.execute('machines.managed.acquire', acquisition, {
                 surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'first-use',
                 runtimeAccountId: 'owner', externalActionExecutionAuthorization: scenario === 'codec-only' ? source : requester.authorization,
                 signal: new AbortController().signal,
                 externalActionTarget: source.binding.target, originalActionEnvelope,
                 actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'machines.managed.acquire': ['cli'] } }),
                 operationOwnerUpdate: { update(value) { progress.push(value.progress); } } });
+            };
+            const originalOpened = await hydrator.open(row, { content, recipients: [] });
+            const result = await acquire();
+            if (lima) {
+                expect(result.ok, JSON.stringify(result)).toBe(true);
+                expect(acquired[0]).toMatchObject({ launch: { name: scenario === 'lima-ready' ? 'old-image' : 'local' } });
+                if (!schedules) {
+                    expect(prepareAdmissions).toHaveLength(0);
+                    return;
+                }
+                if (homeRefusesPrepare) {
+                    await vi.waitFor(() => expect(prepareAdmissions, JSON.stringify(warn?.mock.calls)).toEqual([1]));
+                    expect(prepareCalls).toBe(0);
+                    return;
+                }
+                await vi.waitFor(() => expect(prepareCalls, JSON.stringify({ prepareAdmissions, warnings: warn?.mock.calls })).toBe(1));
+                await Promise.race([prepareStarted.promise, operations.runner.waitForCompletion({
+                    accountId: 'owner', machineId: machine.controller!.machineId,
+                }, 'new-image-operation').then(snapshot => {
+                    throw new Error('Prepare settled before native admission: ' + JSON.stringify(snapshot));
+                })]);
+                expect((await acquire()).ok).toBe(true);
+                expect(acquired[1]).toMatchObject({ launch: { name: 'local' } });
+                expect(prepareCalls).toBe(1);
+                if (scenario === 'lima-shutdown') shutdown.abort();
+                else releasePrepare.resolve();
+                await prepareFinished.promise;
+                if (scenario === 'lima-shutdown') expect(observedPrepareAbort).toBe(true);
+                else await vi.waitFor(() => expect(operations.store.list({
+                    accountId: 'owner', machineId: machine.controller!.machineId,
+                }).items).toContainEqual(expect.objectContaining({
+                    actionId: 'machines.presets.prepare', title: 'Prepare Machine preset: Admitted name',
+                    state: scenario === 'lima-failed' ? 'failed' : 'succeeded',
+                })));
+                if (scenario === 'lima-failed') {
+                    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(
+                        '[managed-preset.background-prepare] Failed',
+                        expect.objectContaining({ code: 'lima_preparation_setup_failed' }),
+                    ));
+                    expect((await acquire()).ok).toBe(true);
+                    expect(acquired[2]).toMatchObject({ launch: { name: 'local' } });
+                    expect(prepareCalls).toBe(1);
+                }
+                if (scenario === 'lima-first-use' || scenario === 'lima-stale') {
+                    await vi.waitFor(() => expect(presetRevision).toBe(2));
+                    expect((await acquire()).ok).toBe(true);
+                    expect(acquired[2]).toMatchObject({ launch: { name: 'new-image' } });
+                }
+                return;
+            }
             if (refusal) {
                 expect(result).toMatchObject({ ok: false, errorCode: refusal });
                 expect(acquired).toHaveLength(0);
@@ -410,8 +527,8 @@ describe('Session-target authority for managed provider channel roles', () => {
             if (scenario === 'deferred-approval') expect(progress).toContainEqual({ phase: 'waiting_for_approval',
                 label: 'Waiting for approval', approval: { kind: 'approval_request_created', artifactId: 'prepare-approval',
                     actionId: 'machines.presets.prepare' } });
-            expect(hydrator.readPresetDefinition(opened)?.name).toBe('Admitted name');
-            expect(hydrator.readPresetDefinition(opened)?.preparationExecution?.updateCli).toBe(
+            expect(hydrator.readPresetDefinition(originalOpened)?.name).toBe('Admitted name');
+            expect(hydrator.readPresetDefinition(originalOpened)?.preparationExecution?.updateCli).toBe(
                 scenario === 'member' || scenario === 'default' || scenario === 'codec-only'
                     || scenario === 'latest-configuration-changed' || scenario === 'optin-removed'
                     || scenario === 'latest-already-rebuilt' || scenario === 'cloud-new-cli' ? true : undefined);

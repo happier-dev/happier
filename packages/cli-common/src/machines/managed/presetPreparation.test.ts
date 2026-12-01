@@ -17,6 +17,23 @@ const binaryPath = '/opt/happier/cli/current/happier';
 const artifact = { contributionRef: content.launch.provider, schemaVersion: 1, value: { image: 'owned-image' } };
 
 describe('preset preparation freshness', () => {
+  it('uses the qualified Lima default for absent preferences and keeps an authored Off', () => {
+    const { preparation: _explicitPreference, ...authored } = content;
+    const limaProvider = { pluginId: 'happier.machine.lima', localId: 'lima' };
+    const lima = { ...authored, launch: { ...authored.launch, provider: limaProvider } };
+    expect(readManagedMachinePresetPreparationV1({ content: lima, ...current }))
+      .toEqual({ kind: 'cold', reason: 'unprepared' });
+    const binding = createManagedMachinePresetPreparationBindingV1({ content: lima, ...current });
+    const prepared = { operationId: 'local-build', status: 'ready' as const,
+      binding, artifact: { ...artifact, contributionRef: limaProvider }, cliBinaryPath: binaryPath };
+    expect(readManagedMachinePresetPreparationV1({ content: { ...lima, prepared }, ...current }))
+      .toMatchObject({ kind: 'warm' });
+    expect(readManagedMachinePresetPreparationV1({ content: { ...lima, prepared,
+      preparation: { enabled: false } }, ...current })).toEqual({ kind: 'cold', reason: 'disabled' });
+    expect(readManagedMachinePresetPreparationV1({ content: { ...authored,
+      launch: { ...authored.launch, provider: { ...limaProvider, pluginId: 'example.similar-provider' } } }, ...current }))
+      .toEqual({ kind: 'cold', reason: 'disabled' });
+  });
   it('requests a rebuild only for an opted-in ready image with unchanged configuration and a changed CLI', () => {
     const binding = createManagedMachinePresetPreparationBindingV1({ content, ...current });
     const prepared = { operationId: 'build-1', status: 'ready' as const,

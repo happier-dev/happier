@@ -1,3 +1,4 @@
+import { isLimaPreparedDefaultV1, readManagedMachinePresetPreparationPreferenceV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import { useHappierCollectionLayout } from '@happier-dev/plugin-ui/presentation';
@@ -109,6 +110,8 @@ function MachinePresetPrepareSection(props: Readonly<{
             disabled={disabled || machineId === null} loading={preparation.pending}
             onPress={() => fireAndForget(preparation.prepare(), { tag: 'MachinePresetView.prepare' })} /> : null;
     const enabled = props.preparation.enabled;
+    const keepHelp = isLimaPreparedDefaultV1(props.preset.launch?.provider)
+        ? t('machinePresets.prepareLimaKeepHelp') : t('machinePresets.prepareKeepHelp');
     const onChange = props.onPreparationChange;
     // Off, the switch says it all; an image kept from before is Archive's to explain (its cleanup help).
     const showsImage = enabled;
@@ -122,7 +125,7 @@ function MachinePresetPrepareSection(props: Readonly<{
     return <ItemGroup testID="machine-preset.prepare" title={t('machinePresets.prepareSection')}
         description={t(props.bills ? 'machinePresets.prepareSectionHelp' : 'machinePresets.prepareSectionHelpLocal')}>
         {/* A standing preference of the preset: a switch, and building is its consequence (lab scene 5). */}
-        <Item testID="machine-preset.prepare.keep" title={t('machinePresets.prepareKeep')} subtitle={t('machinePresets.prepareKeepHelp')}
+        <Item testID="machine-preset.prepare.keep" title={t('machinePresets.prepareKeep')} subtitle={keepHelp}
             subtitleLines={0} mode="info" showChevron={false}
             rightElement={<Switch testID="machine-preset.prepare.keep.switch" accessibilityLabel={t('machinePresets.prepareKeep')}
                 value={enabled} disabled={!onChange} onValueChange={next => onChange?.({ ...props.preparation, enabled: next })} />} />
@@ -269,7 +272,8 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
     }, [pendingEdit, busy, canManage, detail.update, runMutation]);
     const desiredEdit = { ...savingEdit, ...pendingEdit };
     // Prepare ahead is private content: the one editor draft carries it, with the preset's own name, setup and launch.
-    const desiredPreparation: PresetPreparation = desiredEdit.privateContent?.preparation ?? preset?.preparation ?? { enabled: false };
+    const desiredPreparation: PresetPreparation = readManagedMachinePresetPreparationPreferenceV1(
+        preset?.launch?.provider, desiredEdit.privateContent?.preparation ?? preset?.preparation) ?? { enabled: false };
     // Project files is private content too: every in-place edit carries both, so one never drops the other.
     const desiredProjectFiles = desiredEdit.privateContent ? desiredEdit.privateContent.projectFiles : preset?.projectFiles;
     // The Credential broker opt-in is private content as well, carried by the same full edit.
@@ -491,14 +495,14 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         ...(!sessionSandbox && canUse && visiblePreset.archivedAt === undefined && configuration.creationEnabled
             ? { onCreateOne: () => openConfiguration(false), ...(cannotCreateHere ? { createOneDisabled: true } : {}) } : {}),
         // Archive attempts to delete the image it keeps ready; its retained report says when cleanup is needed.
-        ...(visiblePreset.preparation?.enabled || visiblePreset.prepared !== undefined
+        ...(desiredPreparation.enabled || visiblePreset.prepared !== undefined
             ? { archiveHelp: t('machinePresets.archivePreparedHelp') } : {}),
         // How each new machine gets the session's folder; an archived preset makes none.
         ...(!archived ? { projectFiles: <MachinePresetProjectFilesSection testID="machine-preset.project-files" value={desiredProjectFiles}
             serverId={props.serverId} machineId={desiredController?.machineId ?? null}
             {...(canManage && !approval.approvalPending ? { onChange: (projectFiles: SessionProjectFilesV1) => editContent({ projectFiles }) } : {})} /> } : {}),
         // Offered wherever its provider can keep an image ready, and kept for a preset that already prepares.
-        ...(!archived && (provisioner?.descriptor.preparation || visiblePreset.preparation?.enabled || visiblePreset.prepared)
+        ...(!archived && (provisioner?.descriptor.preparation || desiredPreparation.enabled || visiblePreset.prepared)
             ? { prepare: <MachinePresetPrepareSection serverId={props.serverId}
                 preset={visiblePreset} canManage={canManage} busy={busy} onChanged={detail.refresh}
                 preparation={desiredPreparation} bills={receipt.cost?.kind !== 'local'}

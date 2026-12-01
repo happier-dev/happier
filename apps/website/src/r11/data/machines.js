@@ -972,7 +972,7 @@ export default {
           label: 'Prepared presets',
           icon: 'rocket',
           title: 'Keep a warm image ready, so new machines skip install and setup',
-          text: 'Save any working machine as an encrypted preset and, where the provider supports it, keep an image ready with Happier and the preset’s setup inside. Before you turn it on, the preset says what the image costs to keep and how much time each new machine saves. When Happier updates, pick Update at start (a few seconds more per start) or Rebuild automatically (a build after each update).',
+          text: 'Save any working machine as an encrypted preset and, where the provider supports it, keep an image ready with Happier and the preset’s setup inside. Fresh Lima sandboxes start cold on first use and use the prepared image when it is ready. Turn off Keep an image ready in the preset to opt out. The preset shows storage cost and estimated startup savings where available. When Happier updates, pick Update at start (a few seconds more per start) or Rebuild automatically (a build after each update).',
           pic: {
             ...PRESET_READY,
             alt: 'The Boat · Node 22 preset: its setup, then Prepare ahead with Keep an image ready on, Image ready built 10:45 from revision 7 with Rebuild, a cost of about $0.11 a month, and new machines starting in about 20 s instead of 2 min.',

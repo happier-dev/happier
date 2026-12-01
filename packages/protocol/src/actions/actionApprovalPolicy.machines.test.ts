@@ -4,7 +4,48 @@ import type { ActionExecutorContext } from './actionExecutor.js';
 import { getActionSpec } from './actionSpecs.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { isApprovalRequiredByActionsSettings, resolveActionApprovalRouting } from './actionApprovalPolicy.js';
+import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
 import { MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from './specs/machineConnectionActionIdsV1.js';
+
+describe('unattended Machine preset preparation', () => {
+  const actionId = 'machines.presets.prepare' as const;
+  const input = { homeId: 'home', id: 'preset', expectedRevision: 7, machineId: 'controller' };
+  const binding = { accountId: 'requester', custodianAccountId: 'installed', actionId,
+    serverIdentityId: 'home', machineId: 'controller', installationId: 'installation',
+    requestId: 'child', requestEnvelopeDigest: 'a'.repeat(43), presetPreparationAdmission: input,
+    authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+    target: { kind: 'machine', machineId: 'controller' } };
+  const local = { location: 'local', stoppedBilling: 'not-billed' } as const;
+
+  it.each([
+    ['local', local, 'controller-local', [], binding, 'unattended_local_preset_preparation'],
+    ['cloud', { ...local, location: 'cloud' }, 'controller-local', [], binding, 'interactive_approval_required'],
+    ['remote', local, 'remote', [], binding, 'interactive_approval_required'],
+    ['priced', local, 'controller-local', [{ amount: '1' }], binding, 'interactive_approval_required'],
+    ['different requester', local, 'controller-local', [], { ...binding, accountId: 'installed' }, 'stale_preparation_admission'],
+    ['changed revision', local, 'controller-local', [], { ...binding, presetPreparationAdmission: { ...input, expectedRevision: 8 } }, 'stale_preparation_admission'],
+    ['missing Manage', local, 'controller-local', [], { ...binding, presetPreparationAdmission: undefined }, 'stale_preparation_admission'],
+  ] as const)('routes %s at the canonical approval owner', (_case, billing, placement, prices, admitted, kind) => {
+    const evidence = { accountId: 'requester', installationId: 'installation', input,
+      provisionerBilling: billing, placement, prices };
+    const args = { actionId, spec: getActionSpec(actionId), input,
+      context: { surface: 'agent', authority: 'account_automation',
+        externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({
+          v: 1, token: 'home-signed-child', binding: admitted,
+        }) } satisfies ActionExecutorContext,
+      unattendedPresetPreparation: evidence };
+    const { unattendedPresetPreparation, ...ordinary } = args;
+    expect(resolveActionApprovalRouting(ordinary).required).toBe(true);
+    expect(resolveActionApprovalRouting({ ...ordinary, unattendedPresetPreparation })).toMatchObject({
+      required: kind !== 'unattended_local_preset_preparation', unattendedPresetPreparation: { kind },
+    });
+    if (kind === 'unattended_local_preset_preparation') {
+      expect(resolveActionApprovalRouting({ ...args, settings: normalizeActionsSettingsV1({
+        v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } },
+      }) })).toMatchObject({ required: true, unattendedPresetPreparation: { kind: 'interactive_approval_required' } });
+    }
+  });
+});
 
 const corridorActionIds = ACTION_IDS.filter(id => /^machines\.(managed\.|presets\.|pools\.|access\.|provisioners\.|replacement\.|add\.ssh\.|environment\.apply$)/.test(id)
   || id.startsWith('connectedServices.authentication.'));

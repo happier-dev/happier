@@ -155,6 +155,7 @@ export async function prepareMachinePresetOnHost(request: PrepareRequest, host: 
         const content = custody.mode === 'plain' ? openManagedMachinePresetContentV1({ ...opening, mode: 'plain' })
             : openManagedMachinePresetContentV1({ ...opening, ...custody, recipients: preset.recipients });
         if (!content?.launch) throw new ManagedMachineControllerError('credential_unavailable');
+        context.operationOwnerUpdate?.update({ subjectLabel: content.name });
         const credentialConfigurations = await captureManagedMachineRoleCredentialConfigurationsV1({
             authorizations: bindRole(qualify(content.launch), 'preparationBuild').selected,
             readCredentialConfigurationRevision: host.readCredentialConfigurationRevision,

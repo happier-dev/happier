@@ -534,6 +534,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         prepareSectionHelpLocal: "Opcjonalnie: nowe maszyny uruchamiają się szybciej.",
         prepareKeep: "Trzymaj gotowy obraz",
         prepareKeepHelp: "Tworzy obraz z Happier i tą konfiguracją, dzięki czemu nowe maszyny pomijają instalację i konfigurację.",
+        prepareLimaKeepHelp: "Nowa piaskownica uruchamia się bez obrazu, jeśli żaden nie jest gotowy. Kolejne używają obrazu, gdy jest gotowy.",
         prepareUpdates: "Gdy Happier się aktualizuje",
         prepareUpdateAtStart: "Aktualizuj przy starcie",
         prepareRebuildAutomatically: "Przebuduj automatycznie",

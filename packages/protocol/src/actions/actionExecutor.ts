@@ -401,6 +401,8 @@ import {
 import { projectActionSpecSchemaSections } from './actionSpecSections.js';
 import { parseInputTypeOptionsSourceId } from '../inputs/inputTypes.js';
 import { readInputFieldOptionsSourceId } from '../inputs/inputTypeRuntime.js';
+import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '../machines/managed/machinePresetActionIdsV1.js';
+import { readUnattendedPresetPreparationEvidenceV1 } from './managedPresetPreparationApproval.js';
 import { isSharedRequesterActionV1, isSignedCliMachineGrantReviewInvocationV1, readActionApprovalDeciderRequirement, resolveActionApprovalRouting, type ActionApprovalPolicyScopeV1, type ActionApprovalRoutingDecision } from './actionApprovalPolicy.js';
 import { readActionCallerLedSubtreeSessionIds } from './executor/sessionLedSubtree.js';
 import { resolveApprovalRequestApproveAdmission, readPluginInstallApprovalPendingReview } from './actionApprovalPresentation.js';
@@ -4193,6 +4195,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         approvalReplay: options?.approvalReplay === true || !!ctx.approvedActionReplay?.artifactId,
         deciderRequirement: creatorDeciderRequirement,
         settings: approvalSettings ?? readInvocationSettings(context),
+        ...(actionId === MACHINE_PRESET_PREPARE_ACTION_ID_V1 ? {
+          unattendedPresetPreparation: readUnattendedPresetPreparationEvidenceV1(context.externalActionExecutionAuthorization),
+        } : {}),
         // Input-only in-flow consent answers its designed review; a newly discovered
         // mandatory consequence still needs this owner's exact carried review.
         reviewAdmitted: reviewAdmitted && !childReviewRequired
@@ -4232,6 +4237,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     let baseApprovalRouting: ActionApprovalRoutingDecision = existingAdmission && !workflowRunId && !liveEnvironmentScope || hasSessionQuestionAnswerOrigin(actionId, ctx)
       ? { required: false, flow: 'deferred' as const, result: 'none' as const }
       : resolveBaseApprovalRouting(ctx, readHostReviewedChildOperationV1(ctx, actionId, admittedInput) ?? retainedWorkflowApprovedOperation);
+    const unattendedPreparation = baseApprovalRouting.unattendedPresetPreparation;
+    if (unattendedPreparation && unattendedPreparation.kind !== 'unattended_local_preset_preparation') {
+      const code = unattendedPreparation.kind === 'stale_preparation_admission' ? 'approval_stale' : 'action_interactive_review_required';
+      return { ok: false, errorCode: code, error: code, effectAttempted: false };
+    }
     let invokeReviewedOperationChild: NonNullable<Awaited<ReturnType<NonNullable<ActionExecutorDeps['readApprovedOperation']>>>>['invokeReviewedChild'];
     let workflowApprovedOperationResolved: true | undefined = canReuseWorkflowStepApprovedOperation ? true : undefined;
     let workflowApprovedOperation: Awaited<ReturnType<NonNullable<ActionExecutorDeps['readApprovedOperation']>>> = retainedWorkflowApprovedOperation ?? null;

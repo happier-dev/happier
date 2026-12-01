@@ -89,6 +89,12 @@ describe('the prepared image in one word (preset page, Presets table, Sandboxes 
     ]);
   });
 
+  it('shows a Lima preset with no stored preference as ready to prepare and preserves explicit Off', () => {
+    const launch = { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1, name: 'Lima', choices: {} };
+    expect(describePresetImage(preset({ launch }), null).kind).toBe('notBuilt');
+    expect(describePresetImage(preset({ launch, preparation: { enabled: false }, prepared: ready }), null).kind).toBe('off');
+  });
+
   it('keeps when it was built under a ready or out-of-date image', () => {
     const stale = describePresetImage(preset({ preparation: { enabled: true }, prepared: ready }), { ...built, stale: true });
     expect(stale.word).toBe('machinePresets.prepareStale');

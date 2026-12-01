@@ -867,6 +867,9 @@ type OriginalAccountActionInput = Readonly<{
     deliver: () => Promise<ActionExecuteResult>) => Promise<ActionExecuteResult>;
   /** Host-private requester custody already disclosed to this exact installed target. */
   requesterCustody?: ExternalActionExecutionAuthorizationV1;
+  /** Scope a host-private continuation to the exact signed Machine delivery. */
+  withMachineDelivery?: (authorization: ExternalActionExecutionAuthorizationV1,
+    deliver: () => Promise<ActionExecuteResult>) => Promise<ActionExecuteResult>;
   /** Signed Usage child transport uses the original token proof for mint and relay. */
   usageCollectorParent?: ActionExecutorContext;
   /** Host-private installed Run origin. Home reads consent from that Run, never from this caller. */
@@ -1756,9 +1759,9 @@ async function prepareOriginalAccountAction(
             }
           } } : {}) });
         const wakeTarget = authorization.managedFiniteWake?.target;
-        return input.observeManagedWake && wakeTarget?.controller
-          ? input.observeManagedWake({ ...wakeTarget, controller: wakeTarget.controller }, deliver)
-          : deliver();
+        const deliverToMachine = () => input.observeManagedWake && wakeTarget?.controller
+          ? input.observeManagedWake({ ...wakeTarget, controller: wakeTarget.controller }, deliver) : deliver();
+        return input.withMachineDelivery ? input.withMachineDelivery(authorization, deliverToMachine) : deliverToMachine();
       } };
     };
     if (pendingSessionResume) return prepareDelivery();

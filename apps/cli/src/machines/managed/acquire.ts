@@ -116,6 +116,8 @@ export type ManagedMachineAcquisitionDriverInput = Readonly<{
         (ManagedPresetContentCarrier & Readonly<{ admitted: boolean }>) | null>;
     /** HTTP boundary shared by Home CLI identity and public release discovery. */
     guestCliFetch?: typeof fetch;
+    /** Controller lifetime for detached preset preparation. */
+    preparationShutdownSignal?: AbortSignal;
     /** Join the installed host's existing finite Prepare operation, including cleanup. */
     waitForActionOperationCompletion?: import('@/api/apiMachine').ApiMachineClient['waitForActionOperationCompletion'];
     prepareTeamCredentialNativeSource?: RuntimeProviderModelManagementServices['prepareTeamCredentialNativeSource'];
@@ -259,6 +261,8 @@ export type ManagedMachineExecutionOptions = Readonly<{
     requestId: string;
     /** Receiving-daemon placement stops at native resource binding. */
     acquisitionMode?: 'enrolled' | 'resource-bound';
+    /** This acquisition was admitted for a Fresh Session sandbox. */
+    freshSession?: boolean;
     /** Local shared policy may choose an idle kept guest at admission. */
     reuseIdle?: true;
     /** The receiving policy pins the provisioner behind its configured preset. */

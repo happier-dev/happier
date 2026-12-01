@@ -1,4 +1,11 @@
+import { createHash } from 'node:crypto';
+import { createManagedMachinePresetPreparationBindingV1 } from '@happier-dev/cli-common/machines/managed';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import type { ManagedMachinePresetPreparationBindingV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { withUnattendedPresetPreparationDeliveryV1, type UnattendedPresetPreparationEvidenceV1 } from '@happier-dev/protocol/actions/managedPresetPreparationApproval';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
@@ -8,18 +15,24 @@ import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { dispatchOriginalAccountAction, readExternalActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
 import { observeManagedChildApprovalExecution } from '@/api/managedChildApproval';
 import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { ManagedMachineControllerError } from './controllerErrors';
 import type { ManagedMachineReconciliationInput } from './reconcile';
 import { createManagedPresetHydrator, type ManagedPresetHydrator } from './presetHydration';
 
-/** A first-use CLI change can spend only the starter's existing requester custody. */
-export async function rebuildManagedPresetAtFirstUse(params: Readonly<{
+type PreparationProviderFacts = Pick<UnattendedPresetPreparationEvidenceV1,
+    'provisionerBilling' | 'selectedBilling' | 'placement' | 'prices'>;
+
+type FirstUsePreparation = Readonly<{
     input: ManagedMachineReconciliationInput['input'];
     options: ManagedMachineReconciliationInput['options'];
     machine: ManagedMachineReconciliationInput['machine'];
     hydrator: ManagedPresetHydrator;
-}>): Promise<boolean> {
+}>;
+
+/** First-use preparation can spend only the starter's existing requester custody. */
+export async function rebuildManagedPresetAtFirstUse(params: FirstUsePreparation, background?: Omit<UnattendedPresetPreparationEvidenceV1, 'input'>): Promise<boolean> {
     const { input, options, machine, hydrator } = params;
     const context = options.context;
     const authorization = context?.externalActionExecutionAuthorization;
@@ -32,28 +45,21 @@ export async function rebuildManagedPresetAtFirstUse(params: Readonly<{
     if (!executeChild || !waitForCompletion || !machine.preset || !machine.controller) {
         throw new ManagedMachineControllerError('admission_unavailable');
     }
-    const authority = readExternalActionBindingAuthority(authorization.binding, context.authority);
-    const readContext: ActionExecutorContext = { surface: context.surface, authority, actionCaller: context.actionCaller };
-    const deps = createAccountServerActionDeps({ token: requester.credentials.token, credentials: requester.credentials,
-        serverId: context.serverId ?? configuration.activeServerId, serverHttpBaseUrl: requester.serverHttpBaseUrl,
-        serverIdentityId: machine.homeId, isCredentialCurrent: requester.isCustodyCurrent ?? requester.isCurrent });
-    const readPreset = async () => {
-        const result = await deps.machinePresetAction!({ actionId: 'machines.presets.get',
-            input: { homeId: machine.homeId, id: machine.preset!.id }, context: readContext, signal: options.signal });
-        const failure = ActionExecuteFailureSchema.safeParse(result);
-        if (failure.success) throw ManagedMachineControllerError.fromActionFailure(failure.data, 'machines.presets.get');
-        return ManagedMachinePresetGetResultV1Schema.parse(result);
-    };
     const target = { kind: 'machine' as const, machineId: machine.controller.machineId };
-    const result = await executeChild(MACHINE_PRESET_PREPARE_ACTION_ID_V1, { homeId: machine.homeId, id: machine.preset.id,
-        expectedRevision: machine.preset.revision, machineId: target.machineId }, { externalActionTarget: target, signal: options.signal,
+    const preparation = { homeId: machine.homeId, id: machine.preset.id,
+        expectedRevision: machine.preset.revision, machineId: target.machineId };
+    const result = await executeChild(MACHINE_PRESET_PREPARE_ACTION_ID_V1, preparation, { externalActionTarget: target, signal: options.signal,
         execute: async (actionId, childInput, childContext) => {
             const childAuthority = readExternalActionBindingAuthority(authorization.binding, childContext.authority);
             const execution = await dispatchOriginalAccountAction({ actionId, input: childInput, requestId: childContext.actionRequestId!, target,
                 credentials: requester.credentials, serverHttpBaseUrl: requester.serverHttpBaseUrl,
                 serverIdentityId: machine.homeId, authority: childAuthority, requesterCustody: authorization,
-                invocation: readExternalActionRequesterInvocation({ ...childContext, authority: childAuthority }), signal: options.signal });
-            return observeManagedChildApprovalExecution({ execution, context: childContext, signal: options.signal,
+                invocation: readExternalActionRequesterInvocation({ ...childContext, authority: childAuthority }), signal: options.signal,
+                ...(background ? {
+                    withMachineDelivery: (childAuthorization, deliver) => withUnattendedPresetPreparationDeliveryV1(
+                        childAuthorization, { ...background, input: preparation }, deliver),
+                } : {}) });
+            return observeManagedChildApprovalExecution({ execution, ...(background ? {} : { context: childContext }), signal: options.signal,
                 expectedOrigin: { actionId, requestId: childContext.actionRequestId!, accountId: authorization.binding.accountId,
                     serverIdentityId: machine.homeId, machineId: target.machineId },
                 isCurrent: requester.isCustodyCurrent ?? requester.isCurrent,
@@ -69,6 +75,19 @@ export async function rebuildManagedPresetAtFirstUse(params: Readonly<{
     const terminal = completed ? readActionOperationTerminalResultV1(completed) : null;
     if (!terminal) throw new ManagedMachineControllerError('admission_unavailable');
     if (!terminal.ok) throw ManagedMachineControllerError.fromActionFailure(terminal, MACHINE_PRESET_PREPARE_ACTION_ID_V1);
+    if (background) return true;
+    const authority = readExternalActionBindingAuthority(authorization.binding, context.authority);
+    const readContext: ActionExecutorContext = { surface: context.surface, authority, actionCaller: context.actionCaller };
+    const deps = createAccountServerActionDeps({ token: requester.credentials.token, credentials: requester.credentials,
+        serverId: context.serverId ?? configuration.activeServerId, serverHttpBaseUrl: requester.serverHttpBaseUrl,
+        serverIdentityId: machine.homeId, isCredentialCurrent: requester.isCustodyCurrent ?? requester.isCurrent });
+    const readPreset = async () => {
+        const result = await deps.machinePresetAction!({ actionId: 'machines.presets.get',
+            input: { homeId: machine.homeId, id: machine.preset!.id }, context: readContext, signal: options.signal });
+        const failure = ActionExecuteFailureSchema.safeParse(result);
+        if (failure.success) throw ManagedMachineControllerError.fromActionFailure(failure.data, 'machines.presets.get');
+        return ManagedMachinePresetGetResultV1Schema.parse(result);
+    };
     const requesterHydrator = createManagedPresetHydrator({ ...input, credentials: requester.credentials,
         token: requester.credentials.token, serverUrl: requester.serverHttpBaseUrl });
     const completedPreset = await readPreset();
@@ -79,4 +98,75 @@ export async function rebuildManagedPresetAtFirstUse(params: Readonly<{
         await hydrator.replacePreparation(machine, prepared, options.signal);
     }, options.signal);
     return true;
+}
+
+// Different acquisitions can construct different drivers on the same daemon.
+// The daemon signal identifies the owner and retires its complete attempt history.
+const backgroundPreparation = new WeakMap<AbortSignal, Map<string, Promise<void>>>();
+
+export function scheduleManagedPresetPreparationAtFirstUse(params: FirstUsePreparation & Readonly<{
+    content: Parameters<typeof createManagedMachinePresetPreparationBindingV1>[0]['content'] &
+        Pick<ManagedMachinePresetContentV1, 'prepared'>;
+    credentialConfigurations: ManagedMachinePresetPreparationBindingV1['credentialConfigurations'];
+    readCliIdentity(signal: AbortSignal): Promise<string>;
+    providerFacts: PreparationProviderFacts;
+}>): void {
+    const { input, machine, options } = params;
+    const signal = input.preparationShutdownSignal;
+    const context = options.context;
+    const original = context?.externalActionExecutionAuthorization;
+    const requester = readRequesterAccountActionContext(original);
+    if (!signal || signal.aborted || !context || !original || !requester || !machine.preset || !machine.controller) return;
+
+    let attempts = backgroundPreparation.get(signal);
+    if (!attempts) backgroundPreparation.set(signal, attempts = new Map());
+    const ownedAttempts = attempts;
+    const presetId = machine.preset.id;
+    const controller = machine.controller;
+    const report = (error: unknown) => {
+        if (!signal.aborted) {
+            logger.warnLocalFile('[managed-preset.background-prepare] Failed', {
+                presetId, code: error instanceof ManagedMachineControllerError ? error.code : 'background_preparation_failed',
+            });
+        }
+    };
+    void (async () => {
+        const release = requester.retain();
+        try {
+            const binding = createManagedMachinePresetPreparationBindingV1({ content: params.content,
+                credentialConfigurations: params.credentialConfigurations, machineId: controller.machineId,
+                cliIdentity: await params.readCliIdentity(signal) });
+            signal.throwIfAborted();
+            const prior = params.content.prepared;
+            if ((prior?.status === 'failed' || prior?.status === 'cancelled') && sameStrictJsonValue(prior.binding, binding)) return;
+
+            const identity = createCanonicalJsonSigningInput(projectNativeJsonValueForTransport({
+                homeId: machine.homeId, presetId, controller, binding,
+            }));
+            const key = createHash('sha256').update(identity).digest('hex');
+            if (ownedAttempts.has(key)) return;
+            const attempt = (async () => {
+                const retained = await requester.retainForOperation?.(signal);
+                try {
+                    const started = await rebuildManagedPresetAtFirstUse({ ...params, options: { ...options, signal,
+                        context: { ...context, ...(retained ? { externalActionExecutionAuthorization: retained.authorization } : {}) },
+                    } }, { ...params.providerFacts, accountId: original.binding.accountId,
+                        installationId: original.binding.installationId });
+                    if (!started) {
+                        // A Home refusal before effect does not consume this image's build.
+                        ownedAttempts.delete(key);
+                        report(new ManagedMachineControllerError('credential_scope_denied'));
+                    }
+                } catch (error) {
+                    report(error);
+                } finally {
+                    await retained?.dispose();
+                }
+            })().catch(report);
+            ownedAttempts.set(key, attempt);
+            await attempt;
+        } finally {
+            await release();
+        }
+    })().catch(report);
 }
