@@ -47,6 +47,8 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { useAutomationSubjectPicker } from '@/sync/domains/workflows/useAutomationSubjectPicker';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/actions';
+import { findWorkflowActionSpec } from '@/components/workflows/presentation/workflowActionCatalog';
 import { useWorkflowActionCatalog } from '@/components/workflows/presentation/useWorkflowActionCatalog';
 import { ActionSubjectSelect, formatActionOperand, isActionOperandSubject, readSubjectOperand } from './ActionSubjectSelect';
 import { t } from '@/text';
@@ -426,13 +428,21 @@ function ActionTrackRows(
     setSubjectName(subject?.label ?? null);
     onSubjectNamed?.(subject);
   }, [onSubjectNamed]);
+  const [actionSelectOpen, setActionSelectOpen] = React.useState(false);
+  const selectedId = when.actionIds.length === 1 ? (when.actionIds[0] ?? null) : null;
+  const isPluginAction = selectedId !== null && parseQualifiedPluginActionId(selectedId) !== null;
+  const authoredHostSpec = React.useMemo(
+    () => (selectedId === null || isPluginAction ? null : findWorkflowActionSpec(selectedId, undefined, { authored: true, purpose: when.phase })),
+    [selectedId, isPluginAction, when.phase],
+  );
+  const needsCatalog = actionSelectOpen || selectedId === null || isPluginAction || authoredHostSpec === null;
   const catalog = useWorkflowActionCatalog(
     { kind: 'machine', machineId: props.machineId, serverId: props.serverId },
     when.phase,
+    { enabled: needsCatalog },
   );
-  const selectedId = when.actionIds.length === 1 ? (when.actionIds[0] ?? null) : null;
   // A saved subject of another matching kind (a resource's Link) reads as its own kind rather than as Any.
-  const declared = catalog.specs.find((spec) => spec.id === selectedId)?.operand;
+  const declared = (catalog.specs.find((spec) => spec.id === selectedId) ?? authoredHostSpec)?.operand;
   const operand = when.subject !== undefined && !isActionOperandSubject(declared, when.subject)
     ? readSubjectOperand(when.subject) : declared;
   const items = React.useMemo<ValueFieldSelectItem[]>(() => {
@@ -467,6 +477,7 @@ function ActionTrackRows(
             selectedId={selectedId}
             placeholder={t('workflows.triggers.card.chooseAction')}
             searchPlaceholder={t('workflows.page.blocks.actionSearch')}
+            onOpenChange={setActionSelectOpen}
             emptyLabel={catalog.phase === 'ready' ? t('workflows.triggers.card.noActions')
               : catalog.phase === 'error' ? t('common.requestFailed')
               : catalog.phase === 'loading' ? t('workflows.triggers.card.actionsLoading')

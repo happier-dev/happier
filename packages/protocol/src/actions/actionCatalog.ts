@@ -102,6 +102,7 @@ type ActionCatalogSurfaceParams = Readonly<{
   admittedInput?: unknown;
   surface?: keyof ActionSurfaces | null;
   includeOutputSchema?: boolean;
+  includeInputHints?: boolean;
 }>;
 
 function resolveActionCatalogBindingSurface(surface: ActionCatalogSurfaceParams['surface']) {
@@ -220,7 +221,9 @@ function serializeActionSpecMetadata(
   spec: ActionSpec,
   params?: ActionCatalogSurfaceParams,
 ): SerializedActionSpec {
-  const projection = resolveActionCatalogSurfaceProjection(spec, params?.surface);
+  const inputHints = params?.includeInputHints === false
+    ? null
+    : (resolveActionCatalogSurfaceProjection(spec, params?.surface).inputHints ?? null);
   return {
     id: spec.id,
     title: spec.title,
@@ -237,7 +240,7 @@ function serializeActionSpecMetadata(
     bindings: spec.bindings ?? null,
     examples: spec.examples ?? null,
     surfaces: spec.surfaces,
-    inputHints: projection.inputHints ?? null,
+    inputHints,
     ...(spec.toolExposure ? { toolExposure: spec.toolExposure } : {}),
     ...(spec.prompting ? { prompting: spec.prompting } : {}),
     ...(spec.contextualDefaults ? { contextualDefaults: spec.contextualDefaults } : {}),
@@ -435,9 +438,13 @@ function actionDefinitionToSummary(definition: ActionDefinitionSummaryV1, includ
 }
 
 type ActionDefinitionSearchCandidate = Readonly<{
-  definition: ActionDefinitionSummaryV1;
+  id?: string;
+  title?: string;
+  definition?: ActionDefinitionSummaryV1;
   searchText?: string;
+  readSearchText?: () => string;
   project?: () => ActionDefinitionSummaryV1;
+  projectSummary?: (includeOutputSchema: boolean, compact: boolean) => SerializedActionSpec;
   projectDiscovery?: (includeOutputSchema: boolean, compact: boolean) => ActionDiscoveryDefinitionSummaryV1;
 }>;
 
@@ -446,12 +453,15 @@ function rankActionDefinitionSummaryCandidates(
   params?: Readonly<{ query?: string | null; limit?: number | null }>,
 ): readonly ActionDefinitionSearchCandidate[] {
   const query = typeof params?.query === 'string' ? params.query : '';
+  const hasQuery = query.trim().length > 0;
   const limitRaw = typeof params?.limit === 'number' && Number.isFinite(params.limit) ? Math.floor(params.limit) : 20;
   const limit = params?.limit === null ? undefined : Math.max(1, Math.min(100, limitRaw));
   return rankToolCatalogSearchV1(candidates, query, candidate => ({
-    id: candidate.definition.id,
-    title: candidate.definition.title,
-    searchText: candidate.searchText ?? actionSearchText(candidate.definition),
+    id: candidate.id ?? candidate.definition!.id,
+    title: candidate.title ?? candidate.definition!.title,
+    searchText: !hasQuery
+      ? ''
+      : (candidate.searchText ?? candidate.readSearchText?.() ?? actionSearchText(candidate.definition!)),
   }), limit);
 }
 
@@ -460,7 +470,7 @@ function searchActionDefinitionSummaryCandidates(
   params?: Readonly<{ query?: string | null; limit?: number | null }>,
 ): readonly ActionDefinitionSummaryV1[] {
   return rankActionDefinitionSummaryCandidates(candidates, params)
-    .map(candidate => candidate.project?.() ?? candidate.definition);
+    .map(candidate => candidate.project?.() ?? candidate.definition!);
 }
 
 export function searchActionDefinitionSummaries(
@@ -481,7 +491,13 @@ export function listActionSpecsForCatalogSurface(params: Readonly<{
   return listActionSpecs().filter((spec) => (!params.surface || isActionSpecSurfacedOn(spec, params.surface)) && isActionEnabled(spec.id as ActionId));
 }
 
-type HostActionSearchSummary = Required<ActionDefinitionSearchCandidate>;
+type HostActionSearchSummary = Readonly<{
+  id: string;
+  title: string;
+  readSearchText: () => string;
+  projectSummary: (includeOutputSchema: boolean, compact: boolean) => SerializedActionSpec;
+  projectDiscovery: (includeOutputSchema: boolean, compact: boolean) => ActionDiscoveryDefinitionSummaryV1;
+}>;
 
 /** Copy the JSON metadata so nested loose schema values cannot mutate a shared discovery row. */
 function freezeDiscoveryMetadata<T>(value: T): T {
@@ -533,20 +549,40 @@ function getHostActionSearchSummary(
   const cached = summaries.get(spec);
   if (cached) return cached;
 
-  const definition = Object.freeze(serializeActionSpecMetadata(spec, params));
-  let projected: SerializedActionSpec | undefined;
-  // Ranking needs only metadata. Project the selected summary variants for this immutable spec.
-  const project = () => projected ??= Object.freeze(projectSerializedActionOutput(definition, spec, { ...params, includeOutputSchema: true }));
+  // Compact empty-query discovery never needs inputHints, so avoid triggering
+  // lazy Zod-to-JSON-Schema derivation unless search text or full summaries demand it.
+  let compactDefinition: SerializedActionSpec | undefined;
+  let fullDefinition: SerializedActionSpec | undefined;
+  let searchText: string | undefined;
+  let projectedFull: SerializedActionSpec | undefined;
+  let projectedCompact: SerializedActionSpec | undefined;
+  const readCompactDefinition = () => compactDefinition ??= Object.freeze(
+    serializeActionSpecMetadata(spec, { ...params, includeInputHints: false }),
+  );
+  const readFullDefinition = () => fullDefinition ??= Object.freeze(
+    serializeActionSpecMetadata(spec, params),
+  );
+  const readSearchText = () => searchText ??= actionSearchText(readFullDefinition());
+  const projectFull = () => projectedFull ??= Object.freeze(
+    projectSerializedActionOutput(readFullDefinition(), spec, { ...params, includeOutputSchema: true }),
+  );
+  const projectCompact = () => projectedCompact ??= Object.freeze(
+    projectSerializedActionOutput(readCompactDefinition(), spec, { ...params, includeOutputSchema: true }),
+  );
+  const projectSummary = (includeOutputSchema: boolean, compact: boolean) => compact
+    ? (includeOutputSchema ? projectCompact() : readCompactDefinition())
+    : (includeOutputSchema ? projectFull() : readFullDefinition());
   const discovery = new Map<number, ActionDiscoveryDefinitionSummaryV1>();
   const summary: HostActionSearchSummary = {
-    definition,
-    searchText: actionSearchText(definition),
-    project,
+    id: spec.id,
+    title: spec.title,
+    readSearchText,
+    projectSummary,
     projectDiscovery: (includeOutputSchema, compact) => {
       const variant = (includeOutputSchema ? 2 : 0) + (compact ? 1 : 0);
       const cachedDiscovery = discovery.get(variant);
       if (cachedDiscovery) return cachedDiscovery;
-      const selected = compactDiscoverySummary(includeOutputSchema ? project() : definition, compact);
+      const selected = projectSummary(includeOutputSchema, compact);
       const result = freezeDiscoveryMetadata(projectActionDefinitionSummaryForExternalDiscovery(selected));
       discovery.set(variant, result);
       return result;
@@ -560,7 +596,7 @@ export function readCachedActionSpecSearchText(
   spec: ActionSpec,
   surface?: keyof ActionSurfaces | null,
 ): string {
-  return getHostActionSearchSummary(spec, surface === 'api' ? { surface: 'api' } : {}).searchText;
+  return getHostActionSearchSummary(spec, surface === 'api' ? { surface: 'api' } : {}).readSearchText();
 }
 
 type ActionSurfaceSearchParams = Readonly<{
@@ -580,7 +616,7 @@ function rankActionSpecsForSurface(params: ActionSurfaceSearchParams): readonly 
   const hostDefinitions = listActionSpecsForCatalogSurface(catalog)
     .filter(spec => params.purpose !== 'workflow_step' || isWorkflowStepActionSpecV1(spec))
     .map((spec) => getHostActionSearchSummary(spec, params));
-  const hostIds = new Set(hostDefinitions.map((summary) => summary.definition.id));
+  const hostIds = new Set(hostDefinitions.map((summary) => summary.id));
   const additionalDefinitions = (params.additionalDefinitions ?? [])
     .filter((definition) => (
       !hostIds.has(definition.id)
@@ -598,22 +634,27 @@ function usesCompactDiscoverySummary(params: ActionSurfaceSearchParams): boolean
   // Rank with complete field hints, but fetch invocation details through
   // action.spec.get. Repeating every matching Action's fields overflowed
   // LiveKit's complete tool-result packet during ordinary model discovery.
-  return !params.purpose && (params.surface === 'voice' || params.surface === 'agent' || params.surface === 'mcp');
+  // UI automation discovery consumes offerability/subject metadata and
+  // projects selected host Action forms on demand.
+  return (params.surface === 'ui' && params.purpose === 'automation')
+    || (!params.purpose && (params.surface === 'voice' || params.surface === 'agent' || params.surface === 'mcp'));
 }
 
 export function searchSerializedActionSpecsForSurface(params: ActionSurfaceSearchParams): readonly SerializedActionSpec[] {
   const compact = usesCompactDiscoverySummary(params);
-  return rankActionSpecsForSurface(params).map(candidate => compactDiscoverySummary(
-    params.includeOutputSchema === false ? candidate.definition : candidate.project?.() ?? candidate.definition,
-    compact,
-  ));
+  const includeOutputSchema = params.includeOutputSchema !== false;
+  return rankActionSpecsForSurface(params).map(candidate => candidate.projectSummary?.(includeOutputSchema, compact)
+    ?? compactDiscoverySummary(
+      !includeOutputSchema ? candidate.definition! : candidate.project?.() ?? candidate.definition!,
+      compact,
+    ));
 }
 
 export function searchActionDiscoveryDefinitionsForSurface(params: ActionSurfaceSearchParams): readonly ActionDiscoveryDefinitionSummaryV1[] {
   const compact = usesCompactDiscoverySummary(params);
   const includeOutputSchema = params.includeOutputSchema !== false;
   return rankActionSpecsForSurface(params).map(candidate => candidate.projectDiscovery?.(includeOutputSchema, compact)
-    ?? projectActionDefinitionSummaryForExternalDiscovery(compactDiscoverySummary(candidate.definition, compact)));
+    ?? projectActionDefinitionSummaryForExternalDiscovery(compactDiscoverySummary(candidate.definition!, compact)));
 }
 
 export function getActionSpecForCatalogSurface(params: Readonly<{

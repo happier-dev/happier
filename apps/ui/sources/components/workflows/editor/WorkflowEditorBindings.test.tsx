@@ -647,4 +647,52 @@ describe('workflow and step settings (round 1116b)', () => {
         const step = next.blocks.find((block: { id: string }) => block.id === 'analyze');
         expect(Object.hasOwn(step.execution ?? {}, 'permissionMode')).toBe(false);
     });
+
+    it('renders an editable built-in Action step without triggering eager Action catalog discovery', async () => {
+        const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+        const { readCachedDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+        const { WORKFLOW_STEP_ACTION_CATALOG_SECTIONS } = await import('@/sync/domains/plugins/ui/projectionSections');
+        const unrelated = getActionSpec('teams.archive');
+        const deferred = Object.getOwnPropertyDescriptor(unrelated, 'inputHints')?.get;
+        const block = { kind: 'action' as const, id: 'cmd', actionId: 'machines.command.run', input: {
+            command: { kind: 'literal' as const, value: 'echo ok' },
+        } };
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'builtin-action', name: 'Built-in Action',
+            definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+        const screen = await renderScreen(<harness.WorkflowActionBlockEditor block={block} draft={draft}
+            composerScope={{ kind: 'machine', machineId: 'machine-a', serverId }}
+            ordinal={1} total={1} actions={[]} onSelect={() => {}} onChangeBlock={() => {}} testIDPrefix="editor" />);
+        expect(screen.findByTestId('editor-action-cmd-field-command')).not.toBeNull();
+        expect(machineRpc).not.toHaveBeenCalled();
+        expect(readCachedDaemonMergedProjectionCacheEntry({
+            machineId: 'machine-a', serverId, sections: WORKFLOW_STEP_ACTION_CATALOG_SECTIONS,
+        })?.workflowActionCatalog.current ?? null).toBeNull();
+        if (typeof deferred === 'function') {
+            expect(Object.getOwnPropertyDescriptor(unrelated, 'inputHints')?.get).toBe(deferred);
+        }
+    });
+
+    it('defers Action trigger catalog discovery until the Action picker opens', async () => {
+        const { WorkflowTriggerBlock } = await import('../triggers/WorkflowTriggerBlock');
+        const { readCachedDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+        const { WORKFLOW_TRIGGER_ACTION_CATALOG_SECTIONS } = await import('@/sync/domains/plugins/ui/projectionSections');
+        const screen = await renderScreen(<WorkflowTriggerBlock
+            testID="trigger"
+            title="Before running a command"
+            when={{ kind: 'action', phase: 'before', actionIds: ['machines.command.run'] }}
+            incomplete={false}
+            startOptions={[]}
+            machineId="machine-a"
+            serverId={serverId}
+            onChangeWhen={() => {}}
+            onSelectStart={() => {}}
+            onRemove={() => {}}
+        />);
+        expect(machineRpc).not.toHaveBeenCalled();
+        expect(readCachedDaemonMergedProjectionCacheEntry({
+            machineId: 'machine-a', serverId, sections: WORKFLOW_TRIGGER_ACTION_CATALOG_SECTIONS,
+        })?.workflowActionCatalog.current ?? null).toBeNull();
+        await screen.pressByTestIdAsync('trigger-action.trigger');
+        await waitForHomeGovernance(() => expect(machineRpc).toHaveBeenCalled());
+    });
 });

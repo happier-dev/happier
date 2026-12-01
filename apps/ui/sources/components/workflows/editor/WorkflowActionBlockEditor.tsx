@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
-import { useWorkflowActionCatalog } from '@/components/workflows/presentation/useWorkflowActionCatalog';
+import { useWorkflowActionCatalog, useWorkflowActionCatalogScope } from '@/components/workflows/presentation/useWorkflowActionCatalog';
 import { readWorkflowActionFieldRequests } from '@/components/workflows/presentation/workflowActionFieldRequests';
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
@@ -21,7 +21,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { WORKFLOW_BLOCK_KIND_GLYPH } from '@/components/workflows/presentation/workflowBlockKindGlyph';
 import { resolvePluginContributedActionIconName } from '@/components/plugins/actions/pluginContributedActionPresentation';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
-import { t } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
 import { resolveWorkflowUnnamedHeading, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 
 import type { WorkflowBlockAction } from './WorkflowBlockActionsMenu';
@@ -133,9 +133,19 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     const { block, testIDPrefix } = props;
     const { theme } = useUnistyles();
     const editable = props.editable !== false;
-    const needsCatalog = editable || parseQualifiedPluginActionId(block.actionId) !== null;
+    const isPluginAction = parseQualifiedPluginActionId(block.actionId) !== null;
+    const language = getPreferredLanguage();
+    const authoredHostSpec = React.useMemo(
+        () => (isPluginAction ? null : findWorkflowActionSpec(block.actionId, undefined, { authored: true })),
+        [block.actionId, isPluginAction, language],
+    );
+    const needsCatalog = isPluginAction || authoredHostSpec === null;
+    const catalogScope = useWorkflowActionCatalogScope(props.composerScope, { enabled: editable || needsCatalog });
     const catalog = useWorkflowActionCatalog(props.composerScope, 'workflowStep', { enabled: needsCatalog });
-    const spec = React.useMemo(() => findWorkflowActionSpec(block.actionId, catalog.specs, { authored: true }), [block.actionId, catalog.specs]);
+    const spec = React.useMemo(
+        () => authoredHostSpec ?? findWorkflowActionSpec(block.actionId, catalog.specs, { authored: true }),
+        [authoredHostSpec, block.actionId, catalog.specs],
+    );
     const { requests, rows } = React.useMemo(() => {
         const fields = spec === null ? [] : readWorkflowActionFieldRequests({ blocks: [block] }, [spec]).requests;
         const rows = resolveActionFieldRows(fields.map(({ field }) => field), block.input);
@@ -147,7 +157,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
         }));
         return { requests: fields.filter(({ field }) => offeredOptions.has(field.path)), rows };
     }, [block, spec, props.selected]);
-    const fieldOptions = useInputFieldOptions({ machineId: catalog.machineId, sessionId: catalog.sessionId, serverId: catalog.serverId,
+    const fieldOptions = useInputFieldOptions({ machineId: catalogScope.machineId, sessionId: catalogScope.sessionId, serverId: catalogScope.serverId,
         enabled: editable && spec !== null && spec.projectionError === undefined,
         requests });
     const resolveFieldOptions = parseQualifiedPluginActionId(block.actionId) ? fieldOptions.resolveOptions

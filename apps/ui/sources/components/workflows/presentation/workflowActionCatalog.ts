@@ -51,11 +51,11 @@ function readPrimaryOperand(automation: ActionDiscoveryDefinitionSummaryV1['auto
 
 /** A saved host Action can read its own form without constructing the picker catalogue. */
 export function findWorkflowActionSpec(actionId: string, catalog?: readonly WorkflowActionSpec[],
-    options?: Readonly<{ authored: true }>): WorkflowActionSpec | null {
+    options?: Readonly<{ authored: true; purpose?: WorkflowActionCatalogPurpose }>): WorkflowActionSpec | null {
     const discovered = catalog?.find((spec) => spec.id === actionId);
     if (discovered || (catalog && !options?.authored)) return discovered ?? null;
     const declaration = findActionSpec(actionId);
-    return declaration ? projectWorkflowHostActionSpecs([declaration])[0] ?? null : null;
+    return declaration ? projectWorkflowHostActionSpecs([declaration], undefined, options?.purpose)[0] ?? null : null;
 }
 
 /**
