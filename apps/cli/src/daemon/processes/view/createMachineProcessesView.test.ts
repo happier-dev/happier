@@ -1,3 +1,4 @@
+import { emptyVitalsHistoryStore as historyStore } from '@/daemon/vitals/history/emptyVitalsHistoryStore.testkit';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ProcessCensusInput, ProcessCensusSnapshot } from '@/processes/census/processCensus';
 import { createProcessOwnershipRuntime } from '../ownership/processOwnershipRuntime';
@@ -33,16 +34,6 @@ vi.mock('@/processes/census/processCensus', async importOriginal => ({
     ...await importOriginal<typeof import('@/processes/census/processCensus')>(), readProcessCensus: boundary.read,
 }));
 afterEach(() => { vi.useRealTimers(); boundary.read.mockReset(); });
-
-const historyStore = {
-    read: async () => [],
-    append: async () => true,
-    prune: async () => undefined,
-    appendAlert: async () => undefined,
-    minutes: () => [],
-    alerts: () => [],
-    alertTransitions: () => [],
-} satisfies Parameters<typeof createMachineVitalsSampler>[0]['historyStore'];
 
 it('checks left-behind display facts from the authorized row without disclosing foreign or reused identities', async () => {
     const native = createGuardLeftBehindFixture();

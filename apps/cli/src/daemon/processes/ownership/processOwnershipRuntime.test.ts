@@ -1,3 +1,4 @@
+import { emptyVitalsHistoryStore as historyStore } from '@/daemon/vitals/history/emptyVitalsHistoryStore.testkit';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -51,8 +52,7 @@ describe('processOwnershipRuntime root observation boundary', () => {
         const runtime = createProcessOwnershipRuntime({ platform: 'linux', daemonScopeKey: '123456789abc', censusDependencies,
             listRoots: snapshot => listHappierProcessRoots({ snapshot, platform: 'linux', nativeContainers: [{ owner: nativeOwner, pid: 20 }] }) });
         const vitals = createMachineVitalsSampler({ readers: { read: async () => { throw new Error('No metrics demand'); } },
-            historyStore: { read: async () => [], append: async () => true, prune: async () => undefined,
-                appendAlert: async () => undefined, minutes: () => [], alerts: () => [] } });
+            historyStore });
         const leftBehind = createLeftBehindPass({ processOwnershipRuntime: runtime });
         const view = createMachineProcessesView({ platform: 'linux', bootTimeMs: 100, allProcessesVisible: () => false,
             processOwnershipRuntime: runtime, leftBehind, machineVitals: vitals, requesterForOwner: () => null });

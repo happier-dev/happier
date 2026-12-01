@@ -1,3 +1,4 @@
+import { emptyVitalsHistoryStore as historyStore } from '@/daemon/vitals/history/emptyVitalsHistoryStore.testkit';
 import { afterEach, expect, it } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -33,8 +34,7 @@ it('discloses native Environment processes only through current Machine and capt
                 composeProject: 'production', composeService: 'web', environmentId: 'environment' } }] }) });
     const pass = createLeftBehindPass({ processOwnershipRuntime: runtime });
     const sampler = createMachineVitalsSampler({ readers: { read: async () => { throw new Error('No metrics demand'); } },
-        historyStore: { read: async () => [], append: async () => true, prune: async () => undefined,
-            appendAlert: async () => undefined, minutes: () => [], alerts: () => [] } });
+        historyStore });
     const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
         platform: 'linux', bootTimeMs: 1000, allProcessesVisible: () => false, requesterForOwner: () => null });
     const handlers: RpcHandlerMap = new Map();

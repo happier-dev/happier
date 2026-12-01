@@ -1,3 +1,4 @@
+import { emptyVitalsHistoryStore as historyStore } from '@/daemon/vitals/history/emptyVitalsHistoryStore.testkit';
 import { describe, expect, it } from 'vitest';
 import { createProcessOwnershipRuntime } from '../ownership/processOwnershipRuntime';
 import { resolveProcessOwnerRequester } from '../ownership/resolveProcessOwnerRequester';
@@ -403,8 +404,7 @@ describe('process Actions through the canonical ownership and tree owners', () =
         f.roots[1] = { ...f.roots[1]!, stop: async () => { stopped = true; f.rows.delete(30); return true; } };
         const pass = createLeftBehindPass({ processOwnershipRuntime: f.ownership });
         const sampler = createMachineVitalsSampler({ readers: { read: async () => ({ state: 'unavailable', reason: 'helper_missing' }) },
-            historyStore: { read: async () => [], append: async () => true, prune: async () => undefined,
-                appendAlert: async () => undefined, minutes: () => [], alerts: () => [] } });
+            historyStore });
         const view = createMachineProcessesView({ processOwnershipRuntime: f.ownership, leftBehind: pass, machineVitals: sampler,
             platform: 'darwin', allProcessesVisible: () => false, requesterForOwner: () => ({ accountId: guest.accountId }) });
         const manager = new RpcHandlerManager({ scopePrefix: machineTarget.machineId, localMachineId: machineTarget.machineId,

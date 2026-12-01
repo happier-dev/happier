@@ -1,3 +1,4 @@
+import { emptyVitalsHistoryStore as historyStore } from '@/daemon/vitals/history/emptyVitalsHistoryStore.testkit';
 import { afterEach, expect, it, vi } from 'vitest';
 import { performance } from 'node:perf_hooks';
 import { createProcessOwnershipRuntime } from '../ownership/processOwnershipRuntime';
@@ -47,8 +48,7 @@ it('returns private custody rows on a 10,000-process host before unrelated HTTP 
     const leftBehind = createLeftBehindPass({ processOwnershipRuntime: ownership });
     const sampler = createMachineVitalsSampler({ readers: { read: async () => { throw new Error('No vitals demand'); } },
         // Persistent history is a system boundary; this list must never request it.
-        historyStore: { read: async () => [], append: async () => true, prune: async () => undefined,
-            appendAlert: async () => undefined, minutes: () => [], alerts: () => [] } });
+        historyStore });
     let enterProbe!: () => void;
     let releaseProbe!: () => void;
     const entered = new Promise<void>(resolve => { enterProbe = resolve; });
