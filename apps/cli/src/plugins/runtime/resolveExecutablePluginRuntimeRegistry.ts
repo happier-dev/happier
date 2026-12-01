@@ -3937,6 +3937,21 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     }
                     const occurrenceId = seed.occurrenceId;
                     const sourceCustody = seed.sourceCustody;
+                    // Session reads use the admitted requester's custody. Only work for this
+                    // runtime's own Account may borrow its ambient credential (same owner as
+                    // the contributed Session read set); another person's root reads nothing.
+                    const requesterCredentials = seed.requesterAccount?.credentials;
+                    const ambientAuthority = { ...seed.approvalContext,
+                        ...(seed.approvalContext?.externalActionExecutionAuthorization
+                            || !seed.externalActionContext?.externalActionExecutionAuthorization ? {}
+                            : { externalActionExecutionAuthorization: seed.externalActionContext.externalActionExecutionAuthorization }),
+                        signal: seed.signal };
+                    const readInventoryCredentials = requesterCredentials
+                        ? async () => await seed.requesterAccount!.isCurrent(seed.signal) ? requesterCredentials : null
+                        : scopedActionRuntime || params?.accountExecution ? readSessionCredentials
+                        : async () => await canUseLocalRuntimeAccount(ambientAuthority,
+                            readAccountIdFromToken(sessionCredentials.token), sessionCredentialsServerId)
+                            ? await readSessionCredentials() : null;
                     return createPluginSessionsInventory({
                         materializeAttachment: async (input) => {
                             const rpc = params?.resolveComposerMediaStageTransferRpcHandler?.();
@@ -3968,9 +3983,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                                 signal,
                             })
                         ),
-                        credentials: sessionCredentials,
+                        credentials: requesterCredentials ?? sessionCredentials,
                         signal: seed.signal,
-                        readCredentials: readSessionCredentials,
+                        readCredentials: readInventoryCredentials,
                         serverUrl: notificationServerUrl,
                         ...(resolveServerFeaturesSnapshot ? { resolveServerFeaturesSnapshot } : {}),
                         currentSessionId: seed.session?.id ?? null,
@@ -3989,8 +4004,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         }),
                         createHandleCapabilities: ({ sessionId, readSummary }) => (
                             createPluginSessionHandleCapabilitiesFactory({
-                                credentials: sessionCredentials,
-                                readCredentials: readSessionCredentials,
+                                credentials: requesterCredentials ?? sessionCredentials,
+                                readCredentials: readInventoryCredentials,
                                 caller: {
                                     pluginId: seed.plugin.id,
                                     contributionId: seed.contribution.id,
