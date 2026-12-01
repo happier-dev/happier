@@ -10721,6 +10721,8 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryRecovered: 'Provider-Authentifizierung wiederhergestellt',
         connectedServiceRuntimeAuthRecoveryCancelled: 'Wiederherstellung der Provider-Authentifizierung abgebrochen',
         connectedServiceRuntimeAuthRecoveryStopped: "Provider-Wiederherstellung beendet; kein automatischer neuer Versuch",
+        eventActionOpenLink: "Link öffnen",
+        eventActionVerifyAccount: "Konto bestätigen",
         runtimeConfigOutcomeAppliesBeforeNextMessage: 'Gilt ab deiner nächsten Nachricht',
         runtimeConfigOutcomeQueuedUntilReady: 'Eingereiht, bis bereit',
         runtimeConfigOutcomeAlreadySet: 'Schon gesetzt',

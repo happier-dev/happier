@@ -7,6 +7,7 @@ import {
 } from '../../connect/connectedServiceSchemas.js';
 import { ConnectedServiceLimitCategoryV1Schema } from '../../connect/connectedServiceLimitCategory.js';
 import { lazySchema } from '../../lazySchema.js';
+import { SessionOpenUrlActionV1Schema } from '../../sessionMessages/sessionEventActionV1.js';
 
 export const TurnTerminalStatusV1Schema = lazySchema(() => z.enum(['completed', 'cancelled', 'failed']));
 export type TurnTerminalStatusV1 = z.infer<typeof TurnTerminalStatusV1Schema>;
@@ -43,11 +44,7 @@ const SessionRuntimeProviderProcessExitAfterSwitchDetailsV1Schema = lazySchema((
   .strict());
 
 const SessionRuntimeUsageLimitActionV1Schema = lazySchema(() => z.discriminatedUnion('kind', [
-  z.object({
-    kind: z.literal('open_url'),
-    labelKey: z.string().trim().min(1).optional(),
-    url: z.string().url(),
-  }).strict(),
+  SessionOpenUrlActionV1Schema,
   z.object({
     kind: z.literal('settings'),
   }).strict(),

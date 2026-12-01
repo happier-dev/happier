@@ -15,7 +15,8 @@ const boldContentPattern = new RegExp(`${codePattern.source}|${linkPattern.sourc
 const autoLinkPattern = /\b((?:https?:\/\/|www\.)[^\s<]+)/g;
 const trailingPunctuationPattern = /[.,)\]}]+$/;
 
-function splitPlainTextWithAutoLinks(text: string): MarkdownSpan[] {
+/** Plain text with its bare http(s)/www URLs as link spans; markdown syntax stays literal. */
+export function splitPlainTextWithAutoLinks(text: string): MarkdownSpan[] {
     const out: MarkdownSpan[] = [];
     let lastIndex = 0;
     let match: RegExpExecArray | null;

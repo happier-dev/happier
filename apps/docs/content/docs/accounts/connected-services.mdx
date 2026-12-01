@@ -140,7 +140,10 @@ CLI onboards a never-used account on its own first run; Happier no longer does.
 If Google asks an account to verify its identity, the failed turn adds a session
 message. With account status on, it includes Google's verification link when one
 can be read; otherwise it asks you to sign in with that account in the
-Antigravity app or `agy` to complete verification, then resend.
+Antigravity app or `agy` to complete verification, then resend. In development
+builds the failed turn reads **Account verification required**, Google's link
+appears as a **Verify account** button instead of raw text, and links in other
+session notices open when tapped.
 Context usage is a separate ACP signal. Real sign-in, refresh, quota attribution and A→B→A pool resume are still
 being validated; this section does not claim stable availability or completed
 authenticated/platform validation. The integration depends on Antigravity's OAuth

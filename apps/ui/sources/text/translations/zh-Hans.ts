@@ -11003,6 +11003,8 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryRecovered: "提供商身份验证已恢复",
     connectedServiceRuntimeAuthRecoveryCancelled: "提供商身份验证恢复已取消",
         connectedServiceRuntimeAuthRecoveryStopped: "提供商恢复已停止；不会自动重试",
+        eventActionOpenLink: "打开链接",
+        eventActionVerifyAccount: "验证帐号",
     runtimeConfigOutcomeAppliesBeforeNextMessage: "将在你下一条消息前生效",
     runtimeConfigOutcomeQueuedUntilReady: "已排队，等待就绪",
     runtimeConfigOutcomeAlreadySet: "已设置",

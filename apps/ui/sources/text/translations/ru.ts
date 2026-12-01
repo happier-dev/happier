@@ -11278,6 +11278,8 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryRecovered: "Аутентификация провайдера восстановлена",
     connectedServiceRuntimeAuthRecoveryCancelled: "Восстановление аутентификации провайдера отменено",
         connectedServiceRuntimeAuthRecoveryStopped: "Восстановление провайдера остановлено; автоматических повторов не будет",
+        eventActionOpenLink: "Открыть ссылку",
+        eventActionVerifyAccount: "Подтвердить аккаунт",
     runtimeConfigOutcomeAppliesBeforeNextMessage: "Применится перед вашим следующим сообщением",
     runtimeConfigOutcomeQueuedUntilReady: "В очереди до готовности",
     runtimeConfigOutcomeAlreadySet: "Уже установлено",

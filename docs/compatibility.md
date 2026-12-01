@@ -91,6 +91,13 @@ failure, retry/reset and status facts. Stored identity is unchanged. Encrypted
 transcript records and recovery metadata retain their existing per-record
 degradation on older clients; the server cannot rewrite encrypted content.
 
+A session notice can carry a link as the `actionV1` sidecar on the passthrough
+`type:'message'` agent-event arm, in the same open-url shape as a runtime
+issue's `usageLimit.action` (`SessionOpenUrlActionV1Schema`). Writers also end
+the prose with the URL, so older clients still show the link as text; newer
+clients read the sidecar only through `readSessionEventOpenUrlActionV1`, which
+accepts http(s) links, and render one action control for both carriers.
+
 New-service authoring requires the server's typed `supportedServiceIds` operation
 declaration. Session launch separately requires the selected daemon's real
 materialization support. Current clients reject unsupported operations before

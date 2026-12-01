@@ -10657,6 +10657,8 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryRecovered: 'Autenticació del proveïdor recuperada',
         connectedServiceRuntimeAuthRecoveryCancelled: 'Recuperació d\'autenticació del proveïdor cancel·lada',
         connectedServiceRuntimeAuthRecoveryStopped: "La recuperació del proveïdor s’ha aturat; no es tornarà a intentar automàticament",
+        eventActionOpenLink: "Obre l’enllaç",
+        eventActionVerifyAccount: "Verifica el compte",
         runtimeConfigOutcomeAppliesBeforeNextMessage: 'S’aplicarà abans del teu proper missatge',
         runtimeConfigOutcomeQueuedUntilReady: 'En cua fins que estigui a punt',
         runtimeConfigOutcomeAlreadySet: 'Ja està configurat',

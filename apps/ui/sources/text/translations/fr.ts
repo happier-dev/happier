@@ -10708,6 +10708,8 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryRecovered: 'Authentification du provider rétablie',
         connectedServiceRuntimeAuthRecoveryCancelled: 'Récupération de l’authentification du provider annulée',
         connectedServiceRuntimeAuthRecoveryStopped: "La récupération du fournisseur est arrêtée ; aucune nouvelle tentative automatique",
+        eventActionOpenLink: "Ouvrir le lien",
+        eventActionVerifyAccount: "Vérifier le compte",
         runtimeConfigOutcomeAppliesBeforeNextMessage: 'S’applique avant ton prochain message',
         runtimeConfigOutcomeQueuedUntilReady: 'En file d’attente jusqu’à disponibilité',
         runtimeConfigOutcomeAlreadySet: 'Déjà défini',

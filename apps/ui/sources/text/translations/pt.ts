@@ -11493,6 +11493,8 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryRecovered: "Autenticação do provedor recuperada",
     connectedServiceRuntimeAuthRecoveryCancelled: "Recuperação de autenticação do provedor cancelada",
         connectedServiceRuntimeAuthRecoveryStopped: "Recuperação do provedor interrompida; não haverá nova tentativa automática",
+        eventActionOpenLink: "Abrir link",
+        eventActionVerifyAccount: "Verificar conta",
     runtimeConfigOutcomeAppliesBeforeNextMessage: "Será aplicado antes da sua próxima mensagem",
     runtimeConfigOutcomeQueuedUntilReady: "Na fila até estar pronto",
     runtimeConfigOutcomeAlreadySet: "Já configurado",

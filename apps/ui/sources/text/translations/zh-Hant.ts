@@ -9393,6 +9393,8 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryRecovered: '供應商驗證已復原',
         connectedServiceRuntimeAuthRecoveryCancelled: '供應商驗證復原已取消',
         connectedServiceRuntimeAuthRecoveryStopped: "供應商復原已停止；不會自動重試",
+        eventActionOpenLink: "開啟連結",
+        eventActionVerifyAccount: "驗證帳號",
         runtimeConfigOutcomeAppliesBeforeNextMessage: '將在你下一則訊息前生效',
         runtimeConfigOutcomeQueuedUntilReady: '已排隊，等待就緒',
         runtimeConfigOutcomeAlreadySet: '已設定',

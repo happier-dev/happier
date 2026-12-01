@@ -10752,6 +10752,8 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryRecovered: 'Provider authentication recovered',
         connectedServiceRuntimeAuthRecoveryCancelled: 'Provider authentication recovery cancelled',
         connectedServiceRuntimeAuthRecoveryStopped: "Provider recovery stopped; it will not retry automatically",
+        eventActionOpenLink: "Open link",
+        eventActionVerifyAccount: "Verify account",
         runtimeConfigOutcomeAppliesBeforeNextMessage: 'Applies before your next message',
         runtimeConfigOutcomeQueuedUntilReady: 'Queued until ready',
         runtimeConfigOutcomeAlreadySet: 'Already set',
