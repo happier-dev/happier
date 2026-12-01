@@ -19,7 +19,7 @@ import { ManagedControlAdmissionInputV1Schema, ManagedListInputV1Schema,
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { readProjectSourceOwnerInTx, readProjectSourceCustodyInTx, resolveProjectSourceAccessInTx, resolveProjectSourcesAccessInTx, canManageProjectSourceOwnerInTx, sourceOwner } from '@/app/projects/sources/projectSourceService';
+import { readProjectSourceOwnerInTx, readProjectSourceCustodyInTx, resolveProjectSourceAccessInTx, resolveProjectSourcesAccessInTx, resolveProjectSourceAudienceScopesInTx, canManageProjectSourceOwnerInTx, sourceOwner } from '@/app/projects/sources/projectSourceService';
 import { MACHINE_SERVICE_ADOPT_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1, readDeploymentReferenceServiceListEnvironmentIdV1,
     readDeploymentReviewedChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
@@ -68,6 +68,10 @@ import type { ProjectSourceOwnerV1, ProjectSourceV1 } from '@happier-dev/protoco
 import { readProjectDeploymentDefaultsContentInTx } from '@/app/projects/projectDeploymentDefaultsService';
 import { readArtifactAccessGrantsForAdmittedCustodyInTx, readArtifactForCallerInTx,
     type ArtifactFullReadResult, type ArtifactMutationTransactionGuard } from '@/app/artifacts/artifactAccessService';
+import { artifactVisibleWhere } from '@/app/artifacts/artifactClassification';
+import { artifactAccessFactsSelect } from '@/app/artifacts/artifactGrantStorageAdapter';
+import { projectArtifactSourceReadersFromFacts, readReceiptLinkGranteesInTx,
+    type ArtifactSourceReader } from '@/app/artifacts/artifactSourceReaders';
 import { ArtifactAccessGrantSetInputV1Schema, ArtifactRecipientKeyEnvelopeCommitInputV1Schema,
     type ArtifactAccessGrantSetInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { deploymentTargetLinkInventoryWhere } from './deploymentTargetLinkReadService';
@@ -737,9 +741,43 @@ export async function isDeploymentCandidatePublicationHttpPurposeInTx(tx: Tx,
     return await readDeploymentCandidatePublicationHttpPurposeInTx(tx, binding, effectActionId, proof) !== null;
 }
 
+/** Pre-deployment receipt candidates inherit their Source audience without persisting ArtifactGrant rows. */
+async function readCandidateReceiptSourceReadersInTx(tx: Tx, input: Readonly<{
+    artifactId: string;
+    custody: Readonly<{ source: ProjectSourceV1; owner: ProjectSourceOwnerV1 }>;
+    targetLinkId?: string;
+}>): Promise<readonly ArtifactSourceReader[]> {
+    const artifact = await tx.artifact.findFirst({
+        where: { id: input.artifactId, ...artifactVisibleWhere },
+        select: artifactAccessFactsSelect(),
+    });
+    if (!artifact || artifact.kind !== DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1) return [];
+    const [audience = []] = await resolveProjectSourceAudienceScopesInTx(tx, [input.custody.source]);
+    const hasGuests = audience.some(reader => !reader.fullReceiptHistory);
+    const linkGrantees = hasGuests && input.targetLinkId
+        ? await readReceiptLinkGranteesInTx(tx, { linkIds: [input.targetLinkId] })
+        : null;
+    const eligible = audience.filter(reader =>
+        reader.fullReceiptHistory
+        || (input.targetLinkId !== undefined && linkGrantees?.get(input.targetLinkId)?.has(reader.accountId) === true),
+    );
+    if (eligible.length === 0) return [];
+    return projectArtifactSourceReadersFromFacts({
+        artifact,
+        reference: {
+            projectSourceId: input.custody.source.id,
+            contentArtifactId: input.artifactId,
+            expectedStoredKind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
+        },
+        admittedSource: input.custody,
+        readers: eligible.map(reader => ({ accountId: reader.accountId, account: { status: 'active' as const } })),
+    });
+}
+
 async function readDeploymentCandidatePublicationHttpPurposeInTx(tx: Tx,
     binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string,
     proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown }>,
+    options?: Readonly<{ includeSourceReaders?: boolean }>,
 ) {
     if (!isDeploymentCandidatePublicationEffect(binding, effectActionId)) return null;
     const minted = binding.deploymentCandidatePublication;
@@ -763,6 +801,15 @@ async function readDeploymentCandidatePublicationHttpPurposeInTx(tx: Tx,
             || selectedSource !== undefined && row.projectSourceId !== selectedSource.id)) return null;
     const scope = minted ?? createDeploymentCandidatePublicationV1({ ...binding, environmentId,
         source: { id: custody.source.id, revision: custody.source.revision } });
+    const candidateReceiptTargetLinkId = (
+        preparation?.operation === 'template'
+            ? (preparation.target.kind === 'existing' ? preparation.target.targetLinkId : undefined)
+            : binding.deploymentNativeAdmission?.kind === 'restart'
+                ? binding.deploymentNativeAdmission.targetLinkId
+                : deploymentOperationForRootActionV1(binding.actionId, preparation) !== 'teardown' && !allocatedCreate
+                    ? row.runtimeTargetLinkId ?? undefined
+                    : undefined
+    );
     const admit = async (artifactId: string, requiredStoredKind: string) => {
         const publicationGrants: Pick<ArtifactAccessGrantSetInputV1, 'principal' | 'accessLevel'>[] = [];
         publicationGrants.push({ principal: custody.owner, accessLevel: 'admin' });
@@ -775,6 +822,18 @@ async function readDeploymentCandidatePublicationHttpPurposeInTx(tx: Tx,
             }
         }
         return { ...custody, publicationGrants, requiredStoredKind };
+    };
+    const withCandidateSourceReaders = async (
+        admitted: Awaited<ReturnType<typeof admit>>,
+        artifactId: string,
+    ) => {
+        if (!options?.includeSourceReaders || artifactId !== scope.contentArtifactId) return admitted;
+        const sourceReaders = await readCandidateReceiptSourceReadersInTx(tx, {
+            artifactId,
+            custody,
+            targetLinkId: candidateReceiptTargetLinkId,
+        });
+        return { ...admitted, sourceReaders };
     };
     // Receipt admission consumes preparation authority. Native transitions keep
     // their existing, separate accepted-execution writer after this point.
@@ -789,7 +848,7 @@ async function readDeploymentCandidatePublicationHttpPurposeInTx(tx: Tx,
         const kind = kindFor(parsed.data.id);
         if (kind === undefined || parsed.data.kind !== undefined && parsed.data.kind !== kind
             || parsed.data.approvalState !== undefined || parsed.data.approvalSessionId !== undefined || !matches(parsed.data)) return null;
-        return admit(parsed.data.id, kind);
+        return await withCandidateSourceReaders(await admit(parsed.data.id, kind), parsed.data.id);
     }
     const path = /^\/v1\/artifacts\/([^/?#]+)(?:\/access\/(grants|recipients|key-envelopes))?$/u.exec(proof.path);
     if (!path) return null;
@@ -804,21 +863,25 @@ async function readDeploymentCandidatePublicationHttpPurposeInTx(tx: Tx,
         const parsed = ArtifactJsonUpdateHttpInputV1Schema.safeParse(proof.body);
         return parsed.success && (parsed.data.kind === undefined || parsed.data.kind === kind)
             && parsed.data.approvalState === undefined && parsed.data.approvalSessionId === undefined
-            && matches({ id, ...parsed.data }) ? admit(id, kind) : null;
+            && matches({ id, ...parsed.data }) ? await withCandidateSourceReaders(await admit(id, kind), id) : null;
     }
     const admitted = await admit(id, kind);
     if (method === 'GET' && proof.body === undefined
-        && (path[2] === 'recipients' || path[2] === 'grants' || path[2] === undefined)) return matches({ id }) ? admitted : null;
+        && (path[2] === 'recipients' || path[2] === 'grants' || path[2] === undefined)) {
+        if (!matches({ id })) return null;
+        return path[2] === 'recipients' ? await withCandidateSourceReaders(admitted, id) : admitted;
+    }
     if (method === 'PUT' && path[2] === 'grants') {
         const parsed = ArtifactAccessGrantSetInputV1Schema.safeParse(proof.body);
         return parsed.success && parsed.data.artifactId === id
             && admitted.publicationGrants.some(grant => parsed.data.accessLevel === grant.accessLevel
                 && sameStrictJsonValue(parsed.data.principal, grant.principal))
-            && matches({ id, ...parsed.data }) ? admitted : null;
+            && matches({ id, ...parsed.data }) ? await withCandidateSourceReaders(admitted, id) : null;
     }
     if (method === 'POST' && path[2] === 'key-envelopes') {
         const parsed = ArtifactRecipientKeyEnvelopeCommitInputV1Schema.safeParse(proof.body);
-        return parsed.success && parsed.data.artifactId === id && matches({ id, ...parsed.data }) ? admitted : null;
+        return parsed.success && parsed.data.artifactId === id && matches({ id, ...parsed.data })
+            ? await withCandidateSourceReaders(admitted, id) : null;
     }
     return null;
 }
@@ -831,14 +894,20 @@ export function createDeploymentCandidateArtifactMutationGuard(input: Readonly<{
     return {
         async admitInTx(tx, actual) {
             if (actual.actorAccountId !== input.binding.accountId || actual.artifactId !== input.artifactId) return null;
-            const environmentId = await readDeploymentPreparationEnvironmentIdInTx(tx, input.binding);
-            if (environmentId) await lockDeploymentEnvironmentInTx(tx, environmentId);
+            if (input.proof.method.toUpperCase() !== 'GET') {
+                const environmentId = await readDeploymentPreparationEnvironmentIdInTx(tx, input.binding);
+                if (environmentId) await lockDeploymentEnvironmentInTx(tx, environmentId);
+            }
             const admission = await readDeploymentCandidatePublicationHttpPurposeInTx(tx, input.binding,
-                input.effectActionId, input.proof);
+                input.effectActionId, input.proof, { includeSourceReaders: true });
             if (!admission || !('requiredStoredKind' in admission)) return null;
             // The signed root already fixes this exact candidate's kind. It is
             // required for admission even when the writer has no query hints.
-            return { publicationGrants: admission.publicationGrants, requiredStoredKind: admission.requiredStoredKind };
+            return {
+                publicationGrants: admission.publicationGrants,
+                requiredStoredKind: admission.requiredStoredKind,
+                ...('sourceReaders' in admission && admission.sourceReaders ? { sourceReaders: admission.sourceReaders } : {}),
+            };
         },
     };
 }

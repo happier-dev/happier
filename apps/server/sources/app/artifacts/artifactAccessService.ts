@@ -38,7 +38,7 @@ import { mergeResourceGrantArmPages, resourceGrantPageAccessArms, resourceGrantA
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter,
     matchesCoveredArtifactAudienceInTx, readArtifactAudienceForPublicationInTx, type ArtifactAccessFacts } from './artifactGrantStorageAdapter';
-import { withArtifactSourceReadersInTx, readArtifactSourcePublicationReadersInTx } from './artifactSourceReaders';
+import { withArtifactSourceReadersInTx, readArtifactSourcePublicationReadersInTx, type ArtifactSourceReader } from './artifactSourceReaders';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
 import { APPROVAL_ARTIFACT_KINDS_V1, isApprovalArtifactSubjectIndexedKindV1,
     type ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
@@ -70,6 +70,7 @@ export function projectArtifactPublicAudience(publication: Parameters<typeof isP
 export type ArtifactMutationAdmission = Readonly<{
     publicationGrants: readonly (Pick<ArtifactAccessGrantSetStorageInputV1, 'principal' | 'accessLevel'> & { requiredByTeamPolicy?: boolean })[];
     requiredStoredKind?: string;
+    sourceReaders?: readonly ArtifactSourceReader[];
 }>;
 export interface ArtifactMutationTransactionGuard {
     admitInTx(tx: Tx, input: Readonly<{ actorAccountId: string; artifactId: string }>): Promise<ArtifactMutationAdmission | null>;
@@ -83,12 +84,14 @@ export async function admitArtifactMutationInTx(tx: Tx, input: Readonly<{ actorA
 ): Promise<ArtifactMutationAdmission | null> {
     const admission = guard ? await guard.admitInTx(tx, input) : { publicationGrants: [] };
     if (!admission) return null;
-    await acquireArtifactPublicationLocksInTx(tx, input.artifactId, [input.actorAccountId, ...(options.additionalAccountIds ?? [])], {
+    const candidateAccountIds = admission.sourceReaders?.map(reader => reader.accountId) ?? [];
+    await acquireArtifactPublicationLocksInTx(tx, input.artifactId, [input.actorAccountId, ...(options.additionalAccountIds ?? []), ...candidateAccountIds], {
         ...options,
         publicationGrants: { ownerAccountId: input.actorAccountId, principals: admission.publicationGrants.map(grant => grant.principal) },
     });
     if (guard && !await isArtifactAudienceContainedInTx(tx, { ...input,
-        principals: admission.publicationGrants.map(grant => grant.principal) })) return null;
+        principals: admission.publicationGrants.map(grant => grant.principal),
+        ...(candidateAccountIds.length > 0 ? { additionalAccountIds: candidateAccountIds } : {}) })) return null;
     return admission;
 }
 
@@ -172,6 +175,7 @@ export async function resolveArtifactAudiencesInTx(tx: Tx, artifactIds: readonly
 export async function isArtifactAudienceContainedInTx(tx: Tx, input: Readonly<{
     artifactId: string; actorAccountId: string;
     principals?: readonly ArtifactAccessGrantSetStorageInputV1['principal'][];
+    additionalAccountIds?: readonly string[];
 }>): Promise<boolean> {
     // Current reader overlap cannot attenuate a stored principal: a foreign
     // Team can add members later, and a direct grant survives Team departure.
@@ -185,7 +189,7 @@ export async function isArtifactAudienceContainedInTx(tx: Tx, input: Readonly<{
             && !input.principals?.some(principal => principal.kind === 'account' && principal.accountId === grant.accountId))
         || storedGrants.teamGrants.some(grant => !input.principals?.some(principal => principal.kind === 'team' && principal.teamId === grant.teamId))
         || storedGrants.groupGrants.some(grant => !input.principals?.some(principal => principal.kind === 'group' && principal.groupId === grant.teamGroupId)))) return false;
-    const allowed = new Set([input.actorAccountId, ...(input.principals?.length
+    const allowed = new Set([input.actorAccountId, ...(input.additionalAccountIds ?? []), ...(input.principals?.length
         ? await readResourceGrantPrincipalsAudienceInTx(tx, { ownerAccountId: input.actorAccountId, principals: input.principals })
         : [])]);
     const [audience, recipients, publication] = await Promise.all([
@@ -927,9 +931,12 @@ export async function listArtifactAccessGrants(input: Parameters<typeof listArti
         tx => listArtifactAccessGrantsInTx(tx, input));
 }
 
-export async function readArtifactRecipientCensus(input: Parameters<typeof readArtifactRecipientCensusInTx>[1]): Promise<Awaited<ReturnType<typeof readArtifactRecipientCensusInTx>>> {
+export async function readArtifactRecipientCensus(
+    input: Parameters<typeof readArtifactRecipientCensusInTx>[1],
+    mutationGuard?: ArtifactMutationTransactionGuard,
+): Promise<Awaited<ReturnType<typeof readArtifactRecipientCensusInTx>>> {
     return await captureReadSnapshot<Awaited<ReturnType<typeof readArtifactRecipientCensusInTx>>>(
-        tx => readArtifactRecipientCensusInTx(tx, input));
+        tx => readArtifactRecipientCensusInTx(tx, input, mutationGuard));
 }
 
 type ArtifactBatchReadItem = Readonly<{
@@ -1394,15 +1401,21 @@ export async function removeArtifactAccessGrantInTx(tx: Tx, input: ArtifactAcces
 
 /** Current audience plus verified binding and envelope state for a key-holding host. */
 export async function readArtifactRecipientCensusInTx(tx: Tx, input: Readonly<{ actorAccountId: string; artifactId: string;
-    projectSourceId?: string; projectSourcePatch?: ProjectSourcePublicationPatchV1 }>): Promise<AccessResult<ArtifactAccessRecipientCensusResponseV1>> {
+    projectSourceId?: string; projectSourcePatch?: ProjectSourcePublicationPatchV1 }>,
+    mutationGuard?: ArtifactMutationTransactionGuard,
+): Promise<AccessResult<ArtifactAccessRecipientCensusResponseV1>> {
     if (input.projectSourcePatch && !input.projectSourceId) return { ok: false, error: 'artifact_access_forbidden' };
     const row = await tx.artifact.findFirst({ where: artifactAddress(input.artifactId), select: {
         ...artifactAccessFactsSelect(input.actorAccountId), kind: true, dataEncryptionKey: true, provenanceDataEncryptionKey: true,
     } });
     if (!row) return { ok: false, error: "artifact_not_found" };
-    const sourceReaders = input.projectSourceId ? await readArtifactSourcePublicationReadersInTx(tx, {
+    const publicationReaders = input.projectSourceId ? await readArtifactSourcePublicationReadersInTx(tx, {
         ...input, artifact: row, projectSourceId: input.projectSourceId }) : [];
-    if (!sourceReaders) return { ok: false, error: 'artifact_access_forbidden' };
+    if (!publicationReaders) return { ok: false, error: 'artifact_access_forbidden' };
+    const candidateAdmission = mutationGuard
+        ? await mutationGuard.admitInTx(tx, { actorAccountId: input.actorAccountId, artifactId: input.artifactId })
+        : null;
+    const sourceReaders = [...publicationReaders, ...(candidateAdmission?.sourceReaders ?? [])];
     const admitted = (await withArtifactSourceReadersInTx(tx, [row], input.actorAccountId))[0]!;
     const access = resolveArtifactAccessFromFacts({ ...admitted, sourceReaderAccounts: [...admitted.sourceReaderAccounts, ...sourceReaders] }, input.actorAccountId);
     if (!access) return { ok: false, error: "artifact_not_found" };
@@ -1458,13 +1471,28 @@ export async function commitArtifactRecipientKeyEnvelopesInTx(tx: Tx, input: Art
     if (input.projectSourcePatch && !input.projectSourceId) return { ok: false, error: 'artifact_access_forbidden' };
     const sourceRow = input.projectSourceId ? await tx.artifact.findFirst({ where: artifactAddress(input.artifactId),
         select: artifactAccessFactsSelect() }) : null;
-    const sourceReaders = input.projectSourceId && sourceRow ? await readArtifactSourcePublicationReadersInTx(tx, {
+    const publicationReaders = input.projectSourceId && sourceRow ? await readArtifactSourcePublicationReadersInTx(tx, {
         ...input, artifact: sourceRow, projectSourceId: input.projectSourceId }) : [];
-    if (input.projectSourceId && (!sourceRow || !sourceReaders)) return { ok: false, error: 'artifact_access_forbidden' };
-    const sourceFacts = sourceRow && sourceReaders ? artifactGrantFacts({ ...sourceRow, sourceReaderAccounts: sourceReaders }) : undefined;
-    if (!await admitArtifactMutationInTx(tx, input, mutationGuard, { intent: 'content',
-        additionalAccountIds: sourceReaders?.map(reader => reader.accountId) })) {
+    if (input.projectSourceId && (!sourceRow || !publicationReaders)) return { ok: false, error: 'artifact_access_forbidden' };
+    const admission = await admitArtifactMutationInTx(tx, input, mutationGuard, { intent: 'content',
+        additionalAccountIds: publicationReaders?.map(reader => reader.accountId) });
+    if (!admission) {
         return { ok: false, error: 'artifact_access_forbidden' };
+    }
+    const candidateReaders = admission.sourceReaders ?? [];
+    let sourceFacts: ReturnType<typeof artifactGrantFacts> | undefined;
+    if (sourceRow && publicationReaders) {
+        sourceFacts = artifactGrantFacts({ ...sourceRow, sourceReaderAccounts: [...publicationReaders, ...candidateReaders] });
+    } else if (candidateReaders.length > 0) {
+        const candidateRow = await tx.artifact.findFirst({ where: artifactAddress(input.artifactId),
+            select: artifactAccessFactsSelect() });
+        if (candidateRow) {
+            const [withExistingReaders] = await withArtifactSourceReadersInTx(tx, [candidateRow]);
+            sourceFacts = artifactGrantFacts({
+                ...withExistingReaders!,
+                sourceReaderAccounts: [...withExistingReaders!.sourceReaderAccounts, ...candidateReaders],
+            });
+        }
     }
     const access = sourceFacts ? resolveResourceGrantAccessFromFacts(sourceFacts, input.actorAccountId) : await resolveArtifactAccessInTx(tx, input);
     if (!access) return { ok: false, error: "artifact_not_found" };

@@ -595,7 +595,8 @@ export function artifactsRoutes(app: Fastify) {
             })), ProjectSourcePublicationPatchV1Schema)) }), response: { 200: ArtifactAccessRecipientCensusResponseV1Schema, ...accessErrors } },
     }, async (request, reply) => {
         const result = await readArtifactRecipientCensus({ actorAccountId: request.userId, artifactId: request.params.id,
-            projectSourceId: request.query.projectSourceId, projectSourcePatch: request.query.projectSourcePatch });
+            projectSourceId: request.query.projectSourceId, projectSourcePatch: request.query.projectSourcePatch },
+            candidateMutationGuard(request, request.params.id));
         return result.ok ? reply.send(result.value) : reply.code(accessErrorStatus(result.error)).send({ error: result.error });
     });
     app.post('/v1/artifacts/:id/access/key-envelopes', {
