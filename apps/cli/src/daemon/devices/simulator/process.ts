@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
-import { spawn, type ChildProcess, type SpawnOptionsWithoutStdio } from 'node:child_process';
+import { spawn, type SpawnOptionsWithoutStdio } from 'node:child_process';
+import type { EventEmitter } from 'node:events';
 import type { Readable, Writable } from 'node:stream';
 
 import { execFileWithDeadline, type ExecFileWithDeadlineOptions } from '@happier-dev/cli-common/process';
@@ -152,7 +153,12 @@ export type SimulatorOperationRunner = (input: Readonly<{
     signal?: AbortSignal;
 }>) => Promise<SimulatorOperationProcessResult>;
 
-export type SimulatorOperationChild = Pick<ChildProcess, 'once' | 'removeListener' | 'kill'> & {
+/** The subprocess operations own only these event and cancellation capabilities. */
+export type SimulatorOperationSignalChild = Pick<EventEmitter, 'once' | 'removeListener'> & Readonly<{
+    kill(signal?: NodeJS.Signals | number): unknown;
+}>;
+
+export type SimulatorOperationChild = SimulatorOperationSignalChild & {
     stdout: Readable | null;
     stderr: Readable | null;
     stdin: Writable | null;

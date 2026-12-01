@@ -125,7 +125,7 @@ function createRouteCalls(): BrowserRouteCalls {
 
 function createExecutorInput(calls: BrowserRouteCalls): Omit<CreateBrowserDaemonRuntimeActionExecutorInput, 'featureGate'> {
   return {
-    control: { dispatchCommand: calls.control, listViews: () => [] },
+    control: { dispatchCommand: calls.control, replaceProfile: calls.control, listViews: () => [] },
     context: { dispatch: calls.context },
     automation: { dispatch: calls.automation, prepareConfidentialFill: async () => { throw new Error('Unexpected confidential fill'); } },
     diagnostics: { dispatch: calls.diagnostics },

@@ -12,14 +12,16 @@ import { createBrowserDaemonViewDiscovery } from '../control/viewDiscovery';
 import { createBrowserProfileStore } from '../profiles/store';
 import { createBrowserStoragePartitionOwner } from '../storage/partitions';
 import { createBrowserSidecarCdpControlAdapter } from '../sidecar/controlAdapter';
-import type { BrowserSidecarCdpControlTransport } from '../sidecar/controlAdapter';
+import type {
+  BrowserSidecarCdpEventCapableTransport,
+  BrowserSidecarCdpEventSubscriber,
+} from '../sidecar/controlAdapter';
 import { createProductBrowserSidecarControlAdapterFactory } from '../sidecar/productSource';
 import { createBrowserSidecarLaunchOwnerControlAdapterFactory } from '../sidecar/launchOwner';
 import { createBrowserCdpScreencastProducer } from '../capture/cdpScreencast';
 import { registerBrowserLiveCapture } from '../capture/registration';
 import { createMachineLiveStreamCaptureRegistry } from '../../peer/mediation/stream/captureRegistry';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
-import type { BrowserSidecarCdpEventSubscriber } from '../sidecar/controlAdapter';
 import { createBrowserAutomationDaemonService } from '../automation/service';
 import { createBrowserAutomationCdpAdapter } from '../automation/adapters/cdp';
 import { createControlAdapterAutomationTransport } from '../automation/adapters/controlBridge';
@@ -31,7 +33,7 @@ const { createActionExecutorBoundaryFixture }: {
   createActionExecutorBoundaryFixture(overrides: Partial<ActionExecutorDeps>): ActionExecutorDeps;
 } = await import(fixtureSource);
 
-function createProfileRuntime(profiles: ReturnType<typeof createBrowserProfileStore>, transport: BrowserSidecarCdpControlTransport) {
+function createProfileRuntime(profiles: ReturnType<typeof createBrowserProfileStore>, transport: BrowserSidecarCdpEventCapableTransport) {
   return createProductBrowserSidecarControlAdapterFactory({ platform: 'linux', profileStore: profiles,
     resolveManagedCandidate: async () => ({ source: 'managedBrowserPackage', executablePath: '/managed/chrome',
       discoveryKind: 'managedRuntime', available: true, provenance: { origin: 'managed_package',

@@ -25,12 +25,12 @@ describe('simulator lease Action round trip', () => {
         const base = { simulatorId: 'sim', streamId, sourceId, viewerId };
         const acquired = await dispatch({ ...base, type: 'simulator.lease.acquire' });
         expect(acquired.ok).toBe(true);
-        if (!acquired.ok || !acquired.result.lease) throw new Error('Expected acquire result');
+        if (!acquired.ok || acquired.result.status !== 'accepted' || !acquired.result.lease) throw new Error('Expected acquire result');
         if (length === 96) expect(acquired.result.lease.leaseId).toHaveLength(300);
         nowMs += 1;
         const renewed = await dispatch({ ...base, type: 'simulator.lease.renew', leaseId: acquired.result.lease.leaseId });
         expect(renewed.ok).toBe(true);
-        if (!renewed.ok || !renewed.result.lease) throw new Error('Expected renewed lease');
+        if (!renewed.ok || renewed.result.status !== 'accepted' || !renewed.result.lease) throw new Error('Expected renewed lease');
         const leaseId = renewed.result.lease.leaseId;
         expect(renewed.result.lease.expiresAtMs).toBeGreaterThan(acquired.result.lease.expiresAtMs);
         await expect(dispatch({ type: 'simulator.control.send', control: { v: 1, kind: 'tap', streamId, sourceId, eventId: 'tap', leaseId, x: 0.5, y: 0.5 } })).resolves.toMatchObject({ ok: true });

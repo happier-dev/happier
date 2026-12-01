@@ -20,7 +20,7 @@ describe('Browser binding recovery', () => {
         const detachFirst = adapter.subscribeViewLifecycle(event => first.push(event.type));
         const detachSecond = adapter.subscribeViewLifecycle(event => second.push(event.type));
         const view = { browserSessionId: 'original', viewId: 'retained' };
-        const open = { ...view, kind: 'openView' as const, commandId: 'open', platform: 'web' as const,
+        const open = { ...view, kind: 'openView' as const, commandId: 'open', focus: true, platform: 'web' as const,
             target: { kind: 'externalUrl' as const, targetId: 'fixture', url: 'https://page.invalid/' } };
         try {
             expect(await broker.dispatchCommand(open)).toMatchObject({ status: 'dispatched' });

@@ -57,6 +57,13 @@ export type BrowserDaemonControlViewIdentity = Readonly<{
   viewId: string;
 }>;
 
+/** A control adapter owns the complete lifecycle fact for one logical Browser view. */
+export type BrowserDaemonViewLifecycleEvent = BrowserDaemonControlViewIdentity & Readonly<{
+  type: 'bound' | 'unbound';
+  /** Present only after the producer acknowledged destruction of this exact bound target. */
+  sourceDestroyed?: boolean;
+}>;
+
 /** Session-owned Actions need profile custody without manufacturing a control command. */
 export type BrowserExistingProfile = Readonly<{
   profileId?: string;
@@ -85,7 +92,7 @@ export type BrowserDaemonControlAdapter = Readonly<{
   listTerminalViews?(browserSessionId: string, scope?: BrowserCommandScope): readonly BrowserDaemonViewV1[];
   /** Profile custody also governs controller effects executed outside native dispatch. */
   getCommandAccessFailure?(command: BrowserCommandAccessTarget, scope?: BrowserCommandScope): Extract<BrowserCommandDispatchResultV1, { status: 'failed' }> | undefined;
-  subscribeViewLifecycle?(listener: (event: BrowserDaemonControlViewIdentity) => void): () => void;
+  subscribeViewLifecycle?(listener: (event: BrowserDaemonViewLifecycleEvent) => void): () => void;
   supportsOpenView(command: Extract<BrowserCommandV1, { kind: 'openView' }>): boolean;
   /** Replace the physical profile while retaining the selected logical view. */
   replaceProfile?(command: Extract<BrowserCommandV1, { kind: 'openView' }>, scope?: BrowserCommandScope): Promise<BrowserCommandDispatchResultV1>;

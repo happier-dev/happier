@@ -105,21 +105,27 @@ it.each([
         },
     })({ machineId: 'machine', readMachineMemory: () => ({ reported: true, totalBytes: 8 * 1024 ** 3,
         availableBytes: 8 * 1024 ** 3, usedBytes: 0, pressure: { level: 'calm', source: 'none' } }) });
-    if (!runtime.ok) throw new Error(runtime.errorCode);
+    if (!runtime.ok || !runtime.contextCapture?.subscribeViewLifecycle) throw new Error('Browser fixture unavailable');
+    const contextCapture = runtime.contextCapture;
     const broker = createBrowserDaemonControlBroker();
     broker.registerAdapter(runtime.adapter);
     const context = createBrowserContextRoutes({ ownerAccountId: 'owner',
-        source: createSidecarCdpBrowserContextSource({ contextCapture: runtime.contextCapture!, workingDirectory: root,
+        source: createSidecarCdpBrowserContextSource({ contextCapture, workingDirectory: root,
             pathAllowanceRegistry: createTransferPathAllowanceRegistry() }),
         resolveGate: () => ({ featureEnabled: true, policyAllowed: true, runtimeAvailable: true }),
     });
     const automation = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({
-        transport: createControlAdapterAutomationTransport({ adapter: runtime.adapter, contextCapture: runtime.contextCapture,
+        transport: createControlAdapterAutomationTransport({ adapter: runtime.adapter, contextCapture,
             browserContext: context }),
     }) });
     const control = createBrowserDaemonControlRoutes({ broker, automation: () => automation,
         extensions: createBrowserExtensionService({ profileStore: profiles, runtime: runtime.extensions }) });
-    const diagnosticsInteraction = createBrowserDiagnosticsInteractionTransport({ contextCapture: runtime.contextCapture! });
+    const diagnosticsInteraction = createBrowserDiagnosticsInteractionTransport({ contextCapture: {
+        transport: contextCapture.transport,
+        resolvePageHandle: contextCapture.resolvePageHandle,
+        subscribeViewLifecycle: contextCapture.subscribeViewLifecycle,
+        ...(contextCapture.subscribeCdpEvents ? { subscribeCdpEvents: contextCapture.subscribeCdpEvents } : {}),
+    } });
     const discarded: string[] = [];
     const attached: string[] = [];
     const machineClients: ApiMachineClient[] = [];
@@ -284,7 +290,7 @@ it.each([
                     capturedAtMs: 1, family: 'network', kind: 'network.requestStarted', fidelity: 'cdp', trusted: true,
                     data: { method: 'GET', url: 'https://example.test/' },
                     redaction: { level: 'metadataOnly', queryRedacted: true, headersRedacted: true, truncated: false } });
-                const calls: ReadonlyArray<readonly [string, unknown, unknown]> = [
+                const calls: ReadonlyArray<readonly [string, unknown, object]> = [
                     [RPC_METHODS.DAEMON_BROWSER_CONTEXT_DISPATCH, { machineId: 'machine', actionId: 'browser.context.capturePage',
                         input: { ...view, navigationGeneration: 0, contextId: 'raw-context' } }, { result: { lifecycleState: 'available' } }],
                     [RPC_METHODS.DAEMON_BROWSER_DIAGNOSTICS_SNAPSHOT, { machineId: 'machine', view: { ...view, navigationGeneration: 0 } }, { snapshot: { events: [{ eventId: recordingId }] } }],

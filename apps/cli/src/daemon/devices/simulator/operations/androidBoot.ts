@@ -1,12 +1,14 @@
-import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { spawn, type SpawnOptions } from 'node:child_process';
 import { createServer } from 'node:net';
 
-import type { SimulatorOperationRunner } from '../process';
+import type { SimulatorOperationRunner, SimulatorOperationSignalChild } from '../process';
 import { parseAndroidAvdName } from './inventory';
 
 export type AndroidEmulatorSpawn = (
     command: string, args: readonly string[], options: SpawnOptions,
-) => Pick<ChildProcess, 'once' | 'removeListener' | 'kill' | 'unref'>;
+) => SimulatorOperationSignalChild & Readonly<{
+    unref(): unknown;
+}>;
 
 /** The emulator pushes its allocated console port before emulation starts. The adb server then
  * owns readiness for precisely that transport; inventory polling cannot identify a concurrent boot.

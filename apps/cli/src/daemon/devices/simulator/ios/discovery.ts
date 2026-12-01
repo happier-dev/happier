@@ -65,7 +65,7 @@ export function createIosSimulatorResource(input: Readonly<{
     captureAdapterAvailable?: boolean;
     accessibilityAvailable?: boolean;
 }>): SimulatorDeviceResourceV1 {
-    const state = input.device.available === false || input.device.state === 'unavailable'
+    const state: 'running' | 'stopped' | 'unavailable' = input.device.available === false || input.device.state === 'unavailable'
         ? 'unavailable' : input.device.state === 'shutdown' ? 'stopped' : 'running';
     const base = {
         v: 1 as const,

@@ -21,6 +21,7 @@ import {
     browserCommandDispatchFailure,
     type BrowserCommandScope,
     type BrowserDaemonControlAdapter,
+    type BrowserDaemonViewLifecycleEvent,
 } from '../control/types';
 
 export type BrowserSidecarCdpPageHandle = Readonly<{
@@ -70,13 +71,7 @@ export type BrowserSidecarCdpEventCapableTransport = BrowserSidecarCdpControlTra
  * view ⇄ CDP page-handle mapping. The diagnostics runtime subscribes to learn exactly which view a
  * live CDP page session belongs to (CDP itself has no notion of a daemon `viewId`).
  */
-export type BrowserSidecarViewLifecycleEvent = Readonly<{
-    type: 'bound' | 'unbound';
-    browserSessionId: string;
-    viewId: string;
-    /** Present only after the producer acknowledged destruction of this exact bound target. */
-    sourceDestroyed?: boolean;
-}>;
+export type BrowserSidecarViewLifecycleEvent = BrowserDaemonViewLifecycleEvent;
 
 export type BrowserSidecarViewLifecycleSubscriber = (event: BrowserSidecarViewLifecycleEvent) => void;
 
