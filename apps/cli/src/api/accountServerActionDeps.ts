@@ -1,3 +1,4 @@
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { createCliPrivateLabelActionOpener, deriveCliPrivateLabelAccountKey, openCliMachinePoolPrivateView, prepareCliPrivateLabels } from '@/api/privateLabels';
 import { USAGE_HISTORY_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
@@ -711,136 +712,210 @@ export function createAccountServerActionDeps(input: Readonly<{
         get: context => readPrices(false, context),
         refresh: context => readPrices(true, context),
       },
-      query: async (request, context, readChild) => {
-        const admissionFailure = await admitUsageAccountRead(context);
+      query: async (request, callerContext, readChild) => {
+        const admissionFailure = await admitUsageAccountRead(callerContext);
         if (admissionFailure) return admissionFailure;
-        const [{ resolveUsagePageAggregation, resolveUsagePageAccountingReads, resolveUsageQuotaPageAggregation,
-          USAGE_COACH_PREFERENCES_READ_SOURCE }, { getUsageQueryKey, usageQueryToAnalyticsRequest },
-          { readUsageAccountingSnapshots }, { readUsageAppCallsAccounting, readUsageAppCallsEnvironmentIds }] = await Promise.all([
-          import('@happier-dev/protocol/usage/resolveUsagePageAggregation'),
-          import('@happier-dev/protocol/inputs/usageQuery'), import('./usageAccountingReads'), import('@happier-dev/plugin-sdk/usage'),
-        ]);
-        const accountingNowMs = Date.now();
-        const appEnvironments = (query: (typeof request.queries)[number]) => readUsageAppCallsEnvironmentIds(query.sources);
-        const reads = resolveUsagePageAccountingReads(request.queries, accountingNowMs);
-        const accountingReads = reads.filter(({ query }) => !appEnvironments(query));
-        const appReads = reads.flatMap(plan => {
-          const environmentIds = appEnvironments(plan.query);
-          return environmentIds ? [{ ...plan, environmentIds }] : [];
-        });
-        const read = async (path: string) => {
-          context.signal?.throwIfAborted();
-          const authorization = resolveRequestHeaders({ context, effectActionId: USAGE_QUERY_ACTION_ID_V1, method: 'GET', path });
-          if (!authorization.ok) throw Object.assign(new Error('Action authorization unavailable'), { code: 'action_authorization_unavailable' });
-          const result = await dispatchAccountServerActionHttpRequest({ headers: authorization.headers, method: 'GET', path,
-            signal: context.signal, sideEffectClass: 'read' });
-          context.signal?.throwIfAborted();
-          if (!result.ok) throw createActionExecuteFailureError(result);
-          const { status, data } = result.response;
-          const refusal = readUsageHomeHttpFailure(status, data);
-          if (refusal) throw createActionExecuteFailureError(refusal);
-          if (status >= 400) throw Object.assign(new Error('Usage source unavailable'), {
-            code: isAuthenticationStatus(status) ? 'denied'
-              : [404, 405, 501].includes(status) ? 'unsupported' : 'read_failed',
-            status,
-          });
-          return data;
-        };
-        const settleRead = <T>(read: Promise<T>) => read.then(value => ({ ok: true as const, value }),
-          error => ({ ok: false as const, error }));
-        const profileRequest = bindHomeDomainActionHttpRequestV1('account.profile.get', {});
-        const profileRead = settleRead(read(profileRequest.path).then(AccountProfileResponseSchema.parse));
-        const storageRead = settleRead((async () => {
-          context.signal?.throwIfAborted();
-          const authorization = resolveRequestHeaders({ context, effectActionId: USAGE_QUERY_ACTION_ID_V1, method: 'GET', path: '/v1/account/encryption/currentness' });
-          if (!authorization.ok) throw Object.assign(new Error('Action authorization unavailable'), { code: 'action_authorization_unavailable' });
-          return await resolveCliAccountStorageContext({ credentials, serverBaseUrl: serverHttpBaseUrl,
-            authorizationHeaders: authorization.headers, signal: context.signal });
-        })());
-        const settingsRead = settleRead(storageRead.then(async result => {
-          if (!result.ok) throw result.error;
-          return await readAccountSettingsV2Raw({ credentials, signal: context.signal, deps: {
-            resolveAccountEncryptionMode: async () => result.value.mode,
-            fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await read('/v2/account/settings')),
-          } });
-        }));
-        // A selected Project asks for every key its usage may carry (owner 11-08), from one census read. Without the
-        // census (an external read principal, or the read failing) the Project's anchor alone.
-        let projectScopeKeys: ((projectKey: string) => Iterable<string>) | undefined;
-        if (accountingReads.some(({ query }) => query.projects.length > 0)
-          && !context?.externalActionCredential && !context?.externalActionExecutionAuthorization) {
-          const homeId = serverIdentityId ?? serverId;
-          try {
-            const observation = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readProjectAccountRowsObservation({
-              credentials, serverId: homeId, signal: context?.signal, selection: { kinds: ['workspace-ref'] } }));
-            const refs = observation.snapshot.workspaceRefs;
-            projectScopeKeys = projectKey => resolveSessionProjectScopeV1({ serverId: homeId, projectKey }, refs).projectKeys;
-          } catch {
-            context?.signal?.throwIfAborted();
-          }
-        }
-        const snapshots = await readUsageAccountingSnapshots({ reads: accountingReads, nowMs: accountingNowMs, projectScopeKeys,
-          readCompactSupport: async () => {
-            const features = await input.resolveServerFeaturesSnapshot?.()
-              ?? await (await import('@/features/serverFeaturesClient')).fetchServerFeaturesSnapshot({ serverUrl: serverHttpBaseUrl, signal: context.signal });
-            if (features.status !== 'ready') return false;
-            const { readServerEnabledBit } = await import('@happier-dev/protocol/features/serverEnabledBit');
-            return readServerEnabledBit(features.features, 'usage.compactBatch') === true;
-          },
-          post: async (path, body, accept) => {
-            const authorization = resolveRequestHeaders({ context, effectActionId: USAGE_QUERY_ACTION_ID_V1, method: 'POST', path, body });
-            if (!authorization.ok) return externalActionHeaderRefusalFailure(authorization);
-            const dispatched = await dispatchAccountServerActionHttpRequest({ headers: authorization.headers, method: 'POST', path, body,
-              signal: context.signal, sideEffectClass: 'read', accept });
-            if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
-            if (!dispatched.ok) return { sourceFailure: dispatched };
-            const refusal = readUsageHomeHttpFailure(dispatched.response.status, dispatched.response.data);
-            if (refusal) return { sourceFailure: refusal };
-            if (isAuthenticationStatus(dispatched.response.status)) return homeAuthenticationRefused();
-            return { response: dispatched.response };
-          },
-        });
-        if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
-        const refusal = snapshots.find((snapshot): snapshot is ActionExecuteFailure => 'ok' in snapshot);
-        if (refusal) return refusal;
-        type Quota = NonNullable<Parameters<typeof resolveUsagePageAggregation>[0]['quota']>;
-        let quota: Quota = { status: 'unknown' };
-        let quotaByQuery: Parameters<typeof resolveUsagePageAggregation>[0]['quotaByQuery'];
-        let pools: UsagePoolSourceSnapshot[] | undefined;
-        let preferences: ReturnType<typeof accountSettingsParse>['usageCoachPreferencesV1'] | undefined;
-        let pricingOverrides: ReturnType<typeof accountSettingsParse>['usageModelPriceOverridesV1'] | undefined;
-        let accountSettings: ReturnType<typeof accountSettingsParse> | undefined;
-        let accountEncryptionMode: 'plain' | 'e2ee' | null = null;
-        let accountStorage: Awaited<ReturnType<typeof resolveCliAccountStorageContext>> | null = null;
-        let accountStorageErrorCode: string | undefined;
-        let accountId = context.runtimeAccountId;
-        const coachQueryKeys = new Set(request.queries
-          .filter(query => query.includeAccounting && query.includeSessionEvidence && query.includeCoach !== false)
-          .map(getUsageQueryKey));
-        const readSuppressions = () => settleRead(coachSuppressions(context, USAGE_QUERY_ACTION_ID_V1).read());
-        let suppressionsRead: ReturnType<typeof readSuppressions> | undefined;
+        const lifetime = new AbortController();
+        const signal = callerContext.signal ? AbortSignal.any([callerContext.signal, lifetime.signal]) : lifetime.signal;
+        const context = { ...callerContext, signal };
         try {
-          const storageResult = await storageRead;
-          if (!storageResult.ok) throw storageResult.error;
-          const storage = storageResult.value;
-          accountEncryptionMode = storage.mode;
-          accountStorage = storage;
-          context.signal?.throwIfAborted();
-          const settingsResult = await settingsRead;
-          if (!settingsResult.ok) throw settingsResult.error;
-          const settings = settingsResult.value;
-          context.signal?.throwIfAborted();
-          const parsedSettings = accountSettingsParse(settings.raw);
-          accountSettings = parsedSettings;
-          preferences = parsedSettings.usageCoachPreferencesV1;
-          pricingOverrides = parsedSettings.usageModelPriceOverridesV1;
-          if (coachQueryKeys.size > 0) suppressionsRead = readSuppressions();
-          const profileResult = await profileRead;
-          if (!profileResult.ok) throw profileResult.error;
-          const profile = profileResult.value;
-          accountId = profile.id;
+          const [{ resolveUsagePageAggregation, resolveUsagePageAccountingReads, resolveUsageQuotaPageAggregation,
+            USAGE_COACH_PREFERENCES_READ_SOURCE }, { getUsageQueryKey, usageQueryToAnalyticsRequest },
+            { readUsageAccountingSnapshots }, { readUsageAppCallsAccounting, readUsageAppCallsEnvironmentIds }] = await Promise.all([
+            import('@happier-dev/protocol/usage/resolveUsagePageAggregation'),
+            import('@happier-dev/protocol/inputs/usageQuery'), import('./usageAccountingReads'), import('@happier-dev/plugin-sdk/usage'),
+          ]);
+          const accountingNowMs = Date.now();
+          const appEnvironments = (query: (typeof request.queries)[number]) => readUsageAppCallsEnvironmentIds(query.sources);
+          const reads = resolveUsagePageAccountingReads(request.queries, accountingNowMs);
+          const accountingReads = reads.filter(({ query }) => !appEnvironments(query));
+          const appReads = reads.flatMap(plan => {
+            const environmentIds = appEnvironments(plan.query);
+            return environmentIds ? [{ ...plan, environmentIds }] : [];
+          });
+          const read = async (path: string) => {
+            context.signal?.throwIfAborted();
+            const authorization = resolveRequestHeaders({ context, effectActionId: USAGE_QUERY_ACTION_ID_V1, method: 'GET', path });
+            if (!authorization.ok) throw Object.assign(new Error('Action authorization unavailable'), { code: 'action_authorization_unavailable' });
+            const result = await dispatchAccountServerActionHttpRequest({ headers: authorization.headers, method: 'GET', path,
+              signal: context.signal, sideEffectClass: 'read' });
+            context.signal?.throwIfAborted();
+            if (!result.ok) throw createActionExecuteFailureError(result);
+            const { status, data } = result.response;
+            const refusal = readUsageHomeHttpFailure(status, data);
+            if (refusal) throw createActionExecuteFailureError(refusal);
+            if (status >= 400) throw Object.assign(new Error('Usage source unavailable'), {
+              code: isAuthenticationStatus(status) ? 'denied'
+                : [404, 405, 501].includes(status) ? 'unsupported' : 'read_failed',
+              status,
+            });
+            return data;
+          };
+          const settleRead = <T>(read: Promise<T>) => read.then(value => ({ ok: true as const, value }),
+            error => ({ ok: false as const, error }));
+          const profileRequest = bindHomeDomainActionHttpRequestV1('account.profile.get', {});
+          const profileRead = settleRead(read(profileRequest.path).then(AccountProfileResponseSchema.parse));
+          const storageRead = settleRead((async () => {
+            context.signal?.throwIfAborted();
+            const authorization = resolveRequestHeaders({ context, effectActionId: USAGE_QUERY_ACTION_ID_V1, method: 'GET', path: '/v1/account/encryption/currentness' });
+            if (!authorization.ok) throw Object.assign(new Error('Action authorization unavailable'), { code: 'action_authorization_unavailable' });
+            return await resolveCliAccountStorageContext({ credentials, serverBaseUrl: serverHttpBaseUrl,
+              authorizationHeaders: authorization.headers, signal: context.signal });
+          })());
+          const settingsRead = settleRead(storageRead.then(async result => {
+            if (!result.ok) throw result.error;
+            const storage = result.value;
+            const settings = await readAccountSettingsV2Raw({ credentials, signal: context.signal, deps: {
+              resolveAccountEncryptionMode: async () => storage.mode,
+              fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await read('/v2/account/settings')),
+            } });
+            context.signal?.throwIfAborted();
+            return { storage, settings, parsedSettings: accountSettingsParse(settings.raw) };
+          }));
+          const snapshotsRead = (async () => {
+            // A selected Project asks for every key its usage may carry (owner 11-08), from one census read. Without the
+            // census (an external read principal, or the read failing) the Project's anchor alone.
+            let projectScopeKeys: ((projectKey: string) => Iterable<string>) | undefined;
+            if (accountingReads.some(({ query }) => query.projects.length > 0)
+              && !context?.externalActionCredential && !context?.externalActionExecutionAuthorization) {
+              const homeId = serverIdentityId ?? serverId;
+              try {
+                const observation = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readProjectAccountRowsObservation({
+                  credentials, serverId: homeId, signal: context?.signal, selection: { kinds: ['workspace-ref'] } }));
+                const refs = observation.snapshot.workspaceRefs;
+                projectScopeKeys = projectKey => resolveSessionProjectScopeV1({ serverId: homeId, projectKey }, refs).projectKeys;
+              } catch {
+                context?.signal?.throwIfAborted();
+              }
+            }
+            return await readUsageAccountingSnapshots({ reads: accountingReads, nowMs: accountingNowMs, projectScopeKeys,
+              readCompactSupport: async () => {
+                const features = await input.resolveServerFeaturesSnapshot?.()
+                  ?? await (await import('@/features/serverFeaturesClient')).fetchServerFeaturesSnapshot({ serverUrl: serverHttpBaseUrl, signal: context.signal });
+                if (features.status !== 'ready') return false;
+                const { readServerEnabledBit } = await import('@happier-dev/protocol/features/serverEnabledBit');
+                return readServerEnabledBit(features.features, 'usage.compactBatch') === true;
+              },
+              post: async (path, body, accept) => {
+                const authorization = resolveRequestHeaders({ context, effectActionId: USAGE_QUERY_ACTION_ID_V1, method: 'POST', path, body });
+                if (!authorization.ok) return externalActionHeaderRefusalFailure(authorization);
+                const dispatched = await dispatchAccountServerActionHttpRequest({ headers: authorization.headers, method: 'POST', path, body,
+                  signal: context.signal, sideEffectClass: 'read', accept });
+                if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+                if (!dispatched.ok) return { sourceFailure: dispatched };
+                const refusal = readUsageHomeHttpFailure(dispatched.response.status, dispatched.response.data);
+                if (refusal) return { sourceFailure: refusal };
+                if (isAuthenticationStatus(dispatched.response.status)) return homeAuthenticationRefused();
+                return { response: dispatched.response };
+              },
+            });
+          })();
           const userQueries = request.queries.filter(query => !appEnvironments(query));
-          const quotaRead = settleRead((async () => {
+          const poolQueries = userQueries.filter(query => query.includeQuota !== false);
+          const coachQueryKeys = new Set(request.queries
+            .filter(query => query.includeAccounting && query.includeSessionEvidence && query.includeCoach !== false)
+            .map(getUsageQueryKey));
+          const connectedAccountInputs = settleRead(settingsRead.then(async settings => {
+            if (!settings.ok) throw settings.error;
+            const profile = await profileRead;
+            if (!profile.ok) throw profile.error;
+            return { ...settings.value, profile: profile.value };
+          }));
+          const poolsRead = settleRead(connectedAccountInputs.then(async (result): Promise<UsagePoolSourceSnapshot[]> => {
+            if (!result.ok) throw result.error;
+            const groups = result.value.profile.connectedAccountGroupsV4.map(group => ({
+              group: group.ref, groupKey: createCanonicalJsonSigningInput(group.ref),
+              memberAccountIds: group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map(member => member.connectedAccountId),
+              activeAccountId: group.activeConnectedAccountId,
+            }));
+            const canReadSelection = !context.externalActionCredential && !context.externalActionExecutionAuthorization;
+            const readSelection = async (machineId: string, group: (typeof groups)[number]['group']): Promise<UsageQueryPoolSnapshot['selection']> => {
+              try {
+                context.signal?.throwIfAborted();
+                const { createCliConnectedServiceAction } = await import('@/session/actions/connectedServiceActionDeps');
+                const action = createCliConnectedServiceAction({ credentials, serverId, serverHttpBaseUrl,
+                  resolveHeaders: (caller, actionId, read) => {
+                    const authorization = resolveRequestHeaders({ context: caller, effectActionId: actionId, ...read });
+                    return requireExternalActionHeaders(authorization);
+                  },
+                  callMachineAction: async request => {
+                    context.signal?.throwIfAborted();
+                    const { callExactMachineRpc } = await import('@/session/transport/rpc/machineRpc');
+                    const result = await callExactMachineRpc({ credentials, serverUrl: serverHttpBaseUrl,
+                      ...request, requireCurrentMachine: true });
+                    context.signal?.throwIfAborted();
+                    return result;
+                  },
+                });
+                const value = ConnectedServicePoolSelectionGetResponseV1Schema.parse(await action({
+                  actionId: 'connectedServices.pools.selection.get', input: { machineId, group }, context,
+                  ...(context.signal ? { signal: context.signal } : {}),
+                }));
+                context.signal?.throwIfAborted();
+                return 'group' in value ? { status: 'available', machineId, value, asOfMs: value.observedAtMs }
+                  : { status: value.code === 'unsupported' ? 'unsupported' : 'unknown', machineId, errorCode: value.code };
+              } catch {
+                return { status: 'unknown', machineId, errorCode: 'pool_selection_unavailable' };
+              }
+            };
+            const selections = new Map<string, ReturnType<typeof readSelection>>();
+            return await Promise.all(poolQueries.map(async query => ({ query,
+              value: await Promise.all(groups.map(async ({ groupKey, ...row }): Promise<UsageQueryPoolSnapshot> => {
+                const machineId = query.machines.length === 1 ? query.machines[0] : undefined;
+                if (!machineId || !canReadSelection) {
+                  return { ...row, selection: { status: 'unsupported', errorCode: 'machine_context_unavailable' } };
+                }
+                const key = JSON.stringify([machineId, groupKey]);
+                let selection = selections.get(key);
+                if (!selection) {
+                  selection = readSelection(machineId, row.group);
+                  selections.set(key, selection);
+                }
+                return { ...row, selection: await selection };
+              })),
+            })));
+          }));
+          const appAccountingRead = settleRead(settingsRead.then(settingsResult => Promise.all(appReads.map(async (plan): Promise<UsageAccountingSourceSnapshot> => {
+            const { query, period, environmentIds } = plan;
+            if (query.population === 'public_eligible_personal') return { query, period, status: 'unsupported' };
+            if (!readChild || !settingsResult.ok) {
+              return { query, period, status: 'error', errorCode: 'usage_app_prices_unavailable' };
+            }
+            const overrides = settingsResult.value.parsedSettings.usageModelPriceOverridesV1;
+            const execute: Parameters<typeof readUsageAppCallsAccounting>[0]['execute'] = async (id, value, operation) => {
+              context.signal?.throwIfAborted();
+              const result = await readChild(id, value, operation);
+              if (!result.ok) throw createActionExecuteFailureError(result);
+              return result.result;
+            };
+            try {
+              const value = await readUsageAppCallsAccounting({
+                execute, serverId: serverIdentityId ?? serverId, request: usageQueryToAnalyticsRequest({ ...query, period }, accountingNowMs),
+                environmentIds,
+                readOverrides: () => overrides,
+                readCatalog: modelIds => execute(USAGE_PRICE_ACTION_IDS.get, { modelIds }, { signal: context.signal }),
+                signal: context.signal,
+              });
+              return { query, period, status: 'available', value };
+            } catch (error) {
+              const refusal = parseActionExecuteFailure(error);
+              if (refusal) {
+                const { errorCode, details, failureCause } = refusal;
+                return { query, period, status: 'error', errorCode, details, failureCause };
+              }
+              context.signal?.throwIfAborted();
+              return { query, period, status: 'error',
+                errorCode: error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'usage_query_failed' };
+            }
+          }))));
+          const snapshots = await snapshotsRead;
+          if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+          const refusal = snapshots.find((snapshot): snapshot is ActionExecuteFailure => 'ok' in snapshot);
+          if (refusal) return refusal;
+          // Cold plugin discovery has no abort signal, so start quota after the Accounting refusal check.
+          const quotaRead = settleRead(connectedAccountInputs.then(async result => {
+            if (!result.ok) throw result.error;
+            const { storage, settings, parsedSettings, profile } = result.value;
             const { readCliUsageQuota } = await import('@/usage/readCliUsageQuota');
             // A signed child spends its own Home effect authorization. An
             // ordinary Account read uses the exact same bearer and scope.
@@ -851,167 +926,112 @@ export function createAccountServerActionDeps(input: Readonly<{
             return await readCliUsageQuota({ queries: userQueries, nowMs: accountingNowMs, context,
               readQuota: createQuotaReader(true, quotaAccountRead), accounts: profile.connectedAccountsV4,
             });
-          })());
-          pools = await Promise.all(userQueries.map(async query => ({ query,
-            value: await Promise.all(profile.connectedAccountGroupsV4.map(async group => {
-              const machineId = query.machines.length === 1 ? query.machines[0] : undefined;
-              let selection: UsageQueryPoolSnapshot['selection'] = { status: 'unsupported', errorCode: 'machine_context_unavailable' };
-              if (machineId && !context.externalActionCredential && !context.externalActionExecutionAuthorization) {
-                try {
-                  context.signal?.throwIfAborted();
-                  const { createCliConnectedServiceAction } = await import('@/session/actions/connectedServiceActionDeps');
-                  const action = createCliConnectedServiceAction({ credentials, serverId, serverHttpBaseUrl,
-                    resolveHeaders: (caller, actionId, read) => {
-                      const authorization = resolveRequestHeaders({ context: caller, effectActionId: actionId, ...read });
-                      return requireExternalActionHeaders(authorization);
-                    },
-                    callMachineAction: async request => {
-                      context.signal?.throwIfAborted();
-                      const { callExactMachineRpc } = await import('@/session/transport/rpc/machineRpc');
-                      const result = await callExactMachineRpc({ credentials, serverUrl: serverHttpBaseUrl,
-                        ...request, requireCurrentMachine: true });
-                      context.signal?.throwIfAborted();
-                      return result;
-                    },
-                  });
-                  const value = ConnectedServicePoolSelectionGetResponseV1Schema.parse(await action({
-                    actionId: 'connectedServices.pools.selection.get', input: { machineId, group: group.ref }, context,
-                    ...(context.signal ? { signal: context.signal } : {}),
-                  }));
-                  context.signal?.throwIfAborted();
-                  selection = 'group' in value ? { status: 'available', machineId, value, asOfMs: value.observedAtMs }
-                    : { status: value.code === 'unsupported' ? 'unsupported' : 'unknown', machineId, errorCode: value.code };
-                } catch { selection = { status: 'unknown', machineId, errorCode: 'pool_selection_unavailable' }; }
-              }
-              return { group: group.ref, memberAccountIds: group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map(member => member.connectedAccountId),
-                activeAccountId: group.activeConnectedAccountId, selection };
-            })),
-          })));
-          const quotaResult = await quotaRead;
-          if (!quotaResult.ok) throw quotaResult.error;
-          const quotaReads = quotaResult.value;
+          }));
+          // Reading legacy Coach suppressions can reseal Account KV, so start it only after Accounting admits the query.
+          const suppressionsRead = coachQueryKeys.size > 0
+            ? settingsRead.then(result => result.ok ? settleRead(coachSuppressions(context, USAGE_QUERY_ACTION_ID_V1).read()) : undefined)
+            : undefined;
+          const storageResult = await storageRead;
+          const accountStorage = storageResult.ok ? storageResult.value : null;
+          const storageError = storageResult.ok ? undefined : storageResult.error;
+          const accountStorageErrorCode = storageError instanceof Error && 'code' in storageError && typeof storageError.code === 'string'
+            ? storageError.code : undefined;
+          const { readCliUsageDetail } = await import('@/usage/readCliUsageDetail');
           context.signal?.throwIfAborted();
-          quotaByQuery = quotaReads;
-        } catch (error) {
-          const code = error instanceof Error && 'code' in error ? error.code : undefined;
-          if (accountStorage === null && typeof code === 'string') accountStorageErrorCode = code;
-          quota = { status: code === 'unsupported' ? 'unsupported' : 'unknown',
-            errorCode: typeof code === 'string' ? code : 'usage_quota_read_failed' };
-        }
-        const { readCliUsageDetail } = await import('@/usage/readCliUsageDetail');
-        if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
-        const accounting = snapshots.filter((snapshot): snapshot is UsageAccountingSourceSnapshot => !('ok' in snapshot));
-        const appAccounting = await Promise.all(appReads.map(async (plan): Promise<UsageAccountingSourceSnapshot> => {
-          const { query, period, environmentIds } = plan;
-          if (query.population === 'public_eligible_personal') return { query, period, status: 'unsupported' };
-          if (!readChild || pricingOverrides === undefined) {
-            return { query, period, status: 'error', errorCode: 'usage_app_prices_unavailable' };
-          }
-          const overrides = pricingOverrides;
-          const execute: Parameters<typeof readUsageAppCallsAccounting>[0]['execute'] = async (id, value, operation) => {
-            const result = await readChild(id, value, operation);
-            if (!result.ok) throw createActionExecuteFailureError(result);
-            return result.result;
-          };
-          try {
-            const value = await readUsageAppCallsAccounting({
-              execute, serverId: serverIdentityId ?? serverId, request: usageQueryToAnalyticsRequest({ ...query, period }, accountingNowMs),
-              environmentIds,
-              readOverrides: () => overrides,
-              readCatalog: async modelIds => {
-                const result = await readChild(USAGE_PRICE_ACTION_IDS.get, { modelIds }, { signal: context.signal });
-                if (!result.ok) throw createActionExecuteFailureError(result);
-                return result.result;
-              },
-              signal: context.signal,
-            });
-            return { query, period, status: 'available', value };
-          } catch (error) {
-            const refusal = parseActionExecuteFailure(error);
-            if (refusal) {
-              const { errorCode, details, failureCause } = refusal;
-              return { query, period, status: 'error', errorCode, details, failureCause };
+          const accounting = snapshots.filter((snapshot): snapshot is UsageAccountingSourceSnapshot => !('ok' in snapshot));
+          const detailRead = readCliUsageDetail({ queries: userQueries.filter(query => query.includeAccounting && (query.includeSessionEvidence || query.includeWorkEvidence)),
+            accounting, credentials, serverId, serverHttpBaseUrl, accountEncryptionMode: accountStorage?.mode ?? null,
+            accountStorageErrorCode,
+            recipientEnvelopeReadiness: accountStorage?.recipientEnvelopeReadiness,
+            allowPrivateRead: !context.externalActionCredential && !context.externalActionExecutionAuthorization,
+            nowMs: accountingNowMs, signal: context.signal,
+            resolveHeaders: request => {
+              const authorization = resolveRequestHeaders({ context, effectActionId: USAGE_QUERY_ACTION_ID_V1, ...request });
+              return requireExternalActionHeaders(authorization);
+            },
+          });
+          const [detail, appAccounting, quotaResult, poolResult, connectedAccounts, settingsResult, suppressions] = await Promise.all([
+            detailRead, appAccountingRead, quotaRead, poolsRead, connectedAccountInputs, settingsRead, suppressionsRead,
+          ]);
+          if (!appAccounting.ok) throw appAccounting.error;
+          accounting.push(...appAccounting.value);
+          const quotaError = quotaResult.ok ? undefined : quotaResult.error;
+          const quotaErrorCode = quotaError instanceof Error && 'code' in quotaError && typeof quotaError.code === 'string'
+            ? quotaError.code : 'usage_quota_read_failed';
+          const quota: NonNullable<Parameters<typeof resolveUsagePageAggregation>[0]['quota']> = quotaResult.ok
+            ? { status: 'unknown' } : { status: quotaErrorCode === 'unsupported' ? 'unsupported' : 'unknown', errorCode: quotaErrorCode };
+          const quotaByQuery = quotaResult.ok ? quotaResult.value : undefined;
+          const pools = poolResult.ok ? poolResult.value : undefined;
+          const accountSettings = settingsResult.ok ? settingsResult.value.parsedSettings : undefined;
+          const preferences = accountSettings?.usageCoachPreferencesV1;
+          const pricingOverrides = accountSettings?.usageModelPriceOverridesV1;
+          const accountId = connectedAccounts.ok ? connectedAccounts.value.profile.id : context.runtimeAccountId;
+          context.signal?.throwIfAborted();
+          let suppressionState: UsageCoachSuppressionStateV1 | undefined;
+          let coachFailure: UsageQuerySourceState | undefined;
+          if (suppressions) {
+            if (suppressions.ok) {
+              suppressionState = suppressions.value;
+            } else {
+              const error = suppressions.error;
+              const refusal = parseActionExecuteFailure(error)
+                ?? parseActionExecuteFailure(error instanceof Error ? error.cause : undefined);
+              const code = error instanceof Error && 'code' in error && typeof error.code === 'string'
+                ? error.code : 'coach_preferences_unavailable';
+              coachFailure = { source: USAGE_COACH_PREFERENCES_READ_SOURCE, status: 'error',
+                errorCode: refusal?.errorCode ?? code, details: refusal?.details, failureCause: refusal?.failureCause };
+              for (const key of coachQueryKeys) {
+                const phases = detail.howYouWorkProgress.get(key);
+                detail.howYouWorkProgress.set(key, {
+                  pending: phases?.pending ?? false, sources: [...(phases?.sources ?? []), coachFailure],
+                });
+              }
             }
             context.signal?.throwIfAborted();
-            return { query, period, status: 'error',
-              errorCode: error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'usage_query_failed' };
           }
-        }));
-        accounting.push(...appAccounting);
-        const detail = await readCliUsageDetail({ queries: request.queries.filter(query => !appEnvironments(query) && query.includeAccounting && (query.includeSessionEvidence || query.includeWorkEvidence)),
-          accounting, credentials, serverId, serverHttpBaseUrl, accountEncryptionMode, accountStorageErrorCode,
-          recipientEnvelopeReadiness: accountStorage?.recipientEnvelopeReadiness,
-          allowPrivateRead: !context.externalActionCredential && !context.externalActionExecutionAuthorization,
-          nowMs: accountingNowMs, signal: context.signal,
-          resolveHeaders: request => {
-            const authorization = resolveRequestHeaders({ context, effectActionId: USAGE_QUERY_ACTION_ID_V1, ...request });
-            return requireExternalActionHeaders(authorization);
-          },
-        });
-        context.signal?.throwIfAborted();
-        let suppressionState: UsageCoachSuppressionStateV1 | undefined;
-        let coachFailure: UsageQuerySourceState | undefined;
-        if (suppressionsRead) {
-          const suppressions = await suppressionsRead;
-          if (suppressions.ok) {
-            suppressionState = suppressions.value;
-          } else {
-            const error = suppressions.error;
-            const refusal = parseActionExecuteFailure(error)
-              ?? parseActionExecuteFailure(error instanceof Error ? error.cause : undefined);
-            const code = error instanceof Error && 'code' in error && typeof error.code === 'string'
-              ? error.code : 'coach_preferences_unavailable';
-            coachFailure = { source: USAGE_COACH_PREFERENCES_READ_SOURCE, status: 'error',
-              errorCode: refusal?.errorCode ?? code, details: refusal?.details, failureCause: refusal?.failureCause };
-            for (const key of coachQueryKeys) {
-              const phases = detail.howYouWorkProgress.get(key);
-              detail.howYouWorkProgress.set(key, {
-                pending: phases?.pending ?? false, sources: [...(phases?.sources ?? []), coachFailure],
-              });
-            }
+          let mcpCatalog: McpServerCatalogSnapshotV1 | undefined;
+          if (accountStorage && !coachFailure && detail.howYouWork.some(row => row.detail.coach?.detail?.mcpUsage?.length)) {
+            const [{ loadMcpServerCatalogV1 }, { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Schema }] = await Promise.all([
+              import('@happier-dev/protocol/mcp/servers/serverCatalogV1'), import('@happier-dev/protocol/mcp/servers/serverRowsV1'),
+            ]);
+            mcpCatalog = await loadMcpServerCatalogV1({ ...accountStorage, signal: context.signal,
+              readRow: async () => McpServerCatalogRowReadResponseV1Schema.parse(await read(MCP_SERVER_CATALOG_ROWS_ROUTE_V1)) });
+            context.signal?.throwIfAborted();
           }
-          context.signal?.throwIfAborted();
-        }
-        let mcpCatalog: McpServerCatalogSnapshotV1 | undefined;
-        if (accountStorage && !coachFailure && detail.howYouWork.some(row => row.detail.coach?.detail?.mcpUsage?.length)) {
-          const [{ loadMcpServerCatalogV1 }, { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Schema }] = await Promise.all([
-            import('@happier-dev/protocol/mcp/servers/serverCatalogV1'), import('@happier-dev/protocol/mcp/servers/serverRowsV1'),
+          const aggregation = { queries: request.queries, accountSettings, quota, quotaByQuery, pools, pricingOverrides, coachPreferences: preferences ?? null, nowMs: accountingNowMs,
+            accounting, work: detail.work, howYouWork: detail.howYouWork, howYouWorkProgress: detail.howYouWorkProgress,
+            sources: [{ source: 'coach_preferences', status: preferences ? 'available' as const : 'unknown' as const },
+              { source: 'pricing_overrides', status: pricingOverrides === undefined ? 'unknown' as const : 'available' as const }],
+          };
+          const accountingQueries = request.queries.filter(query => query.includeAccounting);
+          if (accountingQueries.length === 0) return resolveUsageQuotaPageAggregation(aggregation);
+          const catalogsByQuery = new Map(accounting.map(snapshot => [getUsageQueryKey(snapshot.query), snapshot.value?.priceCatalog]));
+          const catalogs = accountingQueries.map(query => catalogsByQuery.get(getUsageQueryKey(query)));
+          const admittedCatalog = catalogs.every(catalog => catalog !== undefined) ? catalogs[0] : undefined;
+          const fallbackCatalog = admittedCatalog ?? (await import('@happier-dev/protocol/usage/usageModelPriceCatalog')).bundledUsageModelPriceCatalog;
+          const result = resolveUsagePageAggregation(aggregation, fallbackCatalog);
+          if (!result.results.some(slice => slice.coach)) return result;
+          const [{ admitUsageCoachRemedies, applyUsageCoachPreferences }, { buildUsageCoachRemedies }] = await Promise.all([
+            import('@happier-dev/protocol/usage/coach/evaluateUsageCoach'), import('@happier-dev/protocol/usage/coach/buildUsageCoachRemedies'),
           ]);
-          mcpCatalog = await loadMcpServerCatalogV1({ ...accountStorage, signal: context.signal,
-            readRow: async () => McpServerCatalogRowReadResponseV1Schema.parse(await read(MCP_SERVER_CATALOG_ROWS_ROUTE_V1)) });
-          context.signal?.throwIfAborted();
+          const nowMs = accountingNowMs;
+          return { ...result, results: result.results.map(slice => {
+            const coach = slice.coach;
+            if (!coach) return slice;
+            // Unread dismissals and snoozes cannot make findings actionable again.
+            if (coachFailure && coachQueryKeys.has(slice.key)) {
+              const { coach: _withheld, ...withoutCoach } = slice;
+              return withoutCoach;
+            }
+            const evidence = detail.howYouWork.find(row => getUsageQueryKey(row.query) === slice.key)?.detail.coach;
+            const admitted = admitUsageCoachRemedies(coach, buildUsageCoachRemedies({ findings: coach.findings,
+              composition: evidence?.composition ?? [], mcpUsage: evidence?.detail?.mcpUsage,
+              mcpCatalog, sessions: detail.sessions, serverId, accountId }));
+            return { ...slice, coach: suppressionState ? applyUsageCoachPreferences(admitted, suppressionState, nowMs) : admitted };
+          }) };
+        } finally {
+          lifetime.abort();
         }
-        const aggregation = { queries: request.queries, accountSettings, quota, quotaByQuery, pools, pricingOverrides, coachPreferences: preferences ?? null, nowMs: accountingNowMs,
-          accounting, work: detail.work, howYouWork: detail.howYouWork, howYouWorkProgress: detail.howYouWorkProgress,
-          sources: [{ source: 'coach_preferences', status: preferences ? 'available' as const : 'unknown' as const },
-            { source: 'pricing_overrides', status: pricingOverrides === undefined ? 'unknown' as const : 'available' as const }],
-        };
-        const accountingQueries = request.queries.filter(query => query.includeAccounting);
-        if (accountingQueries.length === 0) return resolveUsageQuotaPageAggregation(aggregation);
-        const catalogsByQuery = new Map(accounting.map(snapshot => [getUsageQueryKey(snapshot.query), snapshot.value?.priceCatalog]));
-        const catalogs = accountingQueries.map(query => catalogsByQuery.get(getUsageQueryKey(query)));
-        const admittedCatalog = catalogs.every(catalog => catalog !== undefined) ? catalogs[0] : undefined;
-        const fallbackCatalog = admittedCatalog ?? (await import('@happier-dev/protocol/usage/usageModelPriceCatalog')).bundledUsageModelPriceCatalog;
-        const result = resolveUsagePageAggregation(aggregation, fallbackCatalog);
-        if (!result.results.some(slice => slice.coach)) return result;
-        const [{ admitUsageCoachRemedies, applyUsageCoachPreferences }, { buildUsageCoachRemedies }] = await Promise.all([
-          import('@happier-dev/protocol/usage/coach/evaluateUsageCoach'), import('@happier-dev/protocol/usage/coach/buildUsageCoachRemedies'),
-        ]);
-        const nowMs = accountingNowMs;
-        return { ...result, results: result.results.map(slice => {
-          const coach = slice.coach;
-          if (!coach) return slice;
-          // Unread dismissals and snoozes cannot make findings actionable again.
-          if (coachFailure && coachQueryKeys.has(slice.key)) {
-            const { coach: _withheld, ...withoutCoach } = slice;
-            return withoutCoach;
-          }
-          const evidence = detail.howYouWork.find(row => getUsageQueryKey(row.query) === slice.key)?.detail.coach;
-          const admitted = admitUsageCoachRemedies(coach, buildUsageCoachRemedies({ findings: coach.findings,
-            composition: evidence?.composition ?? [], mcpUsage: evidence?.detail?.mcpUsage,
-            mcpCatalog, sessions: detail.sessions, serverId, accountId }));
-          return { ...slice, coach: suppressionState ? applyUsageCoachPreferences(admitted, suppressionState, nowMs) : admitted };
-        }) };
       },
     },
     projectWorkerAction: async ({ actionId, input: actionInput, context, signal }) => {

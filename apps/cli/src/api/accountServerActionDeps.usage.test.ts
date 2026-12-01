@@ -1,3 +1,4 @@
+import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, CONNECTED_PRESENTATION_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { randomBytes } from 'node:crypto';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -8,6 +9,7 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createDeferred } from '@/testkit/async/deferred';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
 import { z } from 'zod/mini';
 import fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
 import tweetnacl from 'tweetnacl';
@@ -102,6 +104,272 @@ function registerAccountingRoutes(app: FastifyInstance,
 }
 
 describe('CLI and MCP personal usage Account transport', () => {
+  it('returns the Accounting refusal and retires held Settings before Coach can start', async () => {
+    const app = fastify();
+    const settingsEntered = createDeferred();
+    const releaseSettings = createDeferred();
+    const settingsReplied = createDeferred();
+    const caller = new AbortController();
+    let settingsSignal: Readonly<{ aborted: boolean }> | undefined;
+    let coachReads = 0;
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
+    app.get('/v1/account/profile', async () => ({ id: 'account' }));
+    app.get('/v2/account/settings', async () => {
+      settingsEntered.resolve();
+      await releaseSettings.promise;
+      return { version: 1, content: { t: 'plain', v: {} } };
+    });
+    app.addHook('onResponse', async request => {
+      if (request.url === '/v2/account/settings') settingsReplied.resolve();
+    });
+    app.get(`/v1/kv/${encodeURIComponent(USAGE_COACH_SUPPRESSIONS_KV_KEY)}`, async (_request, reply) => {
+      coachReads++;
+      return reply.code(404).send({ error: 'not_found' });
+    });
+    registerAccountingRoutes(app, async (_request, reply) => {
+      await settingsEntered.promise;
+      return reply.code(401).send({ error: 'not_authenticated' });
+    });
+    const serverHttpBaseUrl = 'http://usage-accounting-refusal.test';
+    cleanup = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
+    const send = axios.request.bind(axios);
+    vi.spyOn(axios, 'request').mockImplementation(config => {
+      if (config.url === `${serverHttpBaseUrl}/v2/account/settings`) settingsSignal = config.signal;
+      return send(config);
+    });
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      ...createAccountServerActionDeps({ token: 'owner-token', serverId: 'home', serverHttpBaseUrl }),
+    });
+    const pending = executor.execute(USAGE_QUERY_ACTION_ID_V1, { queries: [{
+      period: { startMs: 100, endMs: 200 }, includeAccounting: true, includeComparison: false,
+      includeSessionEvidence: true, includeCoach: true,
+    }] }, { surface: 'cli', serverId: 'home', signal: caller.signal });
+    try {
+      expect(await pending).toEqual({ ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' });
+      expect(caller.signal.aborted).toBe(false);
+      expect.soft(settingsSignal?.aborted).toBe(true);
+      releaseSettings.resolve();
+      await settingsReplied.promise;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(coachReads).toBe(0);
+    } finally {
+      releaseSettings.resolve();
+      await app.close();
+    }
+  });
+
+  it('starts no more cold quota registry reads after returning a terminal Accounting refusal', async () => {
+    const fs = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { reloadConfiguration } = await import('@/configuration');
+    const { resolvePluginStorePaths } = await import('@/plugins/store/paths');
+    const home = await fs.mkdtemp(join(tmpdir(), 'happier-usage-quota-refusal-'));
+    const { registryCurrentFilePath } = resolvePluginStorePaths({ happyHomeDir: home });
+    const app = fastify();
+    const profileReplied = createDeferred();
+    const settingsReplied = createDeferred();
+    const releaseRegistry = createDeferred();
+    const missingRegistry = Object.assign(new Error('Empty local plugin registry'), { code: 'ENOENT' });
+    let refuseAccounting = true;
+    let registryReads = 0;
+    vi.stubEnv('HAPPIER_HOME_DIR', home);
+    reloadConfiguration();
+    const readFile = fs.readFile;
+    const registryBoundary = vi.spyOn(fs, 'readFile').mockImplementation(async (...args) => {
+      if (args[0] !== registryCurrentFilePath) return readFile(...args);
+      registryReads++;
+      if (registryReads === 1 && refuseAccounting) await releaseRegistry.promise;
+      throw missingRegistry;
+    });
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
+    app.get('/v1/account/profile', async () => ({
+      id: 'account', connectedAccountsV4: [{
+        ref: { service: { pluginId: 'example.usage', localId: 'quota' }, accountId: 'work' },
+        status: 'connected', authenticationModeId: null, revisionSemantics: 'revisioned',
+        credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: true, configurationRevision: '1', scopes: [],
+      }],
+    }));
+    app.get('/v2/account/settings', async () => ({ version: 1, content: { t: 'plain', v: {} } }));
+    app.addHook('onResponse', async request => {
+      if (request.url === '/v1/account/profile') profileReplied.resolve();
+      if (request.url === '/v2/account/settings') settingsReplied.resolve();
+    });
+    registerAccountingRoutes(app, async (_request, reply) => {
+      if (!refuseAccounting) return response;
+      await Promise.all([profileReplied.promise, settingsReplied.promise]);
+      // Allow speculative imports to settle while the first registry read is held.
+      await vi.dynamicImportSettled();
+      return reply.code(401).send({ error: 'not_authenticated' });
+    });
+    const serverHttpBaseUrl = 'http://usage-cold-quota-refusal.test';
+    cleanup = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      ...createAccountServerActionDeps({
+        token: 'owner-token', serverId: 'home', serverHttpBaseUrl,
+        resolveServerFeaturesSnapshot: () => ({ status: 'unsupported', reason: 'endpoint_missing' }),
+      }),
+    });
+    const query = () => executor.execute(USAGE_QUERY_ACTION_ID_V1, { queries: [{
+      period: { startMs: 100, endMs: 200 }, includeAccounting: true, includeComparison: false,
+      includeQuota: true, includeSessionEvidence: false, includeWorkEvidence: false, includeCoach: false,
+    }] }, { surface: 'cli', serverId: 'home' });
+    try {
+      expect(await query()).toEqual({ ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' });
+      const readsAtReturn = registryReads;
+      releaseRegistry.resolve();
+      await vi.dynamicImportSettled();
+      const readsAfterRefusal = registryReads - readsAtReturn;
+      const readsBeforeControl = registryReads;
+      refuseAccounting = false;
+      const admitted = await query();
+      const [slice] = UsageQueryBatchResultSchema.parse(admitted.ok ? admitted.result : undefined).results;
+      expect(slice?.accounting?.totals.tokens.total).toBe(response.totals.tokens.total);
+      expect(registryReads).toBeGreaterThan(readsBeforeControl);
+      expect(readsAfterRefusal).toBe(0);
+    } finally {
+      releaseRegistry.resolve();
+      registryBoundary.mockRestore();
+      cleanup?.();
+      cleanup = undefined;
+      vi.unstubAllEnvs();
+      reloadConfiguration();
+      await app.close();
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('returns the typed Settings partial result while Profile is held', async () => {
+    const app = fastify();
+    const profileEntered = createDeferred();
+    const releaseProfile = createDeferred();
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
+    app.get('/v1/account/profile', async () => {
+      profileEntered.resolve();
+      await releaseProfile.promise;
+      return { id: 'account' };
+    });
+    app.get('/v2/account/settings', async (_request, reply) => {
+      await profileEntered.promise;
+      return reply.code(404).send({ error: 'not_found' });
+    });
+    registerAccountingRoutes(app, async () => response);
+    const serverHttpBaseUrl = 'http://usage-settings-refusal.test';
+    cleanup = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      ...createAccountServerActionDeps({ token: 'owner-token', serverId: 'home', serverHttpBaseUrl }),
+    });
+    const pending = executor.execute(USAGE_QUERY_ACTION_ID_V1, { queries: [{
+      period: { startMs: 100, endMs: 200 }, includeAccounting: true, includeComparison: false,
+      includeQuota: true, includeSessionEvidence: false,
+    }] }, { surface: 'cli', serverId: 'home' });
+    try {
+      let completed: Awaited<typeof pending> | undefined;
+      void pending.then(result => { completed = result; });
+      await vi.waitFor(() => expect(completed?.ok).toBe(true));
+      const { results: [slice] } = UsageQueryBatchResultSchema.parse(completed?.ok ? completed.result : undefined);
+      expect(slice?.accounting?.totals.tokens.total).toBe(response.totals.tokens.total);
+      expect(slice?.sources).toContainEqual({ source: 'quota', status: 'unsupported', errorCode: 'unsupported' });
+    } finally {
+      releaseProfile.resolve();
+      await pending;
+      await app.close();
+    }
+  });
+
+  it('starts pool selection alongside Accounting and reads Session evidence before pools settle', async () => {
+    const app = fastify();
+    const releaseAccounting = createDeferred();
+    const releasePools = createDeferred();
+    const enteredAccounting = createDeferred();
+    const machineIds = ['first-machine', 'second-machine'];
+    const groups = Array.from({ length: 3 }, (_, index) => QualifiedConnectedAccountGroupV4Schema.parse({
+      v: 1, ref: { service: { pluginId: 'example.usage', localId: 'quota' }, groupId: `pool-${index}` },
+      incarnation: `pool-lifetime-${index}`, displayName: null, policy: {}, activeConnectedAccountId: null,
+      generation: 1, runtimeStateRevision: 1, state: {}, createdAt: 100, updatedAt: 150, members: [],
+    }));
+    let accountingRequests = 0;
+    let evidenceRequests = 0;
+    const poolRequests: string[] = [];
+    app.post('/v2/usage/query-batch', async request => {
+      accountingRequests++;
+      enteredAccounting.resolve();
+      await releaseAccounting.promise;
+      const body = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
+      return { v: 1, results: body.queries.map(query => ({ query, value: response })) };
+    });
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
+    app.get('/v2/account/settings', async () => ({ version: 1, content: { t: 'plain', v: {} } }));
+    app.get('/v1/account/profile', async () => ({ id: 'account', connectedAccountsV4: [], connectedAccountGroupsV4: groups }));
+    app.get<{ Params: { id: string } }>('/v1/machines/:id', async ({ params }) => ({
+      machine: { ...createAvailableSessionSpawnMachineSnapshot(params.id), storageMode: 'plain',
+        activeAt: Date.now(), presenceProtocolVersion: 1 },
+    }));
+    app.post(USAGE_SESSION_EVIDENCE_PATH, async request => {
+      evidenceRequests++;
+      const body = UsageSessionEvidenceRequestSchema.parse(request.body);
+      return UsageSessionEvidenceResponseSchema.parse({
+        requests: body.requests.map(({ query }) => ({ query, sessionIds: [] })), results: [],
+      });
+    });
+    socketBoundary.mockImplementation(() => createApiSessionSocketStub({ emitWithAck: async (event, payload) => {
+      expect(event).toBe(SOCKET_RPC_EVENTS.CALL);
+      const packet = z.object({ method: z.string() }).parse(payload);
+      expect(machineIds.some(machineId => packet.method === `${machineId}:${CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD}`)).toBe(true);
+      poolRequests.push(packet.method);
+      await releasePools.promise;
+      return { ok: true, result: { status: 'unavailable', code: 'unsupported' } };
+    } }));
+    const serverHttpBaseUrl = 'http://usage-read-depth.test';
+    cleanup = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      ...createAccountServerActionDeps({ token: 'owner-token', serverId: 'home', serverHttpBaseUrl }),
+    });
+    const base = { includeAccounting: true, includeComparison: false, includeQuota: false, includeQuotaHistory: false,
+      includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false, includeCoach: false };
+    const queries = [
+      ...Array.from({ length: 50 }, (_, index) => ({ ...base, includeQuota: true, period: { startMs: 100 + index, endMs: 200 },
+        machines: [machineIds[index % machineIds.length]!] })),
+      { ...base, period: { startMs: 100, endMs: 200 }, includeSessionEvidence: true },
+    ];
+    const result = executor.execute(USAGE_QUERY_ACTION_ID_V1, { queries }, { surface: 'cli', serverId: 'home' });
+    // The boundary holds the two replies independently, so each dependency
+    // assertion measures which reads have started, regardless of RTT.
+    const entered = (readCount: () => number) => vi.waitFor(() => expect(readCount()).toBeGreaterThan(0))
+      .then(() => true, () => false);
+    try {
+      await Promise.race([enteredAccounting.promise, result.then(() => {
+        throw new Error('Usage completed without requesting the Accounting batch');
+      })]);
+      const poolsBeforeAccounting = await entered(() => poolRequests.length);
+      expect.soft(evidenceRequests).toBe(0);
+      releaseAccounting.resolve();
+      const evidenceBeforePools = await entered(() => evidenceRequests);
+      releasePools.resolve();
+      const completed = await result;
+      const slices = UsageQueryBatchResultSchema.parse(completed.ok ? completed.result : undefined).results;
+      expect.soft(slices).toHaveLength(51);
+      expect.soft(slices.every(slice => slice.accounting?.totals.tokens.total === response.totals.tokens.total)).toBe(true);
+      expect.soft(slices.filter(slice => slice.requestedQuery.machines.length === 1).every(slice =>
+        slice.pools?.length === groups.length && slice.pools.every(pool => pool.selection.status === 'unsupported'
+          && pool.selection.errorCode === 'unsupported' && pool.selection.machineId === slice.requestedQuery.machines[0]))).toBe(true);
+      expect.soft({ accountingRequests, evidenceRequests, poolRequests: poolRequests.length })
+        .toEqual({ accountingRequests: 1, evidenceRequests: 1, poolRequests: machineIds.length * groups.length });
+      expect({ poolsBeforeAccounting, evidenceBeforePools }).toEqual({ poolsBeforeAccounting: true, evidenceBeforePools: true });
+    } finally {
+      releaseAccounting.resolve();
+      releasePools.resolve();
+      await result;
+      cleanup?.();
+      cleanup = undefined;
+      await app.close();
+    }
+  });
+
   it('returns only granted App calls when an Environment API token asks for quota, Work and Session evidence', async () => {
     const app = fastify();
     const ref = { service: { pluginId: 'example.usage', localId: 'quota' }, accountId: 'work' };
