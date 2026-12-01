@@ -70,7 +70,8 @@ const INVOKE_TRANSPORT_VALUE_FLAGS = [
 ] as const;
 
 type ActionsDeps = Pick<ActionCliExecutionDeps,
-  'readCredentialsFn' | 'readCredentialsForServerIdFn' | 'getServerProfileFn' | 'createExecutorFn'>;
+  'readCredentialsFn' | 'readCredentialsForServerIdFn' | 'getServerProfileFn'
+  | 'createServerFeaturesSnapshotStoreFn' | 'createExecutorFn'>;
 type ActionCommandError = Error & Readonly<{
   expectedFailure?: boolean;
   code?: unknown;
