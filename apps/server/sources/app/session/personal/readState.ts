@@ -6,7 +6,7 @@ import type { SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/p
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { parseSessionFollowRulePhysicalKeyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { readAccountFollowRuleProjectionRowsInTx, type AccountFollowRuleProjectionRows } from '@/app/session/follow/accountFollowRuleService';
-import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { readSessionMessageSeqBeforeInTx } from '@/app/session/messages/readSessionMessageSeqBeforeInTx';
 
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx, transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
@@ -122,15 +122,7 @@ export async function loadSessionRuleReadBoundariesInTx(tx: Tx, input: Readonly<
         rulesByInception.set(rule.createdAt, group);
     }
     for (const [createdAt, inceptionRules] of rulesByInception) {
-        const beforeBySession = new Map<string, number>();
-        // Creation cutoff plus Prisma's OFFSET bind share the portable SQL budget.
-        for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 2 })) {
-            const cutoffs = await tx.sessionMessage.groupBy({ by: ['sessionId'],
-                where: { sessionId: { in: [...ids] }, createdAt: { lt: new Date(createdAt) } },
-                _max: { seq: true },
-            });
-            for (const cutoff of cutoffs) beforeBySession.set(cutoff.sessionId, cutoff._max.seq ?? 0);
-        }
+        const beforeBySession = await readSessionMessageSeqBeforeInTx(tx, sessionIds, new Date(createdAt));
         for (const sessionId of sessionIds) {
             result.set(sessionId, [...result.get(sessionId) ?? [], ...inceptionRules.map(rule => ({
                 ...rule, beforeInceptionSeq: beforeBySession.get(sessionId) ?? 0,

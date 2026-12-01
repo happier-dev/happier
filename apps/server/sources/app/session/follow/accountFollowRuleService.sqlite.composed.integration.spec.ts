@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { databaseQueryDurationHistogram } from '@/app/monitoring/metrics/databaseDriverMetrics';
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { readSessionFollowRuleProgressInTx, writeSessionFollowRuleProgressInTx } from './sessionFollowRuleProgress';
@@ -20,12 +21,61 @@ describe('private Follow rule service (SQLite)', () => {
     beforeAll(async () => {
         previousStoragePolicy = process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY;
         process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = 'optional';
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-follow-rule-undo-', initAuth: false });
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-follow-rule-undo-', initAuth: false, env: { METRICS_ENABLED: '1' } });
     }, 180_000);
     afterAll(async () => {
         await harness?.close();
         if (previousStoragePolicy === undefined) delete process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY;
         else process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = previousStoragePolicy;
+    });
+
+    it('uses the same statement budget for one or twelve source ranges of one rule', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const destination = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        const scope = { accountId: account.id, authentication: createPresentUserSessionAccessAuthentication(), ruleId: randomUUID() };
+        const sources = Array.from({ length: 12 }, () => {
+            const id = randomUUID();
+            return { id, tag: id, accountId: account.id, encryptionMode: 'plain', metadata: '{}' };
+        });
+        await db.session.createMany({ data: sources });
+        const publish = async (sessionId: string) => {
+            const localId = randomUUID();
+            const result = await createSessionMessage({ actorUserId: account.id, sessionId, inputAdmission: 'transcriptOnly', localId,
+                messageRole: 'agent', content: { t: 'plain', v: { role: 'agent', content: { type: 'event', id: localId,
+                    data: { type: 'worker-report', summary: 'range budget fixture' } } } } });
+            if (!result.ok) throw new Error(result.error);
+            return result.message;
+        };
+        for (const source of sources) await publish(source.id);
+        await db.sessionMessage.updateMany({ where: { sessionId: { in: sources.map(source => source.id) } }, data: { createdAt: new Date(0) } });
+        const receiver = { kind: 'session' as const, sessionId: destination.id };
+        const content = { t: 'plain' as const, v: { v: 1 as const, enabled: true,
+            filter: normalizeSessionListFilterV1(), policy: { preset: 'important' as const } } };
+        expect(await setAccountFollowRule({ ...scope, mutation: { receiver, content, expectedVersion: -1 } })).toMatchObject({ ok: true });
+        for (const source of sources) await publish(source.id);
+        // Establish the storage-owned read connection before counting SQL in either arm.
+        await listAccountFollowRules({ ...scope, destinationSessionId: destination.id, sourceSessionId: sources[0]!.id });
+        const statements = vi.spyOn(databaseQueryDurationHistogram, 'observe');
+        const read = async (sourceSessionId?: string) => {
+            const before = statements.mock.calls.length;
+            const result = await listAccountFollowRules({ ...scope, destinationSessionId: destination.id, sourceSessionId });
+            if (!result.ok) throw new Error(result.error);
+            expect(result.value.sourceRanges?.status).toBe('available');
+            return { ranges: result.value.sourceRanges?.sources, count: statements.mock.calls.length - before };
+        };
+        try {
+            const one = await read(sources[0]!.id);
+            const all = await read();
+            const expected = (sourceSessionId: string) => ({ sourceSessionId, throughSeq: 2,
+                delivered: { transcriptSeq: 1, agentStateVersion: 0, readyEventSeq: 0, turn: null } });
+            expect(one.ranges).toEqual([expected(sources[0]!.id)]);
+            expect(all.ranges).toHaveLength(12);
+            expect(all.ranges).toEqual(expect.arrayContaining(sources.map(source => expected(source.id))));
+            expect(one.count).toBeGreaterThan(0);
+            expect(all.count).toBe(one.count);
+        } finally {
+            statements.mockRestore();
+        }
     });
 
     it.each(['own', 'foreign'] as const)('discovers the first missed %s original from Account changes without enrolling sources or replaying precreation history', async placement => {

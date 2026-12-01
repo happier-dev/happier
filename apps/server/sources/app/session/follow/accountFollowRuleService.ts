@@ -11,11 +11,13 @@ import type { FollowReceiverRefV1 } from '@happier-dev/protocol/sessions/follow/
 import { listReservedAccountScopedKvRowsInTx, readReservedAccountScopedKvRowInTx, mutateReservedAccountScopedKvRowInTx,
     type ReservedAccountScopedKvRowDomain, type ReservedAccountScopedKvRowFailure } from '@/app/kv/reservedAccountScopedKvRow';
 import { resolveEffectiveSessionAccess } from '@/app/session/access/sessionAccess';
-import { mayInjectSessionContextInTx } from '@/app/session/access/sessionContextInjection';
+import { mayInjectSessionContextForSourcesInTx } from '@/app/session/access/sessionContextInjection';
+import { readSessionMessageSeqBeforeInTx } from '@/app/session/messages/readSessionMessageSeqBeforeInTx';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { SessionCollectiveAccessSnapshot } from '@/app/session/access/sessionAccessWhere';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { markSessionFollowsChangedInTx } from './changes';
 import type { AccountChangePublication } from '@/app/changes/markAccountChanged';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
@@ -153,27 +155,54 @@ async function readRuleSourceRangesInTx(tx: Tx, input: Scope & Readonly<{ destin
                 ? change.changedAt.getTime() >= inception.createdAt : change.cursor > inception.accountChangeCursor) add(change.entityId, rule);
         }
     }
-    const sources: NonNullable<ListSessionFollowRulesResponseV1['sourceRanges']>['sources'] = [];
+    const throughSeqBySource = new Map<string, number>();
+    for (const ids of portableQueryChunks({ values: [...candidates.keys()], bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.session.findMany({ where: { id: { in: [...ids] }, archivedAt: null }, select: { id: true, seq: true } });
+        for (const source of rows) throughSeqBySource.set(source.id, source.seq);
+    }
+    const admitted = await mayInjectSessionContextForSourcesInTx(tx, { configuringAccountId: input.accountId,
+        authentication: input.authentication, sourceSessionIds: [...throughSeqBySource.keys()], destinationSessionId: input.destinationSessionId });
+    const ranges = new Map<string, { throughSeq: number; baselines: (SessionFollowFrontierV1 | number)[] }>();
+    const sourcesByInception = new Map<number, Set<string>>();
     for (const [sourceSessionId, routes] of candidates) {
-        const source = await tx.session.findUnique({ where: { id: sourceSessionId }, select: { seq: true, archivedAt: true } });
-        if (!source || source.archivedAt !== null || !(await mayInjectSessionContextInTx(tx, { configuringAccountId: input.accountId,
-            authentication: input.authentication, sourceSessionId, destinationSessionId: input.destinationSessionId })).ok) {
+        const throughSeq = throughSeqBySource.get(sourceSessionId);
+        if (throughSeq === undefined || !admitted.get(sourceSessionId)?.ok) {
             available = false;
             continue;
         }
-        let delivered: SessionFollowFrontierV1 | null = null;
+        const baselines: (SessionFollowFrontierV1 | number)[] = [];
         for (const rule of routes) {
             const progress = rule.sources?.find(candidate => candidate.sourceSessionId === sourceSessionId)?.delivered;
-            if (!progress && !rule.inception) { available = false; continue; }
-            const beforeCreation = !progress && rule.inception ? await tx.sessionMessage.findFirst({ where: {
-                sessionId: sourceSessionId, createdAt: { lt: new Date(rule.inception.createdAt) },
-            }, orderBy: { seq: 'desc' }, select: { seq: true } }) : null;
-            const baseline = progress ?? { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, transcriptSeq: beforeCreation?.seq ?? 0 };
+            if (progress) {
+                baselines.push(progress);
+            } else if (rule.inception) {
+                const { createdAt } = rule.inception;
+                const needed = sourcesByInception.get(createdAt) ?? new Set<string>();
+                needed.add(sourceSessionId);
+                sourcesByInception.set(createdAt, needed);
+                baselines.push(createdAt);
+            } else {
+                available = false;
+            }
+        }
+        ranges.set(sourceSessionId, { throughSeq, baselines });
+    }
+    const cutoffs = new Map<number, ReadonlyMap<string, number>>();
+    for (const [createdAt, sourceIds] of sourcesByInception) {
+        cutoffs.set(createdAt, await readSessionMessageSeqBeforeInTx(tx, [...sourceIds], new Date(createdAt)));
+    }
+    const sources: NonNullable<ListSessionFollowRulesResponseV1['sourceRanges']>['sources'] = [];
+    for (const [sourceSessionId, { throughSeq, baselines }] of ranges) {
+        let delivered: SessionFollowFrontierV1 | null = null;
+        for (const facts of baselines) {
+            const baseline = typeof facts === 'number'
+                ? { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, transcriptSeq: cutoffs.get(facts)?.get(sourceSessionId) ?? 0 }
+                : facts;
             delivered = delivered ? { transcriptSeq: Math.min(delivered.transcriptSeq, baseline.transcriptSeq),
                 agentStateVersion: Math.min(delivered.agentStateVersion, baseline.agentStateVersion),
                 readyEventSeq: delivered.readyEventSeq, turn: delivered.turn } : baseline;
         }
-        if (delivered) sources.push({ sourceSessionId, delivered, throughSeq: source.seq });
+        if (delivered) sources.push({ sourceSessionId, delivered, throughSeq });
     }
     return { status: available ? 'available' : 'unavailable', sources };
 }
