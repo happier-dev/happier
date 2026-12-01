@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, unlink, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import { reloadConfiguration, configuration } from '@/configuration';
@@ -37,6 +37,34 @@ async function writeStoredToken(token: string): Promise<string> {
 }
 
 describe('readStoredCredentials API Token selection', () => {
+  it('parses one stored credential revision across invocation and custody readers', async () => {
+    await withTempDir('happier-cli-credential-read-revision-', async homeDir => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_TOKEN: undefined, HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined });
+      reloadConfiguration();
+      const { readStoredCredentials, readStoredCredentialsForServerId, readStoredCredentialCustodyForServerId } = await import('./persistence');
+      const initial = await writeStoredToken('fixture-a');
+      const path = configuration.privateKeyFile;
+      const time = new Date('2026-01-01T00:00:00.000Z');
+      await utimes(path, time, time);
+      const parse = vi.spyOn(JSON, 'parse');
+      const serverId = configuration.activeServerId;
+      const credentials = await readStoredCredentials();
+      expect(credentials).toMatchObject({ token: 'fixture-a' });
+      if (credentials) credentials.token = 'caller-local mutation';
+      await expect(readStoredCredentialsForServerId(serverId)).resolves.toMatchObject({ token: 'fixture-a' });
+      await expect(readStoredCredentialCustodyForServerId(serverId)).resolves.toMatchObject({ token: 'fixture-a' });
+      expect(parse.mock.calls.filter(([text]) => text === initial)).toHaveLength(1);
+
+      const next = initial.replace('fixture-a', 'fixture-b');
+      await writeFile(`${path}.next`, next);
+      await utimes(`${path}.next`, time, time);
+      await rename(`${path}.next`, path);
+      await expect(readStoredCredentials()).resolves.toMatchObject({ token: 'fixture-b' });
+      await unlink(path);
+      await expect(readStoredCredentials()).resolves.toBeNull();
+    });
+  });
+
   it('invalidates the pre-provenance account shape but retains the legacy terminal session shape', async () => {
     await withTempDir('happier-cli-legacy-relogin-', async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_TOKEN: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined });

@@ -1,5 +1,6 @@
 import { readFileSync, statSync, type Stats } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
+import { sameFileRevision } from '@/utils/fs/sameFileRevision';
 
 export type SettingsFileSnapshot = Readonly<{ raw: unknown }>;
 
@@ -9,8 +10,7 @@ let cached: (SettingsFileRevision & { snapshot: SettingsFileSnapshot }) | undefi
 let pending: (SettingsFileRevision & { read: Promise<SettingsFileSnapshot> }) | undefined;
 
 function matches(revision: SettingsFileRevision | undefined, path: string, stats: Stats): boolean {
-  return revision?.path === path && revision.stats.dev === stats.dev && revision.stats.ino === stats.ino
-    && revision.stats.size === stats.size && revision.stats.mtimeMs === stats.mtimeMs && revision.stats.ctimeMs === stats.ctimeMs;
+  return revision?.path === path && sameFileRevision(revision.stats, stats);
 }
 
 function parseSettingsFile(path: string, stats: Stats, content: string, stillCurrent: boolean): SettingsFileSnapshot {

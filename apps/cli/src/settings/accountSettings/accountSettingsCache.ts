@@ -157,10 +157,15 @@ export async function writeAccountSettingsCacheAtomic(
   await mkdir(dirname(path), { recursive: true });
   const lock = await acquireLock(lockFile);
   try {
-    // The existing lock is the shared-disk publication boundary. Re-read inside it so a delayed
-    // writer cannot replace equal/newer authoritative bytes written by another process.
+    // Re-read under the lock. Equal ciphertext can renew freshness without replacing content.
     const current = await readAccountSettingsCache(path);
-    if (current && current.settingsVersion >= cache.settingsVersion) return;
+    if (current && current.settingsVersion > cache.settingsVersion) return;
+    if (current && current.settingsVersion === cache.settingsVersion) {
+      const revalidated = current.version === 2 && cache.version === 2
+        && current.settingsContent?.t === 'encrypted' && cache.settingsContent?.t === 'encrypted'
+        && current.settingsContent.c === cache.settingsContent.c && current.cachedAt < cache.cachedAt;
+      if (!revalidated) return;
+    }
     await writeFile(tmpFile, JSON.stringify(cache, null, 2), { mode: 0o600 });
     if (options?.shouldCommit?.() === false) return;
     await rename(tmpFile, path);

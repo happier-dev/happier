@@ -458,6 +458,39 @@ describe('bootstrapAccountSettingsContext', () => {
     }
   });
 
+  it('revalidates expired encrypted disk Settings once across ordinary invocations', async () => {
+    const settingsContent = { t: 'encrypted' as const, c: sealSettings({ themePreference: 'dark' }) };
+    const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { version: 7, content: settingsContent } });
+    const dir = await mkdtemp(join(tmpdir(), 'account-settings-invocation-cache-'));
+    const path = join(dir, 'account.settings.cache.json');
+    try {
+      await writeAccountSettingsCacheAtomic(path, { version: 2, cachedAt: 1_000, settingsVersion: 7, settingsContent });
+      const options = { credentials: createCredentialsStub(), publication: 'invocation' as const,
+        expectedAccountEncryptionMode: 'e2ee' as const, ttlMs: 100, deps: { resolveCachePath: () => path } };
+      const incumbent = getActiveAccountSettingsSnapshot();
+      await expect(bootstrapAccountSettingsContext({ ...options, nowMs: 2_000 })).resolves.toMatchObject({
+        source: 'network', settingsVersion: 7, settings: { themePreference: 'dark' },
+      });
+      await expect(bootstrapAccountSettingsContext({ ...options, nowMs: 2_001 })).resolves.toMatchObject({
+        source: 'cache', settingsVersion: 7, settings: { themePreference: 'dark' },
+      });
+      expect(get.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/v2/account/settings']);
+      expect(getActiveAccountSettingsSnapshot()).toBe(incumbent);
+      get.mockResolvedValueOnce({ status: 200, data: { version: 8,
+        content: { t: 'encrypted', c: sealSettings({ themePreference: 'light' }) } } });
+      await expect(runWithServerHttpBaseUrl('https://other-home.example', () =>
+        bootstrapAccountSettingsContext({ ...options, nowMs: 2_002 }))).resolves.toMatchObject({
+        source: 'network', settingsVersion: 8, settings: { themePreference: 'light' },
+      });
+      expect(get.mock.calls[1]?.[0]).toBe('https://other-home.example/v2/account/settings');
+      await expect(bootstrapAccountSettingsContext({ ...options, nowMs: 2_003 })).resolves.toMatchObject({
+        source: 'cache', settingsVersion: 7, settings: { themePreference: 'dark' },
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each([{ mode: 'plain' as const, custodian: true }, { mode: 'e2ee' as const, custodian: true },
     { mode: 'plain' as const, custodian: false }])('loads invocation-bound requester $mode policy without replacing custodian state or process defaults (custodian=$custodian)', async ({ mode, custodian }) => {
     const alice = { source: 'network' as const, settings: accountSettingsParse({}), settingsVersion: 1,

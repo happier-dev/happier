@@ -24,6 +24,7 @@ import type { NotificationChannelCatalogSnapshotV1 } from '@happier-dev/protocol
 import type { ConnectedPresentationCatalogSnapshotV1, ConnectedAcknowledgementsCatalogSnapshotV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
+import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountE2eeCustody, type Credentials, type StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
@@ -677,6 +678,11 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
   };
 
   const cachePath = deps.resolveCachePath(params.credentials);
+  const requestOrigin = resolveAccountSettingsHttpBaseUrl();
+  // This disk projection is owned by the configured Home. An invocation may
+  // carry another verified origin while borrowing the same credential path.
+  const canReuseHomeProjection = params.publication !== 'invocation'
+    || requestOrigin === normalizeServerHttpBaseUrl(configuration.apiServerUrl);
   const scopeKey = createAccountSettingsScopeKey({ cachePath, token: params.credentials.token });
   const readIncumbent = captureAccountSettingsBootstrapIncumbent(params.publication === 'invocation' ? undefined : scopeKey);
   const initialIncumbent = readIncumbent();
@@ -837,6 +843,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
     : null;
   if (
     refresh === 'auto'
+    && canReuseHomeProjection
     && existing
     && isDeepStrictEqual(existing.settingsSecretsReadKeys, settingsSecretsReadKeys)
     && shouldTreatCacheAsFresh({ version: 2, cachedAt: inMemoryIsCurrent ? inMemory.validatedAtMs : existing.loadedAtMs,
@@ -855,7 +862,9 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
       : applyPublicationSideEffects(currentPublication).context;
   }
 
-  const readCache = incumbentUsesDifferentKeys ? null : await observePhase('cache_read', () => deps.readCache(cachePath));
+  const readCache = canReuseHomeProjection && !incumbentUsesDifferentKeys
+    ? await observePhase('cache_read', () => deps.readCache(cachePath))
+    : null;
   const cache =
     readCache?.version === 2 && readCache.settingsContent?.t === 'plain'
       ? null
@@ -989,6 +998,9 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
   };
 
   const fetchAndPersist = async (start = initialIncumbent): Promise<AccountSettingsContext> => {
+    const isCurrentInvocationCacheScope = () => !params.signal?.aborted && params.shouldCommit?.() !== false
+      && requestOrigin === normalizeServerHttpBaseUrl(configuration.apiServerUrl)
+      && deps.resolveCachePath(params.credentials) === cachePath;
     const { settingsContent, settingsVersion, parsed } = await (params.publication === 'invocation'
       ? readRequesterSettings() : fetchAndParse(params.signal));
     // Admit against this caller's custody after any shared requester read.
@@ -1021,9 +1033,13 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
     if (!publication.didCommit && publication.context.settingsVersion > candidate.settingsVersion) {
       return publication.context;
     }
-    if (params.publication === 'invocation') return publication.context;
-
-    if (settingsContent?.t !== 'plain') {
+    const isInvocation = params.publication === 'invocation';
+    // A routine refresh may renew the exact configured Home's encrypted disk cache.
+    // Forced policy reads and explicitly scoped authorization keep their own authority.
+    if (isInvocation
+      ? refresh === 'auto' && !params.resolveAuthorizationHeaders && settingsContent?.t === 'encrypted'
+        && isCurrentInvocationCacheScope()
+      : settingsContent?.t !== 'plain') {
       try {
         await observePhase('cache_write', () => deps.writeCache(cachePath, {
           version: 2,
@@ -1031,12 +1047,19 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
           settingsContent,
           settingsVersion,
         }, {
-          shouldCommit: () => params.shouldCommit?.() !== false
+          shouldCommit: isInvocation ? isCurrentInvocationCacheScope : () => params.shouldCommit?.() !== false
             && activeSnapshotPublicationIsCurrent(publication),
         }));
       } catch (err) {
         logger.debug('[accountSettings] cache write failed; continuing without persistence', serializeAxiosErrorForLog(err));
       }
+    }
+    if (isInvocation) {
+      params.signal?.throwIfAborted();
+      if (params.shouldCommit?.() === false) {
+        throw createAccountSettingsLiveApplyError('ACCOUNT_SETTINGS_SOURCE_STALE', 'Requester policy admission is no longer current.');
+      }
+      return publication.context;
     }
     const activeAfterWrite = getActiveAccountSettingsSnapshot();
     if (activeAfterWrite?.scopeKey === scopeKey) {

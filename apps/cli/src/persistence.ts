@@ -13,7 +13,7 @@ import tweetnacl from 'tweetnacl';
 import { isDeepStrictEqual } from 'node:util';
 import { FileHandle } from 'node:fs/promises'
 import { readFile, writeFile, mkdir, open, unlink, rename, stat, chmod, readdir } from 'node:fs/promises'
-import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, type Stats } from 'node:fs'
 import { constants } from 'node:fs'
 import type { AccountE2eeCustody } from '@happier-dev/sync-client'
 import { dirname, join } from 'node:path'
@@ -48,6 +48,7 @@ import { readProcessRunState } from './daemon/processRunState';
 import { decodeJwtPayload } from './cloud/decodeJwtPayload';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { ensurePrivateDirectoryPreservingTraversal } from './utils/fs/protectedLocalState';
+import { sameFileRevision } from './utils/fs/sameFileRevision';
 
 async function bestEffortChmod(path: string, mode: number): Promise<void> {
   if (process.platform === 'win32') return;
@@ -743,17 +744,20 @@ export function preserveStoredCredentialsHostContext(source: unknown, normalized
 /** Decode access.key or a validated subset of its fields from private Session custody. */
 export function decodeStoredCredentials(value: unknown): StoredCredentials | null {
   const parsed = credentialsSchema.safeParse(value);
-  if (!parsed.success || !parsed.data.token) return null;
-  const credentials = parsed.data;
+  return parsed.success ? decodeValidatedStoredCredentials(parsed.data) : null;
+}
+
+function decodeValidatedStoredCredentials(credentials: z.infer<typeof credentialsSchema>): StoredCredentials | null {
+  if (!credentials.token) return null;
   const encryption: AccountEncryptionCredentials | null = credentials.secret
     ? { type: 'legacy', secret: decodeBase64(credentials.secret) }
     : credentials.encryption
       ? { type: 'dataKey', publicKey: decodeBase64(credentials.encryption.publicKey), machineKey: decodeBase64(credentials.encryption.machineKey) }
       : null;
   return encryption
-    ? { token: credentials.token!, encryption, ...(credentials.custody ? { accountE2eeCustody: credentials.custody } : {}),
+    ? { token: credentials.token, encryption, ...(credentials.custody ? { accountE2eeCustody: credentials.custody } : {}),
         credentialProvenance: 'stored_session' }
-    : { token: credentials.token!, encryption: null, credentialProvenance: 'stored_session' };
+    : { token: credentials.token, encryption: null, credentialProvenance: 'stored_session' };
 }
 
 /** Any in-hand credential: custody is read from what the caller holds, not from disk. */
@@ -909,6 +913,12 @@ export async function readStoredCredentials(
 
 type StoredCredentialReadPurpose = 'invocation' | 'custody';
 
+let lastStoredCredentialRevision: Readonly<{
+  path: string;
+  stats: Stats;
+  credentials: z.infer<typeof credentialsSchema>;
+}> | undefined;
+
 async function readStoredProfileCredentialFile(
   serverId: string,
   primaryPath: string,
@@ -916,13 +926,39 @@ async function readStoredProfileCredentialFile(
 ): Promise<StoredCredentials | null> {
   const legacyPath = configuration.legacyPrivateKeyFile;
   const path = existsSync(primaryPath) ? primaryPath : serverId === 'cloud' && existsSync(legacyPath) ? legacyPath : null;
-  return path ? await readStoredCredentialsFile(path, purpose) : null;
+  if (path) return await readStoredCredentialsFile(path, purpose);
+  if (lastStoredCredentialRevision?.path === primaryPath || (serverId === 'cloud' && lastStoredCredentialRevision?.path === legacyPath)) {
+    lastStoredCredentialRevision = undefined;
+  }
+  return null;
+}
+
+async function readValidatedStoredCredentials(path: string): Promise<z.infer<typeof credentialsSchema>> {
+  // Open the file even on a hit so revoked filesystem access still reads as signed out.
+  const file = await open(path, 'r');
+  try {
+    const stats = await file.stat();
+    if (!stats.isFile()) throw new TypeError('Expected credential file');
+    const cached = lastStoredCredentialRevision;
+    if (cached?.path === path && sameFileRevision(cached.stats, stats)) return cached.credentials;
+    const content = await file.readFile('utf8');
+    // Other readers may have observed the revision while this read was in flight.
+    const current = await file.stat();
+    const previous = lastStoredCredentialRevision;
+    if (sameFileRevision(stats, current) && previous?.path === path && sameFileRevision(previous.stats, current)) {
+      return previous.credentials;
+    }
+    const credentials = credentialsSchema.parse(JSON.parse(content));
+    if (sameFileRevision(stats, current)) lastStoredCredentialRevision = { path, stats, credentials };
+    return credentials;
+  } finally {
+    await file.close();
+  }
 }
 
 async function readStoredCredentialsFile(path: string, purpose: StoredCredentialReadPurpose): Promise<StoredCredentials | null> {
   try {
-    const keyBase64 = (await readFile(path, 'utf8'));
-    const credentials = credentialsSchema.parse(JSON.parse(keyBase64));
+    const credentials = await readValidatedStoredCredentials(path);
     if (!credentials.token) return null;
     // This unsigned marker only refuses an obsolete bearer. The Home still
     // verifies every credential; this read never grants authority. A read never
@@ -933,9 +969,10 @@ async function readStoredCredentialsFile(path: string, purpose: StoredCredential
         ? readAuthTokenProvenance(payload, { allowLegacyHome: true }) : null;
       if (provenance?.provenance.kind === 'account') throw new CliReloginRequiredError();
     }
-    return decodeStoredCredentials(credentials);
+    return decodeValidatedStoredCredentials(credentials);
   } catch (error) {
     if (error instanceof CliReloginRequiredError) throw error;
+    if (lastStoredCredentialRevision?.path === path) lastStoredCredentialRevision = undefined;
     // A file removed between the existence check and the read is ordinary sign-out.
     // Anything else (corrupt JSON, invalid shape, IO) reads as signed out too, but
     // must stay diagnosable. Name only the failure class: a parser message can quote the bearer.
