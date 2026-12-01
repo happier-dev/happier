@@ -75,7 +75,7 @@ export async function applyPlannedChangeActions(params: {
         savedSecretResources?: () => Promise<void>;
     };
     /** One batched read for the page's Runs; a read per Run multiplies Account traffic by the Run count. */
-    refreshWorkflowRuns?: (runIds: readonly string[]) => Promise<void>;
+    refreshWorkflowRuns?: (runIds: readonly string[]) => Promise<boolean | void>;
     refreshSessionOrganization?: (plan: Exclude<PlannedChangeActions['sessionOrganization'], { mode: 'none' }>) => Promise<void>;
     applyAuthoritativeSessionOrganizationDeletions?: (
         plan: Exclude<PlannedChangeActions['sessionOrganization'], { mode: 'none' }>,
@@ -161,7 +161,7 @@ export async function applyPlannedChangeActions(params: {
         tasks.push(async () => {
             try {
                 if (!params.refreshWorkflowRuns) throw new Error('workflow_run_refresh_unavailable');
-                await params.refreshWorkflowRuns(runIds);
+                const materialized = await params.refreshWorkflowRuns(runIds);
                 for (const runId of runIds) completedWorkflowRunIds.add(runId);
                 if (params.shouldContinue?.() !== false && workflowRunChanges.length > 0) {
                     const impacts = new Map<string, WorkflowRunChangeHintV1>();
@@ -176,7 +176,7 @@ export async function applyPlannedChangeActions(params: {
                         }
                     }
                     params.publishAccountChanges?.(workflowRunChanges, {
-                        workflowRunsMaterialized: true,
+                        ...(materialized !== false ? { workflowRunsMaterialized: true as const } : {}),
                         ...(impacts.size > 0 ? { workflowRunChanges: impacts } : {}),
                     });
                 }

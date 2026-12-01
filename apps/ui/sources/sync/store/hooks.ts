@@ -2,6 +2,8 @@ import { readSessionArchivePending, readSessionArchiveOperationsForServers, proj
 import { resolveSessionRpcAvailabilityState } from '../domains/session/sessionRpcAvailability';
 import React from 'react';
 import { retainAutomationCatalogDemand, retainAutomationRunHistoryDemand } from '../domains/automations/automationReadDemand';
+import { consumeDeferredWorkflowRunIds, retainWorkflowRunReadDemand } from '../domains/workflows/workflowRunReadDemand';
+import { areServerAccountScopesEqual } from '../domains/scope/serverAccountScope';
 import { readMachineField, type MachineFieldContent } from './machineFieldRead';
 import { subscribeMachineField, subscribeMachineFields } from './machineFieldSubscription';
 import { useSetting, useLocalSetting } from './settingsReadHooks';
@@ -3969,7 +3971,23 @@ export function useAutomationRuns(automationId: string): AutomationDefinitionRun
  */
 export function useWorkflowRun(runId: string | null | undefined, options: Readonly<{ enabled?: boolean; scope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope | null }> = {}): WorkflowRunRow | null {
   const enabled = options.enabled !== false;
-  return getStorage()((state) => (enabled && runId ? state.workflowRunsById[workflowRunStoreKey(runId, options.scope)] ?? null : null));
+  const activeRunId = enabled && runId ? runId : null;
+  const scope = options.scope;
+  React.useEffect(() => {
+    if (!activeRunId) return;
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime?.isCurrent()) return;
+    if (scope !== undefined && (scope === null || !areServerAccountScopesEqual(lifetime.scope, scope))) return;
+    const release = retainWorkflowRunReadDemand(lifetime);
+    const stale = consumeDeferredWorkflowRunIds(lifetime, [activeRunId]);
+    if (stale.length > 0) {
+      void import('@/sync/engine/workflows/refreshWorkflowRun')
+        .then(({ refreshWorkflowRunsByIds }) => refreshWorkflowRunsByIds(stale, { accountLifetime: lifetime, fence: lifetime }))
+        .catch(() => undefined);
+    }
+    return release;
+  }, [activeRunId, scope?.serverId, scope?.accountId]);
+  return getStorage()((state) => (activeRunId ? state.workflowRunsById[workflowRunStoreKey(activeRunId, scope)] ?? null : null));
 }
 
 /**
@@ -3984,6 +4002,21 @@ export function useWorkflowRun(runId: string | null | undefined, options: Readon
  * same canonical projection the collection already uses.
  */
 export function useWorkflowRunRows(runIds: readonly string[], scope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope | null): WorkflowRunRow[] {
+  const runIdsKey = runIds.length === 0 ? '' : runIds.join('\u0000');
+  React.useEffect(() => {
+    if (!runIdsKey) return;
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime?.isCurrent()) return;
+    if (scope !== undefined && (scope === null || !areServerAccountScopesEqual(lifetime.scope, scope))) return;
+    const release = retainWorkflowRunReadDemand(lifetime);
+    const stale = consumeDeferredWorkflowRunIds(lifetime, runIdsKey.split('\u0000'));
+    if (stale.length > 0) {
+      void import('@/sync/engine/workflows/refreshWorkflowRun')
+        .then(({ refreshWorkflowRunsByIds }) => refreshWorkflowRunsByIds(stale, { accountLifetime: lifetime, fence: lifetime }))
+        .catch(() => undefined);
+    }
+    return release;
+  }, [runIdsKey, scope?.serverId, scope?.accountId]);
   return getStorage()(
     useShallow((state) => (
       runIds.length === 0

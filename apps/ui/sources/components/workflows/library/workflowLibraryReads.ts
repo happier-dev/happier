@@ -34,6 +34,7 @@ import {
     type WorkflowRunListPage,
 } from '@/sync/domains/workflows/workflowRunListActions';
 import { subscribeVisibleWorkflowRunListInvalidation, type WorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
+import { retainWorkflowRunReadDemand } from '@/sync/domains/workflows/workflowRunReadDemand';
 import { assertWorkflowRunWindowScope, refreshWorkflowRunWindowChanges } from './workflowRunWindowChanges';
 import { resetWorkflowSectionsForTests } from './useWorkflowSections';
 import { subscribeHomeAccountChange, type HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -1044,6 +1045,9 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
 
     React.useEffect(() => {
         if (!demanded || !current || lifetime === null) return;
+        const releaseDemand = windowId === 'automationAttention' || windowId === 'automationLatest'
+            ? () => {}
+            : retainWorkflowRunReadDemand(lifetime);
         const reader = runWindowReader(windowId, lifetime);
         if (membershipOnly) reader.membershipReaders += 1;
         else reader.fullReaders += 1;
@@ -1061,6 +1065,7 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
         }
         reader.unsubscribe ??= subscribeVisibleWorkflowRunListInvalidation({
             lifetime,
+            retainDemand: false,
             ...(windowId !== 'automationAttention' && windowId !== 'automationLatest' && windowId.startsWith('exact:') ? { runIds: buildWorkflowRunListFilter(windowId).runIds } : {}),
             source: windowId === 'automationAttention' || windowId === 'automationLatest' ? 'automation' : 'workflow',
             discoverSourceArtifacts: windowId !== 'automationAttention' && windowId !== 'automationLatest',
@@ -1075,6 +1080,7 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
             },
         });
         return () => {
+            releaseDemand();
             if (membershipOnly) reader.membershipReaders -= 1;
             else reader.fullReaders -= 1;
             if (complete) reader.completeReaders -= 1;

@@ -1239,6 +1239,49 @@ describe('sync AccountChange catch-up projection', () => {
         }
     });
 
+    it('defers workflow-storage reads on idle tabs with 0 workflow-run readers and refreshes deferred runs when a reader mounts', async () => {
+        const runtime = await prepareAccountChangeWakeSchedulingHarness();
+        const { storage } = await import('./domains/state/storageStore');
+        const { captureActiveServerAccountScopeLifetime } = await import('./domains/scope/activeServerAccountScope');
+        const { createWorkflowDefinitionFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { workflowRunRowFromSummary } = await import('./store/domains/workflowRuns');
+        const { useWorkflowRun } = await import('./store/hooks');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected restored Account lifetime');
+        const running = createWorkflowRunSummaryFixture({ ownerAccountId: ACCOUNT_ID, origin: { kind: 'direct' } });
+        const succeeded = createWorkflowRunSummaryFixture({ ...running, state: 'succeeded', revision: 7, workflowCustodyState: 'settled' });
+        const response = await createWorkflowRunListStorageFixture({ runs: [succeeded], definition: createWorkflowDefinitionFixture({
+            blocks: [{ kind: 'wait', id: 'confirm', document: { text: 'Continue', references: [], attachments: [] } }],
+        }) });
+        // Retain a previously loaded row while 0 readers are mounted (idle tab).
+        storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(running)], lifetime.scope);
+        let runReads = 0;
+        domainHttp.mockImplementation(async ({ url }) => {
+            if (new URL(url).pathname === '/v3/automations/runs/workflow-storage') {
+                runReads++;
+                return jsonResponse(response);
+            }
+            return Response.json({}, { status: 404 });
+        });
+        changesResponse.mockImplementationOnce(async () => ({
+            changes: [{ cursor: 1, changedAt: 1, kind: 'account', entityId: `workflow-run:${running.id}`, hint: { revision: 7 } }],
+            nextCursor: 1,
+        }));
+        await act(async () => runtime.handleUpdate(accountChangeWake('idle-tab-run-update')));
+        await waitForHomeGovernance(() => expect(changesResponse).toHaveBeenCalledOnce());
+        await act(async () => { await runtime.resumeInFlight; });
+        // Idle tab with 0 active workflow-run readers must issue 0 workflow-storage POSTs.
+        expect(runReads).toBe(0);
+        // When a reader mounts for the deferred run, it catches up cleanly.
+        const hook = await renderHook(() => useWorkflowRun(running.id));
+        try {
+            await waitForHomeGovernance(() => expect(hook.getCurrent()?.summary).toMatchObject({ state: 'succeeded', revision: 7 }));
+            expect(runReads).toBe(1);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it.each([false, true])('reads 400 listed Session changes as one set (connected identity: %s)', async connectedSocket => {
         const ids = Array.from({ length: 400 }, (_, index) => `currentness-pass-${index}`);
         let currentnessReads = 0;

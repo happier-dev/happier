@@ -190,6 +190,29 @@ describe('changesApplier', () => {
         expect(result).toMatchObject({ status: 'complete', safeAdvanceCursor: '3' });
     });
 
+    it('advances the cursor without setting workflowRunsMaterialized when refreshWorkflowRuns defers an undemanded page', async () => {
+        const refreshWorkflowRuns = vi.fn(async () => false);
+        const publishAccountChanges = vi.fn();
+        const change = buildChange({ cursor: 1, kind: 'account', entityId: 'workflow-run:run-42' });
+        const result = await applyPlannedChangeActions({
+            planned: planSyncActionsFromChanges([change]),
+            credentials,
+            isSessionMessagesLoaded: () => false,
+            invalidate: {},
+            refreshWorkflowRuns,
+            publishAccountChanges,
+            invalidateMessagesForSession: async () => {},
+            invalidateScmStatusForSession: () => {},
+            applyTodoSocketUpdates: async () => {},
+            kvBulkGet: async () => ({ values: [] }),
+        });
+
+        expect(refreshWorkflowRuns).toHaveBeenCalledTimes(1);
+        expect(result).toMatchObject({ status: 'complete', safeAdvanceCursor: '1' });
+        expect(publishAccountChanges).toHaveBeenCalledTimes(1);
+        expect(publishAccountChanges).toHaveBeenCalledWith([change], {});
+    });
+
     it('holds a workflow Run change cursor when its exact refresh owner is unavailable', async () => {
         const change = buildChange({ cursor: 1, kind: 'account', entityId: 'workflow-run:run-42' });
 

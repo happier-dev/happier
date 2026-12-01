@@ -9,6 +9,8 @@ import { requireSessionOrganizationMutationScope, writeSessionOrganizationWorksp
 import { registerSyncRuntime } from './sync';
 import { ViewDemandSync, type PeripheralFeed } from './engine/viewDemandSync';
 import { readAutomationCatalogDemand, readAutomationRunHistoryDemand, readAutomationDefinitionDetailsDemand } from './domains/automations/automationReadDemand';
+import { markWorkflowRunIdsDeferred, readWorkflowRunReadDemand } from './domains/workflows/workflowRunReadDemand';
+import { workflowRunStoreKey } from './store/domains/workflowRuns';
 import type { ArtifactSavedByV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { SESSION_MESSAGES_PAGE_SIZE, type SessionMessageV1, type SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
@@ -14219,7 +14221,19 @@ class Sync {
                                 publishedAccountChangeCursors.set(`${change.kind}:${change.entityId}`, change.cursor);
                             }
                         },
-                        refreshWorkflowRuns: (runIds) => refreshWorkflowRunsByIds(runIds),
+                        refreshWorkflowRuns: async (runIds) => {
+                            const lifetime = captureActiveServerAccountScopeLifetime();
+                            if (!readWorkflowRunReadDemand(lifetime)) {
+                                if (lifetime?.isCurrent()) {
+                                    const state = storage.getState();
+                                    const loadedIds = runIds.filter(runId => state.workflowRunsById[workflowRunStoreKey(runId, lifetime.scope)] !== undefined);
+                                    if (loadedIds.length > 0) markWorkflowRunIdsDeferred(lifetime, loadedIds);
+                                }
+                                return false;
+                            }
+                            await refreshWorkflowRunsByIds(runIds);
+                            return true;
+                        },
                         invalidate: {
                             settings: () => invalidateForResume(this.settingsSync),
                             profile: () => invalidateForResume(this.profileSync),

@@ -7,6 +7,7 @@ import {
     subscribeHomeAccountChange,
     type HomeAccountChangeEvent,
 } from '@/sync/runtime/orchestration/homeAccountChange';
+import { retainWorkflowRunReadDemand } from './workflowRunReadDemand';
 
 function accountChangeAffectsWorkflowRunList(event: HomeAccountChangeEvent, runId?: string, source: 'workflow' | 'automation' = 'workflow'): boolean {
     if (source === 'automation' && event.automationRunsAffect === false) return false;
@@ -53,9 +54,14 @@ export function subscribeVisibleWorkflowRunListInvalidation(params: Readonly<{
      * one re-reads on every reconnect.
      */
     readNotCurrent?: () => boolean;
+    /** Whether this subscription represents active visible workflow-run read demand. Defaults to true for workflow sources. */
+    retainDemand?: boolean;
     invalidate: (options: WorkflowRunListInvalidation) => void;
 }>): () => void {
     const readNotCurrent = params.occurrence?.readNotCurrent ?? params.readNotCurrent;
+    const releaseDemand = params.retainDemand !== false && params.source !== 'automation'
+        ? retainWorkflowRunReadDemand(params.lifetime)
+        : () => {};
     const unsubscribe = subscribeHomeAccountChange((event) => {
         if (!params.lifetime.isCurrent()) return;
         if (!areServerProfileIdentifiersEquivalent(event.serverId, params.lifetime.scope.serverId)) return;
@@ -102,9 +108,13 @@ export function subscribeVisibleWorkflowRunListInvalidation(params: Readonly<{
             } : {}),
         });
     }, { reconnect: readNotCurrent ? { readNotCurrent } : 'refresh' });
-    const retirement = params.lifetime.onRetire(unsubscribe);
+    const retirement = params.lifetime.onRetire(() => {
+        releaseDemand();
+        unsubscribe();
+    });
     return () => {
         retirement.dispose();
+        releaseDemand();
         unsubscribe();
     };
 }

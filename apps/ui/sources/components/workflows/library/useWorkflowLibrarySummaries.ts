@@ -215,7 +215,7 @@ function createSummaryOwner(lifetime: ActiveServerAccountScopeLifetime) {
                 if (borrowers === 0) pending.add(key);
             }
             if (!unsubscribeWake) unsubscribeWake = subscribeVisibleWorkflowRunListInvalidation({
-                lifetime, isVisibleWindowLoaded: () => true,
+                lifetime, retainDemand: false, isVisibleWindowLoaded: () => true,
                 sourceArtifactIds: () => [...demands.keys()].flatMap(key => key.startsWith('source:') ? [key.slice('source:'.length)] : []),
                 invalidate: change => {
                     const demandTarget = (kind: SummaryKind, id: string | null) => {

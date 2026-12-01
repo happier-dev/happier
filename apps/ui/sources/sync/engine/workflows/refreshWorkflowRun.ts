@@ -1,6 +1,7 @@
 import { storage } from '@/sync/domains/state/storage';
 import { listWorkflowRuns } from '@/sync/domains/workflows/workflowRunListActions';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { clearDeferredWorkflowRunIds } from '@/sync/domains/workflows/workflowRunReadDemand';
 import { workflowRunRowFromSummary, workflowRunStoreKey, type WorkflowRunInvocationObservation } from '@/sync/store/domains/workflowRuns';
 import type { WorkflowRunGetResultV1, WorkflowRunListResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 
@@ -136,6 +137,7 @@ export async function refreshWorkflowRunsByIds(
     const state = storage.getState();
     state.upsertWorkflowRuns(listed.map(run => workflowRunRowFromSummary(run, metadataByRunId[run.id] ?? null,
         undefined, callerAccessByRunId[run.id])), scope);
+    clearDeferredWorkflowRunIds(options.accountLifetime ?? captureActiveServerAccountScopeLifetime(), ids);
     publishInvocationProvenance(listed, provenance, scope);
     const listedIds = new Set(listed.map(run => run.id));
     for (const runId of ids) {
