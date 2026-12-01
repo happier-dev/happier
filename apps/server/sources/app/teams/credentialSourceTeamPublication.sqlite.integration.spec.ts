@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { decodeBase64 } from 'privacy-kit';
-import { buildConnectedServicesAccountChangeV1 } from '@happier-dev/protocol/changes';
+import { buildConnectedServicesAccountChangeV1, readConnectedServicesAccountChangeV1 } from '@happier-dev/protocol/changes';
 
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -26,13 +26,7 @@ type FeedRow = Readonly<{
   cursor: number;
 }>;
 
-/**
- * A daemon's live Account-change pass invalidates managed Machine policy and
- * re-reads Machines only for an `account:teams` row or a Machine-kind row
- * (`apps/cli/src/api/apiMachine.ts` `hasTeamChange` / `isMachineProjectionChangeKindV1`).
- * The feed rows a write produces are therefore the server-side contract for
- * "0 `/v1/machines/*` and 0 managed-policy requests".
- */
+/** Dedicated source changes reach credential readers without an authority or Machine wake. */
 async function readFeed(): Promise<readonly FeedRow[]> {
   return await db.accountChange.findMany({
     select: { accountId: true, kind: true, entityId: true, cursor: true },
@@ -136,18 +130,18 @@ describe('Connected Account source writes and Team publication (SQLite integrati
       });
       expect(written.status).toBe('written');
     };
-    const teamsRow = (accountId: string) => ({
-      accountId,
-      kind: 'account',
-      entityId: TEAM_CHANGE_ENTITY_ID,
-    });
-    const connectedServicesRow = {
-      accountId: fixture.custodian.id,
-      ...(({ kind, entityId }) => ({ kind, entityId }))(
-        buildConnectedServicesAccountChangeV1(fixture.sourceAccount.service),
-      ),
+    const serviceRow = (accountId: string, sharedSource: boolean) => {
+      const service = accountId === fixture.custodian.id ? fixture.sourceAccount.service : undefined;
+      const { kind, entityId } = buildConnectedServicesAccountChangeV1(service, { sharedSource });
+      return { accountId, kind, entityId };
     };
-    return { ...fixture, admin, basis, rotate, teamsRow, connectedServicesRow };
+    return { ...fixture, admin, basis, rotate, serviceRow };
+  }
+
+  function expectDedicatedSourceRows(changed: readonly Omit<FeedRow, 'cursor'>[], expected: readonly Omit<FeedRow, 'cursor'>[]) {
+    expect(changed).toEqual(expect.arrayContaining(expected));
+    expect(changed.every(row => readConnectedServicesAccountChangeV1(row)?.sharedSource === true)).toBe(true);
+    expect(changed.some(row => row.entityId === TEAM_CHANGE_ENTITY_ID)).toBe(false);
   }
 
   it("publishes only the custodian's own Connected Services row for a healthy rotation of a brokered-only source", async () => {
@@ -160,7 +154,7 @@ describe('Connected Account source writes and Team publication (SQLite integrati
     // daemons of the recipient, the administrator and the custodian make
     // 0 Machine reads and 0 policy requests for this refresh.
     expect(changedRows(before, await readFeed())).toEqual([
-      shared.connectedServicesRow,
+      shared.serviceRow(shared.custodian.id, false),
     ]);
   });
 
@@ -171,16 +165,11 @@ describe('Connected Account source writes and Team publication (SQLite integrati
     await shared.rotate();
 
     const changed = changedRows(before, await readFeed());
-    // Direct material embeds the credential revision; the custodian's daemon
-    // re-delivers on `teams`, and recipients see their material go stale.
-    expect(changed).toEqual(
-      expect.arrayContaining([
-        shared.connectedServicesRow,
-        shared.teamsRow(shared.custodian.id),
-        shared.teamsRow(shared.recipient.id),
-      ]),
-    );
-    expect(changed.filter((row) => row.kind === 'discussion')).toEqual([]);
+    // The direct-material daemon and the Team resource reader consume the same source fact.
+    expectDedicatedSourceRows(changed, [
+      shared.serviceRow(shared.custodian.id, true),
+      shared.serviceRow(shared.recipient.id, true),
+    ]);
   });
 
   it("wakes the Team when a credential write changes the source's export projection", async () => {
@@ -189,13 +178,11 @@ describe('Connected Account source writes and Team publication (SQLite integrati
 
     await shared.rotate({ contributionContractVersion: 'artifact-example-2' });
 
-    expect(changedRows(before, await readFeed())).toEqual(
-      expect.arrayContaining([
-        shared.connectedServicesRow,
-        shared.teamsRow(shared.recipient.id),
-        shared.teamsRow(shared.admin.id),
-      ]),
-    );
+    expectDedicatedSourceRows(changedRows(before, await readFeed()), [
+      shared.serviceRow(shared.custodian.id, true),
+      shared.serviceRow(shared.recipient.id, true),
+      shared.serviceRow(shared.admin.id, true),
+    ]);
   });
 
   it("wakes the Team when the source's presented health becomes reconnect-required", async () => {
@@ -211,14 +198,10 @@ describe('Connected Account source writes and Team publication (SQLite integrati
     });
     expect(written.status).toBe('written');
 
-    const changed = changedRows(before, await readFeed());
-    expect(changed).toEqual(
-      expect.arrayContaining([
-        shared.teamsRow(shared.recipient.id),
-        shared.teamsRow(shared.custodian.id),
-      ]),
-    );
-    expect(changed.filter((row) => row.kind === 'discussion')).toEqual([]);
+    expectDedicatedSourceRows(changedRows(before, await readFeed()), [
+      shared.serviceRow(shared.recipient.id, true),
+      shared.serviceRow(shared.custodian.id, true),
+    ]);
   });
 
   it('wakes the Team when the source credential is deleted', async () => {
@@ -233,8 +216,9 @@ describe('Connected Account source writes and Team publication (SQLite integrati
     });
     expect(deleted.status).toBe('deleted');
 
-    expect(changedRows(before, await readFeed())).toEqual(
-      expect.arrayContaining([shared.teamsRow(shared.recipient.id)]),
-    );
+    expectDedicatedSourceRows(changedRows(before, await readFeed()), [
+      shared.serviceRow(shared.recipient.id, true),
+      shared.serviceRow(shared.custodian.id, true),
+    ]);
   });
 });
