@@ -71,7 +71,10 @@ export function createPluginCollectionSharingActionExecuteV1(options: Readonly<{
     switch (request.actionId) {
       case ids.list: {
         const { collectionRef: _, projection, ...input } = request.input;
-        return projection === 'identity' ? client.sharedIdentities(input) : client.sharedWithMe(input);
+        if (projection === 'identity') return client.sharedIdentities(input);
+        // The Account cursor belongs to direct Collection consumers such as the exception scan.
+        const { rows, nextCursor } = await client.sharedWithMe(input);
+        return { rows, ...(nextCursor === undefined ? {} : { nextCursor }) };
       }
       case ids.get: { const { collectionRef: _, ...input } = request.input; return client.get(input); }
       case ids.put: { const { collectionRef: _, ...input } = request.input; return client.put(input); }

@@ -1471,6 +1471,10 @@ server's existing Collection row write time and physical row ID. The server
 pages authorized rows before the keyholding client opens their bodies. The
 issue's logical `updatedAtMs` remains private in E2EE mode. A metadata write
 that advances the server row clock can move an issue earlier in a later scan.
+Own and shared recency pages carry the authenticated reader's existing
+AccountChange cursor from the same snapshot as the rows. If continuity
+changes or is unavailable during the scan, the source reports incomplete
+coverage and Triage preserves retained issues.
 
 Raw telemetry stays on the Environment's collector Machine. That includes each
 exception occurrence and its stack, in the collector's daemon database (P5

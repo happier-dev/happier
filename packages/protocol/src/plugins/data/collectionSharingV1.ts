@@ -79,6 +79,8 @@ export type PluginCollectionSharingListRequestV1 = z.infer<typeof PluginCollecti
 export const PluginCollectionSharingListResponseV1Schema = lazyZodSchema(() => z.strictObject({
   resources: z.array(PluginCollectionSharingResourceV1Schema), nextCursor: z.nullable(z.string()),
   identities: z.optional(z.array(PluginCollectionSharingIdentityV1Schema)),
+  /** Authenticated reader's AccountChange cursor from the recency page snapshot. */
+  changeCursor: z.optional(z.number().check(z.int(), z.nonnegative())),
 }));
 export type PluginCollectionSharingListResponseV1 = z.infer<typeof PluginCollectionSharingListResponseV1Schema>;
 export const PluginCollectionSharingErrorV1Schema = lazyZodSchema(() => z.union([

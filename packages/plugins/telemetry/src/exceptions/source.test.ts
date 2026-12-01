@@ -106,6 +106,7 @@ describe('built-in Happier exceptions Triage source', () => {
           return { ...row, value };
         }),
         ...(end < rows.length ? { nextCursor: String(end) } : {}),
+        changeCursor: 17,
       };
     };
     const boundary = {
@@ -126,16 +127,72 @@ describe('built-in Happier exceptions Triage source', () => {
       if (result.kind === 'failed') throw new Error(result.failure.code);
       expect(opened - before).toBe(Math.min(pageSize, own.length + shared.length - offset));
       seen.push(...result.observations.flatMap(row => row.kind === 'present' ? [row.localRef.entryId] : []));
-      if (result.kind === 'complete') break;
+      if (result.kind === 'complete') {
+        expect(result.evidence).toEqual({ kind: 'walkFinished' });
+        break;
+      }
       page = { kind: 'continuation', continuation: result.continuation };
     }
     expect(seen).toEqual([...own, ...shared].map(row => row.rowId));
   });
 
+  it.each(['own', 'shared'] as const)('reports a moving walk if an unvisited %s issue is rewritten between pages', async (scope) => {
+    const account = createInMemoryAccountCollection({
+      definition: TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1,
+      pluginId: 'happier.telemetry',
+    });
+    let cursor = 17;
+    let ordered = ['first', 'unvisited'];
+    const boundary = {
+      ...account.collection,
+      async query(request: { cursor?: string }) {
+        return scope === 'own' ? page(request) : { rows: [], changeCursor: cursor };
+      },
+      sharing: {
+        async sharedWithMe(request?: { query?: { cursor?: string } }) {
+          return scope === 'shared' ? page(request?.query) : { rows: [], changeCursor: cursor };
+        },
+      },
+    };
+    function page(request?: { cursor?: string }) {
+      // The persistence frontier is at 'first'. A newer write can move the
+      // unvisited row before it, so resumption ends with no further rows.
+      const offset = request?.cursor ? ordered.indexOf(request.cursor) + 1 : 0;
+      const rowId = ordered[offset];
+      return {
+        rows: rowId ? [{ rowId, revision: 1, value: record(rowId, 'open', 20),
+          ...(scope === 'shared' ? { ownerAccountId: 'peer', access: 'view' as const } : {}) }] : [],
+        ...(offset + 1 < ordered.length ? { nextCursor: rowId } : {}),
+        changeCursor: cursor,
+      };
+    }
+    const invocation = {
+      signal: new AbortController().signal,
+      services: { storage: { account: { collection: () => boundary } } },
+    } as unknown as PluginInvocationContext;
+    const first = await scanTelemetryExceptions({ v: 1, instance, page: { kind: 'initial', limit: 1 } }, invocation);
+    expect(first.kind).toBe('page');
+    if (first.kind !== 'page') throw new Error('Expected the first page to continue');
+    expect(first.observations.map(row => row.localRef.entryId)).toEqual(['first']);
+    cursor += 1;
+    ordered = ['unvisited', 'first'];
+    const result = await scanTelemetryExceptions({
+      v: 1, instance, page: { kind: 'continuation', continuation: first.continuation },
+    }, invocation);
+    expect(result).toEqual({ kind: 'complete', observations: [], evidence: { kind: 'moving', reason: 'rowOrderChanged' } });
+  });
+
+  it('settles without claiming absence when the Home does not provide a shared snapshot cursor', async () => {
+    const result = await scanTelemetryExceptions({ v: 1, instance, page: { kind: 'initial', limit: 5 } },
+      context({ sharedWithMe: async () => ({ rows: [] }) }));
+    expect(result).toMatchObject({ kind: 'complete', evidence: { kind: 'moving', reason: 'rowOrderChanged' } });
+    expect(result.kind !== 'failed' && result.observations).toHaveLength(3);
+  });
+
   it('reads Team-shared history only for space left by the own Account rows', async () => {
     let releaseOwn!: () => void;
     const own = new Promise<void>(resolve => { releaseOwn = resolve; });
-    const sharedWithMe = vi.fn(async () => ({ rows: [] }));
+    const sharedWithMe = vi.fn(async () => ({ rows: [], changeCursor: 0 }));
     const done = scanTelemetryExceptions({ v: 1, instance, page: { kind: 'initial', limit: 5 } },
       context({ sharedWithMe }, () => own));
     try { expect(sharedWithMe).not.toHaveBeenCalled(); }
@@ -203,6 +260,7 @@ describe('built-in Happier exceptions Triage source', () => {
     const sharing = {
       async sharedWithMe() {
         return {
+          changeCursor: 0,
           rows: [
             {
               rowId: 's',

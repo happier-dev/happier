@@ -266,6 +266,24 @@ describe('Collection sharing database contract', () => {
                 // The owner's own recency page is scoped to the requesting Account.
                 await expect(queryPluginCollection({ accountId: outsider.id, request: ownRequest }))
                     .rejects.toMatchObject({ code: 'collection_unavailable' });
+
+                // A shared write advances the viewer's own AccountChange cursor in the same snapshot as the page.
+                // A private owner write must not disclose a new cursor to the viewer.
+                const rewrite = async (rowId: string) => await mutatePluginCollection({ accountId: owner.id, authentication, request: {
+                    ...identity, writerContext: { schemaVersion, contractDigest },
+                    operations: [{ kind: 'put', rowId, expectedRevision: 1,
+                        content: { t: 'plain', v: {} }, projection: { environment: 'rewritten' } }],
+                } });
+                const before = await listSharedCollectionResources(member.id, sharedRequest);
+                const viewerBefore = await db.account.findUniqueOrThrow({ where: { id: member.id }, select: { seq: true } });
+                expect(before.changeCursor).toBe(viewerBefore.seq);
+                expect((await rewrite('issue-2')).status).toBe('updated');
+                expect((await listSharedCollectionResources(member.id, sharedRequest)).changeCursor).toBe(before.changeCursor);
+                expect((await rewrite(tiedOrder[0])).status).toBe('updated');
+                const after = await listSharedCollectionResources(member.id, sharedRequest);
+                expect(after.changeCursor).toBe(viewerBefore.seq + 1);
+                expect((await listSharedCollectionResources(member.id, { ...identity, readerContext: ref, limit: 1 })).changeCursor)
+                    .toBeUndefined();
             } finally {
                 await db.team.delete({ where: { id: otherTeam.id } });
                 await db.teamMembership.deleteMany({ where: { accountId: { in: [outsider.id, guest.id] } } });

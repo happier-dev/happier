@@ -8,6 +8,7 @@ import { createPluginCollectionSharingActionExecuteV1 } from './collectionSharin
 import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 } from './collectionSharingActionIdsV1.js';
 import { normalizePluginAccountCollectionContractV1, type PluginCollectionMutationErrorV1 } from './collectionsV1.js';
 import { encodePluginCollectionLogicalValueV1 } from './collectionLogicalCodecV1.js';
+import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from './collectionQueryWireV1.js';
 import { PluginCollectionSharingListRequestV1Schema, PluginCollectionSharingPutRequestV1Schema, PluginCollectionSharingSetGrantRequestV1Schema, type PluginCollectionSharingResourceV1 } from './collectionSharingV1.js';
 import { signAccountContentKeyBindingV1 } from '../../crypto/accountContentKeyBindingV1.js';
 import { openEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
@@ -126,6 +127,7 @@ describe('Collection sharing client through authenticated transport', () => {
           return { status: 200, body: {
             resources: selected.sharedWithTeamId === 'selected-team' ? [{ ...projected, sharedWithTeamScope: 'group' }] : [],
             nextCursor: selected.query?.prefix[0] === value.title ? 'another-index-page' : null,
+            ...(selected.query?.index === PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 ? { changeCursor: 7 } : {}),
           } };
         }
         return { status: 200, body: projected };
@@ -150,6 +152,15 @@ describe('Collection sharing client through authenticated transport', () => {
       query: { index: 'title', prefix: [value.title], order: 'asc' } },
       { surface: 'ui', authority: 'present_user' })).resolves.toEqual({
       ok: true, result: { rows: [{ ...shared, sharedWithTeamScope: 'group' }], nextCursor: 'another-index-page' },
+    });
+    const recency = { sharedWithTeamId: 'selected-team',
+      query: { index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc' as const } };
+    await expect(peerClient.sharedWithMe(recency)).resolves.toEqual({
+      rows: [{ ...shared, sharedWithTeamScope: 'group' }], changeCursor: 7,
+    });
+    await expect(executor.execute(listId, { collectionRef, ...recency },
+      { surface: 'ui', authority: 'present_user' })).resolves.toEqual({
+      ok: true, result: { rows: [{ ...shared, sharedWithTeamScope: 'group' }] },
     });
     await expect(executor.execute(listId, { collectionRef, sharedWithTeamId: 'another-team' },
       { surface: 'ui', authority: 'present_user' })).resolves.toEqual({ ok: true, result: { rows: [] } });

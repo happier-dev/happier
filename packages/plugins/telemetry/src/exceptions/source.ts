@@ -220,7 +220,13 @@ function collection(context: IssueReadContext) {
   );
 }
 
-type ScanPosition = Readonly<{ scope: 'own' | 'shared'; cursor?: string; limit: number }>;
+type ScanPosition = Readonly<{
+  scope: 'own' | 'shared';
+  cursor?: string;
+  limit: number;
+  changeCursor?: number;
+  moving?: boolean;
+}>;
 
 function readScanPosition(page: TriageScanInputV1['page']): ScanPosition | null {
   if (page.kind === 'initial') return { scope: 'own', limit: page.limit };
@@ -231,7 +237,12 @@ function readScanPosition(page: TriageScanInputV1['page']): ScanPosition | null 
       || !('limit' in value) || typeof value.limit !== 'number' || !Number.isSafeInteger(value.limit) || value.limit < 1) return null;
     const cursor = 'cursor' in value ? value.cursor : undefined;
     if (cursor !== undefined && typeof cursor !== 'string') return null;
-    return { scope: value.scope, limit: value.limit, cursor };
+    const changeCursor = 'changeCursor' in value ? value.changeCursor : undefined;
+    if (changeCursor !== undefined
+      && (typeof changeCursor !== 'number' || !Number.isSafeInteger(changeCursor) || changeCursor < 0)) return null;
+    const moving = 'moving' in value ? value.moving : undefined;
+    if (moving !== undefined && typeof moving !== 'boolean') return null;
+    return { scope: value.scope, limit: value.limit, cursor, changeCursor, moving };
   } catch {
     return null;
   }
@@ -245,11 +256,21 @@ export async function scanTelemetryExceptions(
   const position = readScanPosition(input.page);
   if (!isTelemetryExceptionInstanceV1(input.instance) || !position) return { kind: 'failed', failure: INVALID };
   let next = position;
+  let { changeCursor } = position;
+  let moving = position.moving === true || (input.page.kind === 'continuation' && changeCursor === undefined);
+  // A change can put an unvisited row ahead of the keyset. Only a walk with
+  // one reader snapshot can claim that an unobserved issue was absent.
+  const observeReaderSnapshot = (cursor: number | undefined) => {
+    if (cursor === undefined || (changeCursor !== undefined && cursor !== changeCursor)) moving = true;
+    changeCursor ??= cursor;
+  };
   const items: Item[] = [];
   const completed = (sharedUnavailable: boolean): TriageScanResultV1 => ({
     kind: 'complete',
     observations: items.map(observation),
-    evidence: sharedUnavailable ? { kind: 'partial', reason: 'sharedIssuesUnavailable' } : { kind: 'walkFinished' },
+    evidence: sharedUnavailable
+      ? { kind: 'partial', reason: 'sharedIssuesUnavailable' }
+      : moving ? { kind: 'moving', reason: 'rowOrderChanged' } : { kind: 'walkFinished' },
   });
   const cancellation = { signal: context.signal };
   try {
@@ -262,6 +283,7 @@ export async function scanTelemetryExceptions(
       } as const;
       if (next.scope === 'own') {
         const own = await issues.query(query, cancellation);
+        observeReaderSnapshot(own.changeCursor);
         items.push(...own.rows);
         next = own.nextCursor
           ? { ...next, cursor: own.nextCursor }
@@ -270,6 +292,7 @@ export async function scanTelemetryExceptions(
       }
       try {
         const shared = await issues.sharing.sharedWithMe({ query }, cancellation);
+        observeReaderSnapshot(shared.changeCursor);
         items.push(...shared.rows);
         if (!shared.nextCursor) return completed(false);
         next = { ...next, cursor: shared.nextCursor };
@@ -286,7 +309,7 @@ export async function scanTelemetryExceptions(
     kind: 'page',
     observations: items.map(observation),
     evidence: { kind: 'partial', reason: 'pageLimit' },
-    continuation: { v: 1, token: JSON.stringify(next) },
+    continuation: { v: 1, token: JSON.stringify({ ...next, changeCursor, ...(moving ? { moving: true } : {}) }) },
   };
 }
 

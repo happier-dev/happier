@@ -21,7 +21,7 @@ import type { Disposable, PluginCancellationOptions } from './lifecycle.js';
 import type { ProtocolComposableSchema, ProtocolSchemaOutput } from './protocol/protocolFacade.js';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ResourceAccessGrantRowV1, ResourceCallerAccessV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
-import type { PluginCollectionSharingListRequestV1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
+import type { PluginCollectionSharingListRequestV1, PluginCollectionSharingListResponseV1, PluginCollectionSharingResourceV1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
 export { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 };
 
@@ -135,9 +135,9 @@ export type PluginCollectionSharing<
     sharedWithMe(request?: Readonly<Pick<PluginCollectionSharingListRequestV1, 'cursor' | 'limit' | 'sharedWithTeamId'> & {
         query?: PluginCollectionQuery<TIndexId | typeof PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1>;
     }>, options?: PluginCancellationOptions): Promise<Readonly<{
-        rows: readonly PluginSharedCollectionRow<TValue>[];
+        rows: readonly (PluginSharedCollectionRow<TValue> & Pick<PluginCollectionSharingResourceV1, 'sharedWithTeamScope'>)[];
         nextCursor?: string;
-    }>>;
+    } & Pick<PluginCollectionSharingListResponseV1, 'changeCursor'>>>;
     get(address: Readonly<{ ownerAccountId: string; rowId: string }>, options?: PluginCancellationOptions): Promise<PluginSharedCollectionRow<TValue>>;
     put(request: Readonly<{ ownerAccountId: string; value: TValue; expectedRevision: number }>, options?: PluginCancellationOptions): Promise<PluginSharedCollectionRow<TValue>>;
 }>;

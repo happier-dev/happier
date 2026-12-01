@@ -9,6 +9,7 @@ import {
     sealPluginCollectionPrivatePayloadV1,
     signAccountContentKeyBindingV1,
 } from '@happier-dev/protocol';
+import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 as paths, PluginCollectionSharingListResponseV1Schema } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
@@ -128,6 +129,19 @@ describe('Collection sharing Team guests through authenticated routes', () => {
                 .toEqual([[owner.id, 'same'], [otherOwner.id, 'same']].sort());
             expect((await read(member, undefined, team.id)).resources).toHaveLength(1);
             expect(await read(outsider)).toEqual({ resources: [], nextCursor: null });
+
+            const readRecent = async (actor: typeof owner) => {
+                const response = await post(actor, paths.sharedWithMe, {
+                    ...identity, readerContext: ref,
+                    query: { index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc', limit: 1 },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                return PluginCollectionSharingListResponseV1Schema.parse(response.json());
+            };
+            const memberSeq = (await db.account.findUniqueOrThrow({ where: { id: member.id }, select: { seq: true } })).seq;
+            const outsiderSeq = (await db.account.findUniqueOrThrow({ where: { id: outsider.id }, select: { seq: true } })).seq;
+            expect(await readRecent(member)).toMatchObject({ changeCursor: memberSeq, resources: [expect.any(Object)] });
+            expect(await readRecent(outsider)).toEqual({ changeCursor: outsiderSeq, resources: [], nextCursor: null });
         } finally { await app.close(); }
     });
 

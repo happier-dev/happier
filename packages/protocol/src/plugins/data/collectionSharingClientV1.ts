@@ -175,7 +175,11 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
           ...(resource.sharedWithTeamScope === undefined ? {} : { sharedWithTeamScope: resource.sharedWithTeamScope }),
         };
       }));
-      return { rows, ...(result.nextCursor === null ? {} : { nextCursor: result.nextCursor }) };
+      return {
+        rows,
+        ...(result.nextCursor === null ? {} : { nextCursor: result.nextCursor }),
+        ...(result.changeCursor === undefined ? {} : { changeCursor: result.changeCursor }),
+      };
     },
     sharedIdentities: async (input: ListOptions) => {
       const result = await list(input, 'identity');

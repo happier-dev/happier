@@ -5,6 +5,7 @@ import type { PluginCollectionSharingAddressV1, PluginCollectionSharingErrorV1, 
     PluginCollectionSharingListResponseV1, PluginCollectionSharingIdentityV1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import type { PluginCollectionContentEnvelopeV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { assertPluginCollectionContentEnvelopeForModeV1, PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
 import type { Tx } from '@/storage/inTx';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { mergeResourceGrantArmPages, resolveResourceGrantAccessFromFacts, resourceGrantPageAccessArms } from '@/app/teams/resourceGrantAccess';
@@ -164,8 +165,14 @@ export function listSharedCollectionResources(actorAccountId: string, request: P
             }
             return row;
         }) : rows.slice(0, limit);
+        const callerWhere = { id: actorAccountId };
         const caller = includeBody && page.some(row => row.account.encryptionMode === 'e2ee')
-            ? await tx.account.findUnique({ where: { id: actorAccountId }, select: RECIPIENT_READINESS_SELECT }) : null;
+            ? await tx.account.findUnique({ where: callerWhere, select: { ...RECIPIENT_READINESS_SELECT, seq: true } }) : null;
+        // The grant owner publishes relevant writes to the viewer's AccountChange
+        // stream. Read that existing cursor from the same snapshot as the rows.
+        const changeCursor = includeBody && request.query?.index === PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1
+            ? caller?.seq ?? (await tx.account.findUnique({ where: callerWhere, select: { seq: true } }))?.seq
+            : undefined;
         const currentByOwner = new Map<string, Awaited<ReturnType<typeof resolveCurrentContract>>>();
         const resources: PluginCollectionSharingResourceV1[] = [];
         const identities: PluginCollectionSharingIdentityV1[] = [];
@@ -199,6 +206,7 @@ export function listSharedCollectionResources(actorAccountId: string, request: P
             }
         }
         const nextCursor = indexPage ? indexPage.nextCursor : rows.length > limit ? page.at(-1)!.id : null;
-        return { resources, ...(!includeBody ? { identities } : {}), nextCursor };
+        return { resources, ...(!includeBody ? { identities } : {}), nextCursor,
+            ...(changeCursor === undefined ? {} : { changeCursor }) };
     });
 }
