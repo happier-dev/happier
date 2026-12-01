@@ -178,10 +178,11 @@ describe('Account Settings history maintenance requests', () => {
             const second = scan(1, ['mcpServers']);
             release.resolve();
             expect(await Promise.all([first, second])).toEqual([{ status: 'complete' }, { status: 'complete' }]);
-            expect(detailReads).toBe(differentProof ? 2 : 1);
+            // A different proof runs its own later pass, which judges the row the first pass fetched without fetching it again.
+            expect(detailReads).toBe(1);
             accountVersion++;
             expect(await scan(1, ['profiles'])).toEqual({ status: 'complete' });
-            expect(detailReads).toBe(differentProof ? 2 : 1);
+            expect(detailReads).toBe(1);
             const settledReads = detailReads;
             for (let wake = 0; wake < 5; wake++) {
                 accountVersion++;
@@ -193,27 +194,82 @@ describe('Account Settings history maintenance requests', () => {
             // change re-lists history but re-reads the row only when the verdict key changes.
             settingsVersion++;
             expect(await scan(1, ['profiles'])).toEqual({ status: 'complete' });
-            expect(detailReads).toBe(differentProof ? 2 : 1);
+            expect(detailReads).toBe(1);
             transferRevision = 1;
             expect(await scan(1, ['profiles'])).toEqual({ status: 'complete' });
-            expect(detailReads).toBe(differentProof ? 2 : 1);
+            expect(detailReads).toBe(1);
             // A tombstoned private catalog adds an active root: a new verdict key reads the row again.
             privateRevision = 1;
             expect(await scan(1, ['profiles'])).toEqual({ status: 'complete' });
-            expect(detailReads).toBe(differentProof ? 3 : 2);
+            expect(detailReads).toBe(2);
             settingsVersion++;
             detailUnavailable = true;
             expect(await scan(1, ['profiles'])).toEqual({ status: 'complete' });
             detailUnavailable = false;
             recoveryRevision++;
             expect(await scan(1, ['profiles'])).toEqual({ status: 'complete' });
-            expect(detailReads).toBe(differentProof ? 3 : 2);
+            expect(detailReads).toBe(2);
         } finally {
             release.resolve();
             contexts.forEach(context => context.dispose());
             await home.dispose();
         }
     });
+    it('reads each retained row once on a fresh device when catalog triggers with different inputs arrive during a pass', async () => {
+        const entered = createDeferred<void>();
+        const release = createDeferred<void>();
+        const detailReads: number[] = [];
+        let authorityReads = 0;
+        const versions = Array.from({ length: 25 }, (_, index) => index + 1);
+        const home = await serveAccountHomes({
+            homes: [{ key: 'home', serverUrl: 'https://history-cold-burst.test', accountId: 'alice', accountMode: 'plain',
+                encryptionCurrentness: () => ({ mode: 'plain', version: 1, settingsVersion: 26,
+                    signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }) }],
+            route: async request => {
+                if (request.path === '/v1/account/entity-rows/profiles/transfer') { authorityReads++; return Response.json({ status: 'absent' }); }
+                if (request.path === '/v1/account/entity-rows/prompt-library') return Response.json({ status: 'listed', rows: [] });
+                if (request.path.startsWith('/v1/account/entity-rows/')) return Response.json({ error: 'not_found' }, { status: 404 });
+                if (request.path === '/v2/account/settings/history') return Response.json({ snapshots: versions.map(version => ({
+                    version, createdAt: '2026-01-01T00:00:00.000Z', contentKind: 'plain', byteLength: 100,
+                })) });
+                const detail = /^\/v2\/account\/settings\/history\/(\d+)$/.exec(request.path);
+                if (!detail) return undefined;
+                detailReads.push(Number(detail[1]));
+                if (detailReads.length === 1) { entered.resolve(); await release.promise; }
+                return Response.json({ version: Number(detail[1]), createdAt: '2026-01-01T00:00:00.000Z',
+                    content: { t: 'plain', v: { preferredLanguage: 'de' } } });
+            },
+        });
+        const context = await captureLazyActionAccountContext(home.homes.home!.id);
+        try {
+            const scan = (destinationAuthority: Parameters<typeof normalizeAccountSettingsHistoryAfterTransfer>[0]['destinationAuthority']) =>
+                normalizeAccountSettingsHistoryAfterTransfer({
+                    credentials: context.credentials, encryption: null,
+                    settingsScope: { serverId: context.serverId, accountId: context.accountId },
+                    destinationAuthority,
+                    requestContext: { request: context.request, isCurrent: context.accountLifetime.isCurrent },
+                });
+            // Cold /plugins: the MCP catalog's pass is running when the prompt library (which carries legacy Role
+            // receipts, so the running pass does not cover it) and the ACP catalog reach their history step.
+            const mcp = scan({ activeTransferredRoots: ['mcpServersSettingsV1'] });
+            await entered.promise;
+            const promptLibrary = scan({ activeTransferredRoots: ['promptFoldersV1'], legacyRoleArtifactTransfers: [] });
+            const acp = scan({ activeTransferredRoots: ['acpBackendsV1'] });
+            release.resolve();
+            expect(await Promise.all([mcp, promptLibrary, acp])).toEqual([
+                { status: 'complete' }, { status: 'complete' }, { status: 'complete' }]);
+            // Every retained row is fetched once; the later pass judges the rows the earlier pass already fetched.
+            expect(detailReads).toHaveLength(versions.length);
+            expect(new Set(detailReads).size).toBe(versions.length);
+            // The two waiting triggers share one later pass, so destination authority is captured twice, not three times.
+            expect(authorityReads).toBe(2);
+        } finally {
+            release.resolve();
+            context.dispose();
+            await home.dispose();
+        }
+    });
+
     it('reuses rows verified clean on an earlier app start and reads only rows created since', async () => {
         const detailReads: number[] = [];
         let versions = [3, 2, 1];

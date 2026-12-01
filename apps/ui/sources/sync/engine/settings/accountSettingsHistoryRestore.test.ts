@@ -490,8 +490,9 @@ describe('classification-aware account settings history restore', () => {
         await expect(Promise.all([running, smaller, superset])).resolves.toEqual(Array(3).fill({ status: 'complete' }));
         // One trailing pass serves both waiting triggers, not one each (a pass over a non-empty inventory lists twice)...
         expect(listReads).toBe(4);
-        // ...and it is the superset's: its legacy Role verdict inputs re-verify the row the first pass cleared.
-        expect(detailReads).toBe(2);
+        // ...and it is the superset's: its legacy Role verdict inputs re-judge the row the first pass fetched,
+        // from the recorded bytes that pass handed over rather than a second fetch.
+        expect(detailReads).toBe(1);
     });
 
     it('reports a concurrently retained new version cleanup-pending without sweeping it', async () => {

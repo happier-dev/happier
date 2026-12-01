@@ -152,8 +152,10 @@ type HistoryNormalizationParams = Parameters<typeof normalizeAccountSettingsHist
 // that pass covers its inputs (a superset) and starts after the trigger and every trigger already sharing it, so a
 // shared pass is never older than what any of its triggers observed (freshness of the transferred-secret purge).
 // Completed evidence below can skip history scans only after Protocol freshly recaptures currentness and destination rows.
+// A trailing pass that has not started absorbs later triggers whose inputs merge (see `mergeHistoryNormalization`).
 type HistoryNormalizationPass = {
-    readonly params: HistoryNormalizationParams;
+    /** Replaced only while the pass is still trailing, by merging a later trigger's inputs. */
+    params: HistoryNormalizationParams;
     readonly isCurrent: () => boolean;
     readonly result: Promise<AccountSettingsHistoryCleanupResult>;
     /** Latest trigger sharing this pass; the pass may serve it only by starting after it. */
@@ -162,6 +164,13 @@ type HistoryNormalizationPass = {
     startedAt: number | null;
     /** Catalog roots of every trigger this pass serves; recorded as normalized when it completes. */
     roots: Set<string>;
+    /**
+     * Snapshot details this pass fetched (by request path), handed only to the pass that waited on it. A
+     * retained row changes only through normalize/purge, so the waiting pass judges the same recorded bytes
+     * under its own inputs instead of fetching every row again; its mutations still carry the recorded
+     * content as CAS, and a row this pass mutated is dropped. Released with the pass.
+     */
+    readonly fetched: Map<string, Readonly<{ status: number; data: unknown }>>;
 };
 const historyNormalizationPasses = new Set<HistoryNormalizationPass>();
 let historyNormalizationClock = 0;
@@ -205,6 +214,60 @@ function coversHistoryNormalization(pass: HistoryNormalizationParams, trigger: H
 function coveringHistoryNormalization(params: HistoryNormalizationParams, trigger: number, except?: HistoryNormalizationPass) {
     return [...historyNormalizationPasses].find(pass => pass !== except && pass.isCurrent()
         && (pass.startedAt === null || pass.startedAt > trigger) && coversHistoryNormalization(pass.params, params));
+}
+
+function unionOf<T>(a: readonly T[] | undefined, b: readonly T[] | undefined): T[] | undefined {
+    if (a === undefined && b === undefined) return undefined;
+    return [...(a ?? []), ...(b ?? []).filter(entry => !(a ?? []).some(candidate => sameStrictJsonValue(candidate, entry)))];
+}
+
+/**
+ * The inputs of one pass that serves both, when they differ only in catalog roots (Protocol recaptures those) and
+ * legacy Role receipts (the prompt library carries them; other catalogs do not). Receipts only add evidence, so the
+ * merged pass does every read and
+ * normalization either would. Different transfer proofs, recovery inputs or Saved Secret transfers stay apart.
+ */
+function mergeHistoryNormalization(pass: HistoryNormalizationParams, trigger: HistoryNormalizationParams): HistoryNormalizationParams | null {
+    if (!sameHistoryNormalizationAccount(pass, trigger)
+        || pass.expectedProfileTransferRevision !== trigger.expectedProfileTransferRevision
+        || !areAccountSettingsHistoryRecoveryInputsEqualV1(pass.savedSecretRecovery, trigger.savedSecretRecovery)
+        || !includesEvery(pass.destinationAuthority.savedSecretTransfers, trigger.destinationAuthority.savedSecretTransfers)
+        || !includesEvery(trigger.destinationAuthority.savedSecretTransfers, pass.destinationAuthority.savedSecretTransfers)) return null;
+    const legacyRoleArtifactTransfers = unionOf(pass.destinationAuthority.legacyRoleArtifactTransfers,
+        trigger.destinationAuthority.legacyRoleArtifactTransfers);
+    return { ...pass, destinationAuthority: { ...pass.destinationAuthority,
+        activeTransferredRoots: unionOf(pass.destinationAuthority.activeTransferredRoots, trigger.destinationAuthority.activeTransferredRoots)!,
+        ...(legacyRoleArtifactTransfers === undefined ? {} : { legacyRoleArtifactTransfers }) } };
+}
+
+/** A trailing pass of this Account that can absorb `params` (it starts after this trigger by construction). */
+function mergeableTrailingPass(params: HistoryNormalizationParams) {
+    for (const pass of historyNormalizationPasses) {
+        if (pass.startedAt !== null || !pass.isCurrent()) continue;
+        const merged = mergeHistoryNormalization(pass.params, params);
+        if (merged) return { pass, merged };
+    }
+    return null;
+}
+
+const HISTORY_SNAPSHOT_PATH = /^\/v2\/account\/settings\/history\/(\d+)(\/mutate)?$/;
+
+/** Reads each snapshot once per pass chain: inherited details first, and a mutated row is never served from memory. */
+function withHandedSnapshots(ports: ReturnType<typeof createHistoryCapturePorts>, fetched: HistoryNormalizationPass['fetched']) {
+    return { ...ports, request: async (path: string, input: Parameters<typeof ports.request>[1]) => {
+        const snapshot = HISTORY_SNAPSHOT_PATH.exec(path);
+        if (!snapshot) return ports.request(path, input);
+        const detailPath = `/v2/account/settings/history/${snapshot[1]}`;
+        if (snapshot[2] !== undefined || input.method !== 'GET') {
+            fetched.delete(detailPath);
+            return ports.request(path, input);
+        }
+        const handed = fetched.get(path);
+        if (handed) return handed;
+        const response = await ports.request(path, input);
+        if (response.status >= 200 && response.status < 300) fetched.set(path, response);
+        return response;
+    } };
 }
 
 function runningAccountPass(params: HistoryNormalizationParams) {
@@ -368,9 +431,18 @@ export async function normalizeAccountSettingsHistoryAfterTransfer(params: Reado
             if (!captured.isCurrent()) throwStaleRestoreScope();
             return result;
         }
+        const waiting = mergeableTrailingPass(params);
+        if (waiting) {
+            waiting.pass.params = waiting.merged;
+            waiting.pass.latestTrigger = Math.max(waiting.pass.latestTrigger, trigger);
+            params.destinationAuthority.activeTransferredRoots.forEach(root => waiting.pass.roots.add(root));
+            const result = await waiting.pass.result;
+            if (!captured.isCurrent()) throwStaleRestoreScope();
+            return result;
+        }
         let settle!: { resolve(result: AccountSettingsHistoryCleanupResult): void; reject(error: unknown): void };
         const own: HistoryNormalizationPass = { params, isCurrent: captured.isCurrent, latestTrigger: trigger, startedAt: null,
-            roots: new Set(params.destinationAuthority.activeTransferredRoots),
+            roots: new Set(params.destinationAuthority.activeTransferredRoots), fetched: new Map(),
             result: new Promise((resolve, reject) => { settle = { resolve, reject }; }) };
         own.result.catch(() => undefined);
         historyNormalizationPasses.add(own);
@@ -388,16 +460,16 @@ export async function normalizeAccountSettingsHistoryAfterTransfer(params: Reado
 /** Waits for the Account's running pass, then defers to a covering later pass or runs its own. */
 async function runTrailingHistoryNormalization(own: HistoryNormalizationPass,
     captured: Readonly<{ request: ServerFetch; isCurrent(): boolean }>): Promise<AccountSettingsHistoryCleanupResult> {
-    const params = own.params;
     while (true) {
-        const running = runningAccountPass(params);
+        const running = runningAccountPass(own.params);
         if (running) {
             await running.result.catch(() => undefined);
             if (!captured.isCurrent()) throwStaleRestoreScope();
+            running.fetched.forEach((response, path) => own.fetched.set(path, response));
             continue;
         }
         // Another trailing pass that covers this one (and starts after all its triggers) serves them all.
-        const covering = coveringHistoryNormalization(params, own.latestTrigger, own);
+        const covering = coveringHistoryNormalization(own.params, own.latestTrigger, own);
         if (!covering) break;
         historyNormalizationPasses.delete(own);
         covering.latestTrigger = Math.max(covering.latestTrigger, own.latestTrigger);
@@ -407,6 +479,7 @@ async function runTrailingHistoryNormalization(own: HistoryNormalizationPass,
         return result;
     }
     own.startedAt = ++historyNormalizationClock;
+    const params = own.params;
     const key = accountSettingsScopeKeySuffix(params.settingsScope);
     // The head this pass starts from; a write during the pass is reported pending and records nothing.
     const headAtStart = readObservedAccountSettingsHeadVersion(params.settingsScope, { credentials: params.credentials, request: captured.request });
@@ -417,7 +490,7 @@ async function runTrailingHistoryNormalization(own: HistoryNormalizationPass,
     const result = normalizeAccountSettingsHistoryClientV1({ destinationAuthority: params.destinationAuthority, checkpoint,
         ...(params.savedSecretRecovery ? { savedSecretRecovery: params.savedSecretRecovery } : {}),
         ...(params.expectedProfileTransferRevision === undefined ? {} : { expectedProfileTransferRevision: params.expectedProfileTransferRevision }), ports: {
-        ...createHistoryCapturePorts({ ...params, ...captured }),
+        ...withHandedSnapshots(createHistoryCapturePorts({ ...params, ...captured }), own.fetched),
         openSnapshot: content => openAccountSettingsStoredContent({ content, encryption: params.encryption }).raw,
         resealSnapshot: (raw, recorded) => recorded.t === 'plain' ? { t: 'plain', v: raw }
             : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
