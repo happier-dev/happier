@@ -9,6 +9,7 @@ function describeJsonError(value: object): Record<string, unknown> | undefined {
     if (typeof record.stack === 'string' && record.stack) {
         return { name: record.name, message: record.message, stack: record.stack };
     }
+    return undefined;
 }
 
 export function safeJsonStringify(value: unknown, space?: number, describeError: DescribeError = describeJsonError): string {

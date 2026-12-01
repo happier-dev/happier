@@ -24,7 +24,7 @@ const homeBoundary = vi.hoisted(() => ({
   approvedToken: '',
   requests: [] as Array<{ method: string; path: string; body: unknown }>,
   events: [] as string[],
-  activeTunnel: false,
+  activeTunnel: Boolean(false),
   registrationResult: null as null | 're-paired' | 'refused' | 'legacy' | 'conflict',
 }));
 

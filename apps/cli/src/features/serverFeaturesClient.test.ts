@@ -155,7 +155,7 @@ describe('fetchServerFeaturesSnapshot', () => {
 
   it('does not let a retired request that ignores transport abort overwrite its replacement', async () => {
     const caller = new AbortController();
-    let observedSignal: AbortSignal | undefined;
+    let observedSignal: RequestInit['signal'] | undefined;
     let resolveRequest!: (response: Response) => void;
     const fetchMock = vi.fn<typeof fetch>(async (_input: string | URL | Request, init?: RequestInit) => {
       observedSignal = init?.signal ?? undefined;
@@ -278,7 +278,7 @@ describe('fetchServerFeaturesSnapshot', () => {
     vi.useFakeTimers();
     try {
       let resolveRequest!: (response: Response) => void;
-      let requestSignal: AbortSignal | null | undefined;
+      let requestSignal: RequestInit['signal'] | undefined;
       vi.stubGlobal('fetch', vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
         requestSignal = init?.signal;
         return await new Promise<Response>((resolve, reject) => {

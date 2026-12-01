@@ -26,9 +26,10 @@ describe('daemon admitted immutable app catalog reads', () => {
       if (url.endsWith('/app.yaml')) {
         const gate = bodyGate;
         if (gate) await new Promise<void>((resolve, reject) => {
-          const abort = () => reject(init?.signal?.reason);
-          init?.signal?.addEventListener('abort', abort, { once: true });
-          gate.then(resolve, reject).finally(() => init?.signal?.removeEventListener('abort', abort));
+          const signal = init?.signal;
+          const abort = () => reject(signal && 'reason' in signal ? signal.reason : undefined);
+          signal?.addEventListener('abort', abort, { once: true });
+          gate.then(resolve, reject).finally(() => signal?.removeEventListener('abort', abort));
         });
         if (bodyLimited) return new Response('', { status: 429,
           headers: { 'x-ratelimit-reset': String(Math.ceil(retryAt / 1000)) } });

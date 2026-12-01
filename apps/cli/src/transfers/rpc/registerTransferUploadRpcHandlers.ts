@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { tmpdir } from 'os';
 import { join, basename } from 'path';
 
-import type { RpcHandlerInvoker, RpcHandlerRegistrar } from '@/api/rpc/types';
+import type { RpcHandlerContext, RpcHandlerInvoker, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol';
 import { sanitizeAttachmentFileName } from '@happier-dev/protocol/transfers/attachments/attachmentPathV1';
@@ -67,7 +67,7 @@ export function registerTransferUploadRpcHandlers(
       finalize: RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE,
       abort: RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT,
     },
-    resolveInit: async (data, context) => {
+    resolveInit: async (data, context?: RpcHandlerContext) => {
       if (data && typeof data === 'object' && 't' in data && isDeploymentRestoreUploadKind(data.t)) {
         if (deps.sessionAttachment) return { kind: 'rejected', response: { success: false, error: 'Restore uploads require Machine scope' } };
         const resolved = resolveDeploymentRestoreUploadTarget({ request: data,

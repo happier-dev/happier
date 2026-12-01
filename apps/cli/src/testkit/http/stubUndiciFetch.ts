@@ -11,6 +11,6 @@ export function stubUndiciFetch<Args extends unknown[]>(handler: (...args: Args)
     const boundary = vi.mocked(undici.fetch);
     // Boundary fixtures use standard Fetch types; the transport supplies Undici's ABI.
     boundary.mockImplementation(handler as unknown as typeof undici.fetch);
-    onTestFinished(() => boundary.mockReset());
+    onTestFinished(() => { boundary.mockReset(); });
     return boundary;
 }

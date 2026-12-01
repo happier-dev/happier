@@ -200,6 +200,7 @@ describe('machine skill service through real Account HTTP and SQLite CAS', () =>
       transferRuntimeStatePublisher: null, directPeerServerLifecycle: null,
       spawnSessionForInternalResume: unused,
       spawnSession: unused, stopSession: unused, awaitAgentSessionOpen: unused,
+      prestartSessionHost: unused,
       isSessionAlreadyRunning: unused, loadLocalSessionMetadataForHandoff: unused,
       beforeShutdown: async () => {}, requestShutdown: () => {},
       directTransferRegistryHost: createCliRegistryHostV1({ credentials }),

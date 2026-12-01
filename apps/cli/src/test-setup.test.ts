@@ -16,6 +16,12 @@ async function importSetupModule() {
     return await import('./test-setup');
 }
 
+async function readCliRuntimeInputFingerprint(projectRoot: string): Promise<string> {
+    const freshness = await readHappyCliRuntimeInputFreshness(projectRoot);
+    if (!freshness) throw new Error('Expected readable CLI runtime inputs');
+    return freshness.fingerprint;
+}
+
 // Cargo is the Session holder's compiler boundary: it emits the executable the
 // real holder builder then stages into the package's native directory.
 async function compileHolderFixture(args: string[], options?: { env?: NodeJS.ProcessEnv }): Promise<void> {
@@ -158,7 +164,7 @@ describe('CLI test global setup', () => {
         const { setup, prepareNativeCustody } = await importSetupModule();
         await prepareNativeCustody(projectRoot, runCommand);
         cliDistBuildManifest.writeCliDistBuildManifest(distEntrypoint, {
-            inputFingerprint: (await readHappyCliRuntimeInputFreshness(projectRoot)).fingerprint,
+            inputFingerprint: await readCliRuntimeInputFingerprint(projectRoot),
         });
         const env = createEnvKeyScope(['HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED']);
         // No lease is handed to setup: this belongs to a separate publisher.
@@ -491,11 +497,11 @@ describe('CLI test global setup', () => {
             await mkdir(dirname(distEntrypoint), { recursive: true });
             await writeFile(distEntrypoint, 'export const version = 1;');
             cliDistBuildManifest.writeCliDistBuildManifest(distEntrypoint, {
-                inputFingerprint: (await readHappyCliRuntimeInputFreshness(projectRoot)).fingerprint,
+                inputFingerprint: await readCliRuntimeInputFingerprint(projectRoot),
             });
         }
         if (state === 'stale') await writeFile(sourcePath, 'export const version = 2;');
-        const inputFingerprint = (await readHappyCliRuntimeInputFreshness(projectRoot)).fingerprint;
+        const inputFingerprint = await readCliRuntimeInputFingerprint(projectRoot);
         const spawnSync = vi.fn((_command: string, args: readonly string[], options: { env?: NodeJS.ProcessEnv }) => {
             if (args[1] === 'prebuild') {
                 expect(() => statSync(lockPath)).toThrow(expect.objectContaining({ code: 'ENOENT' }));

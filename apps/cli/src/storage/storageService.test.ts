@@ -155,7 +155,8 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
                 .toMatchObject([{ reason: { code: 'facts_unavailable' } }]);
             expect(JSON.stringify((await service.itemsCheck([ref], { actor: sharedActor })).staying))
                 .not.toContain('linked_without_transcript');
-            const moved = await service.trashMove({ machineId: 'machine', items: [{ ref: reviewed.ref, expect: reviewed.expect }] }, { actor });
+            const moved = await service.trashMove({ machineId: 'machine', items: [{ ref: reviewed.ref, expect: reviewed.expect,
+                claimedVerdict: reviewed.verdict }] }, { actor });
             expect(moved.outcomes[0]?.status).not.toBe('moved');
             expect(await service.trashEntries()).toEqual([]);
             expect(await readFile(log, 'utf8')).toBe('transcript');

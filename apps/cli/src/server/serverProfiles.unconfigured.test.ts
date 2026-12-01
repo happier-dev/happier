@@ -54,7 +54,7 @@ describe('server profiles without a default', () => {
     const started = await adapter.start({ spec: { protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
       kind: 'daemon.service.status.v1', params: { target: { kind: 'local' } } } });
     expect(started).toHaveProperty('taskId');
-    if (!('taskId' in started) || typeof started.taskId !== 'string') throw new Error('Status task did not start');
+    if (!started || typeof started !== 'object' || !('taskId' in started) || typeof started.taskId !== 'string') throw new Error('Status task did not start');
     expect(await adapter.wait({ taskId: started.taskId })).toMatchObject({ ok: true,
       data: { daemonRunning: false, needsAuth: true, machineId: null, daemonServerUrl: '' } });
     expect(await listServerProfiles()).toEqual([]);
