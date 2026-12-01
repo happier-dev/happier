@@ -14984,6 +14984,11 @@ writer's publication lease. Integration owns package-wide validation, rather
 than being the only publisher. Consumer-only edits do not require republishing
 unrelated DTOs, toolchain fixtures, or documentation.
 
+Generate Plugin SDK Action DTOs for uncommitted source edits in a private
+worktree and commit the source with its generated outputs. The Action DTO
+writer in the primary checkout checks its source inputs against committed HEAD
+before publishing. A stale input aborts generation before the output changes.
+
 For a coherent Plugin SDK public-surface batch, run
 `pnpm --dir packages/plugin-sdk run api-governance` once. Preserve its source
 materialization, compilation and post-build source/declaration governance phases.

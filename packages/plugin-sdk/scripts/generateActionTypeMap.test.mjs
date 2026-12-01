@@ -20,6 +20,7 @@ import {
 } from './generateActionTypeMap.mjs';
 import * as actionTypeMapGenerator from './generateActionTypeMap.mjs';
 import { captureActionSchemaInputs, deriveActionDtoSchemas, readActionCatalog } from './deriveActionDtos.mjs';
+import { EMBEDDED_FEATURE_POLICIES_OUTPUT, writeEmbeddedFeaturePolicies } from '../../protocol/scripts/generate-embedded-feature-policies.mjs';
 import { withWorkspaceBundleLock } from '../../../scripts/workspaces/workspaceBundleLock.mjs';
 import { withPatchedProcessEnv } from '../../../apps/stack/scripts/testkit/core/env_scope.mjs';
 
@@ -636,7 +637,7 @@ test('Action map recovers after a dependency discovered by a failed derivation i
   assert.match(readFileSync(outputPath, 'utf8'), /Fixed/);
 });
 
-test('Action map input edited during derivation publishes successfully, checks stale, and re-derives next run', async (t) => {
+test('Action map input edited during derivation leaves output untouched and re-derives next run', async (t) => {
   const directory = mkdtempSync(resolve(tmpdir(), 'happier-action-type-map-race-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const sourcePath = resolve(directory, 'action.ts');
@@ -657,9 +658,11 @@ test('Action map input edited during derivation publishes successfully, checks s
   };
 
   writeFileSync(outputPath, 'previous current output');
-  assert.equal(await runCachedActionTypeMap({ cachePath, outputPath, derive: () => derive({ editDuringDerivation: true }) }), true);
-  assert.equal(readFileSync(outputPath, 'utf8'), 'export type Action = "first";\n');
-  assert.equal(existsSync(cachePath), true);
+  await assert.rejects(() => runCachedActionTypeMap({
+    cachePath, outputPath, derive: () => derive({ editDuringDerivation: true }),
+  }), /inputs changed/i);
+  assert.equal(readFileSync(outputPath, 'utf8'), 'previous current output');
+  assert.equal(existsSync(cachePath), false);
   await assert.rejects(() => runCachedActionTypeMap({
     cachePath, outputPath, mode: '--check',
     derive: () => derive({ editDuringDerivation: false }),
@@ -668,14 +671,13 @@ test('Action map input edited during derivation publishes successfully, checks s
     }, { ...context, assertOwned: () => {} }),
   }), /stale/i);
 
-  // The captured publication remains stale until a writer derives the edited input.
   await runCachedActionTypeMap({ cachePath, outputPath, derive: () => derive({ editDuringDerivation: false }) });
   assert.equal(programs, 3);
   assert.equal(readFileSync(outputPath, 'utf8'), 'export type Action = "second";\n');
   assert.equal(existsSync(cachePath), true);
 });
 
-test('Action map writers finish every snapshot output while checks reject input drift during publication', async (t) => {
+test('Action map rejects input drift before publishing any output shard', async (t) => {
   const directory = mkdtempSync(resolve(tmpdir(), 'happier-action-map-publication-race-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const sourcePath = resolve(directory, 'source.ts');
@@ -695,12 +697,85 @@ test('Action map writers finish every snapshot output while checks reject input 
         await publishPreparedActionTypeMap(mode, prepared, { ...context, assertOwned: () => {} });
       },
     });
-    if (mode === '--write') assert.equal(await run(), true);
-    else await assert.rejects(run, /inputs changed/i);
-    assert.equal(existsSync(cachePath), mode === '--write');
-    assert.equal(readFileSync(outputPath, 'utf8'), mode === '--write' ? 'first' : 'previous');
-    if (mode === '--write') assert.equal(readFileSync(siblingPath, 'utf8'), 'same snapshot');
+    await assert.rejects(run, /inputs changed/i);
+    assert.equal(existsSync(cachePath), false);
+    assert.equal(readFileSync(outputPath, 'utf8'), 'previous');
+    assert.equal(existsSync(siblingPath), false);
   }
+});
+
+test('Action DTO publication refuses stable pre-HEAD inputs in a primary checkout', async (t) => {
+  const directory = mkdtempSync(resolve(tmpdir(), 'happier-action-shared-root-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const git = (...args) => promisify(execFile)('git', args, { cwd: directory });
+  const sourcePath = resolve(directory, 'action.ts');
+  const outputPath = resolve(directory, 'generated.ts');
+  await git('init', '-q');
+  const commit = async (content) => {
+    writeFileSync(sourcePath, content);
+    await git('add', '--', 'action.ts');
+    await git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', content);
+  };
+  await commit('older source');
+  await commit('landed source');
+  writeFileSync(sourcePath, 'older source');
+  writeFileSync(outputPath, 'landed DTO');
+  // The stale bytes can look completely settled to the compiler and to an index-based check.
+  await git('add', '--', 'action.ts');
+  const run = () => runActionTypeMapWithWorkspaceLock({
+    mode: '--write', repoRoot: directory, lockPath: resolve(directory, 'dto.lock'), env: {},
+    prepare: () => {
+      const input = readFileSync(sourcePath, 'utf8');
+      return {
+        inputPaths: [sourcePath], inputDigests: [[sourcePath, createHash('sha256').update(input).digest('hex')]],
+        outputs: new Map([[outputPath, input]]), timing: () => {},
+      };
+    },
+  });
+  await assert.rejects(run, /inputs differ from HEAD.*action\.ts/s);
+  assert.equal(readFileSync(outputPath, 'utf8'), 'landed DTO');
+  writeFileSync(sourcePath, 'landed source');
+  await run();
+  assert.equal(readFileSync(outputPath, 'utf8'), 'landed source');
+});
+
+test('Action DTO publication accepts only a current generated Protocol policy in a primary checkout', async (t) => {
+  const directory = mkdtempSync(resolve(tmpdir(), 'happier-action-shared-policy-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const git = (...args) => promisify(execFile)('git', args, { cwd: directory });
+  const outputPath = resolve(directory, 'action-map.generated.ts');
+  const generatorPath = 'packages/protocol/scripts/generate-embedded-feature-policies.mjs';
+  const policyPath = resolve(directory, EMBEDDED_FEATURE_POLICIES_OUTPUT);
+  mkdirSync(resolve(directory, '.github/feature-policy'), { recursive: true });
+  for (const phase of ['preview', 'production']) {
+    writeFileSync(resolve(directory, '.github/feature-policy', phase + '.json'), '{"buildPolicy":{"allow":["example"]}}');
+  }
+  mkdirSync(dirname(resolve(directory, generatorPath)), { recursive: true });
+  writeFileSync(resolve(directory, generatorPath), readFileSync(new URL('../../../' + generatorPath, import.meta.url)));
+  await git('init', '-q');
+  await git('add', '--', '.github/feature-policy', generatorPath);
+  await git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'Protocol policy');
+  await writeEmbeddedFeaturePolicies({ repoRoot: directory, env: {} });
+  const run = () => runActionTypeMapWithWorkspaceLock({
+    mode: '--write', repoRoot: directory, lockPath: resolve(directory, 'dto.lock'), env: {},
+    prepare: () => {
+      const input = readFileSync(policyPath, 'utf8');
+      return {
+        inputPaths: [policyPath], inputDigests: [[policyPath, createHash('sha256').update(input).digest('hex')]],
+        outputs: new Map([[outputPath, input]]), timing: () => {},
+      };
+    },
+  });
+  await run();
+  const current = readFileSync(outputPath, 'utf8');
+  assert.equal(current, readFileSync(policyPath, 'utf8'));
+  writeFileSync(policyPath, 'outdated generated policy');
+  await assert.rejects(run, /compiler input is stale/);
+  assert.equal(readFileSync(outputPath, 'utf8'), current);
+  writeFileSync(resolve(directory, '.github/feature-policy/preview.json'), '{"buildPolicy":{"allow":["dirty"]}}');
+  await writeEmbeddedFeaturePolicies({ repoRoot: directory, env: {} });
+  await assert.rejects(run, /inputs differ from HEAD.*preview\.json/s);
+  assert.equal(readFileSync(outputPath, 'utf8'), current);
 });
 
 for (const mode of ['--check', '--write']) {

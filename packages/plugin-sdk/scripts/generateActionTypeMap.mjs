@@ -1,7 +1,8 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import ts from 'typescript';
@@ -9,6 +10,8 @@ import { ACTION_DTO_BUILTINS, captureActionSchemaInputs, deriveActionDtoSchemas,
 
 import { shareActionDtoStructures } from './shareActionDtoStructures.mjs';
 
+import { EMBEDDED_FEATURE_POLICIES_OUTPUT, writeEmbeddedFeaturePolicies } from '../../protocol/scripts/generate-embedded-feature-policies.mjs';
+import { withCommitLock } from '../../../scripts/workspaces/commitWriterLock.mjs';
 import { withWorkspaceBundleLock } from '../../../scripts/workspaces/workspaceBundleLock.mjs';
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
@@ -301,6 +304,28 @@ function preparedInputsUnchanged(prepared) {
   return true;
 }
 
+function assertCommittedActionInputs(repoRoot, inputPaths) {
+  const git = (args, options) => execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8', ...options });
+  const paths = [...new Set(inputPaths.map(path => relative(repoRoot, path)).filter(path => {
+    const parts = path.split(sep);
+    return !isAbsolute(path) && parts[0] !== '..' && !parts.includes('node_modules');
+  }).map(path => path.split(sep).join('/')))].sort();
+  if (!paths.length) return;
+  const roots = [...new Set(paths.map(path => path.split('/').slice(0, 3).join('/')))];
+  const tree = git(['--literal-pathspecs', 'ls-tree', '-r', '-z', 'HEAD', '--', ...roots]);
+  const expected = new Map(tree.split('\0').filter(Boolean).map(entry => {
+    const tab = entry.indexOf('\t');
+    return [entry.slice(tab + 1), entry.slice(0, tab).split(' ').at(-1)];
+  }));
+  // hash-object reads the working bytes with Git's path attributes. No mutable
+  // index (including staged copies of older files) can supply the comparison.
+  const live = git(['hash-object', '--stdin-paths'], { input: paths.join('\n') + '\n' }).trim().split('\n');
+  const mismatch = paths.find((path, index) => live[index] !== expected.get(path));
+  if (mismatch) {
+    throw new Error(`Action type map inputs differ from HEAD: ${mismatch}. Generate from a private worktree and commit the source with its generated outputs.`);
+  }
+}
+
 export async function runCachedActionTypeMap({ cachePath, outputPath, derive, publish = async ({ output }) => {
   await writeFileIfChanged(outputPath, output);
 }, withDerivationLock = async (operation) => await operation(), mode = '--write' }) {
@@ -311,19 +336,16 @@ export async function runCachedActionTypeMap({ cachePath, outputPath, derive, pu
     if (hit) return false;
 
     const prepared = await derive();
-    // Writers complete one coherent snapshot before checking live currentness.
-    // Checks and cache admission still reject stale results.
     const inputsUnchanged = () => preparedInputsUnchanged(prepared);
     const inputPaths = [...new Set(prepared.inputPaths)].sort();
-    const initiallyCurrent = prepared.stale !== true && inputsUnchanged();
-    if (mode === '--check' && !initiallyCurrent) {
+    if (prepared.stale === true || !inputsUnchanged()) {
       throw new Error('Action type map inputs changed during derivation. Run preparation again.');
     }
-    const fingerprint = initiallyCurrent ? fingerprintInputPaths(inputPaths) : null;
+    const fingerprint = fingerprintInputPaths(inputPaths);
     const outputDigests = [...(prepared.outputs ?? new Map([[outputPath, prepared.output]]))]
       .map(([path, output]) => [path, digest(output)]);
     const assertInputsCurrent = () => {
-      if (prepared.stale === true || !inputsUnchanged() || fingerprint === null || fingerprintInputPaths(inputPaths) !== fingerprint) {
+      if (!inputsUnchanged() || fingerprintInputPaths(inputPaths) !== fingerprint) {
         throw new Error('Action type map inputs changed; generation is stale relative to current source. Run generation again.');
       }
     };
@@ -493,11 +515,11 @@ export async function prepareActionTypeMap() {
 export async function publishPreparedActionTypeMap(mode, prepared, { assertOwned, assertInputsCurrent }) {
   const { output, timing } = prepared;
   const outputs = prepared.outputs ?? new Map([[OUTPUT_PATH, output]]);
+  if (mode === '--write') assertInputsCurrent();
   for (const [path, text] of outputs) {
     if (mode === '--write') {
       await mkdir(dirname(path), { recursive: true });
-      // The publication lease covers every module. Input currentness is checked
-      // after the complete snapshot is written, never between family outputs.
+      // The publication lease covers every module in the verified snapshot.
       assertOwned();
       await writeFileIfChanged(path, text);
     } else {
@@ -523,6 +545,7 @@ export async function publishPreparedActionTypeMap(mode, prepared, { assertOwned
 export async function runActionTypeMapWithWorkspaceLock({
   mode,
   run,
+  repoRoot = REPO_ROOT,
   prepare = prepareActionTypeMap,
   publish = publishPreparedActionTypeMap,
   lockPath = ACTION_MAP_LOCK_PATH,
@@ -546,10 +569,34 @@ export async function runActionTypeMapWithWorkspaceLock({
   // through publication. CLI dist and bundled dependency publication write
   // different paths; their inherited leases never substitute for DTO custody.
   if (run) return await withDerivationLock((context) => run(mode, context));
-  const publishUnderActionMapLock = (prepared, derivationContext) => {
-    derivationContext.assertOwned();
-    if (mode === '--check') derivationContext.assertInputsCurrent?.();
-    return publish(mode, prepared, derivationContext);
+  const primaryWriter = mode === '--write' && lstatSync(resolve(repoRoot, '.git'), { throwIfNoEntry: false })?.isDirectory();
+  const publishUnderActionMapLock = async (prepared, derivationContext) => {
+    const publishCurrent = async () => {
+      derivationContext.assertOwned();
+      if (primaryWriter) {
+        const policyOutput = resolve(repoRoot, EMBEDDED_FEATURE_POLICIES_OUTPUT);
+        const inputPaths = prepared.inputPaths;
+        if (inputPaths.includes(policyOutput)) {
+          // This ignored compiler input is generated from committed Protocol
+          // policy sources. Check it through its own writer without changing it.
+          assertCommittedActionInputs(repoRoot, [
+            ...inputPaths.filter(path => path !== policyOutput),
+            resolve(repoRoot, 'packages/protocol/scripts/generate-embedded-feature-policies.mjs'),
+            resolve(repoRoot, '.github/feature-policy/preview.json'),
+            resolve(repoRoot, '.github/feature-policy/production.json'),
+          ]);
+          await writeEmbeddedFeaturePolicies({ repoRoot, env: { ...env, HAPPIER_REQUIRE_FEATURE_POLICY: '1' }, check: true });
+        } else {
+          assertCommittedActionInputs(repoRoot, inputPaths);
+        }
+      }
+      derivationContext.assertInputsCurrent();
+      return publish(mode, prepared, derivationContext);
+    };
+    // Keep HEAD fixed while a shared checkout materializes tracked artifacts.
+    // Linked worktrees and exported trees only publish into their own root.
+    if (primaryWriter) return await withCommitLock({ repo: repoRoot, label: 'Action DTO publication' }, publishCurrent);
+    return await publishCurrent();
   };
   if (prepare !== prepareActionTypeMap || publish !== publishPreparedActionTypeMap) {
     return await withDerivationLock(async (lockContext) => {
