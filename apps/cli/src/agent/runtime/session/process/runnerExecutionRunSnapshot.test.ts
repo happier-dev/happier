@@ -33,7 +33,7 @@ describe('Runner pinned Execution Run snapshot', () => {
     const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
       pluginIds: ['happier.agent.claude', 'happier.agent.codex'],
     } });
-    const snapshots = createRunnerExecutionRunSnapshots({ machineId: 'machine-1', controller: runtime.controller });
+    const snapshots = createRunnerExecutionRunSnapshots({ controller: runtime.controller });
     const sessionId = 'session-1';
     const backendTarget = { kind: 'backend' as const, backendId: 'claude' };
     const descriptor = await resolveRunnerAgentSessionDescriptorForLease({ target: backendTarget, lease: runtime.lease });

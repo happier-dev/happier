@@ -25,7 +25,7 @@ import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContri
 import { activateAgentRuntimeContributionOnDemand } from '../activationDemand';
 import {
     buildExecutionRunProfileCatalog,
-    type ExecutionRunProfileContributionCatalogInput,
+    readRuntimeExecutionRunProfileContributions,
 } from '@/agent/executionRuns/profiles/intentRegistry';
 
 export { createPluginExecInstallablesRegistry };
@@ -137,19 +137,7 @@ export async function resolveCliEngineRegistry(
             const runtimeRegistryHandle = await resolveRuntimeRegistry();
             try {
                 return buildExecutionRunProfileCatalog(
-                    (runtimeRegistryHandle.registry.contributes.executionRunProfiles ?? [])
-                        .flatMap<ExecutionRunProfileContributionCatalogInput>((profile) => {
-                            if (!profile.pluginId) return [profile.definition];
-                            const sourceCustody = runtimeRegistryHandle.registry
-                                .readPluginSourceCustody(profile.pluginId);
-                            return sourceCustody
-                                ? [{
-                                    pluginId: profile.pluginId,
-                                    sourceCustody,
-                                    definition: profile.definition,
-                                }]
-                                : [];
-                        }),
+                    readRuntimeExecutionRunProfileContributions(runtimeRegistryHandle.registry),
                     options,
                 );
             } finally {

@@ -774,7 +774,7 @@ describe('capabilities.invoke connected-service preflight', () => {
       isCurrent: async () => true };
     const requesterPurposeRuntime = createPurposeRuntime();
     let nativeRequesterCredentials = credentials;
-    const snapshots = createRunnerExecutionRunSnapshots({ machineId: 'selected-machine', controller: pluginReloadController,
+    const snapshots = createRunnerExecutionRunSnapshots({ controller: pluginReloadController,
       // A Session requester has its own Account runtime, even on the same Home.
       // Activation and credential materialization must use that same owner.
       withNativeModelAccount: async (_context, read) => read({ accountSettings: {}, promptCredentials: nativeRequesterCredentials,

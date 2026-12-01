@@ -10,6 +10,7 @@ import { PluginSourceCustodyV1Schema, pluginSourceCustodyV1Equal } from '@happie
 import { ReviewCommentProposalsV1Schema } from '@happier-dev/protocol/reviews/comments/proposals';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { readReviewEngineOptionsV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 
 import type { ExecutionRunIntentProfile } from './ExecutionRunIntentProfile';
 import { ReviewProfile } from './review/ReviewProfile';
@@ -307,6 +308,16 @@ function withDescriptorBehavior(
         ...exposedDescriptorActions,
       ])));
     },
+  });
+}
+
+export function readRuntimeExecutionRunProfileContributions(
+  registry: Pick<ResolvedExecutablePluginRuntimeRegistry, 'contributes' | 'readPluginSourceCustody'>,
+): ExecutionRunProfileContributionCatalogInput[] {
+  return (registry.contributes.executionRunProfiles ?? []).flatMap<ExecutionRunProfileContributionCatalogInput>((profile) => {
+    if (!profile.pluginId) return [profile.definition];
+    const sourceCustody = registry.readPluginSourceCustody(profile.pluginId);
+    return sourceCustody ? [{ pluginId: profile.pluginId, sourceCustody, definition: profile.definition }] : [];
   });
 }
 

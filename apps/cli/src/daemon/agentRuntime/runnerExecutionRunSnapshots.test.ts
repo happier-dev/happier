@@ -4,12 +4,14 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { createRunnerExecutionRunProfileCatalog } from '@/agent/runtime/session/process/runnerExecutionRunSnapshot';
+import * as engineRegistryModule from '@/agent/runtime/registry/engineRegistry';
+import * as profileCatalogModule from '@/agent/executionRuns/profiles/intentRegistry';
 import { createNativeAgentExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
 import { AgentRuntimeDaemonServiceRequestV1Schema, AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { AgentSessionRunnerBindingV1Schema, createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import { loadRetainedAgentRuntimeLeaf } from '@/plugins/runtime/runner/loadRetainedAgentRuntimeLeaf';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
-import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture, retireAdmittedPluginRuntimeRegistry } from '@/plugins/testkit/admittedRuntime';
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { reloadConfiguration } from '@/configuration';
@@ -30,7 +32,9 @@ describe('runner execution-run snapshot SCM preparation', () => {
     const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
       pluginIds: ['happier.agent.codex', CLAWPATCH_PLUGIN.manifest.id],
     } });
-    const snapshots = createRunnerExecutionRunSnapshots({ machineId: 'machine-1', controller: runtime.controller });
+    const snapshots = createRunnerExecutionRunSnapshots({ controller: runtime.controller });
+    const resolveEngineRegistry = vi.spyOn(engineRegistryModule, 'resolveCliEngineRegistry');
+    const buildProfileCatalog = vi.spyOn(profileCatalogModule, 'buildExecutionRunProfileCatalog');
     const target = (pluginId: string, localId: string) => {
       const backend = resolveExecutionRunRuntimeBackendTarget({ kind: 'agent', identity: { pluginId, localId } },
         runtime.registry.contributes);
@@ -49,24 +53,41 @@ describe('runner execution-run snapshot SCM preparation', () => {
         trackedSession: { trackingKey: legacyPidSessionTrackingKey(123), pid: 123, startedBy: 'daemon', happySessionId: sessionId },
         isCurrent: async () => true,
       };
-      const acquire = async (backendTarget: typeof parentTarget,
+      const acquire = async (backendTarget?: typeof parentTarget,
         runnerAgentTarget?: { kind: 'agent'; identity: { pluginId: string; localId: string } }) => {
         const response = AgentRuntimeDaemonServiceResponseV1Schema.parse(await snapshots.dispatch(
           AgentRuntimeDaemonServiceRequestV1Schema.parse({ v: 1, context: { token: 'A'.repeat(43), sessionId },
-            operation: { kind: 'execution_run.snapshot.acquire_v1', backendTarget,
+            operation: { kind: 'execution_run.snapshot.acquire_v1',
+              ...(backendTarget ? { backendTarget } : {}),
               ...(runnerAgentTarget ? { runnerAgentTarget } : {}) } }), context));
-        if (!response.ok || response.result.kind !== 'execution_run.snapshot' || !response.result.agent) {
+        if (!response.ok || response.result.kind !== 'execution_run.snapshot' || (backendTarget && !response.result.agent)) {
           throw new Error('Missing retained Agent snapshot');
         }
         return response.result;
       };
-      expect((await acquire(parentTarget)).agent?.binding).toEqual(retainedAgent);
+      const parentSnapshot = await acquire(parentTarget);
+      expect(parentSnapshot.agent?.binding).toEqual(retainedAgent);
       const engineTarget = target(CLAWPATCH_PLUGIN.manifest.id, 'clawpatch');
       const engineOnly = await acquire(engineTarget);
       expect(engineOnly.runnerAgent).toBeUndefined();
       const selected = await acquire(engineTarget,
         { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } });
       expect(selected.runnerAgent).toMatchObject({ backendTarget: parentTarget, binding: retainedAgent });
+      expect(selected.profiles).toContainEqual(expect.objectContaining({
+        pluginId: CLAWPATCH_PLUGIN.manifest.id, definition: expect.objectContaining({ id: 'review' }),
+      }));
+      expect(parentSnapshot.profiles).toEqual(selected.profiles);
+      expect(parentSnapshot.snapshotId).not.toBe(selected.snapshotId);
+      await snapshots.dispatch(AgentRuntimeDaemonServiceRequestV1Schema.parse({
+        v: 1, context: { token: 'A'.repeat(43), sessionId },
+        operation: { kind: 'execution_run.snapshot.release_v1', snapshotId: parentSnapshot.snapshotId },
+      }), context);
+      expect(snapshots.read(parentSnapshot.snapshotId, context)).toBeNull();
+      expect(snapshots.read(selected.snapshotId, context)?.projection).toEqual(selected);
+      // The daemon serves declarations and retains a lease. Only the Session
+      // host needs to construct the adapter registry to provision an Agent.
+      expect(resolveEngineRegistry).not.toHaveBeenCalled();
+      expect(buildProfileCatalog).toHaveBeenCalledTimes(1);
       const { binding, descriptor } = selected.agent!;
       expect(AgentSessionRunnerBindingV1Schema.safeParse(binding).success).toBe(false);
       const agentDeclaration = descriptor.agentDeclaration;
@@ -112,7 +133,19 @@ describe('runner execution-run snapshot SCM preparation', () => {
           });
         } finally { await host.dispose(); }
       } finally { await leaf.dispose(); }
+      runtime.registry.fencePluginConsumers?.([CLAWPATCH_PLUGIN.manifest.id]);
+      expect((await acquire(parentTarget)).profiles.some(({ pluginId }) => pluginId === CLAWPATCH_PLUGIN.manifest.id)).toBe(false);
+      expect(buildProfileCatalog).toHaveBeenCalledTimes(2);
+
+      await retireAdmittedPluginRuntimeRegistry({ controller: runtime.controller, registry: runtime.registry,
+        happyHomeDir: runtime.happyHomeDir });
+      expect(runtime.controller.isRuntimeRegistryCurrent(runtime.registry)).toBe(false);
+      expect((await acquire()).profiles).toEqual([]);
+      expect(buildProfileCatalog).toHaveBeenCalledTimes(3);
+      expect(resolveEngineRegistry).not.toHaveBeenCalled();
     } finally {
+      buildProfileCatalog.mockRestore();
+      resolveEngineRegistry.mockRestore();
       await snapshots.dispose();
       await runtime.dispose();
     }
@@ -154,7 +187,7 @@ describe('runner execution-run snapshot SCM preparation', () => {
       isCurrent: async () => true,
     };
     let modelAccountReads = 0;
-    const snapshots = createRunnerExecutionRunSnapshots({ machineId: 'machine-1', controller: runtime.controller,
+    const snapshots = createRunnerExecutionRunSnapshots({ controller: runtime.controller,
       withNativeModelAccount: async (_context, read) => { modelAccountReads += 1; return await read({ accountSettings: {} }); },
     });
     const dispatch = async (operation: unknown, snapshotId?: string) => AgentRuntimeDaemonServiceResponseV1Schema.parse(
@@ -222,7 +255,7 @@ describe('runner execution-run snapshot SCM preparation', () => {
   it('prepares commit-message evidence through the retained daemon registry without a runner singleton', async () => {
     const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-commit-runner-scm-' });
     const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
-    const snapshots = createRunnerExecutionRunSnapshots({ machineId: 'machine-1', controller: runtime.controller });
+    const snapshots = createRunnerExecutionRunSnapshots({ controller: runtime.controller });
     const retainedAgent = createAgentSessionRunnerFactoryBinding({ v: 1, pluginId: 'acme.agent', pluginVersion: '1.0.0',
       agentId: 'commit-agent', localAgentId: 'commit-agent', sourceCustody: {
         kind: 'managed', immutableGenerationId: `sha256:${'1'.repeat(64)}`, installSource: 'npm',
@@ -253,7 +286,7 @@ describe('runner execution-run snapshot SCM preparation', () => {
       const retained = snapshots.read(snapshotId, context);
       if (!retained) throw new Error('Snapshot not retained');
       const profileCatalog = createRunnerExecutionRunProfileCatalog({ snapshot: acquired.result,
-        sessionId: context.sessionId, engineRegistry: retained.snapshot.engineRegistry,
+        sessionId: context.sessionId, engineRegistry: await engineRegistryModule.resolveCliEngineRegistry({ runtimeRegistry: retained.snapshot.runtimeRegistry }),
         dispatch: async operation => {
           const response = await dispatch(operation, snapshotId);
           if (!response.ok) throw new Error('Commit evidence unavailable');
@@ -312,7 +345,7 @@ describe('runner execution-run snapshot SCM preparation', () => {
         });
       }` } }],
     });
-    const snapshots = createRunnerExecutionRunSnapshots({ machineId: 'machine-1', controller: runtime.controller });
+    const snapshots = createRunnerExecutionRunSnapshots({ controller: runtime.controller });
     const retainedAgent = createAgentSessionRunnerFactoryBinding({ v: 1, pluginId: 'acme.agent', pluginVersion: '1.0.0',
       agentId: 'review-agent', localAgentId: 'review-agent', sourceCustody: {
         kind: 'managed', immutableGenerationId: `sha256:${'1'.repeat(64)}`, installSource: 'npm',
@@ -338,7 +371,7 @@ describe('runner execution-run snapshot SCM preparation', () => {
       const retained = snapshots.read(snapshotId, context);
       if (!retained) throw new Error('Snapshot not retained');
       const profileCatalog = createRunnerExecutionRunProfileCatalog({ snapshot: acquired.result,
-        sessionId: context.sessionId, engineRegistry: retained.snapshot.engineRegistry,
+        sessionId: context.sessionId, engineRegistry: await engineRegistryModule.resolveCliEngineRegistry({ runtimeRegistry: retained.snapshot.runtimeRegistry }),
         dispatch: async operation => {
           const response = await dispatch(operation, snapshotId);
           if (!response.ok) throw new Error('Scope unavailable');

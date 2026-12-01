@@ -5508,6 +5508,13 @@ Incomplete hints, reconnects and frames received during a List read trigger
 catch-up. Finite recipients continue to observe their admitted content pages.
 Run Details still reads authorized structured results from the Run endpoint.
 
+For an attached Run, the Session host builds its executable engine adapter
+registry. The daemon snapshot service serves profile declarations from the
+current plugin registry and reuses their validated projection while source
+custody matches. It checks custody on every acquisition, including withdrawal
+inside a serving registry. Each Run still holds and releases its own registry
+lease and provider preparation.
+
 A retained provider-session handle proves which native session to resume, not that its state still exists. A definitive native resume rejection is classified by the Agent plugin; Codex's `thread/resume` application rejection for missing rollout state carries `AGENT_RESUME_PROVIDER_STATE_MISSING` through startup sanitization. The host resume owner records `execution_run_provider_state_missing`, and the lifecycle owner projects that retained Run as unavailable. Transient or unclassified failures remain indeterminate. Recovery never substitutes a fresh native thread for the requested identity.
 
 Execution Run Ensure requesting resume without coupled input refuses `recoverable_with_input` with `execution_run_input_required`. Detached Runs use `execution.run.send` with `sessionId=null`, `resume=true`, a fresh `localInputId` and a message. In 0.3 development, a failed Session-owned bounded Run instead accepts `session.message.send` with its exact Run recipient, a fresh `localId`, a message and `requestedAction: { v: 2, kind: 'recover_execution_run' }`. Ordinary input remains refused; missing native state and reused input identities retain the sender's typed refusals. `execution.run.send` remains detached-only.

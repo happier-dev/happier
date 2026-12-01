@@ -3,10 +3,13 @@ import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/b
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { acquireExecutionRunRuntimeSnapshot } from '@/rpc/handlers/executionRuns/acquireExecutionRunRuntimeSnapshot';
+import {
+  buildExecutionRunProfileCatalog, readRuntimeExecutionRunProfileContributions,
+} from '@/agent/executionRuns/profiles/intentRegistry';
+import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { resolveRunnerAgentSessionDescriptorForLease } from '@/daemon/spawn/prepareAgentRuntimeSessionBridge';
-import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
-import { RunnerExecutionRunSnapshotV1Schema } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
+import type { PluginReloadController, PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
+import { RunnerExecutionRunSnapshotV1Schema, type RunnerExecutionRunSnapshotV1 } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
 import type { AgentRuntimeDaemonServiceRoutes } from '@/daemon/controlServer';
 import type { TrackedSession } from '@/daemon/types';
 import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
@@ -26,7 +29,10 @@ import { readExecutionRunFactoryBinding } from '@/plugins/runtime/lifecycle/cont
 type Context = Parameters<AgentRuntimeDaemonServiceRoutes['dispatch']>[1];
 type Request = Parameters<AgentRuntimeDaemonServiceRoutes['dispatch']>[0];
 type Held = Readonly<{ context: Context;
-  snapshot: Awaited<ReturnType<typeof acquireExecutionRunRuntimeSnapshot>>;
+  snapshot: Readonly<{
+    runtimeRegistry: PluginRuntimeRegistryLease['registry'];
+    runtimeRegistryLease: PluginRuntimeRegistryLease;
+  }>;
   projection: ReturnType<typeof RunnerExecutionRunSnapshotV1Schema.parse>;
   backendTarget?: ExecutionRunProviderLaunchRequest['backendTarget'];
   provider: { resources: ReturnType<typeof createProviderLaunchResourceScope>; retired: boolean;
@@ -34,12 +40,30 @@ type Held = Readonly<{ context: Context;
 }>;
 
 /** Custody of the canonical producer's leases, never a second Run or catalog registry. */
-export function createRunnerExecutionRunSnapshots(input: Readonly<{ machineId: string; controller?: PluginReloadController;
+export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?: PluginReloadController;
   resolveProviderPreparation?(request: ExecutionRunProviderLaunchRequest, context: Context): Promise<RunnerExecutionRunProviderPreparation | null>;
   withNativeModelAccount?<T>(context: Context, read: (account: Pick<Parameters<typeof readNativeExecutionRunOfferedModel>[0],
     'accountSettings' | 'promptCredentials' | 'preflightDependencies'>) => Promise<T>): Promise<T>;
 }>) {
   const held = new Map<string, Held>();
+  const profileProjections = new WeakMap<PluginRuntimeRegistryLease['registry'], Readonly<{
+    contributions: ReturnType<typeof readRuntimeExecutionRunProfileContributions>;
+    profiles: RunnerExecutionRunSnapshotV1['profiles'];
+  }>>();
+  const readProfiles = (registry: PluginRuntimeRegistryLease['registry']) => {
+    // Source custody can be withdrawn before the published registry changes.
+    // Recheck it per acquisition and reuse only the admitted declarations.
+    const contributions = readRuntimeExecutionRunProfileContributions(registry);
+    const cached = profileProjections.get(registry);
+    if (cached && isDeepStrictEqual(cached.contributions, contributions)) return cached.profiles;
+    const catalog = buildExecutionRunProfileCatalog(contributions);
+    const profiles = [...catalog.profileDescriptorsById.values()].flatMap(profile =>
+      profile.pluginId && profile.sourceCustody
+        ? [{ pluginId: profile.pluginId, sourceCustody: profile.sourceCustody, definition: profile.definition }]
+        : []);
+    profileProjections.set(registry, { contributions, profiles });
+    return profiles;
+  };
   const unavailable = () => { throw new PluginError({ code: 'execution_run_contribution_snapshot_unavailable',
     message: 'Execution Run executable snapshot is unavailable' }); };
   const read = (snapshotId: string, context: Pick<Context, 'sessionId' | 'runner' | 'retainedAgent'>) => {
@@ -54,7 +78,7 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ machineId: s
     value.provider.retired = true;
     await value.provider.preparation?.catch(() => undefined);
     await value.provider.resources.release();
-    await value.snapshot.release();
+    await value.snapshot.runtimeRegistryLease.release();
     held.delete(snapshotId);
   };
   return Object.freeze({
@@ -64,8 +88,8 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ machineId: s
       if (operation.kind === 'execution_run.snapshot.acquire_v1') {
         if (!context.trackedSession || !await context.isCurrent()) return unavailable();
         context.signal?.throwIfAborted();
-        const snapshot = await acquireExecutionRunRuntimeSnapshot({ sessionId: context.sessionId,
-          machineId: input.machineId }, input.controller);
+        const runtimeRegistryLease = await acquireAuthoritativePluginRuntimeRegistryLease({ controller: input.controller });
+        const snapshot = { runtimeRegistry: runtimeRegistryLease.registry, runtimeRegistryLease };
         try {
           const backendId = operation.backendTarget?.backendId ?? null;
           const descriptor = backendId ? await resolveRunnerAgentSessionDescriptorForLease({
@@ -83,9 +107,7 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ machineId: s
           const projection = RunnerExecutionRunSnapshotV1Schema.parse({ kind: 'execution_run.snapshot', snapshotId: randomUUID(),
             ...(descriptor && binding ? { agent: { descriptor, binding } } : {}),
             ...(runnerDescriptor && runnerBinding ? { runnerAgent: { backendTarget: readBackendTargetRefV2(runnerTarget!), descriptor: runnerDescriptor, binding: runnerBinding } } : {}),
-            profiles: [...snapshot.profileCatalog.profileDescriptorsById.values()].flatMap(profile =>
-              profile.pluginId && profile.sourceCustody ? [{ pluginId: profile.pluginId,
-                sourceCustody: profile.sourceCustody, definition: profile.definition }] : []),
+            profiles: readProfiles(snapshot.runtimeRegistry),
           });
           context.signal?.throwIfAborted();
           if (!await context.isCurrent()) return unavailable();
@@ -94,7 +116,7 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ machineId: s
             provider: { resources: createProviderLaunchResourceScope(), retired: false } });
           return { ok: true as const, result: projection };
         } catch (error) {
-          await snapshot.release();
+          await runtimeRegistryLease.release();
           throw error;
         }
       }

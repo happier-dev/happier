@@ -3253,7 +3253,7 @@ export async function startDaemonSessionControlRuntime(
       runnerIdentity: object;
     }>,
   ) => Promise<void> = async () => {};
-  const runnerExecutionRunSnapshots = createRunnerExecutionRunSnapshots({ get machineId() { return params.machineId; },
+  const runnerExecutionRunSnapshots = createRunnerExecutionRunSnapshots({
     controller: pluginRuntimeController,
     withNativeModelAccount: async (context, read) => {
       return await withSessionAccountContext(context.sessionId, async (requester) => {
