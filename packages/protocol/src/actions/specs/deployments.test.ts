@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps } from '../actionExecutor.js';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, listActionSpecsForSurface, resolveActionExecutionPlacementForInput } from '../actionSpecs.js';
 import { resolveActionApprovalRouting } from '../actionApprovalPolicy.js';
-import { projectApprovalRequestForPublicRead } from '../actionApprovalPresentation.js';
+import { describeApprovalActionFields, projectApprovalRequestForPublicRead } from '../actionApprovalPresentation.js';
 import { bindHomeDomainHttpRequestV1 } from '../homeDomainHttpBinding.js';
 import { createDeploymentApprovalScopeResolverV1 } from '../../deployments/deploymentApprovalScopeV1.js';
 import { DeploymentEnvironmentCreateInputV1Schema, DeploymentTemplateInstantiateInputV1Schema, type DeploymentTemplateInstantiateResultV1 } from '../../deployments/deploymentActionsV1.js';
@@ -74,6 +74,38 @@ describe('Deployment Action front door', () => {
     expect(spec.sideEffectClass).toBe('write');
     expect(spec.executionPlacement).toBe('machine');
     expect(spec.inputSchema.safeParse({ ...input, intent: 'save' }).success).toBe(false);
+  });
+  it('R17-BACKUP-APPROVAL-FACTS: emits a named Saved Secret reference for backupBindings while keeping backup configure summary', () => {
+    const savedSecretRef = formatSharedSavedSecretRefV1('backup-repo-pass');
+    const actionArgs = {
+      serverId: 'home',
+      environmentId: 'environment',
+      expectedRevision: 1,
+      intent: 'test',
+      configuration: {
+        engine: 'restic',
+        destination: { kind: 'localPath', path: '/srv/backups' },
+        sources: { databases: true, volumes: [] },
+      },
+      backupBindings: [{
+        purpose: 'backupDestination',
+        configKey: 'destination',
+        role: 'repositoryPassword',
+        source: { kind: 'secret', ref: savedSecretRef, resourceRevision: 1 },
+      }],
+    };
+    const spec = getActionSpec('deployments.backups.configure');
+    expect(spec.approvalPresentation?.summary?.(actionArgs))
+      .toBe('Checks that the backup destination can be reached. Nothing is saved.');
+    const presentation = describeApprovalActionFields({ actionId: 'deployments.backups.configure', actionArgs });
+    const bindingsRow = presentation.rows.find(row => row.kind === 'value' && row.path === 'backupBindings');
+    expect(bindingsRow).toBeDefined();
+    expect(bindingsRow?.technical).not.toBe(true);
+    expect(bindingsRow?.kind === 'value' ? bindingsRow.entries : []).toContainEqual(
+      expect.objectContaining({ reference: { kind: 'savedSecret', id: savedSecretRef } }),
+    );
+    const configRow = presentation.rows.find(row => row.kind === 'value' && row.path === 'configuration');
+    expect(configRow?.technical).toBe(true);
   });
   it('admits the destination write/read/delete probe as a mutation', () => {
     // Plan 45 §3.4: the exact owned probe writes and removes its own test snapshot.

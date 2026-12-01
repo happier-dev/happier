@@ -16,7 +16,7 @@ import { readPluginInstallApprovalChange, readPluginInstallSourceName } from './
 import { useApprovalReferenceReading, type ApprovalReferenceReading } from './approvalReferenceReading';
 import { useIncomingDiscussionApprovalNames } from './useIncomingDiscussionApprovalNames';
 import type { ActionApprovalPresentationInput } from './actionApprovalPresentation';
-import { describeDeploymentReviewDecision, readDeploymentReviewApproval, useDeploymentEnvironmentDecision,
+import { describeDeploymentBackupConfigureDecision, describeDeploymentReviewDecision, readDeploymentReviewApproval, useDeploymentEnvironmentDecision,
     useDeploymentRemovalProjectName } from './DeploymentReviewApprovalFacts';
 
 export type ApprovalRequestTitleInput = Pick<ActionApprovalPresentationInput, 'execution' | 'executionOriginV1' | 'incomingDiscussionNames'> & Readonly<{
@@ -96,7 +96,8 @@ export function resolveApprovalRequestTitle(
   // A deploy, Create or Delete leads with the decision its host reviewed ("Create orders-api on Railway"), never the
   // Action's name: the page, its Inbox row and its retained tab read it from here.
   const reviewedDecision = describeDeploymentReviewDecision(readDeploymentReviewApproval({ preview: input.preview }), actionId || null, null,
-    input.removalProjectName ?? null);
+    input.removalProjectName ?? null)
+    ?? describeDeploymentBackupConfigureDecision(actionId || null, input.actionArgs);
   // An Environment update or a preview Create says what it does to the named Project and Environment once read
   // ("Turn on previews for field-guide-site Production"), never "Update deployment environment".
   const environmentUpdateTitle = reviewedDecision ? null : input.environmentDecision ?? null;

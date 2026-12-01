@@ -16,7 +16,7 @@ import { readPromptDocUpdateApproval } from './promptDocApprovalModel';
 import { readCapabilityEnableApproval } from '@/components/sessions/capabilities/capabilityEnableApprovalModel';
 import { readApprovalFileSource } from './approvalFileSource';
 import { readApprovalAutomaticChecksDecision } from './approvalAutomaticChecksDecision';
-import { readDeploymentReviewApproval } from './DeploymentReviewApprovalFacts';
+import { describeDeploymentBackupConfigureDecision, readDeploymentReviewApproval } from './DeploymentReviewApprovalFacts';
 import { readActionApprovalConfirmLabel } from './actionApprovalPresentation';
 import { readPluginInstallApprovalChange } from './pluginInstallApprovalFacts';
 import { DocEditProposeResolvedInputV1Schema, type DocEditProposeResolvedInputV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
@@ -132,6 +132,8 @@ export function readActionApprovalReview(request: ApprovalRequest, retainedOpera
         visualPreview, simple, workspaceFileSource: readApprovalFileSource(request),
         approveVerb: petImport ? t('settingsPets.store.add')
             : spec?.id === 'plugins.install' && readPluginInstallApprovalChange(request.preview) === 'update'
-            ? t('common.update') : spec ? readActionApprovalConfirmLabel(spec.id) : null,
+            ? t('common.update')
+            : describeDeploymentBackupConfigureDecision(request.actionId, request.actionArgs)?.approve
+            ?? (spec ? readActionApprovalConfirmLabel(spec.id) : null),
         irreversible: spec?.irreversible === true };
 }

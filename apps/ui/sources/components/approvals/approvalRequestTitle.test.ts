@@ -4,7 +4,10 @@ import { createPluginInstallationReviewFixture } from '@happier-dev/protocol/tes
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectApprovalReviewInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
+import { t } from '@/text';
+import { readActionApprovalSubject } from './actionApprovalPresentation';
 import { readActionApprovalReview } from './actionApprovalReview';
 import { resolveApprovalRequestTitle } from './approvalRequestTitle';
 
@@ -130,5 +133,42 @@ describe('resolveApprovalRequestTitle', () => {
         const named = resolveApprovalRequestTitle({ storedTitle: null, actionId: 'session.title.set', actionArgs,
             subject: 'Billing cleanup' });
         expect(named.title).toContain('Billing cleanup');
+    });
+
+    it('R17-BACKUP-APPROVAL-FACTS: titles backup configure test/save/init approvals and resolves their approve verb & Saved Secret subject', () => {
+        const savedSecretRef = formatSharedSavedSecretRefV1('backup-repo-pass');
+        const makeRequest = (intent: 'test' | 'initializeAndSave' | 'save') => ApprovalRequestV2Schema.parse({
+            v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'cli' },
+            actionId: 'deployments.backups.configure',
+            actionArgs: {
+                serverId: 'home', environmentId: 'env-1', expectedRevision: 1, intent,
+                configuration: { engine: 'restic', destination: { kind: 'localPath', path: '/srv/backups' },
+                    sources: { databases: true, volumes: [] } },
+                backupBindings: [{ purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword',
+                    source: { kind: 'secret', ref: savedSecretRef, resourceRevision: 1 } }],
+            },
+            summary: 'Configure deployment backups',
+            executionOriginV1: { v: 1, authority: 'present_user', caller: { kind: 'host' }, requestId: `backup-${intent}`,
+                surface: 'ui', serverId: 'home', actionId: 'deployments.backups.configure' },
+        });
+        const testReq = makeRequest('test');
+        expect(resolveApprovalRequestTitle({ storedTitle: testReq.summary, actionId: testReq.actionId, actionArgs: testReq.actionArgs }).title)
+            .toBe(t('projects.deployments.review.decisionBackupTest'));
+        expect(readActionApprovalReview(testReq).approveVerb)
+            .toBe(t('projects.deployments.review.approveBackupTest'));
+        expect(readActionApprovalSubject({ actionId: testReq.actionId, actionArgs: testReq.actionArgs }))
+            .toEqual({ kind: 'savedSecret', id: savedSecretRef });
+
+        const initReq = makeRequest('initializeAndSave');
+        expect(resolveApprovalRequestTitle({ storedTitle: initReq.summary, actionId: initReq.actionId, actionArgs: initReq.actionArgs }).title)
+            .toBe(t('projects.deployments.review.decisionBackupInitialize'));
+        expect(readActionApprovalReview(initReq).approveVerb)
+            .toBe(t('projects.deployments.review.approveBackupInitialize'));
+
+        const saveReq = makeRequest('save');
+        expect(resolveApprovalRequestTitle({ storedTitle: saveReq.summary, actionId: saveReq.actionId, actionArgs: saveReq.actionArgs }).title)
+            .toBe(t('projects.deployments.review.decisionBackupSave'));
+        expect(readActionApprovalReview(saveReq).approveVerb)
+            .toBe(t('projects.deployments.review.approveBackupSave'));
     });
 });

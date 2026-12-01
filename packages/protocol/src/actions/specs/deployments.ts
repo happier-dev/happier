@@ -52,7 +52,12 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       return parsed.success && 'mode' in parsed.data && parsed.data.mode === 'preview';
     } : undefined;
   const secretPath = id === deploymentActionIds.DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 ? 'set.[].source.ref'
-    : id === deploymentActionIds.DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 ? 'bindings.[].source.ref' : null;
+    : id === deploymentActionIds.DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 ? 'bindings.[].source.ref'
+    : backupConfigure ? 'backupBindings.[].source.ref' : null;
+  const secretReferenceForField = secretPath
+    ? (path: string, value: unknown) => path === secretPath
+      ? readApprovalSavedSecretReference('', undefined, value, { hostType: 'savedSecretReference' }) : undefined
+    : undefined;
   const inputHints = telemetrySet ? { description: 'Configure the Environment collector. Changes apply on redeploy. Moving or turning off deletes telemetry stored on the previous collector; confirmDelete acknowledges that deletion. Omit collector to use the Project default or runtime Machine.', fields: [
       { path: 'serverId', title: 'Home', widget: 'text', required: true },
       { path: 'environmentId', title: 'Environment', widget: 'text', required: true },
@@ -76,6 +81,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       { path: 'intent', title: 'Backup setup action', widget: 'select', required: true,
         options: DEPLOYMENT_BACKUP_CONFIGURE_INTENT_OPTIONS_V1 },
       { path: 'configuration', title: 'Destination and included sources', widget: 'json' },
+      { path: 'backupBindings', title: 'Backup credential bindings', widget: 'json' },
     ] } as const : backup ? { fields: [
       { path: 'serverId', title: 'Home', widget: 'text', required: true },
       { path: 'environmentId', title: 'Environment', widget: 'text', required: true },
@@ -407,18 +413,19 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
           : intent === 'markNotNeeded' ? 'Records that this Environment has nothing to back up.'
           : 'Saves where this Environment’s backups go.';
       },
-      // The press's own title says which setup action it is; the chosen defaults and credential bindings are the
-      // configuration's plumbing (plugin ids, roles, saved-secret refs), never the decision (R15-D3).
+      // The press's own title says which setup action it is; the chosen defaults and configuration plumbing
+      // stay under Technical details, while backupBindings stays visible so its Saved Secret names render.
       technicalInputPaths: ['serverId', 'environmentId', 'expectedRevision', 'intent', 'configuration', 'explicit',
-        'backupBindings', 'destinationSetup'] } } : {}),
+        'destinationSetup'],
+      ...(secretReferenceForField ? { referenceForField: secretReferenceForField } : {}),
+    } } : {}),
     inputHints,
     ...(isDeploymentTargetLinkActionIdV1(id) || backupConfigure || backup && !isDeploymentBackupReadActionIdV1(id) || id === deploymentActionIds.DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_DOMAINS_REMOVE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_ROLLBACK_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_RESTART_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_PROMOTE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_TEARDOWN_ACTION_ID_V1 ? {
       operation: { version: 1, visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' } },
     } : {}),
     // Review describes the stored ref string; the interactive picker selects a ref/revision pair.
-    ...(secretPath ? { approvalPresentation: {
-      referenceForField: (path: string, value: unknown) => path === secretPath
-        ? readApprovalSavedSecretReference('', undefined, value, { hostType: 'savedSecretReference' }) : undefined,
+    ...(secretReferenceForField && !backupConfigure ? { approvalPresentation: {
+      referenceForField: secretReferenceForField,
     } } : {}),
   } as const satisfies DeploymentActionSpec<TId>;
 }
