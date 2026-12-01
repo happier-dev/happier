@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { fileURLToPath } from 'node:url';
 import { PLUGIN_UI_PACKAGED_RESOURCES_DIRECTORY } from '../../../packages/cli-common/packageBuildOutputTargets.mjs';
 import {
-  projectBundledPluginUiDeclaration, projectBundledPluginUiExternalOperationDeclaration, projectBundledPluginUiFirstPaintDeclaration,
+  projectBundledPluginUiDeclaration, projectBundledPluginUiExternalOperationDeclarations, projectBundledPluginUiFirstPaintDeclaration,
 } from '../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
 import { PLUGIN_PACKAGE_PREFIX, pluginPackageNameToPackageId, readBundledPluginPackageNames } from '../../cli/scripts/build-owned/bundledPluginMembership.ts';
 import { readBundledPluginUiDeclarationSource, renderBundledPluginUiDeclarationSource } from './bundledPluginUiDeclarationSource.mjs';
@@ -598,7 +598,7 @@ async function renderBundledPluginUiArtifactInventory(sources, declarations, pac
   lines.push(`// BUNDLED_PLUGIN_UI_ARTIFACT_ROOTS = ${JSON.stringify(artifactRoots)};`, '');
   const assetSymbolBySpecifier = new Map();
   for (const files of [...sources.map(source => source.files), packagedResources,
-    [...targetedDeclarationPaths.values()].map(({ path }) => ({ specifier: path }))]) {
+    [...targetedDeclarationPaths.values()].flatMap(rows => rows.map(({ path }) => ({ specifier: path })))]) {
     for (const file of files) {
       const specifier = file.specifier;
       if (assetSymbolBySpecifier.has(specifier)) continue;
@@ -622,9 +622,12 @@ async function renderBundledPluginUiArtifactInventory(sources, declarations, pac
     "/** @type {ReadonlyArray<import('./bundledPluginUiArtifactInventory').PluginHostBundledUiDeclaration>} */",
     'export const BUNDLED_PLUGIN_UI_APP_DECLARATIONS = Object.freeze([',
     ...[...declarationSymbolByPluginId].map(([pluginId, symbol]) => {
-      const targeted = targetedDeclarationPaths.get(pluginId);
+      const targeted = targetedDeclarationPaths.get(pluginId) ?? [];
       const declarationAsset = symbol.replace('DECLARATION_', 'DECLARATION_ASSET_');
-      const targetedLoader = targeted ? `, loadTargetedDeclarations: Object.freeze({ ${JSON.stringify(targeted.targetPluginId)}: () => readBundledPluginUiTargetedDeclarationAsset(${assetSymbolBySpecifier.get(targeted.path)}) })` : '';
+      const targetedLoaders = targeted.map(({ targetPluginId, path }) =>
+        `${JSON.stringify(targetPluginId)}: () => readBundledPluginUiTargetedDeclarationAsset(${assetSymbolBySpecifier.get(path)})`);
+      const targetedLoader = targetedLoaders.length > 0
+        ? `, loadTargetedDeclarations: Object.freeze({ ${targetedLoaders.join(', ')} })` : '';
       return `  Object.freeze({ ...${symbol}, loadDeclaration: () => readBundledPluginUiDeclarationAsset(${declarationAsset})${targetedLoader} }),`;
     }),
     ']);',
@@ -802,11 +805,12 @@ export async function generateBundledPluginUiArtifacts({
   for (const declaration of collected.declarations) {
     declarationPaths.set(declaration.pluginId, await publishDeclarationAsset('declaration.json.bundle',
       Buffer.from(renderBundledPluginUiDeclarationSource(declaration))));
-    const targeted = projectBundledPluginUiExternalOperationDeclaration(declaration);
-    if (targeted) {
+    const targetedPaths = [];
+    for (const targeted of projectBundledPluginUiExternalOperationDeclarations(declaration)) {
       const path = await publishDeclarationAsset('targeted-declaration.json.bundle', Buffer.from(JSON.stringify(targeted.manifest)));
-      targetedDeclarationPaths.set(declaration.pluginId, { targetPluginId: targeted.targetPluginId, path });
+      targetedPaths.push({ targetPluginId: targeted.targetPluginId, path });
     }
+    targetedDeclarationPaths.set(declaration.pluginId, targetedPaths);
   }
   const output = await renderBundledPluginUiArtifactInventory(sources, collected.declarations, collected.packagedResources, declarationPaths,
     targetedDeclarationPaths, collected.compilerRoots) + renderBundledPluginBrandMarks(brands.marks);

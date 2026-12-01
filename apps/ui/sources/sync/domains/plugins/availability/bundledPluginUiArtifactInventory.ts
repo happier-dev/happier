@@ -35,7 +35,7 @@ export type PluginHostBundledUiDeclaration = Readonly<{
     presentationManifest?: PluginPortableReleaseManifestV1;
     /** Exact build-owned declaration, acquired only for this plugin's demand. */
     loadDeclaration?: () => Promise<PluginHostBundledUiDeclaration>;
-    /** Exact declarations consumed by an external target with no supplied renderer. */
+    /** Exact declarations consumed by each operation-only external target. */
     loadTargetedDeclarations?: Readonly<Record<string, () => Promise<TargetedContributionManifestDeclaration['manifest']>>>;
     /** Declaration suppliers needed when this plugin's contribution points are opened. */
     targetedPluginIds?: readonly string[];

@@ -277,7 +277,7 @@ test('declaration data stays outside Metro JavaScript as schema fields grow', as
   } finally { await rm(fixture.repoRoot, { recursive: true, force: true }); }
 });
 
-test('an external operation target loads only its bundled contribution and Actions', async () => {
+test('each external operation target loads only its bundled contribution and Actions', async () => {
   const fixture = await createFixture();
   try {
     await addSecondPlugin(fixture.repoRoot);
@@ -292,6 +292,9 @@ test('an external operation target loads only its bundled contribution and Actio
     manifest.contributes.targetedPluginContributions = [{
       id: 'completion', target: { pluginId: 'happier.second', pointId: 'completions' },
       protocol: { id: 'acme.second/completions', version: 1 }, operations: { complete: 'complete' },
+    }, {
+      id: 'external-other', target: { pluginId: 'happier.other', pointId: 'completions' },
+      protocol: { id: 'acme.other/completions', version: 1 }, operations: { complete: 'complete' },
     }];
     await writeFile(manifestPath, JSON.stringify(manifest));
     const generated = await generateBundledPluginUiArtifacts({ repoRoot: fixture.repoRoot, mode: 'write' });
@@ -302,13 +305,15 @@ test('an external operation target loads only its bundled contribution and Actio
     const full = (await supplier.loadDeclaration()).normalizedManifest;
     assert.deepEqual(JSON.parse(JSON.stringify(selected)), { id: full.id, contributes: {
       actions: [full.contributes.actions.find(row => row.id === 'complete')],
-      targetedPluginContributions: full.contributes.targetedPluginContributions,
+      targetedPluginContributions: full.contributes.targetedPluginContributions.filter(row => row.target.pluginId === 'happier.second'),
       pluginContributionPoints: [], ui: { renderers: [] },
     } });
     const retainedPaths = resolveBundledPluginUiArtifactsInputPaths(generated.outputPath);
     const scopedPaths = retainedPaths.filter(path => path.endsWith('/targeted-declaration.json.bundle'));
-    assert.equal(scopedPaths.length, 1);
-    assert.ok((await readFile(scopedPaths[0])).length < 2000);
+    assert.equal(scopedPaths.length, 2);
+    for (const path of scopedPaths) assert.ok((await readFile(path)).length < 2000);
+    const other = await supplier.loadTargetedDeclarations['happier.other']();
+    assert.deepEqual(Array.from(other.contributes.targetedPluginContributions, row => row.id), ['external-other']);
     assert.ok((await readFile(retainedPaths.find(path => path.endsWith('/declaration.json.bundle')
       && JSON.parse(fs.readFileSync(path, 'utf8')).pluginId === 'happier.fixture'))).length > 100000);
     manifest.contributes.actions[1].inputSchema.description += 'still outside the target';
@@ -325,7 +330,8 @@ test('an external operation target loads only its bundled contribution and Actio
     const withSurfaceInventory = readEmittedPluginUiInventory(await readFile(withSurface.outputPath, 'utf8'));
     const surfaceSupplier = withSurfaceInventory.BUNDLED_PLUGIN_UI_APP_DECLARATIONS.find(row => row.pluginId === supplier.pluginId);
     assert.equal(surfaceSupplier.loadTargetedDeclarations?.['happier.second'], undefined);
-    assert.deepEqual(Array.from(surfaceSupplier.targetedPluginIds), ['happier.second']);
+    assert.equal(typeof surfaceSupplier.loadTargetedDeclarations['happier.other'], 'function');
+    assert.deepEqual(Array.from(surfaceSupplier.targetedPluginIds), ['happier.other', 'happier.second']);
   } finally {
     await rm(fixture.repoRoot, { recursive: true, force: true });
   }

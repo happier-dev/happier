@@ -35,21 +35,32 @@ export async function projectBundledPluginUiDeclaration({ packageName, packageVe
   };
 }
 
-/** A read of a foreign target needs only the bound Actions when this source
- * cannot mount a renderer or supply another foreign target's children. */
-export function projectBundledPluginUiExternalOperationDeclaration({ normalizedManifest }) {
+/** Each operation-only foreign target needs only its bindings and bound Actions. */
+export function projectBundledPluginUiExternalOperationDeclarations({ normalizedManifest }) {
   const { id, contributes } = normalizedManifest;
-  const external = (contributes.targetedPluginContributions ?? []).filter(row => row.target.pluginId !== id);
-  const targetPluginId = external[0]?.target.pluginId;
-  if (!targetPluginId || external.some(row => row.target.pluginId !== targetPluginId
-    || Object.keys(row.surfaces ?? {}).length > 0)) return null;
-  const actionIds = new Set(external.flatMap(row => Object.values(row.operations)));
-  return { targetPluginId, manifest: { id, contributes: {
-    actions: (contributes.actions ?? []).filter(action => actionIds.has(action.id)),
-    targetedPluginContributions: external,
-    pluginContributionPoints: [],
-    ui: { renderers: [] },
-  } } };
+  const contributionsByTarget = new Map();
+  for (const contribution of contributes.targetedPluginContributions) {
+    const targetPluginId = contribution.target.pluginId;
+    if (targetPluginId === id) continue;
+    let rows = contributionsByTarget.get(targetPluginId);
+    if (!rows) {
+      rows = [];
+      contributionsByTarget.set(targetPluginId, rows);
+    }
+    rows.push(contribution);
+  }
+  const declarations = [];
+  for (const [targetPluginId, rows] of contributionsByTarget) {
+    if (rows.some(row => Object.keys(row.surfaces ?? {}).length > 0)) continue;
+    const actionIds = new Set(rows.flatMap(row => Object.values(row.operations)));
+    declarations.push({ targetPluginId, manifest: { id, contributes: {
+      actions: contributes.actions.filter(action => actionIds.has(action.id)),
+      targetedPluginContributions: rows,
+      pluginContributionPoints: [],
+      ui: { renderers: [] },
+    } } });
+  }
+  return declarations;
 }
 
 /** Discovery is a projection of the admitted declaration, never an executable manifest. */
