@@ -174,9 +174,25 @@ export async function getProviderAccountUsageQuota(credentials: AuthCredentials,
     const transportOptions = { ...inputOptions, request: inputOptions.request ?? createServerFetchForActiveServer(inputOptions.expectedActiveServer) };
     const request = ConnectedServiceQuotaGetInputV1Schema.parse(input);
     const addressed = inputOptions.addressedReads?.get(createCanonicalJsonSigningInput(request.source));
+    const readRecord = (recordId: ProviderAccountUsageRecordId) => {
+        const record = requestProviderAccountUsageRead(credentials, providerAccountUsageRecordPath(recordId), transportOptions);
+        const history = request.history;
+        const historyPage = history && !request.projection && !inputOptions.readAllHistory
+            ? requestProviderAccountUsageHistoryPage(credentials, { recordId, history }, transportOptions) : undefined;
+        const summaryQuery = request.projection ? !inputOptions.dayChange ? {
+            recordId, includeCoverage: true, ...(inputOptions.historyView === 'daily' ? {} : { range: request.projection.range }),
+        } : undefined : history ? { recordId, range: history.range } : undefined;
+        const summaryBody = summaryQuery && requestProviderAccountUsageDaySummaryBody(credentials, summaryQuery, transportOptions);
+        // Keep early transport failures settled while record identity and Account mode are admitted.
+        void historyPage?.catch(() => {});
+        void summaryBody?.catch(() => {});
+        const readSummaries = summaryQuery && summaryBody ? async (options: ProviderAccountUsageQuotaReadOptions) =>
+            openProviderAccountUsageDaySummaries(summaryQuery, options, await summaryBody) : undefined;
+        return { record, historyPage, readSummaries };
+    };
     // Address resolution and encrypted-byte acquisition need the captured
     // Account, not its mode. Opening still waits for the authoritative mode.
-    const [{ resolution, recordRead, retainedCurrent, publication }, accountMode] = await Promise.all([(async () => {
+    const [{ resolution, recordRead, retainedCurrent, publication, reads }, accountMode] = await Promise.all([(async () => {
         const day = inputOptions.dayChange;
         const prior = day && inputOptions.projectionDocuments?.get(day.recordId)?.daily;
         let publication: AdmittedDayPublication | undefined;
@@ -188,7 +204,7 @@ export async function getProviderAccountUsageQuota(credentials: AuthCredentials,
             const materialBytes = material?.type === 'legacy' ? material.secret : material?.machineKey;
             if (hasUsageProjectionCustody(prior, { ...transportOptions, accountMode: mode, material }, resolveAuthCredentialsScopeKey(credentials), materialBytes)) {
                 if (day.publication.kind === 'summary') {
-                    return { resolution: null, recordRead: null, retainedCurrent: prior.current, publication: { kind: 'summary' as const, prior } };
+                    return { resolution: null, recordRead: null, retainedCurrent: prior.current, publication: { kind: 'summary' as const, prior }, reads: undefined };
                 }
                 if (day.history && !prior.missingDays.some(missing => missing.dayStartAtMs === day.dayStartAtMs)) publication = { kind: 'observation', prior };
             }
@@ -196,18 +212,20 @@ export async function getProviderAccountUsageQuota(credentials: AuthCredentials,
         if (addressed) {
             const recordId = addressed;
             const resolution = { recordId };
-            const read = await requestProviderAccountUsageRead(credentials, providerAccountUsageRecordPath(recordId), transportOptions);
+            const reads = readRecord(recordId);
+            const read = await reads.record;
             const record = read ? QualifiedProviderAccountUsageRecordResponseV4Schema.parse(read.json) : null;
             if (record && !record.sources.some(source => sameStrictJsonValue(source, request.source))) {
                 throw new ProviderAccountUsageReadErrorV1('provider_account_usage_identity_mismatch');
             }
             const recordRead = record && read ? { json: record, etag: read.etag } : null;
-            return { resolution, recordRead, retainedCurrent: null, publication: recordId === day?.recordId ? publication : undefined };
+            return { resolution, recordRead, retainedCurrent: null, publication: recordId === day?.recordId ? publication : undefined, reads };
         }
         const sourceJson = (await requestProviderAccountUsageRead(credentials, `/v4/connect/qualified/provider-account-usage/sources/resolve?${new URLSearchParams({ source: encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedServiceUsageSourceResolveV4Schema, request.source) }).toString()}`, transportOptions))?.json ?? null;
         const resolution = sourceJson === null ? null : QualifiedConnectedServiceUsageSourceResolutionV4Schema.parse(sourceJson);
-        const recordRead = resolution ? await requestProviderAccountUsageRead(credentials, providerAccountUsageRecordPath(resolution.recordId), transportOptions) : null;
-        return { resolution, recordRead, retainedCurrent: null, publication: resolution?.recordId === day?.recordId ? publication : undefined };
+        const reads = resolution ? readRecord(resolution.recordId) : undefined;
+        const recordRead = reads ? await reads.record : null;
+        return { resolution, recordRead, retainedCurrent: null, publication: resolution?.recordId === day?.recordId ? publication : undefined, reads };
     })(), inputOptions.accountMode]);
     // Addressed reads belong to the mounted Usage Resource. Its independent
     // catalog subscription supplies current entered prices during composition.
@@ -227,9 +245,10 @@ export async function getProviderAccountUsageQuota(credentials: AuthCredentials,
         throw new ProviderAccountUsageReadErrorV1('provider_account_usage_identity_mismatch');
     }
     const projectedRecordId = resolution?.recordId ?? retainedCurrent?.recordId;
+    const readSummaries = reads?.readSummaries;
     if (request.projection && projectedRecordId) return await readProviderAccountUsageProjectedQuota(credentials, request, {
         ...options, material,
-    }, projectedRecordId, current, recordJson, publication);
+    }, projectedRecordId, current, recordJson, publication, readSummaries);
     const historyRequest = request.history;
     if (options.readAllHistory && historyRequest && resolution) {
         let history: ConnectedServiceQuotaGetResultV1['history'];
@@ -258,8 +277,7 @@ export async function getProviderAccountUsageQuota(credentials: AuthCredentials,
             current = projectProviderAccountUsageEnteredPriceV1(initialCurrent, enteredMonthlyPrice);
             publish();
         }) : Promise.resolve();
-        const summaries = requestProviderAccountUsageDaySummaries(credentials, { recordId: resolution.recordId, range: historyRequest.range },
-            { ...options, material }).then(value => {
+        const summaries = readSummaries!({ ...options, material }).then(value => {
             if (!active) return;
             daySummaries = value?.summaries ?? []; publish();
         });
@@ -279,10 +297,7 @@ export async function getProviderAccountUsageQuota(credentials: AuthCredentials,
             return project();
         } finally { active = false; }
     }
-    const [page, daySummaries] = request.history && resolution ? await Promise.all([
-        requestProviderAccountUsageHistoryPage(credentials, { recordId: resolution.recordId, history: request.history }, options),
-        requestProviderAccountUsageDaySummaries(credentials, { recordId: resolution.recordId, range: request.history.range }, { ...options, material }),
-    ]) : [null, undefined] as const;
+    const [page, daySummaries] = await Promise.all([reads?.historyPage ?? null, readSummaries?.({ ...options, material })]);
     if (request.history && resolution && !page) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');
     const { nowMs, waitingWork } = options.includePendingWork === false
         ? { nowMs: options.nowMs ?? Date.now(), waitingWork: undefined }
@@ -299,7 +314,7 @@ export async function getProviderAccountUsageQuota(credentials: AuthCredentials,
 /** The B owner materializes exact accepted observations once; Plans never carries raw history trees. */
 async function readProviderAccountUsageProjectedQuota(credentials: AuthCredentials, request: ConnectedServiceQuotaGetInputV1,
     options: ProviderAccountUsageQuotaReadOptions, recordId: string, initialCurrent: ProviderAccountUsageSnapshotV1 | null, recordJson: unknown,
-    publication?: AdmittedDayPublication): Promise<ConnectedServiceQuotaGetResultV1> {
+    publication?: AdmittedDayPublication, readSummaries?: (options: ProviderAccountUsageQuotaReadOptions) => ReturnType<typeof requestProviderAccountUsageDaySummaries>): Promise<ConnectedServiceQuotaGetResultV1> {
     const displayDemand = request.projection!;
     const daily = options.historyView === 'daily';
     const exactDemand = daily ? options.exactHistoryRange ? { ...displayDemand, range: options.exactHistoryRange } : null : displayDemand;
@@ -449,7 +464,7 @@ async function readProviderAccountUsageProjectedQuota(credentials: AuthCredentia
         // The stored day did not change. Fold the newly admitted exact suffix over its retained facts for this view.
         return { missingDays: [], coverage: new Map<number, DayHistoryEvidence>(), summaries: [buildProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: summaryDate.startAtMs,
             previous, precedingSnapshot, snapshots: deltaEntries.map(entry => entry.snapshot) })] };
-    })() : requestProviderAccountUsageDaySummaries(credentials, { recordId,
+    })() : readSummaries?.(options) ?? requestProviderAccountUsageDaySummaries(credentials, { recordId,
         // Clock evidence covers all admitted days, independently of the display range.
         includeCoverage: true, ...(summaryDate ? { range: summaryDate } : daily ? {} : { range: displayDemand.range }) }, options))
         .then(value => {
@@ -1006,15 +1021,24 @@ async function drainProviderAccountUsageHistory(credentials: AuthCredentials,
     } while (true);
 }
 
-async function requestProviderAccountUsageHistoryPage(credentials: AuthCredentials, query: ReturnType<typeof QualifiedProviderAccountUsageHistoryRequestV4Schema.parse>, options: ProviderAccountUsageQuotaReadOptions, fresh = false) {
+async function requestProviderAccountUsageHistoryPage(credentials: AuthCredentials, query: ReturnType<typeof QualifiedProviderAccountUsageHistoryRequestV4Schema.parse>, options: UsageReadTransportOptions, fresh = false) {
     const read = await requestProviderAccountUsageRead(credentials, `/v4/connect/qualified/provider-account-usage/history?${new URLSearchParams({ query: encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedProviderAccountUsageHistoryRequestV4Schema, query) }).toString()}`, options, fresh);
     return read === null ? null : QualifiedProviderAccountUsageHistoryResponseV4Schema.parse(read.json);
 }
 
 async function requestProviderAccountUsageDaySummaries(credentials: AuthCredentials,
     query: ReturnType<typeof ProviderAccountUsageDaySummaryReadV1Schema.parse>, options: ProviderAccountUsageQuotaReadOptions) {
-    const read = await requestProviderAccountUsageRead(credentials, `/v4/connect/qualified/provider-account-usage/day-summaries?${new URLSearchParams({ query:
+    return await openProviderAccountUsageDaySummaries(query, options, await requestProviderAccountUsageDaySummaryBody(credentials, query, options));
+}
+
+function requestProviderAccountUsageDaySummaryBody(credentials: AuthCredentials,
+    query: ReturnType<typeof ProviderAccountUsageDaySummaryReadV1Schema.parse>, options: UsageReadTransportOptions) {
+    return requestProviderAccountUsageRead(credentials, `/v4/connect/qualified/provider-account-usage/day-summaries?${new URLSearchParams({ query:
         encodeQualifiedConnectedAccountV4StructuredQueryValue(ProviderAccountUsageDaySummaryReadV1Schema, query) }).toString()}`, options);
+}
+
+async function openProviderAccountUsageDaySummaries(query: ReturnType<typeof ProviderAccountUsageDaySummaryReadV1Schema.parse>,
+    options: ProviderAccountUsageQuotaReadOptions, read: Awaited<ReturnType<typeof requestProviderAccountUsageDaySummaryBody>>) {
     if (!read) return null;
     const { summaries, missingDays } = ProviderAccountUsageDaySummaryResponseV1Schema.parse(read.json);
     const assertCurrent = () => { throwIfAborted(options.signal); options.assertCurrent?.(); };

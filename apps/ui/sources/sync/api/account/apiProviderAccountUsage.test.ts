@@ -225,6 +225,8 @@ describe('apiProviderAccountUsage', () => {
     });
     it.each((['plain', 'e2ee'] as const).flatMap(accountMode => (['history', 'projection'] as const).map(readKind => ({ accountMode, readKind }))))(
         'opens retained $accountMode quota days through $readKind', async ({ accountMode, readKind }) => {
+        const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+        const recordResponse = createDeferred<void>();
         const { buildProviderAccountUsageDaySummaryV1, sealProviderAccountUsageDaySummaryV1 } = await import('@happier-dev/protocol/connect/providerAccountUsageDaySummary');
         const snapshot = makeSnapshot();
         const source = { bindingKind: 'account' as const, ref: { service: { pluginId: 'example.usage', localId: 'usage' }, accountId: 'account' } };
@@ -244,13 +246,21 @@ describe('apiProviderAccountUsage', () => {
                 const query = JSON.parse(new URL(input, 'https://test.invalid').searchParams.get('query')!);
                 return Response.json(query.projection ? { projection: null, complete: false } : { entries: [], nextCursor: null });
             }
+            await recordResponse.promise;
             return Response.json({ content: accountMode === 'plain' ? { t: 'plain', v: snapshot } : { t: 'encrypted', c: sealed.ciphertext,
                 subscription: sealed.subscription, recoveryCreditDetails: sealed.recoveryCreditDetails }, metadata: { fetchedAt: 1, staleAfterMs: 2, status: 'ok' }, sources: [source] });
         });
         const range = { startAtMs: 0, endAtMs: 86_400_000 };
-        const result = await (await loadApi({ daySummaries: true })).getProviderAccountUsageQuota(credentials,
+        const reading = (await loadApi({ daySummaries: true })).getProviderAccountUsageQuota(credentials,
             { source, ...(readKind === 'history' ? { history: { range, pageSize: 100 } } : { projection: { range, resolution: 'accepted_observations' as const } }) },
             { accountMode, material, request, includePendingWork: false });
+        try {
+            await vi.waitFor(() => expect(summaryReads).toBe(1));
+        } finally {
+            recordResponse.resolve();
+            await Promise.allSettled([reading]);
+        }
+        const result = await reading;
         expect(result.history).toEqual(readKind === 'history' ? { entries: [], nextCursor: null } : undefined);
         expect(result.pageFacts?.resetWitness).toBeNull();
         expect(result.pageFacts?.dayQuotaHistory).toEqual([summary]);
@@ -1451,6 +1461,8 @@ describe('apiProviderAccountUsage', () => {
         expect((await getProviderAccountUsageQuota({ token: 'plain-token' }, { source }, { accountMode: 'plain', request, nowMs: 1250 })).waitingWork).toEqual({ status: 'available', entries: [{ sessionId: 'session', localId: 'held', recordId: witness.recordId, meterId: 'weekly', readiness: { status: 'ready' } }] });
     });
     it('opens qualified current and history facts through the captured request in keyless plain mode', async () => {
+        const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+        const recordResponse = createDeferred<void>();
         const source = { ref: { service: { pluginId: 'example.usage', localId: 'usage' }, accountId: 'account' }, bindingKind: 'account' as const };
         const snapshot = makeSnapshot();
         const unboundEntries = [
@@ -1458,14 +1470,25 @@ describe('apiProviderAccountUsage', () => {
             { sessionId: 'offline-session', localId: 'queued', authorityCurrent: false },
         ];
         const record = { content: { t: 'plain', v: snapshot }, metadata: { fetchedAt: 1, staleAfterMs: 2, status: 'ok' }, sources: [source] };
-        const request = vi.fn(async (path: string) => new Response(JSON.stringify(
-            path.includes('/sources/resolve') ? { source, recordId: snapshot.recordId, providerAccountId: snapshot.recordKey.accountSubjectId, fetchedAt: 1, staleAfterMs: 2 }
+        const request = vi.fn(async (path: string) => {
+            if (path.includes('/record?')) await recordResponse.promise;
+            return Response.json(path.includes('/sources/resolve')
+                ? { source, recordId: snapshot.recordId, providerAccountId: snapshot.recordKey.accountSubjectId, fetchedAt: 1, staleAfterMs: 2 }
                 : path.includes('/reset-starts/read') ? { entries: [], unboundEntries }
+                : path.includes('/day-summaries') ? { summaries: [], missingDays: [] }
                 : path.includes('/history') ? { entries: [{ id: 'saved-observation', observedAtMs: 1, record }], nextCursor: null }
-                : record,
-        ), { status: 200 }));
-        const { getProviderAccountUsageQuota } = await loadApi();
-        const result = await getProviderAccountUsageQuota({ token: 'plain-token' }, { source, history: { range: { startAtMs: 0, endAtMs: 2 }, pageSize: 1 } }, { accountMode: 'plain', request, nowMs: 1 });
+                : record);
+        });
+        const { getProviderAccountUsageQuota } = await loadApi({ daySummaries: true });
+        const quota = getProviderAccountUsageQuota({ token: 'plain-token' }, { source, history: { range: { startAtMs: 0, endAtMs: 2 }, pageSize: 1 } }, { accountMode: 'plain', request, nowMs: 1 });
+        try {
+            await vi.waitFor(() => expect(request.mock.calls.map(([path]) => path.split('?')[0]?.split('/').pop()).sort())
+                .toEqual(['day-summaries', 'history', 'record', 'resolve']));
+        } finally {
+            recordResponse.resolve();
+            await Promise.allSettled([quota]);
+        }
+        const result = await quota;
         expect(result.current).toEqual(snapshot);
         expect(result.history?.entries[0]?.snapshot).toEqual(snapshot);
         expect(result.waitingWork).toEqual({ status: 'available', entries: [], unboundEntries });
