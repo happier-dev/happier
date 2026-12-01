@@ -78,12 +78,12 @@ const smooth = (t) => { t = clamp(t); return t * t * (3 - 2 * t); };
 const lerp = (a, b, t) => a + (b - a) * t;
 const esc = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 const $ = (s) => document.querySelector(s);
-const KEY = 'happier-lab-r10-v1'; // r9: a new key, so a logos choice saved in r8 does not hide the new default (dome)
-const state = { marks: 'dots', style: 'glyph', motion: 'on', logos: 'dome' };
+const KEY = 'happier-lab-r17-v1'; // r17: a new key, so a logos choice saved earlier does not hide the new default (orbit)
+const state = { marks: 'dots', style: 'glyph', motion: 'on', logos: 'orbit' };
 try { Object.assign(state, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch {}
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch {} };
 const LOGO_MODES = ['dome', 'float', 'high', 'around', 'orbit', 'sky', 'over'];
-const q = new URLSearchParams(location.search).get('logos'); if (LOGO_MODES.includes(q)) state.logos = q; else if (!LOGO_MODES.includes(state.logos)) state.logos = 'dome';
+const q = new URLSearchParams(location.search).get('logos'); if (LOGO_MODES.includes(q)) state.logos = q; else if (!LOGO_MODES.includes(state.logos)) state.logos = 'orbit';
 const motionOn = () => state.motion === 'on' && !reduced();
 root.dataset.motion = state.motion;
 
@@ -114,7 +114,8 @@ const field = createField($('#field'), { theme: theme(), motion: motionOn(), mar
 const HERO_PLANET = {
   depth: 0.5,                   // share of the radius the frame shows at rest
   gap: 78,                      // copy's last line to the limb, px: the atmosphere (reach) ends inside this
-  gapOrbit: 118,                // the orbit needs a lane between the words and the limb
+  halo: 0.1,                    // the atmosphere's dots reach about a tenth of the radius past the limb, measured at rest
+  orbitClear: 22,               // orbit: the words' last line to the top of the ring's highest mark, px
   gapFloatNarrow: 124,          // phone, float: two loose rows of marks between the words and the limb
   reach: 24,
   sun: [0.05, -0.8, 0.5],
@@ -131,13 +132,26 @@ const PLANET = () => state.style === 'daybreak'
   : { style: 'glyph', cell: isDark() ? 13 : 13.5, grid: [8, 16], lattice: 1, latticePitch: 4, fill: isDark() ? { disc: 0.2, halo: 0.92, density: 0.62, edge: 0.93 } : { disc: 0.26, halo: 0.95, density: 0.62, edge: 0.93 },
       body: isDark() ? 0.05 : 0.1, limb: 0, fleck: 0.045, detail: 1.4, bandGain: 1, spinRate: 0.014, drift: 0.6, glyphInside: true, calm: 1.1, jobMs: 40, lean: 0.5, lens: 1 };
 const copyBottom = () => { const f = frame.getBoundingClientRect(); const last = heroCopy.querySelector('#install').getBoundingClientRect(); return last.bottom - f.top; };
+// The orbit's mark size, one per width class (the ring and the lane the limb leaves for it both read it).
+const orbitSize = (W) => (W < 700 ? 22 : W < 1100 ? 24 : 26);
 const sunrise = (W, H) => {
-  const F = H; const narrow = W < 700;
-  const gap = narrow ? (state.logos === 'over' ? 60 : state.logos === 'dome' || state.logos === 'float' || state.logos === 'high' ? HERO_PLANET.gapFloatNarrow : 92) : state.logos === 'orbit' ? HERO_PLANET.gapOrbit : HERO_PLANET.gap;
-  const limb = Math.max(copyBottom() + gap, F * (narrow ? 0.56 : 0.5));
-  let R = Math.max((F - limb) / HERO_PLANET.depth, narrow ? W * 0.92 : W * 0.3);
-  // Float: the marks live beside the planet's shoulders, so a tall window keeps the disc from filling the frame's width.
-  if (!narrow && (state.logos === 'float' || state.logos === 'dome')) R = Math.max(F - limb, Math.min(R, W * 0.44));
+  const F = H; const narrow = W < 700, below = copyBottom(), floor = F * (narrow ? 0.56 : 0.5);
+  const radius = (limb) => {
+    const R = Math.max((F - limb) / HERO_PLANET.depth, narrow ? W * 0.92 : W * 0.3);
+    // Float: the marks live beside the planet's shoulders, so a tall window keeps the disc from filling the frame's width.
+    return !narrow && (state.logos === 'float' || state.logos === 'dome') ? Math.max(F - limb, Math.min(R, W * 0.44)) : R;
+  };
+  let limb;
+  if (state.logos === 'orbit') {
+    // The ring rides just outside the atmosphere, so the limb leaves the atmosphere, a mark and a clear gap under the words.
+    // The atmosphere scales with the radius and the radius with the limb; a few steps settle it (each step shrinks the error fivefold).
+    limb = Math.max(below + HERO_PLANET.gap, floor);
+    for (let i = 0; i < 4; i++) limb = Math.max(floor, below + HERO_PLANET.orbitClear + orbitSize(W) + 4 + radius(limb) * HERO_PLANET.halo);
+  } else {
+    const gap = narrow ? (state.logos === 'over' ? 60 : state.logos === 'dome' || state.logos === 'float' || state.logos === 'high' ? HERO_PLANET.gapFloatNarrow : 92) : HERO_PLANET.gap;
+    limb = Math.max(below + gap, floor);
+  }
+  const R = radius(limb);
   return { cx: W / 2, cy: limb + R, R };
 };
 const stage = createStage($('#stage'), { ...PLANET(), atmosphere: 0.62, comp: 'rise', geo: sunrise, sun: HERO_PLANET.sun, surface: HERO_PLANET.surface, haloPack: HERO_PLANET.haloPack, reach: HERO_PLANET.reach, productInk: true, paperBloom: 0.5, light: 'cursor', theme: theme(), motion: motionOn(), pointerZone: hero });
@@ -278,7 +292,15 @@ function syncPlanet() {
 const queue = () => { if (!raf) raf = requestAnimationFrame(stepHero); };
 addEventListener('scroll', queue, { passive: true });
 addEventListener('resize', () => { if (intro?.active) intro.settle(); layoutHero(); queueSlots(); });
-{ const ro = new ResizeObserver(() => layoutHero()); ro.observe(frame); ro.observe(heroCopy); } // the words' box too: the download row fills in after load, and the resting pair keeps clear of it
+// The words' box too: the download row fills in after load, and the resting pair keeps clear of it. When the words' height
+// changes after the first layout (the row arriving, a late font), the planet's limb and the marks' ring are placed again from
+// the new bottom edge, so a mark can never be left standing on the words (the r17 phone overlap with "downloads").
+{ let copyH = 0; const ro = new ResizeObserver(() => {
+  const h = heroCopy.offsetHeight, moved = copyH && h !== copyH && !intro?.active && !intro?.pending; // the intro owns the planet until it settles; a change then is kept for the next pass
+  if (!copyH || moved) copyH = h; // the first layout only records: the fonts-ready pass below places them
+  if (moved) stage.set({ relayout: true });
+  layoutHero(); if (moved) queueSlots();
+}); ro.observe(frame); ro.observe(heroCopy); }
 layoutHero();
 // The resting pair rises once its two pictures have arrived, so the frame never shows an empty window. The rise is a CSS
 // transition (the compositor runs it): a requestAnimationFrame tween here waited behind the planet's first drawing.
@@ -311,18 +333,23 @@ const ruler = document.createElement('span'); ruler.setAttribute('aria-hidden', 
 const measure = (t) => { ruler.textContent = t; return ruler.getBoundingClientRect().width; };
 const phrase = () => HEADS[headMode].phrases[ai];
 let hlWidths = null;
+// Phones stack the line (the CSS owns the choice, `--hl-stack` on .hl): the lead on its own line, the varying words centred
+// under it, so the headline can be the hero's size instead of shrinking to fit "Orchestrate teams of agents." on one line.
+let hlStacked = false;
 function placeName(ph) {
   hlWidths ??= new Map();
   const wOf = (t) => { if (!hlWidths.has(t)) hlWidths.set(t, measure(t)); return hlWidths.get(t); };
   const lead = wOf(ph.lead), gap = wOf(ph.lead + ' ') - lead, w = wOf(ph.vary), x = -(lead + gap + w) / 2;
-  hlRun.style.transform = `translate3d(${x.toFixed(2)}px, 0, 0)`; hlName.style.transform = `translate3d(${(x + lead + gap).toFixed(2)}px, 0, 0)`;
+  const xRun = hlStacked ? -lead / 2 : x, xName = hlStacked ? -w / 2 : x + lead + gap;
+  hlRun.style.transform = `translate3d(${xRun.toFixed(2)}px, 0, 0)`; hlName.style.transform = `translate3d(${xName.toFixed(2)}px, 0, 0)`;
   leadEl.style.width = (lead + 1).toFixed(2) + 'px'; agentEl.style.width = (w + 1).toFixed(2) + 'px';
 }
 // One size for the whole headline, from the widest line this mode can show (never the current phrase), so a swap never resizes.
 function fitHeadline() {
   h1.style.fontSize = ''; const base = parseFloat(getComputedStyle(h1).fontSize); hlWidths = null;
+  hlStacked = headMode !== 'era' && getComputedStyle(hl).getPropertyValue('--hl-stack').trim() === '1';
   const copyCs = getComputedStyle(heroCopy), avail = heroCopy.clientWidth - parseFloat(copyCs.paddingLeft) - parseFloat(copyCs.paddingRight);
-  const lines = headMode === 'era' ? HH.ERA : HEADS[headMode].phrases.map((p) => `${p.lead} ${p.vary}`);
+  const lines = headMode === 'era' ? HH.ERA : HEADS[headMode].phrases.flatMap((p) => (hlStacked ? [p.lead, p.vary] : [`${p.lead} ${p.vary}`]));
   const widest = Math.max(measure('Everywhere you go.'), ...lines.map(measure)), k = Math.min(1, (avail - 4) / widest);
   if (k < 1) h1.style.fontSize = (base * k).toFixed(2) + 'px';
   hlWidths = null;
@@ -410,7 +437,7 @@ function copyBox() {
   return { l: b.l - fr.left, r: b.r - fr.left, t: b.t - fr.top, b: b.b - fr.top };
 }
 const polarSlot = (g, x, y, extra) => ({ x, y, a: Math.atan2(x - g.cx, g.cy - y), r: Math.hypot(x - g.cx, g.cy - y), ...extra });
-const haloOf = (g) => g.R * 0.1; // the atmosphere's dots reach about a tenth of the radius past the limb, measured at rest
+const haloOf = (g) => g.R * HERO_PLANET.halo;
 // The phone's ring: every mark on one arc above the limb. Only a few fit on screen, so the ring turns to bring the named one to the top.
 function slotsDial(g, size) {
   const r = g.R + haloOf(g) + size * 0.5 + 3, step = (size + 15) / r;
@@ -433,11 +460,21 @@ function slotsAround() {
   return { slots, g, pitch: 1.75 };
 }
 // Orbit: one ring in a lane above the limb, turning slowly. The ring wraps below the frame's edge, where nobody sees the jump.
+// The default since r17, on every width: the marks are satellites on the planet's horizon, evenly spaced on one ring just
+// outside its atmosphere, drifting slowly along it. The ring's highest point sits under the words (sunrise leaves that lane),
+// so no mark ever crosses them. `depth` is the angle where the ring leaves the frame (its side or its foot): a mark shrinks
+// and dims toward it, like something going round the far side. Where more marks than fit are on the ring (a phone), the rest
+// travel unseen beyond the frame and come round; the wrap always happens out of sight.
 function slotsOrbit() {
-  const g = stage.rest; if (!g) return null; const W = g.W, small = W < 700, size = small ? 20 : W < 1100 ? 24 : 26; if (small) return slotsDial(g, size);
-  const r = g.R + haloOf(g) + size / 2 + 4, F = g.H, edge = Math.min(1.5, Math.acos(Math.max(-1, Math.min(1, (g.cy - F - size) / r))) + 0.08), span = edge * 2, step = span / 13;
-  const slots = SLOT_ORDER.map((id, i) => { const a = -edge + (i + 0.5) * step; return { id, x: g.cx + r * Math.sin(a), y: g.cy - r * Math.cos(a), a, r, size, swing: 0, wob: 0, T: 40, ph: 0, spin: 0.0105, wrap: [-edge, edge] }; });
-  return { slots, g, pitch: 1.75 };
+  const g = stage.rest; if (!g) return null; const W = g.W, F = g.H, size = orbitSize(W);
+  const r = g.R + haloOf(g) + size / 2 + 4;
+  const side = r > W / 2 + size ? Math.asin((W / 2 + size) / r) : Math.PI / 2; // where the ring leaves past the frame's side
+  const foot = Math.acos(clamp((g.cy - F - size) / r, -1, 1)); // where it leaves past the frame's foot
+  const edge = Math.min(side, foot, 1.5), n = SLOT_ORDER.length;
+  const step = Math.max((2 * edge) / n, (size + (W < 700 ? 16 : 30)) / r), span = Math.max(2 * edge, n * step);
+  // Best-known marks start nearest the top, alternating sides; the ring then carries them all round.
+  const slots = SLOT_ORDER.map((id, i) => { const a = (i === 0 ? 0 : i % 2 ? (i + 1) / 2 : -i / 2) * step; return { id, x: g.cx + r * Math.sin(a), y: g.cy - r * Math.cos(a), a, r, size, swing: 0, wob: 0, T: 40, ph: 0, spin: 0.0105, wrap: [-span / 2, span / 2], depth: edge }; });
+  return { slots, g, pitch: W < 700 ? 1.5 : 1.75 };
 }
 // Sky: wide, around the headline and the planet, on hand-picked spots. A spot that would touch the words or the disc is dropped, so a short window shows fewer.
 function slotsSky() {
@@ -451,7 +488,7 @@ function slotsSky() {
   }
   return { slots, g, pitch: 1.75 };
 }
-// Float (the default since r8): the marks spread loosely through the lower left and lower right of the hero, beside the planet's
+// Float (the r8 default): the marks spread loosely through the lower left and lower right of the hero, beside the planet's
 // shoulders and flanks and never above the buttons' bottom edge, so the headline keeps the eye. `?logos=high` is the first r8
 // version, high in the side voids beside the words. Each mark drifts slowly on its own small loop. Spots come from a seeded best-candidate pick, so they are spread out,
 // the same on every load, and a narrow window shows fewer rather than a heap. Nothing may come within its drift of the words,
@@ -501,7 +538,7 @@ function slotsFloat(high = false) {
   const slots = pts.map((p, i) => ({ id: SLOT_ORDER[i], x: p.x, y: p.y, size, float: true, ax: ax * (0.6 + rand() * 0.4), ay: ay * (0.6 + rand() * 0.4), T: 22 + rand() * 16, ph: rand() * 6.28 }));
   return { slots, g, pitch: 1.75 };
 }
-// Dome (the default since r9): on each side a soft dome, its crest at the height of the download buttons, halfway between the
+// Dome (the default r9 to r16): on each side a soft dome, its crest at the height of the download buttons, halfway between the
 // frame's edge and the planet's shoulder, falling toward the outer edge and toward the planet. The marks scatter loosely under
 // it, thickest near the curve and thinning out below, never in rows: a seeded best-of-a-few pick (not best-of-many, which
 // spaces them like a grid) with a hard floor so no two marks ever touch, even at the far ends of their drift. Nothing comes
@@ -810,7 +847,7 @@ onTheme((t) => { if (intro.active || intro.pending) intro.settle(); applyGlassRa
 const labBtn = $('#labBtn'), labPanel = $('#labPanel');
 if (labBtn && labPanel) {
 const seg = (key, label, opts) => `<div class="labrow"><span>${label}</span><div class="labseg" role="group" aria-label="${label}">${opts.map(([v, l]) => `<button type="button" data-k="${key}" data-v="${v}">${l}</button>`).join('')}</div></div>`;
-labPanel.innerHTML = seg('logos', 'Logos', [['dome', 'Dome (r9)'], ['float', 'Float (r8)'], ['high', 'High (r8 first)'], ['around', 'Around'], ['orbit', 'Orbit'], ['sky', 'Sky'], ['over', 'Over (r5)']])
+labPanel.innerHTML = seg('logos', 'Logos', [['dome', 'Dome (r9)'], ['float', 'Float (r8)'], ['high', 'High (r8 first)'], ['around', 'Around'], ['orbit', 'Orbit (r17)'], ['sky', 'Sky'], ['over', 'Over (r5)']])
   + seg('marks', 'Field', [['dots', 'Dots'], ['glyphs', 'Glyphs (r3)']])
   + seg('style', 'Planet', [['glyph', 'Glyphs and dots'], ['daybreak', 'Dots (r4)']])
   + seg('motion', 'Motion', [['on', 'On'], ['off', 'Paused']])

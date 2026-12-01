@@ -6,6 +6,7 @@
 // A `float` slot drifts on its own small loop (ax, ay px; period T) around a fixed spot and ignores the planet's growth.
 // A slot may carry `spin` (radians per second along its ring, wrapping inside `wrap`) for the orbit, and `dial` slots share one
 // offset that eases so the mark named in the headline comes to the top of the planet (the phone's ring, where only a few fit).
+// A ring slot with `depth` (the angle where its ring leaves the frame) shrinks and dims toward that angle.
 // The named mark also turns warm: a second canvas of the same dots, faded in by opacity, so nothing repaints during the change.
 import { markDots, DOT_INK } from './doticon.js';
 
@@ -59,15 +60,19 @@ export function createMarks(host, { items, theme = 'dark', motion = true }) {
   }
   function place(m, t) {
     const s = m.slot; if (!s) return;
-    let x = s.x, y = s.y;
+    let x = s.x, y = s.y, a = s.a;
     if (s.float) { if (t !== null) { x += s.ax * Math.sin(TAU * t / s.T + s.ph); y += s.ay * Math.sin(TAU * t / (s.T * 1.31) + s.ph * 1.7); } }
-    else if (geo && (t !== null || s.dial)) {
-      let a = s.a + (t === null ? 0 : s.swing * Math.sin(TAU * t / s.T + s.ph)); const r = s.r + (t === null ? 0 : s.wob * Math.sin(TAU * t / (s.T * 0.63) + s.ph * 1.7));
+    else if (geo && (t !== null || s.dial || s.depth)) {
+      a = s.a + (t === null ? 0 : s.swing * Math.sin(TAU * t / s.T + s.ph)); const r = s.r + (t === null ? 0 : s.wob * Math.sin(TAU * t / (s.T * 0.63) + s.ph * 1.7));
       if (s.spin && t !== null) { const [lo, hi] = s.wrap, span = hi - lo; a = lo + (((a + s.spin * t - lo) % span) + span) % span; }
       if (s.dial) { const span = TAU * 0.8; a = (((a + dial + span / 2) % span) + span) % span - span / 2; }
       x = geo.cx + r * ringK * Math.sin(a); y = geo.cy - r * ringK * Math.cos(a);
     }
-    m.el.style.transform = `translate3d(${(x - m.size / 2).toFixed(2)}px, ${(y - m.size / 2).toFixed(2)}px, 0)`;
+    // Depth (the orbit): toward the ends of the visible arc a mark is smaller and dimmer, as if going round the far side.
+    // Transform and opacity only, so a drifting ring costs no layout or repaint.
+    let k = 1;
+    if (s.depth) { const u = Math.min(1, Math.abs(a) / s.depth); k = 1 - u * u; m.el.style.opacity = (0.4 + 0.6 * k).toFixed(3); }
+    m.el.style.transform = `translate3d(${(x - m.size / 2).toFixed(2)}px, ${(y - m.size / 2).toFixed(2)}px, 0)${s.depth ? ` scale(${(0.66 + 0.34 * k).toFixed(3)})` : ''}`;
   }
   function frame(now) {
     raf = 0; if (!live()) return; const t = (now - t0) / 1000;
@@ -84,7 +89,7 @@ export function createMarks(host, { items, theme = 'dark', motion = true }) {
     geo = g; const tk = ++token;
     await Promise.all(list.map(async (m) => {
       const s = slots.find((x) => x.id === m.id);
-      m.slot = s || null; m.el.hidden = !s; if (!s) return;
+      m.slot = s || null; m.el.hidden = !s; m.el.style.opacity = ''; if (!s) return;
       m.size = s.size;
       m.mark = await markDots(m.markup, m.viewBox, { size: s.size, pitch });
       if (tk !== token) return;
