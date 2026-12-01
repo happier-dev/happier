@@ -30,6 +30,7 @@ const COMMAND_PALETTE_PROJECTION_SECTIONS = ['actionsById', 'familiesById.plugin
 
 const selectAccountLifetime = (value: AppShellPluginUiProjectionValue) => value.accountLifetime;
 const selectManageAffordances = (machines: readonly Machine[]) => JSON.stringify(machines.map(machine => [machine.id, canManageMachine(machine)]));
+const selectNoManageAffordances = () => '';
 const selectProjectedActions = (value: AppShellPluginUiProjectionValue) => value.pluginUiProjection?.actionsById;
 
 function hasGlobalPalettePlacement(action: Pick<PluginProjectedActionV2, 'scopes' | 'surfaces' | 'placementBindings'>): boolean {
@@ -112,8 +113,13 @@ const selectPaletteAppShellFacts = (value: AppShellPluginUiProjectionValue) => (
     pluginUiProjection: value.pluginUiProjection,
 });
 
-export function useCommandPalettePluginActionPresentation(activeSessionId: string | null, presented: boolean): CommandPalettePluginActionPresentation | undefined {
-    const appShellProjection = useAppShellPluginUiProjection(selectPaletteAppShellFacts);
+/**
+ * `demanded`: the palette (or Search) is shown, or a plugin Action shortcut is bound. Otherwise nothing can run
+ * a contributed Action, so the AppShell root neither follows the projection nor builds a presentation (X4).
+ */
+export function useCommandPalettePluginActionPresentation(activeSessionId: string | null, presented: boolean,
+    demanded: boolean): CommandPalettePluginActionPresentation | undefined {
+    const appShellProjection = useAppShellPluginUiProjection(selectPaletteAppShellFacts, demanded);
     const currentUiContextReader = useOptionalCurrentUiContextReader();
     const destinationNavigation = usePluginSurfaceDestinationNavigationBinding();
     const clientExecutableRegistrationRevision = usePluginUiClientExecutableRegistrationRevision();
@@ -124,22 +130,24 @@ export function useCommandPalettePluginActionPresentation(activeSessionId: strin
         ? resolvePreferredServerIdForSessionId(activeSessionId) ?? null
         : appShellProjection.serverId;
     const routedBindings = useServerCredentialAccountScopeBindings(activeSessionId && serverId ? [serverId] : []);
-    const manageAffordances = useMachineListForServerSelection(serverId ?? '', selectManageAffordances);
+    // The Machine manage facts only re-key the controller of a demanded presentation.
+    const manageAffordances = useMachineListForServerSelection(demanded ? serverId ?? '' : '',
+        demanded ? selectManageAffordances : selectNoManageAffordances);
     const accountLifetime = activeSessionId ? routedBindings.values().next().value ?? null : appShellProjection.accountLifetime;
     const projection = useDaemonMergedProjectionInputs({
         accountLifetime,
         machineId,
         serverId,
         sections: COMMAND_PALETTE_PROJECTION_SECTIONS,
-        enabled: activeSessionId !== null && machineId !== null,
+        enabled: demanded && activeSessionId !== null && machineId !== null,
         load: presented,
     });
-    const pluginUiProjection = activeSessionId
+    const pluginUiProjection = !demanded ? null : activeSessionId
         ? projection.phase === 'ready' ? projection.inputs?.pluginUiProjection ?? null : null
         : appShellProjection.pluginUiProjection;
     // Keyed by the app projection alone: entering or leaving a Session does not change it, so it must not
     // rebuild (a full presentation/schema pass over every projected Action) on each Session switch.
-    const appUiProjection = appShellProjection.pluginUiProjection;
+    const appUiProjection = demanded ? appShellProjection.pluginUiProjection : null;
     const appPluginProjectionById = React.useMemo(() => appUiProjection
         ? buildV2PluginProjectionById({ generation: appUiProjection.generation,
             actionsById: appUiProjection.actionsById, installedPackagesById: appUiProjection.installedPackagesById,
@@ -163,6 +171,7 @@ export function useCommandPalettePluginActionPresentation(activeSessionId: strin
     ]);
     React.useEffect(() => () => actionScope.abort(), [actionScope]);
     const snapshot = React.useMemo<PluginContributedActionCurrentSnapshot | null>(() => {
+        if (!demanded) return null;
         const inputs = projection.inputs;
         const generation = inputs?.pluginProjectionV2?.generation;
         if (activeSessionId && (
@@ -221,6 +230,7 @@ export function useCommandPalettePluginActionPresentation(activeSessionId: strin
         return current;
     }, [
         accountLifetime,
+        demanded,
         globalPluginProjectionById,
         actionScope,
         activeSessionId,

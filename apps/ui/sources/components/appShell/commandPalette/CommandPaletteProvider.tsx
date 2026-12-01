@@ -65,7 +65,7 @@ import { useWorkflowAgentAuthoring } from '@/components/workflows/authoring/useW
 import { buildWorkflowAgentAuthoringSeed } from '@/sync/domains/workflows/workflowAgentAuthoringSeed';
 import { executeCommandPaletteKeyboardCommand, registerCommandPaletteActionCatalog } from './commandPaletteActionRuntime';
 import { useSavedWorkflowCommands } from '@/components/workflows/run/useSavedWorkflowCommands';
-import { resolveKeyboardCommands } from '@/keyboard/commands';
+import { hasBoundPluginActionKeyboardShortcut, resolveKeyboardCommands } from '@/keyboard/commands';
 import { KeyboardShortcutProvider, buildKeyboardShortcutLabels, resolveKeyboardPlatform, type KeyboardShortcutHandlers } from '@/keyboard';
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { useDesktopAppWindowCommands } from '@/desktop/window/useDesktopAppWindowCommands';
@@ -186,7 +186,11 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
         setSavedWorkflowsDemanded(true);
     });
     const keyboardCommandsRef = React.useRef<KeyboardCommandControls | null>(null);
-    const pluginActionPresentation = useCommandPalettePluginActionPresentation(commandContextSessionId, paletteOpen || universalSearchRouteActive);
+    // A bound plugin Action shortcut runs through the closed palette's catalog, so it keeps the presentation demanded.
+    const pluginActionShortcutBound = useMemo(() => hasBoundPluginActionKeyboardShortcut(keyboardShortcutOverridesV1 ?? {}),
+        [keyboardShortcutOverridesV1]);
+    const pluginActionPresentation = useCommandPalettePluginActionPresentation(commandContextSessionId,
+        paletteOpen || universalSearchRouteActive, paletteOpen || universalSearchRouteActive || pluginActionShortcutBound);
     const executionRunsEnabled = useFeatureEnabled('execution.runs');
     const voiceEnabled = useFeatureEnabled('voice');
     const petsCompanionEnabled = useFeatureEnabled('pets.companion');

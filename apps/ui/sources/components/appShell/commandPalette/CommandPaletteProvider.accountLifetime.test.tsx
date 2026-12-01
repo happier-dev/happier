@@ -64,7 +64,7 @@ it('opens Home Search Actions on their individual selected origins when the cata
             clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {}, reloadConnectedAccountProjection() {},
         }, children });
     }
-    const mounted = await renderHook(() => useCommandPalettePluginActionPresentation(null, true), { wrapper: Wrapper });
+    const mounted = await renderHook(() => useCommandPalettePluginActionPresentation(null, true, true), { wrapper: Wrapper });
     await flushHookEffects();
     const presentation = mounted.getCurrent();
     expect(presentation).toBeDefined();
@@ -177,7 +177,7 @@ it('lists an Account release Action in Home Search without a Machine origin and 
             clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {}, reloadConnectedAccountProjection() {},
         }, children });
     }
-    const mounted = await renderHook(() => useCommandPalettePluginActionPresentation(null, true), { wrapper: Wrapper });
+    const mounted = await renderHook(() => useCommandPalettePluginActionPresentation(null, true, true), { wrapper: Wrapper });
     await flushHookEffects();
     const presentation = mounted.getCurrent();
     if (!presentation) throw new Error('Home Search must consume the Account publication');
@@ -255,7 +255,7 @@ it('keeps a routed Session Action form on its Home through focused Account rotat
         }
         throw new Error(`Unexpected palette machine method: ${request.method}`);
     });
-    const rendered = await renderHook(({ presented }) => useCommandPalettePluginActionPresentation(session.id, presented),
+    const rendered = await renderHook(({ presented }) => useCommandPalettePluginActionPresentation(session.id, presented, presented),
         { initialProps: { presented: false } });
     await flushHookEffects();
     expect(machineRpc).not.toHaveBeenCalled();

@@ -990,6 +990,17 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
 
 const keyboardCommandsById: ReadonlyMap<string, KeyboardCommand> = new Map(defaultKeyboardCommands.map(command => [command.id, command]));
 
+/** A contributed plugin Action's shortcut id is `action:` + its qualified `<pluginId>/actions/<localId>` id. */
+function readPluginActionKeyboardCommandIdentity(commandId: string) {
+    return commandId.startsWith('action:') ? parseQualifiedPluginActionId(commandId.slice('action:'.length)) : null;
+}
+
+/** Whether any configured shortcut can run a contributed plugin Action without the palette shown. */
+export function hasBoundPluginActionKeyboardShortcut(overrides: Readonly<Record<string, readonly KeybindingRule[]>>): boolean {
+    return Object.entries(overrides).some(([commandId, rules]) => rules.length > 0
+        && readPluginActionKeyboardCommandIdentity(commandId) !== null);
+}
+
 /** Configured plugin commands use the same durable identity grammar as other Action preferences. */
 export function getKeyboardCommand(commandId: string): KeyboardCommand | undefined {
     const command = keyboardCommandsById.get(commandId);
@@ -1002,8 +1013,7 @@ export function getKeyboardCommand(commandId: string): KeyboardCommand | undefin
     const definitionId = readSavedWorkflowKeyboardCommandId(commandId);
     if (definitionId !== null) return { id: `workflow:${encodeURIComponent(definitionId)}`, settingsTitleKey: 'workflows.start.workflow',
         settingsTitle: definitionId, nativeConsumable: true, allowInEditable: true };
-    if (!commandId.startsWith('action:')) return undefined;
-    const identity = parseQualifiedPluginActionId(commandId.slice('action:'.length));
+    const identity = readPluginActionKeyboardCommandIdentity(commandId);
     if (!identity) return undefined;
     const qualifiedId = formatQualifiedPluginActionId(identity);
     return { id: `action:${qualifiedId}`, settingsTitleKey: 'settingsKeyboard.groupApp', settingsTitle: qualifiedId,
