@@ -247,6 +247,15 @@ or compatibility change. Native dependencies/configuration/runtime-version
 changes need new native binaries; OTA cannot repair those changes or reach an
 incompatible installed runtime. An all-product release remains all-product.
 
+Development OTA compatibility uses `scripts/pipeline/expo/project-fingerprint.mjs`
+for both native pipeline builds and credential-free OTA preparation. It runs the
+installed Expo fingerprint tool with the resolved EAS profile environment and
+without dotenv or EAS environment acquisition. The UI fingerprint configuration
+sorts autolinking object keys and excludes publicdev release versions/build counters;
+native dependency and configuration changes still change the runtime. Existing dev
+binaries retain their baked runtime: install the next nightly binary after this fix.
+Preview and production OTA continue to use `happierExpoRuntimeVersion`.
+
 ### Early preparation (release-control follow-up)
 
 Exact-source credential-free OTA exports and unsigned Tauri desktop builds can
