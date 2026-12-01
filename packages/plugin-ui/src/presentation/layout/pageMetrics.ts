@@ -146,6 +146,13 @@ export const HAPPIER_PAGE_METRICS = Object.freeze({
   pageTabsGapPx: 12,
   sectionGapPx: 28,
   sectionHeaderGapPx: 10,
+  /**
+   * A section heading inside a column (a side pane's sections, a list's group headings, a sidebar
+   * section label): this much above the heading and this much below it, before its description or
+   * first row. The one heading rhythm for every column that stacks headed groups (owner, 2026-12-01).
+   */
+  sectionHeadingGapAbovePx: 16,
+  sectionHeadingGapBelowPx: 4,
   /** Sheets are cards: the `xl` step of the one radius base. */
   sheetRadiusPx: HAPPIER_RADIUS_V1.xl,
   rowPaddingHorizontalPx: 16,
