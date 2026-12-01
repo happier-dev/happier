@@ -50,7 +50,7 @@ export async function writeApprovalRequestArtifact(input: Readonly<{
     expectedStatus?: ApprovalRequest['status'];
     read: (artifactId: string) => Promise<DecryptedArtifact | null>;
     /** Writes `header`/`body` with `basis`'s versions as the expected versions. */
-    write: (basis: DecryptedArtifact, header: ArtifactHeader, body: string) => Promise<void>;
+    write: (basis: DecryptedArtifact, header: ArtifactHeader, body: string) => Promise<unknown>;
 }>): Promise<ApprovalArtifactWriteResult> {
     const current = await input.read(input.artifactId);
     if (!current || !current.header || typeof current.body !== 'string') {

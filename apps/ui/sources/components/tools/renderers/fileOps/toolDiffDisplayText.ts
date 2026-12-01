@@ -11,7 +11,11 @@ export function toolDiffContextLines(oldText: string, newText: string) {
     return Math.max(oldText.split('\n').length, newText.split('\n').length);
 }
 
-export function buildToolFileDiffLines(file: Pick<DiffFileEntry, 'unifiedDiff' | 'oldText' | 'newText'>, fullContext = true): readonly CodeLine[] {
+export function buildToolFileDiffLines(file: Readonly<{
+    unifiedDiff?: string | null;
+    oldText?: string;
+    newText?: string;
+}>, fullContext = true): readonly CodeLine[] {
     if (typeof file.unifiedDiff === 'string') {
         return buildCodeLinesFromUnifiedDiff({ unifiedDiff: file.unifiedDiff, hideFilePrelude: true });
     }

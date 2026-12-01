@@ -98,7 +98,7 @@ export function useCurrentRouteSegments(): readonly string[] {
     const store = React.useContext(CurrentRouteLocationStoreContext) ?? windowRouteLocationStore;
     const readPathname = React.useCallback(() => store.getSnapshot()?.pathname ?? null, [store]);
     const pathname = React.useSyncExternalStore(store.subscribe, readPathname, readPathname);
-    const expoSegments = useSegments();
+    const expoSegments: readonly string[] = useSegments();
     return React.useMemo(() => {
         const route = pathname === null ? null : matchWorkspaceDestinationRoute(pathname);
         return route ? route.routeKey.split('/') : expoSegments;
