@@ -546,3 +546,72 @@ it.each(['activate', 'remove'] as const)('refuses to %s a destination named for 
     expect(readSavedSecret).not.toHaveBeenCalled();
   } finally { await kit.dispose(); }
 });
+
+it('materializes planned.set secrets concurrently ahead of sequential writes with deterministic index-order failures', async () => {
+  const waitOrTimeout = (gate: Promise<void>) => Promise.race([gate, new Promise<void>(resolve => setTimeout(resolve, 150))]);
+  let secretInFlight = 0;
+  let secretPeak = 0;
+  let releaseSecrets!: () => void;
+  const secretGate = new Promise<void>(resolve => { releaseSecrets = resolve; });
+  let writeInFlight = 0;
+  let writePeak = 0;
+  const writtenNames: string[] = [];
+
+  const http = createPluginHttpFixture({ async request(request) {
+    if (request.method === 'GET') return response({ bindings: [] });
+    writeInFlight += 1;
+    writePeak = Math.max(writePeak, writeInFlight);
+    try {
+      const body = JSON.parse(new TextDecoder().decode(request.body));
+      writtenNames.push(body.name);
+      await new Promise(resolve => setTimeout(resolve, 10));
+      return response({});
+    } finally {
+      writeInFlight -= 1;
+    }
+  } });
+  const unsupported = async (): Promise<never> => { throw new Error('Unexpected secret operation'); };
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http,
+    secrets: {
+      async readSavedSecret(ref) {
+        secretInFlight += 1;
+        secretPeak = Math.max(secretPeak, secretInFlight);
+        try {
+          if (secretInFlight === 4) releaseSecrets();
+          else await waitOrTimeout(secretGate);
+          if (ref.endsWith(':c')) throw new PluginError({ code: 'secret_missing' });
+          if (ref.endsWith(':a')) {
+            await new Promise(resolve => setTimeout(resolve, 15));
+            throw new PluginError({ code: 'plugin_service_unavailable' });
+          }
+          return `val-${ref.split(':').at(-1)}`;
+        } finally {
+          secretInFlight -= 1;
+        }
+      },
+      saveShared: unsupported, status: unsupported, get: unsupported, set: unsupported, delete: unsupported,
+    } } });
+  try {
+    const result = await kit.invokeAction('workers-variables-sync', { ...sync,
+      providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'worker-exact' } },
+      set: [
+        createDeploymentVariableBindingV1({ phase: 'runtime', name: 'SECRET_A', source: { kind: 'secret', ref: 'happier:shared-secret:v1:a', resourceRevision: 1 } }),
+        createDeploymentVariableBindingV1({ phase: 'runtime', name: 'SECRET_B', source: { kind: 'secret', ref: 'happier:shared-secret:v1:b', resourceRevision: 1 } }),
+        createDeploymentVariableBindingV1({ phase: 'runtime', name: 'SECRET_C', source: { kind: 'secret', ref: 'happier:shared-secret:v1:c', resourceRevision: 1 } }),
+        createDeploymentVariableBindingV1({ phase: 'runtime', name: 'SECRET_D', source: { kind: 'secret', ref: 'happier:shared-secret:v1:d', resourceRevision: 1 } }),
+      ] });
+    expect(secretPeak).toBe(4);
+    expect(writePeak).toBe(1);
+    expect(writtenNames).toEqual(['SECRET_B', 'SECRET_D']);
+    expect(result).toMatchObject({
+      owned: [
+        { key: 'SECRET_B', providerId: 'SECRET_B', desiredRevision: 2 },
+        { key: 'SECRET_D', providerId: 'SECRET_D', desiredRevision: 2 },
+      ],
+      failures: [
+        { key: 'SECRET_A', code: 'plugin_secret_custody_unavailable' },
+        { key: 'SECRET_C', code: 'secret_missing' },
+      ],
+    });
+  } finally { await kit.dispose(); }
+});

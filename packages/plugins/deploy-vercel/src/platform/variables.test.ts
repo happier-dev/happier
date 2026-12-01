@@ -268,3 +268,110 @@ it('returns only masked metadata in the selected scope, and does not invent drif
     expect(JSON.stringify(result)).not.toContain('also-private-at-this-boundary');
   } finally { await kit.dispose(); }
 });
+
+it('materializes planned.set secrets concurrently and preserves deterministic index-order failure attribution', async () => {
+  const waitOrTimeout = (gate: Promise<void>) => Promise.race([gate, new Promise<void>(resolve => setTimeout(resolve, 150))]);
+  let inFlight = 0;
+  let peak = 0;
+  let releaseAll!: () => void;
+  const gate = new Promise<void>(resolve => { releaseAll = resolve; });
+  let written: Record<string, unknown> | undefined;
+  const http = createPluginHttpFixture({ async request(request) {
+    if (request.method === 'POST') written = JSON.parse(new TextDecoder().decode(request.body));
+    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(request.method === 'GET' ? { envs: [] }
+      : { created: { id: 'sec-b', key: 'SECRET_B', type: 'sensitive', target: ['production'], updatedAt: 10 }, failed: [] })) };
+  } });
+  const unsupported = async (): Promise<never> => { throw new Error('Unexpected secret mutation'); };
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http,
+    secrets: {
+      async readSavedSecret(ref) {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        try {
+          if (inFlight === 3) releaseAll();
+          else await waitOrTimeout(gate);
+          if (ref.endsWith(':c')) throw new PluginError({ code: 'secret_missing' });
+          if (ref.endsWith(':a')) {
+            await new Promise(resolve => setTimeout(resolve, 15));
+            throw new PluginError({ code: 'plugin_service_unavailable' });
+          }
+          return 'secret-b-value';
+        } finally {
+          inFlight -= 1;
+        }
+      },
+      saveShared: unsupported, status: unsupported, get: unsupported, set: unsupported, delete: unsupported,
+    } } });
+  try {
+    const result = await kit.invokeAction('variables-sync', { ...common, desiredRevision: 2, owned: [],
+      set: [
+        createDeploymentVariableBindingV1({ phase: 'runtime', name: 'SECRET_A', source: { kind: 'secret', ref: 'happier:shared-secret:v1:a', resourceRevision: 1 } }),
+        createDeploymentVariableBindingV1({ phase: 'runtime', name: 'SECRET_B', source: { kind: 'secret', ref: 'happier:shared-secret:v1:b', resourceRevision: 1 } }),
+        createDeploymentVariableBindingV1({ phase: 'runtime', name: 'SECRET_C', source: { kind: 'secret', ref: 'happier:shared-secret:v1:c', resourceRevision: 1 } }),
+      ],
+      remove: [], useOurs: [], keepTheirs: [] });
+    expect(peak).toBe(3);
+    expect(written).toMatchObject({ key: 'SECRET_B', type: 'sensitive', value: 'secret-b-value' });
+    expect(result).toMatchObject({
+      owned: [{ key: 'SECRET_B', providerId: 'sec-b', desiredRevision: 2, providerRevision: '10' }],
+      failures: [
+        { key: 'SECRET_A', code: 'plugin_secret_custody_unavailable' },
+        { key: 'SECRET_C', code: 'secret_missing' },
+      ],
+    });
+  } finally { await kit.dispose(); }
+});
+
+it('executes planned.remove HTTP mutations concurrently and preserves index-ordered accounting', async () => {
+  const waitOrTimeout = (gate: Promise<void>) => Promise.race([gate, new Promise<void>(resolve => setTimeout(resolve, 150))]);
+  let inFlight = 0;
+  let peak = 0;
+  let releaseAll!: () => void;
+  const gate = new Promise<void>(resolve => { releaseAll = resolve; });
+  const http = createPluginHttpFixture({ async request(request) {
+    if (request.method === 'GET') {
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ envs: [
+        { id: 'id-1', key: 'DEL_1', type: 'plain', target: ['production'], updatedAt: 10 },
+        { id: 'id-2', key: 'DEL_2', type: 'plain', target: ['production', 'preview'], updatedAt: 10 },
+        { id: 'id-3', key: 'DEL_3', type: 'plain', target: ['production'], updatedAt: 10 },
+      ] })) };
+    }
+    inFlight += 1;
+    peak = Math.max(peak, inFlight);
+    try {
+      if (inFlight === 3) releaseAll();
+      else await waitOrTimeout(gate);
+      if (request.url.includes('/id-3')) {
+        return { status: 401, headers: {}, body: new TextEncoder().encode(JSON.stringify({ error: { code: 'not_authorized' } })) };
+      }
+      if (request.url.includes('/id-2')) {
+        await new Promise(resolve => setTimeout(resolve, 15));
+        return { status: 403, headers: {}, body: new TextEncoder().encode(JSON.stringify({ error: { code: 'forbidden' } })) };
+      }
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({})) };
+    } finally {
+      inFlight -= 1;
+    }
+  } });
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
+  try {
+    const result = await kit.invokeAction('variables-sync', { ...common, desiredRevision: 2,
+      owned: [
+        { key: 'DEL_1', providerId: 'id-1', desiredRevision: 1, providerRevision: '10' },
+        { key: 'DEL_2', providerId: 'id-2', desiredRevision: 1, providerRevision: '10' },
+        { key: 'DEL_3', providerId: 'id-3', desiredRevision: 1, providerRevision: '10' },
+      ],
+      set: [], remove: ['DEL_1', 'DEL_2', 'DEL_3'], useOurs: [], keepTheirs: [] });
+    expect(peak).toBe(3);
+    expect(result).toMatchObject({
+      owned: [
+        { key: 'DEL_2', providerId: 'id-2', desiredRevision: 1, providerRevision: '10' },
+        { key: 'DEL_3', providerId: 'id-3', desiredRevision: 1, providerRevision: '10' },
+      ],
+      failures: [
+        { key: 'DEL_2', code: 'provider_request_failed' },
+        { key: 'DEL_3', code: 'provider_request_failed' },
+      ],
+    });
+  } finally { await kit.dispose(); }
+});

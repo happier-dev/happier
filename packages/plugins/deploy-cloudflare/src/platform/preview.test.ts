@@ -91,3 +91,73 @@ it('preserves canonical HTTP custody failures and cancels before sending', async
   await expect(preparePreview(selection, h.context)).rejects.toMatchObject({ name: 'AbortError' });
   expect(h.request).toHaveBeenCalledTimes(1);
 });
+
+it('fetches builds preview and worker metadata concurrently after preview identity succeeds and preserves builds -> worker precedence', async () => {
+  const waitOrTimeout = (gate: Promise<void>) => Promise.race([gate, new Promise<void>(resolve => setTimeout(resolve, 150))]);
+  let inFlight = 0;
+  let peak = 0;
+  let nativeDone = false;
+  let releaseBoth!: () => void;
+  const gate = new Promise<void>(resolve => { releaseBoth = resolve; });
+  const request = vi.fn(async (req: HttpRequest) => {
+    const path = new URL(req.url).pathname;
+    if (path.endsWith('/previews/feature%2Fone')) {
+      nativeDone = true;
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+        success: true, result: { id: previewId, name: selection.previewName },
+      })) };
+    }
+    expect(nativeDone).toBe(true);
+    inFlight += 1;
+    peak = Math.max(peak, inFlight);
+    try {
+      if (inFlight === 2) releaseBoth();
+      else await waitOrTimeout(gate);
+      const result = path.endsWith(`/builds/workers/${workerTag}`)
+        ? git
+        : { preview_id: previewId, branch: selection.previewName };
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result })) };
+    } finally {
+      inFlight -= 1;
+    }
+  });
+  const context = { http: createPluginHttpFixture({ request }), signal: new AbortController().signal, now: () => 123 };
+  expect(await preparePreview(selection, context)).toEqual({
+    previewId, previewName: selection.previewName, gitBranch: selection.previewName,
+    repositoryAccess: { status: 'ready', repository: selection.repository },
+  });
+  expect(peak).toBe(2);
+
+  // Precedence 1: builds 404 beats faster worker 403.
+  const ctx1 = {
+    http: createPluginHttpFixture({ async request(req) {
+      const path = new URL(req.url).pathname;
+      if (path.endsWith('/previews/feature%2Fone')) {
+        return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result: { id: previewId, name: selection.previewName } })) };
+      }
+      if (path.endsWith(`/builds/workers/${workerTag}`)) {
+        return { status: 403, headers: {}, body: new Uint8Array() };
+      }
+      await new Promise(resolve => setTimeout(resolve, 15));
+      return { status: 404, headers: {}, body: new Uint8Array() };
+    } }),
+    signal: new AbortController().signal, now: () => 123,
+  };
+  await expect(preparePreview(selection, ctx1)).rejects.toMatchObject({ code: 'deployment_unavailable', details: { phase: 'link' } });
+
+  // Precedence 2: worker 403 surfaces when native and builds succeed.
+  const ctx2 = {
+    http: createPluginHttpFixture({ async request(req) {
+      const path = new URL(req.url).pathname;
+      if (path.endsWith(`/builds/workers/${workerTag}`)) {
+        return { status: 403, headers: {}, body: new Uint8Array() };
+      }
+      const result = path.endsWith('/previews/feature%2Fone')
+        ? { id: previewId, name: selection.previewName }
+        : { preview_id: previewId, branch: selection.previewName };
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result })) };
+    } }),
+    signal: new AbortController().signal, now: () => 123,
+  };
+  await expect(preparePreview(selection, ctx2)).rejects.toMatchObject({ code: 'deployment_access_denied', details: { phase: 'link' } });
+});

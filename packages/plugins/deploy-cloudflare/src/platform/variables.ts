@@ -160,10 +160,20 @@ async function sync(product: Product, input: Sync, context: PluginAccountActionC
     else observed.bindingNames.add(key);
     return true;
   }
-  for (const binding of planned.set) {
-    const materialized = await planned.materialize(binding, context);
-    if (!materialized || !await write(binding.name, materialized.value, materialized.secret)) continue;
-    planned.acknowledgeSet({ key: binding.name, providerId: binding.name, secret: materialized.secret });
+  const failures = planned.result().failures;
+  const materializeFailureStart = failures.length;
+  const materialized = await Promise.all(planned.set.map(binding => planned.materialize(binding, context)));
+  if (failures.length - materializeFailureStart > 1) {
+    const setOrder = new Map(planned.set.map((binding, index) => [binding.name, index]));
+    const sorted = failures.slice(materializeFailureStart)
+      .sort((left, right) => (setOrder.get(left.key) ?? 0) - (setOrder.get(right.key) ?? 0));
+    failures.splice(materializeFailureStart, sorted.length, ...sorted);
+  }
+  for (let i = 0; i < planned.set.length; i++) {
+    const binding = planned.set[i]!;
+    const entry = materialized[i];
+    if (!entry || !await write(binding.name, entry.value, entry.secret)) continue;
+    planned.acknowledgeSet({ key: binding.name, providerId: binding.name, secret: entry.secret });
   }
   for (const { key } of planned.remove) {
     if (await write(key, null)) planned.acknowledgeRemove(key);

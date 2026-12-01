@@ -74,11 +74,21 @@ async function sync(input: Sync, ctx: PluginAccountActionContext): Promise<Deplo
   const observed = await readSnapshot(input, ctx);
   const planned = createDeploymentTargetVariableSyncV1(input, observed.variables);
   const environment = scope(input);
+  const failures = planned.result().failures;
+  const materializeFailureStart = failures.length;
+  const materialized = await Promise.all(planned.set.map(binding => planned.materialize(binding, ctx)));
+  if (failures.length - materializeFailureStart > 1) {
+    const setOrder = new Map(planned.set.map((binding, index) => [binding.name, index]));
+    const sorted = failures.slice(materializeFailureStart)
+      .sort((left, right) => (setOrder.get(left.key) ?? 0) - (setOrder.get(right.key) ?? 0));
+    failures.splice(materializeFailureStart, sorted.length, ...sorted);
+  }
   const batch = [];
-  for (const binding of planned.set) {
-    const materialized = await planned.materialize(binding, ctx);
-    if (!materialized) continue;
-    batch.push({ key: binding.name, value: materialized.value, type: materialized.secret ? 'sensitive' : 'plain',
+  for (let i = 0; i < planned.set.length; i++) {
+    const binding = planned.set[i]!;
+    const entry = materialized[i];
+    if (!entry) continue;
+    batch.push({ key: binding.name, value: entry.value, type: entry.secret ? 'sensitive' : 'plain',
       ...(environment.kind === 'custom' ? { customEnvironmentIds: [environment.id] } : { target: [environment.kind],
         ...(environment.kind === 'preview' && environment.gitBranch !== undefined ? { gitBranch: environment.gitBranch } : {}) }) });
   }
@@ -114,11 +124,12 @@ async function sync(input: Sync, ctx: PluginAccountActionContext): Promise<Deplo
       for (const { key } of batch) planned.fail(key, writeFailureCode(error));
     }
   }
-  for (const { key, providerId } of planned.remove) {
-    try {
-      const url = new URL(vercelEndpoint(`/v9/projects/${encodeURIComponent(input.providerIdentity.providerResourceId)}/env/${encodeURIComponent(providerId)}`, input.providerIdentity.providerAccountId));
+  if (planned.remove.length > 0) {
+    const removeOutcomes = await Promise.allSettled(planned.remove.map(async ({ key, providerId }) => {
       const capturedScope = observed.scopes.get(providerId);
-      if (!capturedScope) { planned.fail(key, 'provider_response_invalid'); continue; }
+      if (!capturedScope) return { ok: false as const, key, code: 'provider_response_invalid' as const };
+      ctx.signal.throwIfAborted();
+      const url = new URL(vercelEndpoint(`/v9/projects/${encodeURIComponent(input.providerIdentity.providerResourceId)}/env/${encodeURIComponent(providerId)}`, input.providerIdentity.providerAccountId));
       const target = capturedScope.target.filter(value => environment.kind === 'custom' || value !== environment.kind);
       const customEnvironmentIds = capturedScope.customEnvironmentIds.filter(value => environment.kind !== 'custom' || value !== environment.id);
       // PATCH's optional value keeps other environments' existing secret material.
@@ -127,10 +138,18 @@ async function sync(input: Sync, ctx: PluginAccountActionContext): Promise<Deplo
         ? await vercelRequest(io(ctx), url.href, ['write', 'PATCH'], { headers: { 'content-type': 'application/json' },
             body: new TextEncoder().encode(JSON.stringify({ target, customEnvironmentIds })) })
         : await vercelRequest(io(ctx), url.href, ['write', 'DELETE']);
-      if (response.status < 200 || response.status >= 300) { planned.fail(key, 'provider_request_failed'); continue; }
-      planned.acknowledgeRemove(key);
-    } catch (error) {
-      planned.fail(key, writeFailureCode(error));
+      if (response.status < 200 || response.status >= 300) return { ok: false as const, key, code: 'provider_request_failed' as const };
+      return { ok: true as const, key };
+    }));
+    for (let i = 0; i < planned.remove.length; i++) {
+      const { key } = planned.remove[i]!;
+      const outcome = removeOutcomes[i]!;
+      if (outcome.status === 'fulfilled') {
+        if (outcome.value.ok) planned.acknowledgeRemove(key);
+        else planned.fail(key, outcome.value.code);
+      } else {
+        planned.fail(key, writeFailureCode(outcome.reason));
+      }
     }
   }
   return planned.result();

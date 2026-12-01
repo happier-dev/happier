@@ -29,14 +29,20 @@ export async function preparePreview(input: PreviewSelection, context: Deploymen
   const native = await inspectPreviewIdentity(input, context);
   if ('code' in native) return native;
   const previewId = native.previewId;
-  const builds = await request(context, input.accountId,
-    `/builds/workers/${encodeURIComponent(input.workerTag)}/previews/${encodeURIComponent(previewId)}`, 'link');
+  const [buildsSettled, workerSettled] = await Promise.allSettled([
+    request(context, input.accountId,
+      `/builds/workers/${encodeURIComponent(input.workerTag)}/previews/${encodeURIComponent(previewId)}`, 'link'),
+    request(context, input.accountId, `/builds/workers/${encodeURIComponent(input.workerTag)}`, 'link'),
+  ]);
+  if (buildsSettled.status === 'rejected') throw buildsSettled.reason;
+  const builds = buildsSettled.value;
   if ('code' in builds) return builds;
   if (!isObject(builds.value) || builds.value.preview_id !== previewId
     || typeof builds.value.branch !== 'string' || builds.value.branch.trim().length === 0) {
     return failure('provider_response_invalid', 'link');
   }
-  const worker = await request(context, input.accountId, `/builds/workers/${encodeURIComponent(input.workerTag)}`, 'link');
+  if (workerSettled.status === 'rejected') throw workerSettled.reason;
+  const worker = workerSettled.value;
   if ('code' in worker) return worker;
   if (!isObject(worker.value) || worker.value.script_tag !== input.workerTag) return failure('provider_response_invalid', 'link');
   const ready = worker.value.previews_enabled === true && workerBuildsRepositoryMatches(worker.value.git_repository, input.repository);
