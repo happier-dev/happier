@@ -1383,12 +1383,12 @@ in-flight page cannot restore a proposal after a newer owner refresh. Cached, un
 threads are not hydrated merely because the Inbox is open. Account retirement and explicit
 read refusal withdraw the corresponding projection.
 
-In 0.3 development, the shared Inbox Artifact inventory requests 100 headers
-on the first page when the rail badge is the only consumer. The badge shows
-at most 99+. If the admitted headers do not certify that count, the owner
-continues from the physical cursor. Presented numeric counts and Inbox rows
-demand the full header selection. Approval bodies follow the rows that render
-them. The inventory uses the existing Artifact filters and paging.
+In 0.3 development, a rail-only Inbox reads a single open-approvals page
+of up to 100 headers. A sparse admitted count can leave the badge in its
+quiet pending state. If Updates fill the window, the amber Needs you indicator can
+look for older decision notices in the notice families alone. Presented
+numeric counts and Inbox rows demand the full header selection. Approval
+bodies follow the rows that render them.
 
 Summary `lastReadSeq` is the viewing Account's private, nullable cursor, not a participant
 read receipt. Grant entry can initialize that cursor at the current message sequence;

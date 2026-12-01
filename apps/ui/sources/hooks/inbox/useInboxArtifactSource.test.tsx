@@ -25,7 +25,7 @@ const { useDiscussionListRows } = await import('@/sync/ops/discussions/useDiscus
 
 afterEach(async () => { standardCleanup(); await account.reset(); });
 
-it('finds Needs-you beyond a retained first page of unread Updates in the cold count census', async () => {
+it('finds Needs-you beyond retained unread Updates with a notice-only lookup and one open-approvals page', async () => {
     const home = await account.restore({ machines: [] });
     const scope = storage.getState().settingsScope!;
     const updates = Array.from({ length: 500 }, (_, index) => createAccountNoticeArtifactFixture({
@@ -36,8 +36,10 @@ it('finds Needs-you beyond a retained first page of unread Updates in the cold c
         sourceServerId: scope.serverId, updatedAt: 1, header: { type: 'decision' } });
     const boundary = createArtifactStoreBoundary({ ownerAccountId: () => scope.accountId, encryptionMode: 'plain' });
     for (const row of [...updates, waiting]) boundary.replaceStoredRow(createPlainArtifactHttpFixture(row, scope.accountId));
+    const inventoryRequests: URL[] = [];
     account.home.answer(home.serverId, 'GET /v1/artifacts', { select: async (_input, request) => {
         const url = new URL(request.url);
+        inventoryRequests.push(url);
         const response = await boundary.handle(`${url.pathname}${url.search}`, { method: 'GET' });
         if (!response) throw new Error('Expected Artifact inventory boundary');
         return { body: await response.json() };
@@ -55,7 +57,14 @@ it('finds Needs-you beyond a retained first page of unread Updates in the cold c
     let needsYou = -1;
     function Count() { needsYou = useInboxArtifactNeedsYouCount(); return null; }
     const screen = await renderScreen(<InboxArtifactSourceBoundary><Count /></InboxArtifactSourceBoundary>);
-    try { await vi.waitFor(() => expect(needsYou).toBe(1)); }
+    try {
+        await vi.waitFor(() => expect(needsYou).toBe(1));
+        const approvalPages = inventoryRequests.filter(url => url.searchParams.has('approvalStates'));
+        expect(approvalPages.map(url => [url.searchParams.get('limit'), url.searchParams.has('cursor')])).toEqual([['100', false]]);
+        const noticePages = inventoryRequests.filter(url => !url.searchParams.has('approvalStates'));
+        expect(noticePages.length).toBeGreaterThan(0);
+        expect(noticePages.every(url => url.searchParams.get('kinds') === '["account_notice.v1","usage_notice.v1"]')).toBe(true);
+    }
     finally { await screen.unmount(); }
 });
 

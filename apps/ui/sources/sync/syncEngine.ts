@@ -10127,10 +10127,9 @@ class Sync {
         try { const outcome = await this.withArtifactReadAuthority(options?.signal, params => fetchAndApplyArtifactsList({
             ...params,
             ...artifactInventorySelectionOptions(selection),
-            // Consumers decide the window at each page, so one that mounts mid-read extends the read.
+            // Read the current demand before and after each page. A row view can open or
+            // close while the physical page is in flight.
             ...(selection !== undefined ? {
-                windowSatisfied: (read: readonly DecryptedArtifact[]) =>
-                    this.readArtifactInventoryWindow(selection)?.isSatisfied(read) ?? false,
                 readFirstPageLimit: () => this.readArtifactInventoryWindow(selection)?.readFirstPageLimit(),
             } : {}),
             inventoryScope,

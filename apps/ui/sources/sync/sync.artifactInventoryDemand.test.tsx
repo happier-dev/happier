@@ -409,7 +409,7 @@ describe('Sync mounted Artifact inventory demand', () => {
         } finally { closeBrowser(); }
     });
 
-    it('counts a cold shell badge from the first Inbox census page and reads the rest only while Inbox rows are shown', async () => {
+    it.each([false, true])('bounds the cold shell to one physical Inbox page with a notice=%s and reads the rest only when rows are shown', async withNotice => {
         const { storage } = await import('./domains/state/storage');
         const { InboxSummaryProvider, useSharedInboxSummary } = await import('@/hooks/inbox/useInboxSummary');
         const { InboxModelProvider, useInboxModel } = await import('@/hooks/inbox/useInboxModel');
@@ -423,6 +423,14 @@ describe('Sync mounted Artifact inventory demand', () => {
             id: `11111111-1111-4111-8111-9${String(index).padStart(11, '0')}`, updatedAt: index,
             kindHint: APPROVAL_ARTIFACT_KINDS_V1.builtIn, ...deriveApprovalArtifactQueryHintsV1(header),
             header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body: JSON.stringify(request) }) }));
+        if (withNotice) {
+            const notice = createAccountNoticeArtifactFixture({
+                id: fixture.inventory.at(-1)!.id, ownerAccountId: scope.accountId, header: { readAt: 1 },
+            });
+            fixture.inventory[1599] = { ...fixture.inventory[1599]!, kindHint: notice.header!.kind,
+                header: encodePlainArtifactStoredContent(notice.rawHeader),
+                body: encodePlainArtifactStoredContent({ body: notice.body }) };
+        }
         fixture.network.httpRequests.length = 0;
         const censusPages = () => fixture.network.httpRequests.map(entry => new URL(entry.url))
             .filter(url => url.pathname === '/v1/artifacts' && url.searchParams.get('kinds') === JSON.stringify(INBOX_ARTIFACT_KINDS));
@@ -437,19 +445,18 @@ describe('Sync mounted Artifact inventory demand', () => {
         }
         const screen = await renderScreen(<Shell />);
         try {
-            await vi.waitFor(() => expect(summary.count).not.toBeNull());
+            await vi.waitFor(() => expect(censusPages()).toHaveLength(1));
             await fixture.settleInventory();
             const cold = { pages: censusPages().length, headers: Object.keys(storage.getState().artifacts).length,
                 requestedLimit: censusPages()[0]?.searchParams.get('limit'), count: summary.count };
+            expect(cold).toEqual({ pages: 1, headers: 100, requestedLimit: '100', count: withNotice ? null : 100 });
             await act(async () => { openInbox(true); });
             await vi.waitFor(() => expect(model?.artifactSource.phase).toBe('current'));
             await fixture.settleInventory();
             const pages = censusPages();
             const opened = { pages: pages.length, firstPages: pages.filter(url => !url.searchParams.get('cursor')).length,
                 rows: (model as InboxModel | null)?.openApprovals.length, count: summary.count };
-            console.log('INBOX3 badge census counts', JSON.stringify({ cold, opened }));
-            expect(cold).toEqual({ pages: 1, headers: 100, requestedLimit: '100', count: 100 });
-            expect(opened).toEqual({ pages: 5, firstPages: 2, rows: 1600, count: 1600 });
+            expect(opened).toEqual({ pages: 5, firstPages: 2, rows: withNotice ? 1599 : 1600, count: withNotice ? 1599 : 1600 });
         } finally { await screen.unmount(); }
     });
 

@@ -786,7 +786,6 @@ export async function fetchAndApplyArtifactsList(params: {
      * it is asked with every readable row read so far; once it answers true the walk ends without
      * certifying membership or retiring absent rows, and the read resolves `'windowed'`.
      */
-    windowSatisfied?: (read: readonly DecryptedArtifact[]) => boolean;
     readFirstPageLimit?: () => number | undefined;
 }): Promise<'windowed' | void> {
     const { credentials, encryption, artifactDataKeys } = params;
@@ -919,7 +918,6 @@ export async function fetchAndApplyArtifactsList(params: {
             }
             log.log('📦 fetchArtifactsList: Fetching artifacts from server');
             const unreadable: DecryptedArtifact[] = [];
-            const windowRead: DecryptedArtifact[] = [];
             const kindLabels: ArtifactKindWriteBatchInputV1['items'] = [];
             let windowed = false;
             const selectionOptions = { signal: params.signal, ...(params.kinds ? { kinds: params.kinds } : {}),
@@ -963,18 +961,18 @@ export async function fetchAndApplyArtifactsList(params: {
                     // completeness, retiring absent rows or advancing the warm checkpoint.
                     const last = page.items.at(-1);
                     const hasFullPage = last !== undefined && page.items.length === limit;
-                    if (hasFullPage) {
+                    const needsContinuation = hasFullPage || page.kindCoverage?.status === 'partial' || page.hasUnclassified === true;
+                    const stopsAtWindow = selected && needsContinuation && params.readFirstPageLimit?.() !== undefined;
+                    if (hasFullPage || stopsAtWindow) {
                         const admitted = selectArtifactHeaderPageV1({ items, options: selectionOptions,
                             encodeCursor: encodeArtifactListCursor }).items;
                         if (admitted.length > 0) applyArtifacts(admitted.map(item => item.artifact), 'partial');
-                        if (selected && params.windowSatisfied) {
-                            windowRead.push(...admitted.map(item => item.artifact));
-                            // The leading window is applied; the remaining pages have no consumer.
-                            if (params.windowSatisfied(windowRead)) {
-                                windowed = true;
-                                return { items, ...(page.kindCoverage ? { kindCoverage: page.kindCoverage } : {}) };
-                            }
-                        }
+                    }
+                    if (stopsAtWindow) {
+                        windowed = true;
+                        // This window is a physical read budget. Pending, locked or filtered
+                        // rows still use that budget, and no absence is inferred past its end.
+                        return { items, ...(page.kindCoverage ? { kindCoverage: page.kindCoverage } : {}) };
                     }
                     return { items, ...(page.kindCoverage ? { kindCoverage: page.kindCoverage } : {}),
                         ...(page.hasUnclassified !== undefined ? { hasUnclassified: page.hasUnclassified } : {}),

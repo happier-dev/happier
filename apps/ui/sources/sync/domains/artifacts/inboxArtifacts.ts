@@ -14,8 +14,8 @@ import type { DecryptedArtifact } from './artifactTypes';
 import { deleteInboxTree, getInboxTree, inboxTreeArray, inboxTreeSize, setInboxTree, type InboxTree } from './inboxArtifactTree';
 
 const approvalKinds: readonly string[] = Object.values(APPROVAL_ARTIFACT_KINDS_V1);
-const noticeKinds: readonly string[] = [ACCOUNT_NOTICE_ARTIFACT_KIND_V1, USAGE_NOTICE_ARTIFACT_KIND_V1];
-export const INBOX_ARTIFACT_KINDS: readonly string[] = Object.freeze([...approvalKinds, ...noticeKinds].sort());
+export const INBOX_NOTICE_ARTIFACT_KINDS: readonly string[] = Object.freeze([ACCOUNT_NOTICE_ARTIFACT_KIND_V1, USAGE_NOTICE_ARTIFACT_KIND_V1]);
+export const INBOX_ARTIFACT_KINDS: readonly string[] = Object.freeze([...approvalKinds, ...INBOX_NOTICE_ARTIFACT_KINDS].sort());
 
 /** Admission facts travel with the changed row; consumers never reclassify retained rows. */
 export type InboxArtifactEntry = Readonly<{
@@ -57,7 +57,7 @@ export function readInboxArtifactEntry(artifact: DecryptedArtifact): InboxArtifa
     const complete = isInboxArtifactAdmissionComplete(artifact, artifact.ownerAccountId, noticeAdmission);
     if (complete && !openApproval && !notice) return null; // Settled receipts have no Inbox consumer.
     const indexedOpenApproval = !openApproval && isIndexedOpenApproval(artifact);
-    return { artifact, openApproval, noticeFamily: typeof kind === 'string' && noticeKinds.includes(kind),
+    return { artifact, openApproval, noticeFamily: typeof kind === 'string' && INBOX_NOTICE_ARTIFACT_KINDS.includes(kind),
         notice, usageNotice: usageHeader ? { artifact, header: usageHeader } : null,
         indexedOpenApproval, listedApproval: openApproval || indexedOpenApproval ? readListedOpenApproval(artifact, openApproval) : null,
         complete };
@@ -274,7 +274,7 @@ export function listInboxArtifactBodyHydrationRequests(artifacts: readonly Decry
     if (serverId && accountId) for (const artifact of artifacts) {
         const status = artifact.header?.status;
         if (artifact.draft || !artifact.isDecrypted || (!options.includeHydrated && artifact.body !== undefined)
-            || !noticeKinds.includes(artifact.header?.kind ?? '')
+            || !INBOX_NOTICE_ARTIFACT_KINDS.includes(artifact.header?.kind ?? '')
             || (status !== 'open' && !(options.includeDismissedNotices && status === 'dismissed'))
             || artifact.ownerAccountId !== accountId || artifact.access !== 'owner' || artifact.publicAudience !== 'none') continue;
         requests.set(artifact.id, { artifactId: artifact.id, serverId });

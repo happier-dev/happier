@@ -16,6 +16,7 @@ import type { ArtifactInventoryReadWindow, ArtifactInventorySelection } from '@/
 export function useArtifactInventoryRead(enabled: boolean, selection?: ArtifactInventorySelection, options?: Readonly<{
     includeProvenance?: boolean;
     window?: ArtifactInventoryReadWindow;
+    onSettled?: (outcome: 'success' | 'failed') => void;
 }>): Readonly<{ failed: boolean; retry: () => void }> {
     const scope = useAccountSettingsScope();
     const presented = useLayoutPresentationActive();
@@ -25,9 +26,11 @@ export function useArtifactInventoryRead(enabled: boolean, selection?: ArtifactI
     const window = options?.window;
     const [failedScope, setFailedScope] = React.useState<ServerAccountScope | null>(null);
     const failed = areServerAccountScopesEqual(scope, failedScope);
+    const reportSettlement = options?.onSettled;
     const onSettled = React.useCallback((outcome: 'success' | 'failed') => {
         setFailedScope(outcome === 'failed' ? scope ?? null : null);
-    }, [scope?.serverId, scope?.accountId]);
+        reportSettlement?.(outcome);
+    }, [scope?.serverId, scope?.accountId, reportSettlement]);
     const attempt = React.useRef<AbortController | null>(null);
     // Readiness can disable the opening read while this mounted surface still needs recovery refreshes.
     React.useEffect(() => {
