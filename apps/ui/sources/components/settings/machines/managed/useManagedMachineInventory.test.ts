@@ -16,6 +16,7 @@ import { publishHomeAccountChange, publishHomeAccountChangeWake } from '@/sync/r
 import { plannedChangesAffectManagedMachineInventory, plannedChangesAffectMachineResources, planSyncActionsFromChanges } from '@/sync/runtime/orchestration/changesPlanner';
 import { retainManagedMachineInventory, useAdmittedManagedMachineAbsentEnrolledIds, useManagedMachineInventory, type ManagedMachineInventoryEntry } from './useManagedMachineInventory';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { flushMachineActivityUpdates } from '@/sync/engine/socket/socket';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -931,51 +932,61 @@ describe('managed Machine inventory', () => {
             await homes.dispose();
         }
     });
-    it('isolates shared demand by Home and retires old Account reads before accepting a replacement', async () => {
+    it.each(['get', 'list'] as const)('isolates shared %s demand by Home and retires old Account reads', async kind => {
         const oldReply = createDeferred<Response>();
         let delayAlice = false;
+        const path = `/v1/machines/managed/actions/${kind}`;
         const row = (homeId: string, accountId: string) => ManagedMachineV1Schema.parse({ id: 'guest', homeId,
             custodianAccountId: accountId,
             launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: `${accountId} guest`, choices: {} },
             controller: { machineId: 'controller', installationId: 'installation' }, allocation: 'may-exist', creationState: 'active',
             desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+        const reply = (homeId: string, accountId: string) => {
+            const machine = row(homeId, accountId);
+            return Response.json(kind === 'get' ? machine : { machines: [machine] });
+        };
         const homes = await serveAccountHomes({ homes: [
             { key: 'a', serverUrl: 'https://shared-inventory-a.test', serverIdentityId: 'srv_shared_a', accountId: 'alice' },
-            { key: 'b', serverUrl: 'https://shared-inventory-b.test', serverIdentityId: 'srv_shared_b', accountId: 'cara' },
-        ], route: request => request.path === '/v1/machines/managed/actions/get'
-            ? delayAlice && request.accountId === 'alice' ? oldReply.promise
-                : Response.json(row(request.home === 'a' ? 'srv_shared_a' : 'srv_shared_b', request.accountId!)) : undefined });
-        const execute = createDefaultActionExecutor().execute;
+            { key: 'b', serverUrl: 'https://shared-inventory-b.test', serverIdentityId: 'srv_shared_b', accountId: 'alice' },
+        ], route: request => request.path === path
+            ? delayAlice && request.home === 'a' && request.accountId === 'alice' ? oldReply.promise
+                : reply(request.home === 'a' ? 'srv_shared_a' : 'srv_shared_b', request.accountId!) : undefined });
+        const firstExecute = createFrontDoorActionExecute();
+        const secondExecute = createFrontDoorActionExecute();
         const a = homes.homes.a!.id;
         const b = homes.homes.b!.id;
+        const managedId = kind === 'get' ? 'guest' : undefined;
         const hook = await renderHook(() => ({
-            first: useManagedMachineInventory([a], 'guest', execute),
-            second: useManagedMachineInventory([a], 'guest', execute),
-            other: useManagedMachineInventory([b], 'guest', execute),
+            first: useManagedMachineInventory([a], managedId, firstExecute),
+            second: useManagedMachineInventory([a], managedId, secondExecute),
+            third: useManagedMachineInventory([a], managedId),
+            other: useManagedMachineInventory([b], managedId),
         }), { flushOptions: { cycles: 25 } });
         try {
-            const requests = () => homes.requests.filter(request => request.path === '/v1/machines/managed/actions/get');
+            const requests = () => homes.requests.filter(request => request.path === path);
             // Real connection restoration can invalidate the focused Home during bootstrap.
             // This case owns Account isolation; the scale-shaped case above owns shared-read cost.
-            expect(hook.getCurrent().first.machinesByServerId[a]).toMatchObject([{ custodianAccountId: 'alice' }]);
-            expect(hook.getCurrent().other.machinesByServerId[b]).toMatchObject([{ custodianAccountId: 'cara' }]);
+            await waitForHomeGovernance(() => expect(hook.getCurrent().first.machinesByServerId[a]).toMatchObject([{ homeId: 'srv_shared_a', custodianAccountId: 'alice' }]));
+            await waitForHomeGovernance(() => expect(hook.getCurrent().other.machinesByServerId[b]).toMatchObject([{ homeId: 'srv_shared_b', custodianAccountId: 'alice' }]));
             expect(hook.getCurrent().first.machinesByServerId[a]).toBe(hook.getCurrent().second.machinesByServerId[a]);
             const previousAccountReads = requests().filter(request => request.home === 'a').length;
             const otherRows = hook.getCurrent().other.machinesByServerId[b];
             delayAlice = true;
             await act(async () => publishHomeAccountChange(a));
             await waitForHomeGovernance(() => expect(requests().filter(request => request.home === 'a')).toHaveLength(previousAccountReads + 1));
+            const oldRequest = requests().filter(request => request.home === 'a').at(-1);
             await act(async () => homes.switchAccount('a', 'bob'));
             await waitForHomeGovernance(() => expect(hook.getCurrent().first.machinesByServerId[a]).toMatchObject([{ launch: { name: 'bob guest' } }]));
-            expect(hook.getCurrent().first.machinesByServerId[a]).toMatchObject([{ launch: { name: 'bob guest' } }]);
+            expect(oldRequest?.signal?.aborted).toBe(true);
             expect(hook.getCurrent().second.machinesByServerId[a]).toBe(hook.getCurrent().first.machinesByServerId[a]);
-            await act(async () => oldReply.resolve(Response.json(row('srv_shared_a', 'alice'))));
+            expect(hook.getCurrent().third.machinesByServerId[a]).toBe(hook.getCurrent().first.machinesByServerId[a]);
+            await act(async () => oldReply.resolve(reply('srv_shared_a', 'alice')));
             await flushHookEffects({ cycles: 25 });
             expect(hook.getCurrent().first.machinesByServerId[a]).toMatchObject([{ launch: { name: 'bob guest' } }]);
             expect(hook.getCurrent().other.machinesByServerId[b]).toBe(otherRows);
             expect(requests().filter(request => request.home === 'a').slice(previousAccountReads).map(request => request.accountId))
                 .toEqual(['alice', 'bob']);
-        } finally { oldReply.resolve(Response.json(row('srv_shared_a', 'alice'))); await hook.unmount(); await homes.dispose(); }
+        } finally { oldReply.resolve(reply('srv_shared_a', 'alice')); await hook.unmount(); await homes.dispose(); }
     });
     it('shows archived recovery alongside current resources in the Machines collection', async () => {
         const inputs: unknown[] = [];
@@ -1059,8 +1070,11 @@ describe('managed Machine inventory', () => {
             await homes.dispose();
         }
     });
-    it('reads the current list once when the collection and a current-only picker mount together (New Session)', async () => {
+    it('shares one list on mount and broad wake across three equivalent Action front doors', async () => {
         const inputs: unknown[] = [];
+        const exactIds: string[] = [];
+        const wakeReply = createDeferred<void>();
+        let holdList = false;
         const homeId = 'srv_joined';
         const machine = { id: 'active', homeId, custodianAccountId: 'owner',
             launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Guest', choices: {} },
@@ -1068,32 +1082,62 @@ describe('managed Machine inventory', () => {
             desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
         const homes = await serveAccountHomes({
             homes: [{ key: 'a', serverUrl: 'https://joined-inventory.test', serverIdentityId: homeId, accountId: 'owner' }],
-            route: request => {
+            route: async request => {
+                if (request.path === '/v1/machines/managed/actions/get') {
+                    const input = ManagedGetInputV1Schema.parse(request.body);
+                    if (!('managedId' in input)) throw new Error('expected exact managed ID');
+                    exactIds.push(input.managedId);
+                    return Response.json(machine);
+                }
                 if (request.path !== '/v1/machines/managed/actions/list') return undefined;
                 const input = ManagedListInputV1Schema.parse(request.body);
                 inputs.push(input);
+                if (holdList) await wakeReply.promise;
                 const retired = { ...machine, id: 'retired', archivedAt: 1 };
                 return Response.json({ machines: input.archived === 'all' ? [machine, retired] : input.archived ? [retired] : [machine] });
             },
         });
         const serverId = homes.homes.a!.id;
-        const execute = createDefaultActionExecutor().execute;
-        // One render mounts both, as the New Session screen's deletion source and target picker do.
-        const both = await renderHook(() => ({
-            collection: useManagedMachineInventory([serverId], undefined, execute, true),
-            picker: useManagedMachineInventory([serverId], undefined, execute),
-        }), { flushOptions: { cycles: 20 } });
+        const collectionExecute = createFrontDoorActionExecute();
+        const pickerExecute = createFrontDoorActionExecute();
+        const readers = await renderHook(() => [
+            useManagedMachineInventory([serverId], undefined, collectionExecute, true),
+            useManagedMachineInventory([serverId], undefined, pickerExecute),
+            useManagedMachineInventory([serverId]),
+        ], { flushOptions: { cycles: 20 } });
         try {
-            await waitForHomeGovernance(() => expect(both.getCurrent().picker.entries[serverId]?.status).toBe('ready'));
-            await waitForHomeGovernance(() => expect(both.getCurrent().collection.entries[serverId]?.status).toBe('ready'));
-            expect({ reads: inputs, rows: both.getCurrent().picker.machinesByServerId[serverId]?.map(row => row.id) })
-                .toEqual({ reads: [{ homeId, archived: 'all' }], rows: ['active'] });
-            // The joined reader still follows a real change on its own.
+            const names = () => readers.getCurrent().map(reader => reader.machinesByServerId[serverId]?.[0]?.launch.name);
+            await waitForHomeGovernance(() => expect(names()).toEqual(['Guest', 'Guest', 'Guest']));
+            expect(inputs).toEqual([{ homeId, archived: 'all' }]);
+            expect(readers.getCurrent().map(reader => reader.machinesByServerId[serverId]?.map(row => row.id)))
+                .toEqual([['active', 'retired'], ['active'], ['active']]);
+
+            holdList = true;
             machine.launch.name = 'Renamed';
             await act(async () => publishHomeAccountChange(serverId));
-            await waitForHomeGovernance(() => expect(both.getCurrent().picker.machinesByServerId[serverId]?.[0]?.launch?.name).toBe('Renamed'));
+            await waitForHomeGovernance(() => expect(inputs).toHaveLength(2));
+            await act(async () => { for (const reader of readers.getCurrent()) reader.refresh(); });
+            await flushHookEffects();
+            expect(inputs).toHaveLength(2);
+            expect(names()).toEqual(['Guest', 'Guest', 'Guest']);
+            holdList = false;
+            await act(async () => wakeReply.resolve());
+            await waitForHomeGovernance(() => expect(names()).toEqual(['Renamed', 'Renamed', 'Renamed']));
+
+            machine.launch.name = 'Refreshed';
+            await act(async () => readers.getCurrent()[1]!.refresh());
+            await waitForHomeGovernance(() => expect(names()).toEqual(['Refreshed', 'Refreshed', 'Refreshed']));
+            expect(inputs).toHaveLength(3);
+
+            machine.launch.name = 'Targeted';
+            await act(async () => publishHomeAccountChange(serverId, [machine.id], { source: 'socket', changeKinds: ['account'],
+                managedMachineChangedIds: [machine.id], managedMachineInventoryAffect: true }));
+            await waitForHomeGovernance(() => expect(names()).toEqual(['Targeted', 'Targeted', 'Targeted']));
+            expect(exactIds).toEqual([machine.id]);
+            expect(inputs).toHaveLength(3);
         } finally {
-            await both.unmount();
+            wakeReply.resolve();
+            await readers.unmount();
             await homes.dispose();
         }
     });

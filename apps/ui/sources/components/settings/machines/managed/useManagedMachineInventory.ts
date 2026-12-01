@@ -49,11 +49,16 @@ type InventoryDemand = { readers: Map<string, InventoryReader>; observers: Set<(
     changes: Map<string, number> };
 const demandedInventories = new WeakMap<InventoryExecute, InventoryDemand>();
 
+function inventoryExecuteFor(executeAction: InventoryExecute): InventoryExecute {
+    return 'usesDefaultExecutor' in executeAction && executeAction.usesDefaultExecutor === true ? execute : executeAction;
+}
+
 function inventoryDemand(executeAction: InventoryExecute): InventoryDemand {
-    let demand = demandedInventories.get(executeAction);
+    const key = inventoryExecuteFor(executeAction);
+    let demand = demandedInventories.get(key);
     if (!demand) {
         demand = { readers: new Map(), observers: new Set(), retained: new WeakMap(), changes: new Map() };
-        demandedInventories.set(executeAction, demand);
+        demandedInventories.set(key, demand);
     }
     return demand;
 }
@@ -159,6 +164,7 @@ function createInventoryReader(serverId: string, accountId: string, homeId: stri
     let controller: AbortController | null = null;
     const pendingRowIds = new Set<string>();
     let refreshing = false;
+    let activeList: { change: number; read: Promise<void> } | undefined;
     let awaitingApproval = false;
     let disposed = false;
     const isCurrent = () => !disposed && getServerProfileById(serverId)?.serverIdentityId === homeId
@@ -182,21 +188,26 @@ function createInventoryReader(serverId: string, accountId: string, homeId: stri
     };
     const refresh = (changedIds?: readonly string[]) => {
         if (!isCurrent()) return;
+        const readChange = readHomeChange();
         if (changedIds) {
             for (const id of changedIds) pendingRowIds.add(id);
             if (refreshing) return;
             changedIds = [...pendingRowIds];
+        } else if (activeList?.change === readChange) {
+            // Explicit refresh joins an equivalent read. A newer Home change
+            // still supersedes it so an older snapshot cannot satisfy that wake.
+            return activeList.read;
         }
         pendingRowIds.clear();
+        activeList = undefined;
         refreshing = true;
         controller?.abort();
         const cancellation = new AbortController();
         controller = cancellation;
-        const readChange = readHomeChange();
         awaitingApproval = false;
         // Revalidation keeps the settled answer, including failures, until it
         // changes. Initial loading and pending approval have their own transitions.
-        return (async () => {
+        const pending = (async () => {
                 try {
                     type ReadResult = Readonly<{ kind: 'succeeded'; machines: ManagedMachineV1[] }> | Readonly<{ kind: 'failed'; code: string }>;
                     type ReadOutput = ManagedMachineActionOutputV1<'machines.managed.get'> | ManagedMachineActionOutputV1<'machines.managed.list'>;
@@ -301,10 +312,13 @@ function createInventoryReader(serverId: string, accountId: string, homeId: stri
                     if (controller === cancellation) {
                         awaitingApproval = false;
                         refreshing = false;
+                        activeList = undefined;
                         if (pendingRowIds.size) void refresh([...pendingRowIds]);
                     }
                 }
             })();
+        if (!managedId && !changedIds && controller === cancellation && refreshing) activeList = { change: readChange, read: pending };
+        return pending;
     };
     const receiveRows = (rows: ReadonlyMap<string, ManagedMachineV1>, absent: ReadonlyMap<string, string> = new Map(), admitMembership = false, settled = false) => {
         if (awaitingApproval || (!settled && (entry.status === 'denied' || entry.status === 'missing' || entry.status === 'unsupported'))) return;
@@ -574,6 +588,7 @@ export function useManagedMachineInventory<TExecute extends InventoryExecute = F
     [controllerMachineId, controllerInstallationId]);
     const presentedSignal = useLayoutPresentationSignal();
     const executeAction = requestedExecuteAction ?? execute;
+    const inventoryExecute = inventoryExecuteFor(executeAction);
     const idsKey = JSON.stringify([...new Set(serverIds.map(id => resolveServerProfileScopeIdForIdentifier(id) || id))].sort());
     const requestedIdsKey = JSON.stringify(serverIds);
     const ids = React.useMemo(() => JSON.parse(idsKey) as string[], [idsKey]);
@@ -597,7 +612,7 @@ export function useManagedMachineInventory<TExecute extends InventoryExecute = F
             )]));
             for (const [serverId, read] of reads.current) {
                 if (presented && read.binding === bindings.get(serverId) && read.binding.isCurrent() && read.reader.isCurrent()
-                    && read.key === keys.get(serverId) && read.executeAction === executeAction && read.includeArchived === includeArchived) continue;
+                    && read.key === keys.get(serverId) && read.executeAction === inventoryExecute && read.includeArchived === includeArchived) continue;
                 read.release(); reads.current.delete(serverId);
             }
             for (const serverId of ids) {
@@ -605,23 +620,23 @@ export function useManagedMachineInventory<TExecute extends InventoryExecute = F
                 const homeId = getServerProfileById(serverId)?.serverIdentityId;
                 if (!presented || !binding?.isCurrent() || !homeId || reads.current.has(serverId)) continue;
                 const key = keys.get(serverId)!;
-                const reader = getInventoryReader(serverId, binding.accountId, homeId, managedId, includeArchived, executeAction, entries[serverId], enrolledMachineId, sandboxController);
+                const reader = getInventoryReader(serverId, binding.accountId, homeId, managedId, includeArchived, inventoryExecute, entries[serverId], enrolledMachineId, sandboxController);
                 const release = reader.subscribe(binding, () => {
                     const entry = reader.select(includeArchived);
                     setEntries(previous => previous[serverId] === entry ? previous : { ...previous, [serverId]: entry });
                 });
-                reads.current.set(serverId, { binding, key, executeAction, includeArchived, reader, release });
+                reads.current.set(serverId, { binding, key, executeAction: inventoryExecute, includeArchived, reader, release });
             }
             // Entry updates are projections, not new demand. Only binding/target changes reacquire a reader.
             // eslint-disable-next-line react-hooks/exhaustive-deps
         };
         return subscribePresentedInventory(presentedSignal, start);
-    }, [bindings, ids, managedId, includeArchived, enrolledMachineId, sandboxController, executeAction, presentedSignal]);
+    }, [bindings, ids, managedId, includeArchived, enrolledMachineId, sandboxController, inventoryExecute, presentedSignal]);
 
     const currentEntries = React.useMemo(() => {
         const result: Record<string, ManagedMachineInventoryEntry> = {};
         const lifetime = captureActiveServerAccountScopeLifetime();
-        const retained = lifetime?.isCurrent() ? inventoryDemand(executeAction).retained.get(lifetime) : undefined;
+        const retained = lifetime?.isCurrent() ? inventoryDemand(inventoryExecute).retained.get(lifetime) : undefined;
         for (const serverId of ids) {
             const binding = bindings.get(serverId);
             const resolution = accountScopes.get(serverId)?.resolution.kind;
@@ -638,7 +653,7 @@ export function useManagedMachineInventory<TExecute extends InventoryExecute = F
                 && (entry.includeArchived ?? false) === includeArchived) result[serverId] = entry;
         }
         return result;
-    }, [accountScopes, bindings, entries, ids, managedId, includeArchived, enrolledMachineId, sandboxController, executeAction]);
+    }, [accountScopes, bindings, entries, ids, managedId, includeArchived, enrolledMachineId, sandboxController, inventoryExecute]);
 
     const previousDisplay = React.useRef<{
         machinesByServerId: Readonly<Record<string, readonly ManagedMachineV1[]>>;
@@ -687,7 +702,7 @@ export function readCurrentManagedMachineInventoryMachines(
     executeAction: InventoryExecute = execute,
 ): readonly ManagedMachineV1[] | undefined {
     const resolvedServerId = resolveServerProfileScopeIdForIdentifier(scope.serverId) || scope.serverId;
-    const demand = demandedInventories.get(executeAction);
+    const demand = demandedInventories.get(inventoryExecuteFor(executeAction));
     if (!demand) return undefined;
     const key = inventoryKey(resolvedServerId, scope.accountId, homeId, undefined, true);
     const reader = demand.readers.get(key);

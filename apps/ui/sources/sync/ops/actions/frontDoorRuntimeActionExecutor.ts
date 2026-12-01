@@ -13,6 +13,8 @@ import { HappyError } from '@/utils/errors/errors';
 type ActionExecutorLike = Pick<ReturnType<typeof createDefaultActionExecutor>, 'execute'> &
   Partial<Pick<ReturnType<typeof createDefaultActionExecutor>, 'prepare' | 'executeConfirmed'>>;
 export type FrontDoorActionExecute = ActionExecutorLike['execute'] & Pick<ReturnType<typeof createDefaultActionExecutor>, 'prepare'> & Readonly<{
+  /** This adapter has no injected executor or invocation options. */
+  usesDefaultExecutor?: true;
   /** The surface's existing designed Confirm, for this exact clicked input. */
   confirmed: ActionExecutorLike['execute'];
 }>;
@@ -64,6 +66,7 @@ export function createFrontDoorActionExecute(
     return target.execute(actionId, input, context);
   };
   return Object.assign(execute, {
+    ...(!executor && !options ? { usesDefaultExecutor: true as const } : {}),
     confirmed: async (...args: Parameters<ActionExecutorLike['execute']>) => {
       const [actionId, input, context] = args;
       // Snapshot before the lazy import or Account capture can suspend the clicked intent.
