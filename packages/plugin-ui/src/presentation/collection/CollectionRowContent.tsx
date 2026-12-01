@@ -385,8 +385,11 @@ export type HappierCollectionRowMainProps = Readonly<{
   /**
    * `page`: a row on a page sheet (the Inbox's Work rows) takes the page row's leading column and gap, so its
    * title shares the sheet's one edge (phone 68) with every `Item` row; the mark sits centred on the glyph axis.
+   * `column`: a row in a column or side pane (the Work pane's rows) takes the column's glyph box and gap, the
+   * sidebar's 8 px from mark to title, so its title shares the column's row edge with every other row there; the box
+   * holds the title's first line and the mark centres in it (a larger mark overhangs evenly, unseen).
    */
-  identityColumn?: 'density' | 'page';
+  identityColumn?: 'density' | 'page' | 'column';
   /** The title line: the title, then its quiet context and qualifiers. */
   title: ReactNode;
   /** Lines under the title. */
@@ -406,6 +409,11 @@ const PAGE_IDENTITY_COLUMN_STYLE = {
   height: HAPPIER_COLLECTION_ROW_METRICS.identity.comfortable.slotSize,
 } as const;
 const PAGE_CONTENT_GAP_STYLE = { marginLeft: HAPPIER_PAGE_METRICS.rowLeadingGapPx } as const;
+const COLUMN_IDENTITY_COLUMN_STYLE = {
+  width: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox,
+  height: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox,
+} as const;
+const COLUMN_CONTENT_GAP_STYLE = { marginLeft: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap } as const;
 
 /**
  * The slot layout every work row shares: the identity column at the density's size, then the text column
@@ -430,13 +438,14 @@ function renderCollectionRowMain(
     touchCompact,
   );
   const page = props.identityColumn === 'page';
+  const column = props.identityColumn === 'column';
   return (
     <>
       {props.identity != null ? (
         <View
           style={[
             identityBase,
-            page ? PAGE_IDENTITY_COLUMN_STYLE : { width: identity.slotSize, height: identity.slotSize },
+            page ? PAGE_IDENTITY_COLUMN_STYLE : column ? COLUMN_IDENTITY_COLUMN_STYLE : { width: identity.slotSize, height: identity.slotSize },
           ]}
         >
           {props.identity}
@@ -447,7 +456,7 @@ function renderCollectionRowMain(
           contentBase,
           props.stacked === true ? STACKED_CONTENT_STYLE
             : props.identity != null
-              ? page ? PAGE_CONTENT_GAP_STYLE : { marginLeft: M.contentGap[props.density] }
+              ? page ? PAGE_CONTENT_GAP_STYLE : column ? COLUMN_CONTENT_GAP_STYLE : { marginLeft: M.contentGap[props.density] }
               : null,
         ]}
       >

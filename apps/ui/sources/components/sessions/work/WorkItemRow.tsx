@@ -29,8 +29,8 @@ import { describeWorkKind, WORKER_KIND_GLYPHS } from './workerKindGlyphs';
  * the lead, a workflow run and a background run read exactly like the in-session agents beside them.
  */
 
-/** A row's mark column (`HappierWorkSummary`: 30pt mark + 10pt gap): its text starts here. */
-export const WORK_ROW_TEXT_INSET = HAPPIER_WORK_PANE_METRICS.rowInsetPx + 30 + 10;
+/** A row's mark column (`HappierWorkSummary`, the column's glyph box and gap): its text starts here. */
+export const WORK_ROW_TEXT_INSET = HAPPIER_WORK_PANE_METRICS.rowTitleInsetPx;
 
 const stylesheet = StyleSheet.create((theme) => ({
     // The live mini-map (lab `.uws-mini`): an inset panel under the row, on the row's text edge — the

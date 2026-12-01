@@ -255,7 +255,7 @@ export function HappierWorkDisclosureLine(props: HappierWorkDisclosureLineProps)
       accessibilityRole="button"
       accessibilityLabel={props.label}
       onPress={props.onPress}
-      style={{ minHeight: 32, justifyContent: 'center', paddingLeft: props.insetPx ?? HAPPIER_WORK_PANE_METRICS.rowInsetPx + 40 }}
+      style={{ minHeight: 32, justifyContent: 'center', paddingLeft: props.insetPx ?? HAPPIER_WORK_PANE_METRICS.rowTitleInsetPx }}
     >
       <Text role="sectionTitle" style={{ color: theme.colors.secondaryText }}>{props.label}</Text>
     </HappierPressable>

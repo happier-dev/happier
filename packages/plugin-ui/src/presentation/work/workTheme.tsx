@@ -123,6 +123,8 @@ export const HAPPIER_WORK_PANE_METRICS = Object.freeze({
   rowPaddingPx,
   /** From the column's edge to a row's text: every row and sub-heading in the pane starts here. */
   rowInsetPx: rowRingPx + rowPaddingPx,
+  /** From the column's edge to a row's title, past its mark in the column's glyph box and gap. */
+  rowTitleInsetPx: rowRingPx + rowPaddingPx + HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox + HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap,
 });
 
 /** The text roles of the Work primitives. */

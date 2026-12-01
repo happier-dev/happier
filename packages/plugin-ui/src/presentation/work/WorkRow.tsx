@@ -11,6 +11,7 @@ import { HAPPIER_PAGE_TEXT } from '../layout/pageText.js';
 import { happierPageRowDividerInset, happierPageRowDividerWidth, useHappierPageSection } from '../layout/PageSection.js';
 import type { HappierLayoutChangeEvent, HappierPortableStyle, HappierStyleProp } from '../portableTypes.js';
 import { resolveHappierWorkStatusWordColor, type HappierWorkStatusTone } from './workStatus.js';
+import { HAPPIER_COLLECTION_LIST_METRICS } from '../collection/CollectionList.js';
 import { HAPPIER_COLLECTION_ROW_METRICS, HappierCollectionRowMain } from '../collection/CollectionRowContent.js';
 import {
   HAPPIER_WORK_PANE_METRICS,
@@ -44,13 +45,14 @@ import { HAPPIER_WORK_MAP_LANE_MIN_WIDTH } from './WorkMapView.js';
 /** Each nesting level of work under its lead. */
 const LEVEL_INDENT_PX = 24;
 /**
- * A Work summary sets the collection's comfortable row slots (lab `clflat`): the same identity column and
- * gap as a Session row, so Work, Inbox and collection rows share one text edge.
+ * A Work summary sets the collection's comfortable row text (lab `clflat`). In the Work pane, a column, its mark takes
+ * the column's glyph box and gap (the sidebar rows' 8 px from mark to title, owner 2026-12-01), so a Work row's title
+ * stands on the pane's row edge with every other row there.
  */
 const SUMMARY_DENSITY = 'comfortable' as const;
-const MARK_SIZE_PX = HAPPIER_COLLECTION_ROW_METRICS.identity[SUMMARY_DENSITY].slotSize;
+const MARK_SIZE_PX = HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox;
 /** Between a row's mark and its text. */
-const MARK_TEXT_GAP_PX = HAPPIER_COLLECTION_ROW_METRICS.contentGap[SUMMARY_DENSITY];
+const MARK_TEXT_GAP_PX = HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap;
 
 const styles = StyleSheet.create({
   summary: { flexDirection: 'row', alignItems: 'flex-start', minWidth: 0 },
@@ -134,7 +136,7 @@ export const HAPPIER_WORK_PAGE_ROW_METRICS = Object.freeze({
   trailingInsetPx: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
 });
 /** Where a pane row's text column starts: the same mark-and-gap measure as a page row, on the pane's inset. */
-const PANE_ROW_TEXT_INSET_PX = HAPPIER_WORK_PANE_METRICS.rowInsetPx + MARK_SIZE_PX + MARK_TEXT_GAP_PX;
+const PANE_ROW_TEXT_INSET_PX = HAPPIER_WORK_PANE_METRICS.rowTitleInsetPx;
 /**
  * Every page row holds a title and its one line, so a title-only row between described ones keeps their
  * height and the sheet reads as even rows (a description is what a row may lack, not a different row).
@@ -438,7 +440,7 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
       <HappierCollectionRowMain
         density={SUMMARY_DENSITY}
         stacked={stacked}
-        identityColumn={density === 'page' ? 'page' : 'density'}
+        identityColumn={density === 'page' ? 'page' : 'column'}
         identity={props.mark !== null && props.mark !== undefined ? (
           <>
             {props.mark}
