@@ -26,9 +26,11 @@ import type {
     PluginUiSurfacePlacementProjection,
 } from '@/sync/domains/plugins/ui/projection';
 import {
+    readPluginUiAccountExecutableOrigin,
     readPluginUiContributionOrigin,
+    readPluginUiContributionSupplies,
     type PluginUiContributionOriginV1,
-} from '@/sync/domains/plugins/ui/projectionUnion';
+} from '@/sync/domains/plugins/ui/projectionOrigins';
 import { selectPluginSurfacePlacementsByDestination } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 
@@ -262,6 +264,11 @@ function haveSameHostOrigin(
 ): boolean {
     const viewerOrigin = readPluginUiContributionOrigin(entry);
     const placementOrigin = readPluginUiContributionOrigin(placement);
+    // Account presentation keeps its own custody and carries the scoped Machine's supply.
+    if (readPluginUiAccountExecutableOrigin(placement)) {
+        return viewerOrigin?.executionOrigin != null && readPluginUiContributionSupplies(placement)
+            .some(supply => haveSameOrigin(viewerOrigin, supply));
+    }
     if (viewerOrigin === null && placementOrigin === null) return true;
     if (viewerOrigin === null || placementOrigin === null) return false;
     if (viewerOrigin.executionOrigin === null || placementOrigin.executionOrigin === null) return false;

@@ -15,7 +15,7 @@ import type {
     PluginUiSurfacePlacementProjection,
 } from '@/sync/domains/plugins/ui/projection';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
-import { createPluginUiProjectionUnionPublication, mergeInstalledPluginUiProjections } from '@/sync/domains/plugins/ui/projectionUnion';
+import { createPluginUiProjectionUnionPublication, mergeInstalledPluginUiProjections, readPluginUiContributionSupplies } from '@/sync/domains/plugins/ui/projectionUnion';
 
 import {
     isWorkspaceFileOpenableContentViewerEligible,
@@ -95,7 +95,7 @@ function preferences(selections: WorkspaceFileViewerPreferencesV1['selections'])
 }
 
 describe('resolveWorkspaceFileViewer', () => {
-    it('opens the declared SQLite viewer after composing the machine and Account projections', () => {
+    it('opens the declared SQLite viewer when the Account destination carries the same Machine supply', () => {
         const sqlite = candidate({ pluginId: 'happier.database', targetKind: 'project', viewer: {
             id: 'database', destination: 'database-view', contentClasses: ['binary'],
             extensions: ['.sqlite'], defaultForExtensions: true,
@@ -112,7 +112,16 @@ describe('resolveWorkspaceFileViewer', () => {
         const publication = createPluginUiProjectionUnionPublication().publish([{
             machineId: 'machine', serverId: 'home', projection: machine, phase: 'current', interactionEnabled: true,
         }], new Map([['happier.database', executionOrigin]]));
-        const projection = mergeInstalledPluginUiProjections([EMPTY_PLUGIN_UI_PROJECTION], publication.pluginUiProjection);
+        const accountPlacement: PluginUiSurfacePlacementProjection = {
+            ...sqlite.placement,
+            occurrenceId: 'account-selection',
+            hostAccountOrigin: { serverId: 'home', accountId: 'account', custodyId: 'account-selection', sourceCustody: {
+                kind: 'bundled_first_party', packagedRuntime: { kind: 'source_declaration', packageName: '@happier-dev/plugins-database-workbench' },
+            } },
+            hostSupplies: [],
+        };
+        const account = { ...EMPTY_PLUGIN_UI_PROJECTION, surfacePlacementsById: { [accountPlacement.id]: accountPlacement } };
+        const projection = mergeInstalledPluginUiProjections([account], publication.pluginUiProjection);
         if (!projection) throw new Error('Expected the composed projection');
 
         const availablePluginViewers = resolveWorkspaceFileViewerCandidates({
@@ -120,6 +129,21 @@ describe('resolveWorkspaceFileViewer', () => {
         });
         expect(resolveWorkspaceFileViewer({ metadata: { contentClass: 'binary', extension: '.sqlite' },
             availablePluginViewers, preferences: preferences({}) })).toMatchObject({ kind: 'plugin', candidate: { identity: sqlite.entry.identity } });
+        const withoutSupply = { ...projection, surfacePlacementsById: { [accountPlacement.id]: accountPlacement } };
+        expect(resolveWorkspaceFileViewerCandidates({
+            projection: withoutSupply, targetKind: 'project', platform: 'web', formFactor: 'tablet',
+        })).toEqual([]);
+        const [supply] = readPluginUiContributionSupplies(projection.surfacePlacementsById[accountPlacement.id]);
+        if (!supply) throw new Error('Expected the Machine supply for the Account destination');
+        const mismatchedPlacement: PluginUiSurfacePlacementProjection = { ...accountPlacement, hostSupplies: [{
+            ...supply, executionOrigin: { ...executionOrigin, materializationRef: {
+                ...executionOrigin.materializationRef, materializationId: 'other-installation',
+            } },
+        }] };
+        expect(resolveWorkspaceFileViewerCandidates({
+            projection: { ...projection, surfacePlacementsById: { [mismatchedPlacement.id]: mismatchedPlacement } },
+            targetKind: 'project', platform: 'web', formFactor: 'tablet',
+        })).toEqual([]);
     });
 
     it('uses the declared SQLite extension default until a saved preference applies', () => {
