@@ -15053,10 +15053,12 @@ class Sync {
         }
         if (decision.reason === 'source_replaced') {
             this.fenceExternalSessionTranscriptAuthority(binding.sessionId, expectedAuthorityKey);
+            // Revalidate after the fence. An older exact read can settle stale
+            // without a later publication to re-arm the retired viewer cursor.
             const hydration = await this.ensureSessionVisibleForMessageRoute(
                 binding.sessionId,
                 {
-                    forceRefresh: true,
+                    fresh: true,
                     serverId: options?.sourceServerId ?? undefined,
                 },
             );

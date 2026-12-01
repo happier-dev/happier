@@ -7101,11 +7101,13 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
     });
 
     it.each([
-        { scenario: 'same-link rotation', relinked: false, superseded: false, staleWake: false },
-        { scenario: 'replacement link', relinked: true, superseded: false, staleWake: false },
-        { scenario: 'same-link rotation with superseded hydration', relinked: false, superseded: true, staleWake: false },
-        { scenario: 'ordinary appends with a stale cursor wake', relinked: false, superseded: true, staleWake: true },
-    ])('fences a replaced source until hydration admits the new source for $scenario', async ({ scenario, relinked, superseded, staleWake }) => {
+        { scenario: 'same-link rotation', relinked: false, superseded: false, staleWake: false, burst: undefined },
+        { scenario: 'replacement link', relinked: true, superseded: false, staleWake: false, burst: undefined },
+        { scenario: 'same-link rotation with superseded hydration', relinked: false, superseded: true, staleWake: false, burst: undefined },
+        { scenario: 'ordinary appends with a stale cursor wake', relinked: false, superseded: true, staleWake: true, burst: undefined },
+        { scenario: 'three discontinuities on a stale in-flight Session read', relinked: false, superseded: false, staleWake: false, burst: 3 },
+        { scenario: 'six discontinuities on a stale in-flight Session read', relinked: false, superseded: false, staleWake: false, burst: 6 },
+    ])('fences a replaced source until hydration admits the new source for $scenario', async ({ scenario, relinked, superseded, staleWake, burst }) => {
         const sessionId = `direct_session_refresh_replaced_source_${scenario.replaceAll(' ', '_')}`;
         storage.getState().applySessions([{
             ...createExternalSession(sessionId),
@@ -7181,11 +7183,13 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
                 },
             });
         }
-        machineExternalSessionTranscriptRefreshReadAfterMock.mockResolvedValueOnce({
-            v: 1,
-            binding: invalidation.binding,
-            result: { outcome: 'source_replaced' },
-        });
+        for (let index = 0; index < (burst ?? 1); index++) {
+            machineExternalSessionTranscriptRefreshReadAfterMock.mockResolvedValueOnce({
+                v: 1,
+                binding: invalidation.binding,
+                result: { outcome: 'source_replaced' },
+            });
+        }
         let resolveHydration!: (response: Response) => void;
         requestMock.mockImplementationOnce(() => new Promise<Response>((resolve) => {
             resolveHydration = resolve;
@@ -7208,10 +7212,28 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             // The queued wake still carries the initial cursor's commitment. The
             // daemon replies source_replaced to this binding/cursor mismatch.
         }
-        const sourceReplacement = (sync as any).handleExternalSessionTranscriptEphemeralUpdate(invalidation);
-        await vi.waitFor(() => {
-            expect(requestMock).toHaveBeenCalledTimes(1);
+        const publishedSession = storage.getState().sessions[sessionId];
+        const demandedCursors: Array<string | null> = [];
+        const unsubscribeCursor = sync.subscribeAcceptedExternalSessionTailCursor(sessionId, () => {
+            demandedCursors.push(sync.getAcceptedExternalSessionTailCursor(sessionId));
         });
+        const freshResponse = createDeferred<Response>();
+        const olderHydration = burst ? sync.ensureSessionVisibleForMessageRoute(sessionId, {
+            forceRefresh: true,
+            hydrateMessages: false,
+        }) : undefined;
+        if (olderHydration) {
+            await vi.waitFor(() => expect(requestMock).toHaveBeenCalledTimes(1));
+            // An admitted Session publication advances while the earlier exact read is in flight.
+            storage.getState().applySessions([{ ...publishedSession, updatedAt: publishedSession.updatedAt + 1 }]);
+            requestMock.mockImplementationOnce(() => freshResponse.promise);
+        }
+        const sourceReplacement = Promise.all(Array.from({ length: burst ?? 1 }, () =>
+            (sync as any).handleExternalSessionTranscriptEphemeralUpdate(invalidation),
+        ));
+        await vi.waitFor(() => expect(sync.getAcceptedExternalSessionTailCursor(sessionId)).toBeNull());
+        if (!burst) await vi.waitFor(() => expect(requestMock).toHaveBeenCalledTimes(1));
+        expect(machineExternalSessionTranscriptRefreshReadAfterMock).toHaveBeenCalledTimes((burst ?? 1) + Number(staleWake));
 
         if (staleWake) {
             expect(machineExternalSessionTranscriptRefreshReadAfterMock).toHaveBeenLastCalledWith(
@@ -7225,17 +7247,18 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             kind: 'source_discontinuity',
         });
 
-        const createHydrationResponse = () => Response.json({
-            session: {
+        function createHydrationResponse(updatedAt = replacementSession.updatedAt) {
+            return Response.json({ session: {
                 ...replacementSession,
+                updatedAt,
                 encryptionMode: 'plain',
                 dataEncryptionKey: null,
                 metadataLayoutVersion: 0,
                 metadata: JSON.stringify(replacementSession.metadata),
                 agentState: null,
                 share: null,
-            },
-        });
+            } });
+        }
         if (superseded) {
             let resolveNewerHydration!: (response: Response) => void;
             requestMock.mockImplementationOnce(() => new Promise<Response>((resolve) => {
@@ -7256,17 +7279,23 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             await expect(newerHydration).resolves.toMatchObject({ kind: 'available' });
             await (sync as any).getOrCreateMessagesSync(sessionId).awaitQueue();
         } else {
-            resolveHydration(createHydrationResponse());
+            resolveHydration(createHydrationResponse(burst ? publishedSession.updatedAt : undefined));
+            if (burst) freshResponse.resolve(createHydrationResponse(publishedSession.updatedAt + 1));
             await sourceReplacement;
         }
+        if (olderHydration) await expect(olderHydration).resolves.toMatchObject({ kind: 'awaiting_push' });
 
         expect(machineExternalSessionTranscriptPageMock).toHaveBeenCalledTimes(2);
+        if (burst) {
+            expect(requestMock).toHaveBeenCalledTimes(2);
+            expect(demandedCursors).toEqual([null, recoveredCursor]);
+        }
         expect(machineExternalSessionTranscriptPageMock).toHaveBeenLastCalledWith(expect.objectContaining({
             machineId: 'machine-1',
             remoteSessionId: replacementRemoteSessionId,
         }), expect.anything());
-        if (staleWake) {
-            expect(sync.getAcceptedExternalSessionTailCursor(sessionId)).toBe(appendedCursor);
+        if (staleWake || burst) {
+            expect(sync.getAcceptedExternalSessionTailCursor(sessionId)).toBe(staleWake ? appendedCursor : recoveredCursor);
             const successorWake = {
                 ...invalidation,
                 binding: {
@@ -7299,8 +7328,9 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             .map((message) => message.text);
         expect(orderedTexts).toEqual(staleWake
             ? ['accepted old source', 'first ordinary append', 'next ordinary append']
-            : ['accepted replacement source']);
-        expect(sync.getAcceptedExternalSessionTailCursor(sessionId)).toBe(staleWake ? successorCursor : recoveredCursor);
+            : burst ? ['accepted replacement source', 'next ordinary append'] : ['accepted replacement source']);
+        unsubscribeCursor();
+        expect(sync.getAcceptedExternalSessionTailCursor(sessionId)).toBe(staleWake || burst ? successorCursor : recoveredCursor);
         expect(storage.getState().getSessionTranscriptLoadIssue(sessionId)).toBeNull();
     });
 
