@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import nacl from 'tweetnacl';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, signMachineInstallationProof } from '@happier-dev/protocol';
+import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { computeEnvironmentSecretLaunchAdmissionDigestV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { decodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
+import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { db, getDbProviderFromEnv } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -258,6 +260,139 @@ it('reads target placement once after admitting the Environment and checks curre
         for (const [name, [actual, budget]] of Object.entries(costs)) {
             expect.soft(actual, name).toBeLessThanOrEqual(budget);
         }
+    } finally {
+        await client.$disconnect();
+    }
+});
+
+it('narrows accepted and registry Environment reads without dropping saved secret revisions or readiness facts', async () => {
+    const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const source = await inTx(tx => createProjectSourceInTx(tx, owner.id,
+        { serverId, requestKey: randomUUID(), name: 'Accepted read projection', audience: [] }));
+    if (!source.ok) throw new Error(source.error);
+
+    const writeArtifact = (kind: 'deployment-environment.v1' | 'deployment-target-link.v1') =>
+        db.artifact.create({ data: {
+            id: randomUUID(), accountId: owner.id, kind: `v1:other:${kind}`, headerVersion: 1, bodyVersion: 1,
+            header: decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Accepted read projection' })),
+            body: decodeBase64(encodePlainArtifactStoredContent({})),
+            dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        } });
+    const [environmentArtifact, linkArtifact] = await Promise.all([
+        writeArtifact('deployment-environment.v1'), writeArtifact('deployment-target-link.v1'),
+    ]);
+    const keys = nacl.sign.keyPair();
+    const originalInstallationId = randomUUID();
+    const machine = await db.machine.create({ data: {
+        id: randomUUID(), accountId: owner.id, metadata: '{}',
+        installationId: originalInstallationId, installationPublicKey: new Uint8Array(keys.publicKey),
+    } });
+    const secretId = randomUUID();
+    await db.savedSecretResource.create({ data: {
+        id: secretId, ownerAccountId: owner.id, revision: 2, displayName: 'Database Credential',
+        kind: 'token', encryptionMode: 'plain',
+        storedContent: encodeSensitiveContentForAtRestStorage({
+            contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', secretId, 'v1'],
+            contentSchema: SavedSecretResourceStoredContentV1Schema,
+            content: { t: 'plain', v: { v: 1, name: 'Database Credential', kind: 'token', value: 'secret-value' } },
+        }),
+    } });
+    const environment = await db.deploymentEnvironment.create({ data: {
+        projectSourceId: source.source.id, createdByAccountId: owner.id, controllerMachineId: machine.id,
+        protection: 'nonProduction', purpose: 'standard', deployerMode: 'members',
+        contentArtifactId: environmentArtifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+    } });
+    const link = await db.deploymentTargetLink.create({ data: {
+        environmentId: environment.id, createdByAccountId: owner.id, role: 'runtime', sourceKind: 'host',
+        hostTargetId: 'own-server', targetKind: 'ownServer', state: 'configured',
+        contentArtifactId: linkArtifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+        machines: { create: [{ machineId: machine.id, installationId: originalInstallationId, position: 0, state: 'active' }] },
+    } });
+    await db.deploymentEnvironment.update({ where: { id: environment.id }, data: {
+        runtimeTargetLinkId: link.id,
+        referencedSavedSecretRevisions: [{ resourceId: secretId, revision: 1,
+            requiredBindings: [{ purpose: 'registry', targetLinkId: link.id, access: 'pull' }] }],
+    } });
+    // Replace installation so a full read would compute runtimeReinstall as well as controller and secretScope.
+    await db.machine.update({ where: { id: machine.id }, data: { installationId: randomUUID() } });
+
+    const provider = getDbProviderFromEnv(process.env, 'sqlite');
+    const selects: string[] = [];
+    const record = ({ query }: { query: string }) => {
+        if (/^SELECT\b/i.test(query.trimStart())) selects.push(query);
+    };
+    const client = await createDbMaintenanceClient(provider, undefined, provider === 'postgres'
+        ? { onDriverStatement: recordDriverStatements(record) }
+        : { log: [{ emit: 'event', level: 'query' }] });
+    if (provider !== 'postgres') onDbClientQuery(client, record);
+    const run = <T>(action: (tx: Parameters<Parameters<typeof inTx>[0]>[0]) => Promise<T>) =>
+        client.$transaction(action, provider === 'postgres' ? { isolationLevel: 'RepeatableRead' } : undefined);
+    const statementsFrom = (table: string) => selects.filter(sql => new RegExp(
+        '\\bFROM\\s+(?:["\\x60]\\w+["\\x60]\\.)?["\\x60]' + table + '["\\x60]', 'i').test(sql)).length;
+    try {
+        selects.length = 0;
+        const full = await run(tx => readDeploymentEnvironmentInTx(
+            tx, owner.id, { serverId, environmentId: environment.id, includeRetainedTargetLinkCleanup: true }, {},
+        ));
+        expect(full).toMatchObject({
+            ok: true,
+            environment: { id: environment.id, runtimeTargetLinkId: link.id },
+            targetLinks: [expect.objectContaining({ id: link.id, machines: [machine.id] })],
+            savedSecretRevisions: [{ resourceId: secretId, revision: 2 }],
+            controller: { machineId: machine.id },
+            secretScope: { status: 'unavailable', reason: 'secret_scope_requirements_unavailable' },
+            runtimeReinstall: { machines: [expect.objectContaining({ machineId: machine.id })] },
+        });
+        expect(statementsFrom('Machine')).toBeGreaterThan(0);
+
+        selects.length = 0;
+        const accepted = await run(tx => readDeploymentEnvironmentInTx(
+            tx, owner.id, { serverId, environmentId: environment.id, includeRetainedTargetLinkCleanup: true }, {},
+            { environmentId: environment.id, contentCustody: true },
+        ));
+        expect(accepted).toMatchObject({
+            ok: true,
+            environment: { id: environment.id, runtimeTargetLinkId: link.id },
+            targetLinks: [expect.objectContaining({ id: link.id, machines: [machine.id] })],
+            savedSecretRevisions: [{ resourceId: secretId, revision: 2 }],
+        });
+        expect(accepted).not.toHaveProperty('controller');
+        expect(accepted).not.toHaveProperty('secretScope');
+        expect(accepted).not.toHaveProperty('runtimeReinstall');
+        expect(statementsFrom('Machine')).toBe(0);
+        expect(statementsFrom('MachineSecretGrant')).toBe(0);
+
+        selects.length = 0;
+        const registry = await run(tx => readDeploymentEnvironmentInTx(
+            tx, owner.id, { serverId, environmentId: environment.id }, {},
+            undefined, { environmentId: environment.id },
+        ));
+        expect(registry).toMatchObject({
+            ok: true,
+            environment: { id: environment.id, runtimeTargetLinkId: link.id },
+            targetLinks: [expect.objectContaining({ id: link.id })],
+            savedSecretRevisions: [{ resourceId: secretId, revision: 2 }],
+        });
+        expect(registry).not.toHaveProperty('controller');
+        expect(registry).not.toHaveProperty('secretScope');
+        expect(registry).not.toHaveProperty('runtimeReinstall');
+        expect(statementsFrom('Machine')).toBe(0);
+        expect(statementsFrom('MachineSecretGrant')).toBe(0);
+
+        selects.length = 0;
+        const readiness = await run(tx => readDeploymentEnvironmentInTx(
+            tx, owner.id, { serverId, environmentId: environment.id }, {},
+            { environmentId: environment.id, contentCustody: true, readinessFacts: true },
+        ));
+        expect(readiness).toMatchObject({
+            ok: true,
+            environment: { id: environment.id },
+            targetLinks: [expect.objectContaining({ id: link.id })],
+            savedSecretRevisions: [{ resourceId: secretId, revision: 2 }],
+            controller: { machineId: machine.id },
+            secretScope: { status: 'unavailable', reason: 'secret_scope_requirements_unavailable' },
+        });
+        expect(readiness).not.toHaveProperty('runtimeReinstall');
     } finally {
         await client.$disconnect();
     }

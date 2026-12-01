@@ -1374,7 +1374,9 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
         /** Exact Environment bindings action already admitted by database read-access setup. */
         manageBindings?: true;
         /** Archive retirement (retention or Environment Delete) of this Environment reads live references. */
-        liveReferences?: true }> }>;
+        liveReferences?: true;
+        /** Readiness consumes controller availability and secret-scope coverage. */
+        readinessFacts?: true }> }>;
     quotaBrokerAdmission?: Readonly<{ resourceId: string; machineId: string }>;
     actionBrokerAdmission?: NonNullable<ReturnType<typeof readActionBrokerHttpPurpose>> & Readonly<{ rootActionId: string; machineId: string; admittedReviewedChildActionId?: string }>;
     /** Exact signed requester Action; Team admission decides declaration and source before disclosure. */
@@ -2531,6 +2533,9 @@ async function verifyCommon(
             effectiveAuthority: principal.authority,
             acceptedDeploymentReceipt: { environmentId: acceptedDeployment.environmentId,
                 ...(acceptedPreparationRead ? { read: { ...acceptedPreparationRead, contentCustody: true,
+                    ...(acceptedPreparationRead.actionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1
+                        && deploymentOperationForRootActionV1(binding.actionId, binding.deploymentPreparationAdmission) === 'deploy'
+                        ? { readinessFacts: true as const } : {}),
                     ...(acceptedPreparationRead.actionId === DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1
                         && acceptedPreparationRead.environmentId === acceptedDeployment.environmentId
                         && isDeploymentEnvironmentRemoval(acceptedDeployment) ? { liveReferences: true as const } : {}) } } : {}),
@@ -3892,7 +3897,8 @@ async function readProjectReadinessHttpPurpose(verified: VerifiedExternalActionE
         const request = DeploymentActionInputSchemasV1[verified.effectActionId].safeParse(proof.routeInput);
         if (!request.success
             || !await isAdmittedDeclaredDeploymentReadInScope(verified.binding, verified.effectActionId, proof)) return false;
-        return { acceptedDeploymentReceipt: { read: { environmentId: request.data.environmentId, contentCustody: true } } };
+        return { acceptedDeploymentReceipt: { read: { environmentId: request.data.environmentId, contentCustody: true,
+            ...(verified.effectActionId === 'deployments.environments.get' ? { readinessFacts: true as const } : {}) } } };
     }
     if (verified.effectActionId !== admission.actionId || !isReadOnlyArtifactHttpPurpose(proof)) return false;
     if (isAccountEncryptionCurrentnessHttpRead(proof)) return {};

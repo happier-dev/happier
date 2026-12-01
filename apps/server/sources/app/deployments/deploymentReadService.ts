@@ -217,15 +217,9 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
     ]);
     const contentFailure = failures.find(failure => failure !== null);
     if (contentFailure) return contentFailure;
-    const runtimeLink = targetRows.find(row => row.id === loaded.row.runtimeTargetLinkId);
-    const { currentMachines, controllerMachine } = await readDeploymentEnvironmentMachinesInTx(tx, {
-        runtimeLink,
-        buildMachineId: loaded.row.buildMachineId,
-        controllerMachineId: loaded.row.controllerMachineId,
-    });
-    const controller = projectDeploymentControllerAvailabilityV1(loaded.row.controllerMachineId, controllerMachine
-        ? { ...serializeMachinePresence(controllerMachine), revokedAt: controllerMachine.revokedAt?.getTime() ?? null }
-        : null);
+    const acceptedOrRegistryRead = Boolean(acceptedEnvironment || registryEnvironment);
+    const includeReadinessProjection = !acceptedOrRegistryRead || acceptedRead?.readinessFacts === true;
+    const includeRuntimeReinstall = !acceptedOrRegistryRead;
     const retainedTargetLinkCleanupCompleteIds = input.includeRetainedTargetLinkCleanup
         ? await readCompleteTeardownTargetLinkIdsInTx(tx, loaded.row.id,
             targetRows.filter(link => link.deletedAt || link.detachedAt || loaded.row.deletedAt), loaded.row.runtimeTargetLinkId, targetLinks)
@@ -242,43 +236,61 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
         const revision = current.get(formatSharedSavedSecretRefV1(capture.resourceId));
         return revision === undefined ? [] : [{ resourceId: capture.resourceId, revision }];
     });
-    // Deploy admission consumes this scope; operational purposes keep their own exact owners.
-    const required = await readDeploymentEnvironmentRequiredSecretUsesInTx(tx, loaded.row, DEPLOYMENT_SECRET_SCOPE_PURPOSES_V1,
-        targetRows, currentMachines);
-    const coverage = await readEnvironmentSecretGrantCoverageInTx(tx, {
-        environmentId: loaded.row.id, requiredSecretUses: required.requiredSecretUses,
-    });
-    const unavailableResource = captures?.some(capture => !current.has(formatSharedSavedSecretRefV1(capture.resourceId)));
-    const changedResource = captures?.some(capture => current.get(formatSharedSavedSecretRefV1(capture.resourceId)) !== capture.revision);
-    const secretScope = {
-        ...coverage,
-        // A saved binding gives the workload access through the exact installation seal.
-        // The requester's catalog access only explains how to repair missing coverage.
-        ...(required.status === 'incomplete' ? { status: 'unavailable', reason: 'secret_scope_requirements_unavailable' }
-            : coverage.missingGrantCount === 0 ? { status: 'ready', reason: 'secret_scope_current' }
-                : unavailableResource ? { status: 'unavailable', reason: 'secret_scope_resource_unavailable' }
-                    : changedResource ? { status: 'actionNeeded', reason: 'secret_scope_resource_revision_changed' }
-                        : { status: 'actionNeeded', reason: 'secret_scope_grants_required' }),
-    } satisfies NonNullable<Extract<DeploymentEnvironmentGetResultV1, { ok: true }>['secretScope']>;
-    // The reinstall fact comes from the owner the Deploy root refusal uses; its availability is the
-    // Link writer's own admission (Source manage plus Machine Manage at the current installation).
-    const reinstalled = projectDeploymentRuntimeReinstallMembers(runtimeLink, currentMachines);
-    const runtimeReinstall = reinstalled.length ? {
-        reason: DEPLOYMENT_MACHINE_INSTALLATION_REPLACED_REASON_V1, machines: reinstalled,
-        available: !loaded.row.deletedAt && loaded.admission.canManage && await admitDeploymentDefinitionMachinesInTx(tx, actorAccountId,
-            loaded.admission.owner, reinstalled.map(member => ({ machineId: member.machineId, installationId: member.currentInstallationId }))) === null,
-        actionIds: [...DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1],
-        // Re-saving re-seals a Saved Secret at its captured revision only while the requester can still use it.
-        savedSecrets: { reseal: captures?.flatMap(capture => current.get(formatSharedSavedSecretRefV1(capture.resourceId)) === capture.revision
-            ? [capture.resourceId] : []) ?? [],
-            reenter: captures?.flatMap(capture => current.get(formatSharedSavedSecretRefV1(capture.resourceId)) === capture.revision
-                ? [] : [capture.resourceId]) ?? [] },
-    } satisfies NonNullable<Extract<DeploymentEnvironmentGetResultV1, { ok: true }>['runtimeReinstall']> : undefined;
-    const databasePolicy = acceptedEnvironment || registryEnvironment ? loaded.row : await readDeploymentDatabasePolicyInTx(tx, loaded.row);
+    let controller: Extract<DeploymentEnvironmentGetResultV1, { ok: true }>['controller'];
+    let secretScope: Extract<DeploymentEnvironmentGetResultV1, { ok: true }>['secretScope'];
+    let runtimeReinstall: Extract<DeploymentEnvironmentGetResultV1, { ok: true }>['runtimeReinstall'];
+    if (includeReadinessProjection) {
+        const runtimeLink = targetRows.find(row => row.id === loaded.row.runtimeTargetLinkId);
+        const { currentMachines, controllerMachine } = await readDeploymentEnvironmentMachinesInTx(tx, {
+            runtimeLink,
+            buildMachineId: loaded.row.buildMachineId,
+            controllerMachineId: loaded.row.controllerMachineId,
+        });
+        controller = projectDeploymentControllerAvailabilityV1(loaded.row.controllerMachineId, controllerMachine
+            ? { ...serializeMachinePresence(controllerMachine), revokedAt: controllerMachine.revokedAt?.getTime() ?? null }
+            : null);
+        // Deploy admission consumes this scope; operational purposes keep their own exact owners.
+        const required = await readDeploymentEnvironmentRequiredSecretUsesInTx(tx, loaded.row, DEPLOYMENT_SECRET_SCOPE_PURPOSES_V1,
+            targetRows, currentMachines);
+        const coverage = await readEnvironmentSecretGrantCoverageInTx(tx, {
+            environmentId: loaded.row.id, requiredSecretUses: required.requiredSecretUses,
+        });
+        const unavailableResource = captures?.some(capture => !current.has(formatSharedSavedSecretRefV1(capture.resourceId)));
+        const changedResource = captures?.some(capture => current.get(formatSharedSavedSecretRefV1(capture.resourceId)) !== capture.revision);
+        secretScope = {
+            ...coverage,
+            // A saved binding gives the workload access through the exact installation seal.
+            // The requester's catalog access only explains how to repair missing coverage.
+            ...(required.status === 'incomplete' ? { status: 'unavailable', reason: 'secret_scope_requirements_unavailable' }
+                : coverage.missingGrantCount === 0 ? { status: 'ready', reason: 'secret_scope_current' }
+                    : unavailableResource ? { status: 'unavailable', reason: 'secret_scope_resource_unavailable' }
+                        : changedResource ? { status: 'actionNeeded', reason: 'secret_scope_resource_revision_changed' }
+                            : { status: 'actionNeeded', reason: 'secret_scope_grants_required' }),
+        } satisfies NonNullable<Extract<DeploymentEnvironmentGetResultV1, { ok: true }>['secretScope']>;
+        if (includeRuntimeReinstall) {
+            // The reinstall fact comes from the owner the Deploy root refusal uses; its availability is the
+            // Link writer's own admission (Source manage plus Machine Manage at the current installation).
+            const reinstalled = projectDeploymentRuntimeReinstallMembers(runtimeLink, currentMachines);
+            runtimeReinstall = reinstalled.length ? {
+                reason: DEPLOYMENT_MACHINE_INSTALLATION_REPLACED_REASON_V1, machines: reinstalled,
+                available: !loaded.row.deletedAt && loaded.admission.canManage && await admitDeploymentDefinitionMachinesInTx(tx, actorAccountId,
+                    loaded.admission.owner, reinstalled.map(member => ({ machineId: member.machineId, installationId: member.currentInstallationId }))) === null,
+                actionIds: [...DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1],
+                // Re-saving re-seals a Saved Secret at its captured revision only while the requester can still use it.
+                savedSecrets: { reseal: captures?.flatMap(capture => current.get(formatSharedSavedSecretRefV1(capture.resourceId)) === capture.revision
+                    ? [capture.resourceId] : []) ?? [],
+                    reenter: captures?.flatMap(capture => current.get(formatSharedSavedSecretRefV1(capture.resourceId)) === capture.revision
+                        ? [] : [capture.resourceId]) ?? [] },
+            } satisfies NonNullable<Extract<DeploymentEnvironmentGetResultV1, { ok: true }>['runtimeReinstall']> : undefined;
+        }
+    }
+    const databasePolicy = acceptedOrRegistryRead ? loaded.row : await readDeploymentDatabasePolicyInTx(tx, loaded.row);
     return { ok: true,
         environment: projectDeploymentEnvironmentHeader(loaded.row, input.serverId, loaded.admission,
-            acceptedEnvironment ? acceptedRead?.manageBindings : undefined, databasePolicy), targetLinks, controller,
-        secretScope, ...(runtimeReinstall ? { runtimeReinstall } : {}),
+            acceptedEnvironment ? acceptedRead?.manageBindings : undefined, databasePolicy), targetLinks,
+        ...(controller ? { controller } : {}),
+        ...(secretScope ? { secretScope } : {}),
+        ...(runtimeReinstall ? { runtimeReinstall } : {}),
         ...(savedSecretRevisions === undefined ? {} : { savedSecretRevisions }),
         ...(input.includeRetainedTargetLinkCleanup ? { retainedTargetLinkCleanupCompleteIds } : {}),
         ...(pending.pendingDeploy ? { pendingDeploy: pending.pendingDeploy } : {}),
