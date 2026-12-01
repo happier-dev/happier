@@ -2840,7 +2840,9 @@ selected after the prompt.
 In 0.3 development, a nested Account Action with admitted requester custody
 uses that requester's Home transport, Account settings, and Connected Account
 material. The requester's Account also owns any approval request created by
-the Action's policy. The dispatch owner checks the admitted Account and stable
+the Action's policy. Filing a signed guest approval without requester custody
+returns `requester_context_unavailable` before sending an Artifact write.
+The dispatch owner checks the admitted Account and stable
 Home identity across the handoff. A different transport URL for the same Home is
 valid. An Account or Home mismatch returns `authorityChanged`.
 

@@ -57,6 +57,10 @@ export const VERCEL_AI_GATEWAY_PROVIDER_CONTRIBUTION = {
   },
   catalog: { source: 'probe', manualModelPolicy: 'allowed',
     probes: [{ endpointTemplateId: 'vercel-chat', path: '/v1/models', parser: 'vercel-ai-gateway-models' }] },
+  quotaTelemetry: {
+    headers: ['retry-after'],
+    errorFields: { quota_for_entity_exceeded: ['message'] },
+  },
   usageSources: [{ id: 'credits', endpointTemplateId: 'vercel-chat', path: '/v1/credits', parser: 'vercel-credits',
     connectedAccount: {
       purpose: VERCEL_GATEWAY_ACCOUNT_PURPOSE.purpose,

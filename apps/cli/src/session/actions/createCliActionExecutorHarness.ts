@@ -1,6 +1,7 @@
 import { logger } from '@/ui/logger';
 import { StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { isTargetApproval } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import { normalizeActionsSettingsV1, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -339,14 +340,18 @@ export function createCliActionExecutorHarness(
   }
   const originalApprovalsUpdate = rawDeps.approvalsUpdate;
   const originalApprovalsCreate = rawDeps.approvalsCreate;
-  const signedApprovalStoreForRequest = (request: ApprovalCreateArgs['request'] | ApprovalUpdateArgs['request'],
-    context?: ActionExecutorContext) => {
+  const signedApprovalStoreForRequest = (args: ApprovalCreateArgs | ApprovalUpdateArgs) => {
+    const { request } = args;
     const origin = request.v === 2 && !isHistoricalPublishApprovalRequestV2(request) ? request.executionOriginV1 : null;
     const authorization = origin?.externalActionExecutionAuthorization;
     const binding = authorization?.binding;
-    if (binding && 'authentication' in binding) {
-      const requester = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization);
-      if (!requester) return null;
+    if (binding && 'authentication' in binding && !('artifactId' in args)) {
+      const requester = readRequesterAccountActionContext(args.context?.externalActionExecutionAuthorization);
+      if (!requester) {
+        if (binding.accountId === binding.custodianAccountId) return null;
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'requester_context_unavailable',
+          error: 'requester_context_unavailable', effectAttempted: false });
+      }
       const mode = binding.accountEncryptionMode;
       const store = createCliApprovalsArtifactStore({
         credentials: requester.credentials, serverId: params.serverId,
@@ -388,7 +393,7 @@ export function createCliActionExecutorHarness(
   };
   if (originalApprovalsCreate) {
     rawDeps.approvalsCreate = async (args: ApprovalCreateArgs) => {
-      const signedApprovalStore = signedApprovalStoreForRequest(args.request, args.context);
+      const signedApprovalStore = signedApprovalStoreForRequest(args);
       const result = await liveOrigin.publish(args, () => signedApprovalStore
         ? signedApprovalStore.approvalsCreate(args) : originalApprovalsCreate(args));
       coordinator.notifyApprovalUpdated({ artifactId: result.artifactId, request: result.request ?? args.request });
@@ -397,7 +402,7 @@ export function createCliActionExecutorHarness(
   }
   if (originalApprovalsUpdate) {
     rawDeps.approvalsUpdate = async (args: ApprovalUpdateArgs) => {
-      const signedApprovalStore = signedApprovalStoreForRequest(args.request);
+      const signedApprovalStore = signedApprovalStoreForRequest(args);
       const result = await (signedApprovalStore?.approvalsUpdate ?? originalApprovalsUpdate)(args);
       if ((result as { ok?: false })?.ok !== false) {
         coordinator.notifyApprovalUpdated({

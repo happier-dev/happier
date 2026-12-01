@@ -37,6 +37,8 @@ import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/action
 import { PROVIDER_BROKER_ACTION_EXECUTE_PATH_V3 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { requestThroughApplicationTarget } from './providerBroker.testkit';
 import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/cliproxyapi/src/provider/contribution';
+import { OPENROUTER_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/openrouter/src/provider/contribution';
+import { VERCEL_AI_GATEWAY_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/vercel-ai-gateway/src/provider/contribution';
 
 const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
 const payload: ProviderBrokerModelRouteGrantPayloadV1 = {
@@ -80,8 +82,8 @@ const expectedBinding = {
   application: payload.application,
 } as const;
 
-function signedAuthority(grantId = payload.grantId): SignedProviderBrokerModelRouteGrantV1 {
-  const signedPayload = { ...payload, grantId };
+function signedAuthority(grantId = payload.grantId, base = payload): SignedProviderBrokerModelRouteGrantV1 {
+  const signedPayload = { ...base, grantId };
   return {
     payload: signedPayload,
     signature: {
@@ -233,6 +235,68 @@ describe('Provider broker target application integration', () => {
       diagnostics.mockRestore();
       warnings.mockRestore();
     }
+  });
+
+  it.each<{ contribution: typeof OPENROUTER_PROVIDER_CONTRIBUTION | typeof VERCEL_AI_GATEWAY_PROVIDER_CONTRIBUTION;
+    headers: Record<string, string>; budgetError?: boolean }>([
+    { contribution: OPENROUTER_PROVIDER_CONTRIBUTION, headers: {
+      'Retry-After': '8', 'X-RateLimit-Limit': '20', 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '1792444980000',
+    } },
+    { contribution: VERCEL_AI_GATEWAY_PROVIDER_CONTRIBUTION, headers: { 'Retry-After': '8' }, budgetError: true },
+  ])('applies quota visibility to $contribution.id inference headers', async ({ contribution, headers, budgetError }) => {
+    const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection',
+      connectionId: 'pc_source', connectionSecurityFingerprint: 'connection-security:v1:source', credentialSlotId: 'apiKey' });
+    const definition = ProviderContributionV1Schema.parse(contribution);
+    const endpoint = definition.endpointTemplates.find(template => template.protocol === 'openai-chat')!;
+    const providerPayload = { ...payload, application: { ...payload.application, endpointTemplateId: endpoint.id,
+      implementationIdentity: { pluginId: `happier.provider.${definition.id}`, localId: definition.id } } };
+    const requestPolicy = { resourceRevision: 7, sourceRevision: providerPayload.sourceRevision,
+      application: providerPayload.application, source, policy: null,
+      modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: (id: string) => id } };
+    let quotaVisible = true;
+    let response: { status: number; headers: Record<string, string>; body: string } = {
+      status: 429, headers, body: '{"error":{"message":"Rate limited"}}',
+    };
+    const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
+      resolveRequestPolicy: async () => requestPolicy,
+      createRequestId: () => 'broker-quota-visibility',
+      admit: async () => ({ ok: true, quotaVisible, access: {
+        endpointUrl: () => 'http://127.0.0.1:43120/v1',
+        quotaTelemetry: definition.quotaTelemetry,
+        request: async () => ({ ok: false, status: response.status, statusText: 'Provider refusal',
+          headers: { ...response.headers, 'x-request-id': 'upstream-request', 'content-type': 'application/json' },
+          body: new Response(response.body).body }),
+      } }),
+    }) });
+    try {
+      const authority = signedAuthority(providerPayload.grantId, providerPayload);
+      const send = async () => await requestThroughApplicationTarget(await server.createStreamTarget({
+        authenticatedRemoteEndpointId: providerPayload.initiator.endpointId,
+        authority, expected: { ...expectedBinding, application: providerPayload.application },
+      }));
+      const visible = (await send()).toLowerCase();
+      quotaVisible = false;
+      const hidden = (await send()).toLowerCase();
+      for (const [name, value] of Object.entries(headers)) {
+        expect(visible).toContain(`${name.toLowerCase()}: ${value}`);
+        expect.soft(hidden).not.toContain(`${name.toLowerCase()}:`);
+      }
+      expect(hidden).toContain('http/1.1 429');
+      expect(hidden).toContain('x-request-id: upstream-request');
+      expect(hidden).toContain('"message":"rate limited"');
+      if (budgetError) {
+        response = { status: 402, headers: {},
+          body: '{"error":{"type":"quota_for_entity_exceeded","message":"Current spend: $173.00, limit: $172.00"}}' };
+        quotaVisible = true;
+        expect(await send()).toContain('$173.00');
+        quotaVisible = false;
+        const hiddenBudget = await send();
+        expect(hiddenBudget).toContain('HTTP/1.1 402');
+        expect(hiddenBudget).toContain('quota_for_entity_exceeded');
+        expect(hiddenBudget).not.toContain('$173.00');
+        expect(hiddenBudget).not.toContain('$172.00');
+      }
+    } finally { await server.close(); }
   });
 
   it.each(['private', 'external'] as const)('applies quota visibility to each %s inference response', async (carrier) => {

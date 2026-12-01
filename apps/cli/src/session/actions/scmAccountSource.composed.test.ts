@@ -43,6 +43,8 @@ import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionE
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -174,6 +176,7 @@ it.each(['ui', 'rpc', 'review', 'agent-review', 'guest-ask', 'agent-guest-ask', 
   const credentialReads: string[] = [];
   let approvalBearer: string | undefined;
   let approvalId: string | undefined;
+  let approvalCreateAttempts = 0;
   let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
   let restore: (() => void) | undefined;
   try {
@@ -182,11 +185,15 @@ it.each(['ui', 'rpc', 'review', 'agent-review', 'guest-ask', 'agent-guest-ask', 
         credentialReads.push(request.headers.authorization === `Bearer ${token}` ? 'requester' : 'other');
       }
       if (asks && request.url.startsWith('/v1/artifacts')) {
+        if (request.method === 'POST' && request.url === '/v1/artifacts') approvalCreateAttempts += 1;
         if (request.method === 'POST' && request.url === '/v1/artifacts' && !approvalId) {
           approvalId = (request.body as { id?: string }).id;
           approvalBearer = request.headers.authorization;
         }
         if (approvalId && request.headers.authorization !== approvalBearer) {
+          if (request.method === 'POST' && request.url === '/v1/artifacts') {
+            return reply.code(403).send({ error: 'credential_scope_denied' });
+          }
           if (request.url === '/v1/artifacts/read') return reply.send(artifactReadResponse(request.body,
             id => id === approvalId ? null : artifacts.read(id) ?? null).data);
           if (request.url.startsWith(`/v1/artifacts/${approvalId}`)) {
@@ -375,9 +382,22 @@ it.each(['ui', 'rpc', 'review', 'agent-review', 'guest-ask', 'agent-guest-ask', 
               target: origin.target, publicKey: installationKey.publicKey, signature: origin.externalActionInputSignature ?? '',
             }),
         });
-        expect(await guest.execute('approval.request.get', approval, person)).toMatchObject({ ok: true, result: { request: {
+        const opened = await guest.execute('approval.request.get', approval, person);
+        expect(opened).toMatchObject({ ok: true, result: { request: {
           status: 'open', executionOriginV1: { accountId, caller: agent ? sessionCaller : { kind: 'host' } },
         } } });
+        const content = decodePlainArtifactStoredContent(artifacts.read(approvalId)!.body);
+        if (!content || typeof content !== 'object' || !('body' in content) || typeof content.body !== 'string') {
+          throw new Error('Expected the stored requester approval');
+        }
+        const request = ApprovalRequestV2Schema.parse(JSON.parse(content.body));
+        expect(request.executionOriginV1?.externalActionExecutionAuthorization?.binding)
+          .toMatchObject({ accountId, custodianAccountId: hostAccountId });
+        const createsBeforeRefusal = approvalCreateAttempts;
+        await expect(harness.deps.approvalsCreate!({
+          request, serverId, context: { ...context, externalActionExecutionAuthorization: { ...authorization } },
+        })).rejects.toMatchObject({ errorCode: 'requester_context_unavailable', effectAttempted: false });
+        expect(approvalCreateAttempts).toBe(createsBeforeRefusal);
         const settled = await guest.execute('approval.request.decide', decision, person);
         expect(settled, JSON.stringify(settled)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
         await guest.execute('approval.request.decide', decision, person);
