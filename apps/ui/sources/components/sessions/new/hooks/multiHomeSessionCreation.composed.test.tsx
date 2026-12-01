@@ -846,7 +846,7 @@ describe('multi-Home Session creation composition', () => {
         } finally { await reopened.unmount(); }
     });
 
-    it.each(['send', 'route-send', 'manual-send', 'use', 'cancel', 'cancel-start', 'prewarm-send'] as const)('continues a managed Machine receipt through the real composer (%s)', async intent => {
+    it.each(['send', 'route-send', 'manual-send', 'use', 'cancel', 'cancel-start', 'prewarm-send', 'prewarm-response-lost'] as const)('continues a managed Machine receipt through the real composer (%s)', async intent => {
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('FIX30-COMPOSER-START', { applyConnectionManager: true }));
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { createMachineFixture, flushHookEffects } = await import('@/dev/testkit');
@@ -878,11 +878,19 @@ describe('multi-Home Session creation composition', () => {
         const coreHttp = await createDraftSurfaceCoreHttpBoundary();
         const joined = createDeferred<void>();
         const acquisitions: unknown[] = [];
+        const losesPrewarmResponse = intent === 'prewarm-response-lost';
+        const prewarms = intent === 'prewarm-send' || losesPrewarmResponse;
+        let acquireRequestId: string | undefined;
+        const recoveryRequestIds: string[] = [];
         const controller = { machineId: 'machine-b', installationId: 'test-installation' };
         const acquireHttp = await createExternalActionAccountHttpBoundary({
             serverUrl: homeA.serverUrl, serverIdentityId: homeA.serverIdentityId!, accountId: 'account-a',
             machineId: controller.machineId, actionId: 'machines.managed.acquire', tokenEpoch: 1,
-            execute: input => { acquisitions.push(input); return { managedId: 'FIX30-paid' }; },
+            execute: (input, context) => {
+                acquisitions.push(input);
+                acquireRequestId = context.requestId;
+                return { managedId: 'FIX30-paid' };
+            },
         });
         const selection = createManagedMachineSelectionDraft({
             enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: 'server', adminAccessAtCreation: 'none' },
@@ -921,12 +929,21 @@ describe('multi-Home Session creation composition', () => {
             const path = new URL(url).pathname;
             if (path === '/v2/session-organization') return Response.json(organization);
             if (path.startsWith('/v1/actions/machines.managed.acquire')) {
-                return await acquireHttp.handle(new URL(url), init);
+                const response = await acquireHttp.handle(new URL(url), init);
+                if (losesPrewarmResponse && path === '/v1/actions/machines.managed.acquire' && acquisitions.length === 1) {
+                    return new Response(null, { status: 502 });
+                }
+                return response;
             }
             if (path.startsWith('/v1/actions/session.spawn_new')) {
                 return await spawnHttp.handle(new URL(url), init);
             }
             if (path === managedMachineActionEndpointPathV1('machines.managed.get')) {
+                const target = JSON.parse(String(init?.body));
+                if (typeof target.creationRequestId === 'string') {
+                    recoveryRequestIds.push(target.creationRequestId);
+                    expect(target.creationRequestId).toBe(acquireRequestId);
+                }
                 await joined.promise;
                 return Response.json(managed);
             }
@@ -996,7 +1013,7 @@ describe('multi-Home Session creation composition', () => {
                             managedMachineSelection: selection, managedMachineUseOptions: { send: true },
                         });
                     } else {
-                        picker().props.onSelectManagedMachine?.(selection, intent === 'prewarm-send' ? { prewarmAccountId: 'account-a' }
+                        picker().props.onSelectManagedMachine?.(selection, prewarms ? { prewarmAccountId: 'account-a' }
                             : intent === 'send' || intent === 'cancel-start' ? { send: true } : undefined);
                         if (intent === 'cancel') hook.getCurrent().managedMachineDraft?.cancel?.();
                     }
@@ -1024,9 +1041,12 @@ describe('multi-Home Session creation composition', () => {
                     requests: socketBoundary.fetches.mock.calls,
                 })).toBe(1);
             });
-            if (intent === 'prewarm-send') {
+            if (prewarms) {
                 expect(acquisitions[0]).not.toHaveProperty('agentStart');
                 expect(hook.getCurrent().managedMachineDraft?.acquisition ?? null).toBeNull();
+                if (losesPrewarmResponse) await vi.waitFor(() => {
+                    expect(hook.getCurrent().managedMachineDraft?.progress).toMatchObject({ kind: 'failed', code: 'outcome_unknown' });
+                });
                 await act(async () => { void readProductionCreateAction(hook.getCurrent())(); });
             } else {
                 expect(acquisitions[0]).toMatchObject({ agentStart: { initialInput: { text: 'FIX30 drafted work' },
@@ -1064,6 +1084,10 @@ describe('multi-Home Session creation composition', () => {
             });
             await flushHookEffects();
             expect(acquisitions).toHaveLength(1);
+            if (losesPrewarmResponse) {
+                expect(acquireRequestId).toBeTruthy();
+                expect(recoveryRequestIds).toEqual([acquireRequestId]);
+            }
             expect(spawned).toHaveLength(1);
         } finally { joined.resolve(); await hook.unmount(); }
     });

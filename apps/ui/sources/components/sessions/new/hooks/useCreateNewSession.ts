@@ -946,17 +946,15 @@ export function useCreateNewSession(params: Readonly<{
                 }
                 accountRetirement = account.accountLifetime.onRetire(() => cancellation.abort());
                 const prewarm = prewarmRef.current;
-                const warmed = prewarm ? await prewarm.acquisition : null;
+                const warmed = prewarm ? await prewarm.resumeForSend() : null;
                 if (!isCurrent()) return;
                 if (prewarm && prewarmRef.current !== prewarm) return;
-                if (prewarm) {
-                    prewarmRef.current = null;
-                    if (!warmed) {
-                        reportAfterCreatedSettlement({ status: 'rejected' });
-                        return;
-                    }
+                if (warmed?.kind === 'settled') prewarmRef.current = null;
+                if (warmed && (warmed.kind !== 'settled' || !warmed.acquisition)) {
+                    reportAfterCreatedSettlement({ status: 'rejected' });
+                    return;
                 }
-                const retained = warmed ?? managedAcquisitionRef.current;
+                const retained = warmed?.acquisition ?? managedAcquisitionRef.current;
                 if (retained && !sameStrictJsonValue(retained.selection, managedDraft.selection)) {
                     progress({ kind: 'failed', code: 'request_conflict' });
                     reportAfterCreatedSettlement({ status: 'rejected' });

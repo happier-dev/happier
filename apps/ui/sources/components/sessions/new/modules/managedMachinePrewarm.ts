@@ -1,4 +1,5 @@
-import { ManagedMachineActionOutputSchemasV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ManagedMachineActionOutputSchemasV1, unwrapManagedMachineReadV1, type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { waitForDeferredActionResult } from '@/components/approvals/observeActionApprovalContinuation';
@@ -27,6 +28,7 @@ export function startManagedMachinePrewarm(
     const controller = new AbortController();
     const seed = { requestId: randomUUID(), selection: draft.selection };
     let accepted: ManagedMachineAcquisitionDraft | null = null;
+    let acquireUnacknowledged = false;
     let startedAt: number | undefined;
     let abandoned: Promise<void> | undefined;
     const executeWithApproval: FrontDoorActionExecute = Object.assign(
@@ -36,6 +38,7 @@ export function startManagedMachinePrewarm(
             confirmed: async (...args: Parameters<FrontDoorActionExecute['confirmed']>) => {
                 const [actionId, actionInput, context] = args;
                 const requestId = context?.actionRequestId ?? randomUUID();
+                if (actionId === 'machines.managed.acquire') acquireUnacknowledged = true;
                 const result = await execute.confirmed(actionId, actionInput, { ...context, actionRequestId: requestId });
                 const outcome = classifyHomeActionOutcome(result);
                 if (outcome.kind !== 'approval_pending') return result;
@@ -62,7 +65,7 @@ export function startManagedMachinePrewarm(
     const acquisition = Promise.resolve().then(async () => {
         if (abandoned) return null;
         startedAt = Date.now();
-        await runManagedMachineCreation({
+        const result = await runManagedMachineCreation({
             draft, scope, acquisition: seed, acquireOnly: true, executeAction: executeWithApproval,
             signal: controller.signal, isCurrent: () => !controller.signal.aborted,
             teamCredentialPresentation: input.teamCredentialPresentation,
@@ -70,12 +73,41 @@ export function startManagedMachinePrewarm(
             onProgress: value => { if (!abandoned) input.onProgress?.(value); },
             onApprovalPending: input.onApprovalPending,
         });
+        acquireUnacknowledged = result.kind === 'failed' && isActionOutcomeUnknownErrorCodeV1(result.code);
         return accepted;
     }).catch(() => accepted);
 
+    const context = { surface: 'ui' as const, authority: 'present_user' as const,
+        serverId: scope.serverId, expectedAccountId: scope.accountId,
+        teamCredentialPresentation: input.teamCredentialPresentation };
+    const read = async (target: ManagedMachineActionInputV1<'machines.managed.get'>) => {
+        const outcome = classifyHomeActionOutcome(await execute('machines.managed.get', target, context));
+        if (outcome.kind !== 'completed') {
+            const code = outcome.kind === 'failed' ? homeDomainFailureCode(outcome.failure) : 'approval_required';
+            if ('creationRequestId' in target && code === 'managed_not_found') return null;
+            throw new Error(code);
+        }
+        const machine = unwrapManagedMachineReadV1(ManagedMachineActionOutputSchemasV1['machines.managed.get'].parse(outcome.result));
+        if (machine.homeId !== target.homeId || ('managedId' in target && machine.id !== target.managedId)) {
+            throw new Error('managed_response_invalid');
+        }
+        return machine;
+    };
+    // The creation request lookup joins only a retained row. It cannot allocate
+    // a guest when the original request never reached Home.
+    const recover = () => read({ homeId: seed.selection.homeId, creationRequestId: seed.requestId });
+    const resumeForSend = async () => {
+        const result = await acquisition;
+        if (result || !acquireUnacknowledged) return { kind: 'settled' as const, acquisition: result };
+        const machine = await recover();
+        return machine
+            ? { kind: 'settled' as const, acquisition: { ...seed, managedId: machine.id } }
+            : { kind: 'unresolved' as const };
+    };
+
     const abandon = () => {
         if (abandoned) return abandoned;
-        abandoned = acquisition.then(async result => {
+        abandoned = acquisition.then(async known => {
             const dispatchedAt = startedAt;
             if (dispatchedAt === undefined) return;
             let guestMayExist = false;
@@ -85,37 +117,39 @@ export function startManagedMachinePrewarm(
                 // observed window from acquire dispatch, conditional on allocation.
                 wastedGuestSeconds: guestMayExist ? Math.max(0, Date.now() - dispatchedAt) / 1000 : 0,
             });
-            if (!result?.managedId) { report(); return; }
-            const target = { homeId: result.selection.homeId, managedId: result.managedId };
-            const context = { surface: 'ui' as const, authority: 'present_user' as const,
-                serverId: scope.serverId, expectedAccountId: scope.accountId,
-                teamCredentialPresentation: input.teamCredentialPresentation };
-            const read = async () => {
-                const outcome = classifyHomeActionOutcome(await execute('machines.managed.get', target, context));
-                if (outcome.kind !== 'completed') throw new Error(outcome.kind === 'failed' ? homeDomainFailureCode(outcome.failure) : 'approval_required');
-                const machine = unwrapManagedMachineReadV1(ManagedMachineActionOutputSchemasV1['machines.managed.get'].parse(outcome.result));
-                if (machine.id !== target.managedId || machine.homeId !== target.homeId) throw new Error('managed_response_invalid');
-                return machine;
-            };
-            let enrolled = false;
+            let result: ManagedMachineAcquisitionDraft | null;
             try {
-                let machine = await read();
+                const recovered = !known && acquireUnacknowledged ? await recover() : null;
+                result = known ?? (recovered && { ...seed, managedId: recovered.id });
+                if (!result?.managedId) return;
+                const target = { homeId: result.selection.homeId, managedId: result.managedId };
+                const cancel = async (expectedIntentRevision: number) => {
+                    const outcome = classifyHomeActionOutcome(await execute.confirmed('machines.managed.cancel', {
+                        ...target, expectedIntentRevision,
+                    }, context));
+                    if (outcome.kind === 'completed') return null;
+                    return outcome.kind === 'failed' ? homeDomainFailureCode(outcome.failure) : 'approval_required';
+                };
+                let machine = recovered ?? await read(target);
+                if (!machine) return;
                 guestMayExist = machine.allocation === 'may-exist' || machine.allocation === 'bound';
                 if (machine.creationState !== 'active') return;
                 if (!machine.enrolledMachineId) {
-                    const outcome = classifyHomeActionOutcome(await execute.confirmed('machines.managed.cancel', {
-                        ...target, expectedIntentRevision: machine.intentRevision,
-                    }, context));
-                    if (outcome.kind === 'completed') return;
-                    const code = outcome.kind === 'failed' ? homeDomainFailureCode(outcome.failure) : 'approval_required';
+                    const revision = machine.intentRevision;
+                    const code = await cancel(revision);
+                    if (code === null) return;
                     if (code !== 'intent_changed') throw new Error(code);
-                    // Enrollment may win the Home transaction. Read its outcome once.
-                    machine = await read();
-                    if (!machine.enrolledMachineId) throw new Error(code);
+                    machine = await read(target);
+                    if (!machine || machine.creationState !== 'active') return;
+                    if (!machine.enrolledMachineId) {
+                        if (machine.intentRevision <= revision) throw new Error(code);
+                        const conflict = await cancel(machine.intentRevision);
+                        if (conflict !== null) throw new Error(conflict);
+                        return;
+                    }
                 }
-                enrolled = true;
             } finally { report(); }
-            if (!enrolled || !await Modal.confirm(t('managedMachines.prewarm.finished'), undefined, {
+            if (!await Modal.confirm(t('managedMachines.prewarm.finished'), undefined, {
                 cancelText: t('common.keep'), confirmText: t('common.delete'),
             })) return;
 
@@ -134,5 +168,5 @@ export function startManagedMachinePrewarm(
         return abandoned;
     };
 
-    return { acquisition, abandon };
+    return { acquisition, resumeForSend, abandon };
 }
