@@ -634,6 +634,43 @@ it('refuses to replace a captured request binding with a different one', async (
     expect(readAccountEncryptionObservationBinding(request, credentials)).toBe(first);
 });
 
+it('shares the socket witness with a Home Action opening across transport acquisition', async () => {
+    const accountId = 'opening-while-socket-connects';
+    const serverUrl = 'https://opening-while-socket-connects.test';
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+    const serverId = await home.addHome({ name: 'Opening while socket connects', serverUrl, accountId, credentials,
+        currentAccount: true });
+    let reads = 0;
+    setRuntimeFetch(async (url, init) => {
+        if (new URL(String(url)).pathname === '/v1/account/encryption/currentness') {
+            reads += 1;
+            return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+        }
+        return home.request(url, init);
+    });
+    let socket: Socket | undefined;
+    installDisconnectedServerSocketBoundary(current => { socket = current; });
+    apiSocket.initialize({ endpoint: serverUrl, token: credentials.token, credentials, serverId,
+        generation: getActiveServerSnapshot().generation,
+        request: createServerFetchAtEndpoint({ endpointUrl: serverUrl, serverId, credentials }), isCurrent: () => true }, null);
+    await waitForHomeGovernance(() => expect(socket).toBeDefined());
+    const context = await captureLazyActionAccountContext(serverId);
+    try {
+        expect(socket!.connected).toBe(false);
+        const opening = context.readBorrowedAccountEncryptionCurrentness();
+        configureConnectedServerSocketBoundary(socket!);
+        socket!.connect();
+        await expect(opening).resolves.toMatchObject({ mode: 'plain' });
+        await expect(fetchAccountEncryptionIdentity(credentials, { request: context.request, usage: 'identity' }))
+            .resolves.toMatchObject({ mode: 'plain' });
+        expect(reads).toBe(1);
+
+        invalidateAccountEncryptionModeCacheForChanges([{ kind: 'account', entityId: 'self', hint: { encryptionMode: 'plain' } }], { serverId });
+        await expect(context.readBorrowedAccountEncryptionCurrentness()).resolves.toMatchObject({ mode: 'plain' });
+        expect(reads).toBe(2);
+    } finally { context.dispose(); }
+});
+
 it('discloses read catalogs under the connection admitted mode while pushed mode changes, credential changes and writes stay fresh', async () => {
     const { CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/connect/connectedAccountPresentationRowsV1');
     const { readConnectedMetadataCatalogInContext, setConnectedAcknowledgementInContext } = await import('@/sync/api/account/apiConnectedMetadataCatalog');

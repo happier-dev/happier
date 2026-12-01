@@ -112,7 +112,7 @@ import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCreden
 import { runAdmittedMachineRpcRead, type MachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 import type { ScopedSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 import { createSocketAccountEncryptionObservation, invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
-import { bindAccountEncryptionObservation, matchesAccountEncryptionObservationCredentials, type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
+import { bindCurrentAccountEncryptionObservation, matchesAccountEncryptionObservationCredentials, type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 
 const STATIC_EXPO_PUBLIC_HAPPIER_SOCKET_ACK_AUTH_SETTLE_TIMEOUT_MS =
     process.env.EXPO_PUBLIC_HAPPIER_SOCKET_ACK_AUTH_SETTLE_TIMEOUT_MS;
@@ -1229,26 +1229,32 @@ class ApiSocket {
         }
         const credentials = this.config?.credentials;
         if (!credentials || !this.isPreparedRequestTargetCurrent(target)) return request;
-        const binding = this.getAccountEncryptionObservationBinding(credentials);
-        if (!binding) return request;
-        const isCurrent = () => !signal.aborted && socket.isPreparedRequestTargetCurrent(target)
-            && socket.getAccountEncryptionObservationBinding(credentials) === binding;
-        return bindAccountEncryptionObservation(request, {
-            ...binding,
-            isCurrent,
-            read: async readerSignal => {
-                if (!isCurrent()) throw new StaleServerGenerationError();
-                const identity = await waitForAccountEncryptionObservation(binding.read(readerSignal), signal);
-                if (!isCurrent()) throw new StaleServerGenerationError();
-                return identity;
-            },
-            readWitness: async readerSignal => {
-                if (!isCurrent()) throw new StaleServerGenerationError();
-                const witness = await waitForAccountEncryptionObservation(binding.readWitness(readerSignal), signal);
-                if (!isCurrent()) throw new StaleServerGenerationError();
-                return witness;
-            },
-            peek: () => isCurrent() ? binding.peek() : null,
+        // Sync prepares its request during restore, before the Account socket
+        // may have connected. Borrow the observation of this same configuration
+        // when a reader actually asks for it.
+        return bindCurrentAccountEncryptionObservation(request, () => {
+            if (signal.aborted || !socket.isPreparedRequestTargetCurrent(target)) return null;
+            const binding = socket.getAccountEncryptionObservationBinding(credentials);
+            if (!binding) return null;
+            const isCurrent = () => !signal.aborted && socket.isPreparedRequestTargetCurrent(target)
+                && socket.getAccountEncryptionObservationBinding(credentials) === binding;
+            return {
+                ...binding,
+                isCurrent,
+                read: async readerSignal => {
+                    if (!isCurrent()) throw new StaleServerGenerationError();
+                    const identity = await waitForAccountEncryptionObservation(binding.read(readerSignal), signal);
+                    if (!isCurrent()) throw new StaleServerGenerationError();
+                    return identity;
+                },
+                readWitness: async readerSignal => {
+                    if (!isCurrent()) throw new StaleServerGenerationError();
+                    const witness = await waitForAccountEncryptionObservation(binding.readWitness(readerSignal), signal);
+                    if (!isCurrent()) throw new StaleServerGenerationError();
+                    return witness;
+                },
+                peek: () => isCurrent() ? binding.peek() : null,
+            };
         });
     }
 

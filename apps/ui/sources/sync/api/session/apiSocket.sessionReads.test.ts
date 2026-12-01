@@ -4,6 +4,7 @@ import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createDeferred } from '@/dev/testkit';
 import { storage as syncStorage } from '@/sync/domains/state/storage';
 import { fetchAndApplyMachines } from '@/sync/engine/machines/syncMachines';
@@ -16,9 +17,14 @@ import { captureActiveServerRuntimeTarget, publishActiveServerRuntimeOrigin } fr
 import { apiSocket } from './apiSocket';
 
 installTokenStorageWebPlatformMocks();
+const socketBoundary = vi.hoisted(() => ({ autoConnect: true, connect: undefined as (() => void) | undefined }));
 vi.mock('socket.io-client', async () => {
     const { createSocketIoBoundaryStub } = await import('@/dev/testkit/mocks/socketIo');
-    return { io: () => createSocketIoBoundaryStub().socket };
+    return { io: () => {
+        const boundary = createSocketIoBoundaryStub({ autoConnect: socketBoundary.autoConnect });
+        socketBoundary.connect = () => boundary.trigger('connect');
+        return boundary.socket;
+    } };
 });
 
 const oldToken = `e30.${Buffer.from(JSON.stringify({ sub: 'session-account' })).toString('base64url')}.signature`;
@@ -35,6 +41,8 @@ beforeEach(async () => {
     await TokenStorage.setCredentials({ token: oldToken });
 });
 afterEach(async () => {
+    socketBoundary.autoConnect = true;
+    socketBoundary.connect = undefined;
     apiSocket.disconnect();
     const { resetServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
     await resetServerReachabilitySupervisors();
@@ -56,6 +64,34 @@ function prepare() {
     if (!readTransport) throw new Error('Expected an installed prepared read transport');
     return { target, request, readTransport };
 }
+
+it('shares one Account currentness read across prepared readers captured before the socket connects', async () => {
+    const { fetchAccountEncryptionIdentity, fetchBorrowedAccountEncryptionCurrentness,
+        invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
+    let reads = 0;
+    setRuntimeFetch(async input => {
+        if (new URL(String(input)).pathname !== '/v1/account/encryption/currentness') return Response.json({});
+        return Response.json(createPlainAccountEncryptionCurrentnessFixture({ updatedAt: ++reads }));
+    });
+    const credentials = { token: oldToken };
+    socketBoundary.autoConnect = false;
+    const { target, request } = prepare();
+    const projections = [request, apiSocket.createRequestForPreparedTarget(target)];
+    const connect = await vi.waitFor(() => {
+        if (!socketBoundary.connect) throw new Error('Waiting for the Account socket');
+        return socketBoundary.connect;
+    });
+    connect();
+    const readBoth = () => Promise.all([
+        fetchAccountEncryptionIdentity(credentials, { request: projections[0], usage: 'identity' }),
+        fetchBorrowedAccountEncryptionCurrentness(credentials, { request: projections[1] }),
+    ]);
+    expect((await readBoth()).map(fact => fact.updatedAt)).toEqual([1, 1]);
+    expect(reads).toBe(1);
+    invalidateAccountEncryptionModeCache({ serverId: target.serverId });
+    expect((await readBoth()).map(fact => fact.updatedAt)).toEqual([2, 2]);
+    expect(reads).toBe(2);
+});
 
 it('does not publish a retired Machine census as an unavailable Home and settles its replacement', async () => {
     const initialState = syncStorage.getState();

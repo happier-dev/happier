@@ -1,37 +1,68 @@
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectAccountEncryptionIdentity, sameAccountEncryptionIdentity, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
+import { fetchAccountEncryptionCurrentness, fetchBorrowedAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { AccountSettingsStoredContentUnavailableError } from '@/sync/domains/settings/accountSettingsNormalization';
 import { captureEncryptionGenerationCurrentness, type Encryption } from '@/sync/encryption/encryption';
 import type { ServerFetch } from '@/sync/http/client';
+import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
+import { readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
+import { readObservedAccountSettingsHeadVersion } from './accountSettingsRawSnapshot';
 
-type AccountSettingsWriteMaterial = Readonly<{
+type AccountSettingsMaterial = Readonly<{
     identity: AccountEncryptionIdentity;
     settingsVersion: number | undefined;
     material: AccountScopedCryptoMaterial | null;
     assertCurrent: () => void;
 }>;
 
-/** Final Settings writers consume the same persisted-binding admission as scoped material. */
-export async function readAccountSettingsWriteMaterial(params: Readonly<{
+type AccountSettingsMaterialRequest = Readonly<{
     credentials: AuthCredentials;
     encryption: Encryption | null;
     request: ServerFetch;
+    signal?: AbortSignal;
+}>;
+
+type AccountSettingsMaterialExpectation = Readonly<{
     expectedIdentity?: AccountEncryptionIdentity;
     expectedMode?: 'plain' | 'e2ee';
-}>): Promise<AccountSettingsWriteMaterial> {
+}>;
+
+/** Exact Settings writers admit material and the CAS head at a fresh authority point. */
+export function readAccountSettingsWriteMaterial(
+    params: AccountSettingsMaterialRequest & AccountSettingsMaterialExpectation,
+): Promise<AccountSettingsMaterial> {
+    return readAccountSettingsMaterial(params);
+}
+
+/** Opening uses the held encryption witness and the independently observed Settings head. */
+export function readAccountSettingsOpeningMaterial(
+    params: AccountSettingsMaterialRequest,
+    scope: AccountSettingsScope,
+): Promise<AccountSettingsMaterial> {
+    return readAccountSettingsMaterial(params, scope);
+}
+
+async function readAccountSettingsMaterial(
+    params: AccountSettingsMaterialRequest & AccountSettingsMaterialExpectation,
+    openingScope?: AccountSettingsScope,
+): Promise<AccountSettingsMaterial> {
     const lifetime = captureEncryptionGenerationCurrentness(params.encryption);
     const unavailable = () => new AccountSettingsStoredContentUnavailableError(
         'account_settings_encryption_material_unavailable',
         'Account settings material does not match the current Account identity',
     );
-    // The required fresh admission already carries the Settings head. Keep that fact
-    // for the sync reader instead of issuing a second currentness request.
-    const currentness = await fetchAccountEncryptionCurrentness(params.credentials, { request: params.request });
+    const options = { request: params.request, signal: params.signal };
+    const observed = openingScope && readAccountEncryptionObservationBinding(params.request, params.credentials);
+    const currentness = observed
+        ? await fetchBorrowedAccountEncryptionCurrentness(params.credentials, options)
+        : await fetchAccountEncryptionCurrentness(params.credentials, options);
     const identity = projectAccountEncryptionIdentity(currentness);
-    const settingsVersion = currentness.settingsVersion;
+    // Encryption invalidation and Settings publication are independent push facts.
+    const settingsVersion = observed && openingScope
+        ? readObservedAccountSettingsHeadVersion(openingScope, params) ?? undefined
+        : currentness.settingsVersion;
     const assertCurrent = () => {
         if (identity.mode === 'e2ee' && (!params.encryption || !lifetime.isCurrent())) throw unavailable();
     };

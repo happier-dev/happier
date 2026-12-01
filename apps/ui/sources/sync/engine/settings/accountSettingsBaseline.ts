@@ -105,14 +105,15 @@ export async function readAccountSettingsBaseline(params: Readonly<{
     request: AccountSettingsBaselineRequest;
     credentials: AuthCredentials;
     encryption: Encryption | null;
-    accountMode: 'plain' | 'e2ee';
+    accountMode: 'plain' | 'e2ee' | (() => Promise<'plain' | 'e2ee'>);
 }>): Promise<AccountSettingsBaselineContent> {
+    const readAccountMode = () => typeof params.accountMode === 'function' ? params.accountMode() : params.accountMode;
     try {
         const fetched = await fetchSettingsV2Content(params);
         const opened = openAccountSettingsStoredContent({
             content: fetched.content,
             encryption: params.encryption,
-            expectedMode: params.accountMode,
+            expectedMode: await readAccountMode(),
         });
         return {
             api: 'v2',
@@ -125,7 +126,7 @@ export async function readAccountSettingsBaseline(params: Readonly<{
         };
     } catch (error) {
         if ((error as { code?: unknown })?.code !== SETTINGS_V2_NOT_SUPPORTED) throw error;
-        if (params.accountMode === 'plain') {
+        if (await readAccountMode() === 'plain') {
             throw new Error('Settings v2 is required but not supported by this server');
         }
         const fetched = await fetchSettingsV1Content(params);

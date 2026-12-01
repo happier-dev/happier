@@ -54,7 +54,8 @@ import {
     AccountSettingsStoredContentUnavailableError,
 } from '@/sync/domains/settings/accountSettingsNormalization';
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
-import { readAccountSettingsWriteMaterial } from './accountSettingsWriteMaterial';
+import { hasAccountEncryptionObservationSource, lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
+import { readAccountSettingsOpeningMaterial, readAccountSettingsWriteMaterial } from './accountSettingsWriteMaterial';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { applyAccountSettingMutationV1, type AccountSettingMutationV1 } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
 import { AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
@@ -316,13 +317,13 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         signal: params.signal,
     });
     let oneShotWriteIssued = false;
-    const request = (path: string, init?: RequestInit): Promise<Response> => {
+    const request = lendAccountEncryptionObservation<ServerFetch>((path, init) => {
         if (params.signal?.aborted) throw new Error('Account Settings request was cancelled before issuance');
         if (init?.method === 'POST' && (path === '/v1/account/settings' || path === '/v2/account/settings')) {
             oneShotWriteIssued = true;
         }
         return capturedRequest(path, init, { includeAuth: false });
-    };
+    }, capturedRequest);
     const remoteAlertPolicyWriteback = createRemoteAlertPolicyWriteback({ credentials, request });
     const maxRetries = 3;
     let retryCount = 0;
@@ -358,11 +359,27 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
     const admittedBaseline = requestContext?.admittedBaseline;
     // The admitted path initializes material at the fresh pre-seal boundary below.
     let writeMaterial!: Awaited<ReturnType<typeof readAccountSettingsWriteMaterial>>;
-    const accountMode = admittedBaseline ? admittedBaseline.accountMode
-        : (writeMaterial = await readAccountSettingsWriteMaterial({ credentials, encryption, request })).identity.mode;
+    const materialRequest = { credentials, encryption, request, signal: params.signal };
+    const openingScope = Object.keys(pendingServerSettings).length === 0
+        && !params.accountSettingsMutation && !params.oneShotServerSettingsMutation ? settingsScope : null;
+    const resolveAccountMode = async () => {
+        if (admittedBaseline) return admittedBaseline.accountMode;
+        writeMaterial ??= await (openingScope
+            ? readAccountSettingsOpeningMaterial(materialRequest, openingScope)
+            : readAccountSettingsWriteMaterial(materialRequest));
+        return writeMaterial.identity.mode;
+    };
+    // A cold read has to fetch the document. Read it on the captured carrier
+    // and admit mode at opening, when a socket that connected in the meantime
+    // can supply the witness without an extra HTTP currentness read.
+    const coldBaseline = openingScope && !admittedBaseline && hasAccountEncryptionObservationSource(capturedRequest)
+        && !readRetainedAccountSettingsRawSnapshot(openingScope)
+        ? await readAccountSettingsBaseline({ request, credentials, encryption, accountMode: resolveAccountMode })
+        : undefined;
+    const accountMode = await resolveAccountMode();
     const accountIdentity = admittedBaseline ? undefined : writeMaterial.identity;
     const refreshWriteMaterial = async () => {
-        writeMaterial = await readAccountSettingsWriteMaterial({ credentials, encryption, request,
+        writeMaterial = await readAccountSettingsWriteMaterial({ ...materialRequest,
             ...(admittedBaseline ? { expectedMode: accountMode } : { expectedIdentity: accountIdentity }) });
     };
 
@@ -749,6 +766,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                 existingSnapshot: existing.snapshot,
             });
             if (plan.hasImportableLegacyOrganization) {
+                if (openingScope) await refreshWriteMaterial();
                 await importLegacySessionOrganizationOp({
                     credentials,
                     serverId: settingsScope.serverId,
@@ -803,8 +821,9 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         ? { api: 'v2', version: retainedAtWitnessHead.version, raw: { ...retainedAtWitnessHead.raw },
             remoteAlertPolicyStatus: storage.getState().settingsRemoteAlertPolicyStatus ?? undefined }
         : undefined;
-    const initialBaseline = await fetchAccountSettingsBaseline(requestContext?.admittedBaseline
-        ?? (headBaseline ? { value: headBaseline } : undefined));
+    const prefetchedBaseline = coldBaseline ?? headBaseline;
+    const initialBaseline = await fetchAccountSettingsBaseline(admittedBaseline
+        ?? (prefetchedBaseline ? { value: prefetchedBaseline } : undefined));
     let prefetchedFinalBaseline: AccountSettingsServerBaseline | null = initialBaseline;
 
     // Apply pending settings

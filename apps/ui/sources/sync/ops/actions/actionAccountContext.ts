@@ -454,12 +454,12 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             requestAtHome(path, init, { ...options, retainCapturedCredential: true }, consumeResponse);
         const withAccountEncryptionRequest = async <TResult>(operationSignal: AbortSignal | undefined,
             superviseReachability: boolean, read: (request: ServerFetch, signal: AbortSignal) => Promise<TResult>) => {
-            const currentObservation = refreshAccountEncryptionObservation();
             const transport = await resolveServerScopedTransport({ profile, credentials });
             const cancellation = mergeAbortSignals([controller.signal, signal, operationSignal]);
             try {
                 assertCurrent();
                 throwIfAborted(cancellation.signal);
+                const currentObservation = refreshAccountEncryptionObservation();
                 const endpointRequest = createServerFetchAtEndpoint({
                     endpointUrl: transport.canonicalServerUrl,
                     runtimeOrigin: transport.runtimeOrigin,

@@ -94,6 +94,11 @@ export function lendAccountEncryptionObservation<T extends object>(forwarder: T,
     return bindCurrentAccountEncryptionObservation(forwarder, credentials => readAccountEncryptionObservationBinding(source, credentials));
 }
 
+/** The request can borrow a witness when its own Account transport is admitted. */
+export function hasAccountEncryptionObservationSource(request: object): boolean {
+    return accountEncryptionObservation in request;
+}
+
 export function readAccountEncryptionObservationBinding(
     request: object,
     credentials: AuthCredentials,
