@@ -51,7 +51,7 @@ import {
     areServerAccountScopesEqual,
     type ServerAccountScope,
 } from '@/sync/domains/scope/serverAccountScope';
-import type { PluginHostBundledUiDeclaration } from './bundledPluginUiArtifactInventory';
+import type { PluginHostBundledUiDeclaration, PluginHostBundledUiTargetedDeclaration } from './bundledPluginUiArtifactInventory';
 import { createPluginAccountAvailabilityInitialReadiness, type PluginAccountAvailabilityInitialFailure } from './initialReadiness';
 import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { replaceAccountUiDeclarationSlice } from './accountUiDeclarationSlice';
@@ -478,6 +478,12 @@ export type PluginAccountAvailabilityReader = Readonly<{
     /** Exact target plus its declared suppliers; never a whole-inventory load. */
     ensureAccountTargetDeclarations: (pluginId: string, options?: Readonly<{ targetedOnly: true }>) => Promise<void>;
     readCurrentAccountTargetedDeclarations: (targetPluginId: string) => readonly TargetedContributionManifestDeclaration[];
+    /** Current bundled presentation custody and entries for a mount inside this target. */
+    readCurrentAccountTargetedRendererSupplier: (targetPluginId: string, pluginId: string) => Readonly<{
+        custodyId: string;
+        sourceCustody: Extract<PluginAccountExecutionSelectionV1, { kind: 'available' }>['sourceCustody'];
+        rendererEntriesById: NonNullable<PluginHostBundledUiTargetedDeclaration['rendererEntriesById']>;
+    }> | null;
     /** Current enabled declarations, including descriptive Machine-placed sources. */
     readCurrentAccountExecutionDeclarations: () => readonly Extract<PluginAccountExecutionSelectionV1, { kind: 'available' }>[];
     /** Demand-load exact bundled declarations for an opened contribution family. */
@@ -2440,7 +2446,7 @@ function createBoundReader(input: Readonly<{
     loadExactMaterializations?: (pluginId: string, signal: AbortSignal) => Promise<ExactPluginMaterializations | null>;
     ensureBundledDeclarations: (pluginIds: readonly string[]) => Promise<void>;
     ensureTargetDeclarations: (pluginId: string, targetedOnly: boolean) => Promise<void>;
-    readTargetedDeclaration: (loader: BundledTargetedDeclarationLoader) => TargetedContributionManifestDeclaration['manifest'] | undefined;
+    readTargetedDeclaration: (loader: BundledTargetedDeclarationLoader) => PluginHostBundledUiTargetedDeclaration | undefined;
     /** Content-addressed release-less declaration bodies held for this scope, admitted once. */
     readDeclarationBody: (digest: string) => PluginPortableReleaseManifestV1 | undefined;
     ensureDeclarationBodies: (pluginId: string, digests: readonly string[]) => Promise<void>;
@@ -2452,6 +2458,18 @@ function createBoundReader(input: Readonly<{
         const reads = state.intentReadsByPluginId.get(pluginId) ?? [];
         if (reads.length > 1 || (reads.length === 0 && state.intentCensusIncomplete)) return undefined;
         return reads[0]?.response.intent ?? null;
+    };
+    const readBundledTargetedDeclaration = (state: AvailabilityProjectionState | null,
+        targetPluginId: string, pluginId: string) => {
+        const bundles = state?.bundledUiByPluginId.get(pluginId);
+        const loader = bundles?.length === 1 ? bundles[0]?.loadTargetedDeclarations?.[targetPluginId] : undefined;
+        const manifest = loader && input.readTargetedDeclaration(loader);
+        if (!manifest || input.readInitialFailure(pluginId)) return null;
+        // The build-owned slice describes the same immutable bundled version.
+        // Its presentation selection proves custody without admitting execution.
+        const selected = readAccountExecutionSelection(state, input.scope, pluginId, true);
+        if (selected.kind !== 'available' || selected.release !== null) return null;
+        return { manifest, custodyId: selected.custodyId, sourceCustody: selected.sourceCustody };
     };
     return Object.freeze({
         getObservationSnapshot: input.readObservationSnapshot,
@@ -2532,18 +2550,21 @@ function createBoundReader(input: Readonly<{
                 manifest: selection.manifest, occurrenceId: selection.custodyId, sourceCustody: selection.sourceCustody,
             }));
             for (const bundle of bundles) {
-                const loader = bundle.loadTargetedDeclarations?.[targetPluginId];
-                if (!loader || available.has(bundle.pluginId)) continue;
-                const manifest = input.readTargetedDeclaration(loader);
-                if (!manifest) continue;
-                // The small asset describes the same immutable bundled version.
-                // Check current Account selection without admitting execution.
-                const selected = readAccountExecutionSelection(state, input.scope, bundle.pluginId, true);
-                if (selected.kind === 'available' && selected.release === null) {
-                    declarations.push({ manifest, occurrenceId: selected.custodyId, sourceCustody: selected.sourceCustody });
+                if (available.has(bundle.pluginId)) continue;
+                const selected = readBundledTargetedDeclaration(state, targetPluginId, bundle.pluginId);
+                if (selected) {
+                    declarations.push({ manifest: selected.manifest, occurrenceId: selected.custodyId,
+                        sourceCustody: selected.sourceCustody });
                 }
             }
             return declarations;
+        },
+        readCurrentAccountTargetedRendererSupplier: (targetPluginId, pluginId) => {
+            const selected = readBundledTargetedDeclaration(input.readState(), targetPluginId, pluginId);
+            const rendererEntriesById = selected?.manifest.rendererEntriesById;
+            return selected && rendererEntriesById
+                ? { custodyId: selected.custodyId, sourceCustody: selected.sourceCustody, rendererEntriesById }
+                : null;
         },
         readCurrentAccountExecutionDeclarations: () => readAccountExecutionSelections(input.readState(), input.scope, input.hostBundledUi ?? []),
         ensureCurrentAccountExecutionDeclarations: async ({ family }) => {
@@ -2932,7 +2953,7 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
     };
     const targetedDeclarationLoads = new WeakMap<BundledTargetedDeclarationLoader, Readonly<{
         ready: Promise<void>;
-        manifest?: TargetedContributionManifestDeclaration['manifest'];
+        manifest?: PluginHostBundledUiTargetedDeclaration;
     }>>();
     const loadTargetedDeclaration = (bundle: PreparedBundledUiDeclaration, targetPluginId: string,
         loader: BundledTargetedDeclarationLoader): Promise<void> => {

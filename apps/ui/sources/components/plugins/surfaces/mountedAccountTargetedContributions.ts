@@ -52,8 +52,11 @@ function projectMountedAccountTargetedContributions(input: MountedAccountTargete
         for (const contribution of snapshot.contributions) {
             for (const surface of contribution.surfaces) {
                 const contributor = projectIdentity(surface.contributor);
-                const selection = availability.readCurrentAccountExecution(contributor.pluginId);
-                if (selection.kind !== 'available' || selection.custodyId !== contributor.occurrenceId
+                const execution = availability.readCurrentAccountExecution(contributor.pluginId);
+                const scoped = execution.kind === 'unavailable' && execution.code === 'plugin_ui_declaration_pending'
+                    ? availability.readCurrentAccountTargetedRendererSupplier(input.pluginId, contributor.pluginId) : null;
+                const selection = execution.kind === 'available' ? execution : scoped;
+                if (!selection || selection.custodyId !== contributor.occurrenceId
                     || !pluginSourceCustodyV1Equal(selection.sourceCustody, contributor.sourceCustody)) {
                     if (!input.machine) continue;
                     if (!machineRead?.supported) continue;
@@ -70,7 +73,8 @@ function projectMountedAccountTargetedContributions(input: MountedAccountTargete
                     continue;
                 }
                 const candidates = surface.rendererChain.flatMap(renderer => {
-                    const entry = entriesById[`uiRenderer:${renderer.pluginId}:${renderer.definition.id}`];
+                    const key = `uiRenderer:${renderer.pluginId}:${renderer.definition.id}`;
+                    const entry = scoped ? scoped.rendererEntriesById[key] : entriesById[key];
                     return entry ? [{ identity: renderer.identity, entry }] : [];
                 });
                 const availableIds = candidates.filter(({ entry }) => {

@@ -35,8 +35,8 @@ export async function projectBundledPluginUiDeclaration({ packageName, packageVe
   };
 }
 
-/** Each operation-only foreign target needs only its bindings and bound Actions. */
-export function projectBundledPluginUiExternalOperationDeclarations({ normalizedManifest }) {
+/** Foreign targets acquire bound Actions and the exact declared renderer chains. */
+export function projectBundledPluginUiExternalTargetDeclarations({ normalizedManifest, entriesById }) {
   const { id, contributes } = normalizedManifest;
   const contributionsByTarget = new Map();
   for (const contribution of contributes.targetedPluginContributions) {
@@ -51,14 +51,21 @@ export function projectBundledPluginUiExternalOperationDeclarations({ normalized
   }
   const declarations = [];
   for (const [targetPluginId, rows] of contributionsByTarget) {
-    if (rows.some(row => Object.keys(row.surfaces ?? {}).length > 0)) continue;
+    const surfaceBindings = rows.flatMap(row => Object.values(row.surfaces ?? {}));
+    // A child with its own points is given its full semantic context.
+    if (surfaceBindings.length > 0 && contributes.pluginContributionPoints.length > 0) continue;
     const actionIds = new Set(rows.flatMap(row => Object.values(row.operations)));
+    const rendererIds = new Set(surfaceBindings.flatMap(({ renderer, fallbackRenderers }) => [renderer, ...(fallbackRenderers ?? [])]));
+    const rendererEntriesById = Object.fromEntries([...rendererIds].flatMap(rendererId => {
+      const key = `uiRenderer:${id}:${rendererId}`;
+      return entriesById[key] ? [[key, entriesById[key]]] : [];
+    }));
     declarations.push({ targetPluginId, manifest: { id, contributes: {
       actions: contributes.actions.filter(action => actionIds.has(action.id)),
       targetedPluginContributions: rows,
       pluginContributionPoints: [],
-      ui: { renderers: [] },
-    } } });
+      ui: { renderers: contributes.ui.renderers.filter(renderer => rendererIds.has(renderer.id)) },
+    }, ...(Object.keys(rendererEntriesById).length === 0 ? {} : { rendererEntriesById }) } });
   }
   return declarations;
 }

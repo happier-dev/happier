@@ -31,14 +31,17 @@ export declare function projectBundledPluginUiDeclaration(
   input: ProjectionInput & { manifest: unknown },
 ): Promise<BundledPluginUiDeclaration>;
 
-/** Projects the bindings and referenced Actions of each operation-only foreign target. */
-export declare function projectBundledPluginUiExternalOperationDeclarations(
+/** Projects the bindings and referenced Actions and renderers of each foreign target. */
+export declare function projectBundledPluginUiExternalTargetDeclarations(
   declaration: BundledPluginUiDeclaration,
 ): {
   targetPluginId: string;
   manifest: Pick<PluginPortableReleaseManifestV1, 'id'> & {
     contributes: Required<Pick<PluginPortableReleaseManifestV1['contributes'],
-      'actions' | 'targetedPluginContributions' | 'pluginContributionPoints'>> & { ui: { renderers: [] } };
+      'actions' | 'targetedPluginContributions' | 'pluginContributionPoints'>> & {
+        ui: Pick<PluginPortableReleaseManifestV1['contributes']['ui'], 'renderers'>;
+      };
+    rendererEntriesById?: PluginDeclaredUiEntriesV1;
   };
 }[];
 

@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { fileURLToPath } from 'node:url';
 import { PLUGIN_UI_PACKAGED_RESOURCES_DIRECTORY } from '../../../packages/cli-common/packageBuildOutputTargets.mjs';
 import {
-  projectBundledPluginUiDeclaration, projectBundledPluginUiExternalOperationDeclarations, projectBundledPluginUiFirstPaintDeclaration,
+  projectBundledPluginUiDeclaration, projectBundledPluginUiExternalTargetDeclarations, projectBundledPluginUiFirstPaintDeclaration,
 } from '../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
 import { PLUGIN_PACKAGE_PREFIX, pluginPackageNameToPackageId, readBundledPluginPackageNames } from '../../cli/scripts/build-owned/bundledPluginMembership.ts';
 import { readBundledPluginUiDeclarationSource, renderBundledPluginUiDeclarationSource } from './bundledPluginUiDeclarationSource.mjs';
@@ -806,7 +806,7 @@ export async function generateBundledPluginUiArtifacts({
     declarationPaths.set(declaration.pluginId, await publishDeclarationAsset('declaration.json.bundle',
       Buffer.from(renderBundledPluginUiDeclarationSource(declaration))));
     const targetedPaths = [];
-    for (const targeted of projectBundledPluginUiExternalOperationDeclarations(declaration)) {
+    for (const targeted of projectBundledPluginUiExternalTargetDeclarations(declaration)) {
       const path = await publishDeclarationAsset('targeted-declaration.json.bundle', Buffer.from(JSON.stringify(targeted.manifest)));
       targetedPaths.push({ targetPluginId: targeted.targetPluginId, path });
     }

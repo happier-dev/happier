@@ -1,11 +1,13 @@
-import { resolveManifestTargetedContributions, type TargetedContributionManifestDeclaration } from '@happier-dev/cli-common/plugins/registration';
+import { resolveManifestTargetedContributions } from '@happier-dev/cli-common/plugins/registration';
 import { defineProtocolLiteral, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { expect, it, vi } from 'vitest';
 
+import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import { createPluginAccountAvailabilityReaderStore } from './reader';
+import type { PluginHostBundledUiTargetedDeclaration } from './bundledPluginUiArtifactInventory';
 
-it('admits external operations once for concurrent target opens without acquiring the supplier execution declaration', async () => {
+it('holds the exact renderer and operation scope without acquiring the supplier execution declaration', async () => {
     const targetId = 'com.acme.channels';
     const supplierId = 'com.acme.supplier';
     const resultSchema = defineProtocolObject({ eligible: defineProtocolLiteral(true) }, { policy: 'closed' }).jsonSchema;
@@ -14,7 +16,8 @@ it('admits external operations once for concurrent target opens without acquirin
         schemaVersion: 2, version: '1.0.0', id: targetId, displayName: 'Channels', runtime: { apiVersion: 1 },
         contributes: { pluginContributionPoints: [{ id: 'completions', maxContributionsPerContributor: 1, protocols: [
             { ...protocol, operations: { complete: { required: true, input: { kind: 'contributorDefined' },
-                resultSchema, action: { surfaces: ['plugin', 'ui'], dangerLevel: 'safe' } } } },
+                resultSchema, action: { surfaces: ['plugin', 'ui'], dangerLevel: 'safe' } } },
+                surfaces: { detail: { required: true, presentation: 'content', inputSchema: resultSchema } } },
         ] }] },
     });
     const supplier = PluginPortableReleaseManifestV1Schema.parse({
@@ -24,13 +27,18 @@ it('admits external operations once for concurrent target opens without acquirin
                 placementBindings: [], dangerLevel: 'safe', execution: { target: 'daemon' },
                 inputSchema: { type: 'object' }, resultSchema }],
             targetedPluginContributions: [{ id: 'completion', target: { pluginId: targetId, pointId: 'completions' },
-                protocol, operations: { complete: 'complete' } }],
+                protocol, operations: { complete: 'complete' }, surfaces: { detail: { renderer: 'detail', fallbackRenderers: ['fallback'] } } }],
+            ui: { renderers: [
+                { id: 'detail', kind: 'reactNative', artifact: 'detail-bundle' },
+                { id: 'fallback', kind: 'declarative', root: { kind: 'text', text: 'No detail' } },
+            ] },
         },
     });
     const { id, contributes } = supplier;
-    const scoped: TargetedContributionManifestDeclaration['manifest'] = { id, contributes: {
+    const rendererEntriesById = projectPluginPortableUiDeclarationsV1(supplier);
+    const scoped: PluginHostBundledUiTargetedDeclaration = { id, rendererEntriesById, contributes: {
         actions: contributes.actions, targetedPluginContributions: contributes.targetedPluginContributions,
-        pluginContributionPoints: [], ui: { renderers: [] },
+        pluginContributionPoints: [], ui: { renderers: contributes.ui.renderers },
     } };
     const loadScope = vi.fn(async () => scoped);
     const scope = { serverId: 'srv-test', accountId: 'account-test' };
@@ -59,11 +67,17 @@ it('admits external operations once for concurrent target opens without acquirin
         return admitted.read({ targetPluginId: targetId, pointId: 'completions', protocol });
     };
     expect(readTarget()?.contributions).toHaveLength(1);
+    expect(readTarget()?.contributions[0]?.surfaces[0]?.rendererChain.map(renderer => renderer.identity.localId))
+        .toEqual(['detail', 'fallback']);
+    expect(reader.readCurrentAccountTargetedRendererSupplier(targetId, supplierId)?.rendererEntriesById)
+        .toEqual(rendererEntriesById);
+    expect(reader.readCurrentAccountTargetedRendererSupplier('com.acme.other', supplierId)).toBeNull();
     expect(reader.readCurrentAccountExecution(supplierId)).toMatchObject({
         kind: 'unavailable', code: 'plugin_ui_declaration_pending',
     });
     store.retire([supplierId]);
     expect(readTarget()?.contributions).toHaveLength(0);
+    expect(reader.readCurrentAccountTargetedRendererSupplier(targetId, supplierId)).toBeNull();
     store.replace({ scope: { ...scope, accountId: 'different-account' }, snapshot });
     expect(reader.readCurrentAccountTargetedDeclarations(targetId)).toEqual([]);
     expect(loadFull).toHaveBeenCalledTimes(0);

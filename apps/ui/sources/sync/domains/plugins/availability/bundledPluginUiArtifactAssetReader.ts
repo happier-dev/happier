@@ -1,8 +1,6 @@
-import type { TargetedContributionManifestDeclaration } from '@happier-dev/cli-common/plugins/registration';
-
 import { readBundledAssetBytes } from '@/utils/assets/readBundledAssetBytes';
 
-import type { BundledPluginUiAppArtifactFile, PluginHostBundledUiDeclaration } from './bundledPluginUiArtifactInventory';
+import type { BundledPluginUiAppArtifactFile, PluginHostBundledUiDeclaration, PluginHostBundledUiTargetedDeclaration } from './bundledPluginUiArtifactInventory';
 
 export { readBundledAssetBytes as readBundledPluginUiAppArtifactAssetBytes } from '@/utils/assets/readBundledAssetBytes';
 
@@ -20,6 +18,6 @@ export function readBundledPluginUiDeclarationAsset(
 
 export function readBundledPluginUiTargetedDeclarationAsset(
     asset: BundledPluginUiAppArtifactFile['asset'],
-): Promise<TargetedContributionManifestDeclaration['manifest']> {
+): Promise<PluginHostBundledUiTargetedDeclaration> {
     return readBundledPluginUiJsonAsset(asset);
 }

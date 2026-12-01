@@ -329,7 +329,12 @@ test('each external operation target loads only its bundled contribution and Act
     const withSurface = await generateBundledPluginUiArtifacts({ repoRoot: fixture.repoRoot, mode: 'write' });
     const withSurfaceInventory = readEmittedPluginUiInventory(await readFile(withSurface.outputPath, 'utf8'));
     const surfaceSupplier = withSurfaceInventory.BUNDLED_PLUGIN_UI_APP_DECLARATIONS.find(row => row.pluginId === supplier.pluginId);
-    assert.equal(surfaceSupplier.loadTargetedDeclarations?.['happier.second'], undefined);
+    assert.equal(typeof surfaceSupplier.loadTargetedDeclarations?.['happier.second'], 'function');
+    const mounted = await surfaceSupplier.loadTargetedDeclarations['happier.second']();
+    assert.deepEqual(Array.from(mounted.contributes.ui.renderers, row => row.id), ['fixture']);
+    assert.deepEqual(Array.from(mounted.contributes.actions, row => row.id), ['complete']);
+    assert.deepEqual(Array.from(mounted.contributes.targetedPluginContributions, row => row.id), ['completion']);
+    assert.ok(JSON.stringify(mounted).length < 10000);
     assert.equal(typeof surfaceSupplier.loadTargetedDeclarations['happier.other'], 'function');
     assert.deepEqual(Array.from(surfaceSupplier.targetedPluginIds), ['happier.other', 'happier.second']);
   } finally {
