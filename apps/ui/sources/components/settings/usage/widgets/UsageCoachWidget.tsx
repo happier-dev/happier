@@ -59,6 +59,7 @@ import {
   type UsageCoachSnapshot,
 } from './usageCoachController';
 import { projectUsageCoachFindings, projectUsageCoachTrend, readUsageCoachFailureMessage, readUsageCoachState, USAGE_COACH_COVERAGE_SOURCES } from './usageCoachPresentation';
+import { isUsageCoachGlance } from './usageWidgetBatch';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useUsageDisclosureCommand } from './usageMountedControls';
 
@@ -68,8 +69,8 @@ const STRIP_MIN_WIDTH_PX = 760;
 const STRIP_FINDINGS = 3;
 /** On Overview, at the strip's width, the Coach is three findings in a row; its loading state holds that room. */
 export function isUsageCoachStrip(presentation: ReturnType<typeof useWidgetPresentation>): boolean {
-  return presentation?.size !== undefined && presentation.size !== 'large'
-    && (presentation.geometry?.width ?? 0) >= STRIP_MIN_WIDTH_PX;
+  return isUsageCoachGlance(presentation)
+    && (presentation?.geometry?.width ?? 0) >= STRIP_MIN_WIDTH_PX;
 }
 const DETECTOR_GLYPHS: Readonly<Record<UsageCoachDetectorId, IconName>> = {
   duplicated_instructions: 'file-text',
@@ -304,7 +305,7 @@ export function UsageCoachWidget(props: UsageBodyProps) {
   const openNewSession = useOpenNewSession();
   // Anywhere but its own view (size Large) the Coach is a glance: up to three findings, the rest of
   // the Coach (hidden, checks, digest, preferences) stays on the Coach view.
-  const glance = presentation?.size !== undefined && presentation.size !== 'large';
+  const glance = isUsageCoachGlance(presentation);
   const strip = isUsageCoachStrip(presentation);
   const reading = readUsageCoachState(props.slice) === 'reading';
   // When a read's coverage names no count, the period's own Sessions read is the same fact the Overview shows.

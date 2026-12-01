@@ -73,6 +73,7 @@ import { getUsagePeriodDefinition } from '@/sync/api/account/usagePeriods';
 import { t } from '@/text';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { expectHomePageReadCosts } from '@/dev/testkit/harness/expectHomePageReadCosts';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createClientActionReverseDispatcher } from '../../../../../cli/src/session/actions/clientActionReverseDispatch';
 import { createActionToolExecutorBridge } from '../../../../../cli/src/agent/tools/happierTools/createActionToolExecutorBridge';
@@ -1521,34 +1522,47 @@ describe('mounted Usage page scope commands', () => {
         expect(reader!.readCurrentUiContext()!.commands.some(command => command.title === t('usage.board.page.retryRead'))).toBe(false);
     });
 
-    it.each(['request-wide refusal', 'ordinary partial'] as const)('keeps admitted Overview Activity with a later %s', async variant => {
+    it.each(['request-wide refusal', 'ordinary partial'] as const)('opens scoped Coach transcript evidence once and returns to settled Overview with a %s', async variant => {
         const refused = variant === 'request-wide refusal';
         const nowMs = 1_710_000_000_000;
         vi.spyOn(Date, 'now').mockReturnValue(nowMs);
         const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
         const id = 'admitted-before-transcripts';
+        const sessions = new Map(Array.from({ length: 1_000 }, (_, index) => {
+            const sessionId = index === 0 ? id : `other-session-${index}`;
+            return [sessionId, createPlainSessionWithDisplayRecordFixture({ id: sessionId, seq: 1 })];
+        }));
+        const machines = Array.from({ length: 600 }, (_, index) => createPlainMachineRowFixture({
+            id: `coach-machine-${index}`, accountId: 'account-a',
+        }));
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
-        let discovered = false;
+        const transcriptRequests: Array<readonly string[]> = [];
+        const transcriptPath = `${USAGE_SESSION_EVIDENCE_PATH} (transcript)`;
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-late-refusal.test', accountId: 'account-a' }],
             route: request => {
+                const demands = request.path === USAGE_SESSION_EVIDENCE_PATH
+                    ? UsageSessionEvidenceRequestSchema.parse(request.body).requests : undefined;
+                const readsTranscript = demands?.some(demand => demand.query.includeTranscriptEvidence);
                 if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
                 if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
+                if (request.path === '/v1/machines') return Response.json(machines);
                 if (request.path === '/v2/usage/query') return Response.json(accounting);
-                if (request.path === USAGE_SESSION_EVIDENCE_PATH) {
-                    const demand = UsageSessionEvidenceRequestSchema.parse(request.body).requests[0]!;
-                    if (demand.query.includeTranscriptEvidence) {
-                        expect(discovered).toBe(true);
+                if (demands) {
+                    const selected = demands.map(demand => ({ query: demand.query, sessionIds: (demand.sessionIds
+                        ?? demand.candidateSessionIds ?? [...sessions.keys()]).filter(sessionId => sessions.has(sessionId)
+                        && (!demand.query.session || demand.query.session.includes(sessionId))) }));
+                    if (readsTranscript) {
+                        transcriptRequests.push(selected.filter(row => row.query.includeTranscriptEvidence).flatMap(row => row.sessionIds));
                         if (refused) return Response.json({ error: 'credential_scope_denied' }, { status: 403 });
-                    } else {
-                        discovered = true;
                     }
-                    return Response.json({ requests: [{ query: demand.query, sessionIds: [id] }], results: [{ sessionId: id,
-                        detail: { status: 200, body: { session: createPlainSessionWithDisplayRecordFixture({ id, seq: 1 }) } },
-                        turns: { status: 200, body: { v: 1, sessionId: id, updatedAt: nowMs, turns: [{
+                    return Response.json({ requests: selected, results: [...new Set(selected.flatMap(row => row.sessionIds))].map(sessionId => ({
+                        sessionId,
+                        detail: { status: 200, body: { session: sessions.get(sessionId)! } },
+                        turns: { status: 200, body: { v: 1, sessionId, updatedAt: nowMs, turns: [{
                             turnId: 'turn', agentId: 'codex', status: 'completed', startedAt: nowMs - 900,
                             terminalAt: nowMs - 600, updatedAt: nowMs,
-                        }] } }, ...(demand.query.includeTranscriptEvidence ? { messageEvidence: { acceptedInputs: [] }, messagesComplete: false } : {}),
-                    }] });
+                        }] } }, ...(readsTranscript ? { messageEvidence: { acceptedInputs: [] }, messagesComplete: false } : {}),
+                    })) });
                 }
                 return artifacts.handle(request.url.toString(), { method: request.method })
                     ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
@@ -1557,32 +1571,159 @@ describe('mounted Usage page scope commands', () => {
         publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
-        const screen = await renderMeasuredPage(<InjectedAuthProvider credentials={credentials}>
+        const element = <InjectedAuthProvider credentials={credentials}>
             <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
                 <CurrentContextPort />
-                <UsageWidgetPage initialFilters={{ layoutId: 'overview', period: 'today', metric: 'tokens', costMode: 'auto', focus: null }} />
+                <UsageWidgetPage initialFilters={resolveUsagePageInitialFilters({
+                    layoutId: 'overview', period: 'today', scope: JSON.stringify({ session: [id] }),
+                })} />
             </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
-        </InjectedAuthProvider>);
+        </InjectedAuthProvider>;
         const { sync } = await import('@/sync/sync');
         await sync.awaitBootstrapForegroundAcquisition();
-        const summary = () => screen.findAllByType(UsagePeriodSummaryWidget)[0]?.props.slice;
-        const transcript = () => screen.findAllByType(UsageCoachWidget)[0]?.props.slice.sources.find((source: { source: string }) => source.source === 'how_you_work:transcripts');
-        await waitForHomeGovernance(() => {
-            expect(transcript()).toMatchObject(refused ? { status: expect.stringMatching(/^(partial|error)$/), errorCode: 'credential_scope_denied' }
-                : { status: 'partial' });
+        const select = async (screen: Awaited<ReturnType<typeof renderScreen>>, view: 'overview' | 'coach') => {
+            await act(async () => screen.findByType(WidgetAreaLayoutBar).props.onSelect(view));
+        };
+        await expectHomePageReadCosts({
+            home: { get requests() {
+                return home!.httpRequests.map(request => request.path === USAGE_SESSION_EVIDENCE_PATH
+                    && UsageSessionEvidenceRequestSchema.parse(request.body).requests.some(demand => demand.query.includeTranscriptEvidence)
+                    ? { path: transcriptPath } : request);
+            } },
+            mount: () => renderMeasuredPage(element),
+            cold: { [transcriptPath]: 0 },
+            returning: { [transcriptPath]: 0 },
+            // Machine presence and Session transcript retention have local timers in this census.
+            checkIdleTimers: false,
+            settled: screen => {
+                const summary = screen.findAllByType(UsagePeriodSummaryWidget)[0]?.props.slice;
+                expect(screen.findByType(WidgetAreaLayoutBar).props.selectedId).toBe('overview');
+                expect(summary?.howYouWork?.intervals?.agentTimeMs).toBe(300);
+                expect(screen.findAllByType(UsageCoachWidget)[0]?.props.slice.coach).toBeDefined();
+            },
+            leave: async screen => {
+                await select(screen, 'coach');
+                const coach = () => screen.findByType(UsageCoachWidget).props;
+                await waitForHomeGovernance(() => {
+                    expect(coach().slice.sources.find((source: { source: string }) => source.source === 'how_you_work:transcripts'))
+                        .toMatchObject(refused ? { status: 'error', errorCode: 'credential_scope_denied' } : { status: 'partial' });
+                });
+                expect(transcriptRequests).toEqual([[id]]);
+                const checks = `${coach().testID}.checks`;
+                const checksHeader = `${checks}-header`;
+                await screen.pressByTestIdAsync(checksHeader);
+                expect(screen.findHostByTestId(checksHeader)?.props.accessibilityState?.expanded).toBe(true);
+                expect(screen.findHostByTestId(`${checks}.list`)).not.toBeNull();
+                for (const capability of ['file_identity_version_reads', 'compaction_events', 'loop_operation_outcomes'] as const) {
+                    expect(screen.getTextContent()).toContain(t(`usage.board.coach.capability_${capability}`));
+                }
+                if (refused) {
+                    const details = screen.findAllByType(TechnicalDetailsDisclosure).find(node => node.props.testID === 'usage-page.header.scopeRefused.technicalDetails');
+                    expect(details?.props.lines).toContainEqual(expect.objectContaining({ value: 'credential_scope_denied' }));
+                    expect(screen.findHostByTestId('usage-page.header.retry')).toBeNull();
+                    expect(screen.findHostByTestId('usage-page.header.historyAction')).toBeNull();
+                } else {
+                    expect(screen.findHostByTestId('usage-page.header.scopeRefused')).toBeNull();
+                }
+                await screen.pressByTestIdAsync(checksHeader);
+                expect(screen.findHostByTestId(checksHeader)?.props.accessibilityState?.expanded).toBe(false);
+                expect(transcriptRequests).toEqual([[id]]);
+            },
+            returnTo: screen => select(screen, 'overview'),
         });
-        expect.soft(summary()?.howYouWork?.intervals?.agentTimeMs).toBe(300);
-        expect(summary()?.howYouWork?.intervals?.lanes.flatMap((lane: { busy: { startMs: number }[] }) => lane.busy)
-            .map((interval: { startMs: number }) => interval.startMs)).toContain(nowMs - 900);
-        if (refused) {
-            expect(screen.findHostByTestId('usage-page.header.scopeRefused')).not.toBeNull();
-            const details = screen.findAllByType(TechnicalDetailsDisclosure).find(node => node.props.testID === 'usage-page.header.scopeRefused.technicalDetails');
-            expect(details?.props.lines).toContainEqual(expect.objectContaining({ value: 'credential_scope_denied' }));
-            expect(screen.findHostByTestId('usage-page.header.retry')).toBeNull();
-            expect(screen.findHostByTestId('usage-page.header.historyAction')).toBeNull();
-        } else {
-            expect(screen.findHostByTestId('usage-page.header.scopeRefused')).toBeNull();
+        expect(transcriptRequests).toEqual([[id]]);
+    });
+
+    it.each(['Period summary only', 'compact Overview'] as const)('offers Read now for unconverted Today history in %s', async view => {
+        const nowMs = 1_710_000_000_000;
+        vi.spyOn(Date, 'now').mockReturnValue(nowMs);
+        const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
+        const { SessionSystemRecordStoredUpsertRequestSchema } = await import('@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes');
+        const id = 'unconverted-history';
+        const session = createPlainSessionWithDisplayRecordFixture({ id, seq: 1, active: false, createdAt: nowMs - 1000, updatedAt: nowMs - 100 });
+        const summaryOnly = view === 'Period summary only';
+        const layoutId = summaryOnly ? 'summary-only' : 'overview';
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        let layoutArtifact: ReturnType<typeof createLayoutArtifactHttpBoundary<WidgetAreaLayoutV1>> | undefined;
+        const transcriptRequests: Array<readonly string[]> = [];
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-compact-history.test', accountId: 'account-a' }],
+            route: request => {
+                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+                if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
+                if (request.path === '/v2/usage/query') return Response.json(accounting);
+                if (request.path === `/v2/sessions/${id}/system-records` && request.method === 'PUT') {
+                    const write = SessionSystemRecordStoredUpsertRequestSchema.parse(request.body);
+                    return Response.json({ record: { ...write, id: 'sysrec_1', revision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ',
+                        createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString() } });
+                }
+                if (request.path === USAGE_SESSION_EVIDENCE_PATH) {
+                    const { requests } = UsageSessionEvidenceRequestSchema.parse(request.body);
+                    const selected = requests.map(row => ({ query: row.query, sessionIds: row.sessionIds ?? [id] }));
+                    const transcript = selected.filter(row => row.query.includeTranscriptEvidence);
+                    if (transcript.length) transcriptRequests.push(transcript.flatMap(row => row.sessionIds));
+                    return Response.json({ requests: selected, results: [{ sessionId: id,
+                        detail: { status: 200, body: { session } },
+                        turns: { status: 200, body: { v: 1, sessionId: id, updatedAt: nowMs, turns: [{ turnId: 'turn', agentId: 'codex',
+                            status: 'completed', startedAt: nowMs - 900, terminalAt: nowMs - 600, updatedAt: nowMs }] } },
+                        ...(transcript.length ? { messagesComplete: true, messageEvidence: { coach: { detail: { coverage: 'complete',
+                            mcpUsage: [{ v: 1, evidenceId: 'binding-window', sessionId: id, turnId: 'turn', observedAtMs: nowMs - 600,
+                                window: { startMs: nowMs - 900, endMs: nowMs - 600 }, coverage: 'complete', bindings: [{ serverId: 'mcp-server',
+                                    bindingId: 'binding', bindingRevision: 20, serverRevision: 10, catalogRevision: 40, toolCallCount: 0, schemaBytes: null }] }],
+                        } } } } : {}),
+                    }] });
+                }
+                if (layoutArtifact && request.path.startsWith('/v1/artifacts')) {
+                    return layoutArtifact.request(request.url, { method: request.method, body: JSON.stringify(request.body) });
+                }
+                return artifacts.handle(request.url.toString(), { method: request.method })
+                    ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
+            } });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        if (summaryOnly) {
+            const surface: WidgetSurfaceRefV1 = { serverId: server.id, accountId: 'account-a',
+                owner: { kind: 'corePage', pageId: 'usage', area: 'main', layoutId } };
+            const layout = WidgetAreaLayoutV1Schema.parse({ v: 1, surface, items: [{ kind: 'widget', instance: {
+                v: 1, id: 'summary', definition: { kind: 'builtin', id: 'usage_period_summary' },
+                bindings: { metric: { kind: 'value', value: 'tokens' }, period: { kind: 'context', slot: 'period' },
+                    costBasis: { kind: 'context', slot: 'costBasis' }, session: { kind: 'context', slot: 'session' } },
+            } }] });
+            layoutArtifact = createLayoutArtifactHttpBoundary('account-a', { artifactId: buildWidgetSurfaceArtifactIdV1(surface),
+                kind: WIDGET_SURFACE_ARTIFACT_KIND_V1, defaultLayout: layout, parseLayout: value => WidgetAreaLayoutV1Schema.parse(value),
+                buildHeader: buildWidgetSurfaceArtifactHeaderV1 });
+            layoutArtifact.seed(layout);
         }
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+        const screen = await renderMeasuredPage(<InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider><CurrentContextPort />
+                <UsageWidgetPage initialFilters={resolveUsagePageInitialFilters({ layoutId, period: 'today', scope: JSON.stringify({ session: [id] }) })} />
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>);
+        const coach = () => screen.findAllByType(UsageCoachWidget)[0]?.props;
+        const mcpEvaluation = () => coach()?.slice.coach?.evaluations.find(row => row.detectorId === 'mcp_overhead');
+        const finding = () => screen.findHostByTestId(`${coach()?.testID}.finding.mcp_overhead`);
+        await waitForHomeGovernance(() => {
+            expect(screen.findByType(UsagePeriodSummaryWidget).props.slice.howYouWork?.intervals?.agentTimeMs).toBe(300);
+            if (summaryOnly) expect(coach()).toBeUndefined();
+            else expect(mcpEvaluation()).toMatchObject({ status: 'insufficient_evidence' });
+        });
+        expect(finding()).toBeNull();
+        expect(transcriptRequests).toEqual([]);
+        const action = 'usage-page.header.historyAction';
+        await waitForHomeGovernance(() => {
+            expect(screen.findHostByTestId(action)).not.toBeNull();
+            expect(screen.getTextContent()).toContain(t('usage.board.page.historyReadNow'));
+        });
+        await screen.pressByTestIdAsync(action);
+        await waitForHomeGovernance(() => {
+            expect(transcriptRequests).toEqual([[id]]);
+            expect(screen.findHostByTestId(action)).toBeNull();
+            if (!summaryOnly) {
+                expect(mcpEvaluation()).toMatchObject({ status: 'finding', finding: { summaryCode: 'unused_mcp_binding_observed' } });
+                expect(finding()).not.toBeNull();
+            }
+        });
     });
 
     it.each([
@@ -2349,7 +2490,7 @@ describe('mounted Usage page scope commands', () => {
         expect(shownAccounting, 'every committed scroll frame retains the loaded facts').not.toContain(null);
     });
 
-    it("defers the default Overview Coach until near and reuses the visible Summary's transcript facts", async () => {
+    it('defers the default Overview Coach until near and shows its compact facts without reading transcripts', async () => {
         const nowMs = 1_710_000_000_000;
         vi.spyOn(Date, 'now').mockReturnValue(nowMs);
         const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
@@ -2398,8 +2539,7 @@ describe('mounted Usage page scope commands', () => {
         await sync.awaitBootstrapForegroundAcquisition();
         const evidence = () => home!.httpRequests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH)
             .flatMap(request => UsageSessionEvidenceRequestSchema.parse(request.body).requests);
-        const coachEvidence = () => evidence().filter(demand => demand.query.includeTranscriptEvidence
-            && !demand.query.includeWorkEvidence);
+        const transcriptEvidence = () => evidence().filter(demand => demand.query.includeTranscriptEvidence);
         expect(evidence(), 'the cold page has not admitted a physical viewport').toHaveLength(0);
         await act(async () => screen.findByTestId('usage-page')!.props.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 1000, height: 900 } } }));
         await waitForHomeGovernance(() => expect(screen.findAllByType(UsagePeriodSummaryWidget)[0]?.props.slice.howYouWork?.intervals?.agentTimeMs).toBe(300));
@@ -2409,16 +2549,14 @@ describe('mounted Usage page scope commands', () => {
         expect(screen.findHostByTestId(`${coachFrame}.bodyHeight`), 'Coach has no mounted body before the scroll').toBeNull();
         expect(screen.findAllByType(UsageCoachWidget), 'never-near Coach has no body or transcript demand').toHaveLength(0);
         expect(evidence().length, 'visible Summary still consumes its real interval facts').toBeGreaterThan(0);
-        expect(evidence().filter(demand => demand.query.includeTranscriptEvidence && demand.query.includeWorkEvidence
-            && demand.query.workProjection === 'summary'), 'visible Summary owns the shared Today history conversion').toHaveLength(1);
-        expect(coachEvidence(), 'a far Coach adds no private evidence request').toHaveLength(0);
+        expect(transcriptEvidence(), 'visible Summary uses the available compact facts').toHaveLength(0);
         await act(async () => {
             offset = 1111;
             screen.findByTestId('usage-page')!.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: offset } } });
         });
-        await waitForHomeGovernance(() => expect(screen.findAllByType(UsageCoachWidget)[0]?.props.slice.sources)
-            .toContainEqual({ source: 'how_you_work:transcripts', status: 'available' }));
-        expect(coachEvidence(), 'near Coach reuses the Summary transcript admission without another request').toHaveLength(0);
+        await waitForHomeGovernance(() => expect(screen.findAllByType(UsageCoachWidget)[0]?.props.slice.coach?.sessionCoverage)
+            .toMatchObject({ selected: 1 }));
+        expect(transcriptEvidence(), 'near Coach uses the available compact facts').toHaveLength(0);
     });
 
     it.each([false, true])('acquires each demanded fact scope once through the cold Today Overview entry (quota arrival: %s)', async connected => {
@@ -2510,7 +2648,7 @@ describe('mounted Usage page scope commands', () => {
         await vi.waitFor(() => expect(screen.findByType(UsageCoachWidget).props.slice.coach?.sessionCoverage).toMatchObject({ selected: 0 }));
     });
 
-    it.each(['summary', 'transcript'] as const)('projects each opaque Overview %s record before the remaining cohort arrives without publishing an incomplete cohort', async phase => {
+    it.each(['summary', 'transcript'] as const)('projects each opaque Usage %s record before the remaining cohort arrives without publishing an incomplete cohort', async phase => {
         const [{ Encryption }, { encodeBase64 }, { sealEncryptedDataKeyEnvelopeV1 }, { createSessionFixture },
             { createPlainSessionWithDisplayRecordFixture }, { createAccountEncryptionCurrentnessFixtureForCredentials },
             { syncPerformanceTelemetry }] = await Promise.all([
@@ -2579,12 +2717,13 @@ describe('mounted Usage page scope commands', () => {
         try {
             const screen = await renderMeasuredPage(<InjectedAuthProvider credentials={credentials}>
                 <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
-                    <UsageWidgetPage initialFilters={{ layoutId: 'overview', period: 'today', metric: 'tokens', costMode: 'auto', focus: null }} />
+                    <UsageWidgetPage initialFilters={{ layoutId: phase === 'summary' ? 'overview' : 'coach',
+                        period: 'today', metric: 'tokens', costMode: 'auto', focus: null }} />
                 </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
             </InjectedAuthProvider>);
             const { sync } = await import('@/sync/sync');
             await sync.awaitBootstrapForegroundAcquisition();
-            await waitForHomeGovernance(() => expect(screen.findAllByType(WidgetSurface)).toHaveLength(7));
+            await waitForHomeGovernance(() => expect(screen.findAllByType(WidgetSurface)).toHaveLength(phase === 'summary' ? 7 : 1));
             await vi.waitFor(() => expect(home!.httpRequests.some(request => request.path === USAGE_SESSION_EVIDENCE_PATH
                 && UsageSessionEvidenceRequestSchema.parse(request.body).requests.some(demand => demand.query.includeTranscriptEvidence === (phase === 'transcript')))).toBe(true));
             await firstRecord.promise;
@@ -2597,19 +2736,22 @@ describe('mounted Usage page scope commands', () => {
             if (phase === 'summary') expect(screen.findAllByType(UsagePeriodSummaryWidget)[0]?.props.slice.howYouWork?.intervals?.agentTimeMs).toBeUndefined();
             releaseTail.resolve();
             await waitForHomeGovernance(() => {
-                expect(screen.findAllByType(UsageCoachWidget)[0]?.props.slice.sources)
-                    .toContainEqual({ source: 'how_you_work:transcripts', status: 'available' });
-                expect(screen.findAllByType(UsagePeriodSummaryWidget)[0]?.props.slice.howYouWork?.intervals?.agentTimeMs).toBe(600);
+                if (phase === 'summary') {
+                    expect(screen.findAllByType(UsagePeriodSummaryWidget)[0]?.props.slice.howYouWork?.intervals?.agentTimeMs).toBe(600);
+                } else {
+                    expect(screen.findAllByType(UsageCoachWidget)[0]?.props.slice.sources)
+                        .toContainEqual({ source: 'how_you_work:transcripts', status: 'available' });
+                }
             });
             expect(home.httpRequests.filter(request => request.path === '/v2/sessions/read-batch')).toHaveLength(0);
             const reads = home.httpRequests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH)
                 .map(request => UsageSessionEvidenceRequestSchema.parse(request.body));
             const demands = reads.flatMap(input => input.requests);
             expect(reads.filter(input => input.readWorkFacts).map(input => input.workFactKinds))
-                .toEqual(expect.arrayContaining([['work'], ['work', 'coach']]));
+                .toEqual(phase === 'summary' ? [['work'], ['work', 'coach']] : [['work', 'coach']]);
             expect(demands.filter(demand => !demand.query.includeTranscriptEvidence),
-                'Summary and Coach each acquire their demanded fact scope exactly once').toHaveLength(2);
-            expect(demands.filter(demand => demand.query.includeTranscriptEvidence)).toHaveLength(1);
+                'each mounted fact scope is acquired once').toHaveLength(phase === 'summary' ? 2 : 1);
+            expect(demands.filter(demand => demand.query.includeTranscriptEvidence)).toHaveLength(phase === 'summary' ? 0 : 1);
         } finally { releaseTail.resolve(); syncPerformanceTelemetry.configure({ enabled: false }); }
     });
 

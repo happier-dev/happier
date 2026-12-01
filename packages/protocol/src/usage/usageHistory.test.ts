@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { USAGE_ACTION_SPECS } from '../actions/specs/usage.js';
 import { normalizeUsageQuery } from '../inputs/usageQuery.js';
 import { UiActionDispatchRequestV1Schema } from '../actions/clientDispatchV1.js';
+import { createUsageHistoryConversionFixture } from '../testing/usageHistoryConversionFixture.js';
+import { readUsageHistorySelection, UsageHistoryEntry } from './usageHistoryRead.js';
 
 describe('explicit Usage history Action admission', () => {
   it('admits one Account write with read, status and cancellation, without caller-supplied authority', () => {
@@ -38,5 +40,30 @@ describe('explicit Usage history Action admission', () => {
       input: { query: normalizeUsageQuery({ period: { relative: '90days' } }), operation: 'read' },
       context: { surface: 'agent', authority: 'account_automation' },
     }).success).toBe(true);
+  });
+
+  it('keeps compact History incomplete when its explicit conversion cannot finish', async () => {
+    const fixture = createUsageHistoryConversionFixture();
+    const { id, active } = fixture.session;
+    const query = normalizeUsageQuery({ ...fixture.query(), deferUnconvertedTranscripts: true });
+    const history = new UsageHistoryEntry();
+    const result = await history.read({
+      errorCode: () => 'invalid_response',
+      read: signal => readUsageHistorySelection({
+        query, history, signal, accounting: Promise.resolve({ query, status: 'available', value: fixture.accounting }),
+        readSummary: async (query, sessionIds) => ({
+          body: fixture.evidence({ nowMs: 200, requests: [{ query, sessionIds: sessionIds?.slice() }] }),
+          inputs: new Map([[id, { value: { session: { id, active, metadata: null, agentState: null }, completeMessageCoverage: false } }]]),
+        }),
+        readTranscripts: async (query, sessionIds, consume) => {
+          const response = fixture.evidence({ nowMs: 200, requests: [{ query, sessionIds: [...sessionIds] }] });
+          expect(response.requests).toMatchObject([{ query: { includeTranscriptEvidence: true }, sessionIds: [id] }]);
+          for (const row of response.results) await consume(row);
+        },
+        convert: async () => false,
+        failureCode: () => 'invalid_response',
+      }),
+    });
+    expect(result).toEqual({ status: 'partial', progress: { selected: 1, notRead: 1, completed: 0, failed: 0 } });
   });
 });

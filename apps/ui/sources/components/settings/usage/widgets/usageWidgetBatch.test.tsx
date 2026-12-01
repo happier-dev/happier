@@ -1874,22 +1874,16 @@ describe('Usage page batch', () => {
     expect(home.requests.filter(request => request.method === 'POST' && request.path === '/v2/sessions/read-batch'
       || request.method === 'GET' && (request.path === '/v2/sessions/work' || request.path.startsWith('/v1/sessions/work/')))).toEqual([]);
     await screen.update(body('usage_period_summary'));
-    // Custom windows open unconverted evidence under the shared window policy,
-    // even when this body's summary projection does not consume transcript facts.
     await expect.poll(evidenceReads).toEqual([
       expect.objectContaining({ readWorkFacts: true,
         requests: [expect.objectContaining({ query: expect.objectContaining({ includeSessionEvidence: true, includeTranscriptEvidence: false }) })] }),
-      expect.objectContaining({ requests: [expect.objectContaining({ sessionIds: ['work'],
-        query: expect.objectContaining({ includeTranscriptEvidence: true }) })] }),
     ]);
-    expect(evidenceReads()[1]).not.toHaveProperty('readWorkFacts');
     await expect.poll(() => slices.find(slice => slice.howYouWork)?.howYouWork?.intervals?.agentTimeMs).toBe(300);
     await expect.poll(() => slices.find(slice => slice.howYouWork)?.sources)
       .toContainEqual({ source: 'how_you_work:transcripts', status: 'not_loaded' });
-    const admittedReads = evidenceReads();
     await screen.update(body('usage_coach'));
-    await flushHookEffects({ cycles: 30 });
-    expect(evidenceReads()).toEqual(admittedReads);
+    await expect.poll(() => evidenceReads().filter(input => input.requests.some(demand => demand.query.includeTranscriptEvidence)))
+      .toEqual([expect.objectContaining({ requests: [expect.objectContaining({ sessionIds: ['work'] })] })]);
     expect(home.requests.filter(request => request.method === 'POST' && request.path === '/v2/sessions/read-batch'
       || request.method === 'GET' && (request.path === '/v2/sessions/work' || request.path.startsWith('/v1/sessions/work/')))).toEqual([]);
     await expect.poll(() => slices.find(slice => slice.coach)?.sources)

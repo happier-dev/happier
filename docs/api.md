@@ -1396,6 +1396,12 @@ and saving each completed Session independently. Later stream failures preserve
 completed subjects; another Read now retries unfinished subjects. Active Sessions
 remain unchecked evidence but are not offered for durable historical conversion
 until they become inactive.
+In 0.3 development, the Period summary and compact Coach use admitted
+Session summaries and saved Usage facts. Their host-side Usage queries set
+`deferUnconvertedTranscripts` to skip automatic conversion on open. The
+full Coach keeps the usual window rule, and an explicit Read now can still
+convert eligible history. The host strips this option before sending
+accounting or Session evidence requests.
 An admitted UI Read now belongs to the presented Usage page and captured Account:
 switching Usage views retains it; hiding or leaving Usage releases it.
 The client history owner counts distinct Sessions with a current retryable

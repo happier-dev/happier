@@ -44,6 +44,8 @@ export const UsageQuerySchema = lazyZodSchema(() => {
     // Omitted preserves direct callers; widgets request Coach only when they render it.
     includeCoach: z.optional(z.boolean()),
     includeTranscriptEvidence: z._default(z.boolean(), true),
+    // Host-only compact read. Explicit history conversion still uses the history owner.
+    deferUnconvertedTranscripts: z.optional(z.literal(true)),
     includeWorkEvidence: z._default(z.boolean(), true),
     workProjection: z._default(z.enum(['summary', 'detail']), 'detail'),
     breakdown: z._default(clauses.breakdowns._zod.def.innerType, []),
@@ -182,7 +184,7 @@ export function usageQueryToAnalyticsRequest(value: UsageQuery, nowMs = Date.now
   const { period: _period, agents, machines, projects, sources, execution, session, costBasis, metric: _metric,
     includeAccounting: _accounting, includeContributions: _contributions, includeComparison: _comparison,
     includeQuotaHistory: _quotaHistory, includeQuotaExactHistory: _quotaExactHistory, includeQuota: _quota, includeSessionEvidence: _sessionEvidence, includeCoach: _coach, includeTranscriptEvidence: _transcriptEvidence,
-    includeWorkEvidence: _workEvidence, workProjection: _workProjection, breakdown,
+    deferUnconvertedTranscripts: _deferTranscripts, includeWorkEvidence: _workEvidence, workProjection: _workProjection, breakdown,
     modelIds, workspaceIds, backendModes, population, ...clauses } = query;
   const selected = (values: string[]) => values.length ? values : undefined;
   // UsageQuery consumers reprice locally and expose the captured price basis.

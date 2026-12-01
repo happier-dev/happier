@@ -1943,6 +1943,17 @@ development readers reject the extra field or its null value. The inspected
 `4df6e9e1a1c` has no matching Usage analytics contract or v2 query path. The
 grouped pricing operands, persisted formats and query wire epoch stay the same.
 
+## Compact Usage transcript reads (unreleased 0.3)
+
+The UI Usage query accepts optional `deferUnconvertedTranscripts: true` for
+the Period summary and compact Coach. Its absence preserves the direct query
+window policy. The analytics and Session evidence request builders strip the
+field, so the Home endpoints receive the existing request shapes. The CLI
+already uses `includeTranscriptEvidence` to decide whether to read messages.
+Older strict 0.3 readers of the shared Usage query reject the extra field if a
+caller sends it directly. The stock widget UI uses the matching local reader.
+The inspected 0.2 frontier above has no matching Usage analytics contract.
+
 ## Usage filter inventory (unreleased 0.3)
 
 Private accounting responses add optional closed `scopeKeys` entries containing

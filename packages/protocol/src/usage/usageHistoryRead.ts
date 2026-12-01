@@ -321,9 +321,10 @@ export async function openCurrentUsageHistoryRecords(
     return facts;
 }
 
+/** Automatic conversion and unread History coverage use the same demand. */
 export function readsUnconvertedTranscriptsOnOpen(query: UsageQuery): boolean {
     const relative = query.period.relative;
-    return relative !== '90days' && relative !== 'all';
+    return !query.deferUnconvertedTranscripts && relative !== '90days' && relative !== 'all';
 }
 
 export function canReadUnconvertedSessionHistory(value: Readonly<{

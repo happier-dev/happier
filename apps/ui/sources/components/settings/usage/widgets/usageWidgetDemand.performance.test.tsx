@@ -106,9 +106,8 @@ it.each([
     const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><Probe /></InjectedAuthProvider>);
     try {
       await expect.poll(async () => { await flushHookEffects({ cycles: 2 }); return latest?.slice ? latest.pending : undefined; }, { timeout: 120_000 }).toBe(false);
-      // Summary output can settle before the shared custom-window conversion.
-      // Observe that finite phase before measuring its request cost.
-      const expectedTranscriptReads = session === null && widgetId === 'usage_session_value' ? 0 : session === null ? sessionCount : 1;
+      const expectedTranscriptReads = widgetId === 'usage_period_summary' || session === null && widgetId === 'usage_session_value'
+        ? 0 : session === null ? sessionCount : 1;
       await expect.poll(() => sessionBatch.componentRequests.filter(request => request.path.endsWith('/messages')).length,
         { timeout: 120_000 }).toBe(expectedTranscriptReads);
       const after = process.memoryUsage();
@@ -127,8 +126,6 @@ it.each([
       expect(latest?.slice?.accounting?.totals.tokens.total).toBe(sessionCount);
       if (widgetId !== 'usage_session_value' || session !== null)
         expect(latest?.slice?.howYouWork?.intervals?.agentTimeMs).toBe((session === null ? sessionCount : 1) * 300);
-      // Custom windows open transcript evidence under the shared window policy;
-      // the session-value body has no transcript demand when no Session is pinned.
       expect(transcriptReads).toBe(expectedTranscriptReads);
       // The HTTP boundary projects these source Sessions onto the canonical
       // evidence endpoint; only the demanded Session population may be read.

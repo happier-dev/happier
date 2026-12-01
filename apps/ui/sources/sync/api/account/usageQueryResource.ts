@@ -976,7 +976,8 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
     const transcriptQuery = normalizeUsageQuery({ ...query, includeTranscriptEvidence: true });
     // One transcript conversion produces both work and Coach records, regardless of saved-fact read scope.
     const transcriptDemandKey = getUsageQuerySessionInputDemand({ ...transcriptQuery, includeCoach: true }, nowMs);
-    const readTranscript = history?.readUnconverted || readsUnconvertedTranscriptsOnOpen(query);
+    const readTranscriptOnOpen = readsUnconvertedTranscriptsOnOpen(query);
+    const readTranscript = history?.readUnconverted || readTranscriptOnOpen;
     let updateRequired: UsageQuerySourceState['updateRequired'];
     let projectedReadFailure: SessionPartsHttpError | undefined;
     let sessionReadFailure: ReturnType<typeof readUsageHistoryFailure> | undefined;
@@ -1174,7 +1175,8 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
         const coverage = populationObserved
             ? projectSelectedUsageSessionCoverage(query, selectedIds.length, sessions, selected) : undefined;
         history?.coverage(selectedIdSet,
-            [...selected.values()].filter(value => value && canReadUnconvertedSessionHistory(value, readUsageSessionInputAvailability(value.session) === 'ready')).length);
+            readTranscriptOnOpen ? 0 : [...selected.values()].filter(value => value
+                && canReadUnconvertedSessionHistory(value, readUsageSessionInputAvailability(value.session) === 'ready')).length);
         return { query, asOfMs: Date.now(), sessions, detail, opened, ...coverage,
             ...(updateRequired ? { errorCode: 'update_required', updateRequired }
                 : projectedReadFailure ? { errorCode: readUsageHistoryFailure(projectedReadFailure).errorCode } : {}) };
@@ -1983,8 +1985,7 @@ export async function readUiUsageQueryBatch(
                         }
                         publish();
                     }, { readUnconverted: readOptions?.readUnconvertedHistory,
-                        coverage: (selected, notRead) => history?.coverage(selected,
-                            readsUnconvertedTranscriptsOnOpen(query) ? 0 : notRead),
+                        coverage: (selected, notRead) => history?.coverage(selected, notRead),
                         converted: id => history?.converted(id),
                         succeeded: id => history?.succeeded(id),
                         failed: (code, id, retryable) => history?.failed(code, id, retryable) }, priorSlices.get(getUsageQueryKey(query)),

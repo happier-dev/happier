@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { WidgetFrameDemandContext, WidgetFrameInstanceIdContext, type WidgetFrameDemand } from '@/components/widgets/frame/widgetFrameDemand';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { UsageBuiltinWidgetIdV1 } from '@happier-dev/protocol/widgets';
@@ -48,7 +49,7 @@ type UsageQueryWidgetId = Exclude<UsageBuiltinWidgetIdV1, 'usage_sources'>;
 // remain undemanded; style-specific consumers refine this at resolveQuery.
 const USAGE_WIDGET_DEMAND = {
   usage_daily: { includeSeries: true, includeModelTimeline: true, includeSessionEvidence: false, includeWorkEvidence: false },
-  usage_period_summary: { includeInsights: true, includeMessageStats: true, includeComparison: true, includeSessionEvidence: true, includeWorkEvidence: true, workProjection: 'summary' },
+  usage_period_summary: { includeInsights: true, includeMessageStats: true, includeComparison: true, includeSessionEvidence: true, includeWorkEvidence: true, workProjection: 'summary', deferUnconvertedTranscripts: true },
   usage_cost_facts: { includeSessionEvidence: false, includeWorkEvidence: false },
   usage_flow: { includeSeries: true, includeModelTimeline: true, includeSessionEvidence: false, includeWorkEvidence: false },
   usage_efficiency: { includeInsights: true, includeComparison: true, includeSessionEvidence: false, includeWorkEvidence: false },
@@ -61,7 +62,7 @@ const USAGE_WIDGET_DEMAND = {
   usage_project_ledger: { includeSessionEvidence: false, includeWorkEvidence: true },
   usage_session_value: { includeSessionEvidence: false, includeWorkEvidence: true },
   usage_outcomes: { includeSessionEvidence: false, includeWorkEvidence: true },
-    usage_coach: { includeSessionEvidence: true, includeCoach: true, includeTranscriptEvidence: true, includeWorkEvidence: false },
+  usage_coach: { includeSessionEvidence: true, includeCoach: true, includeTranscriptEvidence: true, includeWorkEvidence: false },
   // Rhythm's declared default metric is Busy time, which only witnessed intervals can answer.
   usage_rhythm: { includeActivity: true, includeInsights: true, includeSessionEvidence: true, includeWorkEvidence: false },
   usage_parallel: { includeActivity: true, includeSessionEvidence: true, includeWorkEvidence: false },
@@ -84,10 +85,15 @@ const USAGE_WIDGET_DEMAND = {
   usage_projects: { includeAccounting: false, includeSessionEvidence: false, includeWorkEvidence: false },
 } satisfies Record<UsageQueryWidgetId, Readonly<Pick<UsageQuery, 'includeSessionEvidence' | 'includeWorkEvidence'> & Partial<Pick<UsageQuery,
   'includeAccounting' | 'includeCoach' | 'includeQuota' | 'includeQuotaHistory' | 'includeTranscriptEvidence' | 'includeSeries' | 'includeInsights' | 'includeActivity' | 'includeComparison'
-  | 'includeLeaders' | 'includeModelTimeline' | 'includeMessageStats' | 'workProjection'>>>>;
+  | 'includeLeaders' | 'includeModelTimeline' | 'includeMessageStats' | 'workProjection' | 'deferUnconvertedTranscripts'>>>>;
 
 export function isUsageQueryWidget(id: string): id is UsageQueryWidgetId {
   return Object.hasOwn(USAGE_WIDGET_DEMAND, id);
+}
+
+/** A sized Coach outside its full view presents findings from the compact facts. */
+export function isUsageCoachGlance(presentation: ReturnType<typeof useWidgetPresentation>): boolean {
+  return presentation?.size !== undefined && presentation.size !== 'large';
 }
 
 type UsageWidgetBatch = Readonly<{
@@ -305,6 +311,7 @@ export function resolveUsageWidgetQuery(
   input: Readonly<Record<string, JsonValue>>,
   widgetId: UsageQueryWidgetId,
   includeQuotaExactHistory: boolean,
+  coachGlance = false,
 ): BoundRegistration | null {
   try {
     const descriptor = readBuiltinWidgetDescriptorV1({ kind: 'builtin', id: widgetId })!;
@@ -338,8 +345,9 @@ export function resolveUsageWidgetQuery(
       includeContributions: false, workProjection: 'detail',
       includeSeries: false, includeInsights: false, includeActivity: false, activityResolution: 'both',
       includeLeaders: false, includeModelTimeline: false, includeMessageStats: false, includeQuotaHistory: false, includeQuotaExactHistory, includeComparison: false,
-      includeTranscriptEvidence: false, includeCoach: false, includeQuota: false,
+      includeTranscriptEvidence: false, deferUnconvertedTranscripts: undefined, includeCoach: false, includeQuota: false,
       ...USAGE_WIDGET_DEMAND[widgetId],
+      ...(widgetId === 'usage_coach' && coachGlance ? { includeTranscriptEvidence: false, deferUnconvertedTranscripts: true } : {}),
       ...(typeof queryInput.includeQuotaHistory === 'boolean' ? { includeQuotaHistory: queryInput.includeQuotaHistory } : {}),
       // Ranked rows consume accounting totals and selected breakdowns. Crew
       // also consumes the Agent calendar; neither style reads quota, series or timelines.
@@ -396,9 +404,11 @@ export function useUsageWidgetModel(
     return () => setExactReaders(value => value - 1);
   }, []);
   const includeQuotaExactHistory = exactReaders > 0;
+  const presentation = useWidgetPresentation();
+  const coachGlance = widgetId === 'usage_coach' && isUsageCoachGlance(presentation);
   const registration = React.useMemo(
-    () => resolveUsageWidgetQuery(clauses, input, widgetId, includeQuotaExactHistory),
-    [clauses, inputKey, widgetId, includeQuotaExactHistory],
+    () => resolveUsageWidgetQuery(clauses, input, widgetId, includeQuotaExactHistory, coachGlance),
+    [clauses, inputKey, widgetId, includeQuotaExactHistory, coachGlance],
   );
   const register = batch?.register;
   React.useLayoutEffect(
