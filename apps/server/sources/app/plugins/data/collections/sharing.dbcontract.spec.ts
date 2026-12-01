@@ -216,6 +216,61 @@ describe('Collection sharing database contract', () => {
             expect(bodyReads).toEqual([1, 1, 1]);
             await expect(listSharedCollectionResources(member.id, { ...sharedRequest, query: { ...query, cursor: own.nextCursor! } }))
                 .rejects.toMatchObject({ code: 'collection_cursor_invalid' });
+
+            // Composed negatives for the received row-recency page: no subject outside the grant reaches a row,
+            // its position or its write time, and a cursor carries no authority of its own.
+            const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const otherTeam = await db.team.create({ data: { name: 'Recency other Team' } });
+            try {
+                await db.teamMembership.createMany({ data: [
+                    { teamId: team.id, accountId: guest.id, role: 'guest' },
+                    { teamId: otherTeam.id, accountId: outsider.id, role: 'owner' },
+                ] });
+                const empty = { resources: [], nextCursor: null };
+                // Another Team's owner, a Guest of the granted Team, and either of them naming the granted Team.
+                for (const reader of [outsider, guest]) {
+                    expect(await listSharedCollectionResources(reader.id, sharedRequest)).toMatchObject(empty);
+                    expect(await listSharedCollectionResources(reader.id, { ...sharedRequest, sharedWithTeamId: team.id }))
+                        .toMatchObject(empty);
+                }
+                // A granted member selecting a Team it does not belong to.
+                expect(await listSharedCollectionResources(member.id, { ...sharedRequest, sharedWithTeamId: otherTeam.id }))
+                    .toMatchObject(empty);
+                // Another person's cursor is refused, not reinterpreted in the reader's scope.
+                await expect(listSharedCollectionResources(outsider.id, { ...sharedRequest, query: { ...query, cursor: first.nextCursor! } }))
+                    .rejects.toMatchObject({ code: 'collection_cursor_invalid' });
+                await expect(listSharedCollectionResources(member.id, { ...sharedRequest, sharedWithTeamId: team.id,
+                    query: { ...query, cursor: first.nextCursor! } })).rejects.toMatchObject({ code: 'collection_cursor_invalid' });
+                // The cursor's position is not secret. A forged position above the ungranted newest row stays inside the grant.
+                const firstRow = rows.find(row => row.rowId === tiedOrder[0])!;
+                const minted = decodeBase64(first.nextCursor!, 'base64url');
+                const mintedKey = new TextEncoder().encode(JSON.stringify([tied.getTime(), firstRow.id]));
+                const header = minted.slice(0, minted.byteLength - mintedKey.byteLength);
+                const forgedKey = new TextEncoder().encode(JSON.stringify([newest.getTime() + 1, 'zzzzzzzzzzzzzzzzzzzzzzzzz']));
+                const forged = new Uint8Array(header.byteLength + forgedKey.byteLength);
+                forged.set(header);
+                new DataView(forged.buffer).setUint16(header.byteLength - 2, forgedKey.byteLength, false);
+                forged.set(forgedKey, header.byteLength);
+                const forgedPage = await listSharedCollectionResources(member.id, {
+                    ...sharedRequest, query: { ...query, cursor: encodeBase64(forged, 'base64url') } });
+                expect(forgedPage.resources.map(row => row.rowId)).toEqual([tiedOrder[0]]);
+                // Revocation takes effect at the next page: the held cursor no longer reaches the revoked row.
+                const revokedRow = rows.find(row => row.rowId === tiedOrder[1])!;
+                await db.pluginCollectionGrant.deleteMany({ where: { rowDbId: revokedRow.id } });
+                const afterRevoke = await listSharedCollectionResources(member.id, {
+                    ...sharedRequest, query: { ...query, cursor: first.nextCursor! } });
+                expect(afterRevoke.resources).toHaveLength(1);
+                expect(afterRevoke.resources.map(row => row.rowId)).not.toContain(tiedOrder[1]);
+                expect(afterRevoke.resources.map(row => row.rowId)).not.toContain('issue-2');
+                // The owner's own recency page is scoped to the requesting Account.
+                await expect(queryPluginCollection({ accountId: outsider.id, request: ownRequest }))
+                    .rejects.toMatchObject({ code: 'collection_unavailable' });
+            } finally {
+                await db.team.delete({ where: { id: otherTeam.id } });
+                await db.teamMembership.deleteMany({ where: { accountId: { in: [outsider.id, guest.id] } } });
+                await db.account.deleteMany({ where: { id: { in: [outsider.id, guest.id] } } });
+            }
         } finally {
             snapshots.mockRestore();
             await db.team.delete({ where: { id: team.id } });

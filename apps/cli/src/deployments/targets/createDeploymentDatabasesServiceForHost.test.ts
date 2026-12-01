@@ -91,6 +91,34 @@ describe('managed database attachment at the deployment owner', () => {
             await expect(service.admit({ ...request, target: { ...target, database: 'different' } }, 'read'))
                 .rejects.toMatchObject({ code: 'target_mismatch' });
             expect(hostReads).toBe(0);
+            // The reused signed decision covers exactly this admitted request (SECURITY-1201-B29).
+            for (const other of [{ deploymentId: 'deployment-b' }, { serviceId: 'other-db' }, { targetLinkId: 'other-link' },
+                { environment: { ...target.environment, environmentId: 'other-environment' } }]) {
+                await expect(service.admit({ ...request, target: { ...target, ...other } }, 'read'))
+                    .rejects.toMatchObject({ code: 'target_mismatch' });
+            }
+            await expect(service.admit(request, 'write')).rejects.toMatchObject({ code: 'target_mismatch' });
+            expect(hostReads).toBe(0);
+            // Home's refusal or a missing access fact is final; it never falls back to a local Environment decision.
+            const readWith = (deploymentDatabaseAccess?: NonNullable<typeof externalActionExecutionAuthorization.binding.deploymentDatabaseAccess>['summary']) => {
+                const binding = { ...externalActionExecutionAuthorization.binding };
+                if (deploymentDatabaseAccess) binding.deploymentDatabaseAccess = { agentLevel: 'none', policyEnvironmentId: 'inherited-policy',
+                    policyRevision: revision, summary: deploymentDatabaseAccess };
+                else delete binding.deploymentDatabaseAccess;
+                return createDeploymentDatabasesServiceForHost({ seed: {
+                    plugin: { id: 'happier.database', version: '0.0.0' }, contribution: { id: action.localId, qualifiedId: DATABASE_STATEMENT_RUN_ACTION_ID_V1 },
+                    occurrenceId: 'dbw', correlationId: 'held-read', surface: 'agent', signal: new AbortController().signal,
+                    approvalContext: { ...stored.request.context, surface: 'agent', authority: 'account_automation',
+                        externalActionExecutionAuthorization: { ...externalActionExecutionAuthorization, binding } },
+                    isOccurrenceCurrent: () => true,
+                }, contributes: { deploymentTargets: [], activationTargets: [] }, targetRegistrations: [],
+                readHost: async () => { hostReads++; return stored.host; },
+                createServices: owners.createServices, resolveInvocationHostPolicy: owners.resolveInvocationHostPolicy }).admit(request, 'read');
+            };
+            await expect(readWith({ canRead: false, canWrite: false, reason: 'database_agent_access_none' }))
+                .rejects.toMatchObject({ code: 'database_agent_access_none' });
+            await expect(readWith()).rejects.toMatchObject({ code: 'deployment_target_role_unavailable' });
+            expect(hostReads).toBe(0);
         } finally { await owners.dispose(); }
     });
 

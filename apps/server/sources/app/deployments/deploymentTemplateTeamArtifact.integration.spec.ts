@@ -411,7 +411,7 @@ describe('signed deployment preparation for a Team Project Source', () => {
                 effectActionId?: string;
                 reviewedChild?: Parameters<typeof encodeReviewedActionChildHttpProofV1>[0];
             }>;
-            const request = (method: 'GET' | 'POST' | 'PUT', path: string, body?: object, options: RequestOptions = {}) => {
+            const request = (method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: object, options: RequestOptions = {}) => {
                 const authorization = options.authorization ?? apply;
                 const effectActionId = options.effectActionId ?? actionId;
                 const { reviewedChild } = options;
@@ -500,6 +500,80 @@ describe('signed deployment preparation for a Team Project Source', () => {
                     'bindings candidate key envelope under bindings child').toBe(200);
                 expect((await envelope(bindingsArtifactId, bindingsCreated, { ...bindingsChild, authorization: another })).statusCode,
                     'another invocation cannot seal key envelope on this bindings candidate').toBe(401);
+            }
+
+            // Composed negatives for the post-commit bindings candidate admitted under the Create root (SECURITY-1201-B29).
+            const preparationRefusal = { error: 'invalid_token', authorizationRefusal: 'deployment_preparation' };
+            const refused = (label: string, response: Awaited<ReturnType<typeof request>>) => {
+                expect(response.statusCode, label).toBe(401);
+                expect(response.json(), label).toEqual(preparationRefusal);
+            };
+            const otherTeam = await db.team.create({ data: { name: 'Catalog Create other Team' } });
+            const [member, guest, otherManager] = await Promise.all([0, 1, 2].map(() => db.account.create({ data: { encryptionMode,
+                ...(encryptionMode === 'e2ee' ? createSignedAccountContentBinding() : {}) } })));
+            const readers = [member!, guest!, otherManager!];
+            try {
+                await db.teamMembership.createMany({ data: [
+                    { teamId: otherTeam.id, accountId: account.id, role: 'owner' },
+                    { teamId: team.id, accountId: member!.id, role: 'member' },
+                    { teamId: team.id, accountId: guest!.id, role: 'guest' },
+                    { teamId: team.id, accountId: otherManager!.id, role: 'admin' },
+                ] });
+                // The root may grant only its owning Team, only at admin.
+                refused('grant to another Team the requester manages', await request('PUT',
+                    `/v1/artifacts/${bindingsArtifactId}/access/grants`,
+                    { artifactId: bindingsArtifactId, principal: { kind: 'team', teamId: otherTeam.id }, accessLevel: 'admin' }));
+                refused('grant to the owning Team below admin', await request('PUT',
+                    `/v1/artifacts/${bindingsArtifactId}/access/grants`,
+                    { artifactId: bindingsArtifactId, principal: teamOwner, accessLevel: 'view' }));
+                refused('grant to a single Team member', await request('PUT',
+                    `/v1/artifacts/${bindingsArtifactId}/access/grants`,
+                    { artifactId: bindingsArtifactId, principal: { kind: 'account', accountId: member!.id }, accessLevel: 'admin' }));
+                // Methods outside GET content/recipients, PUT grants and POST key-envelopes.
+                refused('grant listing under root', await request('GET', `/v1/artifacts/${bindingsArtifactId}/access/grants`));
+                refused('delete under root', await request('DELETE', `/v1/artifacts/${bindingsArtifactId}`));
+                // Other people replaying this Create's request key, as a person or through a terminal (agent) credential.
+                const mintFor = (reader: typeof member, kind: 'account' | 'terminal') => {
+                    const requestId = randomUUID();
+                    const input = { mode: 'apply' as const, serverId, projectSourceId: source.source.id, requestKey,
+                        name: 'Team catalog app', protection: 'nonProduction' as const, purpose: 'standard' as const,
+                        deployerMode: 'managers' as const, controllerMachineId: machineId,
+                        definition: { from: 'catalogApp' as const, templateRef: { sourceId: 'apps', itemId: 'web', version: '1',
+                            ref: { kind: 'content' as const, digest: `sha256:${'c'.repeat(64)}` } } },
+                        firstTargetLink: { machines: [{ machineId, installationId }] } };
+                    return auth.mintExternalActionExecutionAuthorization({
+                        serverIdentityId: serverId, accountId: reader!.id, authentication: { kind, tokenEpoch: reader!.tokenEpoch },
+                        actionId, requestId, target, machineId,
+                        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input }),
+                        deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1(actionId, input),
+                    }, { input });
+                };
+                for (const kind of ['account', 'terminal'] as const) {
+                    // A non-manager member and a Guest never obtain a Create root for this Source.
+                    await expect(mintFor(member, kind), `member ${kind} mint`).rejects.toThrow('source_access_denied');
+                    await expect(mintFor(guest, kind), `guest ${kind} mint`).rejects.toThrow('credential_scope_denied');
+                    // Another manager of the same Team obtains a root, but neither this candidate nor its own
+                    // derived candidate: the committed Environment belongs to the original requester's request key.
+                    const root = await mintFor(otherManager, kind);
+                    const ownCandidate = createDeploymentPreparationContentArtifactIdV1(root.binding, 'bindings');
+                    await db.artifact.create({ data: { ...publication(ownCandidate).storedBytes, id: ownCandidate,
+                        accountId: otherManager!.id, kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } });
+                    refused(`other manager ${kind}: own derived candidate`, await request('GET', `/v1/artifacts/${ownCandidate}`,
+                        undefined, { authorization: root }));
+                    refused(`other manager ${kind}: grant own derived candidate to the Team`, await request('PUT',
+                        `/v1/artifacts/${ownCandidate}/access/grants`,
+                        { artifactId: ownCandidate, principal: teamOwner, accessLevel: 'admin' }, { authorization: root }));
+                    refused(`other manager ${kind}: the requester's candidate`, await request('GET',
+                        `/v1/artifacts/${bindingsArtifactId}`, undefined, { authorization: root }));
+                    refused(`other manager ${kind}: the requester's recipient census`, await request('GET',
+                        `/v1/artifacts/${bindingsArtifactId}/access/recipients`, undefined, { authorization: root }));
+                }
+            } finally {
+                await db.artifact.deleteMany({ where: { accountId: { in: readers.map(reader => reader.id) } } });
+                await db.teamMembership.deleteMany({ where: { OR: [{ teamId: otherTeam.id },
+                    { accountId: { in: readers.map(reader => reader.id) } }] } });
+                await db.team.delete({ where: { id: otherTeam.id } });
+                await db.account.deleteMany({ where: { id: { in: readers.map(reader => reader.id) } } });
             }
         }, { authentication: 'real' });
     });
