@@ -27,6 +27,31 @@ describe('API schema admission', () => {
             await app.close();
         }
     });
+    it('resolves a response schema once across routes and validates each new payload', async () => {
+        let resolutions = 0;
+        let validations = 0;
+        const response = z.strictObject({ value: z.string() }).check(z.refine(() => {
+            validations += 1;
+            return true;
+        }));
+        const schema = { get properties() { resolutions += 1; return response; } };
+        const app = fastify();
+        enableSchemaValidation(app);
+        try {
+            const compile = app.serializerCompiler!;
+            const first = compile({ schema, method: 'GET', url: '/first', httpStatus: '200' });
+            const second = compile({ schema, method: 'POST', url: '/second', httpStatus: '200' });
+            for (const serialize of [first, second, first]) {
+                expect(serialize({ value: 'kept' })).toBe('{"value":"kept"}');
+            }
+            expect(() => second({ value: 42 })).toThrow(expect.objectContaining({
+                code: 'FST_ERR_RESPONSE_SERIALIZATION', method: 'POST', url: '/second',
+            }));
+            expect({ resolutions, validations }).toEqual({ resolutions: 1, validations: 3 });
+        } finally {
+            await app.close();
+        }
+    });
     it('admits a producer-parsed response once and still validates every other payload', async () => {
         let parses = 0;
         const counted = () => z.strictObject({ value: z.string() }).check(z.refine(() => { parses++; return true; }));

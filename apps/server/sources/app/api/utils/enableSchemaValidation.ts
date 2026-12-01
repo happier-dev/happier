@@ -1,5 +1,6 @@
 import type { FastifyBaseLogger, FastifyInstance, RawReplyDefaultExpression, RawRequestDefaultExpression, RawServerDefault } from 'fastify';
-import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
+import { ResponseSerializationError, serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
+import { core } from 'zod/mini';
 import { deferZodSchemaForParser } from '@happier-dev/protocol/lazyZodSchema';
 
 /** Configure the API's native Zod request and response admission. */
@@ -171,11 +172,40 @@ export function orderAsDeclared<T extends object>(schema: object, value: T): T {
     return orderValue(schema, value) as T;
 }
 
+type ResponseParser = (data: unknown) => ReturnType<typeof core.safeParse>;
+const responseParsers = new WeakMap<object, ResponseParser | null>();
+
+function compileResponseParser(schema: unknown): ResponseParser | null {
+    if (schema === null || typeof schema !== 'object') return null;
+    const existing = responseParsers.get(schema);
+    if (existing !== undefined) return existing;
+    const candidate = schema instanceof core.$ZodType ? schema : Reflect.get(schema, 'properties');
+    const parser: ResponseParser | null = candidate instanceof core.$ZodType
+        ? data => core.safeParse(candidate, data)
+        : null;
+    responseParsers.set(schema, parser);
+    return parser;
+}
+
 const admittedResponseSerializerCompiler: typeof serializerCompiler = route => {
-    const validateAndSerialize = serializerCompiler(route);
     const declared = route.schema !== null && typeof route.schema === 'object'
         ? declaredResponseSchemas.get(route.schema) ?? route.schema : route.schema;
-    return data => data !== null && typeof data === 'object' && admittedResponses.get(data) === declared
-        ? JSON.stringify(data)
-        : validateAndSerialize(data);
+    let validateAndSerialize: ReturnType<typeof serializerCompiler> | undefined;
+    return data => {
+        if (data !== null && typeof data === 'object' && admittedResponses.get(data) === declared) {
+            return JSON.stringify(data);
+        }
+        validateAndSerialize ??= (() => {
+            const parse = compileResponseParser(route.schema);
+            if (parse === null) return serializerCompiler(route);
+            return (value: unknown) => {
+                const result = parse(value);
+                if (result.error) {
+                    throw new ResponseSerializationError(route.method, route.url, { cause: result.error });
+                }
+                return JSON.stringify(result.data);
+            };
+        })();
+        return validateAndSerialize(data);
+    };
 };
