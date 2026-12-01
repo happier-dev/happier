@@ -9,7 +9,7 @@ import { zoneActions } from './platform/zone.js';
 import { selectionActions } from './platform/selections.js';
 import { workerActions, workerLinkSchema } from './platform/workersActions.js';
 import { pagesSelectorSchema, workersSelectorSchema } from './platform/targetSelection.js';
-import { pagesCreate, workersCreate } from './platform/create.js';
+import { pagesCreate, pagesCreateResourceField, workersCreate, workersCreateResourceField } from './platform/create.js';
 import { cloudflareHostedGitKinds } from './platform/pagesSource.js';
 import { pagesLink, pagesLinkSchema } from './platform/pagesPrepare.js';
 import { pagesLifecycleActions } from './platform/pagesDeploy.js';
@@ -66,7 +66,7 @@ const actions: Readonly<{
 
 // Wrangler Pages starts its deployment status wait at one second. The plugin declares the same cadence for Workers.
 const deploymentTargets = { workers: { statusIntervalMs: 1000, role: 'runtime', title: 'Cloudflare Workers', targetKind: 'cloudflare-workers', icon: 'server-outline',
-    createResourceField: { existingPath: 'providerEnvironment', namePath: 'resourceName', label: 'Worker' },
+    createResourceField: workersCreateResourceField,
     description: 'Runs at the edge on Cloudflare’s network',
     plans: [
       {
@@ -147,7 +147,7 @@ const deploymentTargets = { workers: { statusIntervalMs: 1000, role: 'runtime', 
       variables: { read: 'workers-variables-read', sync: 'workers-variables-sync' },
       domains: { read: 'workers-domains-read', add: 'workers-domains-add', verify: 'workers-domains-verify', remove: 'workers-domains-remove' } } },
     pages: { statusIntervalMs: 1000, role: 'runtime', title: 'Cloudflare Pages', targetKind: 'cloudflare-pages', icon: 'server-outline',
-      createResourceField: { existingPath: 'preparedNative.projectName', namePath: 'resourceName', label: 'Project' },
+      createResourceField: pagesCreateResourceField,
       accepts: ['static'], needs: ['repository', 'stateless'], sources: { gitIntegration: cloudflareHostedGitKinds, upload: true },
       nativeSelectorSchema: pagesSelectorSchema, gitSource: { guarantee: 'branchHead', create: 'branchHead' },
       description: 'Static and server-rendered sites',

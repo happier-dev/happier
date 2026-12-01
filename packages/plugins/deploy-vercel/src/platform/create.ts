@@ -1,5 +1,5 @@
-import { vercelRoleSchema, type VercelRoleInput } from './selection.js';
-import { DeploymentTargetRoleInputProtocolSchemasV1 as inputs,
+import { vercelRoleSchema, vercelSelectorSchema, type VercelRoleInput } from './selection.js';
+import { deploymentTargetRoleWithNativeSelectorV1, DeploymentTargetRoleInputProtocolSchemasV1 as inputs,
   DeploymentTargetLinkProviderContentV1ProtocolSchema as output,
   type DeploymentTargetCreateInputV1, type JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError, isPluginError, projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
@@ -24,6 +24,12 @@ function unknownOutcome(): never {
   throw new PluginError({ code: 'outcome_unknown', retryable: false, details: { phase: 'link' } });
 }
 
+// https://vercel.com/docs/project-configuration/general-settings#project-name
+// https://vercel.com/docs/errors/error-list#project-name-validation
+export const projectCreateResourceField = { existingPath: 'projectId', namePath: 'resourceName', label: 'Project',
+  nameRule: { maxLength: 100, pattern: String.raw`^(?!.*---)[a-z0-9._](?:[a-z0-9._-]*[a-z0-9._])?(?![\s\S])`,
+    description: 'Use up to 100 lowercase letters, digits, periods, underscores or dashes. Avoid dashes at either end and three consecutive dashes.' } } as const;
+
 /** Native resource creation with optional vendor-owned Git linking; never deploy or probe after dispatch.
  * https://vercel.com/docs/rest-api/projects/create-a-new-project (2026-11-12).
  * No documented idempotency key: the host owns persisted request-key recovery.
@@ -37,7 +43,8 @@ export const projectCreateAction: AccountAction = {
   connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }],
   dangerLevel: 'writesRemote', readOnly: false,
   confirmation: { title: 'Create this Vercel project? Provider billing may apply.' },
-  inputSchema: vercelRoleSchema(inputs.create.jsonSchema), resultSchema: vercelRoleSchema(output.jsonSchema),
+  inputSchema: deploymentTargetRoleWithNativeSelectorV1(inputs.create.jsonSchema, vercelSelectorSchema, projectCreateResourceField.nameRule),
+  resultSchema: vercelRoleSchema(output.jsonSchema),
   inputHints: { fields: [targetInputHints.fields[0],
     { path: 'resourceName', title: 'Project name', widget: 'text', required: true },
     { path: 'sourceMethod', title: 'Source method', widget: 'select',

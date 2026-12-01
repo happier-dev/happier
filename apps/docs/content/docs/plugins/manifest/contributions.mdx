@@ -359,6 +359,15 @@ row to the name input. Creation still goes through the target's reviewed
 Create Action. Use an option's `icon` token to give a picker choice a leading mark.
 An input field's `createNew` opens its own Action form for immediate creation.
 
+For a provider naming constraint, set `namePath` to `resourceName` and declare
+`nameRule` with `pattern`, `maxLength`, or both. Its `description` explains how
+to correct an invalid name without including the submitted value. Pass that same
+`nameRule` as the third argument to `deploymentTargetRoleWithNativeSelectorV1`
+when building the Create Action's input schema. Setup displays the rule at the
+name field before saving the Environment, and Action admission validates it
+before invoking the plugin. Existing-resource names identify a resource already
+created with the provider and follow the existing-resource input contract.
+
 Import those contracts from the SDK root. The values are the same canonical
 Protocol schemas used by host admission:
 

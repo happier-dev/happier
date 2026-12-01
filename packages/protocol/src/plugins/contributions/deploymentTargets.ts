@@ -131,13 +131,27 @@ export function describeDeploymentTargetGitCreateV1(source: z.infer<typeof Deplo
         : `Create service ${review.resourceName} from ${review.repository} on branch ${review.productionBranch}. ${consequence}`;
 }
 
-export function deploymentTargetRoleWithNativeSelectorV1(base: PluginJsonSchemaV2, selection: PluginJsonSchemaV2): PluginJsonSchemaV2 {
+const DeploymentTargetCreateNameRuleV1Schema = lazyZodSchema(() => z.strictObject({
+    pattern: z.optional(z.string()),
+    maxLength: z.optional(z.number().check(z.int(), z.positive())),
+    description: z.string().check(z.minLength(1)),
+}));
+
+export function deploymentTargetRoleWithNativeSelectorV1(base: PluginJsonSchemaV2, selection: PluginJsonSchemaV2,
+    createNameRule?: z.infer<typeof DeploymentTargetCreateNameRuleV1Schema>): PluginJsonSchemaV2 {
     const { $schema: _dialect, ...operand } = normalizePluginJsonSchema(selection);
+    // The overlay shares the base's closed operand set. Only the name adds a constraint.
+    const nameProperties = createNameRule && Object.fromEntries(
+        Object.keys(base.properties ?? {}).map(key => [key, key === 'resourceName' ? { type: 'string', ...createNameRule } : {}] as const));
     return { ...base, properties: { ...base.properties, providerEnvironment: {
         type: 'object', properties: { kind: { const: 'native', type: 'string' },
             selection: embedProtocolJsonSchema(operand, ['properties', 'providerEnvironment', 'properties', 'selection']) },
         required: ['kind', 'selection'], additionalProperties: false,
-    } } };
+    } }, ...(nameProperties ? { allOf: [...(base.allOf ?? []), { anyOf: [
+        { properties: nameProperties, additionalProperties: false },
+        // The base schema admits only true here. Existing provider identities keep their original names.
+        { required: ['existingResource'] },
+    ] }] } : {}) };
 }
 
 /** The resource selected by Inspect, or named for Create in the same editor slot. */
@@ -145,7 +159,9 @@ export const DeploymentTargetCreateResourceFieldV1Schema = lazyZodSchema(() => z
     existingPath: z.string().check(z.minLength(1)),
     namePath: z.string().check(z.minLength(1)),
     label: PluginLocalizedStringV2Schema,
-}));
+    nameRule: z.optional(DeploymentTargetCreateNameRuleV1Schema),
+}).check(z.refine(field => !field.nameRule || field.namePath === 'resourceName',
+    { message: 'A new-resource name rule applies to the canonical resourceName operand.', path: ['namePath'] })));
 
 /** Runtime and data are closed alternatives; association unlink stays with the host. */
 export const DeploymentTargetContributionV1Schema = lazyZodSchema(() => z.discriminatedUnion('role', [
@@ -270,7 +286,8 @@ export function validateDeploymentTargetContributionsV1(
                         : DeploymentTargetRoleResultV1ProtocolSchema).jsonSchema;
                     if (!action.inputSchema || !action.resultSchema
                         || !pluginJsonValuesEqual(normalizePluginJsonSchema(action.inputSchema),
-                            normalizePluginJsonSchema(deploymentTargetRoleWithNativeSelectorV1(input, descriptor.nativeSelectorSchema)))
+                            normalizePluginJsonSchema(deploymentTargetRoleWithNativeSelectorV1(input, descriptor.nativeSelectorSchema,
+                                role === 'create' ? descriptor.createResourceField?.nameRule : undefined)))
                         || !pluginJsonValuesEqual(normalizePluginJsonSchema(action.resultSchema),
                             normalizePluginJsonSchema(role === 'create' ? deploymentTargetRoleWithNativeSelectorV1(result, descriptor.nativeSelectorSchema) : result))) {
                         context.addIssue({ code: 'custom', path: [...path], message: 'Deployment lifecycle roles require their exact canonical input and observation schemas.' });

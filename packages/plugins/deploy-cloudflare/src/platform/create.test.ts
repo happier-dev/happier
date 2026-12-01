@@ -4,36 +4,61 @@ import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import * as entry from '../index.js';
 
 const credentialRef = { service: { pluginId: entry.manifest.id, localId: 'cloudflare' }, accountId: 'profile' };
-function input(actionId: string) {
+function input(actionId: string, resourceName = 'reviewed-app') {
+  const selection: Record<string, string> = actionId === 'workers-create'
+    ? { kind: 'script', scriptName: resourceName } : { kind: 'production' };
   return { v: 1, serverId: 'home', environmentId: 'environment', expectedRevision: 1, credentialRef,
     credentialPrincipal: { kind: 'account', accountId: 'owner', purpose: { consumer: { pluginId: entry.manifest.id,
       localId: actionId }, purpose: 'deploy.manage' }, target: { kind: 'account', account: credentialRef } },
-    providerAccountId: 'account', providerEnvironment: { kind: 'native', selection: actionId === 'workers-create' ? { kind: 'script', scriptName: 'reviewed-app' } : { kind: 'production' } },
-    requestKey: 'persisted-request', resourceName: 'reviewed-app', sourceMethod: 'upload', productionBranch: 'trunk' };
+    providerAccountId: 'account', providerEnvironment: { kind: 'native', selection },
+    requestKey: 'persisted-request', resourceName, sourceMethod: 'upload', productionBranch: 'trunk' };
 }
 
-it.each(['pages-create', 'workers-create'])('retains %s exact native identity before any follow-up', async actionId => {
+it.each([
+  ['workers-create', 'Field Guide!'],
+  ['workers-create', 'x'.repeat(64)],
+  ['pages-create', '-field-guide'],
+  ['pages-create', 'x'.repeat(59)],
+])('rejects invalid %s names before a vendor request (%s)', async (actionId, resourceName) => {
+  const requests: HttpRequest[] = [];
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: {
+    http: createPluginHttpFixture({ async request(request) {
+      requests.push(request);
+      throw new Error('unexpected provider write');
+    } }),
+  } });
+  try {
+    await expect(kit.invokeAction(actionId, input(actionId, resourceName), { surface: 'agent' }))
+      .rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
+    expect(requests).toHaveLength(0);
+  } finally { await kit.dispose(); }
+});
+
+it.each([
+  ['pages-create', 'p'.repeat(58)],
+  ['workers-create', 'W'.repeat(63)],
+])('retains %s exact native identity at the name limit before any follow-up', async (actionId, resourceName) => {
   const requests: HttpRequest[] = [];
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: {
     http: createPluginHttpFixture({ async request(request) {
       requests.push(request);
       return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true,
-        result: { id: 'native-id', name: 'reviewed-app', production_branch: 'trunk', secret: 'never-return' } })) };
+        result: { id: 'native-id', name: resourceName, production_branch: 'trunk', secret: 'never-return' } })) };
     } }),
   } });
   try {
-    const result = await kit.invokeAction(actionId, input(actionId));
+    const result = await kit.invokeAction(actionId, input(actionId, resourceName));
     expect(result).toMatchObject({ sourceMethod: 'upload', credentialPrincipal: input(actionId).credentialPrincipal,
       providerIdentity: { providerAccountId: 'account', providerResourceId: 'native-id',
-        providerEnvironment: actionId === 'workers-create' ? 'script:reviewed-app' : 'production' },
-      preparedNative: { projectName: 'reviewed-app' } });
+        providerEnvironment: actionId === 'workers-create' ? `script:${resourceName}` : 'production' },
+      preparedNative: { projectName: resourceName } });
     expect(JSON.stringify(result)).not.toContain('never-return');
     expect(requests.map(request => [request.method, new URL(request.url).pathname])).toEqual([
       ['POST', `/client/v4/accounts/account/${actionId === 'workers-create' ? 'workers/workers' : 'pages/projects'}`],
     ]);
     expect(JSON.parse(new TextDecoder().decode(requests[0].body))).toEqual(actionId === 'workers-create'
-      ? { name: 'reviewed-app', subdomain: { enabled: true, previews_enabled: false } }
-      : { name: 'reviewed-app', production_branch: 'trunk' });
+      ? { name: resourceName, subdomain: { enabled: true, previews_enabled: false } }
+      : { name: resourceName, production_branch: 'trunk' });
   } finally { await kit.dispose(); }
 });
 

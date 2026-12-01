@@ -1518,6 +1518,8 @@ describe('Environment draft Machine Home', () => {
     const notice = 'Beta: the source is final at creation.';
     const pin = `sha256:3d27e5${'a'.repeat(58)}`;
     const authoredPlugin = createDeploymentTargetsTestPlugin(pluginId, undefined, { create: true, reviewNotice: notice, plans: true, createProductionBranch: true,
+      createResourceField: true, createNameRule: { pattern: '^[a-z-]+$',
+        description: 'Use lowercase letters and dashes.' },
       buildRuntime: { name: 'Node.js', version: '24.21.0', pin, tool: 'Wrangler', toolVersion: '4.156.0' } });
     const installed = await installPortableAccountPluginReleaseForTest({ manifest: authoredPlugin.manifest,
       activate: api => authoredPlugin.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account),
@@ -1590,10 +1592,18 @@ describe('Environment draft Machine Home', () => {
         account: { service: { pluginId: 'com.example.cloud', localId: 'cloud-account' }, accountId: 'cloud-account' } }, null));
       const patch = async (value: Record<string, unknown>) => act(async () => screen.findAllByType(ActionInputFields)[0]!.props.onPatch(value));
       await patch({ providerAccountId: 'organization' });
-      await patch({ resourceName: 'new-project' });
+      const nameField = 'project-deployments.platform.field:resourceName';
+      await act(async () => screen.changeTextByTestId(nameField, 'Field Guide!'));
       await patch({ providerEnvironment: { kind: 'native', selection: { kind: 'production' } } });
-      countConfigureCommits = true;
       await patch({ productionBranch: 'main' });
+      await waitForHomeGovernance(async () => {
+        expect(header().props.primaryAction.disabled).toBe(true);
+        expect(screen.getTextContent()).toContain('Use lowercase letters and dashes.');
+      });
+      expect(previewRequests).toBe(0);
+      expect(committed).toBe(false);
+      countConfigureCommits = true;
+      await act(async () => screen.changeTextByTestId(nameField, 'new-project'));
       // Nothing is made while the person is still choosing; Create makes the Environment, then the provider project.
       expect(creates).toEqual([]);
       expect(screen.findHostByTestId('project-deployments.platform.create')).toBeNull();

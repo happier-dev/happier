@@ -259,6 +259,24 @@ describe('createPluginActionInvocation', () => {
     expect(invocation.prepare({ recovery: { mode: 'restart', version: 1 } }).kind).toBe('ready');
   });
 
+  it('returns the authored name constraint as a typed field issue before dispatch', () => {
+    const message = 'Use up to 63 letters, digits or dashes.';
+    const invocation = createInvocation({ inputSchema: {
+      type: 'object', additionalProperties: false, required: ['resourceName'],
+      properties: { resourceName: { type: 'string' } },
+      allOf: [{ anyOf: [
+        { properties: { resourceName: { type: 'string', pattern: '^[a-z-]+$', maxLength: 63, description: message } } },
+      ] }],
+    } });
+    expect(invocation.prepare({ resourceName: 'field-guide' }).kind).toBe('ready');
+    const result = invocation.prepare({ resourceName: 'Field Guide!' });
+    expect(result).toMatchObject({ kind: 'settled', result: {
+      status: 'invalid', code: 'plugin_action_input_schema_invalid', message,
+      issues: expect.arrayContaining([{ code: 'pattern', path: ['resourceName'], message }]),
+    } });
+    expect(JSON.stringify(result)).not.toContain('Field Guide!');
+  });
+
   it('uses null as the canonical handler input only when an input-less Action omits input', async () => {
     const inputlessHandler = vi.fn(() => ({ accepted: true }));
     await expect(createInvocation().invoke(undefined, {

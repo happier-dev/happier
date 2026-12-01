@@ -13,23 +13,39 @@ const input = { v: 1, serverId: 'home', environmentId: 'environment', expectedRe
   providerAccountId: 'team_exact', providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
   requestKey: 'persisted-request', resourceName: 'reviewed-app', sourceMethod: 'upload' };
 
-it('returns the native identity after one create without a follow-up read or deployment', async () => {
+it.each(['UPPERCASE', 'has---separator', 'x'.repeat(101)])('rejects an invalid Vercel name before a vendor request (%s)', async resourceName => {
+  const requests: HttpRequest[] = [];
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: {
+    http: createPluginHttpFixture({ async request(request) {
+      requests.push(request);
+      throw new Error('unexpected provider write');
+    } }),
+  } });
+  try {
+    await expect(kit.invokeAction('project-create', { ...input, resourceName }, { surface: 'agent' }))
+      .rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
+    expect(requests).toHaveLength(0);
+  } finally { await kit.dispose(); }
+});
+
+it('returns the native identity at the name limit after one create without a follow-up read or deployment', async () => {
+  const resourceName = 'a'.repeat(100);
   const requests: HttpRequest[] = [];
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: {
     http: createPluginHttpFixture({ async request(request) {
       requests.push(request);
       return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
-        id: 'prj_created', accountId: 'team_exact', name: 'reviewed-app', secret: 'never-return' })) };
+        id: 'prj_created', accountId: 'team_exact', name: resourceName, secret: 'never-return' })) };
     } }),
   } });
   try {
-    expect(await kit.invokeAction('project-create', input)).toEqual({ credentialPrincipal: input.credentialPrincipal,
+    expect(await kit.invokeAction('project-create', { ...input, resourceName })).toEqual({ credentialPrincipal: input.credentialPrincipal,
       providerIdentity: { providerAccountId: 'team_exact', providerResourceId: 'prj_created', providerEnvironment: 'production' },
-      sourceMethod: 'upload', providerEnvironment: { kind: 'native', selection: { kind: 'production' } }, preparedNative: { projectName: 'reviewed-app' } });
+      sourceMethod: 'upload', providerEnvironment: { kind: 'native', selection: { kind: 'production' } }, preparedNative: { projectName: resourceName } });
     expect(requests.map(request => [request.method, request.url])).toEqual([
       ['POST', 'https://api.vercel.com/v11/projects?teamId=team_exact'],
     ]);
-    expect(JSON.parse(new TextDecoder().decode(requests[0].body))).toEqual({ name: 'reviewed-app' });
+    expect(JSON.parse(new TextDecoder().decode(requests[0].body))).toEqual({ name: resourceName });
   } finally { await kit.dispose(); }
 });
 

@@ -55,6 +55,7 @@ export function createDeploymentTargetsTestPlugin(pluginId: string, runInspect: 
     createSourceMethod?: 'gitIntegration' | 'upload';
     /** Beta declares its existing-resource field and Create's name field as one resource (Setup's card). */
     createResourceField?: boolean;
+    createNameRule?: Parameters<typeof deploymentTargetRoleWithNativeSelectorV1>[2];
     /** Like Railway, use the same path for the existing resource and the new resource's environment. */
     sharedResourceAndEnvironmentPath?: boolean;
     /** Inspect of beta refuses with a declared Create recovery that asks for these production branch choices. */
@@ -130,7 +131,8 @@ export function createDeploymentTargetsTestPlugin(pluginId: string, runInspect: 
       scope: { serviceRefs: [service], operations: ['use'], materializationKinds: ['httpHeaders'] } } as const)), optional: [] },
     actions: { 'inspect-alpha': inspect('alpha'), 'inspect-beta': inspect('beta'),
       ...(options.create ? { 'create-beta': { ...inspect('beta'), title: 'Create Beta project', dangerLevel: 'writesRemote', readOnly: false,
-        confirmation: { title: 'Create this provider project?' }, inputSchema: withSelector(DeploymentTargetRoleInputProtocolSchemasV1.create.jsonSchema),
+        confirmation: { title: 'Create this provider project?' }, inputSchema: deploymentTargetRoleWithNativeSelectorV1(
+          DeploymentTargetRoleInputProtocolSchemasV1.create.jsonSchema, nativeSelectorSchema, options.createNameRule),
         resultSchema: linkResult,
         inputHints: { fields: [
           { path: 'providerAccountId', title: 'Account', widget: 'text', required: true },
@@ -164,7 +166,8 @@ export function createDeploymentTargetsTestPlugin(pluginId: string, runInspect: 
         actions: { inspect: 'inspect-alpha', link: 'link', deploy: 'deploy', observe: 'observe' } },
       beta: { role: 'runtime', title: 'Beta runtime', targetKind: 'beta', icon: 'server-outline', targetSchema: closed, linkSchema: closed, nativeSelectorSchema,
         ...declaredPlans,
-        ...(options.createResourceField ? { createResourceField: { existingPath: betaResourcePath, namePath: 'resourceName', label: 'Beta project' } } : {}),
+        ...(options.createResourceField ? { createResourceField: { existingPath: betaResourcePath, namePath: 'resourceName', label: 'Beta project',
+          ...(options.createNameRule ? { nameRule: options.createNameRule } : {}) } } : {}),
         actions: { inspect: 'inspect-beta', link: 'link', deploy: 'deploy', observe: 'observe',
           ...(options.create ? { create: 'create-beta' } : {}),
           ...(options.upload ? { uploadDeploy: 'upload' } : {}),

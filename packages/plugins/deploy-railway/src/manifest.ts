@@ -1,7 +1,7 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { railwayHostAccess, railwayIdentity } from './platform/account.js';
 import { railwaySelectorSchema } from './platform/coordinates.js';
-import { coreActions, railwayLinkContentSchema } from './platform/coreActions.js';
+import { coreActions, railwayLinkContentSchema, serviceCreateResourceField } from './platform/coreActions.js';
 import { railwayScopeCreateActions } from './platform/createScope.js';
 import { railwayScopeDeleteActions } from './platform/deleteScope.js';
 import { domainActions } from './platform/domains.js';
@@ -31,7 +31,7 @@ export const plugin = definePlugin({
     'build-logs-read': buildLogsAction, 'runtime-logs-read': runtimeLogsAction },
   deploymentTargets: { runtime: {
     role: 'runtime', targetKind: 'railway', title: 'Railway', icon: 'server-outline',
-    createResourceField: { existingPath: 'providerEnvironment', namePath: 'resourceName', label: 'Service' },
+    createResourceField: serviceCreateResourceField,
     description: 'Runs your app as a long-running service',
     accepts: ['static', 'server', 'container'], needs: ['repository'],
     sources: { gitIntegration: ['github'], upload: false },

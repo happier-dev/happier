@@ -8,6 +8,7 @@ import { patchHappierActionInputPath, readHappierActionInputPath } from '@happie
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import {
   readDeploymentTargetGitCreateReviewV1,
+  type DeploymentTargetContributionV1,
   type DeploymentTargetLinkProviderContentV1,
 } from '@happier-dev/protocol/plugins/contributions/v2';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
@@ -65,7 +66,8 @@ export type DeploymentPlatformTarget = Readonly<{
     purpose: string;
     service: Readonly<{ pluginId: string; localId: string }>;
     fields: readonly EffectiveActionInputField[];
-    resourceField?: Readonly<{ existingPath: string; namePath: string; label: string }>;
+    resourceField?: Readonly<Omit<NonNullable<Extract<DeploymentTargetContributionV1, { role: 'runtime' }>['createResourceField']>, 'label'>
+      & { label: string }>;
   }>;
 }>;
 

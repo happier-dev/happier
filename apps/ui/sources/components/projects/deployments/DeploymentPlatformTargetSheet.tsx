@@ -544,6 +544,14 @@ export function DeploymentPlatformTargetEditor(
   // The wait names a field the person can see first, by the label it is drawn with (Setup's "Worker", not its operand).
   const missingField = visibleFields.find(isMissing) ?? fields.find(isMissing);
   const missing = missingField !== undefined;
+  const createNamePath = create?.resourceField?.namePath;
+  const createNameRule = create?.resourceField?.nameRule;
+  const createName = createNamePath ? getValueAtPath(values, createNamePath) : undefined;
+  const createNameValidator = React.useMemo(() =>
+    createNameRule ? compilePluginJsonSchema({ type: 'string', ...createNameRule }) : null,
+  [createNameRule]);
+  const createNameIssue = createNameValidator && typeof createName === 'string' && createName.trim() !== ''
+    && !isValidPluginJsonSchemaValue(createNameValidator, createName) ? createNameRule?.description : undefined;
 
   const resetValues = (createFields: readonly EffectiveActionInputField[] | null = create?.fields ?? null) => {
     setValues(createFields ? seedInputByFieldHints({ inputHints: { fields: [...createFields] } }, EMPTY_VALUES) : EMPTY_VALUES);
@@ -779,7 +787,7 @@ export function DeploymentPlatformTargetEditor(
       if (provisioned) input = { ...provisioned, expectedRevision: props.environment.revision };
       else {
         const createDraft = createRecovery ? recoveryReady ? recoveryDraft : null : create ? draft : null;
-        if (!target || !createDraft) return;
+        if (!target || !createDraft || createNameIssue) return;
         const key = requestKey ?? randomUUID();
         setRequestKey(key);
         const parsed = await buildPlatformTargetCreateLinkInput({ serverId: props.lifetime.scope.serverId, target,
@@ -836,7 +844,7 @@ export function DeploymentPlatformTargetEditor(
   const ready = outcome?.kind === 'ready';
   // In the draft, a ready create intent is the editor's whole answer: the draft's Create makes the resource with it.
   const preparedCreateKey = React.useRef<string | null>(null);
-  const createIntentReady = Boolean(create && draft && target && !missing && !needsConnect && drawn.canCheck);
+  const createIntentReady = Boolean(create && draft && target && !missing && !createNameIssue && !needsConnect && drawn.canCheck);
   const { onPrepared, onWaitingForChange } = props;
   const connectLabel = needsConnect ? t('projects.deployments.platformLink.connectAction', { platform: target.title }) : null;
   const reviewMissing = missingField ? t('projects.deployments.platformLink.reviewMissing', {
@@ -932,7 +940,8 @@ export function DeploymentPlatformTargetEditor(
     : create || createRecovery ? 'project-deployments.platform.create'
       : ready && !onPrepared ? 'project-deployments.platform.link' : 'project-deployments.platform.check';
   const primaryLoading = busy !== null;
-  const primaryDisabled = primaryLoading || !draft || !target || missing || !drawn.canCheck || (createRecovery !== null && !recoveryReady);
+  const primaryDisabled = primaryLoading || !draft || !target || missing || Boolean(createNameIssue) || !drawn.canCheck
+    || (createRecovery !== null && !recoveryReady);
   const primaryTitle = create || createRecovery ? t('projects.deployments.platformLink.create', { platform: target?.title ?? '' })
     : ready && target && !onPrepared ? t('projects.deployments.platformLink.link', { platform: target.title })
       : outcome ? t('projects.deployments.platformLink.checkAgain') : t('projects.deployments.platformLink.check');
@@ -1002,6 +1011,7 @@ export function DeploymentPlatformTargetEditor(
         <Item
           testID={`project-deployments.platform.row:${field.path}`}
           title={fieldTitle(field)}
+          subtitle={!card && field.path === createNamePath ? createNameIssue : undefined}
           showChevron={false}
           accessoryLayout="adaptive"
           rightElement={newName && card && target ? (
@@ -1009,7 +1019,7 @@ export function DeploymentPlatformTargetEditor(
             // badge; the field's own clear control goes back to choosing an existing one.
             <FieldTextInput testID={`project-deployments.platform.field:${field.path}`} accessibilityLabel={fieldTitle(field)}
               value={typeof getValueAtPath(values, field.path) === 'string' ? String(getValueAtPath(values, field.path)) : ''}
-              editable={busy === null && !reviewingCreate}
+              editable={busy === null && !reviewingCreate} error={createNameIssue}
               onChangeText={text => patch(setValueAtTopLevelPatch(values, field.path, text))}
               leading={<View style={styles.createNameMark}><PluginMark title={target.title} pluginId={target.pluginId} size="glyph" /></View>}
               trailing={<View style={styles.createNameTrailing}>

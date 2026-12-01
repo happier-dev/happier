@@ -196,19 +196,24 @@ it('refuses an existing-resource Create without a Railway write', () => withVend
   expect(requests).toHaveLength(0);
 }));
 
-it('creates the Git-connected service in one mutation using the selected branch', () => withVendor(() => ({
-  data: { serviceCreate: { id: coordinates.serviceId, projectId: coordinates.projectId, name: 'Backend' } },
+it('creates a Git-connected service with a 32-character display name and rejects longer names before sending', () => withVendor(({ variables }) => ({
+  data: { serviceCreate: { id: coordinates.serviceId, projectId: coordinates.projectId,
+    name: (variables.input as { name: string }).name } },
 }), async (kit, requests) => {
   const { providerIdentity: _existing, ...input } = base;
-  await expect(kit.invokeAction('service-create', { ...input, sourceMethod: 'gitIntegration',
+  const resourceName = 'Backend API '.padEnd(32, 'x');
+  const create = { ...input, sourceMethod: 'gitIntegration',
     providerAccountId: coordinates.projectId, providerEnvironment: { kind: 'native',
       selection: { projectId: coordinates.projectId, environmentId: coordinates.environmentId } },
-    requestKey: 'create', resourceName: 'Backend', repository, productionBranch: 'feature/backend' }))
+    requestKey: 'create', resourceName, repository, productionBranch: 'feature/backend' };
+  await expect(kit.invokeAction('service-create', create))
     .resolves.toMatchObject({ providerIdentity, providerEnvironment, repositoryAccess: { status: 'ready', repository } });
+  await expect(kit.invokeAction('service-create', { ...create, resourceName: resourceName + 'x' }, { surface: 'agent' }))
+    .rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
   expect(requests).toHaveLength(1);
   expect(requests[0]?.query).toContain('serviceCreate');
   expect(requests[0]?.variables).toEqual({ input: { projectId: coordinates.projectId,
-    environmentId: coordinates.environmentId, name: 'Backend', source: { repo: repository.repository },
+    environmentId: coordinates.environmentId, name: resourceName, source: { repo: repository.repository },
     branch: 'feature/backend' } });
 }));
 

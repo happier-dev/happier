@@ -26,6 +26,6 @@ export const workersSelectorSchema = selectorByScope.workers;
 export const pagesSelectorSchema = selectorByScope.pages;
 
 export function cloudflareRoleSchema(base: Parameters<typeof deploymentTargetRoleWithNativeSelectorV1>[0],
-  scope: keyof typeof selectorByScope) {
-  return deploymentTargetRoleWithNativeSelectorV1(base, selectorByScope[scope]);
+  scope: keyof typeof selectorByScope, createNameRule?: Parameters<typeof deploymentTargetRoleWithNativeSelectorV1>[2]) {
+  return deploymentTargetRoleWithNativeSelectorV1(base, selectorByScope[scope], createNameRule);
 }

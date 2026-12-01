@@ -3,6 +3,7 @@ import {
   DeploymentTargetPreparationBaseV1ProtocolSchema,
   DeploymentTargetRoleInputProtocolSchemasV1 as inputs,
   DeploymentTargetRoleResultV1ProtocolSchema as output,
+  deploymentTargetRoleWithNativeSelectorV1,
   settleDeploymentTargetResourceRemovalV1,
   type DeploymentTargetCancelInputV1,
   type DeploymentTargetCreateInputV1,
@@ -18,7 +19,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { ScmHostingRepositoryIdentityV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import { createRailwayProjectOperations, RailwayNativeError } from '@happier-dev/railway-api';
 import { projectRailwayFailure, railwayAccountAction, railwayGraphql, railwayRequest } from './account.js';
-import { railwayRoleInput, readRailwayCoordinates, type RailwayEnvironment } from './coordinates.js';
+import { railwayRoleInput, railwaySelectorSchema, readRailwayCoordinates, type RailwayEnvironment } from './coordinates.js';
 import { createOptionsInputHints, optionsInputHints, railwayEnvironmentOptionSchema } from './options.js';
 
 type Preparation = Omit<DeploymentTargetPreparationBaseV1, 'providerEnvironment'> & {
@@ -26,7 +27,11 @@ type Preparation = Omit<DeploymentTargetPreparationBaseV1, 'providerEnvironment'
   repository?: DeploymentTargetRepositoryAccessV1['repository'];
 };
 type Coordinates = ReturnType<typeof readRailwayCoordinates>;
-const createInput = inputs.create;
+// Railway accepts display names with spaces and documents a 32-character maximum.
+// https://docs.railway.com/services#constraints
+// https://docs.railway.com/infrastructure-as-code/reference#services
+export const serviceCreateResourceField = { existingPath: 'providerEnvironment', namePath: 'resourceName', label: 'Service',
+  nameRule: { maxLength: 32, description: 'Use a service name of 32 characters or fewer.' } } as const;
 type CreateInput = Omit<DeploymentTargetCreateInputV1, 'providerEnvironment'> & { providerEnvironment: RailwayEnvironment };
 const createService = `mutation CreateGitService($input: ServiceCreateInput!) {
   serviceCreate(input: $input) { id projectId name }
@@ -267,7 +272,8 @@ export const coreActions: Readonly<Record<
       title: 'Create this Git-connected Railway service?',
       body: 'Railway creates this service in every non-fork environment if the selected environment is a non-fork. Selecting a fork keeps the service in that fork.',
     },
-    inputSchema: railwayRoleInput(createInput.jsonSchema), resultSchema: railwayLinkContentSchema,
+    inputSchema: deploymentTargetRoleWithNativeSelectorV1(inputs.create.jsonSchema, railwaySelectorSchema, serviceCreateResourceField.nameRule),
+    resultSchema: railwayLinkContentSchema,
     inputHints: createOptionsInputHints,
     run: (value: JsonValue, context: PluginAccountActionContext) => create(value as unknown as CreateInput, context) },
   'targets-inspect-v1': { ...railwayAccountAction, title: 'Check the selected Railway service',

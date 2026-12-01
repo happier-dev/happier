@@ -181,10 +181,23 @@ const sourceMethodHint = { path: 'sourceMethod', title: 'Source method', widget:
 const gitOnly = { op: 'eq', path: 'sourceMethod', value: 'gitIntegration' } as const;
 const explicitRepositoryIds = { op: 'and', all: [gitOnly,
   { op: 'not', predicate: { op: 'eq', path: 'repository.kind', value: 'github' } }] } as const;
+// The Pages Create API documents the alphabet. Its invalid-name response (8000003) specifies the length and dash placement.
+// https://developers.cloudflare.com/api/resources/pages/subresources/projects/methods/create/
+// https://github.com/cloudflare/workers-sdk/issues/3222
+export const pagesCreateResourceField = { existingPath: 'preparedNative.projectName', namePath: 'resourceName', label: 'Project',
+  nameRule: { maxLength: 58, pattern: String.raw`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?![\s\S])`,
+    description: 'Use up to 58 lowercase letters, digits or dashes. Start and end with a letter or digit.' } } as const;
+// New Workers enable workers.dev. An existing Worker's name identifies the Worker that receives a build trigger.
+// https://developers.cloudflare.com/workers/configuration/routing/workers-dev/#limitations
+export const workersCreateResourceField = { existingPath: 'providerEnvironment', namePath: 'resourceName', label: 'Worker',
+  nameRule: { maxLength: 63, pattern: String.raw`^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?![\s\S])`,
+    description: 'Use up to 63 letters, digits or dashes. Start and end with a letter or digit.' } } as const;
+
 export const pagesCreate: AccountAction = { ...common, title: 'Create a Cloudflare Pages project',
   description: "Create a Pages project in the selected Cloudflare account with the reviewed source method and production branch.",
   hostAccess: ['cloudflare-pages', 'deploy.manage'],
-  inputSchema: cloudflareRoleSchema(inputs.create.jsonSchema, 'pages'), resultSchema: cloudflareRoleSchema(output.jsonSchema, 'pages'),
+  inputSchema: cloudflareRoleSchema(inputs.create.jsonSchema, 'pages', pagesCreateResourceField.nameRule),
+  resultSchema: cloudflareRoleSchema(output.jsonSchema, 'pages'),
   confirmation: { title: 'Create this Cloudflare Pages project? Provider billing may apply.' },
   inputHints: { fields: [accountHint,
     { path: 'resourceName', title: 'Project name', widget: 'text', required: true },
@@ -205,7 +218,8 @@ function nativeDiscriminator(path: string, title: string, value: string) {
 export const workersCreate: AccountAction = { ...common, title: 'Create a Cloudflare Worker',
   description: "Create a Worker in the selected Cloudflare account and configure Git builds if the reviewed source method uses them.",
   hostAccess: ['cloudflare-workers', 'deploy.manage'],
-  inputSchema: cloudflareRoleSchema(inputs.create.jsonSchema, 'workers'), resultSchema: cloudflareRoleSchema(output.jsonSchema, 'workers'),
+  inputSchema: cloudflareRoleSchema(inputs.create.jsonSchema, 'workers', workersCreateResourceField.nameRule),
+  resultSchema: cloudflareRoleSchema(output.jsonSchema, 'workers'),
   confirmation: { title: 'Create this Cloudflare Worker? Provider billing may apply.' },
   inputHints: { fields: [accountHint,
     { path: 'resourceName', title: 'Worker name', widget: 'text', required: true },

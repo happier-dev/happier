@@ -97,13 +97,28 @@ export function projectActionInputIssues(error: core.$ZodError): readonly Action
   return error.issues.flatMap(issue => projectIssue(issue));
 }
 
-/** Read the canonical compiler's last failure; never revalidate or copy input/prose. */
+function readAuthoredStringConstraintMessage(schema: unknown, error: ErrorObject): string | undefined {
+  if ((error.keyword !== 'maxLength' && error.keyword !== 'pattern') || !error.schemaPath.startsWith('#/')) return;
+  for (const encoded of error.schemaPath.slice(2).split('/').slice(0, -1)) {
+    const key = encoded.replace(/~1/g, '/').replace(/~0/g, '~');
+    if (schema === null || typeof schema !== 'object' || !Object.hasOwn(schema, key)) return;
+    schema = Reflect.get(schema, key);
+  }
+  if (schema === null || typeof schema !== 'object' || !Object.hasOwn(schema, 'description')) return;
+  const description: unknown = Reflect.get(schema, 'description');
+  return typeof description === 'string' && description ? description : undefined;
+}
+
+/** Read the canonical compiler's last failure without revalidating or copying the submitted value. */
 export function projectActionInputJsonSchemaIssues(
   validate: PluginJsonSchemaValidator,
   input: unknown,
 ): readonly ActionInputIssue[] {
   // The Protocol JSON Schema compiler owns this AJV error-bag boundary.
-  const errors = (validate as PluginJsonSchemaValidator & { errors?: readonly ErrorObject<string, Record<string, unknown>>[] | null }).errors;
+  const { errors, schema } = validate as PluginJsonSchemaValidator & {
+    errors?: readonly ErrorObject<string, Record<string, unknown>>[] | null;
+    schema?: unknown;
+  };
   return (errors ?? []).map(error => {
     let cursor = input;
     const path = error.instancePath === '' ? [] : error.instancePath.slice(1).split('/').map(encoded => {
@@ -122,7 +137,8 @@ export function projectActionInputJsonSchemaIssues(
     const message = error.keyword === 'required' ? 'Required input field'
       : expected ? `Expected ${expected}`
         : acceptedValues?.length ? `Expected one of ${acceptedValues.map(value => JSON.stringify(value)).join(', ')}`
-          : error.keyword === 'additionalProperties' ? 'Unrecognized input fields' : 'Invalid input';
+          : error.keyword === 'additionalProperties' ? 'Unrecognized input fields'
+            : readAuthoredStringConstraintMessage(schema, error) ?? 'Invalid input';
     return { code: error.keyword, path, message,
       ...(expected === undefined ? {} : { expected }),
       ...(acceptedValues?.length ? { acceptedValues } : {}),
