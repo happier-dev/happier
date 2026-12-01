@@ -512,6 +512,17 @@ export async function prepareActionTypeMap() {
   });
 }
 
+class ActionDtoDriftError extends Error {
+  name = 'ActionDtoDriftError';
+  code = 'HAPPIER_ACTION_DTO_DRIFT';
+
+  constructor(kind, path, detail = '') {
+    super(`Generated Action type map ${kind}: ${path}${detail}`);
+    this.kind = kind;
+    this.outputPath = path;
+  }
+}
+
 export async function publishPreparedActionTypeMap(mode, prepared, { assertOwned, assertInputsCurrent }) {
   const { output, timing } = prepared;
   const outputs = prepared.outputs ?? new Map([[OUTPUT_PATH, output]]);
@@ -524,18 +535,20 @@ export async function publishPreparedActionTypeMap(mode, prepared, { assertOwned
       await writeFileIfChanged(path, text);
     } else {
       assertInputsCurrent();
-      const current = await readFile(path, 'utf8');
+      const current = await readFile(path, 'utf8').catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+        throw new ActionDtoDriftError('is missing output', path);
+      });
       if (current !== text) {
-        throw new Error(
-          `Generated Action type map is stale: ${path} (${describeFirstDifference(current, text)}). Run pnpm --dir packages/plugin-sdk run generate:action-type-map from the repository root.`,
-        );
+        throw new ActionDtoDriftError('is stale', path,
+          ` (${describeFirstDifference(current, text)}). Run pnpm --dir packages/plugin-sdk run generate:action-type-map from the repository root.`);
       }
     }
   }
   for (const path of prepared.obsoleteOutputs ?? []) {
     if (mode === '--check') assertInputsCurrent();
     if (!ts.sys.fileExists(path)) continue;
-    if (mode === '--check') throw new Error(`Generated Action type map has obsolete output: ${path}`);
+    if (mode === '--check') throw new ActionDtoDriftError('has obsolete output', path);
     assertOwned();
     await unlink(path);
   }
@@ -620,5 +633,13 @@ export async function runActionTypeMapWithWorkspaceLock({
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === SCRIPT_PATH) {
-  await runActionTypeMapWithWorkspaceLock({ mode: requireArgument() });
+  try {
+    await runActionTypeMapWithWorkspaceLock({ mode: requireArgument() });
+  } catch (error) {
+    if (!(error instanceof ActionDtoDriftError) || process.env.HAPPIER_ACTION_DTO_PROBE !== '1') throw error;
+    // The import probe redacts diagnostic lines containing words such as
+    // "token" or "secret", which also appear in generated DTO filenames.
+    console.error(`${error.name}: ${error.kind} ${Buffer.from(relative(REPO_ROOT, error.outputPath)).toString('hex')}`);
+    process.exitCode = 1;
+  }
 }

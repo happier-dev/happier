@@ -56,7 +56,7 @@ const EXACT_DECLARATION_DIRS = new Set(['packages/protocol', 'packages/plugin-sd
 const TYPECHECK_INCOMPLETE_EXIT = 2;
 const TYPECHECK_ATTRIBUTION_DEFERRED_EXIT = 3;
 const attributionDeferred = Symbol('rolling attribution needs another compiler turn');
-const BROAD_REPLAY_PATH = /^(?:(?:apps|packages|scripts)\/.*\.(?:[cm]?[jt]sx?|json)$|pnpm-(?:lock|workspace)\.yaml$|package\.json$|patches\/)/u;
+const BROAD_REPLAY_PATH = /^(?:(?:apps|packages|scripts)\/.*\.(?:[cm]?[jt]sx?|json)$|pnpm-(?:lock|workspace)\.yaml$|[^/]+\.(?:json|d\.[cm]?ts)$|\.npmrc$|\.github\/feature-policy\/|patches\/)/u;
 const COMPILER_INPUT = /\.(?:[cm]?[jt]sx?|json)$/u;
 /** App workspaces the rolling HEAD typecheck follows, one scope each. */
 export const ROLLING_APP_SCOPES = Object.freeze(['apps/server', 'apps/cli', 'apps/ui']);
@@ -1227,6 +1227,7 @@ export async function rollingBroadReport({ repo, env = process.env, recorded, he
     while (low < high) {
       const mid = Math.floor((low + high) / 2);
       const result = await replay(commits[mid], base, false);
+      if (result.status !== 0 && result.status !== 10) return result.status;
       if (result.status === 10 && sameFailure(result.failure)) high = mid;
       else if (result.status === 0 || (result.status === 10 && failure && result.failure?.check !== failure.check
         && result.checks.has(failure.check)
@@ -1238,6 +1239,7 @@ export async function rollingBroadReport({ repo, env = process.env, recorded, he
     }
     if (!unverified) {
       const exact = await replay(commits[low], `${commits[low]}^`, sameFailure);
+      if (exact.status !== 0 && exact.status !== 10) return exact.status;
       if (exact.status !== 10 || !sameFailure(exact.failure)) unverified = commits[low];
     }
     if (unverified) {

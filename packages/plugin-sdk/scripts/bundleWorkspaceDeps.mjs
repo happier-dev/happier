@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { getForegroundCommandResult, spawnForegroundCommand } from '../../../apps/stack/scripts/utils/proc/proc.mjs';
 import { fileURLToPath } from 'node:url';
 import { resolvePnpmCommandInvocation } from '../../../scripts/workspaces/execPnpmCommand.mjs';
+import { pluginSdkPreparedScriptEnv } from '../../../scripts/workspaces/pluginSdkPreparedScriptEnv.mjs';
 
 import { captureVendoredWorkspaceDeclarationIdentity, findRepoRoot, VENDORED_WORKSPACE_DECLARATION_IDENTITY_ENV_VAR } from './vendoredWorkspaceDeclarations.mjs';
 import { ensureWorkspacePackagesBuiltForComponent as ensureWorkspacePackagesBuiltForComponentDefault } from '../../../apps/stack/scripts/utils/proc/pm.mjs';
@@ -145,10 +146,7 @@ async function runPreparedWorkspace(scriptName, { signal } = {}) {
 
 export async function runPluginSdkPreparedScript(scriptName, opts = {}) {
   const env = opts.env ?? process.env;
-  // SDK governance/publication has exhausted Node's default 4 GiB heap.
-  // Own its 8 GiB budget here so every prepared child inherits it, including
-  // workers whose executor does not forward the caller's NODE_OPTIONS.
-  const childEnv = { ...env, NODE_OPTIONS: `${env.NODE_OPTIONS ?? ''} --max-old-space-size=8192`.trim() };
+  const childEnv = pluginSdkPreparedScriptEnv(env);
   const pluginSdkDir = opts.pluginSdkDir ?? resolve(opts.repoRoot ?? pluginSdkRepoRoot(), 'packages', 'plugin-sdk');
   const invocation = resolvePnpmCommandInvocation(['--silent', 'run', scriptName], { npmExecPath: String(env.npm_execpath ?? '') });
   const spawnImpl = opts.spawnImpl ?? spawnForegroundCommand;

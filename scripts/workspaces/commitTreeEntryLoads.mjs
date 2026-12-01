@@ -10,6 +10,7 @@ import { isRuntimeImportProgressLine } from '../../apps/stack/scripts/utils/proc
 import { readProcessJobScopeOomCount } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
+import { pluginSdkPreparedScriptEnv } from './pluginSdkPreparedScriptEnv.mjs';
 
 const self = fileURLToPath(import.meta.url);
 const tooling = new URL('../../', import.meta.url);
@@ -29,6 +30,7 @@ const ENTRY_ACTIVE = 'ENTRY_ACTIVE ';
 const ENTRY_LOAD_MEMORY_CAP_BYTES = 6 * 1024 ** 3;
 const ENTRY_GRAPHS_PATH = 'apps/stack/scripts/perf/entry-graphs.mjs';
 const ENTRY_LOAD_PATH = 'apps/stack/scripts/perf/entry-load.mjs';
+const ACTION_DTO_GRAPH = 'plugin-sdk-action-type-map';
 const CLI_GRAPH = 'cli';
 const DAEMON_GRAPH = 'daemon';
 const DAEMON_ENTRY = 'apps/cli/src/daemon/startDaemon.ts';
@@ -132,7 +134,10 @@ export async function selectCommitTreeEntryGraphs({ repo, base, tree, phase = 'r
   try { git(['cat-file', '-e', `${tree}:${SERVER_ROUTES_ENTRY}`]); routes = true; } catch { /* no server in this tree */ }
   const entries = routes ? [...graphs, { id: SERVER_ROUTES_GRAPH, entry: SERVER_ROUTES_ENTRY }] : graphs;
   const inputs = phase === 'commit' ? changed.filter(path => !TEST_OR_DOC.test(path) || HARNESS.test(path)) : changed;
-  if (!inputs.length && !fullCommitScope) return { graphs: entries.map(graph => graph.id), selected: [], changed };
+  if (!inputs.length && !fullCommitScope) {
+    return { graphs: entries.map(graph => graph.id), changed,
+      selected: phase === 'deferred' && entries.some(graph => graph.id === ACTION_DTO_GRAPH) ? [ACTION_DTO_GRAPH] : [] };
+  }
   const rootInput = phase === 'commit' ? COMMIT_ROOT_RUNTIME_INPUT : ROOT_RUNTIME_INPUT;
   const candidatePackages = treeWorkspacePackages(git, tree);
   const basePackages = phase === 'commit' ? treeWorkspacePackages(git, base) : null;
@@ -144,14 +149,14 @@ export async function selectCommitTreeEntryGraphs({ repo, base, tree, phase = 'r
       .some(name => inputs.some(path => path.startsWith(`${packages.get(name).root}/`)));
   };
   const checkRoutes = routes && (fullCommitScope || inputs.some(path => SERVER_ROUTES_INPUT.test(path)));
-  const selected = entries.filter(({ id, entry, args, testFiles, preparationComponent, postCommitPaths, commitInputs }) => {
+  const selected = entries.filter(({ id, entry, args, testFiles, preparationComponent, commitInputs }) => {
+    if (id === ACTION_DTO_GRAPH) return phase === 'deferred';
     if (commitInputs && phase === 'deferred') return false;
     if (commitInputs && phase === 'commit') {
       return fullCommitScope || inputs.some(path => commitInputs.paths.some(pattern => pattern.test(path)))
         || reachesWorkspaceInputs(candidatePackages, commitInputs.workspaceRoots)
         || reachesWorkspaceInputs(basePackages, commitInputs.workspaceRoots);
     }
-    if (postCommitPaths) return phase === 'deferred' && inputs.some(path => !TEST_OR_DOC.test(path) && postCommitPaths.test(path));
     const broad = args || testFiles || preparationComponent || id === 'sdk-browser' || id === 'daemon-entry-preparation';
     if (phase === 'commit' && broad || phase === 'deferred' && !broad) return false;
     if (phase === 'report' && id === CLI_GRAPH) return changed.length > 0;
@@ -229,18 +234,24 @@ async function installedInputIdentity(installDir, env, signal) {
   }
 }
 
-async function verifiedGraphInputs({ repo, tree, installDir, root, selected, env, signal, environment = commitEntryLoadEnvironmentKey(env) }) {
-  const installed = await installedInputIdentity(installDir, env, signal);
-  if (!installed) return null;
-  const cacheDir = join(root, 'verified-entry-graphs');
+function verifiedGraphCacheDirectory(root, ...scope) {
+  const cacheDir = join(root, 'verified-entry-graphs', ...scope);
   try {
     mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
     const directory = lstatSync(cacheDir);
     if (!directory.isDirectory() || directory.uid !== process.getuid?.() || (directory.mode & 0o077)) return null;
+    return cacheDir;
   } catch (error) {
     console.error(`entry-load verdict cache unavailable (${error.code ?? error.name})`);
     return null;
   }
+}
+
+async function verifiedGraphInputs({ repo, tree, installDir, root, selected, env, signal, environment = commitEntryLoadEnvironmentKey(env) }) {
+  const installed = await installedInputIdentity(installDir, env, signal);
+  if (!installed) return null;
+  const cacheDir = verifiedGraphCacheDirectory(root);
+  if (!cacheDir) return null;
   const git = gitAt(repo);
   const registry = git(['show', `${tree}:${ENTRY_GRAPHS_PATH}`]);
   const { ENTRY_GRAPHS: graphs } = await import(`data:text/javascript;base64,${registry.toString('base64')}`);
@@ -473,21 +484,21 @@ async function compareSelectedEntryLoads({ repo, base, tree, installDir, root, s
     return { ...result, selected, graphs, timings: { ...timings, totalMs: Math.round(performance.now() - started),
       cpuMs: Math.round((cpu.user + cpu.system) / 1000) + (children !== null && childBefore !== null ? children - childBefore : 0) } };
   };
-  const candidate = await loadTreeGraphs({ repo, tree, ids: selected, installDir, root, env, signal, timings, waitForDependencies });
+  const candidate = await loadTreeGraphs({ repo, tree, ids: selected, installDir, root, env, signal, timings, waitForDependencies, phase });
   const requiredFailures = candidate.failures.filter(failure => REQUIRED_RUNTIME_GRAPHS.has(failure.graph));
   if (requiredFailures.length) return finish({
     findings: requiredFailures.map(failure => failure.finding), preexisting: [], results: candidate.results,
   });
   // The post-commit report attributes new failed entries. Their diagnostic
   // paths and text are evidence for the owner and can differ across trees.
-  const keyOf = failure => phase === 'deferred' ? failure.graph : failure.key;
+  const keyOf = failure => phase === 'deferred' && failure.graph !== ACTION_DTO_GRAPH ? failure.graph : failure.key;
   const comparable = candidate.failures.length
     ? new Set((await selectCommitTreeEntryGraphs({ repo, base, tree: base, phase })).graphs)
     : new Set();
   const failing = candidate.failures.filter(failure => comparable.has(failure.graph)).map(failure => failure.graph);
   const baseFailures = failing.length
     ? new Set((base === tree ? candidate.failures
-      : (await loadTreeGraphs({ repo, tree: base, ids: failing, installDir, root, env, signal, timings: {}, waitForDependencies })).failures).map(keyOf))
+      : (await loadTreeGraphs({ repo, tree: base, ids: failing, installDir, root, env, signal, timings: {}, waitForDependencies, phase })).failures).map(keyOf))
     : new Set();
   const findings = [];
   const preexisting = [];
@@ -531,36 +542,140 @@ async function withMountedCommitTree({ repo, tree, installDir, root, env, signal
 }
 
 /** One tree: derive its generated inputs, then load the graphs. */
-async function loadTreeGraphs({ repo, tree, ids, installDir, root, env, signal, timings, waitForDependencies }) {
-  return await withMountedCommitTree({ repo, tree, installDir, root, env, signal, timings, waitForDependencies },
-    async ({ dir, mount, report }) => {
-      const generatedKey = await prepareGeneratedInputs({ git: gitAt(repo), tree, dir, installDir, root, env, signal });
-      timings.generatedKey = generatedKey.slice(0, 12);
-      // Prisma generation releases borrowed tool links; rebind them before loading entries.
-      await mount();
-      report('generatedMs');
-      const harnessIds = ids.filter(id => id !== SERVER_ROUTES_GRAPH);
-      const results = harnessIds.length ? await runTreeHarness({ dir, selected: harnessIds, env, signal }) : [];
-      if (ids.includes(SERVER_ROUTES_GRAPH)) results.push(await runServerRoutes({ dir, env, signal }));
-      report('loadsMs');
-      const reported = new Set(results.map(result => result?.graph));
-      if (results.length !== ids.length || ids.some(id => !reported.has(id))
-        || results.some(result => !['passed', 'failed'].includes(result?.status) || !Number.isFinite(result.elapsedMs))) {
-        throw new Error(`entry-load harness did not return one valid result for each selected graph: ${ids.join(', ')}`);
-      }
-      const failures = results.filter(result => result.status === 'failed').map(result => {
-        const module = result.firstFailingModule ? relative(dir, resolve(dir, result.firstFailingModule)) : result.entry;
-        // A historical tree can return diagnostics from its older probe.
-        const diagnostic = String(result.loadError?.message ?? '').split(/\r?\n/u)
-          .find(line => line.trim() && !isRuntimeImportProgressLine(line));
-        const message = (diagnostic ?? 'failed without a public diagnostic').trim()
-          .replaceAll(`${dir}/`, '').slice(0, 300);
-        const phase = /(?:^|\s)phase=([a-z][\w-]*)\b/u.exec(message)?.[1] ?? null;
-        return { graph: result.graph, key: JSON.stringify([result.graph, module, phase]),
-          finding: `${result.graph}: ${module}: ${message}` };
-      });
-      return { failures, results: results.map(({ graph, status, elapsedMs }) => ({ graph, status, elapsedMs: Math.round(elapsedMs) })) };
+async function actionDtoInstalledInputs({ installDir, env }) {
+  const { readDependencyPublicationState } = await import(new URL('apps/stack/scripts/utils/proc/dependency_refresh.mjs', tooling).href);
+  const state = await readDependencyPublicationState({ installDir, env });
+  if (!state.identity || state.writerActive || state.generation !== state.completedGeneration) return null;
+  return JSON.stringify([state.identity, state.completedGeneration]);
+}
+
+/** The Action producer reads the Protocol schema graph and authored SDK declarations.
+ * Include the whole source and workspace-resolution closure so new paths and changes
+ * to indirect schema imports are visible before any generator or compiler starts.
+ */
+async function actionDtoVerdictFile({ repo, tree, root, env }, installed) {
+  const dir = verifiedGraphCacheDirectory(root, 'action-dtos-v1');
+  if (!dir) return null;
+  const git = gitAt(repo);
+  const packages = treeWorkspacePackages(git, tree);
+  const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
+  const roots = ['packages/plugin-sdk', 'packages/protocol', 'packages/cli-common'];
+  const names = [...packages].filter(([, { root }]) => roots.includes(root)).map(([name]) => name);
+  const closure = [...workspaceSourcePackageClosure(packages, names)].map(name => packages.get(name).root);
+  // Directory entries are Git Merkle nodes, so their IDs include every path,
+  // mode and blob under them, including all checked generated outputs.
+  const records = git(['ls-tree', '-z', tree, '--', ...new Set([...roots, ...closure]),
+    'pnpm-workspace.yaml', 'pnpm-lock.yaml', '.npmrc', '.github/feature-policy', 'patches',
+    'apps/stack/scripts/build', 'apps/stack/scripts/utils/proc', ENTRY_LOAD_PATH, ENTRY_GRAPHS_PATH,
+    'scripts/workspaces/workspaceBundleLock.mjs', 'scripts/workspaces/commitWriterLock.mjs',
+    'scripts/workspaces/commitProducerClosure.mjs', 'scripts/workspaces/commitSharedIndex.mjs']);
+  const rootResolution = git(['ls-tree', '-z', tree]).toString().split('\0').filter(line => {
+    const [header, path] = line.split('\t');
+    return header.includes(' blob ') && /(?:\.json$|\.d\.[cm]?ts$)/u.test(path);
+  });
+  const key = createHash('sha256').update(records).update(JSON.stringify([
+    rootResolution, installed, process.versions, process.platform, process.arch,
+    env.HAPPIER_REQUIRE_FEATURE_POLICY, env.HAPPIER_EMBEDDED_POLICY_ENV,
+    pluginSdkPreparedScriptEnv({}).NODE_OPTIONS,
+  ])).digest('hex');
+  return join(dir, key);
+}
+
+function readActionDtoVerdict(file) {
+  const previous = readFileIfPresent(file);
+  if (previous === null) return null;
+  let record;
+  try { record = JSON.parse(previous); }
+  catch { /* An unreadable record is not a verdict. */ }
+  if (record?.result?.graph === ACTION_DTO_GRAPH && (record.result.status === 'passed'
+    || (record.result.status === 'failed' && record.failure?.graph === ACTION_DTO_GRAPH))) return record;
+  console.error('Action DTO verdict cache contains an invalid record');
+  return null;
+}
+
+function actionDtoFailure(result, dir) {
+  const diagnostic = result.loadError?.message ?? '';
+  const { code, name } = result.loadError ?? {};
+  const typed = name === 'ActionDtoDriftError'
+    ? /^(is stale|is missing output|has obsolete output) ((?:[0-9a-f]{2})+)$/u.exec(diagnostic) : null;
+  // Older archived producers reported drift with the original error text.
+  const legacy = code === 'ENOENT'
+    ? /^ENOENT: no such file or directory, open '(.+?\.generated\.ts)'$/u.exec(diagnostic)?.[1]
+    : name === 'Error'
+      ? /^Generated Action type map (?:is stale|has obsolete output): (.+?\.generated\.ts)(?: \(.*|$)/u.exec(diagnostic)?.[1]
+      : null;
+  const output = typed ? Buffer.from(typed[2], 'hex').toString('utf8') : legacy;
+  const module = output ? relative(dir, resolve(dir, output)) : '';
+  if (result.signal || result.exitCode !== 1 || !/^packages\/(?:plugin-sdk|protocol)\/src\/[\w./-]+\.generated\.ts$/u.test(module)) {
+    throw new Error(`Action DTO check INCOMPLETE (${result.signal ?? result.exitCode ?? 'no exit'}): ${diagnostic.split('\n')[0]}`);
+  }
+  const message = typed ? `Generated Action type map ${typed[1]}` : diagnostic.replaceAll(`${dir}/`, '').slice(0, 300);
+  return { graph: ACTION_DTO_GRAPH, key: module, finding: `${ACTION_DTO_GRAPH}: ${module}: ${message}` };
+}
+
+async function loadTreeGraphs({ repo, tree, ids, installDir, root, env, signal, timings, waitForDependencies, phase }) {
+  const rollingAction = phase === 'deferred' && ids.includes(ACTION_DTO_GRAPH);
+  const context = { repo, tree, installDir, root, env, signal, timings, waitForDependencies };
+  const installed = rollingAction ? await actionDtoInstalledInputs(context) : null;
+  const file = installed ? await actionDtoVerdictFile(context, installed) : null;
+  const cached = file && await actionDtoInstalledInputs(context) === installed ? readActionDtoVerdict(file) : null;
+  const missing = cached ? ids.filter(id => id !== ACTION_DTO_GRAPH) : ids;
+  const loaded = missing.length ? await loadUnverifiedTreeGraphs(context, missing, rollingAction)
+    : { failures: [], results: [] };
+  if (cached) {
+    timings.actionDtoCacheHit = true;
+    loaded.results.push({ ...cached.result, elapsedMs: 0 });
+    if (cached.failure) loaded.failures.push(cached.failure);
+  } else if (file && installed === await actionDtoInstalledInputs(context)) {
+    const result = loaded.results.find(row => row.graph === ACTION_DTO_GRAPH);
+    const failure = loaded.failures.find(row => row.graph === ACTION_DTO_GRAPH);
+    const temporary = `${file}.${process.pid}.tmp`;
+    try {
+      writeFileSync(temporary, JSON.stringify({ result, failure }), { mode: 0o600 });
+      renameSync(temporary, file);
+    } catch (error) {
+      console.error(`Action DTO verdict cache write failed (${error.code ?? error.name})`);
+      await rm(temporary, { force: true }).catch(() => {});
+    }
+  }
+  return loaded;
+}
+
+async function loadUnverifiedTreeGraphs(context, ids, rollingAction) {
+  const { repo, tree, installDir, root, env, signal, timings } = context;
+  return await withMountedCommitTree(context, async ({ dir, mount, report }) => {
+    const generatedKey = await prepareGeneratedInputs({ git: gitAt(repo), tree, dir, installDir, root, env, signal });
+    timings.generatedKey = generatedKey.slice(0, 12);
+    // Prisma generation releases borrowed tool links; rebind them before loading entries.
+    await mount();
+    report('generatedMs');
+    const harnessIds = ids.filter(id => id !== SERVER_ROUTES_GRAPH);
+    const results = harnessIds.length ? await runTreeHarness({ dir, selected: harnessIds, env, signal, rollingAction }) : [];
+    if (ids.includes(SERVER_ROUTES_GRAPH)) results.push(await runServerRoutes({ dir, env, signal }));
+    report('loadsMs');
+    const reported = new Set(results.map(result => result?.graph));
+    if (results.length !== ids.length || ids.some(id => !reported.has(id))
+      || results.some(result => !['passed', 'failed'].includes(result?.status) || !Number.isFinite(result.elapsedMs))) {
+      throw new Error(`entry-load harness did not return one valid result for each selected graph: ${ids.join(', ')}`);
+    }
+    const failures = results.filter(result => result.status === 'failed').map(result => {
+      if (rollingAction && result.graph === ACTION_DTO_GRAPH) return actionDtoFailure(result, dir);
+      const module = result.firstFailingModule ? relative(dir, resolve(dir, result.firstFailingModule)) : result.entry;
+      // A historical tree can return diagnostics from its older probe.
+      const diagnostic = String(result.loadError?.message ?? '').split(/\r?\n/u)
+        .find(line => line.trim() && !isRuntimeImportProgressLine(line));
+      const message = (diagnostic ?? 'failed without a public diagnostic').trim()
+        .replaceAll(`${dir}/`, '').slice(0, 300);
+      const phase = /(?:^|\s)phase=([a-z][\w-]*)\b/u.exec(message)?.[1] ?? null;
+      return { graph: result.graph, key: JSON.stringify([result.graph, module, phase]),
+        finding: `${result.graph}: ${module}: ${message}` };
     });
+    return { failures, results: results.map(({ graph, status, elapsedMs }) => ({
+      graph, status, elapsedMs: Math.round(elapsedMs),
+      ...(rollingAction && graph === ACTION_DTO_GRAPH && status === 'failed'
+        ? { failureKey: failures.find(failure => failure.graph === graph).key } : {}),
+    })) };
+  });
 }
 
 // AbortSignal emits an error before the subprocess exits. The tree stays until its reader closes.
@@ -596,7 +711,7 @@ await deriveRevisionGeneratedInputs({ captureDir: process.cwd(), sourceDir: proc
   if (status !== 0) throw new Error(`tree generated inputs exited ${status}: ${stderr.trim()}`);
 }
 
-async function runTreeHarness({ dir, selected, env, signal }) {
+async function runTreeHarness({ dir, selected, env, signal, rollingAction }) {
   // Only overlap the measured independent probes when the broker grants two
   // cores and the full entry-load memory floor. Other graphs remain serial.
   const coreGraphs = [DAEMON_GRAPH, CLI_GRAPH];
@@ -631,7 +746,9 @@ if (${overlapCore}) {
 for (const graph of graphs) {
   if (!results.has(graph.id)) {
     reportActive([graph.id]);
-    results.set(graph.id, await loadEntryGraph(graph));
+    const options = graph.id === ${JSON.stringify(rollingAction ? ACTION_DTO_GRAPH : null)}
+      ? { env: { ...process.env, NODE_OPTIONS: ${JSON.stringify(pluginSdkPreparedScriptEnv({}).NODE_OPTIONS)}, HAPPIER_ACTION_DTO_PROBE: '1' } } : undefined;
+    results.set(graph.id, await loadEntryGraph(graph, options));
     stopAfterOom();
   }
   console.log('ENTRY_RESULT ' + JSON.stringify(results.get(graph.id)));
@@ -804,15 +921,16 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
       }
       for (const finding of result.findings) console.error(`tree entry load: ${finding}`);
       if (args.includes('--post-commit')) {
-        for (const { graph, status } of result.results) {
+        for (const { graph, status, failureKey } of result.results) {
           if (status === 'passed' || status === 'failed') {
-            console.log(`HAPPIER_POST_COMMIT_CHECK\tEntry load (${graph})${status === 'failed' ? '\tfailed' : ''}`);
+            console.log(`HAPPIER_POST_COMMIT_CHECK\tEntry load (${graph})${status === 'failed' ? `\t${failureKey ?? 'failed'}` : ''}`);
           }
         }
       }
       if (args.includes('--post-commit') && result.findings.length) {
         const [, graph, path] = /^([^:]+): (.*?): /u.exec(result.findings[0]) ?? [];
-        console.log(`HAPPIER_POST_COMMIT_FAILURE\tEntry load (${graph})\t${path ?? ''}`);
+        const key = result.results.find(row => row.graph === graph)?.failureKey;
+        console.log(`HAPPIER_POST_COMMIT_FAILURE\tEntry load (${graph})\t${path ?? ''}${key ? `\t${key}` : ''}`);
       }
       for (const finding of result.preexisting) console.error(`tree entry load (also fails at the base): ${finding}`);
       console.log(`commit tree entry loads: ${result.selected.length}/${result.graphs} graph(s), ${result.findings.length} failure(s), ${JSON.stringify(result.timings)}`);

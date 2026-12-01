@@ -156,7 +156,7 @@ function miniatureRevision(t, files) {
   git('config', 'user.email', 'fixture@example.invalid');
   write('package.json', '{"private":true,"type":"module"}');
   write('.gitignore', 'node_modules/\ndist/\n');
-  write('pnpm-workspace.yaml', 'packages: ["packages/*", "packages/plugins/*"]\n');
+  write('pnpm-workspace.yaml', 'packages:\n  - "apps/*"\n  - "packages/*"\n  - "packages/plugins/*"\n');
   for (const [name, bytes] of Object.entries(files)) write(name, bytes);
   git('add', '.');
   git('commit', '-qm', 'selected revision');
@@ -460,29 +460,95 @@ test('route composition subsumes standalone server startup and defers preparatio
   assert.deepEqual((await selectCommitTreeEntryGraphs({ repo, base, tree, phase: 'deferred' })).selected, ['prepare-fixture']);
 });
 
-test('selects the Action DTO check only for post-commit Action changes', async t => {
-  const action = 'packages/protocol/src/actions/specs/approvals.ts';
-  const other = 'packages/protocol/src/workspaces/placement.ts';
+test('rolling Action DTO drift is attributed to the introducing commit, reused across roots, and incomplete on a crash', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const { rollingBroadReport } = await import('./commitPackageTypecheck.mjs');
+  const { publishDependencyRefreshMarker } = await import('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
+  const graph = 'plugin-sdk-action-type-map';
   const producer = 'packages/plugin-sdk/scripts/generateActionTypeMap.mjs';
-  const registry = "export const ENTRY_GRAPHS = [{ id: 'action-dtos', entry: " + JSON.stringify(producer)
-    + ", args: ['--check'], postCommitPaths: /^packages.protocol.src.actions./u }];";
+  const schema = 'packages/protocol/src/home/governance/projection.ts';
+  const generated = 'packages/plugin-sdk/src/actions/dtos/accountApiTokensActionDtos.generated.ts';
+  const unrelated = 'apps/ui/sources/fixture.ts';
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'p03-action-dto-verdict-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const probe = new URL('../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs', import.meta.url).href;
   const { repo, tree: base, write } = miniatureRevision(t, {
-    'apps/stack/scripts/perf/entry-graphs.mjs': registry,
-    [action]: 'export const version = 1;',
-    [other]: 'export const version = 1;',
-    [producer]: 'export {};',
+    'apps/stack/scripts/perf/entry-graphs.mjs': `export const ENTRY_GRAPHS = [
+      { id: '${graph}', entry: '${producer}', args: ['--check'], postCommitPaths: /^packages.protocol.src.actions./u }
+    ];`,
+    'apps/stack/scripts/perf/entry-load.mjs': `
+      import { resolve } from 'node:path';
+      import { probeRuntimeImport } from ${JSON.stringify(probe)};
+      export { ENTRY_GRAPHS } from './entry-graphs.mjs';
+      export async function loadEntryGraph(graph, { env = process.env } = {}) {
+        return { graph: graph.id, entry: graph.entry,
+          ...await probeRuntimeImport({ entrypoint: resolve(graph.entry), args: graph.args, env }) };
+      }
+    `,
+    'apps/stack/scripts/build/source_revision.mjs': 'export function deriveRevisionGeneratedInputs() {}',
+    'packages/cli-common/registerSourceRuntime.mjs': '',
+    'packages/protocol/package.json': '{"name":"@fixture/protocol"}',
+    'packages/plugin-sdk/package.json': '{"name":"@fixture/sdk","dependencies":{"@fixture/protocol":"workspace:*"}}',
+    [producer]: `
+      import { appendFileSync, readFileSync } from 'node:fs';
+      appendFileSync(process.env.ACTION_DTO_TEST_RUNS, 'projected\\n');
+      const schema = readFileSync('${schema}', 'utf8');
+      if (schema.includes('CRASH')) process.kill(process.pid, 'SIGTERM');
+      if (schema !== readFileSync('${generated}', 'utf8')) {
+        if (process.env.HAPPIER_ACTION_DTO_PROBE !== '1') throw new Error('missing Action DTO probe mode');
+        console.error('ActionDtoDriftError: is stale ' + Buffer.from('${generated}').toString('hex'));
+        process.exitCode = 1;
+      }
+    `,
+    [schema]: 'export type Value = string;',
+    [generated]: 'export type Value = string;',
+    [unrelated]: 'export const other = 1;',
   });
-  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
-  write(other, 'export const version = 2;');
-  git('commit', '-qam', 'unrelated protocol change');
-  const middle = git('rev-parse', 'HEAD');
-  write(action, 'export const version = 2;');
-  git('commit', '-qam', 'Action schema change');
-  const tree = git('rev-parse', 'HEAD');
-  assert.deepEqual((await selectCommitTreeEntryGraphs({ repo, base, tree: middle, phase: 'deferred' })).selected, []);
-  assert.deepEqual((await selectCommitTreeEntryGraphs({ repo, base: middle, tree, phase: 'commit' })).selected, []);
-  assert.deepEqual((await selectCommitTreeEntryGraphs({ repo, base: tree, tree, phase: 'commit', fullCommitScope: true })).selected, []);
-  assert.deepEqual((await selectCommitTreeEntryGraphs({ repo, base: middle, tree, phase: 'deferred' })).selected, ['action-dtos']);
+  const gitAt = cwd => (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const git = gitAt(repo);
+  const commit = (file, value) => {
+    write(file, value);
+    git('commit', '-qam', file);
+    return git('rev-parse', 'HEAD');
+  };
+  const entryLoads = fileURLToPath(new URL('./commitTreeEntryLoads.mjs', import.meta.url));
+  write('scripts/workspaces/runCommitPostChecks.sh', `exec "$ACTION_DTO_TEST_NODE" "$ACTION_DTO_TEST_CONTROLLER" --post-commit --base "$1" --tree "$2" --ledger "$HAPPIER_COMMIT_TYPECHECK_DIR/entry-loads.jsonl"
+`);
+  const state = path.join(root, 'report');
+  fs.mkdirSync(state);
+  const runs = path.join(root, 'runs');
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state, P03_COMMIT_TREE_HOST_TMP: root, ACTION_DTO_TEST_RUNS: runs,
+    ACTION_DTO_TEST_NODE: process.execPath, ACTION_DTO_TEST_CONTROLLER: entryLoads };
+  const post = message => posts.push(message);
+  const posts = [];
+  await publishDependencyRefreshMarker({ installDir: repo, identity: 'fixture dependency install' });
+  const green = commit(unrelated, 'export const other = 2;');
+  const drift = commit(schema, 'export type Value = number;');
+  const head = commit(unrelated, 'export const other = 3;');
+  for (const phase of ['commit', 'report']) {
+    assert.ok(!(await selectCommitTreeEntryGraphs({ repo, base, tree: head, phase })).selected.includes(graph));
+  }
+
+  assert.equal(await rollingBroadReport({ repo, env, recorded: base, head, post }), 10);
+  assert.equal(posts.length, 1);
+  assert.match(posts[0], new RegExp(`exact commit ${drift} adds.*parent ${green}`));
+  assert.ok(posts[0].includes(generated));
+  assert.equal(fs.readFileSync(runs, 'utf8'), 'projected\n'.repeat(2));
+
+  const clone = path.join(root, 'clone');
+  git('clone', '-q', repo, clone);
+  await publishDependencyRefreshMarker({ installDir: clone, identity: 'fixture dependency install' });
+  const cached = await commitTreeEntryLoads({ repo: clone, base: green, tree: head, root: path.join(root, 'happier-commit-tree'),
+    env, phase: 'deferred' });
+  assert.equal(cached.findings.length, 1);
+  assert.equal(fs.readFileSync(runs, 'utf8'), 'projected\n'.repeat(2));
+
+  const crash = commit(schema, 'export type Value = "CRASH";');
+  assert.equal(await rollingBroadReport({ repo, env, recorded: head, head: crash, post }), 75);
+  assert.match(fs.readFileSync(path.join(state, 'verdicts.log'), 'utf8'), new RegExp(`BROAD-REPORT-incomplete commit=${crash} exit=75`));
+  assert.equal(fs.readFileSync(path.join(state, 'rolling-head-broad'), 'utf8'), head);
+  assert.equal(posts.length, 1);
 });
 
 test('a non-runtime local import closure finding refuses the exact tree before entry probes', async t => {

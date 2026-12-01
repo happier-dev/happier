@@ -6412,8 +6412,12 @@ family module, the index and the input cache through publication. Checks use tha
 same lease and retain source fencing. Neither mode acquires the CLI dist publication
 lease: the DTO producer writes SDK source, while CLI builds and declaration emitters
 publish their respective dist outputs under their existing output leases.
-One independently filtered CI drift job checks
-current output; ordinary root typechecking does not run schema derivation.
+One independently filtered CI drift job checks current output. The rolling broad
+verifier also checks landed commits through the same generator. It reuses verdicts
+by the content of the schema producer closure, resolution and installation inputs,
+and checked outputs. It confirms new drift against the introducing commit's parent.
+A crashed check leaves the verdict incomplete. Ordinary root typechecking does not
+run schema derivation.
 Declaration/publication checks enforce current output;
 ordinary internal `build:prepared` dependency compilation does not regenerate or
 reject a stale Action map. This is an internal development representation change,
