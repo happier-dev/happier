@@ -2,7 +2,7 @@ import type { AccountEncryptionMode } from '../../features/payload/capabilities/
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { migrateRetainedSessionMetadataContextV1 } from '../context/sessionContextV1.js';
 import {
-  openAccountScopedBlobCiphertext,
+  createAccountScopedBlobOpener,
   sealAccountScopedBlobCiphertext,
   type AccountScopedCryptoMaterial,
 } from '../../crypto/accountScopedCipher.js';
@@ -91,24 +91,24 @@ export function openSessionOwnerMetadataV1(params: Readonly<{
   material: AccountScopedCryptoMaterial;
   ciphertext: string;
 }>): SessionOwnerMetadataV1 | null {
-  const opened = openAccountScopedBlobCiphertext({
-    kind: SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND,
-    material: params.material,
-    ciphertext: params.ciphertext,
-  });
-  if (
-    !opened
-    || opened.format !== 'account_scoped_v1'
-    || opened.kindTag !== 'canonical'
-  ) {
-    return null;
-  }
-  try {
-    const parsed = createStoredReadSchema(SessionOwnerMetadataV1Schema).safeParse(migrateRetainedSessionMetadataContextV1(opened.value));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
+  return createSessionOwnerMetadataOpenerV1(params.material)(params.ciphertext);
+}
+
+/** Opens owner metadata using one key derivation for this reader's finite batch. */
+export function createSessionOwnerMetadataOpenerV1(
+  material: AccountScopedCryptoMaterial,
+): (ciphertext: string) => SessionOwnerMetadataV1 | null {
+  const open = createAccountScopedBlobOpener({ kind: SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND, material });
+  return (ciphertext) => {
+    const opened = open(ciphertext);
+    if (!opened || opened.format !== 'account_scoped_v1' || opened.kindTag !== 'canonical') return null;
+    try {
+      const parsed = createStoredReadSchema(SessionOwnerMetadataV1Schema).safeParse(migrateRetainedSessionMetadataContextV1(opened.value));
+      return parsed.success ? parsed.data : null;
+    } catch {
+      return null;
+    }
+  };
 }
 
 export function rewrapSessionOwnerMetadataV1(params: Readonly<{

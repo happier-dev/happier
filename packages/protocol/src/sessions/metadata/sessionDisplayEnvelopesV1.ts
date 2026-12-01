@@ -1,4 +1,4 @@
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
+import { createAccountScopedBlobOpener, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
 import {
   SESSION_OWNER_DISPLAY_ACCOUNT_SCOPED_KIND,
   SessionOwnerDisplayEnvelopeV1Schema, SessionOwnerDisplayPayloadV1Schema,
@@ -120,21 +120,31 @@ export function openSessionOwnerDisplayEnvelopeV1(params: Readonly<{
   accountMode: 'plain' | 'e2ee'; envelope: unknown;
   material?: AccountScopedCryptoMaterial | null;
 }>): OpenSessionOwnerDisplayEnvelopeV1Result {
-  const parsed = SessionOwnerDisplayEnvelopeV1Schema.safeParse(params.envelope);
-  if (!parsed.success) return { ok: false, reason: 'invalid_envelope' };
-  const envelope = parsed.data;
-  if (envelope.t !== (params.accountMode === 'plain' ? 'plain' : 'encrypted')) return { ok: false, reason: 'account_mode_mismatch' };
-  let payload: unknown;
-  if (envelope.t === 'plain') payload = envelope.v;
-  else {
-    if (!params.material) return { ok: false, reason: 'material_unavailable' };
-    const opened = openAccountScopedBlobCiphertext({
-      kind: SESSION_OWNER_DISPLAY_ACCOUNT_SCOPED_KIND, material: params.material, ciphertext: envelope.c,
-    });
-    if (!opened || opened.format !== 'account_scoped_v1' || opened.kindTag !== 'canonical') return { ok: false, reason: 'invalid_ciphertext' };
-    payload = opened.value;
-  }
-  const bound = SessionOwnerDisplayPayloadV1Schema.safeParse(payload);
-  if (!bound.success) return { ok: false, reason: 'invalid_envelope' };
-  return { ok: true, display: bound.data.display };
+  return createSessionOwnerDisplayOpenerV1(params)(params.envelope);
+}
+
+/** Opens one finite batch of owner displays under its persisted Account mode. */
+export function createSessionOwnerDisplayOpenerV1(params: Readonly<{
+  accountMode: 'plain' | 'e2ee'; material?: AccountScopedCryptoMaterial | null;
+}>): (envelope: unknown) => OpenSessionOwnerDisplayEnvelopeV1Result {
+  const open = params.accountMode === 'e2ee' && params.material
+    ? createAccountScopedBlobOpener({ kind: SESSION_OWNER_DISPLAY_ACCOUNT_SCOPED_KIND, material: params.material })
+    : null;
+  return (value) => {
+    const parsed = SessionOwnerDisplayEnvelopeV1Schema.safeParse(value);
+    if (!parsed.success) return { ok: false, reason: 'invalid_envelope' };
+    const envelope = parsed.data;
+    if (envelope.t !== (params.accountMode === 'plain' ? 'plain' : 'encrypted')) return { ok: false, reason: 'account_mode_mismatch' };
+    let payload: unknown;
+    if (envelope.t === 'plain') payload = envelope.v;
+    else {
+      if (!open) return { ok: false, reason: 'material_unavailable' };
+      const opened = open(envelope.c);
+      if (!opened || opened.format !== 'account_scoped_v1' || opened.kindTag !== 'canonical') return { ok: false, reason: 'invalid_ciphertext' };
+      payload = opened.value;
+    }
+    const bound = SessionOwnerDisplayPayloadV1Schema.safeParse(payload);
+    if (!bound.success) return { ok: false, reason: 'invalid_envelope' };
+    return { ok: true, display: bound.data.display };
+  };
 }
