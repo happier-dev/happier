@@ -102,4 +102,43 @@ it('records a cleanup-pending pass at its head, so an unchanged head makes no re
     expect(await count()).toBe(0);
 });
 
+// The Profile catalog resumes its transfer cleanup on every load and passes the active transfer revision as
+// CAS evidence. An unchanged revision at an unchanged head was already normalized by this device; a source
+// cleanup that writes moves the head, and a new transfer moves the revision.
+it('normalizes once per Profile transfer revision at a head, so a repeated Profile catalog load makes no request', async () => {
+    let head = 12;
+    let transferRevision = 5;
+    const requests: string[] = [];
+    const request = bindAccountEncryptionObservation(async (path: string) => {
+        requests.push(path);
+        if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: head }));
+        if (path === '/v2/account/settings/history') return Response.json({ snapshots: [] });
+        if (path === '/v1/account/entity-rows/profiles/transfer') return Response.json({ status: 'deleted', revision: transferRevision });
+        if (path.startsWith('/v1/account/entity-rows/')) return Response.json({ error: 'not_found' }, { status: 404 });
+        throw new Error(`Unexpected request ${path}`);
+    }, { credentials, credentialScopeKey: resolveAuthCredentialsScopeKey(credentials), isCurrent: () => true } as AccountEncryptionObservationBinding);
+    const settingsScope = { serverId: 'history-profile-home', accountId: 'owner' };
+    const profileLoad = async () => {
+        requests.length = 0;
+        expect(await normalizeAccountSettingsHistoryAfterTransfer({
+            credentials, encryption: null, settingsScope, destinationAuthority: { activeTransferredRoots: ['profiles'] },
+            expectedProfileTransferRevision: transferRevision,
+            requestContext: { request: request as never, isCurrent: () => true },
+        })).toEqual({ status: 'complete' });
+        return requests.length;
+    };
+    retainAccountSettingsRawSnapshot(settingsScope, head, {});
+    expect(await profileLoad()).toBeGreaterThan(0);
+    expect(await profileLoad()).toBe(0);
+    // A new transfer revision runs the pass once.
+    transferRevision = 6;
+    expect(await profileLoad()).toBeGreaterThan(0);
+    expect(await profileLoad()).toBe(0);
+    // A Settings write (here the source cleanup's own CAS) runs it once.
+    head = 13;
+    retainAccountSettingsRawSnapshot(settingsScope, head, {});
+    expect(await profileLoad()).toBeGreaterThan(0);
+    expect(await profileLoad()).toBe(0);
+});
+
 afterEach(() => resetAccountSettingsRawSnapshotsForTests());

@@ -309,13 +309,17 @@ function writeVerifiedHistoryRows(scopeKey: string, verified: Map<string, Set<nu
 // normalizes only after a Settings write this client observed (its own or a pushed one, both admitted
 // as the head) or when one of its roots is newly active. History rows are created only by Settings
 // writes, so an unchanged head with already-normalized roots has nothing new to purge. Device-local:
-// a missing or unreadable record, an unverified head, or an explicit transfer witness runs the pass.
+// a missing or unreadable record, an unverified head, or pass inputs this head has not seen run the pass.
+// A transfer that rewrites the source moves the head, so its own CAS always runs the pass again.
 const NORMALIZED_HISTORY_STORAGE_PREFIX = 'account-settings-history-normalized-v1:';
 const NormalizedHistoryRecordSchema = z.object({
     headVersion: z.number().check(z.int(), z.nonnegative()),
     roots: z.array(z.string()),
-    /** Saved Secret recovery inputs a completed pass used at this head (identities and revisions only, no values). */
-    recoveries: z.optional(z.array(z.string())),
+    /**
+     * The pass inputs a completed pass used at this head beyond its roots: Saved Secret recovery, the Profile
+     * transfer revision, Saved Secret transfers and legacy Role receipts (identities and revisions only, no values).
+     */
+    inputs: z.optional(z.array(z.string())),
     /** History versions the last pass at this head left cleanup-pending; reported again until Settings change. */
     pendingVersions: z.optional(z.array(z.number().check(z.int(), z.nonnegative()))),
 });
@@ -340,26 +344,34 @@ function writeNormalizedHistoryRecord(scopeKey: string, record: NormalizedHistor
     }
 }
 
-function hasTransferWitness(params: HistoryNormalizationParams): boolean {
-    return params.expectedProfileTransferRevision !== undefined
-        || (params.destinationAuthority.savedSecretTransfers?.length ?? 0) > 0
-        || params.destinationAuthority.legacyRoleArtifactTransfers !== undefined;
-}
+const sortedJson = (entries: readonly unknown[] | undefined) => entries?.map(entry => JSON.stringify(entry)).sort();
 
-/** The recovery inputs' identity: the same fields that decide recovery equality, without the source document. */
-function savedSecretRecoveryIdentity(recovery: HistoryNormalizationParams['savedSecretRecovery']): string | null {
-    return recovery ? JSON.stringify({ accountId: recovery.accountId, sourceVersion: recovery.source.version,
-        resources: recovery.resources.map(({ resourceId, ownerAccountId, revision, materialStatus }) => ({ resourceId, ownerAccountId, revision, materialStatus })),
-        resolver: Boolean(recovery.resolveResourceValue) }) : null;
+/**
+ * The identity of what a pass decided beyond head and roots: the recovery fields that decide recovery equality
+ * (without the source document) and the transfer proofs it carried. The Profile catalog passes its active
+ * transfer revision on every load, so it is an input like the others, not a reason to run every time.
+ */
+function historyPassInputsIdentity(params: HistoryNormalizationParams): string | null {
+    const recovery = params.savedSecretRecovery;
+    const { savedSecretTransfers, legacyRoleArtifactTransfers } = params.destinationAuthority;
+    const identity = {
+        ...(recovery ? { recovery: { accountId: recovery.accountId, sourceVersion: recovery.source.version,
+            resources: recovery.resources.map(({ resourceId, ownerAccountId, revision, materialStatus }) => ({ resourceId, ownerAccountId, revision, materialStatus })),
+            resolver: Boolean(recovery.resolveResourceValue) } } : {}),
+        ...(params.expectedProfileTransferRevision === undefined ? {} : { profileTransferRevision: params.expectedProfileTransferRevision }),
+        ...(savedSecretTransfers?.length ? { savedSecretTransfers: sortedJson(savedSecretTransfers) } : {}),
+        ...(legacyRoleArtifactTransfers === undefined ? {} : { legacyRoleArtifactTransfers: sortedJson(legacyRoleArtifactTransfers) }),
+    };
+    return Object.keys(identity).length ? JSON.stringify(identity) : null;
 }
 
 /** Nothing new since the last recorded pass: same observed head and every root already normalized. Returns that pass's result. */
 function readUnchangedHistoryNormalization(params: HistoryNormalizationParams, headVersion: number | null): AccountSettingsHistoryCleanupResult | null {
-    if (headVersion === null || hasTransferWitness(params)) return null;
+    if (headVersion === null) return null;
     const record = readNormalizedHistoryRecord(accountSettingsScopeKeySuffix(params.settingsScope));
     if (!record || record.headVersion !== headVersion) return null;
-    const recovery = savedSecretRecoveryIdentity(params.savedSecretRecovery);
-    if (recovery !== null && !(record.recoveries ?? []).includes(recovery)) return null;
+    const inputs = historyPassInputsIdentity(params);
+    if (inputs !== null && !(record.inputs ?? []).includes(inputs)) return null;
     const normalized = new Set(record.roots);
     if (!params.destinationAuthority.activeTransferredRoots.every(root => normalized.has(root))) return null;
     return record.pendingVersions?.length ? { status: 'cleanup-pending', versions: record.pendingVersions } : { status: 'complete' };
@@ -507,16 +519,16 @@ async function runTrailingHistoryNormalization(own: HistoryNormalizationPass,
     // A pending row (one this client cannot open, or a refused normalize) does not change until Settings change:
     // retrying it on every catalog load repeats the same reads (owner ruling 2026-11-15, "runs only on change").
     // The pass is recorded at its head either way; the next Settings write runs it again.
-    if ((completed.status === 'complete' || completed.status === 'cleanup-pending') && headAtStart !== null && !hasTransferWitness(params)) {
+    if ((completed.status === 'complete' || completed.status === 'cleanup-pending') && headAtStart !== null) {
         const previous = readNormalizedHistoryRecord(key);
         const sameHead = previous?.headVersion === headAtStart;
         const roots = new Set(sameHead ? previous.roots : []);
         own.roots.forEach(root => roots.add(root));
-        const recoveries = new Set(sameHead ? previous.recoveries ?? [] : []);
-        const recovery = savedSecretRecoveryIdentity(params.savedSecretRecovery);
-        if (recovery !== null) recoveries.add(recovery);
+        const inputs = new Set(sameHead ? previous.inputs ?? [] : []);
+        const identity = historyPassInputsIdentity(params);
+        if (identity !== null) inputs.add(identity);
         writeNormalizedHistoryRecord(key, { headVersion: headAtStart, roots: [...roots].sort(),
-            ...(recoveries.size ? { recoveries: [...recoveries].sort() } : {}),
+            ...(inputs.size ? { inputs: [...inputs].sort() } : {}),
             ...(completed.status === 'cleanup-pending' ? { pendingVersions: [...completed.versions] } : {}) });
     }
     return completed;
