@@ -3932,8 +3932,9 @@ describe('render scope', () => {
       const layout = cell === null || cell === row ? undefined
         : Reflect.get(cell, '__reactLayoutHandler') as ((event: HappierLayoutChangeEvent) => void);
       act(() => layout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 124, height: 28 } } }));
-      // The header's end slot grows from the ⋯'s 28 pt to the control's measured width.
-      expect(headerEnd() - before).toBe(124 + 12);
+      // The header's end slot grows from the ⋯'s 28 pt to the control's measured width plus its end inset (the row's
+      // trailing text edge, 20, past the content's own 12 inset: owner 2026-12-01 D16).
+      expect(headerEnd() - before).toBe(124 + 8);
     } finally { view.unmount(); }
   });
   it('keeps the figures of a table row without its own control under their titles beside rows that have one', () => {
@@ -4105,7 +4106,7 @@ describe('render scope', () => {
       expect(document.activeElement).toBe(row);
     } finally { view.unmount(); }
   });
-  it('draws an empty list column cell as the table does: a quiet dash, never a blank', () => {
+  it('leaves an empty list column cell blank, as the table does (owner 2026-12-01, lab polish-1130 D12)', () => {
     const view = mount({
       presentation: 'list', scroll: 'page',
       anatomy: { ...anatomy, fields: [{ key: 'memory', title: 'Memory', minWidth: 64, priority: 1, align: 'end', listColumn: true,
@@ -4114,7 +4115,7 @@ describe('render scope', () => {
     try {
       view.measure(1200);
       expect(view.query('row:a:column:memory')?.textContent).toBe('64 MB');
-      expect(view.query('row:b:column:memory')?.textContent).toBe('—');
+      expect(view.query('row:b:column:memory')?.textContent).toBe('');
     } finally { view.unmount(); }
   });
   it('leaves a control list column empty on a row without the control (a missing step is not a missing value)', () => {
@@ -4428,15 +4429,20 @@ describe('group headings', () => {
     }
   });
 
-  it("stands a row's glyph as far in from the row's edge as down from its top (owner 2026-11-11)", async () => {
-    // Triage tasks: the status dot sat 20 in but 11 down. One inset: the row's top padding plus its 1 pt ring.
+  it("stands a row's glyph on the column's text edge inside its gutter fill, table and list alike (owner 2026-12-01)", async () => {
+    // Lab polish-1130 D12/D16: the fill on the gutter (8), the glyph on the text edge (20), so 12 inside the fill. The
+    // row's 1 pt press ring is part of that inset. Supersedes 11-11 "as far in as down".
     const view = mount({ presentation: 'table' });
     view.measure(1440);
+    const glyphEdge = () => {
+      const glyphText = [...view.query('row:a:cell')!.querySelectorAll<HTMLElement>('*')]
+        .find((node) => node.children.length === 0 && node.textContent === '•')!;
+      return px(glyphText.parentElement!.parentElement!.style.paddingLeft) + 1;
+    };
+    const textEdge = HAPPIER_COLLECTION_LIST_METRICS.contentInset - HAPPIER_COLLECTION_LIST_METRICS.rowInset;
+    expect(glyphEdge()).toBe(textEdge);
     await view.setOpen('c');
-    const glyphText = [...view.query('row:a:cell')!.querySelectorAll<HTMLElement>('*')]
-      .find((node) => node.children.length === 0 && node.textContent === '•')!;
-    const rowContent = glyphText.parentElement!.parentElement!;
-    expect(px(rowContent.style.paddingLeft)).toBe(px(rowContent.style.paddingTop));
+    expect(glyphEdge()).toBe(textEdge);
     view.unmount();
   });
 });
@@ -4447,7 +4453,8 @@ describe('row hairlines', () => {
   const hasHairline = (cell: HTMLElement) => cell.querySelector('[data-testid="happier-list-row-rule"]') !== null
     || [...cell.querySelectorAll<HTMLElement>('*')].some((node) =>
       node.style.position === 'absolute' && node.style.bottom === '0px' && (node.style.left !== '' || node.style.insetInlineStart !== '')
-      && node.style.right === '0px' && Number.parseFloat(node.style.height || '9') <= 1 && node.children.length === 0);
+      && (node.style.right !== '' || node.style.insetInlineEnd !== '') && Number.parseFloat(node.style.height || '9') <= 1
+      && node.children.length === 0);
   const ruled = (view: ReturnType<typeof mount>) =>
     Object.fromEntries(entries.map((entry) => [entry.id, hasHairline(view.query(`row:${entry.id}:cell`)!)]));
 
@@ -4459,12 +4466,12 @@ describe('row hairlines', () => {
     expect(ruled(view)).toEqual({ a: true, b: false, c: true });
     await view.setOpen('b');
     view.measure(1440);
-    // b is open: its own foot and the row above it both stop drawing the line between them. Beside the detail the rows
-    // are a list, whose rule stands only between rows (owner 2026-11-15), so the list's last row draws none.
+    // Beside the detail the rows are a list, which parts its rows by space alone, as the sidebar does (owner
+    // 2026-12-01, lab polish-1130 D20: no rules between rows).
     expect(ruled(view)).toEqual({ a: false, b: false, c: false });
     await view.setOpen('c');
     view.measure(1440);
-    expect(ruled(view)).toEqual({ a: true, b: false, c: false });
+    expect(ruled(view)).toEqual({ a: false, b: false, c: false });
     view.unmount();
   });
 
@@ -4762,7 +4769,8 @@ describe('the table sheet', () => {
       view.measure(1440);
       const footOf = (key: string) => [...view.query(`row:${key}`)!.closest('[role="row"]')!.querySelectorAll<HTMLElement>('*')]
         .some((node) => node.style.position === 'absolute' && node.style.bottom === '0px' && Number.parseFloat(node.style.insetInlineStart || node.style.left) > 0
-          && node.style.right === '0px' && Number.parseFloat(node.style.height || '9') <= 1 && node.children.length === 0);
+          && (node.style.right !== '' || node.style.insetInlineEnd !== '') && Number.parseFloat(node.style.height || '9') <= 1
+          && node.children.length === 0);
       expect(footOf('a')).toBe(true);
       expect(footOf('c')).toBe(true);
     } finally {
@@ -5181,9 +5189,9 @@ describe('a phone-width page in a pane host', () => {
     const view = mount({ pane });
     view.measure(1440);
     expect(headerTitles(view.container)).toContain('Where');
-    // 360 still clears the list minimum, but a table there is a title column alone: the list keeps what the
+    // 350 still clears the list minimum, but a table there is a title column alone: the list keeps what the
     // other columns said (where, why, age) on its second line instead (COLLECTION.md "Phones").
-    view.measure(360);
+    view.measure(350);
     expect(headerTitles(view.container)).toEqual([]);
     expect(view.query('row:a:peek')).toBeNull();
     expect(view.query('row:a')?.textContent).toContain('Review requested');
@@ -6706,9 +6714,9 @@ describe('grid', () => {
     expect(rows.length).toBeGreaterThan(3);
     // One exact row height, the table's (a plain list placeholder draws four two-line rows).
     expect(new Set(rows.map((row) => row.style.height)).size).toBe(1);
-    // The placeholder stands on the rows' own leading inset (as far in as a row's glyph is down), so nothing
-    // shifts when the real rows land.
-    expect(rows[0]!.style.paddingLeft).toBe('11px');
+    // The placeholder stands on the rows' own leading inset (the column's text edge inside the gutter fill), so
+    // nothing shifts when the real rows land.
+    expect(rows[0]!.style.paddingLeft).toBe(`${HAPPIER_COLLECTION_LIST_METRICS.contentInset - HAPPIER_COLLECTION_LIST_METRICS.rowInset}px`);
     expect(mount.container.querySelector('[aria-busy="true"]')).not.toBeNull();
     mount.unmount();
   });
@@ -7731,13 +7739,12 @@ describe('state placement in the rows region', () => {
 });
 
 describe('an empty table cell', () => {
-  it('says "—" rather than leaving a blank that reads as a column that failed to load', () => {
+  it('stays blank: a column of dashes reads as data (owner 2026-12-01, lab polish-1130 D12)', () => {
     const view = mount({});
     view.measure(1440);
-    const withReason = view.query('row:a')!;
-    const withoutReason = view.query('row:c')!;
-    expect(withReason.textContent).not.toContain('—');
-    expect(withoutReason.textContent).toContain('—');
+    expect(view.query('row:a')!.textContent).toContain('Review requested');
+    expect(view.query('row:c')!.textContent).not.toContain('Review requested');
+    expect(view.query('row:c')!.textContent).not.toContain('—');
     view.unmount();
   });
 });

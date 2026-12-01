@@ -360,7 +360,6 @@ const sectionHeadingStackStyle: ViewStyle = { minWidth: 0 };
 const sectionHeadingStackedActionStyle: ViewStyle = { flexShrink: 0 };
 // The page section description's step below its title (PageSection's default text).
 const sectionDescriptionBelowStyle: HappierPortableStyle = { marginTop: 2 };
-const sectionHeadingTrailingStyle: HappierPortableStyle = { marginLeft: 'auto', textAlign: 'right' };
 
 const itemStyle: ViewStyle = {
   width: '100%',
@@ -449,9 +448,8 @@ export function HappierListSection({
     : undefined;
   // The visible heading: the title, its count and what its rows share. Only the title is the group's name.
   const hasAction = action !== undefined && action !== null && action !== false;
-  // A dense band's end holds its one trailing fact: its action when it has one ("Left behind 3 · …" then "Clean
-  // up"), otherwise what its rows share ("Needs you 5 … You act next", lab `.grp`).
-  const trailingDescription = (titleRole === 'micro' || titleRole === 'group') && !hasAction;
+  // What a group's rows share follows its count ("Needs you 2 · You act next"); only its action stands at the band's
+  // end (owner 2026-12-01, lab polish-1130 D12).
   // A page section's description is its own line under the title, as every page section's is (PageSection).
   const descriptionBelow = titleRole === 'section' && description !== undefined;
   const pageDescriptionStyle = theme && descriptionBelow
@@ -509,8 +507,8 @@ export function HappierListSection({
           <HappierText accessible={false} tabularNumbers style={quietStyle}>{String(count)}</HappierText>
         )}
         {description === undefined ? null : (
-          <HappierText accessible={false} numberOfLines={1} style={[quietStyle, sectionHeadingDescriptionStyle, trailingDescription ? sectionHeadingTrailingStyle : null]}>
-            {count === undefined || trailingDescription ? description : `· ${description}`}
+          <HappierText accessible={false} numberOfLines={1} style={[quietStyle, sectionHeadingDescriptionStyle]}>
+            {count === undefined ? description : `· ${description}`}
           </HappierText>
         )}
         {hasAction ? <View style={sectionHeadingActionStyle}>{action}</View> : null}
@@ -906,7 +904,9 @@ export function HappierListItem({
   // touch targets are hit areas, not drawn sizes).
   const rowHeight = pageCatalogRow ? HAPPIER_COLLECTION_LIST_METRICS.catalogRow.minHeight
     : navigationRow ? (catalogRow ? HAPPIER_COLLECTION_LIST_METRICS.describedRowMinHeight : HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight)
-    : pageSection && pageRowMetrics ? pageRowMetrics.minHeightPx : requestedRowHeight;
+    : pageSection && pageRowMetrics ? pageRowMetrics.minHeightPx
+    // A Collection plans each row's exact height from the shared row pitches; a density floor would grow it past them.
+    : collectionRow ? 0 : requestedRowHeight;
 
   const renderSemanticContent = (isBusy: boolean, includeAccessory: boolean) => {
     if (!resolvedTheme) return customContent;
@@ -1401,7 +1401,7 @@ export function HappierListItem({
               style={{
                 position: 'absolute',
                 ...(collectionItem?.ruleStartPx === undefined ? { left: 0 } : { start: collectionItem.ruleStartPx }),
-                right: 0, bottom: 0, height: happierPageRowDividerWidth(),
+                end: collectionItem?.ruleEndPx ?? 0, bottom: 0, height: happierPageRowDividerWidth(),
                 backgroundColor: collectionPalette(resolvedTheme, navigationPalette).rowDivider,
               }}
             />

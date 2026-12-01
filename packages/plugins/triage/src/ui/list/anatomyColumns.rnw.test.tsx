@@ -105,7 +105,9 @@ describe('PRs & Issues table columns', () => {
       });
     });
     mounted.push(fixture);
-    for (const label of ['Mara', 'Nobody', '—']) await expect(fixture.getByText(label)).resolves.toBeDefined();
+    for (const label of ['Mara', 'Nobody']) await expect(fixture.getByText(label)).resolves.toBeDefined();
+    // An owner the read could not say leaves the cell blank, never a dash (owner 2026-12-01, lab polish-1130 D12).
+    await expect(fixture.queryByText('—')).resolves.toBeUndefined();
     await expect(fixture.queryByText('A different author')).resolves.toBeUndefined();
     // A person is drawn with their mark (lab `tasks-everyone`); nobody, or an unknown owner, has none.
     await expect(fixture.getByRole('image', { name: 'Mara' })).resolves.toBeDefined();

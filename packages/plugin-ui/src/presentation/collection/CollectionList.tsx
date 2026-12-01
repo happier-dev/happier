@@ -465,6 +465,8 @@ export type HappierCollectionTableRowFacts = Readonly<{
   /** The row's trailing value and overflow share this edge. */
   trailingInsetPx?: number;
   ruleStartPx?: number;
+  /** Where the row's hairline ends, from the row's end edge (0 when omitted). */
+  ruleEndPx?: number;
   hairline: boolean;
   /**
    * A catalog row in the list beside a detail (lab m:mcp): no hairline; its hover and selection fill sits

@@ -50,9 +50,10 @@ import type { HappierTypeRole, HappierUiTheme, HappierUiTypography } from '../en
 import { useOptionalPluginUiPresentationHost, type PluginUiDetailAttentionFact, type PluginUiDetailTitlePresentation, type PluginUiMenuSelection } from '../presentationHost/context.js';
 import { PluginUiScrollActivityProvider } from '../presentationHost/scrollActivity.js';
 import { HappierCollectionDetailWidthContext, HappierCollectionLayoutContext, resolveHappierCollectionLayoutState } from '../presentation/collection/collectionLayout.js';
-import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_COLLECTION_LIST_TEXT, HappierCollectionRestingRowsContext, HappierCollectionRowActionsAtRestContext, HappierCollectionTableRowContext, resolveHappierCollectionRowRole, type HappierCollectionRowRole, type HappierCollectionRestingRows, HappierCollectionTreeRowContext, type HappierCollectionTableRowFacts, type HappierCollectionTreeRowFacts, HappierListRowFollowedContext, HappierListRowOpenContext, HappierListRowPrecedesSelectedContext, HappierListRowRule, resolveHappierCatalogDirectoryRowEdges, resolveHappierListRowRuleShown } from '../presentation/collection/CollectionList.js';
+import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_COLLECTION_LIST_TEXT, HappierCollectionRestingRowsContext, HappierCollectionRowActionsAtRestContext, HappierCollectionTableRowContext, resolveHappierCollectionRowRole, type HappierCollectionRowRole, type HappierCollectionRestingRows, HappierCollectionTreeRowContext, type HappierCollectionTableRowFacts, type HappierCollectionTreeRowFacts, HappierListRowOpenContext, HappierListRowPrecedesSelectedContext, HappierListRowRule, resolveHappierCatalogDirectoryRowEdges, resolveHappierListRowRuleShown } from '../presentation/collection/CollectionList.js';
 import { ListItemTrailingValue, useHappierListRowHovered } from '../presentation/collection/ListItemFrame.js';
-import { useHappierPrecisePointer } from '../presentation/interaction/precisePointer.js';
+import { HAPPIER_COLLECTION_ROW_METRICS } from '../presentation/collection/CollectionRowContent.js';
+import { resolveHappierTypeScale } from '../presentation/text/typeScale.js';
 import {
   HAPPIER_COLLECTION_INSTANT_MOTION,
   HAPPIER_INSTANT_DISCLOSURE_MOTION,
@@ -784,19 +785,22 @@ type CollectionCell<Item> =
 /** Table geometry, at normal text size. */
 const TABLE = Object.freeze({
   /**
-   * A row's leading inset: its glyph stands as far in from the row's edge as down from its top (`paddingY` plus the
-   * row's 1 pt ring), so a two-line row's status dot is not pushed off its corner (owner 2026-11-11).
+   * A row's leading inset: the row's own padding inside its fill, so with the fill on the column's gutter its glyph,
+   * the group headings and the first header label stand on the column's text edge (owner 2026-12-01, lab polish-1130
+   * D12/D16: fill 8, text 20).
    */
-  insetStart: 11,
+  insetStart: HAPPIER_COLLECTION_LIST_METRICS.contentInset - HAPPIER_COLLECTION_LIST_METRICS.rowInset,
   /** Where a row's trailing facts and the table's foot end, from the list's end edge. */
   insetTrailing: 20,
-  insetEnd: 8,
-  glyphWidth: 34,
+  /** The row's trailing content ends as far inside its fill as it starts, so the fill bleeds evenly past both ends. */
+  insetEnd: HAPPIER_COLLECTION_LIST_METRICS.contentInset - HAPPIER_COLLECTION_LIST_METRICS.rowInset,
+  /** The row's leading glyph box and its gap to the title: the column rows' own, so every list leads alike. */
+  glyphBox: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox,
+  glyphGap: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap,
   gap: 12,
   /** One nesting level, and the disclosure's own slot before the glyph: the shared disclosure box. */
   treeIndent: HAPPIER_DISCLOSURE_CHEVRON_METRICS.boxPx,
   titleMinWidth: 240,
-  paddingY: 10,
   headerHeight: 32,
   /** A second header line shares the bar's padding rather than adding a full line height. */
   headerSubtitleOverlap: 4,
@@ -898,7 +902,6 @@ type CollectionStage<Item> = Readonly<{
   ruledInsetPx: number | null;
   /** The resting list is ruled (`restingRows` `ruled`): its rows draw the hairline. */
   restingRuled: boolean;
-  railContentEdges: boolean;
   pageSections: boolean;
   /** A page of catalog rows laid out as a directory: one row anatomy at every column count (a resize never remounts). */
   catalogDirectory: boolean;
@@ -932,6 +935,17 @@ type RowMetrics = Readonly<{
 const NO_TRACKS: HappierCollectionMotionTracks = Object.freeze({});
 /** The gap between a list row's lines. */
 const LIST_LINE_GAP = 4;
+/**
+ * The shared row pitches (`HAPPIER_COLLECTION_ROW_METRICS.height`) less the lines they hold at normal text size: a
+ * table row is the one-line pitch, a two-line list row (title, then its facts) the two-line pitch, and each grows
+ * only with the reader's text (lab polish-1130 "Round 2 · rhythm": 32 and 52; UI refinements 2026-12-01 21:55Z).
+ * Both include the row press target's 1 pt border, top and bottom.
+ */
+const TABLE_ROW_AIR = HAPPIER_COLLECTION_ROW_METRICS.height.compact - resolveHappierTypeScale('label', Platform.OS).lineHeight;
+const LIST_ROW_AIR = HAPPIER_COLLECTION_ROW_METRICS.height.comfortable - resolveHappierTypeScale('label', Platform.OS).lineHeight
+  - LIST_LINE_GAP - resolveHappierTypeScale('meta', Platform.OS).lineHeight;
+/** The two-line list row's air above and below its lines, inside its 1 pt press border. */
+const LIST_ROW_PADDING_Y = (LIST_ROW_AIR - 2) / 2;
 /** Air above and below a single-line list row's title, before the tight item floor (36) applies. */
 const LIST_SINGLE_LINE_PADDING_Y = 6;
 const CATALOG_ROW = HAPPIER_COLLECTION_LIST_METRICS.catalogRow;
@@ -962,7 +976,7 @@ const RULED_ROW: HappierCollectionTableRowFacts = Object.freeze({ hairline: true
 /** A ruled group's last row with another group's band under it: the band parts them. */
 const RULED_ROW_BEFORE_BAND: HappierCollectionTableRowFacts = Object.freeze({ hairline: true, beforeBand: true });
 /** A table row's trailing age and overflow share its content edge. */
-const TABLE_ROW: HappierCollectionTableRowFacts = Object.freeze({ hairline: true, table: true, trailingInsetPx: TABLE.insetEnd + 1 });
+const TABLE_ROW: HappierCollectionTableRowFacts = Object.freeze({ hairline: true, table: true, trailingInsetPx: TABLE.insetEnd + 1, ruleEndPx: TABLE.insetEnd });
 const TABLE_ROW_BEFORE_BAND: HappierCollectionTableRowFacts = Object.freeze({ ...TABLE_ROW, beforeBand: true });
 const RESTING_LIST_ROW: HappierCollectionTableRowFacts = Object.freeze({ hairline: false });
 /** A list row beside the detail: its content draws the one list-row rule from its text column (owner 2026-11-15). */
@@ -1017,12 +1031,13 @@ function resolveRowMetrics(
   // The host's row anatomy: the row title role over the row meta role (`label` / `body`).
   const title = readCollectionLineHeight('label', theme, typography, textScale);
   const meta = readCollectionLineHeight('meta', theme, typography, textScale);
-  const label = readCollectionLineHeight('label', theme, typography, textScale);
+  // A group heading's line: the group heading step (`HAPPIER_COLLECTION_LIST_TEXT.groupHeading`, the body role).
+  const heading = readCollectionLineHeight('body', theme, typography, textScale);
   // A described anatomy's list row adds its description line (the row description role) between the two.
   const description = described ? readCollectionLineHeight('body', theme, typography, textScale) + LIST_LINE_GAP : 0;
   return {
     // One exact height per geometry and text-size bucket, never measured per row (COLLECTION.md §7).
-    tableRow: Math.max(40, title + 2 * TABLE.paddingY) + 2,
+    tableRow: title + TABLE_ROW_AIR,
     // A catalog row draws two lines (name, then status/description) and never a facts line: it keeps the catalog
     // floor and rhythm (HAPPIER_COLLECTION_LIST_METRICS.catalogRow) instead of reserving a third line.
     listRow: catalog
@@ -1030,8 +1045,9 @@ function resolveRowMetrics(
       : singleLine
         // The dense one-line row (lab `rw` C): the tight item floor it draws on, growing only with the reader's text.
         ? Math.max(HAPPIER_ITEM_DENSITY_ROW_HEIGHT.tight, title + 2 * LIST_SINGLE_LINE_PADDING_Y + 2)
-        : title + LIST_LINE_GAP + description + meta + (hasListDetail ? meta + LIST_LINE_GAP : 0) + 2 * TABLE.paddingY + 2,
-    groupHeader: label + 18,
+        : title + LIST_LINE_GAP + description + meta + (hasListDetail ? meta + LIST_LINE_GAP : 0) + LIST_ROW_AIR,
+    // A group heading: the shared section-heading rhythm above and below its label line (UISYS c4c068ea970).
+    groupHeader: HAPPIER_PAGE_METRICS.sectionHeadingGapAbovePx + heading + HAPPIER_PAGE_METRICS.sectionHeadingGapBelowPx,
     titleRole: 'label',
   };
 }
@@ -1162,9 +1178,12 @@ function fitColumns<Item>(
   return resolveHappierCollectionTableColumns({ columns: declared, availableWidth: available, gap: TABLE.gap });
 }
 
-/** A kind whose rows draw no glyph (`loadingGlyph: false`) reserves no glyph column in the table either. */
+/**
+ * A table row's width beside its columns: the glyph's box and gap before the title, and the cell gap before the
+ * row's trailing accessory cell. A kind whose rows draw no glyph (`loadingGlyph: false`) reserves no glyph column.
+ */
 function tableGlyphWidth(anatomy: Pick<CollectionAnatomy<unknown>, 'loadingGlyph'>): number {
-  return anatomy.loadingGlyph === false ? 0 : TABLE.glyphWidth + TABLE.gap;
+  return anatomy.loadingGlyph === false ? 0 : TABLE.glyphBox + TABLE.glyphGap + TABLE.gap;
 }
 
 /** The columns' full width in a row, insets and gaps included: a data grid wider than its room scrolls to it. */
@@ -1226,8 +1245,8 @@ function windowPartShrink(index: number, count: number): number {
 const COLLECTION_SKELETON_GEOMETRY = Object.freeze({
   insetStart: TABLE.insetStart,
   insetEnd: TABLE.insetEnd,
-  glyphColumn: TABLE.glyphWidth - TABLE.gap,
-  gap: TABLE.gap,
+  glyphColumn: TABLE.glyphBox,
+  gap: TABLE.glyphGap,
 });
 
 /**
@@ -1363,13 +1382,19 @@ const tableRowContentStyle: HappierPortableStyle = {
   paddingRight: TABLE.insetEnd,
   minWidth: 0,
 };
-const glyphStyle: HappierPortableStyle = { width: TABLE.glyphWidth - TABLE.gap, alignItems: 'flex-start', justifyContent: 'center' };
+/**
+ * The leading glyph box. The row's cells stand a column gap apart, but the title follows its glyph by the column rows'
+ * own glyph gap, so the box gives the difference back (lab polish-1130 D12: glyph box 20, gap 6).
+ */
+const glyphStyle: HappierPortableStyle = { width: TABLE.glyphBox, marginRight: TABLE.glyphGap - TABLE.gap, alignItems: 'flex-start', justifyContent: 'center' };
 /**
  * The catalog row anatomy core `Item` draws (`HAPPIER_COLLECTION_LIST_METRICS.catalogRow`): the mark centred in its
  * box, mark and text block centred on the row's floor (a title-only peer's one line too), the name free to wrap.
  */
 const catalogMarkStyle: HappierPortableStyle = { width: CATALOG_ROW.markBox, height: CATALOG_ROW.markBox, alignItems: 'center', justifyContent: 'center' };
 const catalogRowContentStyle: HappierPortableStyle = { alignItems: 'center' };
+/** Off a page, a catalog row keeps the catalog rhythm's air above and below its text block, not a list row's. */
+const catalogRowAirStyle: HappierPortableStyle = { paddingVertical: CATALOG_ROW.paddingVertical };
 /** A directory's mark leads its column, so whatever its width it starts on the section title's edge (owner A9). */
 const catalogDirectoryMarkStyle: HappierPortableStyle = { ...catalogMarkStyle, alignItems: 'flex-start' };
 const catalogTitleLineStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'baseline', gap: 8, minWidth: 0 };
@@ -1406,14 +1431,12 @@ const listRowContentStyle: HappierPortableStyle = {
   gap: TABLE.gap,
   paddingLeft: TABLE.insetStart - 1,
   paddingRight: TABLE.insetEnd,
-  paddingVertical: TABLE.paddingY,
+  paddingVertical: LIST_ROW_PADDING_Y,
   minWidth: 0,
 };
 /** The gap between a row's own control and its peek chevron when it carries both. */
 const ROW_ACCESSORY_GAP = 8;
 const lineStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: ROW_ACCESSORY_GAP, minWidth: 0 };
-// The row's press edge is one point inside the toolbar on both sides.
-const railRowContentStyle: HappierPortableStyle = { marginLeft: -1, marginRight: -1, paddingLeft: 0, paddingRight: 0 };
 /** A single-line list row: its one line centred on the row's planned height, the mark beside it. */
 const singleLineRowContentStyle: HappierPortableStyle = { paddingTop: 0, paddingBottom: 0, alignItems: 'center' };
 /** A page row whose second line is empty this time keeps the page row's padding and centres its name with its columns. */
@@ -1446,8 +1469,7 @@ const pageRowContentStyle: HappierPortableStyle = {
 };
 /** A record row that indexes entities (not a catalog row) keeps the page row's floor on the browse rhythm. */
 const pageBrowseRowStyle: HappierPortableStyle = { paddingVertical: HAPPIER_PAGE_METRICS.browseRowPaddingVerticalPx };
-const railGlyphStyle: HappierPortableStyle = { alignItems: 'flex-start' };
-const pageRowGlyphStyle: HappierPortableStyle = { width: HAPPIER_PAGE_METRICS.rowLeadingColumnPx, alignItems: 'center' };
+const pageRowGlyphStyle: HappierPortableStyle = { width: HAPPIER_PAGE_METRICS.rowLeadingColumnPx, marginRight: 0, alignItems: 'center' };
 const pageRowTrailingStyle: HappierPortableStyle = { paddingRight: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx - 1 };
 /** A title that may wrap keeps its age on its first line, like the lab's phone list. */
 const wrappedTitleLineStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'flex-start', gap: 8, minWidth: 0 };
@@ -1610,16 +1632,15 @@ function renderTableRowCells<Item>(
 }
 
 /**
- * An empty cell in an admitted column draws a quiet dash. The row's announcement already omits empty facts.
+ * An empty cell in an admitted column stays blank (owner 2026-12-01, lab polish-1130 D12): a column of dashes reads as
+ * data. The row's announcement already omits empty facts.
  */
 function TableCellValue({ value, tabular, textStyle }: Readonly<{
   value: ReactNode;
   tabular: boolean;
   textStyle?: HappierPortableStyle | undefined;
-}>): ReactElement {
-  if (isEmptySlot(value)) {
-    return <HappierText accessible={false} variant="meta" tone="muted" numberOfLines={1} style={textStyle ?? cellTextStyle}>—</HappierText>;
-  }
+}>): ReactElement | null {
+  if (isEmptySlot(value)) return null;
   return <SlotContent value={value} tabular={tabular} {...(textStyle === undefined ? {} : { textStyle })} />;
 }
 
@@ -1785,7 +1806,6 @@ function ListCells<Item>(props: Readonly<{
   pageSection: boolean;
   /** No accessory cell follows the row's content, so the content runs to the row's trailing edge. */
   ownsTrailingInset: boolean;
-  railContentEdges: boolean;
   /** The rows are travelling between table and list: they keep the planned exact height until they land. */
   travelling: boolean;
   /** The row's own accessory, recomposed under the title on a narrow resting row (`narrowRows`), else null. */
@@ -1794,8 +1814,6 @@ function ListCells<Item>(props: Readonly<{
   /** The `listColumn` fields drawn as the row's end columns (`CollectionStage.listColumns`). */
   listColumns: readonly CollectionField<Item>[];
   bylineLayout: CollectionBylineLayout;
-  /** The row draws the one list-row rule under it (every list row but a page sheet's, whose sheet divides its rows). */
-  rule: boolean;
   /**
    * A page sheet's row that another row of its sheet follows (the sheet's divided rows): its cells draw the same rule,
    * because only they know whether the row has a second line this time (DESIGN.md one list-row rule, owner 11-15/11-17).
@@ -1917,16 +1935,16 @@ function ListCells<Item>(props: Readonly<{
       page && props.ownsTrailingInset ? (pageRowInsetPx === HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx ? pageRowTrailingStyle
         : { paddingRight: pageRowInsetPx - 1 }) : null,
       catalog ? catalogRowContentStyle : null,
+      catalog && !page ? catalogRowAirStyle : null,
       catalog && !page && !props.wrapTitle ? catalogSideRowContentStyle : null,
       props.wrapTitle && !page ? (props.ruledInsetPx !== null
         ? ruledStyle
         : (props.ownsTrailingInset ? restingListTrailingStyle : restingListContentStyle)) : null,
       props.directory ? (props.ownsTrailingInset ? catalogDirectoryRowTrailingStyle : catalogDirectoryRowContentStyle) : null,
       singleLine ? singleLineRowContentStyle : null,
-      lineEmpty ? oneLinePageRowContentStyle : null,
-      props.railContentEdges ? railRowContentStyle : null]}>
+      lineEmpty ? oneLinePageRowContentStyle : null]}>
       {leadingControl === null ? null : (
-        <View pointerEvents={layer?.control} style={catalog ? (props.directory ? catalogDirectoryMarkStyle : catalogMarkStyle) : [glyphStyle, { justifyContent: 'flex-start' }, page || restingFlat ? pageRowGlyphStyle : null, props.railContentEdges ? railGlyphStyle : null]}>
+        <View pointerEvents={layer?.control} style={catalog ? (props.directory ? catalogDirectoryMarkStyle : catalogMarkStyle) : [glyphStyle, { justifyContent: 'flex-start' }, page || restingFlat ? pageRowGlyphStyle : null]}>
           {/* A control in the glyph's place wears the glyph's badge; a second leading column would push the title off its edge. */}
           {badge === null ? leadingControl : (
             <View style={glyphWithBadgeStyle}>
@@ -1937,7 +1955,7 @@ function ListCells<Item>(props: Readonly<{
         </View>
       )}
       {leadingControl !== null || (glyph === null && badge === null) ? null : (
-        <View pointerEvents={layer?.leaf} style={catalog ? (props.directory ? catalogDirectoryMarkStyle : catalogMarkStyle) : [glyphStyle, { justifyContent: 'flex-start' }, page || restingFlat ? pageRowGlyphStyle : null, props.railContentEdges ? railGlyphStyle : null]}>
+        <View pointerEvents={layer?.leaf} style={catalog ? (props.directory ? catalogDirectoryMarkStyle : catalogMarkStyle) : [glyphStyle, { justifyContent: 'flex-start' }, page || restingFlat ? pageRowGlyphStyle : null]}>
           {badge === null ? glyph : (
             <View style={glyphWithBadgeStyle}>
               {glyph}
@@ -2034,19 +2052,18 @@ function ListCells<Item>(props: Readonly<{
           {field.control === true ? field.render(item) : <TableCellValue value={field.render(item)} tabular textStyle={secondLine} />}
         </View>
       ))}
-      {/* A directory parts its rows by spacing alone (S10): a rule under the text column stopped short of the row's own
-          action and split one row into two pieces. */}
-      {(props.rule || props.divided) && !props.directory ? (
+      {/* A list's rows part by spacing alone, as the sidebar's do (owner 2026-12-01, lab polish-1130 D20: no rules between
+          rows); only a page sheet divides its rows. A directory parts its rows by spacing alone too (S10). */}
+      {props.divided && !props.directory ? (
         <CollectionListRowRule
-          {...(props.rule ? {} : { followed: true })}
           // The row's text column: its content inset, then its glyph column and gap when it leads with one.
           startPx={(page ? pageRowInsetPx - 1
             : props.wrapTitle ? (props.ruledInsetPx !== null ? ruledPaddingPx : HAPPIER_PAGE_METRICS.headingOpticalInsetPx - 1)
             : catalog ? CATALOG_SIDE_INSET - 1 - HAPPIER_COLLECTION_LIST_METRICS.rowInset
             : TABLE.insetStart - 1)
             + (leadingControl === null && glyph === null && badge === null ? 0
-              : (catalog ? CATALOG_ROW.markBox : page || restingFlat ? HAPPIER_PAGE_METRICS.rowLeadingColumnPx : TABLE.glyphWidth - TABLE.gap)
-                + (page || restingFlat ? HAPPIER_PAGE_METRICS.rowLeadingGapPx : TABLE.gap))}
+              : (catalog ? CATALOG_ROW.markBox : page || restingFlat ? HAPPIER_PAGE_METRICS.rowLeadingColumnPx : TABLE.glyphBox)
+                + (page || restingFlat ? HAPPIER_PAGE_METRICS.rowLeadingGapPx : catalog ? TABLE.gap : TABLE.glyphGap))}
           // A one-line list (nothing beneath the title), or a row with nothing beneath its name this time, parts its
           // rows by spacing alone.
           multiline={!singleLine && !lineEmpty}
@@ -2056,15 +2073,13 @@ function ListCells<Item>(props: Readonly<{
   );
 }
 
-/** A list row's rule, drawn while its list says another row follows and neither it nor the next row is filled. */
-function CollectionListRowRule(props: Readonly<{ startPx: number; multiline: boolean; followed?: boolean }>): ReactElement | null {
+/** A page sheet row's rule (its sheet says another row follows it), drawn while neither it nor the next row is filled. */
+function CollectionListRowRule(props: Readonly<{ startPx: number; multiline: boolean }>): ReactElement | null {
   // The list-row rule's ink every list and column row uses (the palette's `listRowRule`, else its `rowDivider`).
   const theme = useHappierUiTheme();
   const palette = useOptionalHappierUiPalette() ?? resolveHappierUiPalette(theme);
   const color = palette.listRowRule ?? palette.rowDivider;
-  const followedInList = useContext(HappierListRowFollowedContext);
-  // A page sheet says itself which of its rows another row follows.
-  const followed = props.followed ?? followedInList;
+  const followed = true;
   const selection = useContext(ListItemSelectionContext);
   const open = useContext(HappierListRowOpenContext);
   const precedesSelected = useContext(HappierListRowPrecedesSelectedContext);
@@ -2198,7 +2213,6 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
         listDetail={listDetail}
         AnimatedView={AnimatedView}
         wrapTitle={stage.wrapTitles}
-        railContentEdges={stage.railContentEdges}
         ruledInsetPx={stage.ruledInsetPx}
         pageSection={stage.pageSections}
         ownsTrailingInset={(stage.pageSections || stage.wrapTitles) && holdsNoCell}
@@ -2206,7 +2220,6 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
         beneath={beneath}
         listColumns={stage.listColumns}
         bylineLayout={stage.bylineLayout}
-        rule={stage.dividedKeys === null}
         divided={stage.dividedKeys?.has(itemKey) === true}
         directory={stage.directoryRow !== null}
       />
@@ -2379,10 +2392,10 @@ function CollectionPeek<Item>(props: Readonly<{ item: Item; itemKey: string }>):
 const ghostCellStyle: HappierPortableStyle = { height: 0, overflow: 'visible', zIndex: 0 };
 const peekHairlineStyle: HappierPortableStyle = { position: 'absolute', left: 0, right: 0, bottom: 0, height: 1 };
 const groupStatementStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center' };
-const groupStatementGlyphStyle: HappierPortableStyle = { width: TABLE.glyphWidth, alignItems: 'flex-start', justifyContent: 'center' };
+const groupStatementGlyphStyle: HappierPortableStyle = { width: TABLE.glyphBox + TABLE.glyphGap, alignItems: 'flex-start', justifyContent: 'center' };
 
 const peekStyle: HappierPortableStyle = {
-  paddingLeft: TABLE.insetStart + TABLE.glyphWidth,
+  paddingLeft: TABLE.insetStart + TABLE.glyphBox + TABLE.glyphGap,
   paddingRight: TABLE.insetTrailing,
   paddingTop: 4,
   paddingBottom: 14,
@@ -2595,7 +2608,6 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const reportAccessoryWidth = useCallback((width: number) => {
     setMeasuredAccessoryWidth((held) => (width > held ? width : held));
   }, []);
-  const precisePointer = useHappierPrecisePointer();
   const rowAccessoryWidth = measuredAccessoryWidth === 0 ? 0 : measuredAccessoryWidth + LIST_ACTION_INSET;
   // A nested table leads every row with the disclosure slot (an owner's depth); the list draws owners only.
   const tree = presentation === 'table' || presentation === 'list' ? model.tree : null;
@@ -2765,8 +2777,6 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const restingRows = useContext(HappierCollectionRestingRowsContext);
   const ruledInsetPx = wrapTitles && restingRows !== 'air' ? ruledRowInset(theme, restingRows) : null;
   const restingRuled = wrapTitles && restingRows === 'ruled';
-  const railContentEdges = precisePointer && rowGeometry === 'list' && !pageSections && !pageScroll
-    && rowRole !== 'catalogRow' && props.header != null && props.useRowActions !== undefined;
   const narrowRows = wrapTitles && isHappierPageRowNarrow(size?.width ?? null);
   // Standalone tables lie on the page. A section's sheet, if present, supplies the one outer frame.
   // Page-section lists still use their own sheet where the section anatomy calls for it.
@@ -3095,7 +3105,6 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     bylineLayout,
     ruledInsetPx,
     restingRuled,
-    railContentEdges,
     // A directory's rows are catalog rows on the page, not rows on a section's sheet.
     pageSections: pageSections && !catalogDirectory,
     catalogDirectory,
@@ -3104,14 +3113,15 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     reportAccessoryWidth,
     tableAccessorySlotPx: measuredAccessoryWidth,
     onColumnFocus: updateFocusedColumn,
-    tableRuleStartPx: TABLE.insetStart + tableGlyphWidth(anatomy) + treeLeadingWidth,
+    // The rows' inset hairline runs on their content, from the glyph edge (lab polish-1130 r2table).
+    tableRuleStartPx: TABLE.insetStart + treeLeadingWidth,
     useRowItem: props.useRowItem,
     collectionTestID: props.testID,
     expandable,
     dividedKeys,
     onPeekHeight,
     onPeekSettled,
-  }), [anatomy, rowRole, composition, dividedKeys, expandable, model.useExpanded, metrics, model.actions.toggleExpanded, treeStage, wrapTitles, narrowRows, listColumns, bylineLayout, ruledInsetPx, restingRuled, railContentEdges, pageSections, catalogDirectory, directoryRow, onPeekHeight, onPeekSettled, progress, props.testID, props.useRowActions, props.useRowItem, reportAccessoryWidth, measuredAccessoryWidth, updateFocusedColumn, rowGeometry, transition, treeLeadingWidth]);
+  }), [anatomy, rowRole, composition, dividedKeys, expandable, model.useExpanded, metrics, model.actions.toggleExpanded, treeStage, wrapTitles, narrowRows, listColumns, bylineLayout, ruledInsetPx, restingRuled, pageSections, catalogDirectory, directoryRow, onPeekHeight, onPeekSettled, progress, props.testID, props.useRowActions, props.useRowItem, reportAccessoryWidth, measuredAccessoryWidth, updateFocusedColumn, rowGeometry, transition, treeLeadingWidth]);
 
   // ---- the List engine's Collection facts ----
   const authorMultiple: NonNullable<CollectionProps<Item>['selection']>['multiple'] = props.selection?.multiple
@@ -3231,7 +3241,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       sectionHeaderStyle: {
         height: metrics.groupHeader,
         justifyContent: 'flex-end' as const,
-        paddingBottom: LIST_LINE_GAP,
+        paddingBottom: HAPPIER_PAGE_METRICS.sectionHeadingGapBelowPx,
         // On the page's text edge, with its rows' marks and trailing facts (`restingListContentStyle`); a ruled list
         // keeps its rows' own inset; a catalog side list stands on its rows' mark edge.
         paddingHorizontal: catalogSideList ? CATALOG_SIDE_INSET : ruledInsetPx ?? HAPPIER_PAGE_METRICS.headingOpticalInsetPx,
@@ -3244,8 +3254,9 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       sectionHeaderStyle: {
         height: metrics.groupHeader,
         justifyContent: 'flex-end' as const,
-        paddingBottom: LIST_LINE_GAP,
-        paddingLeft: rowGeometry === 'table' ? TABLE.insetStart + tableGlyphWidth(anatomy) - 1 : TABLE.insetStart,
+        paddingBottom: HAPPIER_PAGE_METRICS.sectionHeadingGapBelowPx,
+        // On the rows' glyph edge, the column's text edge, in the table and the list beside a detail alike (D12).
+        paddingLeft: TABLE.insetStart,
         paddingRight: TABLE.insetTrailing,
         ...(containingMaterial === undefined ? { backgroundColor: palette?.page ?? theme.colors.surface } : {}),
       },
@@ -3273,7 +3284,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         {header}
       </driver.AnimatedView>
     ),
-  }), [canPeek, catalogDirectory, catalogSideList, directoryColumns, directoryHeadingInsetPx, driver, expandable, metrics, model, multipleStore, navigationKeys, nestedTable, onTableCellKey, setBranchOpen, treeNodes, props.retainedRowKeys, pageScroll, wrapTitles, ruledInsetPx, railContentEdges, anatomy.loadingGlyph, pageWindows, pageGeometry, pageSections, sheetShown, pageSheetHeader, enclosingPageSheet, flatBrowseColors, flatBrowseSheet, containingMaterial, paintColor, palette, presentation, progress, props.groupAction, props.testID, scrollOffsetRef, singleChoice === undefined, tabStopKey, theme.colors.divider, theme.colors.elevatedSurface, theme.colors.surface, transition, view.scrollRequest, viewportScrollRequest, rowGeometry, props.useRowActions]);
+  }), [canPeek, catalogDirectory, catalogSideList, directoryColumns, directoryHeadingInsetPx, driver, expandable, metrics, model, multipleStore, navigationKeys, nestedTable, onTableCellKey, setBranchOpen, treeNodes, props.retainedRowKeys, pageScroll, wrapTitles, ruledInsetPx, anatomy.loadingGlyph, pageWindows, pageGeometry, pageSections, sheetShown, pageSheetHeader, enclosingPageSheet, flatBrowseColors, flatBrowseSheet, containingMaterial, paintColor, palette, presentation, progress, props.groupAction, props.testID, scrollOffsetRef, singleChoice === undefined, tabStopKey, theme.colors.divider, theme.colors.elevatedSurface, theme.colors.surface, transition, view.scrollRequest, viewportScrollRequest, rowGeometry, props.useRowActions]);
 
   // ---- Escape returns to the table from anywhere inside the Collection (web keyboard) ----
   const rootRef = useRef<View | null>(null);
@@ -3467,6 +3478,11 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     ? TABLE.headerHeight + readCollectionLineHeight('meta', theme, typography, accessibility.textScale) - TABLE.headerSubtitleOverlap
     : TABLE.headerHeight;
   const headerGlyph = anatomy.loadingGlyph === false ? null : <View style={glyphStyle} />;
+  // The table's first label stands on the rows' glyph edge, with the group headings (owner 2026-12-01 21:40Z): its cell
+  // takes the glyph's box and gap, so the columns after it keep their place over their cells.
+  const headerLead = anatomy.loadingGlyph === false ? 0 : TABLE.glyphBox + TABLE.glyphGap;
+  const headerColumns = headerLead === 0 ? columns : columns.map((column, index) => (
+    index !== 0 || column.flex === true ? column : { ...column, minWidth: column.minWidth + headerLead }));
   const resizeHandle = (column: ResolvedColumn<Item>) => {
     const sizing = column.sizing;
     if (sizing === undefined || tableColumnSizing === undefined) return null;
@@ -3500,11 +3516,11 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       <View
         // Titles are read from the rows' own names; only sort buttons are controls a reader reaches here.
         {...(sortableHeader || tableColumnSizing?.renderHandle !== undefined ? {} : { 'aria-hidden': true, accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' as const })}
-        style={[tableRowContentStyle, { height: headerHeight - 1, paddingRight: TABLE.insetEnd + rowAccessoryWidth + 1 }]}
+        // No press border here: the full inset puts the first label on the rows' glyph edge.
+        style={[tableRowContentStyle, { height: headerHeight - 1, paddingLeft: TABLE.insetStart, paddingRight: TABLE.insetEnd + rowAccessoryWidth + 1 }]}
       >
         {treeStage === null ? null : <View style={{ width: TABLE.treeIndent }} />}
-        {headerGlyph}
-        {columns.map((column) => (
+        {headerColumns.map((column) => (
           column.key === 'title' && namedOrderHeader && props.sort !== undefined ? (
             <CollectionOrderHeader
               key={column.key}
