@@ -17,6 +17,7 @@ import { TargetActionApprovalRequestV1Schema } from './targetActionApprovalReque
 import { listArtifactHeadersV1 } from '../artifacts/artifactListSelectionV1.js';
 import { deriveArtifactStoredKindV1 } from '../artifacts/artifactKindV1.js';
 import { getActionSpec } from '../actions/actionSpecs.js';
+import { executeApprovalObservationAction } from '../actions/executor/approvalObservation.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
 import { projectWorkflowDiscussionProducerV1 } from '../workflows/workflowDiscussionPublicationV1.js';
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
@@ -207,6 +208,32 @@ describe('approval Artifact header correspondence', () => {
     const result = await listApprovalArtifactsV1({ sessionId: 'session-1', limit: 10,
       readPage: async () => ({ items: rows }), read: async () => null });
     expect(result.items.map(item => item.artifactId)).toEqual(['selected']);
+  });
+
+  it('projects only admitted open requests in a mounted Session page', async () => {
+    const request = ApprovalRequestV2Schema.parse({ ...builtIn, status: 'open', decision: undefined,
+      origin: { kind: 'transcript_tool_call', sessionId: 'session-1', toolCallId: 'tool', toolName: 'action_execute',
+        toolInput: { privateValue: 'private projection fixture' } } });
+    const other = ApprovalRequestV2Schema.parse({ ...request, origin: undefined, createdBy: { surface: 'agent', sessionId: 'other' },
+      executionOriginV1: { ...request.executionOriginV1, sessionId: 'other' },
+      actionArgs: { sessionId: 'other', title: 'Other' } });
+    const items = [request, other].map((row, i) => ({
+      artifactId: `approval-${i}`, header: buildApprovalRequestArtifactHeaderV1(row), body: JSON.stringify(row), updatedAt: 2,
+    }));
+    const deps = { approvalsList: (query: Partial<Parameters<typeof listApprovalArtifactsV1>[0]>) =>
+      listApprovalArtifactsV1({ ...query, readPage: async () => ({ items }), read: async () => null }) };
+    const input = { status: 'open', includeRequests: true };
+    const result = await executeApprovalObservationAction({ actionId: 'approval.request.list', input, deps,
+      context: { surface: 'ui', externalActionTarget: { kind: 'session', sessionId: 'session-1' },
+        externalActionCredential: { accountId: 'account-1', principalId: 'embed', credentialId: 'credential',
+          grant: { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: ['session-1'], machines: [] } } } } });
+    expect(result).toMatchObject({ ok: true, result: { items: [
+      { artifactId: 'approval-0', request: { summary: 'Set title', origin: { kind: 'transcript_tool_call' } } },
+    ] } });
+    expect(JSON.stringify(result)).not.toContain('private projection fixture');
+    const account = await executeApprovalObservationAction({ actionId: 'approval.request.list', input, deps, context: { surface: 'ui' } });
+    expect(account).toMatchObject({ ok: true, result: { items: [{ artifactId: 'approval-0' }, { artifactId: 'approval-1' }] } });
+    expect(JSON.stringify(account)).not.toContain('"request":');
   });
 
   it('requires authoritative Session locality instead of the approval execution placement', async () => {

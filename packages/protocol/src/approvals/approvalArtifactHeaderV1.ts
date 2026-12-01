@@ -2,6 +2,7 @@ import { StoredApprovalRequestSchema, type ApprovalRequest } from './approvalReq
 import { APPROVAL_ARTIFACT_KINDS_V1, approvalArtifactSubjectIndexedKindV1 } from './approvalArtifactKindV1.js';
 import { ActionIdSchema, type ActionId } from '../actions/actionIds.js';
 import type { ApprovalQueueListItemV1, ApprovalQueueListResultV1 } from '../actions/executor/types.js';
+import type { ApprovalRequestPublicRead } from './approvalRequestPublicRead.js';
 import type { ArtifactListSelectionOptionsV1 } from '../artifacts/artifactListSelectionV1.js';
 import { DaemonLocalServiceLauncherStartRequestV1Schema, LocalServiceStartApprovalReviewV1Schema } from '../local/services/launcher/v1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
@@ -564,6 +565,7 @@ export async function listApprovalArtifactsV1(params: Readonly<{
   limit?: number | null;
   serverId?: string | null;
   sessionId?: string | null;
+  projectPublicRequest?: (request: ApprovalObservationRequestV1['request']) => ApprovalRequestPublicRead | undefined;
   /** Host-admitted credential scope, checked before hydration and against the authoritative body. */
   targetGrant?: ApiTokenGrantV1 | null;
   resolveSessionMachineId?: (sessionId: string) => Promise<string | null>;
@@ -661,7 +663,9 @@ export async function listApprovalArtifactsV1(params: Readonly<{
       const itemSessionId = typeof hydrated.header.sessionId === 'string' ? hydrated.header.sessionId.trim() : '';
       // The same list facts the UI reads from the header, here from the authoritative body.
       const listFacts = parsed.family === 'built_in' ? deriveApprovalArtifactListFactsV1(parsed.request) : {};
+      const publicRequest = params.projectPublicRequest?.(request);
       items.push({ artifactId: artifact.artifactId, status: request.status, actionId: actionId.data, summary: request.summary,
+        ...(publicRequest ? { request: publicRequest } : {}),
         ...(itemSessionId ? { sessionId: itemSessionId } : {}), ...(headerServerId ? { serverId: headerServerId } : {}),
         ...(listFacts.automationId ? { automationId: listFacts.automationId } : {}),
         ...(listFacts.discussionId ? { discussionId: listFacts.discussionId } : {}),

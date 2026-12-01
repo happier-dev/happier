@@ -31,6 +31,7 @@ export const PluginSurfaceApprovalRequestCreateInputSchema = lazyZodSchema(() =>
 
 export const ApprovalRequestListInputSchema = lazyZodSchema(() => z.looseObject({
   status: z.optional(ApprovalRequestV2StatusSchema),
+  includeRequests: z.optional(z.boolean()),
   actionId: z.optional(ActionIdSchema),
   workflowRunId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   cursor: z.optional(z.string().check(z.minLength(1))),

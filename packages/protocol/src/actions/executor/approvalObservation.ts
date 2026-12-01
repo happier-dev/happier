@@ -4,7 +4,7 @@ import { projectApprovalRequestForPublicRead } from '../actionApprovalPresentati
 import type { ActionExecuteResult } from '../actionExecutionResult.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { ApprovalRequestV2Schema, ApprovalRequestV2StatusSchema, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
-import { projectDeploymentApprovalReceiptV1 } from '../../approvals/approvalRequestPublicRead.js';
+import { ApprovalRequestPublicReadSchema, projectDeploymentApprovalReceiptV1 } from '../../approvals/approvalRequestPublicRead.js';
 import { canAuthorApprovalAutomaticConsentV1 } from './automaticApprovalContinuation.js';
 import { WorkspaceSyncRelationshipWriteActionInputV1Schema, WorkspaceSyncRelationshipCreationObservationV1Schema } from '../../sessions/control/handoff/workspaceSyncSchemas.js';
 import { isApprovalArtifactObservationGrantedV1, readApprovalArtifactObservationRequestV1,
@@ -66,6 +66,11 @@ export async function executeApprovalObservationAction(params: Readonly<{
       // V1 queue history keeps its incumbent profile-scoped selection.
       serverId: typeof input.workflowRunId === 'string' ? context.serverIdentityId?.trim() || serverId : serverId,
       ...(sessionId ? { sessionId } : {}),
+      ...(input.includeRequests === true && status.success && status.data === 'open' && sessionId && grant
+        ? { projectPublicRequest: request => {
+          const projected = ApprovalRequestPublicReadSchema.safeParse(projectApprovalRequestForPublicRead(request));
+          return projected.success ? projected.data : undefined;
+        } } : {}),
       ...(grant?.targets ? { targetGrant: grant, ...(resolveSessionMachineId ? { resolveSessionMachineId } : {}) } : {}),
     });
     return { ok: true, result: listed };

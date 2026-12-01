@@ -34,11 +34,12 @@ describe('embedded Session approval projection', () => {
         const requests: Array<{ actionId: string; target: unknown; input: unknown }> = [];
         const request: ServerFetch = async (path, init) => {
             const actionId = decodeURIComponent(path.slice('/v1/actions/'.length));
-            const body = JSON.parse(String(init?.body)) as { target?: unknown; input?: unknown };
+            const body = JSON.parse(String(init?.body)) as { target?: unknown; input?: { includeRequests?: boolean } };
             requests.push({ actionId, target: body.target, input: body.input });
             const result = actionId === 'approval.request.list'
                 ? { items: [{ artifactId: 'approval-1', status: 'open', actionId: 'action.invoke', summary: approval.summary,
-                    sessionId: 'session-1', serverId: 'https://home.test', updatedAtMs: 11 }], nextCursor: null,
+                    sessionId: 'session-1', serverId: 'https://home.test', updatedAtMs: 11,
+                    ...(body.input?.includeRequests ? { request: approval } : {}) }], nextCursor: null,
                     queryPlan: { kind: 'approval_artifact_header_scan', backingStore: 'ArtifactStore',
                         boundedBy: 'ArtifactStore source exhaustion', serverLimit: 100, hydratedTranscripts: false } }
                 : { artifactId: 'approval-1', request: approval, queryPlan: { kind: 'approval_artifact_id_lookup',
@@ -54,8 +55,7 @@ describe('embedded Session approval projection', () => {
         });
 
         expect(requests).toEqual([
-            { actionId: 'approval.request.list', target: { kind: 'session', sessionId: 'session-1' }, input: { status: 'open', limit: 100 } },
-            { actionId: 'approval.request.get', target: { kind: 'session', sessionId: 'session-1' }, input: { artifactId: 'approval-1' } },
+            { actionId: 'approval.request.list', target: { kind: 'session', sessionId: 'session-1' }, input: { status: 'open', limit: 100, includeRequests: true } },
         ]);
         expect(artifacts).toMatchObject([{ id: 'approval-1', title: approval.summary, sessions: ['session-1'],
             header: { kind: 'approval_request.v1', approvalStatus: 'open', actionId: 'action.invoke', sessionId: 'session-1' },
@@ -91,7 +91,7 @@ describe('embedded Session approval projection', () => {
             v: 1, actionId: decodeURIComponent(path.slice('/v1/actions/'.length)), execution: { ok: true, result:
                 path.endsWith('/approval.request.list')
                     ? { items: [{ artifactId: 'target-approval', status: 'open', actionId: 'action.invoke',
-                        summary: approval.summary, sessionId: 'session-1', updatedAtMs: 11 }], nextCursor: null,
+                        summary: approval.summary, sessionId: 'session-1', updatedAtMs: 11, request: approval }], nextCursor: null,
                         queryPlan: { kind: 'approval_artifact_header_scan', hydratedTranscripts: false } }
                     : { artifactId: 'target-approval', request: approval, queryPlan: { kind: 'approval_artifact_id_lookup',
                         backingStore: 'ArtifactStore', boundedBy: 'approval artifact id', hydratedTranscripts: false } } },

@@ -16,7 +16,7 @@ import type { DeploymentTransportActionIdV1, DeploymentActionInputV1, Deployment
   DeploymentTemplateInstantiateInputV1, DeploymentTemplateInstantiateResultV1,
   DeploymentDeployInputV1, DeploymentDeployActionInputV1, DeploymentRollbackInputV1, DeploymentRollbackActionInputV1, DeploymentPromoteInputV1, DeploymentPromoteActionInputV1 } from '../../deployments/deploymentActionsV1.js';
 import type { SessionFollowActionIdV1 } from '../../sessions/follow/actions.js';
-import type { ApprovalQueueListResultV1 } from '../../approvals/approvalRequestPublicRead.js';
+import type { ApprovalQueueListResultV1, ApprovalRequestPublicRead } from '../../approvals/approvalRequestPublicRead.js';
 import type { ApprovalRequestDecideInputSchema } from '../specs/approvals.js';
 import type { SessionPendingSendNowInputSchema } from '../specs/session/control.js';
 import type { SessionPendingNextOutput } from '../specs/session/pendingNext.js';
@@ -3137,6 +3137,7 @@ export type ActionExecutorDeps = Readonly<{
     serverId?: string | null;
     /** Exact Session scope for target-bound public approval observation. */
     sessionId?: string | null;
+    projectPublicRequest?: (request: ApprovalRequest | TargetActionApprovalRequestV1) => ApprovalRequestPublicRead | undefined;
     /** Host-admitted credential targets constrain both private index demand and body disclosure. */
     targetGrant?: ApiTokenGrantV1 | null;
     resolveSessionMachineId?: (sessionId: string) => Promise<string | null>;

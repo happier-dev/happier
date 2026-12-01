@@ -137,6 +137,7 @@ export type ApprovalRequestPublicRead = z.infer<typeof ApprovalRequestPublicRead
 
 export const ApprovalQueueListItemV1Schema = lazyZodSchema(() => z.strictObject({
   artifactId: z.string(),
+  request: z.optional(ApprovalRequestPublicReadSchema),
   status: ApprovalRequestV2StatusSchema,
   actionId: z.union([ActionIdSchema, z.literal(RETIRED_DEPLOYMENT_PUBLISH_ACTION_ID_V1)]),
   summary: z.string(),
