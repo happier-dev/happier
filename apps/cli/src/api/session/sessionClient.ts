@@ -44,7 +44,7 @@ import { readSessionAnswersWorkerQuestionsV1 } from '@happier-dev/protocol/promp
 import { resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { deriveKey } from '@/utils/deriveKey';
 import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionExecutionAuthorization';
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
     createSessionActionConfirmationAdapter,
     retireRecoveredSessionActionConfirmations,
@@ -1920,9 +1920,12 @@ export class ApiSessionClient extends EventEmitter {
                     return;
                 }
                 // A running sub-agent re-reports its public state on every transcript fact; the
-                // server relays each frame and the UI re-reads its Run roster. Send real changes
-                // only. The key carries the connection epoch, so a reconnect re-sends the next report.
-                const delivered = `${this.sessionConnectionEpoch}:${JSON.stringify(run)}`;
+                // server relays each frame and the UI re-reads its Run roster. Keep a compact
+                // witness after a Run finishes so identical late reports stay suppressed.
+                const snapshot = JSON.stringify(run);
+                const delivered = run.status === 'running'
+                    ? snapshot
+                    : createHash('sha256').update(snapshot).digest('hex');
                 if (this.deliveredExecutionRunUpdates.get(run.runId) === delivered) return;
                 this.deliveredExecutionRunUpdates.set(run.runId, delivered);
                 this.socket.emit('execution-run-updated', { sid: this.sessionId, run } as never);
@@ -2130,6 +2133,8 @@ export class ApiSessionClient extends EventEmitter {
             replayLatestSessionPresenceOnReconnect: () => this.transcriptApi.replayLatestPresence(),
             markConnected: () => {
                 this.sessionConnectionEpoch += 1;
+                // The next report on a new socket is a fresh delivery, including terminal Runs.
+                this.deliveredExecutionRunUpdates.clear();
                 // Relation pushes may have been missed while this Session socket was down.
                 this.notificationFactsHold?.invalidate('session');
                 const reason = this.hasConnectedOnce ? 'reconnect' : 'connect';
@@ -5264,6 +5269,7 @@ export class ApiSessionClient extends EventEmitter {
             await this.durableMutationOutbox.close();
             this.emit('local-closed');
         } finally {
+            this.deliveredExecutionRunUpdates.clear();
             closingSocket.off('disconnect', this.cancelDisconnectedCloseWrites);
         }
     }

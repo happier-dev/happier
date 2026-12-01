@@ -21,6 +21,7 @@ import { EphemeralUpdateSchema, normalizeActionsSettingsV1, type ExecutionRunPub
 import { projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
 import { SessionMetadataOwnerMigrationPatchV1Schema, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { randomUUID } from 'node:crypto';
+import { serialize } from 'node:v8';
 import axios from 'axios';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -38,6 +39,7 @@ const sessionSocketStubState = vi.hoisted(() => ({
   sessionSocketStub: null as any,
   userSocketStub: null as any,
   executionRunHandlerContext: null as any,
+  onSessionSocketConnected: null as (() => Promise<void> | void) | null,
   createExecutionRunRuntimeMock: vi.fn(),
   fetchSessionByIdCompatMock: vi.fn(),
   patchSessionMetadataEnvelopeTupleMock: vi.fn<typeof import('@/session/transport/http/sessionsHttp').patchSessionMetadataEnvelopeTuple>(),
@@ -92,6 +94,7 @@ vi.mock('@happier-dev/connection-supervisor', () => ({
   createManagedConnectionSupervisor: (params: { createTransport: () => unknown; onConnected?: () => Promise<void> | void }) => ({
     start: async () => {
       params.createTransport();
+      sessionSocketStubState.onSessionSocketConnected = params.onConnected ?? null;
       await params.onConnected?.();
     },
     stop: async () => {},
@@ -197,6 +200,7 @@ describe('ApiSessionClient execution-run backend wiring', () => {
     sessionSocketStubState.sessionSocketStub = createApiSessionSocketStub({ id: 'session-socket', connected: true });
     sessionSocketStubState.userSocketStub = createApiSessionSocketStub({ id: 'user-socket', connected: false });
     sessionSocketStubState.executionRunHandlerContext = null;
+    sessionSocketStubState.onSessionSocketConnected = null;
     sessionSocketStubState.createExecutionRunRuntimeMock.mockReset();
     sessionSocketStubState.fetchSessionByIdCompatMock.mockReset();
     sessionSocketStubState.patchSessionMetadataEnvelopeTupleMock.mockReset();
@@ -1226,26 +1230,50 @@ describe('ApiSessionClient execution-run backend wiring', () => {
     }
   });
 
-  it('sends an execution-run-updated frame only when the public Run state changes', async () => {
+  it('deduplicates running and terminal frames and retains only compact delivery facts', async () => {
     const client = createTestApiSessionClient(ApiSessionClient, 'tok', createPlainSessionFixture({ id: 's1', metadata: createTestMetadata({ path: '/tmp/project' }) }));
     const publish = sessionSocketStubState.executionRunHandlerContext.onExecutionRunPublicStateUpdated as
       (run: ExecutionRunPublicState) => void;
-    const run = (status: 'running' | 'succeeded') => projectExecutionRunPublicState({
-      runId: 'run-1', callId: 'call-1', sidechainId: 'side-1', sessionId: 's1', intent: 'agent',
+    const run = (index: number, status: 'running' | 'succeeded', finishedAtMs = 2) => projectExecutionRunPublicState({
+      runId: `run-${index}`, callId: `call-${index}`, sidechainId: `side-${index}`, sessionId: 's1', intent: 'agent',
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only',
       retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status,
-      startedAtMs: 1, ...(status === 'succeeded' ? { finishedAtMs: 2 } : {}),
+      startedAtMs: 1, ...(status === 'succeeded' ? { finishedAtMs } : {}),
     } as Parameters<typeof projectExecutionRunPublicState>[0]);
     try {
-      // A running sub-agent re-reports its unchanged public state on every transcript fact.
-      for (let index = 0; index < 4; index += 1) publish(run('running'));
-      publish(run('succeeded'));
+      const completedRuns = 512;
+      for (let index = 0; index < completedRuns; index += 1) {
+        for (let report = 0; report < 4; report += 1) publish(run(index, 'running'));
+        publish(run(index, 'succeeded'));
+        publish(run(index, 'succeeded'));
+      }
+      publish(run(0, 'succeeded'));
+      publish(run(0, 'succeeded', 3));
+      publish(run(0, 'succeeded', 3));
+
       const socket: ReturnType<typeof createApiSessionSocketStub> = sessionSocketStubState.sessionSocketStub;
       const frames = socket.emit.mock.calls.filter(([event]) => event === 'execution-run-updated');
-      expect(frames).toHaveLength(2);
+      expect(frames).toHaveLength(completedRuns * 2 + 1);
+      const delivered = client['deliveredExecutionRunUpdates'];
+      const retainedBytes = serialize(delivered).byteLength;
+      console.info(`NA-13 runs=${completedRuns} frames=${frames.length} retained serialized bytes=${retainedBytes}`);
+      expect(retainedBytes).toBeLessThanOrEqual(completedRuns * 80);
+
+      socket.disconnect();
+      publish(run(0, 'succeeded', 3));
+      expect(socket.emit.mock.calls.filter(([event]) => event === 'execution-run-updated')).toHaveLength(frames.length);
+      socket.connect();
+      const onConnected = sessionSocketStubState.onSessionSocketConnected;
+      if (!onConnected) throw new Error('Expected the Session socket connection handler');
+      await onConnected();
+      expect(delivered.size).toBe(0);
+      publish(run(0, 'succeeded', 3));
+      publish(run(0, 'succeeded', 3));
+      expect(socket.emit.mock.calls.filter(([event]) => event === 'execution-run-updated')).toHaveLength(frames.length + 1);
     } finally {
       await client.close();
     }
+    expect(client['deliveredExecutionRunUpdates'].size).toBe(0);
   });
 
   it('publishes a terminal zero after execution-run activity finishes', async () => {
