@@ -293,6 +293,14 @@ async function executeInAccountRuntime(params: Parameters<typeof executeAccountP
     && selectedAction.definition.execution !== null && 'target' in selectedAction.definition.execution
     && selectedAction.definition.execution.target === 'account')) return params.accountRuntime ? { matched: false } : { matched: true, result: { ok: false,
     errorCode: 'plugin_action_handler_missing', error: 'plugin_action_handler_missing' } };
+  if (params.context?.prepareContributedToolInput && parseQualifiedPluginActionId(params.actionId)) {
+    const definition = listRuntimeContributedActionDefinitions(registry, { id: params.actionId as QualifiedPluginActionId })[0];
+    if (!definition) return { matched: true, result: { ok: false, errorCode: 'action_disabled', error: 'Action is unavailable' } };
+    const { prepareContributedToolInput, ...context } = params.context;
+    const prepared = prepareContributedToolInput(definition);
+    if (!prepared.ok) return { matched: true, result: prepared };
+    params = { ...params, input: prepared.input, context };
+  }
   // This is an execution placement transfer. The answering App owns ordinary
   // Action admission, so a matching Agent request never executes here first.
   const execution = selectedAction?.definition.execution;

@@ -87,7 +87,7 @@ export function createSessionAccountActionExecutor(params: Readonly<{
       const needsContributedPlacement = actionId === 'action.invoke'
         ? !params.hasAccountAuthority || Boolean(path) : qualifiedAction !== null;
       if (!voiceRun && needsContributedPlacement) {
-        const invocation = qualifiedAction ? { action: qualifiedAction, input,
+        let invocation = qualifiedAction ? { action: qualifiedAction, input,
           ...(context?.expectedContributorOccurrenceId
             ? { expectedContributorOccurrenceId: context.expectedContributorOccurrenceId } : {}),
         } : input;
@@ -97,6 +97,16 @@ export function createSessionAccountActionExecutor(params: Readonly<{
           request => execute('action.spec.get', request, context, true));
         if (!actual) return await params.base.execute(actionId, input, context);
         if (!actual.ok) return actual.failure;
+        if (qualifiedAction && context?.prepareContributedToolInput) {
+          const { prepareContributedToolInput, ...boundContext } = context;
+          const prepared = prepareContributedToolInput(actual.definition);
+          if (!prepared.ok) return prepared;
+          input = prepared.input;
+          invocation = { action: qualifiedAction, input,
+            ...(boundContext.expectedContributorOccurrenceId
+              ? { expectedContributorOccurrenceId: boundContext.expectedContributorOccurrenceId } : {}) };
+          context = boundContext;
+        }
         // Client handlers continue through their bound UI delivery path.
         daemonContributedAction = actual.placement === 'account' || actual.placement === 'machine';
         if (daemonContributedAction) {

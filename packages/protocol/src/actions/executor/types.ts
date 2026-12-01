@@ -676,6 +676,9 @@ export type AdmittedClientActionContext = ActionExecutorContext & Readonly<{
 }>;
 
 export type ActionExecutorContext = Readonly<{
+  /** Host-local tool adaptation. The placement owner supplies its current declaration. */
+  prepareContributedToolInput?: (definition: Pick<import('../actionDefinitionV1.js').ActionDefinitionV1,
+    'id' | 'surfaces' | 'contextualDefaults'>) => Readonly<{ ok: true; input: unknown }> | ActionExecuteFailure;
   /** Host-admitted transcript mode of the originating Session, never supplied in Action input. */
   sourceSessionEncryptionMode?: 'plain' | 'e2ee' | 'unknown';
   /** Local projection of effects already dispatched by the requester-side Setup batch. */

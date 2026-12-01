@@ -122,7 +122,7 @@ export function createPluginActionExecutor(params: Readonly<{
     const surface: 'cli' | 'mcp' | 'agent' = context?.surface === 'mcp'
       ? 'mcp' : context?.surface === 'agent' ? 'agent' : 'cli';
     const contributedIdentity = parseQualifiedPluginActionId(actionId);
-    const request = {
+    let request = {
       actionId: contributedIdentity ? buildQualifiedPluginContributionKey(contributedIdentity) : actionId, input, surface,
       ...(context?.requiredContributedActionDangerLevel ? { requiredDangerLevel: context.requiredContributedActionDangerLevel } : {}),
       ...(startedBy ? { startedBy } : {}),
@@ -155,7 +155,9 @@ export function createPluginActionExecutor(params: Readonly<{
     // The placement owner already proved this exact declaration is a Machine
     // Action. A second descriptor Action would disclose the requester before
     // the intended invocation reaches Home's Manage admission.
-    if (local && 'accountSelectionUnavailable' in local && local.executionPlacement !== 'machine') {
+    const verifyFallbackPlacement = local && 'accountSelectionUnavailable' in local && local.executionPlacement !== 'machine';
+    const prepareToolInput = contributedIdentity ? context?.prepareContributedToolInput : undefined;
+    if (verifyFallbackPlacement || prepareToolInput) {
       const reference = readPluginActionExecutionReference(actionId, input);
       if (!reference) return unavailable;
       const id = formatQualifiedPluginActionId(reference);
@@ -173,11 +175,20 @@ export function createPluginActionExecutor(params: Readonly<{
       const parsed = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].safeParse(descriptor.result.result);
       if (!parsed.success || parsed.data.actionSpec.id !== id) return { matched: true as const,
         result: { ok: false as const, errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output' } };
-      if (parsed.data.actionSpec.executionPlacement !== 'machine'
+      if (verifyFallbackPlacement && parsed.data.actionSpec.executionPlacement !== 'machine'
           && !(parsed.data.actionSpec.executionPlacement === 'client'
             && (params.requestPluginActionExecution !== undefined || actionId === 'action.spec.get'))) return unavailable;
       if (actionId === 'action.spec.get') return descriptor;
       if (!params.requestPluginActionExecution) return { matched: false as const };
+      if (prepareToolInput) {
+        const prepared = prepareToolInput(parsed.data.actionSpec);
+        if (!prepared.ok) return { matched: true as const, result: prepared };
+        request = { ...request, input: prepared.input };
+        if (context) {
+          const { prepareContributedToolInput: _consumed, ...boundContext } = context;
+          context = boundContext;
+        }
+      }
       // The daemon's ordinary final owner rechecks its current declaration and
       // refuses Account placement immediately before any handler invocation.
     }

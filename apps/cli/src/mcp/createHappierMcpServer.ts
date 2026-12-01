@@ -948,6 +948,7 @@ function createHappierMcpToolRuntime(
   const initialRequiredDirectActionIds = readRequiredDirectActionIds(initialSessionWorkspace);
 
   const actionToolBridge = createActionToolExecutorBridge({
+    prepareContributedToolInputAtExecution: true,
     executor,
     resolveSessionListAccess: () => credentials ? 'led_subtree' : 'current_session',
     isActionEnabled,

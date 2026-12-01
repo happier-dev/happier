@@ -62,18 +62,21 @@ it.each([false, true])('executes the Account Action returned by Session tool sea
     }) : executor;
     try {
     for (const surface of ['agent', 'mcp'] as const) {
-      const bridge = createActionToolExecutorBridge({ surface, executor: sessionExecutor });
+      const execute = vi.fn(sessionExecutor.execute);
+      const bridge = createActionToolExecutorBridge({ surface, executor: { execute }, prepareContributedToolInputAtExecution: true });
       const search = await bridge.executeActionByToolName('action_spec_search', { query: `${pluginId}/actions/echo` }, 'catalog-session');
       expect(search, JSON.stringify(search)).toMatchObject({ ok: true, result: { actionSpecs: expect.arrayContaining([
         expect.objectContaining({ id: `${pluginId}/actions/echo` }),
       ]) } });
       if (!search.ok) throw new Error('Expected successful discovery');
       const { actionSpecs } = z.object({ actionSpecs: z.array(z.object({ id: z.string() })) }).parse(search.result);
+      execute.mockClear();
       const execution = await bridge.executeActionByToolName('action_execute', {
         actionId: actionSpecs.find(action => action.id === `${pluginId}/actions/echo`)!.id,
         input: { key: surface },
       }, 'catalog-session');
       expect(execution, JSON.stringify(execution)).toMatchObject({ ok: true, result: { key: surface, surface } });
+      expect(execute.mock.calls.map(([id]) => id)).toEqual([`${pluginId}/actions/echo`]);
     }
     } finally { await daemon?.close(); }
   } finally { restore(); await app.close(); await rm(home, { recursive: true, force: true }); }

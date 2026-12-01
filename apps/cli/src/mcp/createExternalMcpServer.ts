@@ -382,6 +382,7 @@ export function createExternalMcpServer(params: Readonly<{
   cacheMcpToolList(mcp);
 
   const actionToolBridge = createActionToolExecutorBridge({
+    prepareContributedToolInputAtExecution: true,
     executor,
     isActionEnabled,
     surface: toolSurface,

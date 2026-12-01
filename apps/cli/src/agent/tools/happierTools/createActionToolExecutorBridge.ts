@@ -1,6 +1,7 @@
 import {
   type ActionId,
   type ActionExecuteResult,
+  type ActionExecutorContext,
   type ActionsSettingsV1,
   type ApprovalRequestOriginV1,
   type ResolvedActionOption,
@@ -45,6 +46,7 @@ type ActionExecutorLike = Readonly<{
       expectedContributorOccurrenceId?: string;
       sessionListAccess?: 'current_session' | 'led_subtree';
       reviewCommentPrincipal?: ReviewCommentPrincipalHeaderV1;
+      prepareContributedToolInput?: ActionExecutorContext['prepareContributedToolInput'];
     }>,
     definition?: ActionDefinitionV1,
   ) => Promise<ActionExecutorResult>;
@@ -319,6 +321,8 @@ function validateContextualActionInput(actionId: string, actionInput: unknown): 
 }
 
 export function createActionToolExecutorBridge(params: Readonly<{
+  /** The executor consumes the private input binder at its contributed Action placement owner. */
+  prepareContributedToolInputAtExecution?: boolean;
   executor: ActionExecutorLike;
   isActionEnabled?: (id: ActionId) => boolean;
   surface?: import('./actionToolCatalog').HappierBuiltInToolSurface;
@@ -452,40 +456,53 @@ export function createActionToolExecutorBridge(params: Readonly<{
           sessionListAccess: defaultSessionId ? params.resolveSessionListAccess?.(defaultSessionId) : undefined,
           expectedContributorOccurrenceId: resolveExpectedContributorOccurrenceId({ actionId, pluginToolCatalog: params.pluginToolCatalog }),
         });
-        let definition: import('@happier-dev/protocol').ActionDefinitionV1 | null = null;
+        const authoredInput = argsRecord && Object.prototype.hasOwnProperty.call(argsRecord, 'input')
+          ? normalizeActionExecuteInput(argsRecord.input) : {};
         if (parseQualifiedPluginActionId(actionId)) {
+          const prepareContributedToolInput: NonNullable<ActionExecutorContext['prepareContributedToolInput']> = definition => {
+            if (definition.id !== actionId) {
+              return { ok: false, errorCode: 'action_disabled', error: 'Action is unavailable' };
+            }
+            const availability = resolveDiscoveredPluginActionAvailability({
+              actionId, surfaces: definition.surfaces, surface, actionsSettings: executorContext.actionsSettings,
+            });
+            if (!availability.available) {
+              return { ok: false, errorCode: 'action_disabled', error: 'Action is disabled', details: availability };
+            }
+            return { ok: true, input: bindContextualActionToolInput({
+              actionId, input: authoredInput, contextualDefaults: definition.contextualDefaults,
+              context: toolContext, registry: params.registry, pluginToolCatalog: params.pluginToolCatalog,
+            }) };
+          };
+          if (params.prepareContributedToolInputAtExecution) {
+            return normalizeActionToolResult(actionId, await params.executor.execute(actionId as ActionId, authoredInput, {
+              ...executorContext, prepareContributedToolInput,
+            }), authoredInput);
+          }
           const discovery = await params.executor.execute('action.spec.get', { id: actionId }, executorContext);
           if (!discovery.ok) return normalizeActionExecutorResult(discovery);
           const parsed = ActionDefinitionV1Schema.safeParse(isInputRecord(discovery.result) ? discovery.result.actionSpec : null);
-          if (!parsed.success || parsed.data.id !== actionId) {
-            return { ok: false, errorCode: 'action_disabled', error: 'Action is unavailable' };
-          }
-          definition = parsed.data;
+          if (!parsed.success) return { ok: false, errorCode: 'action_disabled', error: 'Action is unavailable' };
+          const prepared = prepareContributedToolInput(parsed.data);
+          if (!prepared.ok) return prepared;
+          return normalizeActionToolResult(actionId, await params.executor.execute(
+            actionId as ActionId, prepared.input, executorContext, parsed.data,
+          ), prepared.input);
         }
-        const availability = definition
-          ? resolveDiscoveredPluginActionAvailability({ actionId, surfaces: definition.surfaces, surface, actionsSettings: executorContext.actionsSettings })
-          : resolveAvailability(actionId, undefined, executorContext.actionsSettings);
+        const availability = resolveAvailability(actionId, undefined, executorContext.actionsSettings);
         if (!availability.available) {
           return { ok: false, errorCode: 'action_disabled', error: 'Action is disabled', details: availability };
         }
         const actionInput = bindContextualActionToolInput({
           actionId,
-          contextualDefaults: definition?.contextualDefaults,
-          input: argsRecord && Object.prototype.hasOwnProperty.call(argsRecord, 'input')
-            ? normalizeActionExecuteInput(argsRecord.input)
-            : {},
+          input: authoredInput,
           context: toolContext,
           registry: params.registry,
           pluginToolCatalog: params.pluginToolCatalog,
         });
         const contextualFailure = validateContextualActionInput(actionId, actionInput);
         if (contextualFailure) return contextualFailure;
-        return normalizeActionToolResult(actionId, await params.executor.execute(
-          actionId as ActionId,
-          actionInput,
-          executorContext,
-          ...(definition ? [definition] as const : [] as const),
-        ), actionInput);
+        return normalizeActionToolResult(actionId, await params.executor.execute(actionId as ActionId, actionInput, executorContext), actionInput);
       }
 
       const actionId = resolveActionToolNameToId(currentActionsSettings, defaultSessionWorkspace).get(toolName);
