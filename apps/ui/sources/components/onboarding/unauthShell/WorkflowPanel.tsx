@@ -311,8 +311,8 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
 
             {cornerDoor ? (
                 <View testID="unauth-shell-corner" style={styles.cornerDoor} pointerEvents="box-none">
-                    <WelcomeHomeDoor testID={cornerDoor.testID} label={cornerDoor.label} status={cornerDoor.status}
-                        align="end" chevron onPress={cornerDoor.onPress} onStatusAction={cornerDoor.onStatusAction} />
+                    <WelcomeHomeDoor testID={cornerDoor.testID} label={cornerDoor.label}
+                        align="end" chevron onPress={cornerDoor.onPress} />
                 </View>
             ) : null}
             <ShellCornerContext.Provider value={cornerSlot}>

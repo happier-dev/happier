@@ -16494,6 +16494,11 @@ settingsSession: {
     serverIncompatibleTitle: "サポートされていない Home",
     serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
       `${serverUrl} から想定外の応答が返されました。その Relay を更新するか、別の Relay を選んで続行してください。`,
+    homeUnreachableTitle: ({ home }: { home: string }) => `${home} に接続できません`,
+    homeIncompatibleTitle: ({ home }: { home: string }) => `${home} はサポートされていません`,
+    homeIncompatibleReason: "想定外の応答が返されました。その Home を更新してから、もう一度お試しください。",
+    chooseAnotherHome: "別の Home を選ぶ",
+    startDifferently: "ほかの方法で始める:",
 
     // Unified onboarding redesign — BrandPanel (left pane / mobile hero)
     // The first Welcome's headline: its first line's phrases (a lead and the words it continues) and its second line.

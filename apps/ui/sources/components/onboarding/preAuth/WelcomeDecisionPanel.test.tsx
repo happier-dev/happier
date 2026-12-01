@@ -291,20 +291,30 @@ function readyAccountServiceEntry(
     };
 }
 
+/** Every string drawn under a node, joined. */
+function textOf(node: { findAll: (predicate: (node: { type: unknown; props: Record<string, unknown> }) => boolean) => readonly { props: Record<string, unknown> }[] } | null | undefined): string {
+    if (!node) return '';
+    return node.findAll((candidate) => typeof candidate.props.children === 'string')
+        .map((candidate) => candidate.props.children as string).join(' ');
+}
+
 /** A door's promise: its subtitle line, or for a pill or a way on the ways row (no second line) its accessible hint. */
 function promiseOf(screen: { findByTestId: (id: string) => { props: Record<string, unknown> } | null | undefined }, testID: string): unknown {
     return screen.findByTestId(`${testID}-subtitle`)?.props.children ?? screen.findByTestId(testID)?.props.accessibilityHint;
 }
 
 describe('WelcomeDecisionPanel', () => {
-    // The default Home's notice explains in the column; a chosen Home's door says it under its address instead.
-    it.each(['incompatible', 'unavailable'] as const)('names the Home in the %s notice instead of its address', async (serverAvailability) => {
-        const { screenPromise } = renderPanel({ serverAvailability, requestedHomeTarget: undefined });
+    // A Home that can't be used leads the column by name (owner 2026-12-01): its label, else its address, never "This Home".
+    it.each([
+        ['unavailable', 'Home A', { homeLabel: 'Home A' }, () => t('welcome.homeUnreachableTitle', { home: 'Home A' })],
+        ['unavailable', 'its address', { homeLabel: undefined }, () => t('welcome.homeUnreachableTitle', { home: 'relay.example.test' })],
+        ['incompatible', 'its address', { homeLabel: undefined }, () => t('welcome.homeIncompatibleTitle', { home: 'relay.example.test' })],
+    ] as const)('names the %s default Home by %s', async (serverAvailability, _name, overrides, title) => {
+        const { screenPromise } = renderPanel({ serverAvailability, requestedHomeTarget: undefined, authenticationActions: [], showAuthActions: false, ...overrides });
         const screen = await screenPromise;
-        const copy = serverAvailability === 'incompatible'
-            ? t('welcome.serverIncompatibleBody', { serverUrl: 'Home A' })
-            : t('welcome.serverUnavailableBody', { serverUrl: 'Home A' });
-        expect(screen.getTextContent()).toContain(copy);
+        const blocked = screen.findByTestId('welcome-auth-blocked');
+        expect(textOf(blocked)).toContain(title());
+        expect(screen.getTextContent()).not.toContain(t('settingsAccount.thisHomeTitle'));
         await screen.unmount();
     });
     it('offers direct key recovery for the same verified Home mistaken for a sign-in service', async () => {
@@ -720,41 +730,77 @@ describe('WelcomeDecisionPanel', () => {
         expect(retryServerCheck).toHaveBeenCalledTimes(1);
     });
 
-    it('says a chosen Home is unreachable on that Home’s door, and names the one way in left', async () => {
+    it('leads with the unreachable chosen Home: Retry, Choose another Home, then the other ways in on one quiet line', async () => {
         const retryServerCheck = vi.fn();
-        const { callbacks, screenPromise } = renderPanel({
-            authenticationActions: [],
-            serverAvailability: 'unavailable',
-            showAuthActions: false,
-            retryServerCheck,
-        }, undefined, false);
-        const screen = await screenPromise;
+        const onCreatePersonalHome = vi.fn();
+        const onChangeRelay = vi.fn();
+        const onOpenRestore = vi.fn();
+        const screen = await renderScreen(
+            <WelcomeDecisionPanel
+                authEntryOptions={{ ...baseOptions, authenticationActions: [], serverAvailability: 'unavailable', showAuthActions: false, retryServerCheck }}
+                canScanQr={false}
+                canCreatePersonalHome
+                onCreatePersonalHome={onCreatePersonalHome}
+                onChangeRelay={onChangeRelay}
+                onOpenRestore={onOpenRestore}
+                onContinueWithHomeAuthentication={vi.fn()}
+            />,
+        );
 
-        // The fact sits with the Home it describes, not above the heading.
+        // The Home is the subject where the doors stand; nothing above the heading, nothing under the Home's address.
         expect(screen.findByTestId('welcome-notice-slot')).toBeNull();
-        const door = screen.findByTestId('welcome-home-door');
-        expect(door?.findAll(node => node.props.testID === 'welcome-auth-blocked').length).toBeGreaterThan(0);
-        expect(door?.findAll(node => node.props.testID === 'welcome-self-hosting').length).toBeGreaterThan(0);
+        expect(textOf(screen.findByTestId('welcome-auth-blocked'))).toContain(t('welcome.homeUnreachableTitle', { home: 'Home A' }));
+        const homeDoor = screen.findByTestId('welcome-home-door');
+        expect(homeDoor?.findAll(node => node.props.testID === 'welcome-auth-blocked')).toHaveLength(0);
+        expect(screen.findAllByTestId('welcome-create-personal-home-title')).toHaveLength(0);
+        expect(screen.findByTestId('step-or-divider')).toBeNull();
+
         await screen.pressByTestIdAsync('welcome-auth-blocked-retry');
         expect(retryServerCheck).toHaveBeenCalledTimes(1);
+        await screen.pressByTestIdAsync('welcome-choose-another-home');
+        expect(onChangeRelay).toHaveBeenCalledTimes(1);
 
-        // With no door above it, the one way in is named rather than drawn as a captionless mark under an "or".
-        expect(screen.findByTestId('step-or-divider')).toBeNull();
-        expect(screen.findByTestId('welcome-scan-existing-home-title')).toBeTruthy();
+        // The ways that don't need this Home: one line under it, in the order they had as doors.
+        const others = screen.findByTestId('welcome-start-differently');
+        expect(textOf(others)).toContain(t('welcome.startDifferently'));
+        expect(others?.findAll(node => node.props.testID === 'welcome-create-personal-home').length).toBeGreaterThan(0);
+        await screen.pressByTestIdAsync('welcome-create-personal-home');
+        expect(onCreatePersonalHome).toHaveBeenCalledTimes(1);
         await screen.pressByTestIdAsync('welcome-scan-existing-home');
-        expect(callbacks.onOpenRestore).toHaveBeenCalledTimes(1);
+        expect(onOpenRestore).toHaveBeenCalledTimes(1);
+        await screen.unmount();
     });
 
-    it('keeps an unreachable default Home’s notice in the column, where no door names that Home', async () => {
-        const { screenPromise } = renderPanel({
-            requestedHomeTarget: undefined,
-            authenticationActions: [],
-            serverAvailability: 'unavailable',
-            showAuthActions: false,
+    it('keeps the unreachable Home in place while its retry runs, and lets a newly chosen Home load', async () => {
+        const blocked = { ...baseOptions, authenticationActions: [], serverAvailability: 'unavailable' as const, showAuthActions: false };
+        const panel = (options: AuthEntryOptions) => (
+            <WelcomeDecisionPanel authEntryOptions={options} onChangeRelay={vi.fn()} onOpenRestore={vi.fn()} onContinueWithHomeAuthentication={vi.fn()} />
+        );
+        const screen = await renderScreen(panel(blocked));
+        await screen.update(panel({ ...blocked, serverAvailability: 'loading' }));
+        expect(screen.findByTestId('welcome-auth-blocked')).toBeTruthy();
+        expect(screen.findByTestId('welcome-auth-loading')).toBeNull();
+        expect(screen.findByTestId('welcome-auth-blocked-retry')?.props.accessibilityState).toMatchObject({ busy: true });
+
+        await screen.update(panel({ ...blocked, serverAvailability: 'loading', serverUrlForCopy: 'https://other.example.test' }));
+        expect(screen.findByTestId('welcome-auth-blocked')).toBeNull();
+        expect(screen.findByTestId('welcome-auth-loading')).toBeTruthy();
+        await screen.unmount();
+    });
+
+    it('says why a Home refuses sign-in in the same place, with only Choose another Home', async () => {
+        const refusal = { v: 1, state: 'denied', reason: 'entry_not_available', autoRedirect: null } as unknown as NonNullable<AuthEntryOptions['authEntryRefusal']>;
+        const { callbacks, screenPromise } = renderPanel({
+            authenticationActions: [], serverAvailability: 'unavailable', showAuthActions: false, authEntryRefusal: refusal,
         });
         const screen = await screenPromise;
-        const notice = screen.findByTestId('welcome-notice-slot');
-        expect(notice?.findAll(node => node.props.testID === 'welcome-auth-blocked').length).toBeGreaterThan(0);
+        const blocked = textOf(screen.findByTestId('welcome-auth-blocked'));
+        expect(blocked).toContain(t('welcome.homeSignInRefusedTitle'));
+        expect(blocked).toContain(t('identityAdministration.providerContactAdmin'));
+        expect(screen.findByTestId('welcome-auth-blocked-retry')).toBeNull();
+        await screen.pressByTestIdAsync('welcome-choose-another-home');
+        expect(callbacks.onChangeRelay).toHaveBeenCalledTimes(1);
+        await screen.unmount();
     });
 
     it('keeps Home actions usable and offers a retry notice when only the live auth-entry probe failed', async () => {

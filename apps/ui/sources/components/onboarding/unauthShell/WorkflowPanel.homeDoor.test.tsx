@@ -23,35 +23,15 @@ function HomeDoor(props: { door: ShellCornerDoor }) {
   return null;
 }
 
-it('says an unreachable Home under its address in the corner, with its retry', async () => {
+it('draws the Home door in the corner as its address alone, opening the Home choice', async () => {
   const onPress = vi.fn();
-  const onStatusAction = vi.fn();
   const screen = await renderScreen(
     <WorkflowPanel variant="desktop" isWelcomeStep transitionKey="welcome">
-      <HomeDoor
-        door={{
-          testID: 'welcome-self-hosting',
-          label: 'home.example.test',
-          onPress,
-          onStatusAction,
-          status: {
-            testID: 'welcome-auth-blocked',
-            kind: 'unavailable',
-            title: 'Can’t reach Home',
-            action: { testID: 'welcome-auth-blocked-retry', label: 'Retry' },
-          },
-        }}
-      />
+      <HomeDoor door={{ testID: 'welcome-self-hosting', label: 'home.example.test', onPress }} />
     </WorkflowPanel>,
   );
   const corner = screen.findByTestId('unauth-shell-corner');
-  expect(
-    corner?.findAll((node) => node.props.testID === 'welcome-auth-blocked')
-      .length,
-  ).toBeGreaterThan(0);
-
-  await screen.pressByTestIdAsync('welcome-auth-blocked-retry');
-  expect(onStatusAction).toHaveBeenCalledWith('welcome-auth-blocked-retry');
+  expect(corner?.findAll((node) => node.props.testID === 'welcome-self-hosting').length).toBeGreaterThan(0);
   await screen.pressByTestIdAsync('welcome-self-hosting');
   expect(onPress).toHaveBeenCalledTimes(1);
 });

@@ -19279,6 +19279,11 @@ const enWelcome = {
   serverIncompatibleTitle: 'Home not supported',
   serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
     `${serverUrl} returned an unexpected response. Update that Home or choose a different Home to continue.`,
+  homeUnreachableTitle: ({ home }: { home: string }) => `Can’t reach ${home}`,
+  homeIncompatibleTitle: ({ home }: { home: string }) => `${home} isn’t supported`,
+  homeIncompatibleReason: "It returned an unexpected response. Update that Home, then retry.",
+  chooseAnotherHome: "Choose another Home",
+  startDifferently: "Or start differently:",
 
   // Unified onboarding redesign — BrandPanel (left pane / mobile hero)
   // The first Welcome's headline: its first line's phrases (a lead and the words it continues) and its second line.

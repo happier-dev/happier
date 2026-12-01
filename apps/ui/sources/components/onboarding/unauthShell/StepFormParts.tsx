@@ -1,4 +1,4 @@
-import { HappierDivider } from '@happier-dev/plugin-ui/presentation';
+import { HappierDivider, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -111,12 +111,18 @@ export function StepQuietAction(props: Readonly<{ label: string; onPress: () => 
     );
 }
 
-/** Two or three quiet ways on as one centred line, a dot between them (lab direction A "Forgot password? · Create an account"). */
+/**
+ * Two or three quiet ways on as one centred line, a dot between them (lab direction A "Forgot password? · Create an
+ * account"), optionally led by the words that introduce them ("Or start differently:").
+ */
 export function StepQuietActions(props: Readonly<{
     actions: readonly Readonly<{ label: string; onPress: () => void; testID?: string; disabled?: boolean }>[];
+    lead?: string;
+    testID?: string;
 }>) {
     return (
-        <View style={styles.quietLine}>
+        <View testID={props.testID} style={styles.quietLine}>
+            {props.lead ? <Text style={styles.quietLead}>{props.lead}</Text> : null}
             {props.actions.map((action, index) => (
                 <React.Fragment key={action.testID ?? action.label}>
                     {index > 0 ? <Text style={styles.quietDot} accessibilityElementsHidden importantForAccessibility="no">·</Text> : null}
@@ -163,6 +169,12 @@ const styles = StyleSheet.create((theme) => ({
         justifyContent: 'center',
         alignItems: 'center',
         columnGap: theme.space.s8,
+    },
+    // The lead reads at the links' own size, in the sentence's weight, so the links stand out of it.
+    quietLead: {
+        ...Typography.default(),
+        ...happierPageTextMetrics('rowDescription'),
+        color: theme.colors.text.secondary,
     },
     quietDot: {
         ...Typography.variant('meta'),

@@ -156,9 +156,7 @@ describe('FirstOpenHost', () => {
         await screen.update(<Boot destinationMounted status="unavailable" />);
         await screen.update(<Boot destinationMounted status="unavailable" />);
         expect(updated()).toEqual([
-            expect.objectContaining({ notices: expect.arrayContaining([
-                expect.objectContaining({ kind: 'unavailable', testID: 'welcome-auth-blocked' }),
-            ]) }),
+            expect.objectContaining({ homeBlocked: expect.objectContaining({ title: expect.any(String) }) }),
         ]);
         await act(async () => deliver({ kind: 'settled', outcome: 'completed' }));
         await screen.update(<Boot destinationMounted status="loading" />);

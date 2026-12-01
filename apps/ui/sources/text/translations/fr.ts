@@ -16086,6 +16086,11 @@ settingsSession: {
     serverIncompatibleTitle: "Home non pris en charge",
     serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
       `${serverUrl} a renvoyé une réponse inattendue. Mets ce Relay à jour ou choisis-en un autre pour continuer.`,
+    homeUnreachableTitle: ({ home }: { home: string }) => `Impossible de joindre ${home}`,
+    homeIncompatibleTitle: ({ home }: { home: string }) => `${home} n’est pas pris en charge`,
+    homeIncompatibleReason: "Il a renvoyé une réponse inattendue. Mets ce Home à jour, puis réessaie.",
+    chooseAnotherHome: "Choisir un autre Home",
+    startDifferently: "Ou commence autrement :",
 
     // Unified onboarding redesign — BrandPanel (left pane / mobile hero)
     // The first Welcome's headline: its first line's phrases (a lead and the words it continues) and its second line.

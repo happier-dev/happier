@@ -16041,6 +16041,11 @@ settingsSession: {
     serverIncompatibleTitle: "Home nie jest obsługiwany",
     serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
       `${serverUrl}: nieoczekiwana odpowiedź. Zaktualizuj ten Relay lub wybierz inny Relay, aby kontynuować.`,
+    homeUnreachableTitle: ({ home }: { home: string }) => `Nie można połączyć się z ${home}`,
+    homeIncompatibleTitle: ({ home }: { home: string }) => `${home} nie jest obsługiwany`,
+    homeIncompatibleReason: "Zwrócono nieoczekiwaną odpowiedź. Zaktualizuj ten Home i spróbuj ponownie.",
+    chooseAnotherHome: "Wybierz inny Home",
+    startDifferently: "Albo zacznij inaczej:",
 
     // Unified onboarding redesign — BrandPanel (left pane / mobile hero)
     // The first Welcome's headline: its first line's phrases (a lead and the words it continues) and its second line.

@@ -10,7 +10,7 @@ import { runStepMove } from '@/components/ui/motion/stepMotion/StepMotionStage';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
-import { STEP_DOOR_WIDTH_PX, StepOrDivider } from '@/components/onboarding/unauthShell/StepFormParts';
+import { STEP_DOOR_WIDTH_PX, StepOrDivider, StepQuietActions } from '@/components/onboarding/unauthShell/StepFormParts';
 import { RelayRetentionDisclosure } from '@/components/onboarding/unauthShell/RelayRetentionDisclosure';
 import { ShellHeaderClearanceContext, ShellWelcomeOverflowContext, useShellCornerDoor, useShellCornerNote } from '@/components/onboarding/unauthShell/shellCorner';
 import { OrganizationPolicyInvalidHelp, OrganizationPolicyManagedLine } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
@@ -30,6 +30,7 @@ export type WelcomeEntryViewInteraction = Readonly<{
     onAction: (index: number) => Promise<void> | void;
     /** A notice's one way on (Try again, or the alternative choice), by its test id. */
     onNoticeAction: (testID: string) => void;
+    /** Opens the Home choice: the Home door, and Choose another Home when the Home can't be used. */
     onSelfHosting: () => void;
     onRetryRetention?: () => void;
     policySupportUrl?: string;
@@ -68,7 +69,6 @@ export const WelcomeEntryView = React.memo(function WelcomeEntryView({
     // A computer's shell takes the self-hosting door to its top-right corner; a phone keeps it under the column.
     const selfHostingInCorner = useShellCornerDoor(model.selfHosting ? {
         testID: model.selfHosting.display.testID, label: model.selfHosting.display.title, onPress: interaction?.onSelfHosting,
-        status: model.selfHosting.status, onStatusAction: interaction?.onNoticeAction,
     } : null);
     // The shell places the disclosure outside the main column.
     const retentionInCorner = useShellCornerNote(model.retention
@@ -141,7 +141,9 @@ export const WelcomeEntryView = React.memo(function WelcomeEntryView({
             <WelcomeActionList admission={interaction?.admission ?? inertAdmission}>
                 <View style={styles.actionStack}>
                     {!separateNotices ? notices : null}
-                    <View style={styles.ways}>
+                    {model.homeBlocked ? (
+                        <WelcomeHomeBlocked blocked={model.homeBlocked} interaction={interaction} actionIdAt={actionIdAt} />
+                    ) : <View style={styles.ways}>
                         <View testID="welcome-doors" style={styles.doors}>
                             {model.primaryDoorPending ? <PendingPrimaryDoor /> : null}
                             {model.doors.map(renderAction)}
@@ -162,7 +164,7 @@ export const WelcomeEntryView = React.memo(function WelcomeEntryView({
                                 )}
                             </View>
                         ) : null}
-                    </View>
+                    </View>}
                     {model.trust ? (
                         <View style={styles.trust}>
                             <Text testID="welcome-trust" style={styles.trustText}>{model.trust}</Text>
@@ -177,8 +179,7 @@ export const WelcomeEntryView = React.memo(function WelcomeEntryView({
                     {model.selfHosting && !selfHostingInCorner ? (
                         <View style={styles.selfHosting}>
                             <WelcomeHomeDoor testID={model.selfHosting.display.testID} label={model.selfHosting.display.title}
-                                status={model.selfHosting.status} align="center"
-                                onPress={interaction?.onSelfHosting} onStatusAction={noticeAction} />
+                                align="center" onPress={interaction?.onSelfHosting} />
                         </View>
                     ) : null}
                 </View>
@@ -187,6 +188,51 @@ export const WelcomeEntryView = React.memo(function WelcomeEntryView({
         </View>
     );
 });
+
+/**
+ * The Home this welcome is for can't be used (owner 2026-12-01): where the doors stand, the Home by name with its cause,
+ * then Retry (the one primary) and Choose another Home side by side, then the ways in that don't need this Home on one
+ * quiet line. The Home door above names the Home only, so the state is said once.
+ */
+function WelcomeHomeBlocked({ blocked, interaction, actionIdAt }: Readonly<{
+    blocked: NonNullable<WelcomeEntryViewModel['homeBlocked']>;
+    interaction?: WelcomeEntryViewInteraction;
+    actionIdAt: (index: number) => string;
+}>) {
+    const styles = stylesheet;
+    const { retry, chooseHome } = blocked;
+    const admission = interaction?.admission;
+    return (
+        <View style={styles.blocked}>
+            <View testID="welcome-auth-blocked" role="status" aria-live="polite" accessibilityLiveRegion="polite"
+                style={styles.blockedCopy}>
+                <Text style={styles.blockedTitle}>{blocked.title}</Text>
+                {blocked.reason ? <Text style={styles.blockedReason}>{blocked.reason}</Text> : null}
+            </View>
+            <View style={styles.blockedActions}>
+                {retry ? (
+                    <WelcomeActionCard testID="welcome-auth-blocked-retry" title={retry.label} presentation="pill" primary
+                        iconName="arrow-clockwise" busy={retry.busy} disabled={!interaction}
+                        onPress={interaction ? () => interaction.onNoticeAction('welcome-auth-blocked-retry') : noAction} />
+                ) : null}
+                {chooseHome ? (
+                    <WelcomeActionCard testID="welcome-choose-another-home" title={chooseHome.label} presentation="pill"
+                        primary={!retry} iconName="hard-drives" disabled={!interaction}
+                        onPress={interaction ? interaction.onSelfHosting : noAction} />
+                ) : null}
+            </View>
+            {blocked.others.length > 0 ? (
+                <StepQuietActions testID="welcome-start-differently" lead={blocked.othersLead}
+                    actions={blocked.others.map(({ index, display }) => ({
+                        testID: display.testID,
+                        label: display.title,
+                        disabled: !interaction || admission?.pendingActionId != null,
+                        onPress: () => { if (interaction) void interaction.admission.run(actionIdAt(index), () => interaction.onAction(index)); },
+                    }))} />
+            ) : null}
+        </View>
+    );
+}
 
 /** A disabled primary door holds the same box as the admitted action while the catalog is loading. */
 function PendingPrimaryDoor() {
@@ -352,6 +398,34 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     ways: {
         width: '100%',
+    },
+    blocked: {
+        width: '100%',
+        alignItems: 'center',
+        gap: theme.space.s16,
+    },
+    blockedCopy: {
+        alignItems: 'center',
+        gap: theme.space.s4,
+    },
+    blockedTitle: {
+        ...Typography.variant('heading'),
+        color: theme.colors.text.primary,
+        textAlign: 'center',
+        ...HAPPIER_BALANCED_TEXT_WRAP,
+    },
+    blockedReason: {
+        ...Typography.variant('body'),
+        color: theme.colors.text.secondary,
+        textAlign: 'center',
+        ...HAPPIER_BALANCED_TEXT_WRAP,
+    },
+    // Retry and Choose another Home side by side, sized by their words, centred on the column.
+    blockedActions: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        justifyContent: 'center',
+        gap: theme.space.s12,
     },
     doors: {
         gap: theme.space.s12,

@@ -9,7 +9,6 @@ import type { OrganizationPolicyManagedDisplay } from '@/components/organization
 import { t } from '@/text';
 
 import type { WelcomeAuthenticationMethod, WelcomeEntryModel } from './composeWelcomeEntryModel';
-import type { WelcomeHomeStatus } from './WelcomeActionCard';
 import { joinWelcomeHeadlinePhrase, readWelcomeHeadlineVisitOrder, translateWelcomeHeadline, type WelcomeHeadline } from './welcomeHeadlineModel';
 
 type Action = Readonly<{
@@ -61,8 +60,22 @@ export type WelcomeEntryViewModel = Readonly<{
     primaryDoorPending?: boolean;
     quietWays: readonly Readonly<{ index: number; display: Action }>[];
     notices: readonly Notice[];
-    /** The Home door; a chosen Home that can't be reached says so on it (`status`), not in `notices`. */
-    selfHosting?: Readonly<{ display: Action; status?: WelcomeHomeStatus }>;
+    /**
+     * The Home this welcome is for can't be used (owner 2026-12-01): it leads where the doors stand, by name, with its
+     * typed cause, Retry and Choose another Home. `doors` and `quietWays` are then empty and the ways in that don't
+     * need this Home are `others`, one quiet line under it.
+     */
+    homeBlocked?: Readonly<{
+        title: string;
+        reason?: string;
+        /** `busy`: the Home's owner is checking it again. */
+        retry?: Readonly<{ label: string; busy: boolean }>;
+        chooseHome?: Readonly<{ label: string }>;
+        othersLead: string;
+        others: readonly Readonly<{ index: number; display: Action }>[];
+    }>;
+    /** The Home door: the Home's address, or "Run your own Home"; it names the Home and opens the Home choice. */
+    selfHosting?: Readonly<{ display: Action }>;
 }>;
 
 function lastTimeSubtitle(execution: WelcomeAuthenticationMethod['execution'], provider: string): string {
@@ -165,11 +178,15 @@ export function projectWelcomeEntryViewModel(
         policy?: WelcomeEntryViewModel['policy'];
         /** A different sign-in service can be chosen (the way on when this one cannot sign in here). */
         canChooseService: boolean;
+        /** The Home's host and port, its name when it has no label. */
+        homeAddress?: string;
+        /** The Home's owner is checking again a Home it last could not use; `options` still carry that verdict. */
+        retrying?: boolean;
     }>,
 ): WelcomeEntryViewModel {
     const { options } = input;
     const retention = options.retentionDisclosure;
-    const home = options.homeLabel ?? t('settingsAccount.thisHomeTitle');
+    const home = options.homeLabel ?? input.homeAddress ?? t('settingsAccount.thisHomeTitle');
     const service = input.serviceName ?? t('welcome.yourSignInService');
     const returning = model.heading === 'returning';
     const status = model.showHomeStatus && input.hasHome ? options.serverAvailability : null;
@@ -181,8 +198,7 @@ export function projectWelcomeEntryViewModel(
         if (display) (row.emphasis === 'tertiary' ? quietWays : doors).push({ index, display });
     });
     const notices: Notice[] = [];
-    // A door that names the chosen Home carries that Home's reachability; the default door names no Home.
-    let homeStatus: WelcomeHomeStatus | undefined;
+    let homeBlocked: WelcomeEntryViewModel['homeBlocked'];
     const signupClosed = (status === 'ready' || status === 'legacy') && options.showAuthActions
         && options.authenticationActions && !options.authenticationActions.some(({ action }) => action.id === 'provision');
     if (signupClosed) {
@@ -204,12 +220,20 @@ export function projectWelcomeEntryViewModel(
     } else if (status === 'unavailable' || status === 'incompatible') {
         const incompatible = status === 'incompatible';
         const refusal = options.authEntryRefusal ? describeHomeAuthEntryRefusal(options.authEntryRefusal) : undefined;
-        if (!refusal && model.homeCorner?.kind === 'selected') homeStatus = {
-            testID: 'welcome-auth-blocked', kind: 'unavailable',
-            title: t(incompatible ? 'welcome.serverIncompatibleTitle' : 'welcome.serverUnavailableTitle'),
-            action: { testID: 'welcome-auth-blocked-retry', label: t('common.retry') },
-        };
-        else notices.push({
+        // One Home's own welcome (reached by address) keeps its notice: choosing another Home is the step before it.
+        if (!input.place) {
+            homeBlocked = {
+                title: refusal?.title ?? t(incompatible ? 'welcome.homeIncompatibleTitle' : 'welcome.homeUnreachableTitle', { home }),
+                reason: refusal ? refusal.reason : incompatible ? t('welcome.homeIncompatibleReason') : undefined,
+                retry: refusal ? undefined : { label: t('common.retry'), busy: input.retrying === true },
+                chooseHome: model.homeCorner ? { label: t('welcome.chooseAnotherHome') } : undefined,
+                othersLead: t('welcome.startDifferently'),
+                // Every other way in keeps the order it had as a door, now under the Home.
+                others: [...doors, ...quietWays].sort((a, b) => a.index - b.index),
+            };
+            doors.length = 0;
+            quietWays.length = 0;
+        } else notices.push({
             slot: 'home',
             testID: 'welcome-auth-blocked', kind: 'unavailable',
             title: refusal?.title ?? t(incompatible ? 'welcome.serverIncompatibleTitle' : 'welcome.serverUnavailableTitle'),
@@ -271,6 +295,7 @@ export function projectWelcomeEntryViewModel(
         ...(model.primaryDoorPending ? { primaryDoorPending: true } : {}),
         quietWays,
         notices,
+        ...(homeBlocked ? { homeBlocked } : {}),
         selfHosting: model.homeCorner ? {
             display: {
                 testID: 'welcome-self-hosting',
@@ -278,7 +303,6 @@ export function projectWelcomeEntryViewModel(
                 presentation: 'pill',
                 iconName: 'hard-drives',
             },
-            ...(homeStatus ? { status: homeStatus } : {}),
         } : undefined,
     };
 }

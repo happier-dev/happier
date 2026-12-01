@@ -191,8 +191,19 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
     const returningGreeting = useReturningGreeting({ besideLogin: model?.hasLoginDoor ?? false });
     const policyField = homePolicy.lock ? 'home' : servicePolicy.lock ? 'accountService' : 'personalHome';
     const policyLock = homePolicy.lock ?? servicePolicy.lock ?? getOrganizationPolicyFieldLock('personalHome');
+    // A Retry re-reads the Home it could not use; until that read settles the page keeps saying what it last knew
+    // about this Home, Retry busy, instead of flashing "Loading" and the doors between two identical verdicts.
+    const blockedVerdict = React.useRef<Readonly<{ home: string; options: AuthEntryOptions }> | null>(null);
+    if (options.serverAvailability === 'unavailable' || options.serverAvailability === 'incompatible') {
+        blockedVerdict.current = { home: options.serverUrlForCopy, options };
+    } else if (options.serverAvailability !== 'loading' || blockedVerdict.current?.home !== options.serverUrlForCopy) {
+        blockedVerdict.current = null;
+    }
+    const retrying = options.serverAvailability === 'loading' && blockedVerdict.current !== null;
     const viewModel = model ? projectWelcomeEntryViewModel(model, {
-        options,
+        options: retrying && blockedVerdict.current ? blockedVerdict.current.options : options,
+        retrying,
+        ...(hasHome ? { homeAddress: readHomeAddress(options.serverUrlForCopy) } : {}),
         showGreeting: !props.restoreWays && props.showGreeting !== false,
         terminalWaiting,
         returningGreeting,
@@ -260,3 +271,14 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
         policySupportUrl: policyLock?.supportUrl,
     }} />;
 });
+
+/** A Home's host and port, how it is named when it has no label ("127.0.0.1:19978"). */
+function readHomeAddress(serverUrl: string): string | undefined {
+    const canonical = canonicalizeServerUrl(serverUrl);
+    if (!canonical) return undefined;
+    try {
+        return new URL(canonical).host || undefined;
+    } catch {
+        return undefined;
+    }
+}

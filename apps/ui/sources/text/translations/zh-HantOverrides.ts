@@ -13294,6 +13294,11 @@ settingsSession: {
         serverIncompatibleTitle: '不支援的 Home',
         serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
             `${serverUrl} 回傳了意外的回應。請更新該 Relay 或選擇其他 Relay 以繼續。`,
+        homeUnreachableTitle: ({ home }: { home: string }) => `無法連線到 ${home}`,
+        homeIncompatibleTitle: ({ home }: { home: string }) => `不支援 ${home}`,
+        homeIncompatibleReason: "回傳了意外的回應。請更新該 Home 後重試。",
+        chooseAnotherHome: "選擇其他 Home",
+        startDifferently: "或換一種方式開始：",
 
         // Unified onboarding redesign — BrandPanel (left pane / mobile hero)
         // The first Welcome's headline: its first line's phrases (a lead and the words it continues) and its second line.

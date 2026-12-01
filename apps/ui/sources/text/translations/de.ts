@@ -16281,6 +16281,11 @@ settingsSession: {
         serverIncompatibleTitle: 'Home nicht unterstützt',
         serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
             `${serverUrl} hat unerwartet geantwortet. Aktualisiere dieses Relay oder wähl ein anderes, um weiterzumachen.`,
+        homeUnreachableTitle: ({ home }: { home: string }) => `${home} nicht erreichbar`,
+        homeIncompatibleTitle: ({ home }: { home: string }) => `${home} wird nicht unterstützt`,
+        homeIncompatibleReason: "Unerwartete Antwort erhalten. Aktualisiere dieses Home und versuch es erneut.",
+        chooseAnotherHome: "Anderes Home wählen",
+        startDifferently: "Oder anders beginnen:",
 
         // Unified onboarding redesign — BrandPanel (left pane / mobile hero)
         // The first Welcome's headline: its first line's phrases (a lead and the words it continues) and its second line.

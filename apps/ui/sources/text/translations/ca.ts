@@ -15258,6 +15258,11 @@ settingsSession: {
         serverIncompatibleTitle: 'Home no compatible',
         serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
             `${serverUrl} ha retornat una resposta inesperada. Actualitza aquest Relay o tria un altre Relay per continuar.`,
+        homeUnreachableTitle: ({ home }: { home: string }) => `No es pot connectar a ${home}`,
+        homeIncompatibleTitle: ({ home }: { home: string }) => `${home} no és compatible`,
+        homeIncompatibleReason: "Ha retornat una resposta inesperada. Actualitza aquest Home i torna-ho a provar.",
+        chooseAnotherHome: "Tria un altre Home",
+        startDifferently: "O comença d’una altra manera:",
 
         // Unified onboarding redesign — BrandPanel (left pane / mobile hero)
         // The first Welcome's headline: its first line's phrases (a lead and the words it continues) and its second line.
