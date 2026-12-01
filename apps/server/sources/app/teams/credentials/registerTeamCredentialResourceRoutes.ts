@@ -1306,7 +1306,7 @@ export function registerTeamCredentialResourceRoutes(
             readTeamOperationAuthenticationFromRequest(request),
         );
         if ("ok" in result && !result.ok) return fail(reply, result.error);
-        return reply.send(TeamCredentialUsageQueryResultV1Schema.parse(result));
+        return reply.send(result);
     });
 
     // One admission decision for the external Provider API family, taken by the

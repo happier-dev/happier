@@ -1,3 +1,4 @@
+import { admitResponse } from '@/app/api/utils/enableSchemaValidation';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { createHash } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
@@ -454,7 +455,7 @@ export async function queryTeamCredentialUsage(
                 serialized: auth.resource.displayName,
                 recipientAccountId: accountId,
             });
-        return TeamCredentialUsageQueryResultV1Schema.parse({
+        return admitResponse(TeamCredentialUsageQueryResultV1Schema, {
             v: 1 as const,
             ...(resourceDisplayName === null ? {} : { resourceDisplayName }),
             totals,

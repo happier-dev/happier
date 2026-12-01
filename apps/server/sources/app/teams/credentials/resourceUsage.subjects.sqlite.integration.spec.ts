@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { db } from '@/storage/db';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -57,7 +57,14 @@ describe('Team and Home subjects through the credential usage HTTP query', () =>
     it('aggregates exactly the selected Team while preserving the existing resource query', async () => {
         const f = await fixture();
         const range = { startMs: f.startMs, endMs: f.endMs };
-        const response = await query(f.member.id, { subject: { kind: 'team', teamId: f.teams[0]!.id }, ...range });
+        const schemaRuns = vi.spyOn(TeamCredentialUsageQueryResultV1Schema._zod, 'run');
+        const response = await (async () => {
+            try {
+                const result = await query(f.member.id, { subject: { kind: 'team', teamId: f.teams[0]!.id }, ...range });
+                expect(schemaRuns).toHaveBeenCalledTimes(1);
+                return result;
+            } finally { schemaRuns.mockRestore(); }
+        })();
         expect(response.statusCode).toBe(200);
         const result = TeamCredentialUsageQueryResultV1Schema.parse(response.json());
         expect(result.totals.tokens.total).toBe(3);
