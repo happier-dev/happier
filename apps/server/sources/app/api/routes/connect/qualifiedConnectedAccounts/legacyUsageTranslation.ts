@@ -1,5 +1,6 @@
 import { ConnectedServiceQuotaSnapshotV1Schema, ConnectedServiceUsageSourceV1Schema, type ConnectedServiceUsageSourceV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
+import { resolveConnectedServiceQuotaFreshUntilMs } from '@happier-dev/protocol/connect/quotaObservationTime';
 import { projectBuiltInLegacyConnectedServiceQuotaSnapshotV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { QualifiedConnectedServiceUsageSourceV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { type QualifiedConnectedServiceUsageSourceV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -56,8 +57,7 @@ export function projectProviderAccountUsageSnapshotToLegacyQuota(
             activeAccountId:
                 snapshot.recordKey.accountSubjectId,
             fetchedAtMs: snapshot.fetchedAtMs,
-            staleAtMs:
-                snapshot.fetchedAtMs + snapshot.staleAfterMs,
+            staleAtMs: resolveConnectedServiceQuotaFreshUntilMs(snapshot.fetchedAtMs, snapshot.staleAfterMs) ?? undefined,
             source: projectUsageSource(snapshot.source),
             confidence:
                 projectUsageConfidence(snapshot.confidence),
