@@ -67,7 +67,9 @@ export function registerTransferUploadRpcHandlers(
       finalize: RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE,
       abort: RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT,
     },
-    resolveInit: async (data, context?: RpcHandlerContext) => {
+    resolveInit: async (data, context?: Readonly<{
+      machineAdmission?: Pick<NonNullable<RpcHandlerContext['machineAdmission']>, 'actorAccountId'> | undefined;
+    }>) => {
       if (data && typeof data === 'object' && 't' in data && isDeploymentRestoreUploadKind(data.t)) {
         if (deps.sessionAttachment) return { kind: 'rejected', response: { success: false, error: 'Restore uploads require Machine scope' } };
         const resolved = resolveDeploymentRestoreUploadTarget({ request: data,
