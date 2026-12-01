@@ -20,13 +20,13 @@ import {
 // Stop/delete inspect the recorded storage before the vendor's name-keyed cache
 // dispatch (C53 CD1). Unknown inspection never authorizes a mutation.
 export type LumeNativeUnknown = Readonly<{
-  kind: 'unknown'; reason: 'transport' | 'http' | 'response' | 'native_command_failed'; httpStatus?: number; nativeCause?: MachineProvisionerNativeCauseV1;
+  kind: 'unknown'; reason: 'transport' | 'http' | 'response' | 'native_command_failed' | 'native_pending'; httpStatus?: number; nativeCause?: MachineProvisionerNativeCauseV1;
   /** Connection setup failed before this request could be delivered. */
   delivery?: 'not-sent';
 }>;
 export type LumeNativeResourceUnknown = LumeNativeUnknown & Readonly<{ resource: LumeNativeResource }>;
 export type LumeNativeAbsent = Readonly<{ kind: 'absent'; resource: LumeNativeResource }>;
-export type LumeNativeMutationKind = 'pull-accepted' | 'clone-accepted' | 'start-accepted' | 'configure-accepted' | 'stop-accepted' | 'delete-accepted';
+export type LumeNativeMutationKind = 'pull-accepted' | 'clone-accepted' | 'start-accepted' | 'configure-accepted' | 'stop-accepted';
 export type LumeNativeMutation = Readonly<{ kind: LumeNativeMutationKind; resource: LumeNativeResource }> | LumeNativeResourceUnknown | LumeNativeAbsent
   | Readonly<{ kind: 'refused'; code: 'native_route_unavailable'; nativeCause: { localCause: 'native_route_unavailable' }; resource: LumeNativeResource }>
   | (NonNullable<NonNullable<ReturnType<typeof readLumeCapacity>>['macosStartRefusal']> & Readonly<{ resource: LumeNativeResource }>);
@@ -161,8 +161,12 @@ export function createLumeNativeClient(options: { baseUrl: string; fetch?: typeo
     try {
       const inventory = readLumeCapacity(await response.json());
       if (inventory) return inventory;
-    } catch { /* An unreadable inventory cannot establish capacity. */ }
+    } catch { /* An unreadable inventory cannot establish capacity or absence. */ }
     return { kind: 'unknown' as const, reason: 'response' as const };
+  }
+
+  function findInventoryVm(inventory: NonNullable<ReturnType<typeof readLumeCapacity>>, resource: LumeNativeResource) {
+    return inventory.vms.find(vm => vm.name === resource.vmName && vm.locationName === resource.storage);
   }
 
   const client = {
@@ -311,7 +315,7 @@ export function createLumeNativeClient(options: { baseUrl: string; fetch?: typeo
       const resource = LumeNativeResourceSchema.parse(input);
       const inventory = await client.inventory(signal);
       if (inventory.kind !== 'inventory') return mutationFailure(resource, inventory);
-      const target = inventory.vms.find(vm => vm.name === resource.vmName && vm.locationName === resource.storage);
+      const target = findInventoryVm(inventory, resource);
       if (target && isLumeMacos(target.os) && target.status !== 'running' && inventory.macosStartRefusal) {
         return { ...inventory.macosStartRefusal, resource };
       }
@@ -342,7 +346,18 @@ export function createLumeNativeClient(options: { baseUrl: string; fetch?: typeo
         if (observed.vendorStatus !== 'stopped') return stopped;
       }
       if (observed.vendorStatus !== 'stopped') return { kind: 'unknown', resource, reason: 'response' };
-      return deleteLumeNativeVm({ ...options.command, resource, signal });
+      async function deleteAndVerify(force: boolean) {
+        const deleted = await deleteLumeNativeVm({ ...options.command, resource, force, signal });
+        if (deleted.kind !== 'delete-accepted') return deleted;
+        const inventory = await readInventory(signal);
+        if (inventory.kind !== 'inventory') return { ...inventory, resource };
+        return findInventoryVm(inventory, resource) ? { kind: 'present' as const } : { kind: 'absent' as const, resource };
+      }
+
+      const initial = await deleteAndVerify(false);
+      if (initial.kind !== 'present') return initial;
+      const forced = await deleteAndVerify(true);
+      return forced.kind === 'present' ? { kind: 'unknown', reason: 'native_pending', resource } : forced;
     },
     // These facts travel only into protected bootstrap; safe inspect/choices
     // deliberately continue projecting away the guest address and native bags.

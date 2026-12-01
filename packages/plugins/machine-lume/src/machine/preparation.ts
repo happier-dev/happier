@@ -117,11 +117,10 @@ export function createLumePreparationClient(options: Readonly<{
       try {
         const removed = await native.destroy(operation, signal);
         if (removed.kind === 'absent') return { kind: 'confirmed' };
-        if (removed.kind !== 'delete-accepted') return unknown(operation, nativeCode(removed, 'lume_preparation_delete_unconfirmed'));
-        const after = await native.inspect(operation, signal);
-        if (after.kind === 'absent') return { kind: 'confirmed' };
-        return after.kind === 'present' ? { kind: 'pending', nativeOperationRef: reference(operation) }
-          : unknown(operation, nativeCode(after, 'lume_preparation_delete_unconfirmed'));
+        if (removed.kind === 'unknown' && removed.reason === 'native_pending') {
+          return { kind: 'pending', nativeOperationRef: reference(operation) };
+        }
+        return unknown(operation, nativeCode(removed, 'lume_preparation_delete_unconfirmed'));
       } catch (error) { return failure(error, operation, 'lume_preparation_delete_unconfirmed'); }
     },
   };

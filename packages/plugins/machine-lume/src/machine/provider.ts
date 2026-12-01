@@ -270,9 +270,7 @@ export function createLumeProvider({ native, observedAt, signal, warn }: Readonl
       const result = await native.destroy(nativeIdentity(LumeResourceV1Schema.parse(rawResource)), signal);
       const routeRefusal = nativeRouteRefusal(result);
       if (routeRefusal) return routeRefusal;
-      // Native Stop/readback and the awaited managed CLI Delete are one
-      // leaf-owned sequence. Failed commands retain the resource's custody.
-      return result.kind === 'delete-accepted' || result.kind === 'absent' ? { kind: 'confirmed' }
+      return result.kind === 'absent' ? { kind: 'confirmed' }
         : { kind: 'unknown', code: result.kind === 'unknown' ? result.reason : 'native_pending', ...failureCause(result) };
     },
   };

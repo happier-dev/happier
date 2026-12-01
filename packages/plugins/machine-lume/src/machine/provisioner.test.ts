@@ -22,6 +22,7 @@ function projectOptions(raw: unknown, image?: string) {
 function setup(responses: Array<Response | Error>, imageDiskBytes = launch.diskBytes) {
   const requests: Array<{ url: URL; init?: RequestInit }> = [];
   const commands: Array<readonly string[]> = [];
+  let present = true;
   const native = createLumeNativeClient({ baseUrl: 'http://localhost:7777', command: {
     executable: { kind: 'managedDependency', id: { pluginId: 'happier.machine.lume', localId: 'lume-cli' } },
     exec: { run: async input => {
@@ -29,12 +30,13 @@ function setup(responses: Array<Response | Error>, imageDiskBytes = launch.diskB
       const response = responses.shift();
       if (response instanceof Error) throw response;
       if (!response) throw new Error('Unexpected native Delete process');
+      if (response.status === 200) present = false;
       return lumeProcessResult(response.status === 200 ? 0 : 1);
     } },
   }, fetch: async (url, init) => {
     requests.push({ url: new URL(String(url)), init });
     const requested = new URL(String(url));
-    if (requested.pathname === '/lume/vms') return Response.json([details]);
+    if (requested.pathname === '/lume/vms') return Response.json(present ? [details] : []);
     if (requested.pathname === '/lume/config' && init?.method === 'GET') return Response.json({ cachingEnabled: true });
     if (requested.origin === 'https://ghcr.io' && requested.pathname === '/token') return Response.json({ token: 'anonymous-token' });
     if (requested.origin === 'https://ghcr.io' && requested.pathname.includes('/manifests/')) {
@@ -187,7 +189,7 @@ describe('Lume managed provisioner', () => {
     expect(await provider.destroy(resource)).toEqual({ kind: 'confirmed' });
     expect(requests.map(({ url, init }) => [url.pathname, url.searchParams.get('storage'), init?.method ?? 'GET']))
       .toEqual([[`/lume/vms/${resource.vmName}`, 'home', 'GET'],
-        [`/lume/vms/${resource.vmName}`, 'home', 'GET']]);
+        [`/lume/vms/${resource.vmName}`, 'home', 'GET'], ['/lume/vms', null, 'GET']]);
   });
 
   it('binds completed creation without claiming daemon online or native running from run acceptance', async () => {
@@ -241,7 +243,7 @@ describe('Lume managed provisioner', () => {
     expect(requests.map(({ url, init }) => [url.pathname, url.searchParams.get('storage'), init?.method]))
       .toEqual([[`/lume/vms/${resource.vmName}`, 'home', 'GET'],
         [`/lume/vms/${resource.vmName}/stop`, null, 'POST'],
-        [`/lume/vms/${resource.vmName}`, 'home', 'GET']]);
+        [`/lume/vms/${resource.vmName}`, 'home', 'GET'], ['/lume/vms', null, 'GET']]);
     expect(JSON.parse(String(requests[1].init?.body))).toEqual({ storage: 'home' });
   });
 
@@ -278,18 +280,13 @@ describe('Lume managed provisioner', () => {
       nativeCause: { localCause: 'native_command_failed', command: 'delete', exitCode: 1 } });
   });
 
-  it('confirms successful awaited native directory deletion', async () => {
-    const { provider } = setup([Response.json(details), new Response(null, { status: 200 })]);
-    expect(await provider.destroy(resource)).toEqual({ kind: 'confirmed' });
-  });
-
   it('projects exact native absence after Delete and confirms an already absent resource without another mutation', async () => {
     const absent = () => Response.json({ message: `Virtual machine not found: ${resource.vmName}` }, { status: 400 });
     const { provider, commands } = setup([Response.json(details), new Response(null, { status: 200 }), absent(), absent()]);
     expect(await provider.destroy(resource)).toEqual({ kind: 'confirmed' });
     expect(await provider.inspect(resource)).toMatchObject({ availability: 'absent', storage: 'lost' });
     expect(await provider.destroy(resource)).toEqual({ kind: 'confirmed' });
-    expect(commands).toEqual([['delete', '--force', '--storage', 'home', '--', resource.vmName]]);
+    expect(commands).toEqual([['delete', '--storage', 'home', '--', resource.vmName]]);
   });
 
   it('uses real stored readers to discard nested future fields while effect ingress stays strict', async () => {

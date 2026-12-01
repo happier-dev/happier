@@ -5124,16 +5124,19 @@ or exact account lookup and keeps an inconclusive response unsettled.
 Lume's native destroy adapter observes the recorded storage and VM name, stops a
 running VM, and confirms that exact VM is stopped before issuing Delete. A failed
 or unsettled Stop/readback retains cleanup custody. In 0.3 development, deletion
-uses the resolved managed Lume binary's `delete --force --storage <storage> -- <name>`
-command and confirms completion only on its normal zero exit. This mitigates the
+uses the managed Lume binary's `delete --storage <storage> -- <name>` with
+confirmation on stdin. After a successful exit, the adapter reads `GET /lume/vms`
+and confirms absence only if the exact storage and name are missing. If the VM
+is still listed, the adapter tries once with `--force` and reads inventory again.
+Unverified absence retains cleanup custody. The CLI mitigates the
 pinned Lume v0.6.1 HTTP API defect: its
 [Lume controller](https://github.com/trycua/cua/blob/3350f504014c85416009a90fcb339fe556ce02fc/libs/lume/src/LumeController.swift#L934)
 stops any cached VM before deletion, including a stopped VM, then throws
 `notRunning`. The [native CLI](https://github.com/trycua/cua/blob/3350f504014c85416009a90fcb339fe556ce02fc/libs/lume/src/Commands/Delete.swift)
-executes the same guarded deletion in a fresh process without that cache. There
-is no HTTP Delete fallback or retry. Failed or interrupted commands retain
-custody and the existing `native_command_failed` cause with command `delete`
-and its observed exit code, or null when completion is unknown. Native stderr
+executes the same guarded deletion in a fresh process without that cache.
+Failed or interrupted commands retain custody and the existing
+`native_command_failed` cause with command `delete` and its observed exit
+code, or null when completion is unknown. Native stderr
 passes the canonical privacy projection before the existing diagnostic excerpt
 bound, preserving useful failure details without raw process output. Matching
 Protocol, SDK, controller and app diagnostic readers reload together under the

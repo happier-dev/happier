@@ -87,9 +87,10 @@ describe('Lume prepared launch', () => {
 function setup(responses: Array<Response | Error>) {
   const requests: Array<{ url: URL; init?: RequestInit }> = [];
   const commands: Array<readonly string[]> = [];
+  let present = true;
   const nativeFetch: typeof fetch = async (input, init) => {
     requests.push({ url: new URL(String(input)), init });
-    if (new URL(String(input)).pathname === '/lume/vms') return Response.json([details]);
+    if (new URL(String(input)).pathname === '/lume/vms') return Response.json(present ? [details] : []);
     const response = responses.shift();
     if (response instanceof Error) throw response;
     if (!response) throw new Error('Unexpected native request');
@@ -102,6 +103,7 @@ function setup(responses: Array<Response | Error>) {
       const response = responses.shift();
       if (response instanceof Error) throw response;
       if (!response) throw new Error('Unexpected native Delete process');
+      if (response.status === 200) present = false;
       return lumeProcessResult(response.status === 200 ? 0 : 1);
     } },
   }, fetch: nativeFetch }) };
@@ -214,12 +216,12 @@ describe('Lume 0.6.1 native HTTP boundary', () => {
     ]);
   });
 
-  it.each(['stop', 'destroy'] as const)('inspects recorded storage before exact %s and preserves native acceptance', async (operation) => {
+  it.each(['stop', 'destroy'] as const)('inspects recorded storage before exact %s', async (operation) => {
     const { client, requests } = setup([Response.json({ ...details, status: operation === 'destroy' ? 'stopped' : 'running' }), new Response(null, { status: 200 })]);
-    expect(await client[operation](resource)).toEqual({ kind: operation === 'stop' ? 'stop-accepted' : 'delete-accepted', resource });
+    expect(await client[operation](resource)).toEqual({ kind: operation === 'stop' ? 'stop-accepted' : 'absent', resource });
     expect(requests.map(({ url, init }) => [url.pathname, url.searchParams.get('storage'), init?.method])).toEqual([
       ['/lume/vms/managed-vm', resource.storage, 'GET'],
-      ...(operation === 'stop' ? [['/lume/vms/managed-vm/stop', null, 'POST']] : []),
+      ...(operation === 'stop' ? [['/lume/vms/managed-vm/stop', null, 'POST']] : [['/lume/vms', null, 'GET']]),
     ]);
   });
 

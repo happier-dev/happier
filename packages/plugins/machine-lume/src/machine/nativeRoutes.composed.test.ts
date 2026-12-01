@@ -16,7 +16,7 @@ const routes = [
 // External boundary only. Reproduce Server.swift Route.matches literally:
 // method + raw URI segments (including query), then strip query for parameters.
 // Basis: trycua/cua 3350f504014c85416009a90fcb339fe556ce02fc, Lume 0.6.1.
-async function withLumeServer(run: (client: ReturnType<typeof createLumeNativeClient>, requests: string[]) => Promise<void>, missingRoute?: string, port = 0, initialStatus = 'running') {
+async function withLumeServer(run: (client: ReturnType<typeof createLumeNativeClient>, requests: string[]) => Promise<void>, missingRoute?: string, port = 0, initialStatus = 'running', deleteWorks: 'ordinary' | 'forced' | 'neither' = 'ordinary') {
   let status = initialStatus;
   let present = true;
   let cpuCount = 2;
@@ -43,8 +43,11 @@ async function withLumeServer(run: (client: ReturnType<typeof createLumeNativeCl
     const pattern = route[1];
     if (pattern === '/lume/host/status') return reply(200, { version: '0.6.1' });
     if (pattern === '/lume/config/locations') return reply(200, [{ name: resource.storage }]);
-    if (pattern === '/lume/vms') return reply(200, [{ name: resource.vmName, locationName: resource.storage, status, os: 'linux',
-      cpuCount, memorySize: 4 * 1024 ** 3, diskSize: { allocated: 1024 ** 3, total: 20 * 1024 ** 3 } }]);
+    if (pattern === '/lume/vms') {
+      const vm = { name: resource.vmName, locationName: resource.storage, status, os: 'linux',
+        cpuCount, memorySize: 4 * 1024 ** 3, diskSize: { allocated: 1024 ** 3, total: 20 * 1024 ** 3 } };
+      return reply(200, [...(present ? [vm] : []), { ...vm, locationName: 'home' }]);
+    }
     if (pattern === '/lume/config') {
       if (req.method === 'POST') {
         if (JSON.stringify(body) !== JSON.stringify({ cachingEnabled: true })) return reply(400, {});
@@ -91,10 +94,12 @@ async function withLumeServer(run: (client: ReturnType<typeof createLumeNativeCl
     await run(createLumeNativeClient({ baseUrl: `http://127.0.0.1:${address.port}`, command: {
       executable: { kind: 'managedDependency', id: { pluginId: 'happier.machine.lume', localId: 'lume-cli' } },
       exec: { run: async input => {
-        expect(input.args).toEqual(['delete', '--force', '--storage', resource.storage, '--', resource.vmName]);
-        requests.push('lume delete');
+        const forced = input.args?.includes('--force');
+        expect(input.args).toEqual(['delete', ...(forced ? ['--force'] : []), '--storage', resource.storage, '--', resource.vmName]);
+        if (!forced) expect(new TextDecoder().decode(input.stdin)).toBe('y\n');
+        requests.push(forced ? 'lume delete --force' : 'lume delete');
         if (status !== 'stopped') return lumeProcessResult(1);
-        present = false;
+        if (deleteWorks === 'ordinary' || (forced && deleteWorks === 'forced')) present = false;
         return lumeProcessResult();
       } },
     } }), requests);
@@ -104,13 +109,25 @@ async function withLumeServer(run: (client: ReturnType<typeof createLumeNativeCl
 }
 
 describe('pinned Lume HTTP route composition', () => {
-  it('deletes an already stopped exact VM despite the pinned HTTP cached-VM refusal', async () => {
+  it.each([
+    { deleteWorks: 'ordinary', expected: { kind: 'confirmed' }, calls: ['lume delete', 'GET /lume/vms'] },
+    { deleteWorks: 'forced', expected: { kind: 'confirmed' }, calls: ['lume delete', 'GET /lume/vms', 'lume delete --force', 'GET /lume/vms'] },
+    { deleteWorks: 'neither', expected: { kind: 'unknown', code: 'native_pending' }, calls: ['lume delete', 'GET /lume/vms', 'lume delete --force', 'GET /lume/vms'] },
+  ] as const)('settles teardown with $deleteWorks native deletion', async ({ deleteWorks, expected, calls }) => {
     await withLumeServer(async (native, requests) => {
       const provider = createLumeProvider({ native, observedAt: 123 });
-      expect(MachineProvisionerDestroyResultV1Schema.parse(await provider.destroy(resource))).toEqual({ kind: 'confirmed' });
-      expect(await provider.inspect(resource)).toMatchObject({ availability: 'absent', storage: 'lost' });
-      expect(requests.filter(request => !request.startsWith('GET '))).toEqual(['lume delete']);
-    }, undefined, 0, 'stopped');
+      expect(MachineProvisionerDestroyResultV1Schema.parse(await provider.destroy(resource))).toEqual(expected);
+      expect(requests).toEqual([`GET /lume/vms/${resource.vmName}?storage=${resource.storage}`, ...calls]);
+    }, undefined, 0, 'stopped', deleteWorks);
+  });
+
+  it('retains teardown custody when the inventory readback is unavailable', async () => {
+    await withLumeServer(async (native, requests) => {
+      const provider = createLumeProvider({ native, observedAt: 123 });
+      expect(MachineProvisionerDestroyResultV1Schema.parse(await provider.destroy(resource)))
+        .toEqual({ kind: 'unknown', code: 'http', nativeCause: { httpStatusClass: '4xx' } });
+      expect(requests.slice(1)).toEqual(['lume delete', 'GET /lume/vms']);
+    }, 'GET /lume/vms', 0, 'stopped');
   });
   it.each(['start', 'stop'] as const)('reports refused %s as non-delivery when the native endpoint refuses connections, and allows a later retry', async intent => {
     const server = createServer();
