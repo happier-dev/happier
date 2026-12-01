@@ -33,6 +33,8 @@ export type FakeSocket = {
 
 type FakeSocketOverrides = Partial<Omit<FakeSocket, "handlers" | "on">>;
 
+export function createFakeSocket(overrides: FakeSocketOverrides & Required<Pick<FakeSocket, "data">>): FakeSocket & Required<Pick<FakeSocket, "data">>;
+export function createFakeSocket(overrides?: FakeSocketOverrides): FakeSocket;
 export function createFakeSocket(overrides: FakeSocketOverrides = {}): FakeSocket {
     const handlers = new Map<string, SocketHandler>();
     const socket: FakeSocket = {
@@ -56,7 +58,7 @@ export function createFakeSocket(overrides: FakeSocketOverrides = {}): FakeSocke
 }
 
 /** An authenticated present-user socket at the verified transport boundary. */
-export function createAuthenticatedFakeSocket(overrides: FakeSocketOverrides = {}): FakeSocket {
+export function createAuthenticatedFakeSocket(overrides: FakeSocketOverrides = {}) {
     return createFakeSocket({
         ...overrides,
         data: {
