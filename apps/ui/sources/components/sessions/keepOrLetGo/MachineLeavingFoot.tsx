@@ -8,7 +8,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 export default function MachineLeavingFoot(props: Readonly<{
     machineId: string;
     serverId: string;
-    render: (count: number, machineName: string | null, onReview: () => void) => ReactNode;
+    render: (count: number | null, machineName: string | null, onReview?: () => void) => ReactNode;
 }>) {
     const target = useMachineLocalHistory(props);
     const dueAt = useMachineField(props.machineId, 'daemonState', 'keptDueAtMs', { serverId: props.serverId });
@@ -20,7 +20,10 @@ export default function MachineLeavingFoot(props: Readonly<{
         review.current?.abort();
         review.current = null;
     }, [target.key]);
-    if (!rows?.length) return null;
+    if (!rows?.length) {
+        return target.offline && typeof dueAt === 'number' && dueAt <= Date.now()
+            ? props.render(null, machineName) : null;
+    }
     return props.render(rows.length, machineName, () => {
         if (review.current) return;
         const controller = new AbortController();

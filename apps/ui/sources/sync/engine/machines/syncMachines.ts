@@ -333,6 +333,7 @@ export async function buildUpdatedMachineFromSocketUpdate(params: {
         metadataVersion: existingMachine?.metadataVersion ?? 0,
         daemonState: existingMachine?.daemonState ?? null,
         daemonStateVersion: existingMachine?.daemonStateVersion ?? 0,
+        ...(existingMachine?.offlineDaemonStateOmitted ? { offlineDaemonStateOmitted: true as const } : {}),
         ...readMachineIdentityFields({
             ...existingMachine,
             ...machineUpdate,
@@ -399,12 +400,14 @@ export async function buildUpdatedMachineFromSocketUpdate(params: {
         if (
             daemonStateUpdate
             && typeof daemonStateUpdate.version === 'number'
-            && daemonStateUpdate.version > existingMachine.daemonStateVersion
+            && (daemonStateUpdate.version > existingMachine.daemonStateVersion
+                || daemonStateUpdate.version === existingMachine.daemonStateVersion && existingMachine.offlineDaemonStateOmitted)
         ) {
             try {
                 const parsed = StoredMachinePublishedDaemonStateV1Schema.safeParse(decodePlainMachineStoredContent(daemonStateUpdate.value));
                 updatedMachine.daemonState = parsed.success ? parsed.data : null;
                 updatedMachine.daemonStateVersion = daemonStateUpdate.version;
+                delete updatedMachine.offlineDaemonStateOmitted;
             } catch (error) {
                 contentUnreadable = true;
                 console.error(`Failed to read plaintext machine daemon state for ${machineId}:`, error);
@@ -452,13 +455,16 @@ export async function buildUpdatedMachineFromSocketUpdate(params: {
     const daemonStateUpdate = machineUpdate.daemonState;
     if (daemonStateUpdate) {
         const existingVersion = existingMachine?.daemonStateVersion ?? 0;
-        if (typeof daemonStateUpdate.version === 'number' && daemonStateUpdate.version <= existingVersion) {
+        if (typeof daemonStateUpdate.version === 'number'
+            && (daemonStateUpdate.version < existingVersion
+                || daemonStateUpdate.version === existingVersion && !existingMachine?.offlineDaemonStateOmitted)) {
             // Ignore stale/out-of-order update
         } else {
             try {
                 const daemonState = await machineEncryption.decryptDaemonState(daemonStateUpdate.version, daemonStateUpdate.value);
                 updatedMachine.daemonState = daemonState;
                 updatedMachine.daemonStateVersion = daemonStateUpdate.version;
+                delete updatedMachine.offlineDaemonStateOmitted;
             } catch (error) {
                 console.error(`Failed to decrypt machine daemonState for ${machineId}:`, error);
             }
@@ -499,7 +505,8 @@ function isMachineHydrationSnapshotCurrent(current: Machine | null, captured: Ma
         || current.metadataVersion < captured.metadataVersion || current.daemonStateVersion < captured.daemonStateVersion) return false;
     return Object.keys({ ...captured, ...current }).every(key => {
         if (key === 'active' || key === 'activeAt' || key === 'updatedAt'
-            || key === 'metadata' || key === 'metadataVersion' || key === 'daemonState' || key === 'daemonStateVersion') return true;
+            || key === 'metadata' || key === 'metadataVersion' || key === 'daemonState' || key === 'daemonStateVersion'
+            || key === 'offlineDaemonStateOmitted') return true;
         if (key === 'availability') return current.availability?.kind === 'available' || current.availability === captured.availability;
         if (key === 'keyBasis') return current.keyBasis?.dataEncryptionKey === captured.keyBasis?.dataEncryptionKey;
         return current[key as keyof Machine] === captured[key as keyof Machine];
@@ -512,6 +519,7 @@ export async function fetchAndApplyMachines(params: {
     machineIds?: readonly string[];
     /** An exact consumer requires the selected rows, including an empty selection after refusal. */
     exactSelection?: true;
+    daemonStateScope?: 'active';
     /** Persisted custodian Account mode for owner rows without an access projection. */
     expectedAccountMode?: 'plain' | 'e2ee';
     readAccountMode?: () => Promise<'plain' | 'e2ee'>;
@@ -598,7 +606,8 @@ export async function fetchAndApplyMachines(params: {
         completeCensus = !params.exactSelection && (!selectedRows || selectedRows.length !== selected!.size);
         if (completeCensus) {
             const census = await fetchMachineCensus({ credentials, request: params.request,
-                readTransport: params.readTransport, signal: params.signal, compactRevoked: true }, params.censusValidator);
+                readTransport: params.readTransport, signal: params.signal, compactRevoked: true,
+                daemonStateScope: params.daemonStateScope }, params.censusValidator);
             if (!shouldContinue()) return;
             if (!census.rows) {
                 params.onListComplete?.();
@@ -703,9 +712,12 @@ export async function fetchAndApplyMachines(params: {
                     updatedAt: Math.max(machine.updatedAt, presence.updatedAt),
                     ...(presence.metadataVersion > machine.metadataVersion
                         ? { metadata: presence.metadata, metadataVersion: presence.metadataVersion } : {}),
-                    ...(presence.daemonStateVersion > machine.daemonStateVersion
+                    ...((presence.daemonStateVersion > machine.daemonStateVersion
+                        || presence.daemonStateVersion === machine.daemonStateVersion
+                            && machine.offlineDaemonStateOmitted && !presence.offlineDaemonStateOmitted)
                         && (presence.daemonState != null || presence.availability?.kind === 'available')
-                        ? { daemonState: presence.daemonState, daemonStateVersion: presence.daemonStateVersion } : {}),
+                        ? { daemonState: presence.daemonState, daemonStateVersion: presence.daemonStateVersion,
+                            offlineDaemonStateOmitted: presence.offlineDaemonStateOmitted } : {}),
                     ...(presence.keyBasis ? { keyBasis: presence.keyBasis } : {}),
                 } : {}),
                 ...(keyBasis ? { keyBasis } : {}),
@@ -902,7 +914,21 @@ export async function fetchAndApplyMachines(params: {
             return true;
         }
         return typeof machine.daemonState === 'string' && machine.daemonState.length > 0
-            && existingMachine.daemonStateVersion !== (machine.daemonStateVersion || 0);
+            && (existingMachine.offlineDaemonStateOmitted
+                || existingMachine.daemonStateVersion !== (machine.daemonStateVersion || 0));
+    };
+
+    const readProjectedDaemonState = (machine: FetchedMachineRow, previous: Machine | null | undefined,
+        storageMode: 'plain' | 'e2ee'): Partial<Pick<Machine, 'offlineDaemonStateOmitted' | 'daemonState' | 'daemonStateVersion'>> => {
+        if (!completeCensus || params.daemonStateScope !== 'active'
+            || machine.active || machine.daemonState !== null || machine.recipientWorkPending) return {};
+        const daemonStateVersion = machine.daemonStateVersion ?? 0;
+        if (previous?.storageMode === storageMode && !previous.offlineDaemonStateOmitted
+            && previous.daemonStateVersion === daemonStateVersion
+            && canRetainOpenedMachineContent(machine, previous)) {
+            return { daemonState: previous.daemonState, daemonStateVersion };
+        }
+        return { daemonState: null, daemonStateVersion, offlineDaemonStateOmitted: true };
     };
 
     const buildMachineFromRowAndExisting = (
@@ -944,7 +970,10 @@ export async function fetchAndApplyMachines(params: {
         }
         if (plainMachineIds.has(machine.id)) {
             try {
-                return createReadablePlainMachineView(machine, existingMachine);
+                const normalized = createReadablePlainMachineView(machine, existingMachine);
+                return normalized.availability?.kind === 'available'
+                    ? { ...normalized, ...readProjectedDaemonState(machine, existingMachine, 'plain') }
+                    : normalized;
             } catch (error) {
                 console.error(`Failed to read plaintext machine ${machine.id}:`, error);
                 return createLockedMachineView(machine, 'content_unreadable', 'plain', existingMachine);
@@ -977,6 +1006,9 @@ export async function fetchAndApplyMachines(params: {
             daemonStateVersion: hasEncryptedDaemonState && canReuseContent
                 ? existingMachine?.daemonStateVersion ?? 0
                 : readUnopenedDaemonStateVersion(machine),
+            ...(hasEncryptedDaemonState && canReuseContent && existingMachine?.offlineDaemonStateOmitted
+                ? { offlineDaemonStateOmitted: true as const } : {}),
+            ...readProjectedDaemonState(machine, existingMachine, 'e2ee'),
             ...readMachineIdentityFields(machine),
             ...readMachinePublishedContext(machine),
             storageMode: 'e2ee',
@@ -1045,7 +1077,7 @@ export async function fetchAndApplyMachines(params: {
                 return { machine: createLockedMachineView(machine, 'content_unreadable', 'e2ee', existingMachine), encryption: null };
             }
             const retained = buildMachineFromRowAndExisting(machine, existingMachine);
-            const openedDaemon = existingMachine && haveSameMachineContentAuthority(existingMachine, machine)
+            const openedDaemon = machine.daemonState && existingMachine && haveSameMachineContentAuthority(existingMachine, machine)
                 ? existingMachine : retained;
             return { encryption: machineEncryption, machine: {
                 ...retained,
@@ -1094,10 +1126,12 @@ export async function fetchAndApplyMachines(params: {
                 hydrationPublication.flushMetadata();
                 if (!isMachineCurrent(machine.id) || encryption?.getMachineEncryption(machine.id) !== machineEncryption) return null;
                 return machineEncryption.decryptDaemonState(machine.daemonStateVersion || 0, daemonStateCipher);
-            }) : null;
+            }) : opened.machine.daemonState;
             if (!isMachineCurrent(machine.id) || encryption?.getMachineEncryption(machine.id) !== machineEncryption) return null;
-            return { ...opened.machine, daemonState, daemonStateVersion: machine.daemonStateVersion || 0,
+            const hydrated: Machine = { ...opened.machine, daemonState, daemonStateVersion: machine.daemonStateVersion || 0,
                 availability: { kind: 'available' } };
+            if (daemonStateCipher) delete hydrated.offlineDaemonStateOmitted;
+            return hydrated;
         } catch (error) {
             if (!isMachineCurrent(machine.id) || encryption?.getMachineEncryption(machine.id) !== machineEncryption) return null;
             console.error(`Failed to decrypt machine ${machine.id}:`, error);

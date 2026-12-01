@@ -308,7 +308,14 @@ describe('MainView sidebar actions', () => {
             interactive: true,
             dataActive: true,
         });
+        expect(pane.props.discoverOfflineDepartures).toBe(true);
         expect(() => tree!.findByType('SessionGettingStartedGuidance')).toThrow();
+    });
+
+    it('keeps the auxiliary Sessions column from starting offline notice discovery on an addressed Session Info deep link', async () => {
+        navigationState.pathname = '/session/session-1/info';
+        const tree = (await renderScreen(<MainView variant="sidebar" />)).tree;
+        expect(tree.findByType('SessionsListPaneContent').props.discoverOfflineDepartures).toBe(false);
     });
 
     it('keeps the sidebar sessions surface visible but non-interactive behind the new-session route', async () => {

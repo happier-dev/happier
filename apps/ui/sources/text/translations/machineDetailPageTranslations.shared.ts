@@ -33,6 +33,7 @@ export const localHistory = {
     subagents: ({ count }: { count: number }) => `${count} ${count === 1 ? 'subagent' : 'subagents'}`,
     leavingSoonCount: ({ count }: { count: number }) => `${count.toLocaleString()} leaving soon`,
     dueCount: ({ count }: { count: number }) => `${count.toLocaleString()} kept ${count === 1 ? 'session leaves' : 'sessions leave'} soon`,
+    dueOfflineTitle: 'Kept sessions are due for review',
     keptUntil: ({ date }: { date: string }) => `Kept until ${date}`,
     leavesOn: ({ date }: { date: string }) => `Leaves ${date}`,
     stays: 'Stays',

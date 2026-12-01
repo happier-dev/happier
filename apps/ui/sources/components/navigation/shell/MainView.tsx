@@ -5,6 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useIsTablet } from '@/utils/platform/responsive';
 import { usePathname } from '@/components/appShell/workspace/destinationRoute';
 import { useLaunchCurtainState, useMarkLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
+import { ROOT_STACK_ANCHOR } from '@/components/navigation/root/rootStackAnchor';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { HomeHub } from '@/components/hub/HomeHub';
 import { useSessionListViewFilterController } from '@/components/sessions/shell/search/useSessionListViewFilterController';
@@ -124,6 +125,7 @@ export const MainView = React.memo(({ variant }: MainViewProps) => {
                             fallbackGuidanceVariant="sidebar"
                             holdSpaceQuery={Platform.OS === 'web' && pathname === '/' ? launchCurtain !== 'gone' : undefined}
                             surfaceOwnership={surfaceOwnership}
+                            discoverOfflineDepartures={pathname === ROOT_STACK_ANCHOR.pathname}
                             leading={SIDEBAR_COLUMN_ROWS}
                         />
                     </View>

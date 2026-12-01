@@ -4,6 +4,7 @@ import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/mach
 import type { MachineRecipeSelectionV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import type { MachinePublishedDaemonStateV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { useMachineListForServerSelection } from '@/sync/store/hooks';
+import { useOfflineMachineDaemonStateDemand } from '@/hooks/machine/useOfflineMachineDaemonStateDemand';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { InstalledFamilyResult, StoreDemand, StoreInstalledInput } from './storeKinds';
@@ -43,6 +44,7 @@ export function useInstalledSoftware(input: StoreInstalledInput, demand: StoreDe
     const held = useInstalledMachines(input, demand, admitted.scope, !input.projectKey);
     const scope = admitted.scope;
     const projecting = demand.presented && !!scope && !input.projectKey;
+    useOfflineMachineDaemonStateDemand(projecting ? scope.serverId : null);
     // Rows are named by the Account's recipe declarations, the same read every setup surface names its items from.
     const recipeTarget = React.useMemo(() => scope ? { scope, machine: null } : null, [scope]);
     const recipeOptions = useAdmittedMachineSetupRecipeOptions(recipeTarget, { presented: projecting }, admitted);

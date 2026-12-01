@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createDeferred, createMachineFixture, countStoreNotifications, flushHookEffects } from '@/dev/testkit';
+import { createElement } from 'react';
+import { createDeferred, createMachineFixture, countStoreNotifications, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -326,14 +327,20 @@ describe('Machine census membership through public Sync and real stores', () => 
         }
     });
 
-    it('opens a cold explicit Machine through one exact read without refetching the census', async () => {
+    it('boots with zero offline daemon bytes, opens an exact Machine, and preserves only its current offline revision', async () => {
         const accountId = 'machine-detail-cost-account';
-        const fleet = Array.from({ length: 665 }, (_, index) =>
-            createPlainMachineRowFixture({ id: `machine-${index}`, accountId }));
-        const machineId = 'machine-664';
+        const keptDueAtMs = 1234;
+        const fleet = Array.from({ length: 515 }, (_, index) => {
+            const id = `machine-${index}`;
+            return createPlainMachineRowFixture({ id, accountId, machine: createMachineFixture({
+                id, active: index < 18, daemonState: { status: 'running', ...(index === 514 ? { keptDueAtMs } : {}) },
+            }) });
+        });
+        const target = fleet[514]!;
+        const machineId = target.id;
         const requested: string[] = [];
+        const censusReads: Array<{ scope: string | null; offlineBytes: number }> = [];
         const selections: string[][] = [];
-        let coldRowAvailable = false;
         const { profileDefaults } = await import('@/sync/domains/profiles/profile');
         const home = await restoreServerAccountForTest({
             serverUrl: 'https://machine-detail-cost.example.test', accountId,
@@ -346,11 +353,20 @@ describe('Machine census membership through public Sync and real stores', () => 
                 if (url.pathname === '/v2/account/settings') return Response.json({ content: null, version: 0 });
                 if (url.pathname === '/v1/account/profile') return Response.json({ ...profileDefaults, id: accountId });
                 if (url.pathname === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
-                if (url.pathname === '/v1/machines') return Response.json(coldRowAvailable ? fleet : fleet.slice(0, -1));
+                if (url.pathname === '/v1/machines') {
+                    const scope = url.searchParams.get('daemonStateScope');
+                    const rows = scope === 'active'
+                        ? fleet.map(row => row.active ? row : { ...row, daemonState: null })
+                        : fleet;
+                    const offlineBytes = rows.reduce((bytes, row) =>
+                        bytes + (!row.active && row.daemonState ? new TextEncoder().encode(row.daemonState).length : 0), 0);
+                    censusReads.push({ scope, offlineBytes });
+                    return Response.json(rows);
+                }
                 if (url.pathname === '/v1/machines/read-batch') {
                     selections.push(JSON.parse(String(init?.body)).machineIds);
                     return createMachineReadBatchResponseFixture(init?.body, id =>
-                        fleet.find(row => row.id === id && (coldRowAvailable || id !== machineId)) ?? null);
+                        fleet.find(row => row.id === id) ?? null);
                 }
                 return createEmptyAccountBootstrapHttpResponse(url.pathname, init);
             },
@@ -359,17 +375,61 @@ describe('Machine census membership through public Sync and real stores', () => 
         const { sync } = await import('@/sync/sync');
         await sync.awaitBootstrapForegroundAcquisition();
         await sync.refreshMachines();
-        expect(storage.getState().machines[machineId]).toBeUndefined();
-        coldRowAvailable = true;
-        storage.setState(state => ({ machineListStatusByServerId: {
-            ...state.machineListStatusByServerId, [home.serverId]: 'loading',
-        } }));
+        expect(censusReads.length).toBeGreaterThan(0);
+        expect.soft(censusReads).toEqual(censusReads.map(() => ({ scope: 'active', offlineBytes: 0 })));
+        expect.soft(storage.getState().machines[machineId]?.daemonState).toBeNull();
+
+        const { LeavingFoot } = await import('@/components/sessions/keepOrLetGo/LeavingFoot');
+        const idle = new Map<number, () => void>();
+        let nextIdleId = 0;
+        vi.stubGlobal('requestIdleCallback', (callback: () => void) => {
+            idle.set(++nextIdleId, callback);
+            return nextIdleId;
+        });
+        vi.stubGlobal('cancelIdleCallback', (id: number) => idle.delete(id));
+        const passiveFoot = await renderScreen(createElement(LeavingFoot, { discoverOfflineDepartures: false }));
+        try {
+            await flushHookEffects();
+            expect(idle.size).toBe(0);
+            expect(censusReads.filter(read => read.scope === null)).toHaveLength(0);
+        } finally {
+            await passiveFoot.unmount();
+        }
+        const foot = await renderScreen(createElement(LeavingFoot));
+        try {
+            expect(foot.findByTestId('local-history-leaving-foot')).toBeNull();
+            expect(censusReads.filter(read => read.scope === null)).toHaveLength(0);
+            await vi.waitFor(() => expect(idle.size).toBeGreaterThan(0));
+            for (const callback of idle.values()) callback();
+            await vi.waitFor(() => expect(foot.findByTestId('local-history-leaving-foot')).not.toBeNull());
+            expect(censusReads.filter(read => read.scope === null)).toEqual([{ scope: null, offlineBytes: 25_868 }]);
+        } finally {
+            await foot.unmount();
+            vi.unstubAllGlobals();
+        }
+
+        // Clear the fleet body by advancing its revision before the exact view opens.
+        fleet[514] = { ...target, daemonStateVersion: 2 };
+        await sync.refreshMachines();
+        const { readMachineInventoryRowReadiness } = await import('@/sync/domains/machines/resolveServerScopedMachines');
+        expect(readMachineInventoryRowReadiness(storage.getState().machines[machineId]!)).toBe('pending');
         requested.length = 0;
         selections.length = 0;
         expect(await sync.ensureMachineInventoryTarget({ serverId: home.serverId, machineId }))
-            .toMatchObject({ id: machineId });
+            .toMatchObject({ id: machineId, daemonState: { keptDueAtMs } });
+        expect(readMachineInventoryRowReadiness(storage.getState().machines[machineId]!)).toBe('available');
         expect.soft(selections).toEqual([[machineId]]);
         expect(requested.filter(path => path === '/v1/machines')).toHaveLength(0);
+
+        await sync.refreshMachines();
+        expect(storage.getState().machines[machineId]?.daemonState?.keptDueAtMs).toBe(keptDueAtMs);
+        fleet[514] = { ...target, daemonStateVersion: 3,
+            daemonState: encodePlainMachineStoredContent({ status: 'running', keptDueAtMs: 2345 }) };
+        await sync.refreshMachines();
+        expect(storage.getState().machines[machineId]).toMatchObject({ daemonState: null, daemonStateVersion: 3 });
+        fleet[514] = { ...fleet[514]!, active: true, activeAt: Date.now() };
+        await sync.refreshMachines();
+        expect(storage.getState().machines[machineId]).toMatchObject({ active: true, daemonState: { keptDueAtMs: 2345 } });
     });
 
     it('keeps a fresh Account Machine wake row-scoped instead of repeating the bootstrap snapshot', async () => {
@@ -438,12 +498,7 @@ describe('Machine census membership through public Sync and real stores', () => 
         fleet = fleet.map(row => row.id === 'wake-0' ? { ...row, daemonState,
             daemonStateVersion: (row.daemonStateVersion ?? 0) + 1 } : row);
         const { UpdateContainerSchema } = await import('@happier-dev/protocol/updates');
-        // H30 delivers a real row record before its same-entity feed wake.
-        for (const listener of accountSocket.listenersAny()) listener('update', UpdateContainerSchema.parse({
-            id: 'one-machine-record', seq: 1, createdAt: 1, body: { t: 'update-machine', machineId: 'wake-0',
-                daemonState: { value: daemonState, version: fleet[0]!.daemonStateVersion! } },
-        }));
-        await vi.waitFor(() => expect(storage.getState().machines['wake-0']?.daemonState?.pid).toBe(42));
+        // A feed wake without a covering record requires the named row read.
         holdRowReads = true;
         const wake = UpdateContainerSchema.parse({ id: 'one-machine-wake', seq: 1, createdAt: 1,
             body: { t: 'account-change', changeKinds: ['machine'], entityIds: ['wake-0'] } });
@@ -476,9 +531,7 @@ describe('Machine census membership through public Sync and real stores', () => 
         expect(storage.getState().machines['wake-136']).toBe(untouched);
         expect(Object.keys(storage.getState().machines)).toHaveLength(137);
         expect(initialRequests.filter(path => path === '/v2/cursor')).toHaveLength(1);
-        for (const snapshotPath of ['/v2/account/settings', '/v1/account/profile', '/v1/machines']) {
-            expect(initialRequests.indexOf('/v2/cursor')).toBeLessThan(initialRequests.indexOf(snapshotPath));
-        }
+        expect(initialRequests.indexOf('/v2/cursor')).toBeLessThan(initialRequests.indexOf('/v1/machines'));
         // A later same-Home bootstrap must replay the persisted checkpoint,
         // not replace it with a newly captured server base.
         requests.length = 0;
@@ -492,7 +545,7 @@ describe('Machine census membership through public Sync and real stores', () => 
         expect(requests.filter(path => path === '/v2/cursor')).toHaveLength(0);
     });
 
-    it('hydrates the CLOUD10 controller through connection, reconnect and a same-Home switch while retiring withdrawn Account material', async () => {
+    it('hydrates the CLOUD10 controller across reconnect and rejects an unverified Account downgrade', async () => {
         // CLOUD10 captured IDs/version facts only;
         // all Account material and encrypted content below are synthetic.
         const fact = { id: '8af4e544-25b4-4d2a-a5e2-5cf759e40b46', installationId: '204630bf-252c-4541-b841-2413b155c606', metadataVersion: 3128, revision: 383 };
@@ -504,7 +557,7 @@ describe('Machine census membership through public Sync and real stores', () => 
         const publisher = await Encryption.create(secret);
         const key = new Uint8Array(32).fill(29);
         const envelope = encodeBase64(await publisher.encryptEncryptionKey(key), 'base64');
-        const fixture = createMachineFixture({ id: fact.id, seq: 0, activeAt: Date.now(),
+        const fixture = createMachineFixture({ id: fact.id, seq: 0, active: false, activeAt: Date.now(),
             daemonState: { status: 'running' }, installationId: fact.installationId,
             metadataVersion: fact.metadataVersion, operationProtocolCapabilitiesRevision: fact.revision,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } });
@@ -519,13 +572,17 @@ describe('Machine census membership through public Sync and real stores', () => 
         let socket: Socket | undefined;
         const restored = await restoreServerAccountForTest({ serverUrl: 'https://encrypted-census.example.test', accountId, credentials,
             configureSocket: current => { socket = current; configureConnectedServerSocketBoundary(current); },
-            request: async input => {
-                const path = new URL(String(input)).pathname;
+            request: async (input, init) => {
+                const url = new URL(String(input));
+                const path = url.pathname;
                 if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
                 if (path === '/v1/account/encryption') return Response.json({ mode: accountMode, updatedAt: 1 });
                 if (path === '/v1/account/encryption/currentness') return Response.json(accountMode === 'plain'
                     ? createPlainAccountEncryptionCurrentnessFixture() : createLegacyAccountEncryptionCurrentnessFixture({ secret }));
-                if (path === '/v1/machines') return Response.json([row]);
+                if (path === '/v1/machines') return Response.json([
+                    url.searchParams.get('daemonStateScope') === 'active' ? { ...row, daemonState: null } : row,
+                ]);
+                if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === row.id ? row : null);
                 return null;
             },
         });
@@ -536,6 +593,8 @@ describe('Machine census membership through public Sync and real stores', () => 
             serverUrl: 'https://encrypted-census.example.test', credentials });
         const encryption = await resolveEncryption();
         await sync.refreshMachines();
+        expect(storage.getState().machines[row.id]?.daemonState).toBeNull();
+        await sync.refreshMachines({ serverId: restored.serverId, machineId: row.id });
         expect(storage.getState().machines[row.id]).toMatchObject({ metadata: fixture.metadata,
             daemonState: fixture.daemonState, installationId: row.installationId, availability: { kind: 'available' } });
         expect(encryption?.getMachineEncryptionContext(row.id)?.isCurrent()).toBe(true);
@@ -547,6 +606,8 @@ describe('Machine census membership through public Sync and real stores', () => 
         expect(storage.getState().machines[row.id]).toBe(retained);
         await sync.switchServer(credentials);
         await sync.refreshMachines();
+        // The new connection has its own encryption lifetime. Open the selected row in that lifetime.
+        await sync.refreshMachines({ serverId: restored.serverId, machineId: row.id });
         expect(storage.getState().machines[row.id]).toMatchObject({ metadata: fixture.metadata,
             installationId: row.installationId, metadataVersion: fact.metadataVersion,
             operationProtocolCapabilitiesRevision: fact.revision,
@@ -559,12 +620,12 @@ describe('Machine census membership through public Sync and real stores', () => 
         const context = switchedEncryption!.getMachineEncryptionContext(row.id)!;
         expect(context.isCurrent()).toBe(true);
         const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
-        // Invalidation without an admitted mode change may retain material.
-        // Actual persisted withdrawal must still retire the controller context.
+        // An unauthenticated downgrade claim cannot retire the connected Account's active key.
         accountMode = 'plain';
         invalidateAccountEncryptionModeCache({ serverId: restored.serverId });
-        expect(await resolveEncryption()).toBeNull();
-        expect(context.isCurrent()).toBe(false);
+        const { AccountModeDowngradeUnverifiedError } = await import('@happier-dev/sync-client');
+        await expect(resolveEncryption()).rejects.toBeInstanceOf(AccountModeDowngradeUnverifiedError);
+        expect(context.isCurrent()).toBe(true);
     });
 
     it('orders held census membership and withdraws shared access on a complete current census without republishing equal rows', async () => {

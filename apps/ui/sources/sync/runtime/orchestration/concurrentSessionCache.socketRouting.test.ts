@@ -360,7 +360,9 @@ describe('concurrent session cache socket routing', () => {
             return createMachineReadBatchResponseFixture(JSON.parse(String(init?.body)), id => fleet.find(row => row.id === id) ?? null);
         });
         await h.start(); await h.ready();
-        const census = h.requests('/v1/machines').length;
+        const censusRequests = h.requests('/v1/machines');
+        expect(censusRequests.map(({ url }) => url.searchParams.get('daemonStateScope'))).toEqual(['active']);
+        const census = censusRequests.length;
         const untouched = machines()?.find(machine => machine.id === 'machine-136');
         // Count actual fleet-map constructions through the secondary composition,
         // not a cheap getMachineSnapshot fixture injected into syncMachines.

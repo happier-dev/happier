@@ -16,6 +16,7 @@ type MachineLike = Readonly<{
 type MachineWithId = MachineLike & Readonly<{
     id: string;
     historicalContentOmitted?: true;
+    offlineDaemonStateOmitted?: true;
     availability?: Readonly<{ kind: string }>;
     metadata?: unknown;
     metadataVersion?: number;
@@ -29,6 +30,7 @@ const rowReadiness = new WeakMap<MachineWithId, Readonly<{
     availabilityKind: string | undefined;
     metadataVersion: number | undefined;
     daemonStateVersion: number | undefined;
+    offlineDaemonStateOmitted: true | undefined;
     keyBasis: MachineWithId['keyBasis'];
     keyMetadataVersion: number | undefined;
     keyDaemonStateVersion: number | undefined;
@@ -37,15 +39,15 @@ const rowReadiness = new WeakMap<MachineWithId, Readonly<{
 
 /** A newer published hint must be opened before its content can authorize execution. */
 export function hasCurrentMachineContent(machine: MachineWithId): boolean {
-    return machine.metadata != null && (!machine.keyBasis
+    return !machine.offlineDaemonStateOmitted && machine.metadata != null && (!machine.keyBasis
         || ((machine.metadataVersion ?? 0) >= machine.keyBasis.metadataVersion
             && (machine.daemonStateVersion ?? 0) >= machine.keyBasis.daemonStateVersion));
 }
 
 /**
  * The newest daemon-state revision this row has observed: the revision it holds opened, or, before
- * anything opened (locked views, placeholders, shells), its published `keyBasis` hint. Stale checks
- * compare incoming server publications against it; `daemonStateVersion` itself only names opened content.
+ * anything opened (locked views, placeholders, shells), its published `keyBasis` hint. A compact
+ * offline row preserves the observed revision and marks its body as omitted.
  */
 export function readObservedMachineDaemonStateVersion(machine: MachineWithId): number {
     return machine.daemonStateVersion || machine.keyBasis?.daemonStateVersion || 0;
@@ -55,18 +57,19 @@ export function readObservedMachineDaemonStateVersion(machine: MachineWithId): n
 export function readMachineInventoryRowReadiness(machine: MachineWithId): MachineInventoryRowReadiness {
     // A retired identity settles inventory even when its historical display has no demand.
     if (machine.historicalContentOmitted) return 'unavailable';
-    const { metadata, metadataVersion, daemonStateVersion, keyBasis } = machine;
+    const { metadata, metadataVersion, daemonStateVersion, offlineDaemonStateOmitted, keyBasis } = machine;
     const availabilityKind = machine.availability?.kind;
     const keyMetadataVersion = keyBasis?.metadataVersion;
     const keyDaemonStateVersion = keyBasis?.daemonStateVersion;
     const previous = rowReadiness.get(machine);
     if (previous && previous.metadata === metadata && previous.availabilityKind === availabilityKind
         && previous.metadataVersion === metadataVersion && previous.daemonStateVersion === daemonStateVersion
+        && previous.offlineDaemonStateOmitted === offlineDaemonStateOmitted
         && previous.keyBasis === keyBasis && previous.keyMetadataVersion === keyMetadataVersion
         && previous.keyDaemonStateVersion === keyDaemonStateVersion) return previous.readiness;
     const readiness = availabilityKind === 'locked' || (availabilityKind === 'available' && metadata == null)
         ? 'unavailable' : availabilityKind === 'available' && hasCurrentMachineContent(machine) ? 'available' : 'pending';
-    rowReadiness.set(machine, { metadata, availabilityKind, metadataVersion, daemonStateVersion,
+    rowReadiness.set(machine, { metadata, availabilityKind, metadataVersion, daemonStateVersion, offlineDaemonStateOmitted,
         keyBasis, keyMetadataVersion, keyDaemonStateVersion, readiness });
     return readiness;
 }

@@ -52,6 +52,7 @@ type SessionsListPaneContentProps = Readonly<{
     sessionListSurfaceDataActive?: boolean;
     holdSpaceQuery?: boolean;
     surfaceOwnership?: Partial<SessionListSurfaceOwnership>;
+    discoverOfflineDepartures?: boolean;
     /**
      * The column's own rows (pinned boards, its destinations). The list draws them under its title, which leads the
      * column on the shell's title row; an empty list, with no title drawn, leads with them.
@@ -329,7 +330,8 @@ export const SessionsListPaneContent = React.memo((props: SessionsListPaneConten
                 filterController={filterController}
             />
         </SessionListAttentionInteractionContext.Provider>
-        {sessionListSurfaceDataActive && !sessionListPaneState.showLoading && <LeavingFoot />}
+        {sessionListSurfaceDataActive && !sessionListPaneState.showLoading
+            && <LeavingFoot discoverOfflineDepartures={props.discoverOfflineDepartures} />}
         </LeavingSessionsProvider>
     );
 });

@@ -4086,25 +4086,11 @@ function deferActionPort<T>(create: () => T): () => T {
       ? readUiProfileCatalogSnapshot(await readProfileCatalogProjectionInContext(accountContext)) : undefined),
     machineDetail: async ({ machineId }, context) => {
       if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
-      const { fetchAndApplyMachines } = await import('@/sync/engine/machines/syncMachines');
       const { projectMachineDetail } = await import('@happier-dev/protocol/actions/specs/machine/discovery');
-      return withActionAccountRequestSignal(accountContext, context.signal, async signal => {
-        const { accountMode, encryption } = await accountContext.resolveAccountEncryption(signal);
-        let selected: Machine | undefined;
-        await fetchAndApplyMachines({
-          credentials: accountContext.credentials, encryption, expectedAccountMode: accountMode,
-          machineDataKeys: new Map(), machineIds: [machineId], exactSelection: true,
-          sourceServerId: accountContext.serverIdentityId ?? accountContext.serverId,
-          request: accountContext.request, readTransport: accountContext.readTransport, signal, throwOnError: true,
-          shouldContinue: () => accountContext.accountLifetime.isCurrent() && !signal?.aborted,
-          applyMachines: ([machine]) => { selected = machine; },
-        });
-        accountContext.assertCurrent();
-        throwIfAborted(signal);
-        if (!selected) return { ok: false, errorCode: 'machine_not_found', error: 'machine_not_found' };
-        if (selected.availability?.kind === 'locked') return { ok: false, errorCode: 'machine_content_key_unavailable', error: 'machine_content_key_unavailable' };
-        return projectMachineDetail(selected);
-      });
+      const [selected] = await readActionMachineRows(accountContext, [machineId], context.signal);
+      if (!selected) return { ok: false, errorCode: 'machine_not_found', error: 'machine_not_found' };
+      if (selected.availability?.kind === 'locked') return { ok: false, errorCode: 'machine_content_key_unavailable', error: 'machine_content_key_unavailable' };
+      return projectMachineDetail(selected);
     },
     machinesList: async args => {
       accountContext?.assertCurrent();
@@ -6004,6 +5990,25 @@ function assertExpectedActionAccount(account: Pick<LazyActionAccountContext, 'ac
  * transport owner — its authorization, feature, encryption and freshness
  * checks stay there — and only add the currentness of the captured scope.
  */
+async function readActionMachineRows(account: LazyActionAccountContext, machineIds: readonly string[], signal?: AbortSignal): Promise<Machine[]> {
+  const { fetchAndApplyMachines } = await import('@/sync/engine/machines/syncMachines');
+  return withActionAccountRequestSignal(account, signal, async ownedSignal => {
+    const { accountMode, encryption } = await account.resolveAccountEncryption(ownedSignal);
+    let rows: Machine[] = [];
+    await fetchAndApplyMachines({
+      credentials: account.credentials, encryption, expectedAccountMode: accountMode,
+      machineDataKeys: new Map(), machineIds, exactSelection: true,
+      sourceServerId: account.serverIdentityId ?? account.serverId,
+      request: account.request, readTransport: account.readTransport, signal: ownedSignal, throwOnError: true,
+      shouldContinue: () => account.accountLifetime.isCurrent() && !ownedSignal?.aborted,
+      applyMachines: machines => { rows = machines; },
+    });
+    account.assertCurrent();
+    throwIfAborted(ownedSignal);
+    return rows;
+  });
+}
+
 function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
   discussionAttachmentSources?: readonly import('@/sync/domains/attachments/prepareAttachmentPayloads').PreparedAttachmentSource[],
   onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>,
@@ -6194,10 +6199,14 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
       const keys = resolveServerScopedMachineInventoryKeys({ serverId: account.serverId, machineListByServerId: inventory });
       const machines = keys.map(key => inventory[key]).find(list => list !== null && list !== undefined);
       if (!machines) return { ok: false as const, errorCode: 'machine_inventory_unavailable', error: 'machine_inventory_unavailable' };
-      const result = await listMachineVitalsSummariesV1({ machines: filterVisibleMachines(machines)
-        .filter(machine => !isMachineReplaced(machine))
+      const visible = filterVisibleMachines(machines).filter(machine => !isMachineReplaced(machine));
+      const omitted = visible.filter(machine => machine.offlineDaemonStateOmitted).map(machine => machine.id);
+      const opened = omitted.length === 0 ? [] : await readActionMachineRows(account, omitted, signal);
+      const openedById = new Map(opened.map(machine => [machine.id, machine]));
+      const result = await listMachineVitalsSummariesV1({ machines: visible
         .map(machine => ({ machineId: machine.id, name: readMachineName(machine) ?? machine.id,
-          online: isMachineReachable(account, machine), resources: readMachineVitalsResourcesProjectionV1(machine.daemonState),
+          online: isMachineReachable(account, machine),
+          resources: readMachineVitalsResourcesProjectionV1((openedById.get(machine.id) ?? machine).daemonState),
           unavailable: machine.availability?.kind === 'locked' })),
         readSummary: machineId => read(machineId, RPC_METHODS.MACHINES_VITALS_GET, { serverId: account.serverId, machineId, view: 'summary' }),
         ...(signal ? { signal } : {}) });

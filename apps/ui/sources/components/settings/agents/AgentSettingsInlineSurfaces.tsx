@@ -4,6 +4,7 @@ import { useAppShellPluginUiProjectionCurrentness } from '@/components/appShell/
 import { PluginInlineSurfaceHost } from '@/components/plugins/surfaces/PluginSurfaceHost';
 import type { PluginSettingsAccountContentProjection } from '@/components/settings/plugins/detail/PluginDetailGenericSettingsSection';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
+import { useOfflineMachineDaemonStateDemand } from '@/hooks/machine/useOfflineMachineDaemonStateDemand';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import type { PluginUiInlineSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
 import { selectPluginInlineSurfacePlacementsForRole } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
@@ -44,7 +45,8 @@ function AgentSettingsInlineSurfaceContent(props: AgentSettingsInlineSurfacesPro
     currentness: ReturnType<typeof useAppShellPluginUiProjectionCurrentness>;
 }>) {
     const { currentness } = props;
-    useActiveServerSnapshot();
+    const { serverId } = useActiveServerSnapshot();
+    useOfflineMachineDaemonStateDemand(serverId);
     const machines = storage(state => resolveVisibleMachinesForActiveServerFromState(state));
     const presenceNowMs = useMachinePresenceNowMs(machines);
     const machineFacts = React.useMemo(() => machines.map(machine => {

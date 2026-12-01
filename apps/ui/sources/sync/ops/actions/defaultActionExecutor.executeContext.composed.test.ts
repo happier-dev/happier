@@ -423,19 +423,25 @@ describe('withDefaultActionExecuteContext', () => {
             }));
         }
         const { storage } = await import('@/sync/domains/state/storage');
-        // The published-content producer is VU3; this boundary fixture carries its narrow share-safe read projection.
-        const daemonState = { status: 'running', resources: { vitals: { state: 'reporting' }, attention: { level: 'look', reasons: [] } } };
+        const daemonState = { status: 'running', resources: { v: 1, vitals: { state: 'reporting' },
+            host: { logicalCores: 2, memoryTotalBytes: 8192, bootedAt: 1 },
+            attention: { level: 'look', reasons: [] } } } satisfies NonNullable<ReturnType<typeof createMachineFixture>['daemonState']>;
+        const offline = createMachineFixture({ id: 'offline', active: false, activeAt: 0, daemonState });
+        const offlineRow = createPlainMachineRowFixture({ id: offline.id, accountId: ACCOUNT_ID, machine: offline });
+        harness.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, id => id === offline.id ? offlineRow : null).json(),
+        }) });
         storage.getState().applyMachines([
             createMachineFixture({ id: 'one', activeAt: Date.now(), daemonState }),
             createMachineFixture({ id: 'older', activeAt: Date.now() }),
-            createMachineFixture({ id: 'offline', active: false, activeAt: 0, daemonState }),
+            { ...offline, daemonState: null, offlineDaemonStateOmitted: true },
         ], true, { sourceServerId: serverId });
         rpc.machine.mockClear();
         expect(await createDefaultActionExecutor().execute('machines.vitals.summaries.list', { serverId }, { surface: 'ui' }))
             .toMatchObject({ ok: true, result: expect.arrayContaining([
                 expect.objectContaining({ machineId: 'one', state: 'reporting', attention: { level: 'look', reasons: [] } }),
                 expect.objectContaining({ machineId: 'older', state: 'not_reporting' }),
-                expect.objectContaining({ machineId: 'offline', state: 'offline' }),
+                expect.objectContaining({ machineId: 'offline', state: 'offline', attention: { level: 'look', reasons: [] } }),
             ]) });
         expect(rpc.machine).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
             serverId: capturedServerId, accountId: ACCOUNT_ID, machineId: 'one', method: RPC_METHODS.MACHINES_VITALS_GET,

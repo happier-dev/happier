@@ -6,6 +6,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { DEFAULT_CLOUDFLARE_TUNNEL_CONNECTORS_PER_MACHINE } from '@happier-dev/protocol/deployments/cloudflareTunnelConnectorsV1';
 import { useMachineListForServer } from '@/sync/store/hooks';
+import { useOfflineMachineDaemonStateDemand } from '@/hooks/machine/useOfflineMachineDaemonStateDemand';
 import { t } from '@/text';
 import type { DeploymentEnvironmentEditing } from './DeploymentEnvironmentSettingsPanel';
 import { useDeploymentChangePress } from './deploymentActionOutcome';
@@ -52,6 +53,7 @@ function FleetIngressChoice(props: Readonly<{
   machineName: (machineId: string) => string;
 }>) {
   const serverId = props.draft?.serverId ?? props.editing!.serverId;
+  useOfflineMachineDaemonStateDemand(serverId);
   const machines = useMachineListForServer(serverId);
   const change = useDeploymentChangePress(props.editing?.review ?? null, props.editing?.onChanged ?? noop);
   const ingress = props.draft ? props.draft.value : props.detail.content.ingress;

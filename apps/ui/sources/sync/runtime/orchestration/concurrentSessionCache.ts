@@ -17,6 +17,7 @@ import { getActionOperation } from '@/sync/ops/actionOperations';
 import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
 import { AccountEncryptionMaterialUnavailableError } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { fetchAndApplyMachines, type MachineDataKeyCacheEntry } from '@/sync/engine/machines/syncMachines';
+import { readMachineRosterDaemonStateScope } from '@/sync/engine/machines/offlineMachineDaemonStateDemand';
 import type { MachineActivityUpdate } from '@/sync/domains/machines/machineActivity';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import { fetchAndApplySessions } from '@/sync/engine/sessions/sessionSnapshot';
@@ -798,6 +799,7 @@ async function refreshServerSnapshot(
         const previousMachines = storage.getState().machineListByServerId[entry.id] ?? null;
         await fetchAndApplyMachines({
             credentials: entry.credentials,
+            daemonStateScope: readMachineRosterDaemonStateScope(createServerAccountScope(entry.id, readCredentialAccountId(entry.credentials))),
             machineIds,
             exactSelection: exactMachineIds ? true : undefined,
             readAccountMode: async () => (await fetchAccountEncryptionMode(entry.credentials, { request, usage: 'identity' })).mode,

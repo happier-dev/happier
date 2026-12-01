@@ -9,6 +9,7 @@ import { reanimatedMotionTokens as motionTokens } from '@/components/ui/motion/r
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { useOfflineMachineDaemonStateDemand } from '@/hooks/machine/useOfflineMachineDaemonStateDemand';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { writeLeavingFootDismissal } from '@/sync/domains/session/retention/leavingFootDismissal';
@@ -78,7 +79,11 @@ function selectKeptDeparturePublications(machines: readonly Machine[]): string {
     }));
 }
 
-function LocalHistoryLeavingFoot({ serverId }: Readonly<{ serverId: string }>) {
+function LocalHistoryLeavingFoot({ serverId, discoverOfflineDepartures }: Readonly<{
+    serverId: string;
+    discoverOfflineDepartures: boolean;
+}>) {
+    useOfflineMachineDaemonStateDemand(discoverOfflineDepartures ? serverId : null);
     const publications = useMachineListForServerSelection(serverId, selectKeptDeparturePublications);
     const machines: [string, number][] = JSON.parse(publications);
     if (!machines.length) return null;
@@ -91,7 +96,9 @@ function LocalHistoryLeavingFoot({ serverId }: Readonly<{ serverId: string }>) {
     );
 }
 
-export const LeavingFoot = React.memo(function LeavingFoot() {
+export const LeavingFoot = React.memo(function LeavingFoot({ discoverOfflineDepartures = true }: Readonly<{
+    discoverOfflineDepartures?: boolean;
+}>) {
     const styles = stylesheet;
     const view = useLeavingSessionsView();
     const activeServer = useActiveServerSnapshot();
@@ -135,19 +142,20 @@ export const LeavingFoot = React.memo(function LeavingFoot() {
         );
     }
 
-    return <LocalHistoryLeavingFoot serverId={activeServer.serverId} />;
+    return <LocalHistoryLeavingFoot serverId={activeServer.serverId} discoverOfflineDepartures={discoverOfflineDepartures} />;
 });
 
-function renderMachineFoot(count: number, machineName: string | null, onReview: () => void) {
+function renderMachineFoot(count: number | null, machineName: string | null, onReview?: () => void) {
     return (
         <FootArrival testID="local-history-leaving-foot" style={stylesheet.well}>
             <View style={stylesheet.text}>
                 <Text style={stylesheet.title} numberOfLines={1}>
-                    {t('machineStorage.localHistory.dueCount', { count })}
+                    {count === null ? t('machineStorage.localHistory.dueOfflineTitle') : t('machineStorage.localHistory.dueCount', { count })}
                 </Text>
                 {machineName ? <Text style={stylesheet.detail} numberOfLines={1}>{machineName}</Text> : null}
             </View>
-            <RoundButton size="small" display="inverted" title={t('keepOrLetGo.review')} testID="local-history-leaving-foot-review" onPress={onReview} />
+            {onReview ? <RoundButton size="small" display="inverted" title={t('keepOrLetGo.review')}
+                testID="local-history-leaving-foot-review" onPress={onReview} /> : null}
         </FootArrival>
     );
 }

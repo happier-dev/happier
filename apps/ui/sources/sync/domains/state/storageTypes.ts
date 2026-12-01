@@ -353,6 +353,8 @@ export interface Machine {
     storageMode?: 'plain' | 'e2ee';
     /** Identity from the revoked census. Exact presentation can still open the historical content. */
     historicalContentOmitted?: true;
+    /** The active roster reported the revision without opening its offline body. */
+    offlineDaemonStateOmitted?: true;
     /** Published owner envelope identity; shared callers may receive another opening envelope. */
     keyBasis?: import('@happier-dev/protocol/machines/machineContentKeyTransitionV1').MachineKeyBasisV1;
     dataEncryptionKey?: string | null;

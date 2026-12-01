@@ -593,6 +593,7 @@ import {
     schedulePushTokenReconciliation,
 } from './engine/account/syncAccount';
 import { buildUpdatedMachineFromSocketUpdate, fetchAndApplyMachines, type MachineDataKeyCacheEntry } from './engine/machines/syncMachines';
+import { hasOfflineMachineDaemonStateDemand, readMachineRosterDaemonStateScope, retainOfflineMachineDaemonStateDemand } from './engine/machines/offlineMachineDaemonStateDemand';
 import { createCapturedServerReadTransport } from './runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { fetchAndApplyAutomationRuns, fetchAndApplyAutomations, type AutomationRefreshOptions } from './engine/automations/syncAutomations';
 import { createPendingQueueRequest } from './engine/pending/createPendingQueueRequest';
@@ -1567,7 +1568,7 @@ class Sync {
     private settingsSync: InvalidateSync;
     private profileSync: InvalidateSync;
     private machinesSync: InvalidateSync;
-    private machineCensusValidator: { value: string; isCurrent(): boolean } | null = null;
+    private machineCensusValidator: { value: string; daemonStateScope: 'active' | undefined; isCurrent(): boolean } | null = null;
     // Selection belongs to the incumbent invalidation queue; null demands discovery.
     private machineRefreshIds: Set<string> | null = null;
     private nativeUpdateSync: ViewDemandSync;
@@ -8651,6 +8652,24 @@ class Sync {
         if (!await this.refreshAttachedMachineInventory(params?.serverId, machineIds)) throw new Error('machine_inventory_unavailable');
     }
 
+    public retainOfflineMachineDaemonState = (lifetime: ServerAccountScopeLifetime): (() => void) =>
+        retainOfflineMachineDaemonStateDemand(lifetime, () => {
+            const { scope } = lifetime;
+            fireAndForget((async () => {
+                if (!await this.awaitBootstrapForegroundAcquisition()) return;
+                await this.fullMachinesReadInFlight;
+                if (!lifetime.isCurrent() || !hasOfflineMachineDaemonStateDemand(scope)) return;
+                const target = this.getAppliedTransportTarget();
+                if (areServerProfileIdentifiersEquivalent(scope.serverId, target?.serverId ?? '')) {
+                    if (!this.isAppliedTransportAccountScopeCurrent(scope)) return;
+                    this.selectMachineRefresh();
+                    this.machinesSync.invalidateCoalesced({ rerunIfStarted: true });
+                } else {
+                    await this.refreshAttachedMachineInventory(scope.serverId);
+                }
+            })(), { tag: 'Sync.offlineMachineDaemonState' });
+        });
+
       private captureTeamEnvelopeRepairContext() {
           const target = this.getAppliedTransportTarget();
           const { credentials, encryption } = this;
@@ -10473,6 +10492,7 @@ class Sync {
             ...appliedTransportTarget, endpoint: appliedTransportTarget.serverUrl,
         });
 
+        const daemonStateScope = readMachineRosterDaemonStateScope(this.embedSessionScope ? null : this.getAppliedTransportAccountScope());
         const validator = this.machineCensusValidator;
         const validatorIsCurrent = () => shouldContinue()
             && this.credentials === credentials && recipientEncryptionLifetime.isCurrent();
@@ -10480,9 +10500,12 @@ class Sync {
             credentials,
             machineIds,
             exactSelection,
-            censusValidator: !machineIds && validator?.isCurrent() ? validator.value : undefined,
+            daemonStateScope,
+            censusValidator: !machineIds && validator?.daemonStateScope === daemonStateScope && validator?.isCurrent()
+                ? validator.value : undefined,
             onCensusValidator: value => {
-                if (validatorIsCurrent()) this.machineCensusValidator = value ? { value, isCurrent: validatorIsCurrent } : null;
+                if (validatorIsCurrent()) this.machineCensusValidator = value
+                    ? { value, daemonStateScope, isCurrent: validatorIsCurrent } : null;
             },
             readAccountMode: async () => (await fetchAccountEncryptionMode(credentials, { request: this.createAppliedTransportRequest(appliedTransportTarget), usage: 'identity' })).mode,
             request: this.createAppliedTransportRequest(appliedTransportTarget),

@@ -148,6 +148,7 @@ export function useMachinePageTarget(view: 'facts' | 'full' = 'full'): MachinePa
     const [isServerSwitching, setIsServerSwitching] = React.useState(false);
     const [isHydratingMachine, setIsHydratingMachine] = React.useState(() => Boolean(machineId) && !machine);
     const hydrationRequestedRef = React.useRef(false);
+    const needsExactRead = !machine || machine.offlineDaemonStateOmitted === true;
 
     React.useEffect(() => {
         if (!requestedServerId) return;
@@ -175,7 +176,7 @@ export function useMachinePageTarget(view: 'facts' | 'full' = 'full'): MachinePa
         if (isServerSwitching || (requestedServerId && !areServerProfileIdentifiersEquivalent(getActiveServerId(), requestedServerId))) {
             return;
         }
-        if (machine) {
+        if (!needsExactRead) {
             hydrationRequestedRef.current = false;
             return;
         }
@@ -194,7 +195,7 @@ export function useMachinePageTarget(view: 'facts' | 'full' = 'full'): MachinePa
             cancelled = true;
             hydrationRequestedRef.current = false;
         };
-    }, [isServerSwitching, machine, machineId, requestedServerId, serverId]);
+    }, [isServerSwitching, machineId, needsExactRead, requestedServerId, serverId]);
 
     React.useEffect(() => {
         if (machine && isHydratingMachine) setIsHydratingMachine(false);

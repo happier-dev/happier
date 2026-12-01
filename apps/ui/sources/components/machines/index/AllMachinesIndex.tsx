@@ -47,6 +47,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useMachineCollection, useMachineCollectionPresenceRows } from '@/components/settings/machines/collection/useMachineCollection';
 import { useReconciledStableRows } from '@/hooks/session/reconcileStableRows';
+import { useOfflineMachineDaemonStateDemand } from '@/hooks/machine/useOfflineMachineDaemonStateDemand';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -284,6 +285,7 @@ function AllMachinesIndexBody() {
     // that column shows; collapsed, the page is the only list and keeps search, add and configuration (F7).
     const besideList = collectionLayout ? collectionLayout.mode === 'split' : door === 'rail' && shellColumnVisible;
     const viewModel = useMachinesSettingsViewModel();
+    useOfflineMachineDaemonStateDemand(viewModel.visibleMachineGroups.map(group => group.serverId));
     const poolProjections = useMachinePoolProjections(viewModel.visibleMachineGroups);
     const addOptions = useMachineAddOptions(viewModel.visibleMachineGroups, poolProjections);
     const thisComputerMachineId = useThisComputerMachineId();
