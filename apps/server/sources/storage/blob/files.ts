@@ -206,10 +206,11 @@ export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): 
                 if (!await s3client.bucketExists(privateBucket)) return false;
                 return !hasAnonymousGrant(await s3client.getBucketPolicy(privateBucket));
             } catch (error: unknown) {
-                // MinIO/S3 reports the absence of any bucket policy explicitly; services
-                // without bucket policies (OVHcloud) cannot hold an anonymous policy grant.
+                // Only an explicit "no bucket policy" answer proves there is no anonymous
+                // grant. A service that cannot report its policy (NotImplemented, e.g.
+                // OVHcloud) may still expose objects through ACLs, so it is refused.
                 const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-                return code === 'NoSuchBucketPolicy' || code === 'NotImplemented';
+                return code === 'NoSuchBucketPolicy';
             }
         });
     }

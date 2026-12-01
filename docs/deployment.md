@@ -5994,7 +5994,10 @@ and restart the Home.
 - `S3_PRIVATE_BUCKET`: a separate provisioned S3 bucket for binary Artifact bytes and new Account Pet assets,
   using the existing S3 connection and credentials. It must differ from the public
   `S3_BUCKET` and have no anonymous-access policy. The server does not change bucket
-  policies or fall back to the public bucket. Binary Artifact uploads return
+  policies or fall back to the public bucket. Only an explicit `NoSuchBucketPolicy`
+  answer counts as "no policy"; a service that cannot report its policy
+  (`NotImplemented`, such as OVHcloud) is refused, because ACLs could still grant
+  anonymous reads. Binary Artifact uploads return
   HTTP 503 with `private_storage_unavailable` when the private store is unavailable.
   The reason `s3_private_bucket_missing` identifies an unset or blank bucket.
 - Pets imported to local storage keep their private disk paths. Keep the

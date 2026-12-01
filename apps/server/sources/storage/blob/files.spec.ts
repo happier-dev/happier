@@ -283,7 +283,7 @@ describe('storage/files (S3 env parsing)', () => {
     expect(putObject).toHaveBeenCalledWith('private', 'artifacts/a/b', Buffer.from([1]));
   });
 
-  it('keeps the private bucket available on S3 services without bucket policies (NotImplemented)', async () => {
+  it('refuses the private bucket when the S3 service cannot report its bucket policy (NotImplemented)', async () => {
     vi.resetModules();
     const putObject = vi.fn().mockResolvedValue(undefined);
     vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
@@ -294,6 +294,7 @@ describe('storage/files (S3 env parsing)', () => {
     await files.initFilesS3FromEnv({ S3_HOST: 'example.com', S3_BUCKET: 'public', S3_PRIVATE_BUCKET: 'private',
       S3_PUBLIC_URL: 'https://cdn.example.com', S3_ACCESS_KEY: 'access', S3_SECRET_KEY: 'secret' });
     await files.loadFiles();
-    await expect(files.writePrivateFile('artifacts/a/b', Uint8Array.of(1))).resolves.toBeUndefined();
+    await expect(files.writePrivateFile('artifacts/a/b', Uint8Array.of(1))).rejects.toMatchObject({ code: 'private_storage_unavailable' });
+    expect(putObject).not.toHaveBeenCalled();
   });
 });
