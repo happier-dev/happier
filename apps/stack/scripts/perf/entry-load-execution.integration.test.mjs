@@ -54,7 +54,8 @@ test('a moving-source CLI entry resolves aliases through the worker checkout rat
     await mkdir(dirname(fixture.path(path)), { recursive: true });
     await copyFile(new URL(path, repo), fixture.path(path));
   }
-  await symlink(fileURLToPath(new URL('node_modules', repo)), fixture.path('node_modules'), 'junction');
+  await mkdir(fixture.path('node_modules'));
+  await symlink(fileURLToPath(new URL('node_modules/tsx', repo)), fixture.path('node_modules/tsx'), 'junction');
   const manifest = 'apps/cli/package.json';
   const importer = 'apps/cli/src/probe.ts';
   const tsconfig = 'apps/cli/tsconfig.runtime.json';
