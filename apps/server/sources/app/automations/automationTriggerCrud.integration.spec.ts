@@ -11,6 +11,7 @@ import { db } from "@/storage/db";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { createAutomationSessionLifecycleFixtureFields } from "@/testkit/automationSessionLifecycleFixture";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
 
 import {
@@ -205,6 +206,21 @@ describe("automation trigger-set CRUD", () => {
         await expect(db.automationTrigger.count({
             where: { automationId: created.id },
         })).resolves.toBe(0);
+
+        let triggerReads = 0;
+        const stopObserving = observeSqliteRequests({ before: request => {
+            if (request.model === "AutomationTrigger" && request.action.startsWith("find")) triggerReads += 1;
+        } });
+        try {
+            await expect(listAutomationRuns({ accountId: account.id, automationId: created.id }))
+                .resolves.toMatchObject({
+                    runs: [{ triggerId: null, causeKind: "manual", triggerRetired: false }],
+                    nextCursor: null,
+                });
+            expect(triggerReads).toBe(0);
+        } finally {
+            stopObserving();
+        }
     });
 
     it("keeps independent trigger identity and state across recipe and trigger edits", async () => {

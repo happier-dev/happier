@@ -6846,9 +6846,10 @@ export async function listAutomationRuns(params: AutomationRunListParams): Promi
     }
     const nextCursor = hasNext ? rawResultRows[rawResultRows.length - 1]?.id ?? null : null;
 
-    const currentTriggerIds = new Set((await db.automationTrigger.findMany({
+    const triggerIds = resultRows.flatMap((run) => run.triggerId === null ? [] : [run.triggerId]);
+    const currentTriggerIds = new Set(triggerIds.length === 0 ? [] : (await db.automationTrigger.findMany({
         where: {
-            id: { in: resultRows.flatMap((run) => run.triggerId ? [run.triggerId] : []) },
+            id: { in: triggerIds },
             deletedAt: null,
         },
         select: { id: true },
