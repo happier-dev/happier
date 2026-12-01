@@ -113,6 +113,21 @@ for (const phase of ['prepare', 'publish']) test(`killing the publisher during $
   fixture.git('add', 'new');
 });
 
+test('terminating the index worker while it owns the shared lock cleans up before exit', {
+  skip: process.platform === 'win32', timeout: 15_000,
+}, async t => {
+  const fixture = repository(t);
+  const { exited, gitPid, ownerPid } = await startPausedPublisher(t, fixture, 'publish');
+  const indexLock = join(fixture.repo, '.git', 'index.lock');
+  assert.ok(existsSync(indexLock));
+  process.kill(ownerPid, 'SIGTERM');
+  assert.deepEqual(await exited, [1, null]);
+  assert.equal(existsSync(indexLock), false);
+  assert.equal(isRunning(gitPid), false);
+  assert.deepEqual(readdirSync(join(fixture.repo, '.git')).filter(name => name.startsWith('index.commit-writer-')), []);
+  fixture.git('add', 'new');
+});
+
 test('publication preserves non-UTF-8 index path bytes', { skip: process.platform !== 'linux' }, async t => {
   const { repo, commit: base, git } = repository(t);
   git('read-tree', base);

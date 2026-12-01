@@ -28,7 +28,12 @@ def capture_index_paths(repo, env):
 
 def assert_packet_cleanup(repo, index_path_log, details):
     index_paths = [Path(line) for line in index_path_log.read_text().splitlines()]
-    assert index_paths and all(path.is_relative_to(repo / "cache") for path in index_paths), index_paths
+    packet_paths = [path for path in index_paths if path.is_relative_to(repo / "cache")]
+    publication_paths = set(index_paths) - set(packet_paths)
+    assert packet_paths, index_paths
+    for path in publication_paths:
+        assert path.parent == repo / ".git" and path.name.startswith("index.commit-writer-"), path
+        assert not path.exists() and not Path(f"{path}.lock").exists(), path
     assert not list((repo / "cache").glob("packet.*")), details
 
 
@@ -79,6 +84,57 @@ def run_case(kind):
 
 for case in ("foreign", "materialized", "dry"):
     run_case(case)
+
+def test_closed_stdout_during_index_publication():
+    with tempfile.TemporaryDirectory(prefix="p03-closed-writer-pipe-") as temp:
+        repo = Path(temp)
+        env = {**os.environ, "P03_GATE_CACHE": str(repo / "cache"), "P03_COMMIT_KICK": "touch kicked"}
+        index_path_log = capture_index_paths(repo, env)
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=repo, env=env, text=True)
+
+        git("init", "-qb", "main")
+        git("config", "user.name", "Fixture")
+        git("config", "user.email", "fixture@example.invalid")
+        tracked = repo / "packet.txt"
+        tracked.write_text("base\n")
+        git("add", "packet.txt")
+        git("commit", "-qm", "base")
+        base = git("rev-parse", "HEAD").strip()
+        tracked.write_text("landed\n")
+        (repo / "foreign").write_text("staged by another lane\n")
+        git("add", "foreign")
+        (repo / "own.patch").write_text(git("diff", "--binary", "HEAD", "--", "packet.txt"))
+        (repo / "message").write_text("fix: closed stdout fixture\n")
+        lock = repo / ".git/index.lock"
+        lock.touch(exist_ok=False)
+        details = []
+        with subprocess.Popen(["bash", str(WRAPPER), "message", "-", "own.patch"], cwd=repo, env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as writer:
+            try:
+                assert writer.stdout.readline().startswith("patch ")
+                for line in writer.stderr:
+                    details.append(line)
+                    if "Waiting for shared index lock" in line:
+                        break
+                else:
+                    raise AssertionError("wrapper did not reach index publication: " + "".join(details))
+                assert git("rev-parse", "HEAD^").strip() == base
+                writer.stdout.close()
+            finally:
+                lock.unlink()
+            assert writer.wait(timeout=15) == 0, "".join(details) + writer.stderr.read()
+        assert not lock.exists()
+        assert git("show", ":packet.txt") == "landed\n"
+        assert git("show", ":foreign") == "staged by another lane\n"
+        assert (repo / "kicked").exists()
+        assert_packet_cleanup(repo, index_path_log, details)
+        print("PASS closed stdout during index publication")
+
+
+test_closed_stdout_during_index_publication()
+
 
 def test_old_action_packet():
     with tempfile.TemporaryDirectory(prefix="p03-action-writer-") as temp:

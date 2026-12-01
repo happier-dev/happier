@@ -227,8 +227,10 @@ export async function syncPublishedIndex({ repo, base, commit, checkout, paths }
 async function runPublicationWorker() {
   if (!process.connected) return;
   const controller = new AbortController();
-  const disconnected = () => controller.abort();
-  process.once('disconnect', disconnected);
+  const stop = () => controller.abort();
+  const interrupts = ['SIGHUP', 'SIGINT', 'SIGTERM'];
+  process.once('disconnect', stop);
+  for (const signal of interrupts) process.on(signal, stop);
   let response;
   try {
     const [options] = await once(process, 'message', { signal: controller.signal });
@@ -236,7 +238,8 @@ async function runPublicationWorker() {
   } catch (error) {
     response = { error: error.message };
   } finally {
-    process.off('disconnect', disconnected);
+    process.off('disconnect', stop);
+    for (const signal of interrupts) process.off(signal, stop);
     if (process.connected) {
       process.send(response, () => {});
       process.disconnect();

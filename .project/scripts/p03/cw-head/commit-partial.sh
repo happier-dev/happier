@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # usage: commit-partial.sh <msgfile> <wholefilelist|-> <patch>...   whole files + cached patches
 set -euo pipefail
+# A short-lived output reader must not interrupt publication or packet cleanup.
+trap '' PIPE
 SELF=$(readlink -f "$0")
 msg=$1; list=$2; shift 2; patches=("$@")
 # Keep the packet's first arrival across wrapper re-exec. A pre-upgrade Linux
@@ -29,7 +31,7 @@ if [ ${#tracked[@]} -gt 0 ]; then
   exit 1
 fi
 for p in "${patches[@]}"; do
-  awk '/^diff --git a\//{f=$3; sub(/^a\//,"",f)} /^@@/{n[f]++} END{for (k in n) printf "patch %s: %s: %d hunk(s)\n", FILENAME, k, n[k]}' "$p"
+  awk '/^diff --git a\//{f=$3; sub(/^a\//,"",f)} /^@@/{n[f]++} END{for (k in n) printf "patch %s: %s: %d hunk(s)\n", FILENAME, k, n[k]}' "$p" 2>/dev/null || true
 done
 ref=$(git symbolic-ref HEAD)
 tooling=$(cd -- "$(dirname "$SELF")/../../../.." && pwd -P)
@@ -43,6 +45,7 @@ else
 fi
 packet=$packetDir/packet
 trap 'rm -rf -- "$packetDir"' EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 compose() { # head -> $commit, $expected
@@ -118,7 +121,7 @@ dry=()
 export HAPPIER_COMMIT_GATE_ARRIVED_AT=$P03_CP_ARRIVED_AT
 rc=0
 node "$tooling/scripts/workspaces/commitGate.mjs" --candidate="$commit" --ref="$ref"   --packet="$packet" --message="$packetDir/message" "${dry[@]}" > "$packetDir/verdict" || rc=$?
-cat "$packetDir/verdict"
+cat "$packetDir/verdict" 2>/dev/null || true
 case $rc in
   0) ;;
   10) echo "candidate refused by the gate"; exit 1;;
@@ -127,7 +130,7 @@ esac
 [ -z "${DRY:-}" ] || exit 0
 read -r verdict commit _ head < "$packetDir/verdict"
 [ "$verdict" = COMMITTED ]
-{ git show --stat --format="%h %s" "$commit" | head -40 || true; }
+{ git show --stat --format="%h %s" "$commit" | head -40; } 2>/dev/null || true
 expected=$(git diff --no-renames --name-only "$head" "$commit")
 printf '%s\n' 'commit-partial does not apply the patch to the shared checkout. The caller applies their own landed hunks.' >&2
 warn_checkout_drift
