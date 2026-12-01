@@ -4,15 +4,19 @@ import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { AgentRuntimeRunnerBootstrapV1Schema } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
-import { resolveCatalogAgentRequestCoverageOptions } from './registry';
+import { readCurrentAgentDefinition, resolveCatalogAgentRequestCoverageOptions } from './registry';
 import { resolveAgentDisplayTitle } from './agentDisplayTitle';
 import { resolveCodingProviderBehaviorBlocks } from '@/agent/prompting/coding/providerPromptBehaviorRegistry';
+import { resolveAgentCliRuntimeSpecForLookupId } from '@/packagedRuntime/managedTools/requireAgentCliCommand';
+import { resolveAgentCliLaunchSpecForSession } from '@/packagedRuntime/managedTools/requireAgentCliLaunchSpec';
+import { createTempDirSync, removeTempDirSync } from '@/testkit/fs/tempDir';
+import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { PLUGIN_MANIFEST as claudeManifest } from '../../../../../packages/plugins/claude/src/manifest';
 
 type Coverage = { result: Array<{ functions: Array<{ functionName: string; ranges: Array<{ count: number }> }> }> };
 
 // Precise coverage resets its counters on every take: a take before and after counts the run.
-async function countRegistryBuilds<T>(run: () => T): Promise<{ value: T; builds: number }> {
+async function countRegistryBuilds<T>(run: () => T | Promise<T>): Promise<{ value: T; builds: number }> {
     const inspector = new Session();
     const post = <R>(method: string, params?: Record<string, unknown>) => new Promise<R>((resolve, reject) => {
         inspector.post(method, params ?? {}, (error, result) => error ? reject(error) : resolve(result as R));
@@ -22,7 +26,7 @@ async function countRegistryBuilds<T>(run: () => T): Promise<{ value: T; builds:
         await post('Profiler.enable');
         await post('Profiler.startPreciseCoverage', { callCount: true, detailed: false });
         await post('Profiler.takePreciseCoverage');
-        const value = run();
+        const value = await run();
         const coverage = await post<Coverage>('Profiler.takePreciseCoverage');
         const builds = coverage.result.flatMap(script => script.functions)
             .filter(fn => fn.functionName === 'getResolvedContributionRegistry')
@@ -55,6 +59,35 @@ function admittedClaudeBootstrap() {
 }
 
 describe('Agent request coverage in a hosted Session', () => {
+    it('resolves the selected Agent CLI runtime without building the full registry', async () => {
+        const { definition, runnerBootstrap } = admittedClaudeBootstrap();
+        const { value, builds } = await countRegistryBuilds(() => runAddedHostedSession({
+            environment: {}, workingDirectory: '/admitted', end: () => {}, runnerBootstrap,
+        }, () => resolveAgentCliRuntimeSpecForLookupId(definition.id)));
+        expect(value.id).toBe(definition.id);
+        expect(builds).toBe(0);
+    });
+
+    it('validates the selected Agent CLI launch without building the full registry', async () => {
+        await import('@/agent/runtime/registry/engineRegistry/accountConfiguredAcp');
+        const directory = createTempDirSync('happier-hosted-agent-cli-');
+        try {
+            const { definition, runnerBootstrap } = admittedClaudeBootstrap();
+            const cli = writeExecutableShimSync({
+                dir: directory, fileName: process.platform === 'win32' ? 'claude.exe' : 'claude',
+                contents: 'fixture native executable',
+            });
+            const processEnv = { PATH: directory, HOME: directory, USERPROFILE: directory, HAPPIER_HOME_DIR: directory };
+            const { value, builds } = await countRegistryBuilds(() => runAddedHostedSession({
+                environment: processEnv, workingDirectory: directory, end: () => {}, runnerBootstrap,
+            }, () => resolveAgentCliLaunchSpecForSession(definition.id, { processEnv, options: { directory } })));
+            expect(value).toMatchObject({ command: cli, source: 'system' });
+            expect(builds).toBe(0);
+        } finally {
+            removeTempDirSync(directory);
+        }
+    });
+
     it('reads the Session\'s admitted Agent declaration without building the full registry', async () => {
         const { definition, runnerBootstrap } = admittedClaudeBootstrap();
         expect(definition.requestCoverage).toBeDefined();
@@ -65,12 +98,13 @@ describe('Agent request coverage in a hosted Session', () => {
         expect(builds).toBe(0);
     });
 
-    it('reads the catalog for an Agent other than the admitted one', async () => {
+    it('reads the selected catalog declaration for an Agent other than the admitted one', async () => {
         const { runnerBootstrap } = admittedClaudeBootstrap();
-        const { builds } = await countRegistryBuilds(() => runAddedHostedSession({
+        const { value, builds } = await countRegistryBuilds(() => runAddedHostedSession({
             environment: {}, workingDirectory: '/admitted', end: () => {}, runnerBootstrap,
-        }, () => resolveCatalogAgentRequestCoverageOptions({ agentId: 'codex' })));
-        expect(builds).toBeGreaterThan(0);
+        }, () => readCurrentAgentDefinition('codex')));
+        expect(value?.id).toBe('codex');
+        expect(builds).toBe(0);
     });
 
     // A host serving one Session reads its own Agent's prompt behavior and title on the first turn;

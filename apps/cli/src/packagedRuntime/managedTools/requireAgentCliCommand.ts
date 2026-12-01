@@ -3,6 +3,7 @@ import {
   isLegacyCustomAcpAgentId,
 } from '@happier-dev/agents/compat/customAcp';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
+import { isBundledAgentId } from '@happier-dev/agents/agent-ids';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
@@ -19,12 +20,14 @@ export function resolveAgentCliRuntimeSpecForLookupId(lookupId: string, opts: Ag
   if (isLegacyCustomAcpAgentId(lookupId)) {
     return getLegacyCustomAcpAgentCliRuntimeSpec();
   }
-  const snapshot = opts.catalogSnapshot ?? readAgentCatalogSnapshot();
+  const exactBundledAgent = isBundledAgentId(lookupId);
+  const snapshot = opts.catalogSnapshot ?? readAgentCatalogSnapshot(exactBundledAgent ? { agentId: lookupId } : undefined);
   const runtimeSpec = snapshot.agentDefinitionsById.get(lookupId)?.runtimeSpec;
   if (runtimeSpec) return runtimeSpec;
   // Daemon prerequisites name the declared tool, while managed installations
   // are keyed by the Agent runtime. Consume the same catalog binding as Exec.
-  for (const agent of snapshot.agentDefinitionsById.values()) {
+  const aliasSnapshot = exactBundledAgent && !opts.catalogSnapshot ? readAgentCatalogSnapshot() : snapshot;
+  for (const agent of aliasSnapshot.agentDefinitionsById.values()) {
     const toolId = agent.catalogEntry?.agentCliSystemTool?.toolId;
     if (toolId && (lookupId === toolId || lookupId === `${agent.pluginId}/${toolId}`)) {
       if (agent.runtimeSpec) return agent.runtimeSpec;

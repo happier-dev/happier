@@ -22,12 +22,13 @@ export async function resolveAgentCliLaunchSpecForSession(agentId: string, opts:
   savedSecretOperationContext?: SavedSecretOperationContextV1;
 }>): Promise<AgentCliLaunchSpec | null> {
   const { resolveAccountConfiguredAcpLaunchForAgent } = await import('@/agent/runtime/registry/engineRegistry/accountConfiguredAcp');
-  const declaration = (opts.catalogSnapshot ?? readAgentCatalogSnapshot()).agentDefinitionsById.get(agentId);
+  const catalogSnapshot = opts.catalogSnapshot ?? readAgentCatalogSnapshot({ agentId });
+  const declaration = catalogSnapshot.agentDefinitionsById.get(agentId);
   const identity = declaration?.identity;
   const configured = identity ? await resolveAccountConfiguredAcpLaunchForAgent({ identity,
     agentTarget: opts.options.agentTarget, startupRuntimeDescriptorV1: opts.options.runtimeDescriptorV1,
     savedSecretOperationContext: opts.savedSecretOperationContext }) : null;
-  const launchOptions = { ...opts, cwd: opts.options.directory };
+  const launchOptions = { ...opts, catalogSnapshot, cwd: opts.options.directory };
   if (!configured) return declaration?.runtimeSpec ? resolveAgentCliLaunchSpec(agentId, launchOptions) : null;
   const launch = await configured.resolveHostLaunch({ cwd: opts.options.directory });
   if (!commandExistsOnPath(launch.command, { cwd: opts.options.directory,
