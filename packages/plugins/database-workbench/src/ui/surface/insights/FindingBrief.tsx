@@ -10,14 +10,13 @@ import {
   DatabaseFindingBriefBuildResultV1Schema,
   DatabaseFindingReadResultV1Schema,
   type DatabaseFindingV1,
-  type DatabaseFindingBriefBuildResultV1,
   type DatabaseStatsReadV1,
   type DatabaseTargetV1,
 } from '@happier-dev/plugin-sdk/database';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { SessionInputHandoffResultV1Schema, type SessionInputHandoffInputV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
-import { Action, Button, ErrorState, Markdown, Row, Stack, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { Action, Button, ErrorState, Row, Stack, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1, useExecutePluginAction, usePluginHostApi, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
 import { buildDatabaseFindingWorkflowSeed } from '../../../insights/findingEventSource.js';
 import { createDatabaseBriefHandoffControl, parseDatabaseWorktreeDraftPlacement } from '../../../insights/migration.js';
@@ -26,12 +25,10 @@ import { statementByKey } from './statements.js';
 
 const buildAction = databaseActionLocalIdV1(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1);
 const readAction = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1);
-type Brief = Extract<DatabaseFindingBriefBuildResultV1, { ok: true }>['brief'];
 
 /**
- * A finding's next steps on one line: the surface's own lead action (`lead`, a statement's Open in Console) first, then
- * Prepare brief, then Create workflow as a quiet text action (lab dbInsights/detail "Ask an agent… · Explain", with
- * "Automate…" quiet). A prepared brief shows above the line and its send actions take Prepare brief's place.
+ * The Session Composer reviews the prepared brief. The finding keeps the
+ * destination choices beside its Console and Workflow actions.
  */
 export function FindingBrief({ target, recordKey, sourceSelection, request, finding, lead }: Readonly<{
   target: DatabaseTargetV1; recordKey: string; sourceSelection?: PluginTargetedContributionSelectionV1; request?: DatabaseStatsReadV1;
@@ -43,7 +40,6 @@ export function FindingBrief({ target, recordKey, sourceSelection, request, find
   const { client } = useWorkbenchInstance();
   const build = useExecutePluginAction(buildAction);
   const read = useExecutePluginAction(readAction);
-  const [brief, setBrief] = React.useState<Brief | null>(null);
   const [error, setError] = React.useState<{ title: string; details?: string } | PluginActionExecution | null>(null);
   const missing = t('plugins.database.insights.briefUnavailable', 'The finding brief could not be prepared.');
   const prepareInput = async () => {
@@ -52,30 +48,32 @@ export function FindingBrief({ target, recordKey, sourceSelection, request, find
     return projectNativeJsonValueForTransport({ target, recordKey, request: request ?? statementByKey(recordKey),
       ...(subscriptionId === undefined ? {} : { subscriptionId }) });
   };
-  const prepare = async () => {
+  const prepare = async (signal: AbortSignal) => {
     setError(null);
     let result: Awaited<ReturnType<typeof build.execute>>;
     try {
-      result = await build.execute(await prepareInput());
+      const input = await prepareInput();
+      if (signal.aborted) return null;
+      result = await build.execute(input, { signal });
     } catch (cause) {
-      setError({ title: missing, details: isPluginError(cause) ? `${cause.code} (${cause.message})`
+      if (!signal.aborted) setError({ title: missing, details: isPluginError(cause) ? `${cause.code} (${cause.message})`
         : cause instanceof Error ? cause.message : undefined });
-      return;
+      return null;
     }
-    if (result.status === 'pending') return;
+    if (signal.aborted || result.status === 'pending') return null;
     if (result.status !== 'success') {
       setError('code' in result ? result : { title: missing });
-      return;
+      return null;
     }
     const prepared = DatabaseFindingBriefBuildResultV1Schema.safeParse(result.result);
-    if (!prepared.success) { setError({ title: missing }); return; }
+    if (!prepared.success) { setError({ title: missing }); return null; }
     if (!prepared.data.ok) {
       const failure = prepared.data;
       const details = 'reason' in failure && failure.reason ? `${failure.code} (${failure.reason})` : failure.code;
       setError({ title: missing, details });
-      return;
+      return null;
     }
-    setBrief(prepared.data.brief);
+    return prepared.data.brief;
   };
   const createWorkflow = async () => {
     setError(null);
@@ -115,8 +113,8 @@ export function FindingBrief({ target, recordKey, sourceSelection, request, find
     const kind = handoff?.success ? handoff.data.kind : null;
     setError(kind === 'composed' || kind === 'authoringResult' || kind === 'cancelled' ? null : { title: message });
   };
-  const openDraft = (prepared: Brief, handoff: Omit<SessionInputHandoffInputV1, 'input' | 'idempotencyKey'>) =>
-    createDatabaseBriefHandoffControl(() => prepared, { handoff, idempotencyKey: () => globalThis.crypto.randomUUID(), onSettled: settled });
+  const openDraft = (handoff: Omit<SessionInputHandoffInputV1, 'input' | 'idempotencyKey'>) =>
+    createDatabaseBriefHandoffControl(prepare, { handoff, idempotencyKey: () => globalThis.crypto.randomUUID(), onSettled: settled });
   const currentSession = surface.target.kind === 'session' ? surface.target.sessionId : null;
   const sessionChoice: SessionInputHandoffInputV1['sessionChoice'] | null = currentSession ? {
     kind: 'existing',
@@ -127,17 +125,13 @@ export function FindingBrief({ target, recordKey, sourceSelection, request, find
     kind: 'new', seed: placement ? { placement } : {},
   };
   return <Stack gap="small">
-    {brief ? <Markdown value={brief.text} /> : null}
     <Row gap="small" align="center" wrap>
       {lead}
-      {brief ? <>
-        {sessionChoice ? <Action.Control
-          {...openDraft(brief, { v: 1, sessionChoice, delivery: 'compose' })}
-          title={t('plugins.database.insights.sendBrief', 'Send brief')} variant="secondary" /> : null}
-        <Action.Control {...openDraft(brief, { v: 1, sessionChoice: { kind: 'new' }, delivery: 'compose', newSession })}
-          title={t('plugins.database.insights.askInvestigation', 'Ask for investigation')} variant="secondary" />
-      </> : <Button size="small" variant="secondary" busy={build.execution.status === 'pending'}
-        title={t('plugins.database.insights.prepareBrief', 'Prepare brief')} onPress={prepare} />}
+      <Action.Control {...openDraft({ v: 1, sessionChoice: { kind: 'new' }, delivery: 'compose', newSession })}
+        title={t('plugins.database.insights.askInvestigation', 'Ask for investigation')} variant="secondary" />
+      {sessionChoice ? <Action.Control
+        {...openDraft({ v: 1, sessionChoice, delivery: 'compose' })}
+        title={t('plugins.database.insights.sendBrief', 'Send brief')} variant="secondary" /> : null}
       {!sourceSelection ? <Button size="small" variant="plain" busy={read.execution.status === 'pending'}
         title={t('plugins.database.insights.createWorkflow', 'Create workflow from finding')} onPress={createWorkflow} /> : null}
     </Row>

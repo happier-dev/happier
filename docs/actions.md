@@ -2467,12 +2467,13 @@ When a deployment is missing its writer, the Workbench keeps the staged edits.
 The manager configures the writer through `deployments.bindings.set` with the
 selected service or managed data target, then applies the same review again.
 
-In 0.3 development source, the Database Workbench's Prepare brief control
+In 0.3 development source, the Database Workbench's **Ask for investigation** control
 invokes `happier.database/actions/insights/brief/build` for the selected
 finding. The build reads the selection once and takes its initial baseline
 from that observation. Callers that already hold an earlier baseline can
 pass it to preserve the before numbers. The brief carries the baseline
-and the verification operands into editable Session composition.
+and the verification operands into the Composer, where you can edit the brief
+before sending.
 
 In 0.3 development source, `action_interception_rejected` is presented as
 a refusal. `readActionFailurePresentationV1` owns that classification and reads

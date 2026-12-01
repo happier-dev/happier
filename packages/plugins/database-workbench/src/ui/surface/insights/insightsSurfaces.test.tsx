@@ -39,6 +39,7 @@ import {
   type PluginUiTestkitSelectActionInputInput,
 } from '@happier-dev/plugin-sdk/testing';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { Button } from '@happier-dev/plugin-ui';
 import { PluginUiHostPresentationScope, type PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import type { HostDatabaseLastLook } from '@happier-dev/plugin-ui/hostApi';
 import { HappierUiEnvironmentProvider, projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
@@ -81,6 +82,14 @@ const basis = {
 const SLOW =
   'SELECT i.id, c.name FROM invoices i JOIN customers c ON c.id = i.customer_id WHERE i.status = $1';
 const LINES = 'SELECT * FROM invoice_lines WHERE invoice_id = $1';
+const findingActionPresentation: PluginUiPresentationHost = {
+  renderCodeBlock: () => null,
+  renderIcon: () => null,
+  renderMarkdown: () => null,
+  renderPopover: () => null,
+  renderActionControl: ({ control, presentation }) => <Button title={presentation.title} disabled={!control} />,
+};
+
 function statements(): DatabaseStatsObservationV1 {
   return {
     v: 1,
@@ -441,6 +450,7 @@ describe('Database Insights surfaces', () => {
       handlers: {
         ...resourceHandlers(),
         executeAction: daemon(statements),
+        actionControl: createPluginUiActionControlTestHost(async () => { throw new Error('No action pressed'); }).handler,
         replacePageLocation: async ({ subPath }) => subPath,
       },
     });
@@ -449,7 +459,6 @@ describe('Database Insights surfaces', () => {
       await act(async () => { await page.press(await page.getByRole('button', { name: SLOW })); });
       expect(await page.getByRole('group', { name: 'Details pane' })).toBeTruthy();
       expect(await page.getByRole('button', { name: 'Check for index suggestions' })).toBeTruthy();
-      expect(await page.getByRole('button', { name: 'Prepare brief' })).toBeTruthy();
       const rendersOnOpen = renderStatement.mock.calls.length;
       renderStatement.mockClear();
       await act(async () => { await page.press(await page.getByRole('button', { name: LINES })); });
@@ -912,16 +921,21 @@ describe('Database Insights surfaces', () => {
         target: descriptor.target, ...(call.selectedActionInput?.operation.role === 'detail' ? { recordKey: 'n-plus-one-17' } : {}),
       });
       expect(await page.queryByText(LINES)).toBeTruthy();
-      await page.press(await page.getByRole('button', { name: 'Prepare brief' }));
-      await settle();
+      expect(prepare).not.toHaveBeenCalled();
+      expect(handoff).not.toHaveBeenCalled();
+      const selectionsOnOpen = pick.mock.calls.length;
+      await act(async () => { await actionControl.press('Ask for investigation'); });
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(pick).toHaveBeenCalledTimes(selectionsOnOpen);
+      expect(sourceRead).toHaveBeenCalledTimes(2);
       expect(prepare.mock.lastCall?.[0].input).toEqual({ target: descriptor.target, recordKey: 'n-plus-one-17',
         sourceSelection: { target: { pluginId, sourceCustody: target.sourceCustody }, point: { pointId, protocol }, contributor: {
           pluginId: contributorPluginId, contributionId: sourceRef.localId, sourceCustody: { kind: 'development', registeredRootId: 'source-root' },
         } } });
-      expect(await page.getByText('Investigate repeated queries.')).toBeTruthy();
-      await act(async () => { await actionControl.press('Ask for investigation'); });
+      expect(handoff).toHaveBeenCalledOnce();
+      expect(await page.queryByText('Investigate repeated queries.')).toBeUndefined();
       expect(handoff).toHaveBeenCalledWith(expect.objectContaining({ action: 'session.input.handoff',
-        input: expect.objectContaining({ delivery: 'compose', input: expect.objectContaining({ forgeEvidence: {
+        input: expect.objectContaining({ delivery: 'compose', input: expect.objectContaining({ text: 'Investigate repeated queries.', forgeEvidence: {
           v: 1, items: [{ source: { kind: 'databaseFinding', label: 'Repeated query' }, author: { kind: 'process' }, text: 'Source evidence' }],
         } }) }),
       }));
@@ -1353,7 +1367,8 @@ describe('Database Insights surfaces', () => {
     const details = await createPluginUiTestkit({
       identity: { instanceId: `detail-actions-${shared}`, mountNonce: `detail-actions-${shared}` },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
-      surface: renderRail,
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={findingActionPresentation}>{renderRail(context)}</PluginUiHostPresentationScope>,
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor, place: 'q-slow' }),
       surfaceContext: createSurfaceContextFixture({
         mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'insights-session-details' },
@@ -1361,7 +1376,8 @@ describe('Database Insights surfaces', () => {
         target: { kind: 'session', sessionId: 'session-1' },
       }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { ...resourceHandlers(), executeAction: daemon(observation) },
+      handlers: { ...resourceHandlers(), executeAction: daemon(observation),
+        actionControl: createPluginUiActionControlTestHost(async () => { throw new Error('No action pressed'); }).handler },
     });
     try {
       await settle();
@@ -1370,14 +1386,14 @@ describe('Database Insights surfaces', () => {
       if (shared) {
         expect(await details.queryByText(hint)).toBeTruthy();
         // One lead, then the brief, then the quiet actions, in that order.
-        const order = ['Open in Console', 'Prepare brief', 'Create workflow from finding', 'Check for index suggestions'];
+        const order = ['Open in Console', 'Ask for investigation', 'Send brief', 'Create workflow from finding', 'Check for index suggestions'];
         expect(names.filter(name => name !== undefined && order.includes(name))).toEqual(order);
       } else {
         // No text to open: no Console action, and no promise of an Explain this detail cannot reach.
         expect(await details.queryByText(hint)).toBeUndefined();
         expect(await details.queryByText('The database didn’t share this statement’s text.')).toBeTruthy();
         expect(names).not.toContain('Open in Console');
-        expect(names).toContain('Prepare brief');
+        expect(names).toContain('Ask for investigation');
       }
     } finally {
       await details.dispose();
@@ -1489,7 +1505,7 @@ describe('Database Insights surfaces', () => {
     }
   });
 
-  it('prepares the selected finding once before handing its editable brief to the Session Composer', async () => {
+  it('opens the editable Session Composer with one brief build and one handoff per press', async () => {
     const readId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1);
     const buildId = databaseActionLocalIdV1(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1);
     const baseline = {
@@ -1542,12 +1558,6 @@ describe('Database Insights surfaces', () => {
     try {
       await settle();
       expect(findingCalls()).toHaveLength(0);
-      await act(async () => { await details.press(await details.getByRole('button', { name: 'Prepare brief' })); });
-      await settle();
-      expect(findingCalls()).toMatchObject([
-        { action: buildId, input: { target: descriptor.target, recordKey: 'q-slow' } },
-      ]);
-      expect(await details.getByText('Investigate the selected statement')).toBeTruthy();
       const workflow = await details.findByRole('button', { name: 'Create workflow from finding' });
       await act(async () => { await details.press(workflow); });
       expect(findingCalls().at(-1)).toMatchObject({ action: readId, input: { target: descriptor.target, recordKey: 'q-slow' } });
@@ -1562,12 +1572,17 @@ describe('Database Insights surfaces', () => {
       expect(handoff).not.toHaveBeenCalled();
       await act(async () => { await actionControl.press('Send brief'); });
       expect(handoff).toHaveBeenCalledOnce();
+      expect(findingCalls().slice(1)).toMatchObject([
+        { action: buildId, input: { target: descriptor.target, recordKey: 'q-slow' } },
+      ]);
       expect(handoff).toHaveBeenLastCalledWith(expect.objectContaining({
         action: 'session.input.handoff',
         input: expect.objectContaining({ delivery: 'compose', sessionChoice: expect.objectContaining({ kind: 'existing' }) }),
       }));
       await act(async () => { await actionControl.press('Ask for investigation'); });
       expect(handoff).toHaveBeenCalledTimes(2);
+      expect(findingCalls().filter(call => call.action === buildId)).toHaveLength(2);
+      expect(await details.queryByText('Investigate the selected statement')).toBeUndefined();
       const newDraft = SessionInputHandoffInputV1Schema.parse(handoff.mock.lastCall?.[0].input);
       expect(newDraft.newSession).toEqual({
         kind: 'new', seed: { placement: {

@@ -28,17 +28,18 @@ export function parseDatabaseWorktreeDraftPlacement(workspace: unknown): (Databa
 
 /** The Session Action owns destination, editable composition, admission and delivery. */
 export function createDatabaseBriefHandoffControl(
-    brief: () => Readonly<{ text: string; evidence: SessionInputForgeEvidenceV1 }>,
+    brief: (signal: AbortSignal) => BriefContent | null | Promise<BriefContent | null>,
     options: HandoffOptions,
 ): WorkbenchControlBinding {
     return {
         action: 'session.input.handoff',
         controller: {
-            prepare({ signal }) {
+            async prepare({ signal }) {
                 if (signal.aborted) return null;
-                const { text, evidence } = brief();
+                const prepared = await brief(signal);
+                if (!prepared || signal.aborted) return null;
                 const input: SessionInputHandoffInputV1 = { ...options.handoff,
-                    input: { text, forgeEvidence: evidence },
+                    input: { text: prepared.text, forgeEvidence: prepared.evidence },
                     idempotencyKey: options.idempotencyKey() };
                 return { input: projectNativeJsonValueForTransport(input) };
             },
@@ -46,6 +47,8 @@ export function createDatabaseBriefHandoffControl(
         },
     };
 }
+
+type BriefContent = Readonly<{ text: string; evidence: SessionInputForgeEvidenceV1 }>;
 
 export function createDatabaseMigrationHandoffControl(
     options: HandoffOptions & Readonly<{ task: DatabaseMigrationTask; view?: DatabaseRelationV1 }>,
