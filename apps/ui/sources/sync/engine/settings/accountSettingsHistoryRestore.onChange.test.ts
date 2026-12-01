@@ -22,7 +22,9 @@ it('normalizes once per Settings write or newly active root, and a repeated cata
         if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: head }));
         if (path === '/v2/account/settings/history') return Response.json({ snapshots: [] });
         throw new Error(`Unexpected request ${path}`);
-    }, { credentials, credentialScopeKey: resolveAuthCredentialsScopeKey(credentials), isCurrent: () => true } as AccountEncryptionObservationBinding);
+    }, { credentials, credentialScopeKey: resolveAuthCredentialsScopeKey(credentials), isCurrent: () => true,
+        readWitness: async () => createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: head }),
+    } as AccountEncryptionObservationBinding);
     const settingsScope = { serverId: 'history-on-change-home', accountId: 'owner' };
     const load = (roots: readonly string[]) => normalizeAccountSettingsHistoryAfterTransfer({
         credentials, encryption: null, settingsScope, destinationAuthority: { activeTransferredRoots: [...roots] },
@@ -82,7 +84,9 @@ it('records a cleanup-pending pass at its head, so an unchanged head makes no re
         // A Home without the other private catalogs (as a supported older Home answers).
         if (path.startsWith('/v1/account/entity-rows/')) return Response.json({ error: 'not_found' }, { status: 404 });
         throw new Error(`Unexpected request ${path}`);
-    }, { credentials, credentialScopeKey: resolveAuthCredentialsScopeKey(credentials), isCurrent: () => true } as AccountEncryptionObservationBinding);
+    }, { credentials, credentialScopeKey: resolveAuthCredentialsScopeKey(credentials), isCurrent: () => true,
+        readWitness: async () => createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: head }),
+    } as AccountEncryptionObservationBinding);
     const settingsScope = { serverId: 'history-pending-home', accountId: 'owner' };
     const count = async () => {
         requests.length = 0;

@@ -155,6 +155,8 @@ export function areAccountSettingsHistoryRecoveryInputsEqualV1(
 export type AccountSettingsHistoryClientPortsV1 = Readonly<{
   request(path: string, input: Readonly<{ method: 'GET' | 'POST'; body?: unknown }>): Promise<Readonly<{ status: number; data: unknown }>>;
   readCurrentness(): Promise<AccountEncryptionCurrentnessResponse>;
+  /** Optional live encryption witness paired with an independently observed Settings head. */
+  readObservedCurrentness?(): Promise<AccountEncryptionCurrentnessResponse | null>;
   isCurrent(): boolean | Promise<boolean>;
   resolveTransferMaterial(mode: 'plain' | 'e2ee'): AccountScopedCryptoMaterial | null | Promise<AccountScopedCryptoMaterial | null>;
   openSnapshot(content: AccountSettingsStoredContentEnvelope): AccountSettingsPersistedObject | Promise<AccountSettingsPersistedObject>;
@@ -336,8 +338,15 @@ export async function normalizeAccountSettingsHistoryClientV1(input: Readonly<{
   const { ports } = input;
   const pending = new Set<number>();
   await assertCurrent(ports);
-  const currentness = await ports.readCurrentness();
+  const observed = input.expectedProfileTransferRevision === undefined ? await ports.readObservedCurrentness?.() : null;
+  const currentness = observed ?? await ports.readCurrentness();
   const settingsVersion = currentness.settingsVersion;
+  // A read-only scan can use the live observation. A rewrite still establishes
+  // its own exact authority before sealing and sends the existing CAS proof.
+  let writeAuthority: Promise<boolean> | undefined;
+  const admitRewrite = () => writeAuthority ??= observed
+    ? ports.readCurrentness().then(exact => sameStrictJsonValue(historyCurrentnessInputs(exact), historyCurrentnessInputs(currentness)))
+    : Promise.resolve(true);
   if (settingsVersion === undefined) return ports.unavailable(0, 'Settings currentness unavailable');
   const readList = async () => {
     const response = await ports.request('/v2/account/settings/history', { method: 'GET' });
@@ -420,6 +429,7 @@ export async function normalizeAccountSettingsHistoryClientV1(input: Readonly<{
         continue;
       }
       settled = false;
+      if (!await admitRewrite()) { pending.add(snapshot.version); continue; }
       const content = await ports.resealSnapshot(application.raw, detail.content);
       const mutation = AccountSettingsV2HistoryMutationRequestSchema.parse({
         expectedSettingsVersion: currentness.settingsVersion,

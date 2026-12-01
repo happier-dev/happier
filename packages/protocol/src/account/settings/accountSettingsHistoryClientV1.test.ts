@@ -12,6 +12,7 @@ import { emptyPromptLibraryRecordV1 } from '../../prompts/library/promptLibraryC
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '../../connect/connectedAccountConfigurationRowsV1.js';
 import { emptyConnectedAccountCatalogRecordV1 } from '../../connect/connectedAccountCatalogV1.js';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '../../providers/connections/connectionRowsV1.js';
+import { DEFAULT_PROVIDER_SETTINGS_V1 } from '../../providers/settings/v1.js';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema } from '../../acp/catalog/catalogRowsV1.js';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema } from '../../mcp/servers/serverRowsV1.js';
 import { formatSharedSavedSecretRefV1 } from './savedSecretReferenceV1.js';
@@ -81,6 +82,61 @@ describe('Account Settings history destination capture', () => {
     expect(await normalizeAccountSettingsHistoryClientV1(input)).toEqual({ status: 'complete' });
     expect(catalogReads).toBeGreaterThan(0);
     expect(openedSnapshots).toBe(1);
+  });
+
+  it('borrows the observed Settings head for a read-only scan and rechecks it before altering history', async () => {
+    const witness = AccountEncryptionCurrentnessResponseSchema.parse({ mode: 'plain', version: 1,
+      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1, settingsVersion: 7 });
+    let currentness = witness;
+    let requireCleanup = false;
+    let exactReads = 0;
+    let mutations = 0;
+    const input = {
+      destinationAuthority: { activeTransferredRoots: [] },
+      ports: {
+        isCurrent: () => true,
+        readObservedCurrentness: async () => witness,
+        readCurrentness: async () => { exactReads++; return currentness; },
+        resolveTransferMaterial: () => null,
+        unavailable: (_status: number, message: string): never => { throw new Error(message); },
+        openSnapshot: (content: AccountSettingsStoredContentEnvelope) => {
+          if (content.t !== 'plain') throw new Error('Expected Plain snapshot');
+          return content.v;
+        },
+        resealSnapshot: (raw: AccountSettingsPersistedObject): AccountSettingsStoredContentEnvelope => ({ t: 'plain', v: raw }),
+        request: async (path: string, request: Readonly<{ body?: unknown }>) => {
+          if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [{
+            version: 6, createdAt: '2026-01-01T00:00:00.000Z', contentKind: 'plain', byteLength: 20,
+          }] } };
+          if (path === '/v2/account/settings/history/6') return { status: 200, data: { version: 6,
+            createdAt: '2026-01-01T00:00:00.000Z', content: { t: 'plain',
+              v: requireCleanup ? { providerSettingsV1: DEFAULT_PROVIDER_SETTINGS_V1 } : { preferredLanguage: 'de' } } } };
+          if (path === '/v2/account/settings/history/6/mutate') {
+            mutations++;
+            expect(AccountSettingsV2HistoryMutationRequestSchema.parse(request.body).expectedSettingsVersion).toBe(7);
+            return { status: 200, data: { status: 'applied' } };
+          }
+          if (path === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: { status: 'absent' } };
+          if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [] } };
+          if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) return { status: 200, data: { status: 'present', revision: 3,
+            content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } } };
+          if (privateAuthorityPaths.has(path)) return { status: 404, data: { error: 'not_found' } };
+          throw new Error(`Unexpected history request: ${path}`);
+        },
+      },
+    };
+    expect(await normalizeAccountSettingsHistoryClientV1(input)).toEqual({ status: 'complete' });
+    const exactReadsAfterScan = exactReads;
+    requireCleanup = true;
+    currentness = { ...witness, settingsVersion: 8 };
+    expect(await normalizeAccountSettingsHistoryClientV1(input)).toEqual({ status: 'cleanup-pending', versions: [6] });
+    expect(mutations).toBe(0);
+    expect(exactReads - exactReadsAfterScan).toBe(1);
+    expect(exactReadsAfterScan).toBe(0);
+    currentness = witness;
+    expect(await normalizeAccountSettingsHistoryClientV1(input)).toEqual({ status: 'complete' });
+    expect(mutations).toBe(1);
+    expect(exactReads).toBe(2);
   });
 
   it('admits one finite capture per normalization, reports a newly retained row, and stops on local cancel', async () => {

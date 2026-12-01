@@ -20,6 +20,7 @@ import { accountSettingsScopeKeySuffix, areAccountSettingsScopesEqual, type Acco
 import { captureAccountSettingsRequest } from '@/sync/api/account/accountSettingsRequest';
 import type { ServerFetch } from '@/sync/http/client';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
+import { readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import {
@@ -503,6 +504,18 @@ async function runTrailingHistoryNormalization(own: HistoryNormalizationPass,
         ...(params.savedSecretRecovery ? { savedSecretRecovery: params.savedSecretRecovery } : {}),
         ...(params.expectedProfileTransferRevision === undefined ? {} : { expectedProfileTransferRevision: params.expectedProfileTransferRevision }), ports: {
         ...withHandedSnapshots(createHistoryCapturePorts({ ...params, ...captured }), own.fetched),
+        readObservedCurrentness: async () => {
+            if (headAtStart === null) return null;
+            const binding = readAccountEncryptionObservationBinding(captured.request, params.credentials);
+            if (!binding) return null;
+            const witness = await binding.readWitness().catch(() => null);
+            if (!witness || !captured.isCurrent() || readObservedAccountSettingsHeadVersion(params.settingsScope, {
+                credentials: params.credentials, request: captured.request,
+            }) !== headAtStart) return null;
+            admitReportedAccountMode({ reported: witness.mode, custody: readAccountE2eeCustody(params.credentials) });
+            // Settings writes can advance independently of the encryption witness.
+            return { ...witness, settingsVersion: headAtStart };
+        },
         openSnapshot: content => openAccountSettingsStoredContent({ content, encryption: params.encryption }).raw,
         resealSnapshot: (raw, recorded) => recorded.t === 'plain' ? { t: 'plain', v: raw }
             : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',

@@ -7,8 +7,60 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { encodeBase64 } from '@/encryption/base64';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { normalizeAccountSettingsHistoryAfterTransfer } from './accountSettingsHistoryRestore';
+import { createSocketAccountEncryptionObservation } from '@/sync/api/account/apiAccountEncryptionMode';
+import { bindAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
+import { markAccountSettingsHeadUnverified, retainAccountSettingsRawSnapshot } from './accountSettingsRawSnapshot';
 
 describe('Account Settings history maintenance requests', () => {
+    it('uses the connected Home witness and observed Settings head for a read-only history scan', async () => {
+        const serverUrl = 'https://history-observed-head.test';
+        let reads = 0;
+        const home = await serveAccountHomes({
+            homes: [{ key: 'home', serverUrl, accountId: 'alice', accountMode: 'plain', encryptionCurrentness: () => {
+                reads++;
+                return { mode: 'plain', version: 1, settingsVersion: 25,
+                    signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 };
+            } }],
+            route: async request => {
+                if (request.path === '/v1/account/entity-rows/profiles/transfer') return Response.json({ status: 'absent' });
+                if (request.path.startsWith('/v1/account/entity-rows/')) return Response.json({ error: 'not_found' }, { status: 404 });
+                if (request.path === '/v2/account/settings/history') return Response.json({ snapshots: [{
+                    version: 25, createdAt: '2026-01-01T00:00:00.000Z', contentKind: 'plain', byteLength: 20,
+                }] });
+                if (request.path === '/v2/account/settings/history/25') return Response.json({
+                    version: 25, createdAt: '2026-01-01T00:00:00.000Z', content: { t: 'plain', v: { preferredLanguage: 'de' } },
+                });
+                return undefined;
+            },
+        });
+        const context = await captureLazyActionAccountContext(home.homes.home!.id);
+        const settingsScope = { serverId: context.serverId, accountId: context.accountId };
+        const observation = createSocketAccountEncryptionObservation({ credentials: context.credentials,
+            serverId: context.serverId, endpointUrl: serverUrl, runtimeOrigin: serverUrl, homeCarrierEndpointId: null,
+            request: context.request, isCurrent: context.accountLifetime.isCurrent });
+        const request = bindAccountEncryptionObservation((...args: Parameters<typeof context.request>) => context.request(...args), observation.binding);
+        try {
+            observation.connected();
+            await observation.binding.readWitness();
+            retainAccountSettingsRawSnapshot(settingsScope, 26, {});
+            const scan = () => normalizeAccountSettingsHistoryAfterTransfer({ credentials: context.credentials, encryption: null,
+                settingsScope, destinationAuthority: { activeTransferredRoots: [] },
+                requestContext: { request, isCurrent: context.accountLifetime.isCurrent },
+            });
+            await expect(scan()).resolves.toEqual({ status: 'complete' });
+            expect(reads).toBe(1);
+            // After a gap, the last admitted Settings version is no longer an observed head.
+            observation.disconnected();
+            markAccountSettingsHeadUnverified();
+            await expect(scan()).resolves.toEqual({ status: 'complete' });
+            expect(reads).toBe(2);
+        } finally {
+            observation.dispose('transport-withdrawal');
+            context.dispose();
+            await home.dispose();
+        }
+    });
+
     it.each([false, true])('distinguishes completed history from retained credential sources without marking them applied (retained: %s)', async retained => {
         let detailReads = 0;
         let writes = 0;

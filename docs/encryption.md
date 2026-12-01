@@ -4235,8 +4235,8 @@ server persistence layer.
   settled; the local Account-mode admission still runs on each borrow. An
   unsettled or withdrawn observation re-admits over the operation's own HTTP
   request. An identity carries no Account/Settings cursor and is not returned as
-  an exact witness: Automation witnesses, Settings-history normalization, remote
-  alert preparation, conversion, Forget, terminal pairing and final local sealing
+  an exact witness. Automation witnesses, Settings-history rewrites, remote alert
+  preparation, conversion, Forget, terminal pairing and final local sealing
   or disclosure phases keep fresh exact admission. Semantic invalidation,
   retirement and failed reads remain refusals; no timer, TTL or polling replaces
   those boundaries.
@@ -6437,9 +6437,12 @@ When the channel cannot be constructed, the existing fresh HTTP path remains.
 Descriptive Account storage and daemon memory, connected-account, Project-row
 and Machine-key readers can consume that encryption identity while a holder exists;
 their content, credential, signed-request and native-effect admission remain
-independent. Exact Account-cursor witnesses and Settings-history normalization's
-Settings-version witnesses use fresh HTTP; an encryption identity observation
-cannot supply those newer revisions. A subscribed unknown/disconnected fact
+independent. Exact Account-cursor witnesses use fresh HTTP. The UI can scan
+Settings history using the connected encryption witness and the independently
+observed Settings head. A gap or unknown head requires a fresh read. History
+rewrites freshly confirm mode, key fingerprints and Settings version before
+sealing, then submit those expectations with the recorded content and transfer
+revision in the existing CAS. A subscribed unknown/disconnected fact
 refuses identity reads; it does not consult a settled mode TTL. Final private
 disclosure and sealing phases retain fresh authority. Scopes without a holder
 retain fresh HTTP. Workflow Trigger reads can open their saved content using the
