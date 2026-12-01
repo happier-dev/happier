@@ -978,6 +978,8 @@
   "plugins.triage.tasks.properties": "任务属性",
   "plugins.triage.tasks.cancel": "取消",
   "plugins.triage.tasks.relations.unlisted": "当前列表之外的条目",
+  "plugins.triage.tasks.relations.unseenBlockers.one": "此处无法查看的 1 个阻碍项",
+  "plugins.triage.tasks.relations.unseenBlockers.other": "此处无法查看的 {count} 个阻碍项",
   "plugins.triage.tasks.relations.none": "暂无",
   "plugins.triage.tasks.relations.addBlocker": "添加阻塞项",
   "plugins.triage.tasks.relations.subTasks": "子任务",

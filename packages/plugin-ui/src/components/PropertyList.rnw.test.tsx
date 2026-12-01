@@ -555,6 +555,37 @@ describe('public RelationList', () => {
     }
   });
 
+  // Round 2 decision 14: under a fine pointer a row's remove shows only while the row is hovered or holds focus, and it
+  // never leaves the Tab order; the row that stands for blockers this list cannot name has nothing to remove.
+  it('shows a chapter row\'s remove on hover or focus only, keeps it tabbable, and draws no remove on the unseen row', async () => {
+    const matchMedia = (globalThis as { matchMedia?: unknown }).matchMedia;
+    (globalThis as { matchMedia?: unknown }).matchMedia = (query: string) => ({
+      matches: query === '(pointer: fine)' || query === '(hover: hover)',
+    });
+    const mount = mountWithPopoverHost(
+      <PluginUi.RelationList testID="rel" accessibilityLabel="Blocked by" entries={[
+        { id: 'a', title: 'Approval sheet keeps the old command after an edit', status: 'unstarted', onRemove: () => undefined },
+        { id: 'unseen', title: '1 blocker you can\u2019t see here', unavailable: true },
+      ]} />,
+    );
+    try {
+      const remove = mount.container.querySelector<HTMLElement>('[data-testid="rel.a.remove"]')!;
+      const shownOpacity = () => getComputedStyle(remove.parentElement!).opacity;
+      expect(shownOpacity()).toBe('0');
+      expect(remove.getAttribute('tabindex')).not.toBe('-1');
+      expect(remove.getAttribute('aria-disabled')).not.toBe('true');
+      await act(async () => { remove.focus(); });
+      expect(shownOpacity()).not.toBe('0');
+      await act(async () => { remove.blur(); });
+      expect(shownOpacity()).toBe('0');
+      expect(mount.container.querySelector('[data-testid="rel.unseen.remove"]')).toBeNull();
+      expect(mount.container.querySelector('[data-testid="rel.unseen"]')?.textContent).toContain('1 blocker you can\u2019t see here');
+    } finally {
+      mount.unmount();
+      (globalThis as { matchMedia?: unknown }).matchMedia = matchMedia;
+    }
+  });
+
   it('stands untitled inside a chapter that names it: named by its label, with the add control after its rows', async () => {
     const changes: string[] = [];
     const mount = mountWithPopoverHost(

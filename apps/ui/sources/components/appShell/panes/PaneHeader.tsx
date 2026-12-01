@@ -244,7 +244,7 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
         <View style={styles.line}>
             {attentionFact === null ? null : <View style={styles.leadingSeparated}>{attentionFact}<Text style={subtitleStyle}>·</Text></View>}
             {line?.leading ? (
-                <View style={[styles.lineLeading, line.segments.length === 0 ? styles.leadingOnly : null, leadingSeparated ? styles.leadingSeparated : null]}>
+                <View style={[styles.lineLeading, line.segments.length === 0 ? styles.leadingOnly : null, leadingSeparated ? styles.leadingSeparated : styles.leadingGlyph]}>
                     {line.leading}
                     {leadingSeparated ? <Text style={subtitleStyle}>·</Text> : null}
                 </View>
@@ -627,14 +627,19 @@ const stylesheet = StyleSheet.create((theme) => ({
     largeLine: {
         marginTop: theme.space.s4,
     },
+    // A mark that leads the facts (a detail's source) stands the one glyph → label gap from its first fact, as every
+    // row's and label's glyph does (round 2, decision 15); the line's own gap covers the first s4 of it.
     lineLeading: {
         flexShrink: 0,
         marginTop: HEADER_BAND_SUBTITLE_TEXT.marginTop,
     },
+    leadingGlyph: {
+        marginRight: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap - theme.space.s4,
+    },
     // On a phone's large header a glyph and its first fact share one wrapping item, so the band's row gap
     // never reaches between them: the glyph keeps the same step from its words here.
     largeLeading: {
-        marginRight: theme.space.s4,
+        marginRight: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap,
     },
     leadingOnly: {
         flex: 1,

@@ -141,10 +141,10 @@ export type TriageEntryActionControlsPropsV1 = Readonly<{
   compact?: boolean;
   /**
    * What the entry is, leading the one action row: its state control (a task's Status button, lab t1 `dpa`), then its
-   * properties as pills (polish-1130 §2). The verbs stand at the row's far end; where the row is too narrow for
-   * both, the verbs take the next line.
+   * properties as pills (polish-1130 §2). It is given the verbs and ends its flow's first line with them, so its pills
+   * wrap back to the first pill's edge under them (round 2, decision 13). The pinned band passes no verbs.
    */
-  leading?: React.ReactNode;
+  leading?: (verbs: React.ReactNode) => React.ReactNode;
   /**
    * The entry has no code repository (a personal or Linear task): working on it starts a Session rather than
    * fixing code, so the seeded Fix reads "Start" (lab t1). A renamed action keeps the person's own words.
@@ -656,14 +656,22 @@ export function TriageEntryActionControls(
     </>
   );
 
+  // Facts first, the verbs at the far end of the eye's path (polish-1130 §2): Ask, the primary, then "…" on the trailing
+  // edge at the same x on every page.
+  const verbs = (
+    <Row gap="small" align="center" style={VERBS_STYLE_V1} testID={TRIAGE_ACTION_ROW_VERBS_TEST_ID_V1}>
+      {controls}
+      {hasOverflow ? moreControl : null}
+    </Row>
+  );
   return (
     <Stack gap="small">
       <Row gap="small" align="center" wrap={!compact}>
-        {props.leading == null ? null : compact ? props.leading : (
-          // The entry's state and properties take the room the verbs leave and wrap among themselves, so the verbs
-          // keep the first line's far end however many pills there are (lab polish-1130 §2; delta check 30 R2a).
+        {props.leading === undefined ? null : compact ? props.leading(null) : (
+          // The entry's state and properties end their first line with the verbs, so the verbs keep its far end
+          // however many pills there are and later pills wrap from the first pill's edge (round 2, decision 13).
           <Row gap="small" align="flex-start" style={LEADING_STYLE_V1} testID={TRIAGE_ACTION_ROW_LEADING_TEST_ID_V1}>
-            {props.leading}
+            {props.leading(verbs)}
           </Row>
         )}
         {compact ? (
@@ -673,14 +681,7 @@ export function TriageEntryActionControls(
               {controls}
             </Row>
           </Row>
-        ) : (
-          // Facts first, the verbs at the far end of the eye's path (polish-1130 §2): Ask, the primary, then "…" on
-          // the trailing edge at the same x on every page.
-          <Row gap="small" align="center" style={VERBS_STYLE_V1} testID={TRIAGE_ACTION_ROW_VERBS_TEST_ID_V1}>
-            {controls}
-            {hasOverflow ? moreControl : null}
-          </Row>
-        )}
+        ) : props.leading === undefined ? verbs : null}
       </Row>
       {refusal === null ? null : refusal.kind === 'missing' ? (
         <Status

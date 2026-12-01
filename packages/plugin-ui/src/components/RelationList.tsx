@@ -2,6 +2,10 @@ import type { PluginUiActionBinding } from '@happier-dev/plugin-sdk/ui';
 import { useState, type ReactElement } from 'react';
 import { View } from 'react-native';
 
+import { HAPPIER_COLLECTION_LIST_METRICS } from '../presentation/collection/CollectionList.js';
+import { HAPPIER_COLLECTION_ROW_METRICS } from '../presentation/collection/CollectionRowContent.js';
+import { HappierPressable } from '../presentation/interaction/Pressable.js';
+import { useHappierPrecisePointer } from '../presentation/interaction/precisePointer.js';
 import { IconButton } from './Button.js';
 import { mapActionBindingValue } from './actionBindingValue.js';
 import { Icon } from './Icon.js';
@@ -26,6 +30,11 @@ export type RelationListEntry = Readonly<{
   detail?: string;
   /** Opens the related thing. */
   onOpen?(): void;
+  /**
+   * Relations this list cannot name here, said as one quiet row ("1 blocker you can't see here"): secondary ink, a
+   * dashed mark for a status nobody read, and nothing to open or remove.
+   */
+  unavailable?: boolean;
   /** Removes this relation; one deliberate write. */
 }> & (Readonly<{ onRemove?(): unknown; removeAction?: never }>
   | Readonly<{ onRemove?: never; removeAction: PluginUiActionBinding<string> }>);
@@ -78,12 +87,19 @@ export function RelationList(props: RelationListProps): ReactElement {
         onOpenChange={(open) => { setQuery(''); setAdding(open && props.disabled !== true); }}
         disabled={props.disabled === true || add.choices.length === 0}
         trigger={add.label}
-        triggerContent={
+        triggerContent={props.title === undefined ? (
+          <View style={RELATION_ROW_LINE_STYLE}>
+            <View style={RELATION_ROW_MARK_STYLE} testID={props.testID === undefined ? undefined : `${props.testID}.add.mark`}>
+              <Icon name="add" size="small" tone="muted" />
+            </View>
+            <Text variant="body" tone="secondary" value={add.label} numberOfLines={1} />
+          </View>
+        ) : (
           <Row gap="small" align="center">
             <Icon name="add" size="small" tone="secondary" />
             <Text variant="meta" tone="secondary" value={add.label} />
           </Row>
-        }
+        )}
         triggerAccessibilityLabel={add.label}
         sheet={{ title: add.label }}
         items={add.choices.map(choice => ({ ...propertyChoiceMenuItem(choice), ...(add.action ? { action: add.action } : {}) }))}
@@ -102,6 +118,48 @@ export function RelationList(props: RelationListProps): ReactElement {
     'Remove',
   );
   const titled = props.title !== undefined;
+  // Under a chapter that names the relation (a detail's story) the rows are compact list rows on the chapter title's
+  // edge: the entry's mark and title, "Add a blocker" a quiet row on the same edge (round 2, decision 14).
+  if (!titled) {
+    return (
+      <View accessibilityRole="list" {...(props.accessibilityLabel === undefined ? {} : { accessibilityLabel: props.accessibilityLabel })}
+        testID={props.testID === undefined ? undefined : `${props.testID}.sheet`}>
+        {props.entries.length === 0 && props.emptyLabel !== undefined ? (
+          <RelationRow testID={props.testID === undefined ? undefined : `${props.testID}.empty`} title={props.emptyLabel} quiet />
+        ) : null}
+        {props.entries.map((entry) => (
+          <RelationRow
+            key={entry.id}
+            title={entry.title}
+            {...(entry.designation === undefined ? {} : { designation: entry.designation })}
+            {...(entry.unavailable === true ? { quiet: true, mark: <TaskStatusGlyph category="backlog" /> }
+              : entry.status === undefined ? {} : { mark: <TaskStatusGlyph category={entry.status} /> })}
+            {...(entry.onOpen === undefined || entry.unavailable === true ? {} : { onOpen: entry.onOpen })}
+            {...(entry.unavailable === true || (entry.onRemove === undefined && entry.removeAction === undefined) ? {} : {
+              remove: (
+                <IconButton
+                  icon={<Icon name="close" size="small" />}
+                  disabled={props.disabled === true}
+                  accessibilityLabel={`${removeLabel}, ${entry.title}`}
+                  {...(entry.removeAction ? { action: mapActionBindingValue(entry.removeAction, () => entry.id) }
+                    : { onPress: () => entry.onRemove?.() })}
+                  {...(props.testID === undefined ? {} : { testID: `${props.testID}.${entry.id}.remove` })}
+                />
+              ),
+            })}
+            {...(props.testID === undefined ? {} : { testID: `${props.testID}.${entry.id}` })}
+          />
+        ))}
+        {props.more === undefined ? null : <RelationRow title={props.more} quiet />}
+        {action === undefined ? null : (
+          <View testID={props.testID === undefined ? undefined : `${props.testID}.addRow`}
+            style={{ height: HAPPIER_COLLECTION_ROW_METRICS.height.compact, justifyContent: 'center', alignItems: 'flex-start' }}>
+            {action}
+          </View>
+        )}
+      </View>
+    );
+  }
   const group = (
     <ItemGroup
       {...(titled ? { title: props.title } : {})}
@@ -157,7 +215,72 @@ export function RelationList(props: RelationListProps): ReactElement {
       )}
     </ItemGroup>
   );
-  if (titled || action === undefined) return group;
-  // Under a chapter that names the relation the add is the sheet's last row (lab `tasks-detail`: "+ Add a blocker").
-  return <View testID={props.testID === undefined ? undefined : `${props.testID}.sheet`}>{group}</View>;
+  return group;
 }
+
+/**
+ * One compact relation row: the mark in the list's glyph box on the content edge, the title in body type on one line,
+ * the row's own height on the one-line list step. The pointer's fill reaches into the list gutter, as every list row's
+ * does, and nothing in the row moves. Remove stands at the far end, shown while the row is hovered or holds focus (on
+ * touch always), and stays in the Tab order whether shown or not.
+ */
+function RelationRow(props: Readonly<{
+  title: string;
+  designation?: string;
+  mark?: ReactElement;
+  quiet?: boolean;
+  onOpen?(): void;
+  remove?: ReactElement;
+  testID?: string;
+}>): ReactElement {
+  const theme = usePluginTheme();
+  const precisePointer = useHappierPrecisePointer();
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const words = (
+    <>
+      <View style={RELATION_ROW_MARK_STYLE} testID={props.testID === undefined ? undefined : `${props.testID}.mark`}>
+        {props.mark ?? null}
+      </View>
+      <View style={RELATION_ROW_TITLE_STYLE}>
+        <Text variant="body" tone={props.quiet === true ? 'secondary' : 'neutral'} value={props.title} numberOfLines={1} />
+      </View>
+      {props.designation === undefined ? null : <Text variant="meta" tone="secondary" value={props.designation} numberOfLines={1} />}
+    </>
+  );
+  const removeShown = props.remove !== undefined && (!precisePointer || hovered || focused);
+  return (
+    <View
+      testID={props.testID}
+      role="listitem"
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
+      // Focus inside the row (its title or its remove) shows the remove for the keyboard.
+      {...{ onFocus: () => setFocused(true), onBlur: () => setFocused(false) }}
+      style={RELATION_ROW_STYLE}
+    >
+      <View aria-hidden style={[RELATION_ROW_FILL_STYLE, { borderRadius: HAPPIER_COLLECTION_LIST_METRICS.rowRadius,
+        backgroundColor: hovered && props.onOpen !== undefined ? theme.colors.control : 'transparent' }]} />
+      {props.onOpen === undefined ? <View style={RELATION_ROW_LINE_STYLE}>{words}</View> : (
+        <HappierPressable accessibilityRole="button" accessibilityLabel={props.title} onPress={props.onOpen} style={RELATION_ROW_LINE_STYLE}>
+          {words}
+        </HappierPressable>
+      )}
+      {props.remove === undefined ? null : <View style={removeShown ? RELATION_ROW_REMOVE_STYLE : RELATION_ROW_REMOVE_HIDDEN_STYLE}>{props.remove}</View>}
+    </View>
+  );
+}
+
+/** The list's own gutter: a row's fill sits there, its words on the content edge (fill 8, text 20). */
+const RELATION_ROW_BLEED_PX = HAPPIER_COLLECTION_LIST_METRICS.contentInset - HAPPIER_COLLECTION_LIST_METRICS.rowInset;
+const RELATION_ROW_STYLE = Object.freeze({ position: 'relative' as const, flexDirection: 'row' as const, alignItems: 'center' as const,
+  height: HAPPIER_COLLECTION_ROW_METRICS.height.compact });
+const RELATION_ROW_FILL_STYLE = Object.freeze({ position: 'absolute' as const, top: 0, bottom: 0, left: -RELATION_ROW_BLEED_PX,
+  right: -RELATION_ROW_BLEED_PX });
+const RELATION_ROW_LINE_STYLE = Object.freeze({ flex: 1, minWidth: 0, flexDirection: 'row' as const, alignItems: 'center' as const,
+  gap: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap, alignSelf: 'stretch' as const });
+const RELATION_ROW_MARK_STYLE = Object.freeze({ width: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox, alignItems: 'center' as const,
+  justifyContent: 'center' as const });
+const RELATION_ROW_TITLE_STYLE = Object.freeze({ flexShrink: 1, minWidth: 0 });
+const RELATION_ROW_REMOVE_STYLE = Object.freeze({ flexShrink: 0 });
+const RELATION_ROW_REMOVE_HIDDEN_STYLE = Object.freeze({ flexShrink: 0, opacity: 0 });

@@ -24,6 +24,7 @@ import {
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import type { HostTaskShareRef } from '@happier-dev/plugin-ui/hostApi';
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import type { TriagePluralCountV1 } from '../pluralCount.js';
 
 type Text = ReturnType<typeof usePluginTranslation>;
 
@@ -432,16 +433,22 @@ export function projectTriageTaskRelationEntryV1(
   };
 }
 
-/** What blocks the task, as relation rows: every blocker it holds, the ones the window can name by their title. */
+/**
+ * What blocks the task, as relation rows: each blocker the window can name by its title, then the ones it cannot as one
+ * quiet counted row ("1 blocker you can't see here"), which nothing here opens or removes (round 2, decision 14).
+ */
 export function projectTriageTaskBlockersV1(
   input: Readonly<{
     blockedBy: readonly TriageEntryRefV1[];
     self?: TriageEntryRefV1;
     candidates: ReadonlyMap<string, TriageTaskRelationCandidateV1>;
     text: Text;
+    pluralCount: TriagePluralCountV1;
   }> & (TaskFieldCommit | Readonly<{ commit?: never; action?: never }>),
 ): Readonly<{
   entries: RelationListEntry[];
+  /** Blockers not finished, the unseen ones counted as open (nobody read their status). */
+  open: number;
   choices: PropertyChoice[];
   add(id: string): unknown;
   addAction?: PluginUiActionBinding<string>;
@@ -461,22 +468,30 @@ export function projectTriageTaskBlockersV1(
     const chosen = choices.find(candidate => candidate.key === id);
     return chosen === undefined ? null : { blockedBy: [...input.blockedBy, chosen.ref] };
   });
+  const unseen = current.filter(candidate => !input.candidates.has(candidate.key)).length;
+  const unseenLabel = unseen === 0 ? null : input.pluralCount('tasks.relations.unseenBlockers', unseen,
+    { one: '1 blocker you can\u2019t see here', other: '{count} blockers you can\u2019t see here' });
+  const named = current.flatMap((candidate, index) => input.candidates.has(candidate.key) ? [{ candidate, index }] : []);
   return {
-    entries: current.map((candidate, index) => {
-      const remove = fieldCommit(input, (_id: string) => ({
-        blockedBy: input.blockedBy.filter((_, at) => at !== index),
-      }));
-      return {
-        id: candidate.key,
-        title: candidate.title,
-        ...(candidate.designation === undefined
-          ? {}
-          : { designation: candidate.designation }),
-        ...(candidate.status === null ? {} : { status: candidate.status }),
-        ...(!mutable ? {} : remove.action === undefined
-          ? { onRemove: () => remove.onCommit(candidate.key) } : { removeAction: remove.action }),
-      };
-    }),
+    entries: [
+      ...named.map(({ candidate, index }) => {
+        const remove = fieldCommit(input, (_id: string) => ({
+          blockedBy: input.blockedBy.filter((_, at) => at !== index),
+        }));
+        return {
+          id: candidate.key,
+          title: candidate.title,
+          ...(candidate.designation === undefined
+            ? {}
+            : { designation: candidate.designation }),
+          ...(candidate.status === null ? {} : { status: candidate.status }),
+          ...(!mutable ? {} : remove.action === undefined
+            ? { onRemove: () => remove.onCommit(candidate.key) } : { removeAction: remove.action }),
+        };
+      }),
+      ...(unseenLabel === null ? [] : [{ id: '\u0000unseen', title: unseenLabel, unavailable: true }]),
+    ],
+    open: unseen + named.filter(({ candidate }) => candidate.status !== 'completed' && candidate.status !== 'canceled').length,
     choices: choices.map(choice),
     add: id => add.onCommit?.(id),
     ...(add.action === undefined ? {} : { addAction: add.action }),
@@ -485,7 +500,8 @@ export function projectTriageTaskBlockersV1(
       label: triageTaskFieldTitleV1(input.text, 'blockedBy'),
       // A rarer property: unset, it waits behind the pills' ⋯ (polish-1130 follow-up c).
       behindMore: true,
-      value: current.length === 0 ? null : current.map((candidate) => candidate.title).join(', '),
+      value: current.length === 0 ? null
+        : [...named.map(({ candidate }) => candidate.title), ...(unseenLabel === null ? [] : [unseenLabel])].join(', '),
       ...(!mutable ? {} : { editor: {
         kind: 'choices' as const,
         searchable: true,

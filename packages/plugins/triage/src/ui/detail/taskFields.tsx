@@ -28,6 +28,7 @@ import { projectTriageTaskDraftStatusV1 } from './taskDraftStatus.js';
 import { TriageSourceMark } from '../list/sourceMark.js';
 import { TriageTaskOriginLink, TriageTaskReviewOriginLink } from './taskOrigin.js';
 import { useLinkedSessionOpen } from './useLinkedSessionOpen.js';
+import { useTriagePluralCount } from '../pluralCount.js';
 import { TriageTaskDraftCrumbSlotContext } from './taskDraftCrumb.js';
 import { taskWriteMessage, taskSourceLinkLabel } from '../taskWriteMessage.js';
 import { TaskWriteFailureDetails, TaskWriteNotice } from './TaskWriteNotice.js';
@@ -284,6 +285,7 @@ export function TriageCreateTaskFields(props: Readonly<{
   const host = usePluginHostApi();
   const assigneeLabels = useTriageTaskAssigneeLabels(context.accountScope?.accountId);
   const text = usePluginTranslation();
+  const pluralCount = useTriagePluralCount();
   const machineUnavailable = useTriageTaskExecutionUnavailable();
   // Undefined until the person chooses (the default place may apply); null when they are choosing again.
   const [where, setWhere] = React.useState<TriageTaskDraftWhere | null | undefined>(undefined);
@@ -583,7 +585,7 @@ export function TriageCreateTaskFields(props: Readonly<{
       onCommit: id => setWhere(previous => previous === undefined || previous === null ? previous : { ...previous,
         child: id === null ? undefined : children.find(candidate => candidate.id === id && candidate.refusal === undefined) }) } });
   const blockers = draftFields.includes('blockedBy')
-    ? projectTriageTaskBlockersV1({ blockedBy: draftValues.blockedBy ?? [], candidates, text, commit: setDraftFields }) : null;
+    ? projectTriageTaskBlockersV1({ blockedBy: draftValues.blockedBy ?? [], candidates, text, pluralCount, commit: setDraftFields }) : null;
   const title = typeof draft.title === 'string' ? draft.title : '';
   const prepareCreate = () => {
     const trimmed = title.trim();
@@ -736,14 +738,14 @@ export type TriageTaskRelationChapterV1 = Readonly<{
 
 /** Where the detail places a task's parts (lab t1: status leads the action row, relations are chapters). */
 export type TriageEditTaskPlacementV1 = Readonly<{
-  /** The task's Status button (a menu of the source's own workflow), leading the entry's one action row. */
-  status: React.ReactElement | null;
   /**
-   * The task's properties as pills after its Status on the one action row (polish-1130 §2: Assignee, Labels…), each
-   * opening its own picker; for an entry that is not a task, its state and what its source read, read-only. `null`
-   * when there are none.
+   * What the entry is, leading its one action row: a task's Status button (a menu of the source's own workflow), then
+   * its properties as pills (polish-1130 §2: Assignee, Labels…), each opening its own picker; for an entry that is not
+   * a task, or a task its source gives no Status control, its state and what its source read, read-only. Given the
+   * row's verbs, the pills fill the first line up to them and wrap back to the first pill's edge (round 2, decision
+   * 13). `null` when there is nothing to lead with.
    */
-  properties: React.ReactElement | null;
+  lead: ((trailing?: React.ReactNode) => React.ReactElement) | null;
   /** A transition's fields and the last write's outcome (and, in the `story` placement, the properties), under the action row. */
   controls: React.ReactElement | null;
   /** Blocked by and Sub-tasks, as the story's numbered chapters; `null` when the source did not read that relation. */
@@ -857,6 +859,7 @@ export function TriageEditTaskScope(props: Readonly<{
   const context = useSurfaceContext();
   const assigneeLabels = useTriageTaskAssigneeLabels(context.accountScope?.accountId);
   const text = usePluginTranslation();
+  const pluralCount = useTriagePluralCount();
   const executionUnavailable = useTriageTaskExecutionUnavailable();
   const selected = readTriageSelectedObservationV1(props.row);
   const descriptor = resolveTriageSourceDescriptorV1(context.targetedContributions, props.row.entryRef.source);
@@ -901,26 +904,28 @@ export function TriageEditTaskScope(props: Readonly<{
   const place = (placement: TriageEditTaskPlacementV1, facts: TriageStoryFactsV1 | null) => (
     <TriageStoryFactsProvider value={facts}>{props.children(placement)}</TriageStoryFactsProvider>
   );
+  // The entry's state as a read-only pill, led by its lifecycle glyph from the one glyph owner the row marks use (open,
+  // merged…): what a pull request leads with, and a task whose source offers no Status control (delta check 31).
+  const stateGlyph = snapshot === undefined || kind === undefined ? null
+    : readTriageEntryGlyphV1(snapshot.state.presentation, kind.workflowSubject, kind.glyph ?? null);
+  const statePill = snapshot?.state.nativeLabel === undefined ? [] : [{ id: 'state',
+    label: text('plugins.triage.tasks.column.status', 'Status'), value: snapshot.state.nativeLabel,
+    ...(stateGlyph === null ? {} : { valueLeading: <Icon name={stateGlyph} size="small" tone="secondary"
+      testID={`triage-entry-state-glyph:${stateGlyph}`} /> }) }];
   if (!isTask || selected === null || snapshot === undefined) {
     // An entry that is not a task (a pull request) still leads its action row with what it is: its state, then the
     // assignee and labels its source read, in the same pills, read-only (lab polish-1130 §2, delta check 30 R2a).
-    // The state leads with its lifecycle glyph from the one glyph owner the row and header marks use (open, merged…).
-    const stateGlyph = snapshot === undefined || kind === undefined ? null
-      : readTriageEntryGlyphV1(snapshot.state.presentation, kind.workflowSubject, kind.glyph ?? null);
     const known = kind === undefined || isTask || snapshot === undefined ? [] : [
-      ...(snapshot.state.nativeLabel === undefined ? [] : [{ id: 'state', label: text('plugins.triage.tasks.column.status', 'Status'),
-        value: snapshot.state.nativeLabel,
-        ...(stateGlyph === null ? {} : { valueLeading: <Icon name={stateGlyph} size="small" tone="secondary"
-          testID={`triage-entry-state-glyph:${stateGlyph}`} /> }) }]),
+      ...statePill,
       ...projectTriageTaskPropertiesV1({ fields: [], values: props.taskFields ?? {}, candidates, text, locale: context.locale,
         assigneeFace: renderTriageTaskAssigneeFace,
         ...(snapshot.assigneeLabel === undefined ? {} : { assigneeLabel: snapshot.assigneeLabel }),
         // No field is editable here, so nothing commits.
         commit: () => undefined }),
     ];
-    const lead = known.length === 0 ? null : <PropertyList items={known} presentation="pills"
-      accessibilityLabel={text('plugins.triage.tasks.properties', 'Task properties')} testID={TRIAGE_TASK_PROPERTIES_TEST_ID_V1} />;
-    return place({ status: null, properties: lead, controls: null, relations: NO_TASK_RELATIONS, edit: null, form: null }, null);
+    const lead = known.length === 0 ? null : (trailing?: React.ReactNode) => <PropertyList items={known} presentation="pills"
+      trailing={trailing} accessibilityLabel={text('plugins.triage.tasks.properties', 'Task properties')} testID={TRIAGE_TASK_PROPERTIES_TEST_ID_V1} />;
+    return place({ lead, controls: null, relations: NO_TASK_RELATIONS, edit: null, form: null }, null);
   }
   const transitions = resolveTriageSourceTaskOperationV1(context.targetedContributions, props.row.entryRef.source, 'transition') === undefined
     ? [] : capabilities?.transitions ?? [];
@@ -984,15 +989,19 @@ export function TriageEditTaskScope(props: Readonly<{
     ...(labelTones === null ? {} : { labelTones }),
     action: fieldAction, text, locale: context.locale, busy: write.busy });
   const blockers = editable.includes('blockedBy') && Object.hasOwn(propertyValues, 'blockedBy')
-    ? projectTriageTaskBlockersV1({ blockedBy: propertyValues.blockedBy ?? [], self: props.row.entryRef, candidates, text, action: fieldAction })
+    ? projectTriageTaskBlockersV1({ blockedBy: propertyValues.blockedBy ?? [], self: props.row.entryRef, candidates, text, pluralCount, action: fieldAction })
     : (snapshot.relations?.blockedBy?.length ?? 0) > 0
-      ? projectTriageTaskBlockersV1({ blockedBy: snapshot.relations?.blockedBy ?? [], candidates, text }) : null;
+      ? projectTriageTaskBlockersV1({ blockedBy: snapshot.relations?.blockedBy ?? [], candidates, text, pluralCount }) : null;
   const subTasks = snapshot.relations?.children;
   const childEntries = (subTasks?.entries ?? []).map(ref => projectTriageTaskRelationEntryV1(ref, candidates, text));
   // One property list, as pills on the entry's action row in every placement (Tasks and PRs & Issues alike, delta
   // check 29): the same pickers and commits wherever the detail is opened from.
-  const propertyPills = properties.length === 0 ? null : <PropertyList items={properties} disabled={disabled}
-    presentation="pills" accessibilityLabel={text('plugins.triage.tasks.properties', 'Task properties')} testID={TRIAGE_TASK_PROPERTIES_TEST_ID_V1} />;
+  // A source without a Status control still says the task's state, as the read-only pill a pull request wears: the
+  // detail's title draws no state mark beside it (round 2, decision 21).
+  const pills = status === null ? [...statePill, ...properties] : properties;
+  const lead = status === null && pills.length === 0 ? null : (trailing?: React.ReactNode) => <PropertyList items={pills}
+    disabled={disabled} presentation="pills" leading={status} trailing={trailing}
+    accessibilityLabel={text('plugins.triage.tasks.properties', 'Task properties')} testID={TRIAGE_TASK_PROPERTIES_TEST_ID_V1} />;
   const controls = editing || (workflow.form === null && !readFailed && write.result === null) ? null : <Stack gap="medium">
     {workflow.form}
     {valuesNotice}
@@ -1000,7 +1009,7 @@ export function TriageEditTaskScope(props: Readonly<{
       context={{ sourceName: descriptor?.displayName, operation: 'edit', target: write.progress }}
       sourceUrl={selected.observation.locator.webUrl} />
   </Stack>;
-  const openBlockers = blockers?.entries.filter(entry => entry.status !== 'completed' && entry.status !== 'canceled').length ?? 0;
+  const openBlockers = blockers?.open ?? 0;
   const relations: TriageEditTaskPlacementV1['relations'] = {
     blockedBy: blockers === null ? null : {
       title: triageTaskFieldTitleV1(text, 'blockedBy'),
@@ -1044,10 +1053,10 @@ export function TriageEditTaskScope(props: Readonly<{
   const complete = completeTransition === undefined ? null
     : { label: completeTransition.label, action: TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1,
       controller: workflow.control(completeTransition), disabled: statusDisabled };
-  if (!storyPlacement) return place({ status, properties: propertyPills, controls, relations, edit, form, complete }, null);
+  if (!storyPlacement) return place({ lead, controls, relations, edit, form, complete }, null);
   // The story placement keeps the same row (polish-1130 §2, owner-approved 11-30 (5)): the state leads the pills on
   // both routes; only the transition's fields and the write's outcome move into the story's first step.
-  return place({ status, properties: propertyPills, controls: factsClaimed || props.reading === true ? null : controls, relations, edit, form, complete },
+  return place({ lead, controls: factsClaimed || props.reading === true ? null : controls, relations, edit, form, complete },
     { facts: controls, claim: claimFacts });
 }
 

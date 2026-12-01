@@ -192,6 +192,28 @@ describe("a phone header's wrapped facts, as a browser lays them out", () => {
     expect(fact.left - mark.right).toBeGreaterThanOrEqual(4);
     expect(fact.left - mark.right).toBeLessThanOrEqual(8);
   });
+  // Round 2 decision 15 (lab r2detail): a detail's source mark leads its facts at the meta glyph size with the one
+  // glyph → label gap every row and label uses, beside the list and on the phone's large header alike.
+  it.each([false, true])('sets a source mark the glyph gap from its first fact (large header: %s)', async (large) => {
+    const { PaneHeaderLineView } = await import('./PaneHeader');
+    const { HAPPIER_COLLECTION_LIST_METRICS } = await import('@happier-dev/plugin-ui/presentation');
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <View testID="column" style={{ width: 683 }}>
+          <PaneHeaderLineView large={large} testID="header"
+            line={{ leading: <View testID="mark" style={{ width: 16, height: 16 }} />, segments: ['Happier tasks', 'You opened last month'] }} />
+        </View>,
+      );
+    });
+    const layout = await measureWebLayout(host, { viewport: { width: 700, height: 300 }, texts: ['Happier tasks'] });
+    const mark = layout.rect('mark');
+    const fact = layout.textRects('Happier tasks')[0]!;
+    expect(sameLine(mark, fact)).toBe(true);
+    expect(Math.abs(fact.left - mark.right - HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap)).toBeLessThanOrEqual(0.5);
+  });
   it.each([false, true])('keeps whole lines of facts when the browser enlarges text (large header: %s)', async (large) => {
     // A phone sheet header at Chrome's minimum font size 24 (DARK-1109-L1, row 32): the clip follows
     // the line the browser lays out, so its facts are never cut through the middle of a line.

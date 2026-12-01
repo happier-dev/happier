@@ -978,6 +978,8 @@
   "plugins.triage.tasks.properties": "Aufgabeneigenschaften",
   "plugins.triage.tasks.cancel": "Abbrechen",
   "plugins.triage.tasks.relations.unlisted": "Ein Eintrag außerhalb der aktuellen Liste",
+  "plugins.triage.tasks.relations.unseenBlockers.one": "1 Blocker, den du hier nicht sehen kannst",
+  "plugins.triage.tasks.relations.unseenBlockers.other": "{count} Blocker, die du hier nicht sehen kannst",
   "plugins.triage.tasks.relations.none": "Noch keine",
   "plugins.triage.tasks.relations.addBlocker": "Blocker hinzufügen",
   "plugins.triage.tasks.relations.subTasks": "Unteraufgaben",

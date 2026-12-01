@@ -163,6 +163,13 @@ export type PropertyListProps = Readonly<{
    * ("Nobody", "Labels"). Either way a press opens the same picker and a change commits that one property.
    */
   presentation?: 'rows' | 'pills';
+  /** Pills only: the thing's own state control (a task's Status), first in the flow, before the properties. */
+  leading?: ReactNode;
+  /**
+   * Pills only: the verbs that end the flow's first line (a detail's Ask, its primary, "…"). The pills fill that line up
+   * to them and wrap beneath it from the first pill's edge, under the verbs too (lab polish-1130 round 2, decision 13).
+   */
+  trailing?: ReactNode;
   accessibilityLabel?: string;
   testID?: string;
 }>;
@@ -205,24 +212,24 @@ export function PropertyList(props: PropertyListProps): ReactElement {
   }
   if (props.presentation === 'pills') {
     const waiting = props.items.filter(isWaitingBehindMore);
-    return (
-      <View accessibilityLabel={props.accessibilityLabel} testID={props.testID}
-        style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.spacing.small, minWidth: 0, flexShrink: 1, maxWidth: '100%' }}>
-        {props.items.filter((item) => !isWaitingBehindMore(item)).map((item) => (
-          <PropertyValue
-            key={item.id}
-            item={item}
-            pill
-            disabled={props.disabled === true || item.busy === true}
-            {...(props.testID === undefined ? {} : { testID: `${props.testID}.${item.id}.value` })}
-          />
-        ))}
-        {waiting.length === 0 ? null : (
-          <PropertyMoreMenu items={waiting} disabled={props.disabled === true}
-            {...(props.testID === undefined ? {} : { testID: `${props.testID}.more` })} />
-        )}
-      </View>
-    );
+    const pills: Array<readonly [string, ReactNode]> = [
+      ...(props.leading == null ? [] : [['\u0000leading', props.leading] as const]),
+      ...props.items.filter((item) => !isWaitingBehindMore(item)).map((item) => [item.id, (
+        <PropertyValue
+          item={item}
+          pill
+          disabled={props.disabled === true || item.busy === true}
+          {...(props.testID === undefined ? {} : { testID: `${props.testID}.${item.id}.value` })}
+        />
+      )] as const),
+      ...(waiting.length === 0 ? [] : [['\u0000more', (
+        <PropertyMoreMenu items={waiting} disabled={props.disabled === true}
+          {...(props.testID === undefined ? {} : { testID: `${props.testID}.more` })} />
+      )] as const]),
+    ];
+    return <PropertyPillsFlow pills={pills} trailing={props.trailing} gap={theme.spacing.small}
+      {...(props.accessibilityLabel === undefined ? {} : { accessibilityLabel: props.accessibilityLabel })}
+      {...(props.testID === undefined ? {} : { testID: props.testID })} />;
   }
   return (
     <View
@@ -401,6 +408,89 @@ type ChoiceEditor = Extract<PropertyEditor, { kind: 'choice' | 'choices' }>;
 type WaitingProperty = PropertyListItem & Readonly<{ editor: ChoiceEditor & Readonly<{ onCommit(value: never): unknown }> }>;
 
 /** An unset rarer property with a choice picker of its own: it waits behind ⋯ rather than standing as a pill. */
+/**
+ * How many of the flow's pills share its first line with the trailing verbs: the leading run whose widths, with the
+ * gaps between them, fit in the room the verbs leave. A pill not measured yet ends the run, so it never draws under
+ * the verbs.
+ */
+export function resolvePropertyPillsOnFirstLine(input: Readonly<{
+  widths: ReadonlyArray<number | undefined>;
+  roomPx: number;
+  trailingWidthPx: number;
+  gapPx: number;
+}>): number {
+  let used = input.trailingWidthPx;
+  let count = 0;
+  for (const width of input.widths) {
+    if (width === undefined || used + input.gapPx + width > input.roomPx) break;
+    used += input.gapPx + width;
+    count += 1;
+  }
+  return count;
+}
+
+/**
+ * The pills as one wrapping flow. With trailing verbs, the verbs stand at the first line's far end and a hidden room
+ * of their size sits after the pills that fit beside them, so every later pill wraps to the next line from the first
+ * pill's edge. The verbs never move in the tree (a focused verb keeps its focus); only the room changes place, by the
+ * pills' measured widths. Until the pills are measured the room follows the state control alone (line 1 holds the
+ * state and the verbs, as a narrow column draws it) and the pills that fit join line 1 once measured.
+ */
+function PropertyPillsFlow(props: Readonly<{
+  pills: ReadonlyArray<readonly [string, ReactNode]>;
+  trailing?: ReactNode;
+  gap: number;
+  accessibilityLabel?: string;
+  testID?: string;
+}>): ReactElement {
+  const [widths, setWidths] = useState<ReadonlyMap<string, number>>(NO_PILL_WIDTHS);
+  const [roomPx, setRoomPx] = useState<number | null>(null);
+  const [trailingSize, setTrailingSize] = useState<Readonly<{ width: number; height: number }> | null>(null);
+  const trailing = props.trailing == null ? null : props.trailing;
+  const measurePill = (key: string) => (event: Readonly<{ nativeEvent: Readonly<{ layout: Readonly<{ width: number }> }> }>) => {
+    const width = event.nativeEvent.layout.width;
+    setWidths(current => current.get(key) === width ? current : new Map(current).set(key, width));
+  };
+  const firstLine = trailing === null ? props.pills.length
+    : roomPx === null || trailingSize === null
+      ? (props.pills[0]?.[0] === '\u0000leading' ? 1 : 0)
+      : resolvePropertyPillsOnFirstLine({ widths: props.pills.map(([key]) => widths.get(key)), roomPx,
+        trailingWidthPx: trailingSize.width, gapPx: props.gap });
+  const room = trailing === null ? null : (
+    <View key={'\u0000trailing-room'} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+      // Unmeasured, the room takes a line of its own, so no pill draws under verbs whose width is not known yet.
+      style={trailingSize === null ? UNMEASURED_ROOM_STYLE : { flexGrow: 1, width: trailingSize.width, height: trailingSize.height }} />
+  );
+  return (
+    <View accessibilityLabel={props.accessibilityLabel} testID={props.testID}
+      {...(trailing === null ? {} : { onLayout: (event: Readonly<{ nativeEvent: Readonly<{ layout: Readonly<{ width: number }> }> }>) => {
+        const width = event.nativeEvent.layout.width;
+        setRoomPx(current => current === width ? current : width);
+      } })}
+      style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: props.gap, minWidth: 0, flexShrink: 1,
+        ...(trailing === null ? { maxWidth: '100%' as const } : { flexGrow: 1, flexBasis: 0, minHeight: trailingSize?.height ?? 0 }) }}>
+      {props.pills.flatMap(([key, pill], index) => {
+        const node = trailing === null ? <View key={key} style={PILL_CELL_STYLE}>{pill}</View>
+          : <View key={key} style={PILL_CELL_STYLE} onLayout={measurePill(key)}>{pill}</View>;
+        return index === firstLine - 1 || (index === 0 && firstLine === 0) ? (firstLine === 0 ? [room, node] : [node, room]) : [node];
+      })}
+      {props.pills.length === 0 ? room : null}
+      {trailing === null ? null : (
+        <View style={TRAILING_STYLE} onLayout={(event) => {
+          const { width, height } = event.nativeEvent.layout;
+          setTrailingSize(current => current?.width === width && current.height === height ? current : { width, height });
+        }}>{trailing}</View>
+      )}
+    </View>
+  );
+}
+
+const NO_PILL_WIDTHS: ReadonlyMap<string, number> = new Map();
+const UNMEASURED_ROOM_STYLE = Object.freeze({ width: '100%' as const, height: 0 });
+const PILL_CELL_STYLE = Object.freeze({ flexShrink: 0, maxWidth: '100%' as const });
+const TRAILING_STYLE = Object.freeze({ position: 'absolute' as const, top: 0, right: 0, flexDirection: 'row' as const,
+  alignItems: 'center' as const });
+
 function isWaitingBehindMore(item: PropertyListItem): item is WaitingProperty {
   return item.behindMore === true && item.value === null && item.editor !== undefined
     && (item.editor.kind === 'choice' || item.editor.kind === 'choices') && item.editor.onCommit !== undefined;

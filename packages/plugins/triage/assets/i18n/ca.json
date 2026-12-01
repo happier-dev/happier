@@ -978,6 +978,8 @@
   "plugins.triage.tasks.properties": "Propietats de la tasca",
   "plugins.triage.tasks.cancel": "Cancel·la",
   "plugins.triage.tasks.relations.unlisted": "Un element fora de la llista actual",
+  "plugins.triage.tasks.relations.unseenBlockers.one": "1 bloqueig que aquí no pots veure",
+  "plugins.triage.tasks.relations.unseenBlockers.other": "{count} bloquejos que aquí no pots veure",
   "plugins.triage.tasks.relations.none": "Encara cap",
   "plugins.triage.tasks.relations.addBlocker": "Afegeix un bloqueig",
   "plugins.triage.tasks.relations.subTasks": "Subtasques",

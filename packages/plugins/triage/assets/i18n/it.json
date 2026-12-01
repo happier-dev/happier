@@ -978,6 +978,8 @@
   "plugins.triage.tasks.properties": "Proprietà dell'attività",
   "plugins.triage.tasks.cancel": "Annulla",
   "plugins.triage.tasks.relations.unlisted": "Un elemento fuori dall'elenco attuale",
+  "plugins.triage.tasks.relations.unseenBlockers.one": "1 blocco che non puoi vedere qui",
+  "plugins.triage.tasks.relations.unseenBlockers.other": "{count} blocchi che non puoi vedere qui",
   "plugins.triage.tasks.relations.none": "Ancora nessuna",
   "plugins.triage.tasks.relations.addBlocker": "Aggiungi un blocco",
   "plugins.triage.tasks.relations.subTasks": "Sottoattività",

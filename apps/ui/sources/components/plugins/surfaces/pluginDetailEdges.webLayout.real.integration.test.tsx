@@ -169,38 +169,106 @@ describe(
     });
 
     // Delta check 30 R2a (Tasks route, 1440 beside the list): five pills filled the line and the verbs dropped to a
-    // row of their own. The lab keeps the verbs at the first line's far end; the pills wrap among themselves.
-    it("keeps a detail's verbs on the action row's first line however many pills lead it (717)", async () => {
+    // row of their own. Round 2 decision 13 (lab r2detail): the pills fill line 1 up to the verbs, then wrap back to the
+    // first pill's edge, under the verbs too; the verbs keep line 1's far end.
+    async function mountActionRow(width: number) {
       const { TriageEntryActionControls } =
         await import('../../../../../../packages/plugins/triage/src/ui/header/entryActionControls');
       const { testkitEntryRef } =
         await import('../../../../../../packages/plugins/triage/src/corpus/testkit/observations.test-support');
       const { PropertyList } = await import('@happier-dev/plugin-ui/components');
+      const { TRIAGE_DEFAULT_ACTIONS_V1 } = await import('../../../../../../packages/plugins/triage/src/settings/actions');
       // The detail's real lead: its state, then the property pills (read-only values draw the same pill row).
-      const pills = <>
-        <View testID="pill-state" style={{ width: 90, height: 28 }} />
-        <PropertyList presentation="pills" testID="pills" items={['Nobody assigned yet', 'documentation, triage',
-          'Due on the first of December', 'Parent: the release checklist'].map((value, index) => ({
-          id: `p${index}`, label: `Property ${index}`, value }))} />
-      </>;
-      const layout = await mount(
+      const items = ['Mika Tanaka', 'bug', 'approvals', 'Nov 6', 'Release 0.3 checklist'].map((value, index) => ({
+        id: `p${index}`, label: `Property ${index}`, value }));
+      return mount(
         <TriageEntryActionControls target={{ kind: 'entry', sectionId: 'open', entryRef: testkitEntryRef(),
-          sourceInstanceId: 'source-one' }} actions={[]} workflowSubject="issue" viewerIsAuthor={false}
-          reviewPreparation="unsupported" leading={pills} onAction={() => undefined}
+          sourceInstanceId: 'source-one' }} actions={TRIAGE_DEFAULT_ACTIONS_V1} workflowSubject="issue" viewerIsAuthor={false}
+          reviewPreparation="unsupported" withoutRepository onAction={() => undefined}
+          leading={(verbs) => <PropertyList presentation="pills" testID="pills" items={items} trailing={verbs}
+            leading={<View testID="pill-state" style={{ width: 74, height: 28 }} />} />}
           overflowItems={[{ id: 'copy', label: 'Copy link', onPress: () => {} }]} />,
-        717,
+        width,
         [],
+        // The flow places the verbs' room by the pills' measured widths.
+        true,
       );
+    }
+
+    it("fills the action row's first line up to the verbs and wraps the rest back to the first pill's edge (683)", async () => {
+      const layout = await mountActionRow(683);
       const first = layout.rect('pill-state');
-      const last = layout.rect('pills.p3.value');
       const verbs = layout.rect('triage-action-row-verbs');
       const column = layout.rect('column');
-      // The pills wrap among themselves (five do not fit beside the verbs)…
-      expect(last.top).toBeGreaterThan(first.top);
-      // …while the verbs stay on the first line at its far end.
+      const pills = [0, 1, 2, 3, 4].map(index => layout.rect(`pills.p${index}.value`));
+      const wrapped = pills.filter(pill => pill.top > first.bottom);
+      // Some pills share line 1 with the state, and the rest wrap.
+      expect(pills[0]!.top).toBeLessThan(first.bottom);
+      expect(wrapped.length).toBeGreaterThan(0);
+      // The first wrapped pill starts on the state's (the first pill's) edge.
+      expect(Math.abs(wrapped[0]!.left - first.left)).toBeLessThanOrEqual(1);
+      // The verbs stay on line 1 at its far end, after the last pill of line 1.
       expect(Math.abs((verbs.top + verbs.bottom) / 2 - (first.top + first.bottom) / 2)).toBeLessThanOrEqual(2);
       expect(Math.abs(column.right - verbs.right)).toBeLessThanOrEqual(1);
-      expect(verbs.left).toBeGreaterThanOrEqual(first.right);
+      for (const pill of pills.filter(pill => pill.top < first.bottom)) expect(pill.right).toBeLessThanOrEqual(verbs.left);
+    });
+
+    it("keeps only the state beside the verbs in a narrow column; the pills wrap under both (420)", async () => {
+      const layout = await mountActionRow(380);
+      const first = layout.rect('pill-state');
+      const verbs = layout.rect('triage-action-row-verbs');
+      const assignee = layout.rect('pills.p0.value');
+      expect(Math.abs((verbs.top + verbs.bottom) / 2 - (first.top + first.bottom) / 2)).toBeLessThanOrEqual(2);
+      expect(assignee.top).toBeGreaterThanOrEqual(verbs.bottom);
+      expect(Math.abs(assignee.left - first.left)).toBeLessThanOrEqual(1);
+      // The wrapped lines take the whole width, under the verbs as well.
+      const pills = [0, 1, 2, 3, 4].map(index => layout.rect(`pills.p${index}.value`));
+      expect(Math.max(...pills.map(pill => pill.right))).toBeGreaterThan(verbs.left);
+    });
+
+    // Round 2 decision 14 (lab r2detail): Blocked by draws compact rows (the entry's mark and title) on the section
+    // title's edge, with "Add a blocker" a quiet row on the same edge; the section header sits 16 under the hairline and
+    // 4 over its first row (the shared section rhythm).
+    it("draws Blocked by as compact rows on the section title's edge, 16 above and 4 below its heading", async () => {
+      const { RelationList } = await import('@happier-dev/plugin-ui/components');
+      const { HAPPIER_PAGE_METRICS } = await import('@happier-dev/plugin-ui/components');
+      const { HAPPIER_COLLECTION_ROW_METRICS } =
+        await import('../../../../../../packages/plugin-ui/src/presentation/collection/CollectionRowContent');
+      const { TriageTaskStory } = await import('../../../../../../packages/plugins/triage/src/ui/detail/taskStory');
+      const list = () => (
+        <RelationList accessibilityLabel="Blocked by" testID="rel" entries={[
+          { id: 'a', title: 'Approval sheet keeps the old command after an edit', status: 'unstarted', onRemove: () => undefined },
+          { id: 'unseen', title: "1 blocker you can't see here", unavailable: true },
+        ]} add={{ label: 'Add a blocker', choices: [{ id: 'b', label: 'Fix totals' }], onAdd: () => undefined }} />
+      );
+      const layout = await mount(
+        <View style={{ paddingHorizontal: 20 }}>
+          <TriageTaskStory notes={<View testID="notes-body" style={{ height: 40 }} />} renderAgentStep={() => null}
+            task={{ lead: null, controls: null, edit: null, form: null,
+              relations: { blockedBy: { title: 'Blocked by', summary: '2 open', list }, subTasks: null } }} />
+        </View>,
+        683,
+        ['Blocked by', "1 blocker you can't see here", 'Add a blocker'],
+      );
+      const heading = layout.textRects('Blocked by')[0]!;
+      const row = layout.rect('rel.a');
+      const glyph = layout.rect('rel.a.mark');
+      const unseen = layout.rect('rel.unseen');
+      const add = layout.rect('rel.addRow');
+      const notes = layout.rect('notes-body');
+      expect(row.height).toBe(HAPPIER_COLLECTION_ROW_METRICS.height.compact);
+      expect(unseen.height).toBe(HAPPIER_COLLECTION_ROW_METRICS.height.compact);
+      expect(Math.abs(glyph.left - heading.left)).toBeLessThanOrEqual(1);
+      expect(Math.abs(layout.rect('rel.unseen.mark').left - heading.left)).toBeLessThanOrEqual(1);
+      expect(Math.abs(layout.rect('rel.add.mark').left - heading.left)).toBeLessThanOrEqual(1);
+      expect(add.height).toBe(HAPPIER_COLLECTION_ROW_METRICS.height.compact);
+      // The header is one control tall (with or without a control in it), 16 under the hairline and 4 over its rows.
+      const header = layout.rect('triage-task-story:blockedBy:heading');
+      // Notes' body, the hairline, then the header: the shared gap on both sides of the rule.
+      const ruleAndGaps = header.top - notes.bottom - 2 * HAPPIER_PAGE_METRICS.sectionHeadingGapAbovePx;
+      expect(ruleAndGaps).toBeGreaterThan(0);
+      expect(ruleAndGaps).toBeLessThanOrEqual(1);
+      expect(Math.round(row.top - header.bottom)).toBe(HAPPIER_PAGE_METRICS.sectionHeadingGapBelowPx);
     });
 
     // Delta check 31 R2a (cut 70c): a PR's read-only pills drew as 22 px badges beside the 28 px pills an issue wears.

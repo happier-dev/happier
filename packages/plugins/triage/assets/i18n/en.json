@@ -982,6 +982,8 @@
   "plugins.triage.tasks.properties": "Task properties",
   "plugins.triage.tasks.cancel": "Cancel",
   "plugins.triage.tasks.relations.unlisted": "An entry outside the current list",
+  "plugins.triage.tasks.relations.unseenBlockers.one": "1 blocker you can’t see here",
+  "plugins.triage.tasks.relations.unseenBlockers.other": "{count} blockers you can’t see here",
   "plugins.triage.tasks.relations.none": "None yet",
   "plugins.triage.tasks.relations.addBlocker": "Add a blocker",
   "plugins.triage.tasks.relations.subTasks": "Sub-tasks",

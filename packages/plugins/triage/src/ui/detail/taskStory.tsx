@@ -5,6 +5,7 @@ import {
   AnchoredDiscussionThread,
   Banner,
   Divider,
+  HAPPIER_PAGE_METRICS,
   Icon,
   IconButton,
   Stack,
@@ -85,11 +86,10 @@ export function TriageTaskStory(
         ? text('plugins.triage.tasks.released.hostLost', 'The agent’s Machine went offline, so this task is free to take again. Nothing it already did is lost.')
         : text('plugins.triage.tasks.released.runEnded', 'The agent’s Run ended before it finished, so this task is free to take again. Nothing it already did is lost.')} />
   );
-  return (
-    <Stack gap="large" testID={TRIAGE_TASK_STORY_TEST_ID_V1}>
-      {released}
-      {hero}
+  const sections: Array<readonly [string, React.ReactNode]> = [
+    ['notes', (
       <Step
+        testID={`${TRIAGE_TASK_STORY_TEST_ID_V1}:notes`}
         title={text('plugins.triage.tasks.body', 'Notes')}
         trailing={
           task.edit === null || task.form !== null ? undefined : (
@@ -99,44 +99,51 @@ export function TriageTaskStory(
       >
         {task.form ?? props.notes}
       </Step>
-      {relations.map(([id, chapter]) => (
-        <React.Fragment key={id}>
-          <Divider />
-          <Step
-            title={chapter.title}
-            {...(chapter.summary === undefined
-              ? {}
-              : {
-                  trailing: (
-                    <Text
-                      variant="meta"
-                      tone="secondary"
-                      value={chapter.summary}
-                    />
-                  ),
-                })}
-          >
-            {chapter.list('chapter')}
-          </Step>
-        </React.Fragment>
-      ))}
-      {props.entryRef === undefined || !isInternalTaskReferenceV1(props.entryRef) ? null : (
-        <>
-          <Divider />
-          <Step title={text('plugins.triage.tasks.activity', 'Activity')}>
-            {/* Who may read and post is the Task's; View only is the edit owner's own decision. An external
-                item's private comments ride its source composer's Internal switch instead. */}
-            <AnchoredDiscussionThread anchor={props.entryRef} readOnly={task.edit === null}
-              testID={TRIAGE_TASK_ACTIVITY_TEST_ID_V1} />
-          </Step>
-        </>
-      )}
-      {agent === null ? null : (
-        <>
-          <Divider />
-          {agent}
-        </>
-      )}
+    )],
+    ...relations.map(([id, chapter]) => [id, (
+      <Step
+        testID={`${TRIAGE_TASK_STORY_TEST_ID_V1}:${id}`}
+        title={chapter.title}
+        {...(chapter.summary === undefined ? {} : {
+          trailing: <Text variant="meta" tone="secondary" value={chapter.summary} />,
+        })}
+      >
+        {chapter.list('chapter')}
+      </Step>
+    )] as const),
+    ...(props.entryRef === undefined || !isInternalTaskReferenceV1(props.entryRef) ? [] : [['activity', (
+      <Step title={text('plugins.triage.tasks.activity', 'Activity')}>
+        {/* Who may read and post is the Task's; View only is the edit owner's own decision. An external
+            item's private comments ride its source composer's Internal switch instead. */}
+        <AnchoredDiscussionThread anchor={props.entryRef} readOnly={task.edit === null}
+          testID={TRIAGE_TASK_ACTIVITY_TEST_ID_V1} />
+      </Step>
+    )] as const]),
+    ...(agent === null ? [] : [['agent', agent] as const]),
+  ];
+  return (
+    <Stack gap="large" testID={TRIAGE_TASK_STORY_TEST_ID_V1}>
+      {released}
+      {hero}
+      {/* A hairline between sections, each section header the shared heading rhythm away from it (16 above, 4 over
+          its body; round 2, owner 2026-12-01). */}
+      <Stack gap="none">
+        {sections.map(([id, section], index) => (
+          <React.Fragment key={id}>
+            {index === 0 ? null : <Divider />}
+            <Stack gap="none" style={index === 0 ? (sections.length === 1 ? undefined : STORY_FIRST_SECTION_STYLE_V1)
+              : index === sections.length - 1 ? STORY_LAST_SECTION_STYLE_V1 : STORY_SECTION_STYLE_V1}>
+              {section}
+            </Stack>
+          </React.Fragment>
+        ))}
+      </Stack>
     </Stack>
   );
 }
+
+/** A section's header stands the shared heading gap under the hairline above it, and its body as far over the next. */
+const STORY_SECTION_GAP_PX_V1 = HAPPIER_PAGE_METRICS.sectionHeadingGapAbovePx;
+const STORY_FIRST_SECTION_STYLE_V1 = Object.freeze({ paddingBottom: STORY_SECTION_GAP_PX_V1 });
+const STORY_SECTION_STYLE_V1 = Object.freeze({ paddingTop: STORY_SECTION_GAP_PX_V1, paddingBottom: STORY_SECTION_GAP_PX_V1 });
+const STORY_LAST_SECTION_STYLE_V1 = Object.freeze({ paddingTop: STORY_SECTION_GAP_PX_V1 });

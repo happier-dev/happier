@@ -978,6 +978,8 @@
   "plugins.triage.tasks.properties": "Свойства задачи",
   "plugins.triage.tasks.cancel": "Отмена",
   "plugins.triage.tasks.relations.unlisted": "Запись вне текущего списка",
+  "plugins.triage.tasks.relations.unseenBlockers.one": "1 блокер, который здесь не виден",
+  "plugins.triage.tasks.relations.unseenBlockers.other": "Блокеров, которые здесь не видны: {count}",
   "plugins.triage.tasks.relations.none": "Пока нет",
   "plugins.triage.tasks.relations.addBlocker": "Добавить блокирующую задачу",
   "plugins.triage.tasks.relations.subTasks": "Подзадачи",

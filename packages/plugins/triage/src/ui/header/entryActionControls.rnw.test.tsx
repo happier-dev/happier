@@ -131,7 +131,7 @@ describe('the mounted configured entry action controls', () => {
         viewerIsAuthor
         reviewPreparation="unsupported"
         withoutRepository
-        leading={<Button title="In progress" variant="secondary" onPress={() => undefined} />}
+        leading={(verbs) => <><Button title="In progress" variant="secondary" onPress={() => undefined} />{verbs}</>}
         onAction={(request) => { requests.push(request); }}
       />
     ));

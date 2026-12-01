@@ -724,7 +724,7 @@ it('keeps message context and an optional Session link through create, and shows
         const [linkedSessionIds, setLinkedSessionIds] = React.useState<readonly string[]>([]);
         confirmLink = setLinkedSessionIds;
         return created ? <TriageEditTaskScope row={row} instance={source.configuredInstance} disabled={false} linkedSessionIds={linkedSessionIds} onApplied={async () => {}}>
-          {placement => <>{placement.status}{placement.controls}<TriageTaskStory task={placement} notes={null} renderAgentStep={() => null} /></>}
+          {placement => <>{placement.lead?.()}{placement.controls}<TriageTaskStory task={placement} notes={null} renderAgentStep={() => null} /></>}
         </TriageEditTaskScope> : <TriageCreateTaskFields sources={[{ sourceInstanceId: observation.sourceInstanceId,
           configured: source.configuredInstance, displayLabel: 'Engineering' }]} sourcesLoaded sourcesUnavailableReason={null}
           draft={{ title: 'Investigate reconnect', body: 'Explicit notes', origin: { sessionId: 'session-a', serverId: 'home-a',
@@ -819,9 +819,9 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
             {task.controls}
             <TriageEntryActionControls target={{ kind: 'entry', sectionId: 'open', entryRef,
               sourceInstanceId: observation.sourceInstanceId }} actions={[]} workflowSubject="issue" viewerIsAuthor={false}
-              reviewPreparation="unsupported" leading={<>{task.status}{task.properties}</>} onAction={() => undefined} />
+              reviewPreparation="unsupported" leading={(verbs) => task.lead?.(verbs) ?? verbs} onAction={() => undefined} />
             {options.reading ? null : <TriageDetailStory kind="report"><Text value="The checkout stays disabled." /></TriageDetailStory>}
-          </> : <>{task.status}{task.properties}{task.controls}<TriageTaskStory task={task} notes={null} renderAgentStep={() => null} /></>}
+          </> : <>{task.lead?.()}{task.controls}<TriageTaskStory task={task} notes={null} renderAgentStep={() => null} /></>}
         </TriageEditTaskScope>;
         return options.storyPlacement
           ? <TriageTaskControlsPlacementContext.Provider value="story">{scoped}</TriageTaskControlsPlacementContext.Provider>
@@ -879,9 +879,9 @@ it('keeps a tabbed story\'s properties on its action row while the detail still 
   await vi.waitFor(() => expect(reading.reads()).toBeGreaterThan(0));
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
   expect(properties()).toHaveLength(1);
-  // On the row with the verbs, not above the story.
+  // On the row with the verbs (they end the pills' first line), not above the story.
   const verbs = document.querySelector('[data-testid="triage-action-row-verbs"]');
-  expect(verbs?.parentElement?.contains(properties()[0]!)).toBe(true);
+  expect(verbs !== null && properties()[0]!.contains(verbs)).toBe(true);
 });
 
 it('picks assignees from the source directory once the source declares one, committing the chosen set', async () => {
@@ -1317,11 +1317,13 @@ it('leads a PRs & Issues issue\'s action row with its state, then its properties
   expect(report!.compareDocumentPosition(properties[0]!) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
   expect(document.querySelector('[data-testid="triage-task-properties.labelIds"]'), 'pills, not label rows').toBeNull();
   await expect(fixture.getByRole('button', { name: 'Labels, docs' })).resolves.toBeDefined();
-  // The state is the row's first control, on the row with the verbs.
+  // The state is the row's first control, leading the pills, and the verbs end that same flow's first line.
   const statusNode = document.querySelector<HTMLElement>('[aria-label="Change status, Open"]')!;
-  expect(statusNode.compareDocumentPosition(properties[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const screenLabelsPill = () => document.querySelector<HTMLElement>('[aria-label="Labels, docs"]')!;
+  expect(properties[0]!.contains(statusNode)).toBe(true);
+  expect(statusNode.compareDocumentPosition(screenLabelsPill()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   const verbs = document.querySelector('[data-testid="triage-action-row-verbs"]');
-  expect(verbs?.parentElement?.contains(statusNode)).toBe(true);
+  expect(verbs !== null && properties[0]!.contains(verbs)).toBe(true);
   // ⋯ no longer repeats the status change.
   const more = await fixture.queryByRole('button', { name: 'More actions' });
   if (more !== undefined) await act(async () => { await fixture.press(more); });
@@ -1351,11 +1353,13 @@ it('leads a pull request\'s action row with its state, assignee and labels from 
   // (an open pull request: change-open), inside the state pill (delta check 31).
   const statePill = properties.querySelector(`[data-testid="${TRIAGE_TASK_PROPERTIES_TEST_ID_V1}.state.value"]`);
   expect(statePill?.querySelector('[data-testid="triage-entry-state-glyph:change-open"]')).not.toBeNull();
-  // On the row with the verbs.
-  const verbs = document.querySelector('[data-testid="triage-action-row-verbs"]');
-  expect(verbs?.parentElement?.contains(properties)).toBe(true);
-  // Read-only: nothing here opens a picker or writes.
-  expect(properties.querySelector('[role="button"], button, [role="combobox"]')).toBeNull();
+  // On the row with the verbs: they end the pills' first line.
+  const verbs = document.querySelector<HTMLElement>('[data-testid="triage-action-row-verbs"]');
+  expect(verbs !== null && properties.contains(verbs)).toBe(true);
+  // Read-only: nothing among the pills opens a picker or writes.
+  const pills = [...properties.querySelectorAll<HTMLElement>(`[data-testid^="${TRIAGE_TASK_PROPERTIES_TEST_ID_V1}."]`)];
+  expect(pills.length).toBeGreaterThan(0);
+  for (const pill of pills) expect(pill.querySelector('[role="button"], button, [role="combobox"]')).toBeNull();
   await expect(fixture.queryByRole('button', { name: 'Change status, Open' })).resolves.toBeUndefined();
   expect(saved).toEqual([]);
 });

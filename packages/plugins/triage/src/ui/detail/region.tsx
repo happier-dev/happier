@@ -363,7 +363,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   /** The entry's own state control leading the action row (a task's Status button). */
   /** The pinned phone band: one row, the rest in ⋯ (`TriageEntryActionControls.compact`). */
   compact?: boolean;
-  leading?: React.ReactNode;
+  leading?: (verbs: React.ReactNode) => React.ReactNode;
   /** A task with no code repository: the seeded Fix reads Start (lab t1). */
   withoutRepository?: boolean;
   /** Opens the task's title-and-notes editor from the row's ⋯ (where no Notes chapter offers it). */
@@ -600,7 +600,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         sendControl={{ prepare: prepareSend, onSettled: controller.settleAction }}
         {...(props.onEditAction === undefined ? {} : { onEditAction: props.onEditAction })}
         {...(props.repository === undefined ? {} : { repository: props.repository })}
-        {...(props.leading === undefined || props.leading === null ? {} : { leading: props.leading })}
+        {...(props.leading === undefined ? {} : { leading: props.leading })}
         {...(props.compact === true ? { compact: true } : {})}
         {...(props.withoutRepository === true ? { withoutRepository: true } : {})}
         {...(props.sourcePrimaryWrite === undefined ? {} : { sourceWrite: props.sourcePrimaryWrite })}
@@ -769,7 +769,9 @@ export function renderTriageDetailHeaderV1(input: Readonly<{
   return {
     title: input.header.title,
     ...(input.header.breadcrumb === null ? {} : { breadcrumb: input.header.breadcrumb }),
-    leading: <TriageDetailKindMark header={input.header} />,
+    // The state pill on the action row says the entry's state, so the title stands on the text edge with the facts
+    // line and the pills; only a detail without one keeps the kind mark (round 2, decision 21).
+    ...(input.header.stateLabel === null ? { leading: <TriageDetailKindMark header={input.header} /> } : {}),
     ...(lead === null ? {} : { subtitleAttention: lead }),
     ...(subtitle.length === 0 ? {} : {
       subtitle,
@@ -1516,8 +1518,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       {pinned ? null : actionRegion}
       {/* Without an action row (no workflow subject yet) the task's Status still leads its facts. */}
       {/* The task's Status keeps its own width at the start of the facts (lab t1 phone), never a bar. */}
-      {sessionFocus || (actionRegionShown && !pinned) || (task.status == null && task.properties == null) ? null
-        : <Row gap="small" align="center" wrap><TriageDetailRowLead task={task} /></Row>}
+      {sessionFocus || (actionRegionShown && !pinned) || task.lead === null ? null : task.lead()}
       {sessionFocus ? null : task.controls}
       {/* Without an action row there is no ⋯ to open the source's changes from: they stay under the facts. */}
       {sessionFocus || actionRegionShown ? null : sourceActions}
@@ -1599,7 +1600,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           {...(sourcePrimaryWrite === null ? {} : { sourcePrimaryWrite })}
           viewerIsAuthor={viewerIsAuthor}
           {...(sourceActions === undefined ? {} : { sourceActions, sourceLabel: header.sourceLabel })}
-          leading={pinned ? null : <TriageDetailRowLead task={task} />}
+          {...(pinned || task.lead === null ? {} : { leading: task.lead })}
           compact={pinned}
           withoutRepository={isTask && repository === undefined}
           editTask={isTask && composition.kind === 'whole' ? null : task.edit}
@@ -1611,12 +1612,3 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     }}</TriageEditTaskScope>
   );
 }
-
-/** What the entry is, leading its one action row: its state control, then its properties as pills (polish-1130 §2). */
-function TriageDetailRowLead(props: Readonly<{ task: TriageEditTaskPlacementV1 }>): React.ReactElement {
-  // One line with the pills: they wrap among themselves beside the state, so the state never stands alone on a line
-  // of its own (lab polish-1130 §2 phone: "Open · Nobody · Labels" on line 1).
-  return <Row gap="small" align="flex-start" style={DETAIL_ROW_LEAD_STYLE_V1}>{props.task.status}{props.task.properties}</Row>;
-}
-
-const DETAIL_ROW_LEAD_STYLE_V1 = Object.freeze({ flexGrow: 1, flexShrink: 1, minWidth: 0 });

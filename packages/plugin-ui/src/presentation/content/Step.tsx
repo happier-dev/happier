@@ -6,6 +6,7 @@ import { HappierSpinner } from '../feedback/Spinner.js';
 import { HAPPIER_TONE_COLOR_TOKEN, type HappierTone } from '../semantics.js';
 import { HappierText } from '../text/Text.js';
 import { HappierHeading } from './Foundation.js';
+import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 import type { HappierStyleProp } from '../portableTypes.js';
 import { useHappierTypeRoleStyle } from '../text/typeRole.js';
 import { softenHappierWorkColor } from '../work/workStatus.js';
@@ -140,9 +141,12 @@ export function HappierStep(props: Readonly<{
   const hasAction = props.action !== undefined && props.action !== null;
   const markerView = marker === undefined ? null : <HappierStepMarkerView marker={marker} markerLabel={props.markerLabel}
     stateGlyph={props.stateGlyph} numberState={props.numberState} theme={theme} testID={markerId} />;
+  // An unordered story's section header (a task's Notes, Blocked by) is one control tall whether or not it holds a
+  // control, and stands 4 over its body: the shared section-heading rhythm (round 2, owner 2026-12-01).
   const titleLine = (
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.small,
-      ...(marker === undefined ? {} : { minHeight: MARKER_SIZE }) }}>
+    <View testID={props.testID === undefined ? undefined : `${props.testID}:heading`}
+      style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.small,
+        minHeight: marker === undefined ? HAPPIER_PAGE_METRICS.smallControlHeightPx : MARKER_SIZE }}>
       <View style={{ flex: 1, minWidth: 0 }}>
         {props.titleContent ?? <HappierHeading level={3} theme={theme}>{props.title}</HappierHeading>}
       </View>
@@ -151,6 +155,7 @@ export function HappierStep(props: Readonly<{
       )}
     </View>
   );
+  const wordsGap = marker === undefined ? HAPPIER_PAGE_METRICS.sectionHeadingGapBelowPx : theme.spacing.small;
   const words = (
     <>
       {props.description === undefined || props.description === null ? titleLine : (
@@ -167,13 +172,13 @@ export function HappierStep(props: Readonly<{
       {hasAction ? (
         <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center',
           columnGap: theme.spacing.medium, rowGap: theme.spacing.small }}>
-          <View style={{ flexGrow: 1, flexShrink: 0, flexBasis: STEP_TEXT_MIN_WIDTH_BESIDE_ACTION, minWidth: 0, maxWidth: '100%', gap: theme.spacing.small }}>
+          <View style={{ flexGrow: 1, flexShrink: 0, flexBasis: STEP_TEXT_MIN_WIDTH_BESIDE_ACTION, minWidth: 0, maxWidth: '100%', gap: wordsGap }}>
             {words}
           </View>
           <View style={{ flexShrink: 0 }}>{props.action}</View>
         </View>
       ) : (
-        <View style={{ flex: 1, minWidth: 0, gap: theme.spacing.small }}>
+        <View style={{ flex: 1, minWidth: 0, gap: wordsGap }}>
           {words}
         </View>
       )}

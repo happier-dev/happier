@@ -978,6 +978,8 @@
   "plugins.triage.tasks.properties": "タスクのプロパティ",
   "plugins.triage.tasks.cancel": "キャンセル",
   "plugins.triage.tasks.relations.unlisted": "現在のリスト外の項目",
+  "plugins.triage.tasks.relations.unseenBlockers.one": "ここでは表示できないブロッカー 1 件",
+  "plugins.triage.tasks.relations.unseenBlockers.other": "ここでは表示できないブロッカー {count} 件",
   "plugins.triage.tasks.relations.none": "まだありません",
   "plugins.triage.tasks.relations.addBlocker": "ブロック元を追加",
   "plugins.triage.tasks.relations.subTasks": "サブタスク",

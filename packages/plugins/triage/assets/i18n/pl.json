@@ -978,6 +978,8 @@
   "plugins.triage.tasks.properties": "Właściwości zadania",
   "plugins.triage.tasks.cancel": "Anuluj",
   "plugins.triage.tasks.relations.unlisted": "Element spoza bieżącej listy",
+  "plugins.triage.tasks.relations.unseenBlockers.one": "1 blokada, której tu nie widzisz",
+  "plugins.triage.tasks.relations.unseenBlockers.other": "Blokady, których tu nie widzisz: {count}",
   "plugins.triage.tasks.relations.none": "Jeszcze brak",
   "plugins.triage.tasks.relations.addBlocker": "Dodaj blokadę",
   "plugins.triage.tasks.relations.subTasks": "Podzadania",

@@ -125,6 +125,32 @@ describe('task relation pickers (Parent, Blocked by)', () => {
     expect(blockers.choices).toEqual(expected);
   });
 
+  // Round 2 decision 14: blockers the window cannot name are one quiet row ("1 blocker you can't see here"), counted
+  // in its own plural form, never removable from here; the ones it can name keep their rows and their remove.
+  it('says the blockers this list cannot name as one counted, unremovable row', () => {
+    const candidates = triageTaskRelationCandidatesV1(rows);
+    const listed = rows[0]!.entryRef;
+    const removed: unknown[] = [];
+    const plural = (key: string, count: number, english: Readonly<{ one: string; other: string }>) =>
+      `${key}:${count === 1 ? english.one : english.other.replace('{count}', String(count))}`;
+    const blockers = projectTriageTaskBlockersV1({
+      blockedBy: [testkitEntryRef({ entryId: 'unseen-1' }), listed, testkitEntryRef({ entryId: 'unseen-2' })],
+      candidates,
+      text,
+      pluralCount: plural,
+      commit: (fields) => { removed.push(fields); },
+    });
+    expect(blockers.entries).toHaveLength(2);
+    const [named, unseen] = blockers.entries;
+    expect(named!.onRemove).toBeDefined();
+    expect(unseen).toMatchObject({ title: 'tasks.relations.unseenBlockers:2 blockers you can\u2019t see here', unavailable: true });
+    expect(unseen!.onRemove).toBeUndefined();
+    expect(blockers.open).toBe(3);
+    // Removing the named blocker keeps the unseen ones.
+    named!.onRemove!();
+    expect(removed).toEqual([{ blockedBy: [testkitEntryRef({ entryId: 'unseen-1' }), testkitEntryRef({ entryId: 'unseen-2' })] }]);
+  });
+
   it('projects sub-task relation entries in O(1) per entry without scanning all candidates (R2-UI-5)', () => {
     const manyRows = Array.from({ length: 200 }, (_, i) =>
       row(String(1000 + i), `Task ${i}`, { updatedAtMs: 1000 + i, done: i % 3 === 0 }),
