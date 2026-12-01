@@ -345,6 +345,30 @@ export async function openHomeSearchDb(params: Readonly<{ dbPath?: string; dataD
         bulkStatements.set(size, statements);
         return statements;
     };
+    const searchStatements = new Map<number, HomeSearchSqliteStatement>();
+    const searchStatement = (constraintCount: number, hasSessionId: boolean): HomeSearchSqliteStatement => {
+        const shape = constraintCount * 2 + Number(hasSessionId);
+        const existing = searchStatements.get(shape);
+        if (existing) return existing;
+        const authorizationCte = constraintCount > 0
+            ? `WITH authorized_sessions(session_id, maximum_seq) AS (VALUES ${Array.from({ length: constraintCount }, () => '(?, ?)').join(',')})`
+            : '';
+        const statement = db.prepare(`
+            ${authorizationCte}
+            SELECT f.id, f.session_id AS sessionId, f.seq, f.created_at_ms AS createdAtMs,
+                f.role, m.text, bm25(home_search_fts) AS rank
+            FROM home_search_fts f
+            JOIN home_search_messages m ON m.id = f.id
+            ${constraintCount > 0 ? 'JOIN authorized_sessions a ON a.session_id = f.session_id' : ''}
+            WHERE home_search_fts MATCH ?
+            ${constraintCount > 0 ? 'AND (a.maximum_seq IS NULL OR f.seq <= a.maximum_seq)' : ''}
+            ${hasSessionId ? 'AND f.session_id = ?' : ''}
+            ORDER BY rank ASC, f.created_at_ms DESC, f.seq DESC, f.id ASC
+            LIMIT ?
+        `);
+        searchStatements.set(shape, statement);
+        return statement;
+    };
     const inWriteTransaction = (write: () => void) => {
         db.exec('BEGIN IMMEDIATE');
         try {
@@ -441,36 +465,14 @@ export async function openHomeSearchDb(params: Readonly<{ dbPath?: string; dataD
             if (!parsedQuery.match) return [];
             const limit = boundedLimit(input.maxResults);
             const queryBatch = (sessionConstraints?: readonly SessionTranscriptPublicationConstraint[]): Array<Record<string, unknown>> => {
-                const whereParts: string[] = [];
                 const args: HomeSearchSqliteValue[] = [];
-                let authorizationCte = '';
-                let authorizationJoin = '';
-                if (sessionConstraints) {
-                    authorizationCte = `WITH authorized_sessions(session_id, maximum_seq) AS (VALUES ${sessionConstraints.map(() => '(?, ?)').join(',')})`;
-                    authorizationJoin = 'JOIN authorized_sessions a ON a.session_id = f.session_id';
-                    for (const constraint of sessionConstraints) {
-                        args.push(constraint.sessionId, constraint.maximumSeq);
-                    }
-                    whereParts.push('(a.maximum_seq IS NULL OR f.seq <= a.maximum_seq)');
+                for (const constraint of sessionConstraints ?? []) {
+                    args.push(constraint.sessionId, constraint.maximumSeq);
                 }
                 args.push(parsedQuery.match);
-                if (input.sessionId) {
-                    whereParts.push('f.session_id = ?');
-                    args.push(input.sessionId);
-                }
-                const where = whereParts.length > 0 ? ` AND ${whereParts.join(' AND ')}` : '';
+                if (input.sessionId) args.push(input.sessionId);
                 args.push(limit);
-                return db.prepare(`
-                    ${authorizationCte}
-                    SELECT f.id, f.session_id AS sessionId, f.seq, f.created_at_ms AS createdAtMs,
-                        f.role, m.text, bm25(home_search_fts) AS rank
-                    FROM home_search_fts f
-                    JOIN home_search_messages m ON m.id = f.id
-                    ${authorizationJoin}
-                    WHERE home_search_fts MATCH ?${where}
-                    ORDER BY rank ASC, f.created_at_ms DESC, f.seq DESC, f.id ASC
-                    LIMIT ?
-                `).all(...args) as Array<Record<string, unknown>>;
+                return searchStatement(sessionConstraints?.length ?? 0, Boolean(input.sessionId)).all(...args) as Array<Record<string, unknown>>;
             };
 
             let rows: Array<Record<string, unknown>>;
