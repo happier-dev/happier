@@ -1,7 +1,7 @@
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
 import { MACHINE_LIVE_STREAM_BASELINE_CODEC_V1 } from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
-import type { BrowserRecordingMachineLiveStreamCaptureSourceV1, BrowserRecordingOutcomeReasonV1, MachineLiveStreamFrameV1, MachineLiveStreamReceiptV1, MachineLiveStreamStartRequestV1 } from '@happier-dev/protocol';
+import type { BrowserRecordingMachineLiveStreamCaptureSourceV1, BrowserRecordingOutcomeReasonV1, MachineLiveStreamCaptureSourceV1, MachineLiveStreamFrameV1, MachineLiveStreamReceiptV1, MachineLiveStreamStartRequestV1 } from '@happier-dev/protocol';
 
 import type {
   BrowserRecordingCaptureAdapter,
@@ -44,6 +44,16 @@ export type BrowserRecordingStreamFrameEncoder = Readonly<{
   }>): Promise<void>;
 }>;
 
+type BrowserRecordingStreamRegisteredCaptureSource = MachineLiveStreamRegisteredCaptureSource & Readonly<{
+  capabilities: MachineLiveStreamCaptureSourceV1;
+}>;
+
+function hasRecordingFrameCodec(
+  source: MachineLiveStreamRegisteredCaptureSource,
+): source is BrowserRecordingStreamRegisteredCaptureSource {
+  return source.capabilities?.supportedCodecs.some(codec => codec === MACHINE_LIVE_STREAM_BASELINE_CODEC_V1 || codec === 'image.frame.v1') === true;
+}
+
 export type BrowserRecordingStreamFrameEncoderFactory = ((
   input: Readonly<{
     recording: RecordingSession;
@@ -52,7 +62,7 @@ export type BrowserRecordingStreamFrameEncoderFactory = ((
     // reused by frame producers that have no machine-live-stream source (e.g. the CDP screencast
     // producer feeds JPEG frames straight from Chromium).
     captureSource?: BrowserRecordingMachineLiveStreamCaptureSourceV1;
-    registeredSource?: MachineLiveStreamRegisteredCaptureSource;
+    registeredSource?: BrowserRecordingStreamRegisteredCaptureSource;
     outputMimeType: 'video/webm' | 'video/mp4';
   }>,
 ) => Promise<BrowserRecordingStreamFrameEncoder>) & Readonly<{
@@ -182,7 +192,7 @@ export function createBrowserRecordingStreamFrameCaptureAdapter<R extends Record
           ),
         };
       }
-      if (!capabilities?.supportedCodecs.some(codec => codec === MACHINE_LIVE_STREAM_BASELINE_CODEC_V1 || codec === 'image.frame.v1')) {
+      if (!hasRecordingFrameCodec(resolved.source)) {
         return {
           status: 'unavailable',
           reason: unavailable(
