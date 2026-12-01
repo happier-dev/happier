@@ -6,6 +6,7 @@ export const PLUGIN_UI_ICON_TOKENS_V1 = [
   'browser',
   'copy',
   'file',
+  'folder',
   'globe',
   'info',
   'preview',

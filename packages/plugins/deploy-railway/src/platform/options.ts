@@ -43,11 +43,13 @@ async function options(input: OptionsInput, context: PluginAccountActionContext)
       const savedProject = material.env[RAILWAY_PROJECT_KEY];
       if (!savedProject) {
         const page = await choices().readAccountProjectsPage(after);
-        return projectPage(page, page.workspaceId ? { kind: 'railway-workspace', locator: page.workspaceId } : undefined);
+        return projectPage(page, page.workspaceId ? { kind: 'railway-workspace', locator: page.workspaceId } : undefined,
+          undefined, 'folder');
       }
       const binding = await context.services.connectedAccounts.getBinding(ACCOUNT_PURPOSE, { signal: context.signal });
       if (!binding) throw new PluginError({ code: 'credential_unavailable' });
-      return { options: [{ value: savedProject, label: binding.target.displayName }].filter(matches) };
+      const option: InputOption = { value: savedProject, label: binding.target.displayName, icon: 'folder' };
+      return { options: [option].filter(matches) };
     }
     const projectId = input.providerAccountId ?? missing(paths[0]);
     if (input.fieldPath === paths[1]) {

@@ -11420,6 +11420,11 @@ schema. No predecessor data or published SDK epoch changes.
 
 ## SDK protocol evolution
 
+In 0.3 development, the shared plugin UI icon vocabulary accepts `folder`.
+Railway Project choices carry it as optional presentation metadata in the
+existing options result. Choices without an icon keep their earlier behavior.
+Load matching Protocol, Railway plugin, and app readers on this cut.
+
 Unreleased 0.3 Telemetry accepts optional `evidence: "application"` on
 `capture/trace/get` and `kind: "log"` on `capture/query/get`. These selections
 keep application detail reads within ordinary source admission. Requests that

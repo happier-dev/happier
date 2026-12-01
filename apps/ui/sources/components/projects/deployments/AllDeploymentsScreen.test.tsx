@@ -126,6 +126,21 @@ async function render(controller: DeploymentReadControllerV1, ready: string) {
 }
 
 describe('Projects → All deployments', () => {
+  it('marks a saved Environment without a runtime as unlinked', async () => {
+    const { Icon } = await import('@/components/ui/icons/Icon');
+    const { controller } = controllerFor(() => page([{
+      ...environment('env-unlinked', 'source-shop', 'Production'),
+      environment: createDeploymentEnvironmentHeaderV1({ id: 'env-unlinked', projectSourceId: 'source-shop', runtimeTargetLinkId: undefined }),
+    }]));
+    const rowId = 'all-deployments.row.env-unlinked';
+    const screen = await render(controller, rowId);
+    try {
+      const icons = screen.findByTestId(rowId)!.findAllByType(Icon).map(node => node.props.name);
+      expect(icons).toContain('link-break');
+      expect(icons).not.toContain('hard-drives');
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
   // SERVICES-ACCEPT-1116 F7: the phone title flipped "All services ⌄" (Apps) ↔ "Services" and moved the views 2 px. The
   // page is Services on every view (lab svcHead); Apps carries its saved view under the views, as the Workflows home does.
   it('keeps one title, Services, on every view and carries the Apps saved view under the views', async () => {

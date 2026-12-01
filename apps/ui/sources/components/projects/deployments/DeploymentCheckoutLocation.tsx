@@ -40,13 +40,14 @@ export function useDeploymentCheckoutLocation(lifetime: ServerAccountScopeLifeti
   return { request, destination, setDestination, input, chooseLocation, answer };
 }
 
-export function DeploymentCheckoutLocation({ request, destination, onChange }: Readonly<{
+export function DeploymentCheckoutLocation({ request, destination, onChange, continuation }: Readonly<{
   request: DeploymentCheckoutLocationRequest;
   destination: string;
   onChange: (path: string) => void;
+  continuation?: string;
 }>) {
   const title = t('projects.open.cloneInto');
-  return <ItemGroup title={request.title}>
+  return <ItemGroup title={request.title} description={continuation}>
     <Item title={title} accessoryLayout="adaptive" showChevron={false}
       rightElement={<FieldTextInput testID="project-deployments.draft.checkoutLocation" accessibilityLabel={title}
         autoCapitalize="none" value={destination} onChangeText={onChange} />} />

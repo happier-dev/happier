@@ -1619,7 +1619,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     const renderConfigure = (platformEditor: React.ReactNode, moreSettings: React.ReactNode) => (
       <View style={draftStep === 'configure' ? null : styles.hiddenStep}>
         {checkoutLocation.request ? <DeploymentCheckoutLocation request={checkoutLocation.request}
-          destination={checkoutLocation.destination} onChange={checkoutLocation.setDestination} /> : null}
+          destination={checkoutLocation.destination} onChange={checkoutLocation.setDestination}
+          continuation={resultResource ? t('newApp.deploy.resultExisting', { resource: resultResource, what: resultWhat }) : undefined} /> : null}
         {/* What the press ran into says itself once, at the top of Setup: what already exists and its way on, or
             the refusal; a Machine that stopped answering is said by its own notice. */}
         {partialProgress ?? (machineCausedRefusal ? machineAwayNotice : <>{machineAwayNotice}{refusalBanner}</>)}

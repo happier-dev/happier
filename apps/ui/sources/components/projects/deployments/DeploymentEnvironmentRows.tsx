@@ -214,7 +214,7 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
       : renders[column.key] }));
     const foldedByline = contributed.byline.slice(0, 2);
     return {
-      glyph: (row) => <DeploymentEnvironmentMark platform={row.platformMark} />,
+      glyph: (row) => <DeploymentEnvironmentMark platform={row.platformMark} unlinked={row.unlinked} />,
       title: (row) =>
         row.titleQualifier ? `${row.title} · ${row.titleQualifier}` : row.title,
       bylineHasControls: contributed.byline.length > 0,

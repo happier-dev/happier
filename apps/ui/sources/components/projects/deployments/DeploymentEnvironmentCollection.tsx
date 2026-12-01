@@ -182,7 +182,7 @@ const DeploymentEnvironmentRailRow = React.memo(function DeploymentEnvironmentRa
   return <CollectionNavigationRow surface="page" testID={`project-deployments.rail.row.${row.environmentId}`}
     title={row.title} titleQualifier={row.titleQualifier} subtitle={row.subtitle}
     subtitleLeading={row.subtitleLeading} needsYou={Boolean(row.state?.tone)} detail={age}
-    icon={<DeploymentEnvironmentMark platform={row.platformMark} />} selected={selected} onPress={row.onPress} />;
+    icon={<DeploymentEnvironmentMark platform={row.platformMark} unlinked={row.unlinked} />} selected={selected} onPress={row.onPress} />;
 });
 
 /**
@@ -270,6 +270,7 @@ export function useDeploymentEnvironmentRowParts(items: readonly EnvironmentItem
         /** A platform Environment's identity for its mark, known from the link before the platform's name is read. */
         platformMark: runtimeTargetLink?.source.kind === 'plugin' ? { pluginId: runtimeTargetLink.source.contribution.pluginId,
           title: platform ?? t('projects.deployments.platformLink.platform') } satisfies DeploymentPlatformIdentity : null,
+        unlinked: !runtimeTargetLink && !environment.runtimeTargetLinkId,
         /** How it runs on a Machine target ("Compose"); a platform names itself in Runs on. */
         runtimeKind: compose,
         /** Where it runs in one line ("Machine · Compose", or its platform): a chooser row's distinguishing fact. */
@@ -395,7 +396,7 @@ export function DeploymentEnvironmentChooser(props: Readonly<{
         return <React.Fragment key={row.environment.id}>
           <Item testID={`${props.testID}:${row.environment.id}`}
             title={row.title} subtitle={rowFacts(part, row.title)}
-            icon={<DeploymentEnvironmentMark platform={part?.platformMark ?? null} />}
+            icon={<DeploymentEnvironmentMark platform={part?.platformMark ?? null} unlinked={part?.unlinked} />}
             accessibilityRole="radio" accessibilityChecked={selected}
             disabled={props.disabled} loading={status !== null && 'working' in status}
             showChevron={false} onPress={row.onPress}
@@ -428,7 +429,7 @@ export function DeploymentEnvironmentChooser(props: Readonly<{
         const part = partsById.get(row.environment.id);
         return <Item key={row.environment.id} testID={`${props.testID}:${row.environment.id}`}
           title={row.title} subtitle={sharedReason ? rowFacts(part, row.title) : reason}
-          icon={<DeploymentEnvironmentMark platform={part?.platformMark ?? null} />}
+          icon={<DeploymentEnvironmentMark platform={part?.platformMark ?? null} unlinked={part?.unlinked} />}
           accessibilityRole="radio" accessibilityChecked={false} disabled showChevron={false} />;
       })}
     </ItemGroup> : null}

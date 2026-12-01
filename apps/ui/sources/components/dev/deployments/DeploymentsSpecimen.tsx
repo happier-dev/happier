@@ -1004,7 +1004,8 @@ function WizardRecoverySpecimen({ state }: Readonly<{ state: WizardRecoveryState
     const recovery = readDeploymentRefusalRecoveryV1('destination_exists', details);
     if (!recovery?.nextAction.openProject) return null;
     return <DeploymentCheckoutLocation request={{ input: recovery.nextAction.openProject,
-      title: recovery.nextAction.label }} destination={destination} onChange={setDestination} />;
+      title: recovery.nextAction.label }} destination={destination} onChange={setDestination}
+      continuation={t('newApp.deploy.resultExisting', { resource: 'store-service', what: 'main' })} />;
   }
   const errorCode = 'deployment_source_unavailable';
   return <DeploymentPartialProgress testID="specimen.wizard.progress"

@@ -97,6 +97,7 @@ export type ProjectsTreeEnvironment = ProjectsTreeEnvironmentAddress & Readonly<
     state: DeploymentEnvironmentState | null;
     /** On a platform target (Vercel, Cloudflare): the platform whose brand is its mark. */
     platform: DeploymentPlatformIdentity | null;
+    unlinked?: boolean;
     /** The Machine it runs on: an Environment on a Machine discloses what runs there; without one it has nothing beneath. */
     machineId?: string | null;
 }>;
@@ -159,6 +160,7 @@ export type ProjectsTreeRow = Readonly<{
     /** An Environment row's state: the one Environment state mark at its end, in place of the fact. */
     state?: DeploymentEnvironmentState | null;
     platform?: DeploymentPlatformIdentity | null;
+    unlinked?: boolean;
     /** A service or database under an Environment: where it opens. Read through `projectsTreeRowChild`. */
     child?: ProjectsTreeChildTarget;
 }>;
@@ -252,6 +254,7 @@ function environmentRows(project: ProjectsTreeProject, context: EnvironmentRowsC
             attention: environment.attention,
             state: environment.state,
             platform: environment.platform,
+            unlinked: environment.unlinked,
             selected: environment.environmentId === context.openEnvironmentId,
             environment: address,
             ...(routed ? { child: { kind: 'href' as const, href: buildDeploymentEnvironmentHref(address) } } : {}),

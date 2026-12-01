@@ -78,18 +78,19 @@ export type DeploymentPlatformIdentity = Readonly<{ pluginId: string; title: str
  * the Environment header.
  */
 export const DeploymentEnvironmentMark = React.memo(function DeploymentEnvironmentMark(
-  props: Readonly<{ platform: DeploymentPlatformIdentity | null; size?: 'row' | 'page' | 'tree' }>,
+  props: Readonly<{ platform: DeploymentPlatformIdentity | null; unlinked?: boolean; size?: 'row' | 'page' | 'tree' }>,
 ) {
   const { theme } = useUnistyles();
   const size = props.size ?? 'row';
   if (props.platform) {
     return <PluginMark title={props.platform.title} pluginId={props.platform.pluginId} size={size === 'tree' ? 'glyph' : size} />;
   }
-  if (size === 'page') return <PageHeaderMarkIcon name={deploymentEnvironmentGlyph()} />;
-  if (size === 'tree') return <Icon name={deploymentEnvironmentGlyph()} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
+  const glyph = props.unlinked ? 'link-break' : deploymentEnvironmentGlyph();
+  if (size === 'page') return <PageHeaderMarkIcon name={glyph} />;
+  if (size === 'tree') return <Icon name={glyph} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
   return (
     <HappierCollectionListMark>
-      <Icon name={deploymentEnvironmentGlyph()} size={18} color={theme.colors.text.secondary} />
+      <Icon name={glyph} size={18} color={theme.colors.text.secondary} />
     </HappierCollectionListMark>
   );
 });
@@ -152,6 +153,7 @@ export type DeploymentTreeRowModel = Readonly<{
   titleQualifier?: string | null;
   /** An Environment on a platform target: its mark is the platform's brand (lab d1 rail). */
   platform?: DeploymentPlatformIdentity | null;
+  unlinked?: boolean;
   state?: DeploymentRowState | null;
   fact?: string | null;
 }>;
@@ -194,7 +196,7 @@ export const DeploymentTreeRow = React.memo(function DeploymentTreeRow(
       subtitle={row.state?.causeTitle}
       icon={
         row.kind === 'environment' ? (
-          <DeploymentEnvironmentMark platform={row.platform ?? null} size="tree" />
+          <DeploymentEnvironmentMark platform={row.platform ?? null} unlinked={row.unlinked} size="tree" />
         ) : (
           <Icon name={treeRowGlyph(row.kind)} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
         )

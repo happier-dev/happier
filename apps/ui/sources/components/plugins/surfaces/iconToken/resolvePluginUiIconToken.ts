@@ -22,6 +22,7 @@ const PLUGIN_UI_ICON_TOKEN_TO_ICON_NAME: Readonly<Record<PluginUiIconTokenV1, Ic
     browser: 'globe',
     copy: 'copy',
     file: 'file',
+    folder: 'folder',
     globe: 'globe',
     info: 'info',
     preview: 'eye',

@@ -66,7 +66,7 @@ it('uses the selected Connected Account scope and reveals one provider page per 
     { node: { id: environmentId, name: 'Production' } },
   ] } } };
 }, async (read, requests) => {
-  await expect(read('providerAccountId', draft)).resolves.toEqual({ options: [{ value: projectId, label: 'Backend project' }] });
+  await expect(read('providerAccountId', draft)).resolves.toEqual({ options: [{ value: projectId, label: 'Backend project', icon: 'folder' }] });
   expect(requests).toHaveLength(0);
   const project = { ...draft, providerAccountId: projectId };
   await expect(read('railwayEnvironmentId', project)).resolves.toEqual({ options: [{ value: environmentId, label: 'Production', icon: 'target' }], nextCursor: 'more' });
@@ -124,12 +124,12 @@ it('lists token projects across workspaces and resumes the selected workspace pa
   }, async (read, requests) => {
     type ProjectOptions = { options: { value: string; label: string }[]; nextCursor?: string };
     const firstPage = await read('providerAccountId', draft) as ProjectOptions;
-    expect(firstPage).toEqual({ options: [{ value: 'shared-project', label: 'shared-project', source: { kind: 'railway-workspace', locator: third } }], nextCursor: expect.any(String) });
+    expect(firstPage).toEqual({ options: [{ value: 'shared-project', label: 'shared-project', icon: 'folder', source: { kind: 'railway-workspace', locator: third } }], nextCursor: expect.any(String) });
     expect(requests.map(({ variables }) => variables)).toEqual([{}, { workspaceId: third, after: null }]);
     const nextPage = await read('providerAccountId', draft, firstPage.nextCursor) as ProjectOptions;
-    expect(nextPage).toEqual({ options: [{ value: projectId, label: projectId, source: { kind: 'railway-workspace', locator: second } }], nextCursor: expect.any(String) });
+    expect(nextPage).toEqual({ options: [{ value: projectId, label: projectId, icon: 'folder', source: { kind: 'railway-workspace', locator: second } }], nextCursor: expect.any(String) });
     await expect(read('providerAccountId', draft, nextPage.nextCursor)).resolves.toEqual({
-      options: [{ value: 'second-project', label: 'second-project', source: { kind: 'railway-workspace', locator: second } }] });
+      options: [{ value: 'second-project', label: 'second-project', icon: 'folder', source: { kind: 'railway-workspace', locator: second } }] });
     expect(requests.map(({ variables }) => variables)).toEqual([
       {},
       { workspaceId: third, after: null }, { workspaceId: first, after: null }, { workspaceId: second, after: null },

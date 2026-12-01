@@ -11,6 +11,7 @@ const EXPECTED_PRIVATE_ICON_NAMES: Readonly<Record<string, IconName>> = Object.f
     browser: 'globe',
     copy: 'copy',
     file: 'file',
+    folder: 'folder',
     globe: 'globe',
     info: 'info',
     preview: 'eye',
