@@ -10,6 +10,7 @@ import {
   refreshExceptionIssue,
   regressExceptionIssue,
   transitionExceptionIssue,
+  TELEMETRY_EXCEPTION_ENVIRONMENT_INDEX,
   TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1,
   type ExceptionIssuePhase,
   type ExceptionIssueRecord,
@@ -140,10 +141,35 @@ export function createExceptionIssueWriter(
   ): Promise<void> {
     const publish = options.publicationBatch();
     const rows = known.get(environment.environmentId);
-    let shareFailure: string | undefined;
+    const addresses: { id: string; group: CaptureExceptionGroup }[] = [];
+    const missingPrefixes: [string, string][] = [];
     for (const group of groups) {
       const id = await rowId(environment.environmentId, group.fingerprint);
-      const current = rows?.get(id) ?? await options.issues.get(id);
+      addresses.push({ id, group });
+      if (!rows?.has(id)) missingPrefixes.push([environment.environmentId, id]);
+    }
+
+    // The existing Environment/ID index can fetch all requested cold rows
+    // without listing unrelated issues. Each write still uses its row revision.
+    const observed = new Map<string, ExceptionIssueRow>();
+    const batchRead = missingPrefixes.length > 1;
+    if (batchRead) {
+      let cursor: string | undefined;
+      do {
+        const page = await options.issues.query({
+          index: TELEMETRY_EXCEPTION_ENVIRONMENT_INDEX,
+          prefixes: missingPrefixes,
+          order: 'asc',
+          ...(cursor ? { cursor } : {}),
+        });
+        for (const row of page.rows) observed.set(row.rowId, row);
+        cursor = page.nextCursor;
+      } while (cursor);
+    }
+
+    let shareFailure: string | undefined;
+    for (const { id, group } of addresses) {
+      const current = rows?.get(id) ?? (batchRead ? observed.get(id) ?? null : await options.issues.get(id));
       if (current === null) {
         const row = await write(id, current, rows, (existing) =>
           existing

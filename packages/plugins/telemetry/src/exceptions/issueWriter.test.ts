@@ -94,6 +94,7 @@ async function fixture(
   });
   let refuse: string | null = null;
   let issueReads = 0;
+  const issueQueries: Parameters<ExceptionIssueCollection['query']>[0][] = [];
   const issues = new Proxy(account.collection, {
     get(target, key, receiver) {
       const value = Reflect.get(target, key, receiver);
@@ -101,6 +102,12 @@ async function fixture(
         return (...args: unknown[]) => {
           issueReads++;
           return (value as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      }
+      if (key === 'query') {
+        return (...args: Parameters<ExceptionIssueCollection['query']>) => {
+          issueQueries.push(args[0]);
+          return target.query(...args);
         };
       }
       if (key !== 'put' || typeof value !== 'function') return value;
@@ -177,6 +184,7 @@ async function fixture(
     rows,
     account,
     issueReads: () => issueReads,
+    issueQueries,
     setRefusal(code: string | null) {
       refuse = code;
     },
@@ -227,6 +235,17 @@ describe('native exception issue writer on the collector', () => {
       await f.post(first);
       expect(f.published.map(({ phase }) => phase)).toEqual(['open', 'open']);
       expect(sourceReads).toBe(1);
+      expect(f.issueReads() + f.issueQueries.length).toBe(1);
+      expect(f.issueQueries).toEqual([{ index: 'by-environment', order: 'asc', prefixes: f.published
+        .map(({ row }) => [environment.environmentId, row.rowId]) }]);
+      f.writer.reconcileEnvironments([]);
+      f.writer.reconcileEnvironments([environment.environmentId]);
+      first.resourceSpans[0]!.scopeSpans[0]!.spans[0]!.spanId = '00000000000000d3';
+      first.resourceSpans[1]!.scopeSpans[0]!.spans[0]!.spanId = '00000000000000d4';
+      await f.post(first);
+      expect(f.issueReads() + f.issueQueries.length).toBe(2);
+      expect((await f.rows()).map(row => row.value.count)).toEqual([2, 2]);
+      expect(f.published.map(({ phase }) => phase)).toEqual(['open', 'open']);
     } finally {
       await f.close();
     }
