@@ -224,7 +224,7 @@ function DockedComposer({ shown }: Readonly<{ shown: boolean }>) {
     const router = useRouter();
     const { phone, pane, reach, clearedChrome, clearanceAbove, composerWidth, columnWidth } = useDockSeat(shown);
     const composerRef = React.useRef<View | null>(null);
-    // The keyboard catcher belongs to the visible card. Folding and hiding explicitly release it.
+    // Native Back belongs to the expanded card while its input has focus.
     const [nativeFocused, setNativeFocused] = React.useState(false);
     const bandBoundary = React.useMemo(() => ({ ref: undefined, onLayout: () => {},
         onFocusChange: (next: boolean) => { if (Platform.OS !== 'web') setNativeFocused(next); },
