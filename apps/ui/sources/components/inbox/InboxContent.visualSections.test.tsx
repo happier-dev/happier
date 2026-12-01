@@ -1109,13 +1109,14 @@ const isChecked = (screen: Awaited<ReturnType<typeof renderScreen>>, rowTestID: 
 
 it('selects as Collection rows do: no checkbox at rest, then the row itself is the checkbox with the selected fill', async () => {
     const { InboxContent } = await import('./InboxContent');
-    const { SelectionCheckGlyph } = await import('@/components/ui/selection/SelectionCheckGlyph');
+    // Owner decision KBD-SELBAR S1/T1 (3f02d57d85b): list selection uses the shared ink mark.
+    const { ListSelectionMark } = await import('@/components/ui/selection/SelectionCheckGlyph');
     const model = createModel({ needsYou: false, readySessionIds: ['ready-a', 'ready-b'] });
     const screen = await renderScreen(<InboxContent model={model} view="updates" />, { wrapper: PagePresentation });
-    expect(screen.findAllByType(SelectionCheckGlyph)).toHaveLength(0);
+    expect(screen.findAllByType(ListSelectionMark)).toHaveLength(0);
     expect(isChecked(screen, readyRow('ready-a'))).toBeUndefined();
     await startSelection(screen, readyRow('ready-a'));
-    expect(screen.findAllByType(SelectionCheckGlyph).map(glyph => glyph.props.state)).toEqual(['checked', 'unchecked']);
+    expect(screen.findAllByType(ListSelectionMark).map(mark => mark.props.selected)).toEqual([true, false]);
     expect(isChecked(screen, readyRow('ready-a'))).toBe(true);
     // In a selection a plain press chooses rather than opens.
     await screen.pressByTestIdAsync(readyRow('ready-b'));
