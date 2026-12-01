@@ -149,25 +149,28 @@ function manifestResponse(text: string): Response {
  */
 async function scanRetainedRecords(cache: Cache): Promise<readonly PluginUiPersistentArtifactRetainedRecord[]> {
     const prefixes = new Set<string>();
+    const strayDeletes: Array<Promise<unknown>> = [];
     for (const request of await cache.keys()) {
         const prefix = recordPrefixOf(request.url);
         if (prefix) prefixes.add(prefix);
-        else await cache.delete(request).catch(() => undefined);
+        else strayDeletes.push(cache.delete(request).catch(() => undefined));
     }
-    const retained: PluginUiPersistentArtifactRetainedRecord[] = [];
-    for (const prefix of prefixes) {
-        const committed = await readCommittedManifest(cache, prefix).catch(() => null);
-        if (!committed) {
-            await removeArtifactRecord(cache, prefix).catch(() => undefined);
-            continue;
-        }
-        retained.push(Object.freeze({
-            locationKey: prefix,
-            chargedBytes: chargedBytesOf(committed),
-            lastAccessedAt: committed.manifest.lastAccessedAt,
-        }));
-    }
-    return Object.freeze(retained);
+    const [records] = await Promise.all([
+        Promise.all([...prefixes].map(async (prefix): Promise<PluginUiPersistentArtifactRetainedRecord | null> => {
+            const committed = await readCommittedManifest(cache, prefix).catch(() => null);
+            if (!committed) {
+                await removeArtifactRecord(cache, prefix).catch(() => undefined);
+                return null;
+            }
+            return Object.freeze({
+                locationKey: prefix,
+                chargedBytes: chargedBytesOf(committed),
+                lastAccessedAt: committed.manifest.lastAccessedAt,
+            });
+        })),
+        strayDeletes.length > 0 ? Promise.all(strayDeletes) : Promise.resolve(),
+    ]);
+    return Object.freeze(records.filter((record): record is PluginUiPersistentArtifactRetainedRecord => record !== null));
 }
 
 export type BrowserPluginUiPersistentArtifactStoreOptions = Readonly<{
@@ -214,15 +217,15 @@ export function createBrowserPluginUiPersistentArtifactStore(
                     return await discardIncompleteRecord();
                 }
                 const manifest = committed.manifest;
-                const files: PluginUiPersistentArtifactFile[] = [];
-                for (let index = 0; index < manifest.files.length; index += 1) {
-                    const declared = manifest.files[index];
+                const loadedFiles = await Promise.all(manifest.files.map(async (declared, index): Promise<PluginUiPersistentArtifactFile | null> => {
                     const response = await cache.match(`${prefix}/file/${index}`);
-                    if (!response) return await discardIncompleteRecord();
+                    if (!response) return null;
                     const bytes = new Uint8Array(await response.arrayBuffer());
-                    if (bytes.byteLength !== declared.byteSize) return await discardIncompleteRecord();
-                    files.push(Object.freeze({ ...declared, bytes }));
-                }
+                    if (bytes.byteLength !== declared.byteSize) return null;
+                    return Object.freeze({ ...declared, bytes });
+                }));
+                if (loadedFiles.some((file) => file === null)) return await discardIncompleteRecord();
+                const files = loadedFiles as PluginUiPersistentArtifactFile[];
                 const entry = files.find((file) => file.relativePath === manifest.entryRelativePath);
                 if (!entry) return await discardIncompleteRecord();
                 await refreshAccessOrder(cache, prefix, manifest);
@@ -259,23 +262,23 @@ export function createBrowserPluginUiPersistentArtifactStore(
                     + new TextEncoder().encode(manifestText).byteLength,
                 retained: await scanRetainedRecords(cache),
             });
-            for (const locationKey of plan.evictLocationKeys) {
+            await Promise.all(plan.evictLocationKeys.map((locationKey) => (
                 // A failed required eviction means the physical owner cannot
                 // prove the incoming commit fits its byte budget. Keep storage
                 // I/O failure distinct from the typed capacity disposition.
-                await removeArtifactRecord(cache, locationKey);
-            }
+                removeArtifactRecord(cache, locationKey)
+            )));
             // A verified artifact larger than the whole budget still served the
             // current load; it is simply never adopted into persistent storage.
             if (!plan.persist) {
                 return plan.reason === 'oversize' ? 'notPersistedOversize' : 'notPersistedCapacity';
             }
             await removeArtifactRecord(cache, prefix);
-            for (let index = 0; index < files.length; index += 1) {
-                const body = new Uint8Array(files[index].bytes.byteLength);
-                body.set(files[index].bytes);
-                await cache.put(`${prefix}/file/${index}`, new Response(body.buffer));
-            }
+            await Promise.all(files.map((file, index) => {
+                const body = new Uint8Array(file.bytes.byteLength);
+                body.set(file.bytes);
+                return cache.put(`${prefix}/file/${index}`, new Response(body.buffer));
+            }));
             await cache.put(`${prefix}/manifest`, manifestResponse(manifestText));
             return 'persisted';
         },

@@ -74,7 +74,6 @@ async function read(input: Input, context: DeploymentContext) {
   } else {
     const accountId = input.providerIdentity?.providerAccountId ?? input.providerAccountId;
     if (!accountId) missingDependency(input.fieldPath.startsWith('providerIdentity.') ? 'providerIdentity.providerAccountId' : 'providerAccountId');
-    let path: string;
     if (input.fieldPath === workerBuildTokenChoicePath && input.product === 'workers') {
       return readWorkerBuildTokenChoices(context, accountId, Number(input.cursor ?? 1), input.query);
     }
@@ -83,9 +82,9 @@ async function read(input: Input, context: DeploymentContext) {
         ? await resolveWorkerTag(accountId, input.scriptName, context)
         : missingDependency(input.providerIdentity ? 'providerIdentity.providerResourceId' : 'providerEnvironment'));
       if (typeof workerTag !== 'string') refuse(workerTag);
-      path = `/builds/workers/${encodeURIComponent(workerTag)}/triggers`;
+      reply = await request(context, accountId, `/builds/workers/${encodeURIComponent(workerTag)}/triggers`, 'link');
     } else if (input.product === 'pages') {
-      path = `/pages/projects${params.size ? `?${params}` : ''}`;
+      reply = await request(context, accountId, `/pages/projects${params.size ? `?${params}` : ''}`, 'link');
     } else if (input.product === 'workers') {
       if (input.fieldPath === 'providerEnvironment.selection.scriptName') {
         if (!input.resourceName) return missingDependency('resourceName');
@@ -101,17 +100,25 @@ async function read(input: Input, context: DeploymentContext) {
         return { options: options(scripts.map(script => input.fieldPath === 'providerEnvironment'
           ? workerScriptOption(script) : { value: script.workerTag, label: script.scriptName, icon: 'terminal' }), input.query) };
       }
-      if (!input.cursor && (!input.query || selectedScript.toLocaleLowerCase().includes(input.query.toLocaleLowerCase()))) {
+      const needsSelectedScriptOption = !input.cursor
+        && (!input.query || selectedScript.toLocaleLowerCase().includes(input.query.toLocaleLowerCase()));
+      if (input.query) params.set('name', input.query);
+      const previewsPath = `/workers/workers/${encodeURIComponent(selectedScript)}/previews${params.size ? `?${params}` : ''}`;
+      if (needsSelectedScriptOption) {
         // The preview list is scoped to one script. Keep the original script
-        // choice, including the immutable tag supplied by the catalog.
-        const workerTag = await resolveWorkerTag(accountId, selectedScript, context);
+        // choice, including the immutable tag supplied by the catalog, while
+        // overlapping tag resolution with the preview list read.
+        const [workerTag, previewsReply] = await Promise.all([
+          resolveWorkerTag(accountId, selectedScript, context),
+          request(context, accountId, previewsPath, 'link'),
+        ]);
         if (typeof workerTag !== 'string') refuse(workerTag);
         selectedScriptOption = workerScriptOption({ scriptName: selectedScript, workerTag });
+        reply = previewsReply;
+      } else {
+        reply = await request(context, accountId, previewsPath, 'link');
       }
-      if (input.query) params.set('name', input.query);
-      path = `/workers/workers/${encodeURIComponent(selectedScript)}/previews${params.size ? `?${params}` : ''}`;
     } else return missingDependency('product');
-    reply = await request(context, accountId, path, 'link');
   }
   if ('code' in reply) refuse(reply);
   if (!Array.isArray(reply.value)) invalid();

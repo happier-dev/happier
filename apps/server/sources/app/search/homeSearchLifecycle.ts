@@ -101,6 +101,7 @@ export function startHomeSearchLifecycle(params: Readonly<{
 
     const deliverMutation = (target: HomeSearchIndexer, mutation: SessionTranscriptMutation) => {
         if (mutation.kind === 'upsert') target.notify(mutation.message);
+        else if (mutation.kind === 'upsert-many') target.notifyMany(mutation.messages);
         else if (mutation.kind === 'remove-messages') target.removeMessages(mutation.messageIds);
         else target.removeSession(mutation.sessionId);
     };
@@ -119,7 +120,9 @@ export function startHomeSearchLifecycle(params: Readonly<{
     };
     const bufferMutation = (mutation: SessionTranscriptMutation) => {
         if (mutation.kind === 'upsert') recordDirty(`message:${mutation.message.id}`, { kind: 'upsert', message: mutation.message });
-        else if (mutation.kind === 'remove-messages') {
+        else if (mutation.kind === 'upsert-many') {
+            for (const message of mutation.messages) recordDirty(`message:${message.id}`, { kind: 'upsert', message });
+        } else if (mutation.kind === 'remove-messages') {
             for (const messageId of mutation.messageIds) recordDirty(`message:${messageId}`, { kind: 'remove-message', messageId });
         } else recordDirty(`session:${mutation.sessionId}`, { kind: 'remove-session', sessionId: mutation.sessionId });
     };
@@ -165,6 +168,7 @@ export function startHomeSearchLifecycle(params: Readonly<{
         if (stopped || !plainHome) return;
         if (failed && !rebuildPromise) return;
         if (mutation.kind === 'upsert' && !demandedSessionIds.has(mutation.message.sessionId)) return;
+        if (mutation.kind === 'upsert-many' && !demandedSessionIds.has(mutation.sessionId)) return;
         if (mutation.kind === 'remove-session' && !demandedSessionIds.has(mutation.sessionId)) return;
         if (demandedSessionIds.size === 0) return;
         if (!indexer) {

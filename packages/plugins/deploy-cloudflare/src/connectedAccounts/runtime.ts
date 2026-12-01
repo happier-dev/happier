@@ -17,8 +17,10 @@ async function health(context: ConnectedAccountReadContext, options?: { signal?:
   const signal = operationSignal(context, options?.signal);
   signal.throwIfAborted();
   try {
-    const token = await context.credentials.get('token', { signal });
-    const expiry = await context.credentials.get('expiresAtMs', { signal });
+    const [token, expiry] = await Promise.all([
+      context.credentials.get('token', { signal }),
+      context.credentials.get('expiresAtMs', { signal }),
+    ]);
     signal.throwIfAborted();
     if (!validToken(token) || (expiry !== null && !Number.isFinite(Number(expiry)))) return { status: 'reconnectRequired', diagnostic: diagnostic('cloudflare_token_rejected', 'Reconnect Cloudflare with a verified account token.') };
     if (expiry !== null && Number(expiry) <= Date.now()) return { status: 'expired' };
@@ -45,10 +47,12 @@ function manualMode(): Extract<ConnectedAccountAuthenticationModeRuntime, { kind
     const result = await verifyCloudflareToken(token, context, signal);
     if (result.status !== 'verified') return result;
     signal.throwIfAborted();
-    await context.attemptCredentials.set('token', token, { signal });
-    await context.attemptCredentials.set('accountId', result.accountId, { signal });
-    await context.attemptCredentials.set('scopes', JSON.stringify(result.identity.scopes), { signal });
-    if (result.expiresAtMs !== undefined) await context.attemptCredentials.set('expiresAtMs', String(result.expiresAtMs), { signal });
+    await Promise.all([
+      context.attemptCredentials.set('token', token, { signal }),
+      context.attemptCredentials.set('accountId', result.accountId, { signal }),
+      context.attemptCredentials.set('scopes', JSON.stringify(result.identity.scopes), { signal }),
+      ...(result.expiresAtMs !== undefined ? [context.attemptCredentials.set('expiresAtMs', String(result.expiresAtMs), { signal })] : []),
+    ]);
     signal.throwIfAborted();
     return result.identity;
   } };
@@ -60,8 +64,10 @@ export const materializeCloudflareAccount: NonNullable<ConnectedAccountPortableR
   if (request.kind !== 'httpHeaders' || request.origin !== CLOUDFLARE_API_ORIGIN
     || request.headerNames.some(name => name.toLowerCase() !== 'authorization')) throw new PluginError({ code: 'credential_unavailable' });
   if (request.headerNames.length === 0) return { kind: 'httpHeaders', headers: {} };
-  const token = await context.credentials.get('token', { signal });
-  const expiry = await context.credentials.get('expiresAtMs', { signal });
+  const [token, expiry] = await Promise.all([
+    context.credentials.get('token', { signal }),
+    context.credentials.get('expiresAtMs', { signal }),
+  ]);
   signal.throwIfAborted();
   if (!validToken(token) || (expiry !== null && (!Number.isFinite(Number(expiry)) || Number(expiry) <= Date.now()))) throw new PluginError({ code: 'credential_unavailable' });
   return { kind: 'httpHeaders', headers: { authorization: `Bearer ${token}` } };

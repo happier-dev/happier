@@ -418,3 +418,37 @@ it('binds a draft Worker tag to the native script before producing Link content'
     ]);
   } finally { await kit.dispose(); }
 });
+
+it('overlaps Worker script tag resolution and preview list reads in one wave', async () => {
+  const gates: Array<() => void> = [];
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const http = createPluginHttpFixture({ async request(request) {
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise<void>(resolve => { gates.push(resolve); });
+    inFlight -= 1;
+    const path = new URL(request.url).pathname;
+    if (path.endsWith('/workers/scripts')) return json([{ id: 'hello-worker', tag: 'tag-1' }]);
+    if (path.endsWith('/workers/workers/hello-worker/previews')) return json([{ id: 'preview-1', name: 'pr-1', slug: 'pr-1' }]);
+    throw new Error(`Unexpected path: ${path}`);
+  } });
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
+  try {
+    const pending = kit.invokeAction('target-options-read', {
+      credentialRef,
+      credentialPrincipal,
+      product: 'workers',
+      providerAccountId: 'account',
+      scriptName: 'hello-worker',
+      fieldPath: 'providerEnvironment',
+    });
+    await vi.waitFor(() => {
+      expect(gates).toHaveLength(2);
+    });
+    for (const release of gates) release();
+    const result = await pending;
+    expect(maxInFlight).toBe(2);
+    expect(result.options).toHaveLength(2);
+  } finally { await kit.dispose(); }
+});

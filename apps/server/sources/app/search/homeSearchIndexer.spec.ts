@@ -306,4 +306,49 @@ describe('Home search indexer', () => {
         await indexer.stop();
         db.close();
     });
+
+    it('batches live notifyMany upserts into one upsertMany SQLite transaction instead of per-message upserts', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-home-indexer-batch-'));
+        const realDb = await openHomeSearchDb({ dbPath: join(root, 'search.sqlite') });
+        let singleUpsertCalls = 0;
+        let batchUpsertCalls = 0;
+        const wrappedDb = {
+            ...realDb,
+            upsert(message: Parameters<typeof realDb.upsert>[0]) {
+                singleUpsertCalls += 1;
+                return realDb.upsert(message);
+            },
+            upsertMany(messages: Parameters<typeof realDb.upsertMany>[0]) {
+                batchUpsertCalls += 1;
+                return realDb.upsertMany(messages);
+            },
+        };
+        const indexer = createHomeSearchIndexer({
+            db: wrappedDb,
+            readCanonicalMessagesPage: pagedReader(() => []),
+        });
+        try {
+            indexer.start(['s-1']);
+            await indexer.whenReady();
+            batchUpsertCalls = 0;
+            singleUpsertCalls = 0;
+
+            const batch = Array.from({ length: 25 }, (_, index) => ({
+                id: `m-batch-${index}`,
+                sessionId: 's-1',
+                seq: index + 1,
+                createdAtMs: index + 1,
+                content: { t: 'plain', v: { role: 'assistant', content: { type: 'text', text: `batched historical token ${index}` } } },
+            }));
+            indexer.notifyMany(batch);
+            await indexer.whenIdle();
+
+            expect(batchUpsertCalls).toBe(1);
+            expect(singleUpsertCalls).toBe(0);
+            expect(realDb.search({ query: 'batched historical token 24' }).map((hit) => hit.id)).toEqual(['m-batch-24']);
+        } finally {
+            await indexer.stop();
+            realDb.close();
+        }
+    });
 });

@@ -1459,4 +1459,51 @@ describe('historical import replay', () => {
         });
         expect(writeHistoricalBatch).not.toHaveBeenCalled();
     });
+
+    it('packs a split replay group in O(log B) serialized byte-limit checks instead of O(B) per-item prefix checks', async () => {
+        const staging = await createStore();
+        await staging.beginOperation({
+            operationId: 'operation-split-cost-contract',
+            representation: 'content',
+            capturedSource,
+        });
+        const items = Array.from({ length: 60 }, (_, index) => item(`msg-${String(index).padStart(3, '0')}`));
+        await staging.appendPageGroup({
+            operationId: 'operation-split-cost-contract',
+            captureIndex: 0,
+            groupId: 'large-page',
+            items,
+            sourceRead: finalSourcePage,
+        });
+        await staging.completeCapture({ operationId: 'operation-split-cost-contract' });
+
+        const singleItemBytes = new TextEncoder().encode(JSON.stringify([items[0]])).byteLength;
+        const maxBytes = singleItemBytes * 32;
+        let limitChecks = 0;
+        const writtenBatches: Array<readonly string[]> = [];
+        const replay = createExternalSessionHistoricalImportReplay({
+            staging,
+            sourceGeneration: 'source-generation-1',
+            maxBatchItems: 200,
+            isBatchWithinSerializedByteLimit: ({ items: candidateItems }) => {
+                limitChecks += 1;
+                return new TextEncoder().encode(JSON.stringify(candidateItems)).byteLength <= maxBytes;
+            },
+            writeHistoricalBatch: async (batch) => {
+                writtenBatches.push(batch.items.map((entry) => entry.localId));
+                return {
+                    ok: true as const,
+                    batchId: batch.batchId,
+                    acceptedThroughServerSeq: writtenBatches.reduce((sum, batchIds) => sum + batchIds.length, 0),
+                };
+            },
+        });
+
+        const outcome = await replay.resume('operation-split-cost-contract');
+        expect(outcome.status).toBe('completed');
+        expect(writtenBatches).toHaveLength(2);
+        expect(writtenBatches.flat()).toEqual(items.map((entry) => entry.localId));
+        // Validate + publish each pack the 60-item split group; binary search stays O(log B) per pass (<= 25 total vs ~122 linear).
+        expect(limitChecks).toBeLessThanOrEqual(30);
+    });
 });

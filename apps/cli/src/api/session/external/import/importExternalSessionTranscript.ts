@@ -80,11 +80,23 @@ function sanitizeHistoricalImportRaw(params: Readonly<{
   return { ...params.raw, meta };
 }
 
+export function resolveExternalSessionHistoricalImportCryptoContext(params: Readonly<{
+  rawSession: RawSessionRecord;
+  credentials: StoredCredentials;
+}>): SessionStoredContentCryptoContext {
+  const mode = resolveSessionStoredContentEncryptionMode(params.rawSession);
+  if (mode !== 'e2ee') return { mode: 'plain', ctx: null };
+  const ctx = resolveSessionEncryptionContextFromCredentials(params.credentials, params.rawSession);
+  if (!ctx) throw new Error('session_encryption_material_unavailable');
+  return { mode, ctx };
+}
+
 function buildStoredMessageContent(params: Readonly<{
   sessionId: string;
   localId: string;
   rawSession: RawSessionRecord;
   credentials: StoredCredentials;
+  cryptoContext?: SessionStoredContentCryptoContext;
   raw: Record<string, unknown>;
   toolOutputStorage?: 'detached';
 }>): Pick<ExternalSessionOperationSocketBatchItemV1, 'content' | 'toolOutputPart' | 'legacyInlineContentDigest'> {
@@ -96,13 +108,10 @@ function buildStoredMessageContent(params: Readonly<{
     throw new Error('reserved_message_structured_presentation_historical_import');
   }
 
-  const mode = resolveSessionStoredContentEncryptionMode(params.rawSession);
-  let context: SessionStoredContentCryptoContext = { mode: 'plain', ctx: null };
-  if (mode === 'e2ee') {
-    const ctx = resolveSessionEncryptionContextFromCredentials(params.credentials, params.rawSession);
-    if (!ctx) throw new Error('session_encryption_material_unavailable');
-    context = { mode, ctx };
-  }
+  const context = params.cryptoContext ?? resolveExternalSessionHistoricalImportCryptoContext({
+    rawSession: params.rawSession,
+    credentials: params.credentials,
+  });
   const idempotencyKey = JSON.stringify([params.sessionId, params.localId]);
   const seal = (payload: unknown): StrictSessionStoredMessageContentEnvelope => context.mode === 'plain'
     ? { t: 'plain', v: payload }
@@ -127,6 +136,7 @@ export async function prepareExternalSessionHistoricalImportItem(params: Readonl
   item: ExternalSessionTranscriptRawMessageV1;
   linked: LoadedLinkedExternalSession;
   credentials: StoredCredentials;
+  cryptoContext?: SessionStoredContentCryptoContext;
   sessionId: string;
   toolOutputStorage?: 'detached';
   workingDirectory: string | null;
@@ -191,6 +201,7 @@ export async function prepareExternalSessionHistoricalImportItem(params: Readonl
       localId,
       rawSession: params.linked.rawSession,
       credentials: params.credentials,
+      ...(params.cryptoContext ? { cryptoContext: params.cryptoContext } : {}),
       raw,
       toolOutputStorage: params.toolOutputStorage,
     });
@@ -272,6 +283,7 @@ export function validateExternalSessionHistoricalImportStagedItem(params: Readon
   staged: ExternalSessionHistoricalImportStagedItem;
   linked: LoadedLinkedExternalSession;
   credentials: StoredCredentials;
+  cryptoContext?: SessionStoredContentCryptoContext;
   sessionId: string;
   toolOutputStorage?: 'detached';
 }>): Readonly<ExternalSessionOperationSocketBatchItemV1> {
@@ -296,6 +308,7 @@ export function validateExternalSessionHistoricalImportStagedItem(params: Readon
       localId,
       rawSession: params.linked.rawSession,
       credentials: params.credentials,
+      ...(params.cryptoContext ? { cryptoContext: params.cryptoContext } : {}),
       raw,
       toolOutputStorage: params.toolOutputStorage,
     });

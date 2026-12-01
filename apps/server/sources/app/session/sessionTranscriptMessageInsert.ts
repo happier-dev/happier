@@ -92,7 +92,7 @@ export function prepareSessionTranscriptMessageInsertData(
     } satisfies Prisma.SessionMessageUncheckedCreateInput;
 }
 
-export function notifySessionTranscriptMessageInsertAfterCommit(tx: Tx, message: Readonly<{
+type SessionTranscriptMessageInsertNotification = Readonly<{
     id: string;
     sessionId: string;
     seq: number;
@@ -100,17 +100,42 @@ export function notifySessionTranscriptMessageInsertAfterCommit(tx: Tx, message:
     updatedAt: Date;
     messageRole: unknown;
     content: PrismaJson.SessionMessageContent;
-}>): void {
+}>;
+
+function toMutationMessage(message: SessionTranscriptMessageInsertNotification) {
+    return {
+        id: message.id,
+        sessionId: message.sessionId,
+        seq: message.seq,
+        createdAtMs: message.createdAt.getTime(),
+        updatedAtMs: message.updatedAt.getTime(),
+        role: typeof message.messageRole === 'string' ? message.messageRole : null,
+        content: message.content,
+    };
+}
+
+export function notifySessionTranscriptMessageInsertAfterCommit(
+    tx: Tx,
+    message: SessionTranscriptMessageInsertNotification,
+): void {
     notifySessionTranscriptMutationAfterCommit(tx, {
         kind: 'upsert',
-        message: {
-            id: message.id,
-            sessionId: message.sessionId,
-            seq: message.seq,
-            createdAtMs: message.createdAt.getTime(),
-            updatedAtMs: message.updatedAt.getTime(),
-            role: typeof message.messageRole === 'string' ? message.messageRole : null,
-            content: message.content,
-        },
+        message: toMutationMessage(message),
+    });
+}
+
+export function notifySessionTranscriptMessageBatchInsertAfterCommit(
+    tx: Tx,
+    messages: readonly SessionTranscriptMessageInsertNotification[],
+): void {
+    if (messages.length === 0) return;
+    if (messages.length === 1) {
+        notifySessionTranscriptMessageInsertAfterCommit(tx, messages[0]!);
+        return;
+    }
+    notifySessionTranscriptMutationAfterCommit(tx, {
+        kind: 'upsert-many',
+        sessionId: messages[0]!.sessionId,
+        messages: messages.map(toMutationMessage),
     });
 }

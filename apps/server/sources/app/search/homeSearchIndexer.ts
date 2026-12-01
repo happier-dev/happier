@@ -37,6 +37,7 @@ function toIndexedMessage(message: HomeSearchCanonicalMessage): HomeSearchMessag
 
 type QueuedMutation =
     | Readonly<{ kind: 'upsert'; message: HomeSearchCanonicalMessage }>
+    | Readonly<{ kind: 'upsert-many'; messages: readonly HomeSearchCanonicalMessage[] }>
     | Readonly<{ kind: 'remove-messages'; messageIds: readonly string[] }>
     | Readonly<{ kind: 'remove-session'; sessionId: string }>;
 
@@ -46,6 +47,7 @@ export type HomeSearchIndexer = Readonly<{
     whenIdle(): Promise<void>;
     reconcile(sessionIds: readonly string[]): Promise<{ indexed: number; removed: number }>;
     notify(message: HomeSearchCanonicalMessage): void;
+    notifyMany(messages: readonly HomeSearchCanonicalMessage[]): void;
     removeMessages(messageIds: readonly string[]): void;
     removeSession(sessionId: string): void;
     start(sessionIds: readonly string[]): void;
@@ -79,6 +81,16 @@ export function createHomeSearchIndexer(params: Readonly<{
         }
         if (mutation.kind === 'remove-messages') {
             for (const messageId of mutation.messageIds) params.db.remove(messageId);
+            return;
+        }
+        if (mutation.kind === 'upsert-many') {
+            const indexedMessages: HomeSearchMessage[] = [];
+            for (const message of mutation.messages) {
+                const indexed = toIndexedMessage(message);
+                if (indexed.text.trim()) indexedMessages.push(indexed);
+                else params.db.remove(indexed.id);
+            }
+            if (indexedMessages.length > 0) params.db.upsertMany(indexedMessages);
             return;
         }
         const indexed = toIndexedMessage(mutation.message);
@@ -145,6 +157,9 @@ export function createHomeSearchIndexer(params: Readonly<{
             return result;
         },
         notify(message) { enqueue({ kind: 'upsert', message }); },
+        notifyMany(messages) {
+            if (messages.length > 0) enqueue({ kind: 'upsert-many', messages: [...messages] });
+        },
         removeMessages(messageIds) {
             if (messageIds.length > 0) enqueue({ kind: 'remove-messages', messageIds: [...messageIds] });
         },

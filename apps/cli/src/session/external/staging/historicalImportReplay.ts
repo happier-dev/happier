@@ -245,58 +245,81 @@ function packBatchItems(input: Readonly<{
     }
 
     const batches: HistoricalImportBatch[] = [];
-    let currentItems: ExternalSessionOperationSocketBatchItemV1[] = [];
     const individuallyOversizeItemIndexes: number[] = [];
+    const makeBatch = (slice: readonly ExternalSessionOperationSocketBatchItemV1[]): HistoricalImportBatch => Object.freeze({
+        batchId: makeExternalSessionHistoricalImportBatchIdV1(
+            slice.map((candidateItem) => candidateItem.localId),
+        ),
+        items: Object.freeze(slice),
+    });
 
-    for (const entry of input.items) {
-        const item = entry.item;
-        const candidateItems = Object.freeze([...currentItems, item]);
-        const candidate = Object.freeze({
-            batchId: makeExternalSessionHistoricalImportBatchIdV1(
-                candidateItems.map((candidateItem) => candidateItem.localId),
-            ),
-            items: candidateItems,
-        });
-        if (
-            candidate.items.length <= input.maxBatchItems
-            && input.isBatchWithinSerializedByteLimit(candidate)
-        ) {
-            currentItems = [...currentItems, item];
-            continue;
-        }
-
-        if (currentItems.length > 0) {
-            batches.push(Object.freeze({
-                batchId: makeExternalSessionHistoricalImportBatchIdV1(
-                    currentItems.map((currentItem) => currentItem.localId),
-                ),
-                items: Object.freeze(currentItems),
-            }));
-            currentItems = [];
-        }
-
-        const singleItemBatch = Object.freeze({
-            batchId: makeExternalSessionHistoricalImportBatchIdV1([item.localId]),
-            items: Object.freeze([item]),
-        });
-        if (
-            input.maxBatchItems < 1
-            || !input.isBatchWithinSerializedByteLimit(singleItemBatch)
-        ) {
+    if (input.maxBatchItems < 1) {
+        for (const entry of input.items) {
             individuallyOversizeItemIndexes.push(entry.sourceItemIndex);
-            continue;
         }
-        currentItems = [item];
+        return Object.freeze({
+            batches: Object.freeze([]),
+            individuallyOversizeItemIndexes: Object.freeze(individuallyOversizeItemIndexes),
+        });
     }
 
-    if (currentItems.length > 0) {
-        batches.push(Object.freeze({
-            batchId: makeExternalSessionHistoricalImportBatchIdV1(
-                currentItems.map((currentItem) => currentItem.localId),
-            ),
-            items: Object.freeze(currentItems),
-        }));
+    let cursor = 0;
+    while (cursor < input.items.length) {
+        const remaining = input.items.length - cursor;
+        const maxCount = Math.min(remaining, input.maxBatchItems);
+        const sliceItems = (count: number) => input.items.slice(cursor, cursor + count).map((entry) => entry.item);
+
+        // If we are past the start and the entire remaining tail fits in one batch,
+        // accept it in a single probe instead of galloping from 1.
+        if (cursor > 0) {
+            const remainderBatch = makeBatch(sliceItems(maxCount));
+            if (input.isBatchWithinSerializedByteLimit(remainderBatch)) {
+                batches.push(remainderBatch);
+                cursor += maxCount;
+                continue;
+            }
+        }
+
+        const firstBatch = makeBatch([input.items[cursor]!.item]);
+        if (!input.isBatchWithinSerializedByteLimit(firstBatch)) {
+            individuallyOversizeItemIndexes.push(input.items[cursor]!.sourceItemIndex);
+            cursor += 1;
+            continue;
+        }
+
+        let bestCount = 1;
+        let bestBatch = firstBatch;
+        let high = 2;
+        while (high <= maxCount) {
+            const candidate = makeBatch(sliceItems(high));
+            if (input.isBatchWithinSerializedByteLimit(candidate)) {
+                bestCount = high;
+                bestBatch = candidate;
+                if (high === maxCount) break;
+                high = Math.min(maxCount, high * 2);
+            } else {
+                break;
+            }
+        }
+
+        let low = bestCount + 1;
+        let upper = Math.min(high - 1, maxCount);
+        while (low <= upper) {
+            const mid = Math.floor((low + upper) / 2);
+            const candidate = makeBatch(sliceItems(mid));
+            if (input.isBatchWithinSerializedByteLimit(candidate)) {
+                bestCount = mid;
+                bestBatch = candidate;
+                low = mid + 1;
+            } else {
+                upper = mid - 1;
+            }
+        }
+
+        batches.push(bestBatch);
+        cursor += bestCount;
     }
+
     return Object.freeze({
         batches: Object.freeze(batches),
         individuallyOversizeItemIndexes: Object.freeze(individuallyOversizeItemIndexes),

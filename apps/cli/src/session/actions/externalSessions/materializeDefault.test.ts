@@ -76,6 +76,7 @@ vi.mock('@/api/session/external/import/importExternalSessionTranscript', () => (
   ExternalSessionHistoricalImportRequiredItemError:
     MockExternalSessionHistoricalImportRequiredItemError,
   prepareExternalSessionHistoricalImportItem: (...args: unknown[]) => prepareItemMock(...args),
+  resolveExternalSessionHistoricalImportCryptoContext: () => ({ mode: 'plain' as const, ctx: null }),
   stageExternalSessionHistoricalImportItem: (input: { item: unknown } & Record<string, unknown>) =>
     stageItemMock(input),
   readExternalSessionHistoricalImportStagedItem: (value: unknown) => value,

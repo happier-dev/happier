@@ -587,4 +587,69 @@ describe('createProviderBrokerRequestHandler', () => {
             ['resource-2', 'requester-2'],
         ]);
     });
+
+    it('authorizes external API key GET /v1/models applications concurrently in one wave', async () => {
+        const gates: Array<() => void> = [];
+        let started = 0;
+        const authorizeModelCatalog = vi.fn(async () => {
+            started += 1;
+            await new Promise<void>((resolve) => { gates.push(resolve); });
+            return { ok: true as const };
+        });
+        const handle = createProviderBrokerRequestHandler({
+            ...handlerSecurity,
+            admit: vi.fn(),
+            admitExternal: vi.fn(),
+            authorizeModelCatalog,
+            resolveExternalRequestPolicy: async () => ({
+                kind: 'model_catalog' as const,
+                resourceRevision: 7,
+                applications: [
+                    { protocol: 'openai_chat_completions' as const, agentTargetKey: 'codex' },
+                    { protocol: 'openai_responses' as const, agentTargetKey: 'codex' },
+                    { protocol: 'anthropic_messages' as const, agentTargetKey: 'claude' },
+                ],
+                policy: {
+                    allowedProtocolKinds: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'],
+                    allowedModelIds: ['gpt-5'],
+                    reasoningEffort: null,
+                },
+                modelCatalog: modelCatalog((modelId) => modelId, ['gpt-5']),
+            }),
+        });
+
+        const pending = handle({
+            context: {
+                kind: 'external',
+                binding: {
+                    kind: 'external_api_key',
+                    requestId: 'req-1',
+                    teamId: 'team-1',
+                    resourceId: 'resource-1',
+                    externalApiKeyId: 'key-1',
+                    assignedAccountId: 'account-1',
+                    assignedTeamMembershipId: 'member-1',
+                },
+            },
+            carrierRequest: {
+                requestId: 'req-1',
+                teamId: 'team-1',
+                resourceId: 'resource-1',
+                caller: {
+                    keyId: 'key-1',
+                    assignedAccountId: 'account-1',
+                    assignedTeamMembershipId: 'member-1',
+                },
+            },
+            request: { method: 'GET', pathAndQuery: '/v1/models' },
+        });
+
+        await vi.waitFor(() => {
+            expect(started).toBe(3);
+        });
+        for (const release of gates) release();
+        const result = await pending;
+        expect(result).toMatchObject({ ok: true, response: { status: 200 } });
+        expect(authorizeModelCatalog).toHaveBeenCalledTimes(3);
+    });
 });

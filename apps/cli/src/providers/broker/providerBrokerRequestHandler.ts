@@ -502,14 +502,15 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
             if (request.method === 'GET' && request.pathAndQuery === '/v1/models') {
                 if (snapshot.kind !== 'model_catalog' || snapshot.applications.length === 0
                     || !input.authorizeModelCatalog) return { ok: false, reasonCode: 'resource_unavailable' };
-                for (const application of snapshot.applications) {
-                    const authorized = await input.authorizeModelCatalog({
+                const authorizations = await Promise.all(
+                    snapshot.applications.map((application) => input.authorizeModelCatalog!({
                         authorization: { kind: 'external_api_key', binding, application },
                         expectedResourceRevision: snapshot.resourceRevision,
                         request,
-                    });
-                    if (!authorized.ok) return authorized;
-                }
+                    })),
+                );
+                const refused = authorizations.find((authorized) => !authorized.ok);
+                if (refused) return refused;
                 return { ok: true, response: modelListResponse(snapshot.modelCatalog, snapshot.policy) };
             }
             if (snapshot.kind !== 'application') return { ok: false, reasonCode: 'resource_unavailable' };

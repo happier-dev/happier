@@ -29,6 +29,7 @@ import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracki
 import {
     allocateSessionTranscriptSequenceInTx,
     isSessionTranscriptWriteAuthorityAllowed,
+    notifySessionTranscriptMessageBatchInsertAfterCommit,
     notifySessionTranscriptMessageInsertAfterCommit,
     prepareSessionTranscriptMessageInsertData,
     TRANSCRIPT_STORAGE_AUTHORITY_MISMATCH,
@@ -623,7 +624,7 @@ export async function writeHistoricalSessionMessageBatchInTx(
             orderBy: { seq: "asc" },
             select: SESSION_TRANSCRIPT_WRITE_SELECT,
         }).then(decodeStoredSessionMessages);
-        for (const message of inserted) notifySessionTranscriptMessageInsertAfterCommit(tx, message);
+        notifySessionTranscriptMessageBatchInsertAfterCommit(tx, inserted);
         insertedMessages.push(...inserted);
         didWrite = true;
     }

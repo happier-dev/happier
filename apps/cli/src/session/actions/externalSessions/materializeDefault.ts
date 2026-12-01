@@ -9,6 +9,7 @@ import {
   ExternalSessionHistoricalImportRequiredItemError,
   prepareExternalSessionHistoricalImportItem,
   readExternalSessionHistoricalImportStagedItem,
+  resolveExternalSessionHistoricalImportCryptoContext,
   stageExternalSessionHistoricalImportItem,
   validateExternalSessionHistoricalImportStagedItem,
 } from '@/api/session/external/import/importExternalSessionTranscript';
@@ -453,6 +454,16 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
       accountScope,
     ) => {
       const phaseSnapshot = await captureSource(request, undefined, accountScope);
+      let phaseCryptoContext: ReturnType<typeof resolveExternalSessionHistoricalImportCryptoContext> | undefined;
+      const getPhaseCryptoContext = () => {
+        if (!phaseCryptoContext) {
+          phaseCryptoContext = resolveExternalSessionHistoricalImportCryptoContext({
+            rawSession: phaseSnapshot.linked.rawSession,
+            credentials: phaseSnapshot.credentials,
+          });
+        }
+        return phaseCryptoContext;
+      };
       return Object.freeze({
         prepareStagedItem: async (value: unknown) => {
           const staged = readExternalSessionHistoricalImportStagedItem(value);
@@ -471,6 +482,7 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
                   staged,
                   linked: phaseSnapshot.linked,
                   credentials: phaseSnapshot.credentials,
+                  cryptoContext: getPhaseCryptoContext(),
                   sessionId: request.sessionId,
                 }),
               };
@@ -479,6 +491,7 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
               item: staged.item,
               linked: phaseSnapshot.linked,
               credentials: phaseSnapshot.credentials,
+              cryptoContext: getPhaseCryptoContext(),
               sessionId: request.sessionId,
               workingDirectory,
               sourceReadRoots: [],
