@@ -2267,7 +2267,7 @@ jobs:
         run: pnpm --dir apps/server run schema:sync:check
 
       - name: Run SQLite migration lineage contract
-        run: pnpm --dir apps/server run test:integration -- scripts/migrations/sessionAttentionLineage.sqlite.integration.spec.ts
+        run: ./apps/stack/bin/hstack-exec -- pnpm --dir apps/server exec vitest run --isolate -c vitest.integration.config.ts scripts/migrations/sessionAttentionLineage.sqlite.integration.spec.ts
 
       - name: Migrate (Postgres)
         env:
