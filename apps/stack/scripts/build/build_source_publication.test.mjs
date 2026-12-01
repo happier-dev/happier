@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import fs, { existsSync } from 'node:fs';
-import { mkdir, open, readFile, readlink, rename, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
+import { link, mkdir, open, readFile, readlink, rename, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -9,7 +9,8 @@ import { test } from 'node:test';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { reclaimPrivateSourceWebExports, sourceBundleBuildLockPath, withSourceBundlePublication } from './build_source_runtime.mjs';
 import { withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
-import { writeRunningStackState } from '../testkit/core/running_stack_owner.mjs';
+import { startRunningStackOwner, writeRunningStackState } from '../testkit/core/running_stack_owner.mjs';
+import { withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
 
 async function completedBundle(stacksRoot, name, completedMs = Date.now(), sourceCapture) {
   const directory = join(stacksRoot, 'source-bundles', `runtime-${name}`);
@@ -156,6 +157,64 @@ test('a stopped Stack releases its selection pins; a running Stack keeps them',
     const { readSelectedSourceRuntimeRecord } = await import('../runtime/shared/source_bundle_record.mjs');
     assert.equal(await readSelectedSourceRuntimeRecord({ stackBaseDir: join(stacksRoot, 'agent-qa-stopped'),
       component: 'server', required: false }), null);
+  });
+
+test('maintenance retires stopped source-runtime clones with their base and retains live, pending and out-of-scope clones',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await createTempFixture(t, { prefix: 'hstack-revision-retention-' });
+    const stacksRoot = fixture.path('stacks');
+    const treesRoot = join(stacksRoot, 'source-revision-trees');
+    const scenarios = [
+      ['stopped', 'source-runtime/tree-server-01234567'],
+      ['running', 'source-runtime/tree-daemon-01234567'],
+      ['pending', 'source-runtime/tree-server-01234567'],
+      ['repo-remote-dev-fixture', 'source-runtime/tree-server-01234567'],
+      ['other', 'db/tree-server-01234567'],
+    ];
+    const candidates = [];
+    for (const [index, [stack, path]] of scenarios.entries()) {
+      const base = join(treesRoot, String(index + 1).repeat(40));
+      const stackDir = join(stacksRoot, stack);
+      const tree = join(stackDir, path);
+      await mkdir(`${base}.refs`, { recursive: true });
+      await mkdir(base);
+      await writeFile(join(base, '.happier-revision-tree.json'), JSON.stringify({ builtAt: '2026-01-01' }));
+      await writeFile(join(base, 'payload'), Buffer.alloc(65536, 1));
+      await mkdir(tree, { recursive: true });
+      await link(join(base, 'payload'), join(tree, 'payload'));
+      await writeFile(join(tree, '.happier-revision-tree-ref.json'), JSON.stringify({ baseDir: base }));
+      await writeFile(join(`${base}.refs`, 'clone.json'), JSON.stringify({ treeDir: tree }));
+      if (stack === 'running') {
+        const { ownerPid, processInstances, ...state } = await startRunningStackOwner(t, stackDir);
+        await writeFile(join(stackDir, 'stack.runtime.json'), JSON.stringify({
+          ...state, processes: { daemonPids: [ownerPid] }, processInstances: { processes: { daemonPids: [processInstances.owner] } },
+        }));
+      } else {
+        await writeFile(join(stackDir, 'stack.runtime.json'), JSON.stringify({ processes: {} }));
+      }
+      if (stack === 'pending') {
+        await writeFile(join(stackDir, 'source-runtime/start.pending.json'), JSON.stringify({ phase: 'selected' }));
+      }
+      candidates.push({ base, tree });
+    }
+    const newest = join(treesRoot, 'f'.repeat(40));
+    await mkdir(newest);
+    await writeFile(join(newest, '.happier-revision-tree.json'), JSON.stringify({ builtAt: '2026-01-02' }));
+    const { reclaimSourceBundles } = await import('./build_source_runtime.mjs');
+    await withJsonOwnerFileLock(async () => {
+      const busy = await reclaimSourceBundles({ stacksRoot, dryRun: false });
+      assert.deepEqual(busy.revisions.bases, [], 'settlement holding a start lock skips this clone instead of waiting');
+    }, { lockPath: join(dirname(candidates[0].tree), 'start.pending.json.lock') });
+    const preview = await reclaimSourceBundles({ stacksRoot });
+    assert.deepEqual(preview.revisions.bases, [candidates[0].base]);
+    assert.ok(preview.revisions.bytes >= (await stat(join(candidates[0].base, 'payload'))).blocks * 512);
+    for (const { base, tree } of candidates) assert.ok(existsSync(base) && existsSync(tree));
+    const applied = await reclaimSourceBundles({ stacksRoot, dryRun: false });
+    assert.deepEqual(applied.revisions, preview.revisions);
+    assert.equal(existsSync(candidates[0].base), false);
+    assert.equal(existsSync(candidates[0].tree), false);
+    for (const { base, tree } of candidates.slice(1)) assert.ok(existsSync(base) && existsSync(tree));
+    assert.ok(existsSync(newest));
   });
 
 test('a stale state with remote services and a recycled PID releases its selection; a live Stack keeps selection and rollback',

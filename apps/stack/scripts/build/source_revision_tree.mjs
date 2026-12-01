@@ -10,7 +10,7 @@ import { readSourceComponentBuildInputs, readSourceUiVendoredPublicInputs } from
 import { readCliPrivateSourceEntries, readWorkspacePackages } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { isPidAlive } from '../utils/proc/pids.mjs';
-import { isJsonOwnerFileLockActive } from '../utils/proc/jsonOwnerFileLock.mjs';
+import { isJsonOwnerFileLockActive, JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE, withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
 import { captureSourceWebBuildInputs, readSourceRuntimeProcessCommands, setBundleReadOnly } from './build_source_runtime.mjs';
 import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
 import { readSourceGuestPayloadTargets, sourceGuestPayloadEnvironment, sourceGuestPayloadRetainedRoot } from './source_guest_payload.mjs';
@@ -439,12 +439,11 @@ export async function prepareSourceRevisionBase({ repoDir, treesRoot, descriptor
   });
 }
 
-/** A reference is live while its tree names this base, or while its preparer still runs. */
-async function isLiveReference(baseDir, reference) {
-  if (!reference?.treeDir) return false;
-  const marker = await readJson(join(reference.treeDir, TREE_MARKER));
-  if (marker) return marker.baseDir === baseDir;
-  return Number.isInteger(reference.pid) && isPidAlive(reference.pid);
+function revisionCloneStack(stacksRoot, treeDir) {
+  const [stack, source, name, extra] = relative(stacksRoot, treeDir).split(sep);
+  if (!stack || stack === '..' || stack === '.' || stack === 'repo-remote-dev' || stack.startsWith('repo-remote-dev-')
+    || source !== 'source-runtime' || extra !== undefined || !/^tree-(?:server|daemon)(?:-[a-f0-9]{8})?$/.test(name)) return null;
+  return join(stacksRoot, stack);
 }
 
 /**
@@ -453,16 +452,65 @@ async function isLiveReference(baseDir, reference) {
  * @returns {Promise<string[]>} deleted base directories
  */
 export async function sweepSourceRevisionBases({ treesRoot, signal, dryRun = false, references = [], liveCommands, retiredBundles = [],
-  result = { bases: [], bytes: 0 } }) {
+  result = { bases: [], bytes: 0 }, stackCloneIsStopped }) {
   treesRoot = resolve(treesRoot);
+  const stacksRoot = dirname(treesRoot);
   liveCommands ??= await readSourceRuntimeProcessCommands();
   if (liveCommands === null) return [];
   const pinned = dir => liveCommands.includes(dir + sep)
     || references.some(path => path === dir || path.startsWith(dir + sep));
-  const retire = async dir => {
-    result.bytes += await revisionReclaimableBytes(dir);
+  const clonePinned = tree => pinned(tree) || liveCommands.includes(tree + '\0') || liveCommands.includes(JSON.stringify(tree));
+  const readRetirableClones = async (baseDir, { pruneStale = false } = {}) => {
+    const clones = new Map();
+    const refs = `${baseDir}.refs`;
+    for (const name of await readdir(refs).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error))) {
+      const path = join(refs, name);
+      const ref = await readJson(path);
+      const tree = ref?.treeDir;
+      const marker = tree && await readJson(join(tree, TREE_MARKER));
+      if (marker?.baseDir === baseDir) {
+        const stack = stackCloneIsStopped && revisionCloneStack(stacksRoot, tree);
+        if (!stack || clonePinned(tree)) return null;
+        const canonical = await realpath(tree).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error));
+        if (canonical !== join(await realpath(stacksRoot), relative(stacksRoot, tree))
+          || clonePinned(canonical)
+          || isJsonOwnerFileLockActive(join(stack, 'source-runtime', 'start.pending.json.lock'), { staleAfterMs: Infinity })
+          || !await stackCloneIsStopped(stack)) return null;
+        clones.set(tree, stack);
+      } else if (tree && !marker && Number.isInteger(ref.pid) && isPidAlive(ref.pid)) return null;
+      else if (pruneStale && !dryRun) await rm(path, { force: true });
+    }
+    return clones;
+  };
+  const retire = async (dir, clones = new Map()) => {
+    const clonePaths = [...clones.keys()];
+    let bytes;
+    try { bytes = await revisionReclaimableBytes(dir, clonePaths); }
+    catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+    if (!dryRun) {
+      const stacks = [...new Set(clones.values())].sort();
+      const removeUnderStartLocks = async index => {
+        if (index < stacks.length) {
+          // A terminal stop can call us while holding its own pending-start lock.
+          // Skip busy stacks so the base sweep cannot wait on a Stack start or stop.
+          const lockPath = join(stacks[index], 'source-runtime', 'start.pending.json.lock');
+          return await withJsonOwnerFileLock(() => removeUnderStartLocks(index + 1), { lockPath, signal, wait: false });
+        }
+        for (const stack of stacks) if (!await stackCloneIsStopped(stack)) return false;
+        for (const tree of clonePaths) {
+          if ((await readJson(join(tree, TREE_MARKER)))?.baseDir !== dir) return false;
+        }
+        for (const tree of clonePaths) removeOwnedDirectorySync(tree);
+        removeOwnedDirectorySync(dir);
+        return true;
+      };
+      try { if (!await removeUnderStartLocks(0)) return false; }
+      catch (error) { if (error.code === JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE) return false; throw error; }
+    }
+    result.bytes += bytes;
     result.bases.push(dir);
-    if (!dryRun) removeOwnedDirectorySync(dir);
+    if (clonePaths.length) (result.clones ??= []).push(...clonePaths);
+    return true;
   };
   const entries = await readdir(treesRoot, { withFileTypes: true }).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error));
   const bases = [];
@@ -485,11 +533,9 @@ export async function sweepSourceRevisionBases({ treesRoot, signal, dryRun = fal
     if (pinned(dir) || isJsonOwnerFileLockActive(`${baseDir}.lock`, { staleAfterMs: Infinity })) continue;
     const inspect = async () => {
       if (dir === baseDir && await readJson(join(baseDir, BASE_MARKER))) return;
-      for (const name of dir === baseDir ? await readdir(`${baseDir}.refs`).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error)) : []) {
-        // Clones taken before a failed rebuild still name it; their next release retires it.
-        if (await isLiveReference(baseDir, await readJson(join(`${baseDir}.refs`, name)))) return;
-      }
-      await retire(dir);
+      // Clones taken before a failed rebuild can still use the base.
+      const clones = dir === baseDir ? await readRetirableClones(baseDir) : undefined;
+      if (clones === null || !await retire(dir, clones)) return;
       if (!dryRun && dir === baseDir) {
         await rm(`${baseDir}.refs`, { recursive: true, force: true });
         removeOwnedDirectorySync(sourceGuestPayloadRetainedRoot(baseDir));
@@ -502,14 +548,8 @@ export async function sweepSourceRevisionBases({ treesRoot, signal, dryRun = fal
   for (const { baseDir } of bases.slice(1)) {
     if (pinned(baseDir) || isJsonOwnerFileLockActive(`${baseDir}.lock`, { staleAfterMs: Infinity })) continue;
     const inspect = async () => {
-      let live = 0;
-      for (const name of await readdir(`${baseDir}.refs`).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error))) {
-        const path = join(`${baseDir}.refs`, name);
-        if (await isLiveReference(baseDir, await readJson(path))) live += 1;
-        else if (!dryRun) await rm(path, { force: true });
-      }
-      if (live) return;
-      await retire(baseDir);
+      const clones = await readRetirableClones(baseDir, { pruneStale: true });
+      if (clones === null || !await retire(baseDir, clones)) return;
       if (!dryRun) {
         await rm(`${baseDir}.refs`, { recursive: true, force: true });
         await rm(`${baseDir}${DESCRIBED_SUFFIX}`, { force: true });

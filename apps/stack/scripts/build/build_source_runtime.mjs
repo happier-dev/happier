@@ -15,7 +15,7 @@ import { isRepoStackIdentityName } from '../utils/stack/repo_stack_identity.mjs'
 import { assertSharedDatabaseMigrationsApplied, SharedDatabaseMigrationError } from '../utils/server/shared_database_migration_gate.mjs';
 import { isWorkspaceBundleLockActive, withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { isPidAlive, observePidLiveness } from '../utils/proc/pids.mjs';
-import { hasTrustedStackRuntimeLifecycle } from '../utils/stack/runtime_state.mjs';
+import { getStackRuntimeProcessEntries, hasTrustedStackRuntimeLifecycle, isStackRuntimeProcessTrusted } from '../utils/stack/runtime_state.mjs';
 import { readWorkspaceBuildInputs, readSourceComponentBuildInputs, isSourceServerGeneratedInput } from '../utils/fs/workspaceBuildInputs.mjs';
 import { readCachedFileDigestSync } from '../utils/fs/cached_file_digest.mjs';
 import { writeJsonAtomic } from '../utils/fs/json.mjs';
@@ -419,6 +419,33 @@ function readSourceRetentionRecord(path) {
   }
 }
 
+const sourceRuntimeServicePids = new Set([
+  'serverPid', 'serverWrapperPid', 'serverBackendPid', 'serverDrainingPid', 'daemonPid', 'daemonPids',
+]);
+
+async function sourceRevisionCloneIsStopped(stackBaseDir) {
+  const pending = readSourceRetentionRecord(join(stackBaseDir, 'source-runtime', 'start.pending.json'));
+  if (pendingSourceSelectionAwaitsActivation(pending)
+      || (Number(pending?.pid) > 1 && observePidLiveness(pending.pid).status !== 'dead')) return false;
+  const state = readSourceRetentionRecord(join(stackBaseDir, 'stack.runtime.json'));
+  const context = {
+    stackName: String(state?.stackName ?? '').trim() || basename(stackBaseDir),
+    envPath: join(stackBaseDir, 'env'), cliHomeDir: join(stackBaseDir, 'cli'),
+    recordedStartedAt: state?.startedAt,
+  };
+  for (const { key, pid, processInstanceFingerprint } of getStackRuntimeProcessEntries(state)) {
+    if (!sourceRuntimeServicePids.has(key)) continue;
+    try {
+      if (await isStackRuntimeProcessTrusted(pid, { ...context, key, processInstanceFingerprint },
+        { throwOnInconclusive: true })) return false;
+    } catch (error) {
+      if (error?.code === 'ESTACKRUNTIMEPROCESSINCONCLUSIVE' || error?.code === 'EPROCESSIDENTITYINCONCLUSIVE') return false;
+      throw error;
+    }
+  }
+  return true;
+}
+
 async function readSourceRetentionStack(stackBaseDir) {
   const sourceRoot = join(stackBaseDir, 'source-runtime');
   const pending = readSourceRetentionRecord(join(sourceRoot, 'start.pending.json'));
@@ -570,7 +597,7 @@ async function retireSourceCandidates({ stacksRoot, bundleRoot, candidates, dryR
 }
 
 async function retainSourceBundles({ stacksRoot, bundleRoot, newest, dryRun = false, privateStackNames,
-  reclaimShared = !privateStackNames, signal }) {
+  reclaimShared = !privateStackNames, reclaimStoppedRevisionClones = false, signal }) {
   if (!dryRun) await mkdir(bundleRoot, { recursive: true });
   const references = [newest];
   const candidates = [];
@@ -717,7 +744,8 @@ async function retainSourceBundles({ stacksRoot, bundleRoot, newest, dryRun = fa
   const sharedRoots = await retireSourceCandidates({ stacksRoot, bundleRoot, candidates: nominations, dryRun, signal });
   const revisions = { bases: [], bytes: 0 };
   await sweepSourceRevisionBases({ treesRoot: join(stacksRoot, 'source-revision-trees'), dryRun, signal,
-    references: canonicalReferences, liveCommands, retiredBundles: sharedRoots, result: revisions });
+    references: canonicalReferences, liveCommands, retiredBundles: sharedRoots, result: revisions,
+    stackCloneIsStopped: reclaimStoppedRevisionClones ? sourceRevisionCloneIsStopped : undefined });
   return { observationUnavailable: false, stacks, sharedRoots, revisions };
 }
 
@@ -734,7 +762,7 @@ export async function reclaimPrivateSourceWebExports({ stacksRoot, stackNames, d
  * any Stack's private outputs. Current selections and live readers stay pinned. */
 export async function reclaimSourceBundles({ stacksRoot, dryRun = true, signal }) {
   return await retainSourceBundles({ stacksRoot, bundleRoot: join(stacksRoot, 'source-bundles'),
-    dryRun, privateStackNames: [], reclaimShared: true, signal });
+    dryRun, privateStackNames: [], reclaimShared: true, reclaimStoppedRevisionClones: true, signal });
 }
 
 /** Runtime and finite web products share completion and reclamation custody.

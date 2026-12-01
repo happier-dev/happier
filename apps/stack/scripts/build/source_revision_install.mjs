@@ -293,15 +293,17 @@ export async function releaseRevisionInstallPins(pins) {
 }
 
 /** Allocated bytes that removal can release, excluding externally hardlinked files. */
-export async function revisionReclaimableBytes(dir) {
+export async function revisionReclaimableBytes(dir, linkedRemovals = []) {
   const inodes = new Map();
-  let directories = 0;
+  let uniqueBytes = 0;
   const visit = async path => {
     const info = await lstat(path);
     const bytes = info.blocks === undefined ? info.size : info.blocks * 512;
     if (info.isDirectory()) {
-      directories += bytes;
+      uniqueBytes += bytes;
       for (const name of await readdir(path)) await visit(join(path, name));
+    } else if (info.nlink === 1) {
+      uniqueBytes += bytes;
     } else {
       const key = `${info.dev}:${info.ino}`;
       const inode = inodes.get(key) ?? { count: 0, links: info.nlink, bytes };
@@ -310,7 +312,8 @@ export async function revisionReclaimableBytes(dir) {
     }
   };
   await visit(dir);
-  return directories + [...inodes.values()].reduce((sum, inode) => sum + (inode.count >= inode.links ? inode.bytes : 0), 0);
+  for (const removal of linkedRemovals) await visit(removal);
+  return uniqueBytes + [...inodes.values()].reduce((sum, inode) => sum + (inode.count >= inode.links ? inode.bytes : 0), 0);
 }
 
 /** Installations follow their retained base/bundle mounts, active consumers and
