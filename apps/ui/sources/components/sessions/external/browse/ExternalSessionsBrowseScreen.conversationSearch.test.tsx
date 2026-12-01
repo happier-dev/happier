@@ -608,6 +608,9 @@ describe('History unified conversation search', () => {
         const screen = await renderScreen(<AppPaneProvider><HandoffProbe /><ExternalSessionsBrowseScreen accountLifetime={custody === 'explicit Account' ? lifetime : undefined}
             lockScope={{ machineId: 'machine-1', serverId: routeServerId, providerId: 'acme.archive', source: { kind: 'archive' } }} initialSearchTarget="content" /></AppPaneProvider>);
         await waitForHomeGovernance(async () => { await flush(); expect(screen.findHostByTestId('direct-session-candidates-search-input')).not.toBeNull(); });
+        await act(async () => screen.changeTextByTestId('direct-session-candidates-search-input', 'body'));
+        await flush();
+        expect(rpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.DAEMON_MEMORY_SEARCH)).toHaveLength(0);
         await act(async () => screen.changeTextByTestId('direct-session-candidates-search-input', 'body phrase'));
         await waitForHomeGovernance(async () => {
             await flush();

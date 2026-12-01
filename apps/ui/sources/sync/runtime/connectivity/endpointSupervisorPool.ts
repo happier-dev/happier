@@ -93,10 +93,11 @@ function ensureAppStateSubscription(): void {
     }
 }
 
-function ensureVisibilitySubscription(): void {
+function ensureForegroundSubscription(): void {
     if (visibilityDetach) return;
-    const doc = (globalThis as unknown as { document?: any }).document;
+    const doc = globalThis.document;
     if (!doc || typeof doc.addEventListener !== 'function' || typeof doc.removeEventListener !== 'function') {
+        ensureAppStateSubscription();
         return;
     }
 
@@ -356,8 +357,7 @@ async function stopEntry(entry: EndpointSupervisorPoolEntry): Promise<void> {
 }
 
 export async function acquireEndpointSupervisor(params: AcquireEndpointSupervisorParams): Promise<EndpointSupervisorHandle> {
-    ensureAppStateSubscription();
-    ensureVisibilitySubscription();
+    ensureForegroundSubscription();
     const normalizedEndpoint = normalizeBaseUrl(params.endpoint);
     const key = buildKey({ serverId: params.serverId, endpoint: normalizedEndpoint });
     const tokenOverride = normalizeToken(params.tokenOverride);

@@ -353,23 +353,16 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
     })), [sourceOptions]);
 
     React.useEffect(() => {
-        const trimmedSearchQuery = searchQuery.trim();
-        if (searchTarget === 'content') {
-            setCandidateSearchTerm((current) => current === searchQuery ? current : '');
-            return;
-        }
-        if (!trimmedSearchQuery) {
+        const term = searchTarget === 'content' ? searchQuery : searchQuery.trim();
+        if (!term.trim()) {
             setCandidateSearchTerm('');
-            return undefined;
+            return;
         }
 
         const timeoutId = setTimeout(() => {
-            setCandidateSearchTerm(trimmedSearchQuery);
+            setCandidateSearchTerm(term);
         }, EXTERNAL_SESSION_BROWSE_SEARCH_DEBOUNCE_MS);
-
-        return () => {
-            clearTimeout(timeoutId);
-        };
+        return () => clearTimeout(timeoutId);
     }, [searchQuery, searchTarget]);
 
     const candidateActionAuthorityKey = React.useMemo(() => stableJsonStringify({
@@ -381,9 +374,9 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
         searchTarget,
         ...(props.accountLifetime ? { accountScope: props.accountLifetime.scope } : {}),
     }), [effectiveSelectedMachineId, effectiveSelectedServerId, interaction, props.accountLifetime, selectedProviderId, selectedSource, searchTarget]);
-    const [submittedContentScopeKey, setSubmittedContentScopeKey] = React.useState<string | null>(() => (
+    const [submittedContentSearch, setSubmittedContentSearch] = React.useState<Readonly<{ scopeKey: string; term: string }> | null>(() => (
         props.initialSearchTarget === 'content' && props.initialSearchQuery?.trim() && lockScope
-            ? candidateActionAuthorityKey
+            ? { scopeKey: candidateActionAuthorityKey, term: props.initialSearchQuery }
             : null
     ));
     const contentSearchCapability = resolveExternalSessionBrowseContentSearchCapability({
@@ -395,7 +388,8 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
     const explicitContentSearchSubmitted = searchTarget === 'content'
         && candidateSearchTerm.length > 0
         && candidateSearchTerm === searchQuery
-        && submittedContentScopeKey === candidateActionAuthorityKey;
+        && submittedContentSearch?.scopeKey === candidateActionAuthorityKey
+        && submittedContentSearch.term === searchQuery;
 
     const metadataResults = useExternalSessionBrowseCandidates({
         machineId: effectiveSelectedMachineId,
@@ -423,19 +417,21 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
         sourceKey: resolveExternalSessionsSourceKeyForDeclaration(sourceDeclaration, parsedContentSource),
         contentSearch: contentSearchSupported,
     } : undefined;
+    const contentSearchTerm = searchQuery.trim() ? candidateSearchTerm : '';
     const contentResults = useConversationSearch({
         accountLifetime: contentLifetime, machineIds: effectiveSelectedMachineId ? [effectiveSelectedMachineId] : [],
         source: contentSource, includeThreads,
-        query: { v: 1, query: searchQuery, scope: { type: 'global' }, mode: 'auto', corpora: ['external_transcripts'],
+        query: { v: 1, query: contentSearchTerm, scope: { type: 'global' }, mode: 'auto', corpora: ['external_transcripts'],
             ...(contentSource ? { externalSource: { agentId: contentSource.agentId, sourceKey: contentSource.sourceKey } } : {}) },
         mode: explicitContentSearchSubmitted ? 'auto' : 'indexed',
         providers: memoryProvider.conversation ?? { homeSessions: false, daemonEnabled: false },
         // Refreshing the catalog is not new search intent. Its retained source
         // keeps this scan and its hits; opening still checks current authority.
-        enabled: searchTarget === 'content' && contentSource !== undefined,
+        enabled: searchTarget === 'content' && contentSource !== undefined
+            && contentSearchTerm === (searchQuery.trim() ? searchQuery : ''),
     });
     const contentCandidates = contentSource && effectiveSelectedMachineId
-        ? projectConversationSearchCandidates(contentResults.result?.hits ?? [], { ...contentSource, machineId: effectiveSelectedMachineId }, searchQuery) : [];
+        ? projectConversationSearchCandidates(contentResults.result?.hits ?? [], { ...contentSource, machineId: effectiveSelectedMachineId }, contentSearchTerm) : [];
     const contentFailure = contentResults.result?.failures?.find(failure => failure.machineId === effectiveSelectedMachineId
         && failure.agentId === contentSource?.agentId && failure.sourceKey === contentSource.sourceKey);
     const contentContinuation = contentResults.result?.continuations?.[0];
@@ -467,9 +463,9 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
         removeCandidate,
     } = searchTarget === 'metadata' ? { ...metadataResults, cancelled: false, stopContentSearch: undefined } : {
         candidates: contentCandidates, candidatesAuthoritative: contentResults.result !== null && contentLifetime?.isCurrent() === true,
-        publishedSearchTerm: contentResults.result ? searchQuery : null,
+        publishedSearchTerm: contentResults.result ? contentSearchTerm : null,
         nextCursor: contentContinuation?.cursor ?? null,
-        paginationRequestKey: contentContinuation ? JSON.stringify([candidateActionAuthorityKey, searchQuery, contentContinuation]) : null,
+        paginationRequestKey: contentContinuation ? JSON.stringify([candidateActionAuthorityKey, contentSearchTerm, contentContinuation]) : null,
         loading: contentResults.loading && contentCandidates.length === 0, loadingMore: contentResults.loading && contentCandidates.length > 0,
         searchAugmenting: false, searchIncomplete: false, annotationsIncomplete: false,
         cancelled: contentResults.cancelled === true, autoLinkPolicyScope: null, candidateDeleteSupported: false,
@@ -507,6 +503,10 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
     const candidateActionsAllowed = daemonMergedProjectionReady
         && candidatesAuthoritative
         && publishedSearchTerm === (searchTarget === 'content' ? searchQuery : searchQuery.trim());
+    const handleSearchQueryChange = React.useCallback((query: string) => {
+        setSubmittedContentSearch(null);
+        setSearchQuery(query);
+    }, []);
     const handleContentSearchSubmit = React.useCallback((query: string) => {
         const term = query;
         // A typed-query indexed read is background work, not a submitted scan.
@@ -514,7 +514,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
         // before admitting any native scan, even if that read is still pending.
         if (searchTarget !== 'content' || !contentSearchSupported || contentOnDemandOff || !term.trim()
             || (explicitContentSearchSubmitted && (loading || loadingMore))) return;
-        setSubmittedContentScopeKey(candidateActionAuthorityKey);
+        setSubmittedContentSearch({ scopeKey: candidateActionAuthorityKey, term });
         if (candidateSearchTerm === term && explicitContentSearchSubmitted) void reload();
         else setCandidateSearchTerm(term);
     }, [candidateActionAuthorityKey, candidateSearchTerm, explicitContentSearchSubmitted, contentSearchSupported, contentOnDemandOff, loading, loadingMore, reload, searchTarget]);
@@ -952,7 +952,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
             activeTabId={searchTarget}
             onSelectTab={(target) => {
                 setCandidateSearchTerm('');
-                setSubmittedContentScopeKey(null);
+                setSubmittedContentSearch(null);
                 setSearchTarget(target);
             }}
             compact
@@ -1042,7 +1042,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
                     contentCoverageLabel={contentCoverageLabel}
                     contentCoverage={contentCoverage}
                     onSearchSubmit={handleContentSearchSubmit}
-                    onSearchQueryChange={setSearchQuery}
+                    onSearchQueryChange={handleSearchQueryChange}
                     selectionAuthorityGeneration={candidateActionAuthorityGeneration}
                     onSelectCandidate={(candidate, selectionAuthorityGeneration) => {
                         void handleOpenCandidate(candidate, selectionAuthorityGeneration);

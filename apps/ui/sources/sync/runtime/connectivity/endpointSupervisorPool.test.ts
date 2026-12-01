@@ -1,3 +1,4 @@
+import { AppState } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
@@ -19,10 +20,14 @@ const runtimeFetchMock = vi.hoisted(() => vi.fn());
 const getCredentialsForServerUrlMock = vi.hoisted(() => vi.fn());
 const appState = vi.hoisted(() => ({ currentState: 'active' as string }));
 
-vi.mock('@/utils/system/runtimeFetch', () => ({
-    runtimeFetch: (...args: unknown[]) => runtimeFetchMock(...args),
-    get runtimeFetchManualResponse() { return this.runtimeFetch; },
-}));
+vi.mock('@/utils/system/runtimeFetch', () => {
+    // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
+    const mocked = {
+        runtimeFetch: (...args: unknown[]) => runtimeFetchMock(...args),
+        get runtimeFetchManualResponse() { return this.runtimeFetch; },
+    };
+    return mocked;
+});
 
 vi.mock('@/auth/storage/tokenStorage', () => ({
     TokenStorage: {
@@ -286,6 +291,7 @@ describe('endpointSupervisorPool', () => {
             },
         };
         globalWithDocument.document = documentStub;
+        const nativeSubscription = vi.spyOn(AppState, 'addEventListener');
 
         try {
             let sawCallAfterVisibleResolve: (() => void) | null = null;
@@ -304,6 +310,7 @@ describe('endpointSupervisorPool', () => {
 
             const lease = await acquireEndpointSupervisorForServer({ serverId: 'server-a', serverUrl: 'https://a.example.test' });
 
+            expect(nativeSubscription).not.toHaveBeenCalled();
             const callsBefore = runtimeFetchMock.mock.calls.length;
             documentStub.visibilityState = 'visible';
             shouldResolveOnNextCall = true;
@@ -316,6 +323,7 @@ describe('endpointSupervisorPool', () => {
 
             await lease.release({ immediate: true });
         } finally {
+            nativeSubscription.mockRestore();
             globalWithDocument.document = originalDocument;
         }
     });
