@@ -452,3 +452,12 @@ test('daemon capture holds every declared Cargo workspace member of iroh-native,
   for (const path of ['packages/iroh-native/rust/shipped/Cargo.toml', 'packages/iroh-native/rust/holder/Cargo.toml',
     'packages/iroh-native/rust/holder/src/main.rs']) assert.ok(inputs.files.includes(path), `${path} must be captured`);
 });
+
+test('expo capture keeps the widget assets app.config reads at export time', async () => {
+  // app.config.js lists apps/ui/widgets/native/assets while Expo evaluates the
+  // config; a checkout-captured export without them fails with ENOENT.
+  const repoDir = new URL('../../../../../', import.meta.url).pathname;
+  const { files } = await readSourceComponentBuildInputs({ repoDir, component: 'expo' });
+  assert.ok(files.includes('apps/ui/widgets/native/assets/happier-mark.svg'),
+    'the expo capture must include the widget assets read by app.config.js');
+});
