@@ -14,6 +14,7 @@ import { armStepRail } from '../engines/step-rail.js';
 import * as DL_SRC from '../engines/downloads.js';
 import { FEATURES as FEATURE_PAGES, featureHref } from '../engines/features-index.js';
 import { NAMED_AGENTS } from '../agentRoster';
+import { ALPHA_MODE } from '../engines/alpha-shim.js';
 import { screenOf, deviceHTML, deviceAr, cropStyle } from '../engines/phone.js';
 
 // ── Captures: the one place every real app image on this page is chosen. ───────────────────────────────────────────
@@ -628,20 +629,24 @@ const desktopTarget = () => {
 };
 const desktopIcon = () => (platform === 'mac' ? 'apple' : platform === 'windows' ? 'windows' : 'monitor');
 const iconCanvas = (id, size = 24) => `<canvas data-mark="${id}" data-size="${size}" aria-hidden="true"></canvas>`;
+// While the alpha is not out (ALPHA_MODE, the site's one launch switch), the one primary action is joining the 0.3 Alpha (the
+// shared waitlist dialog, [data-open-waitlist]); the 0.2 downloads follow as the quieter "use 0.2 today" group, none filled.
+// After launch the visitor's own download leads again.
 function ctaHTML(place) {
-  const lead = !handheld;
+  const lead = !handheld && !ALPHA_MODE;
   const target = DESKTOP_PLATFORMS.find((p) => p.id === desktopTarget());
   const desktopLabel = OS_NAME[platform] ? `Download for ${OS_NAME[platform]}` : 'Download the desktop app';
   const desktop = `<div class="dlb${lead ? ' dlb--lead' : ''}">${target
     ? `<a href="${target.href}" data-dl-main>${iconCanvas(desktopIcon())}<span>${desktopLabel}</span></a>`
     : `<button type="button" class="dlb__go" data-dl-open="desktop">${iconCanvas(desktopIcon())}<span>${desktopLabel}</span></button>`}<button class="dlb__more" type="button" data-dl-open="desktop" aria-haspopup="menu" aria-expanded="false" aria-label="All desktop downloads">${CHEV}</button></div>`;
-  const store = `<div class="dlb${isMobileStore === 'app-store' ? ' dlb--lead' : ''}"><a href="${APP_STORE_URL}" target="_blank" rel="noopener">${iconCanvas('apple')}<span>App Store</span></a></div>`;
-  const play = `<div class="dlb${isMobileStore === 'google-play' ? ' dlb--lead' : ''}"><a href="${ANDROID_PLAY_URL}" target="_blank" rel="noopener">${iconCanvas('android')}<span>Google Play</span></a><button class="dlb__more" type="button" data-dl-open="android" aria-haspopup="menu" aria-expanded="false" aria-label="Other Android downloads">${CHEV}</button></div>`;
+  const store = `<div class="dlb${isMobileStore === 'app-store' && !ALPHA_MODE ? ' dlb--lead' : ''}"><a href="${APP_STORE_URL}" target="_blank" rel="noopener">${iconCanvas('apple')}<span>App Store</span></a></div>`;
+  const play = `<div class="dlb${isMobileStore === 'google-play' && !ALPHA_MODE ? ' dlb--lead' : ''}"><a href="${ANDROID_PLAY_URL}" target="_blank" rel="noopener">${iconCanvas('android')}<span>Google Play</span></a><button class="dlb__more" type="button" data-dl-open="android" aria-haspopup="menu" aria-expanded="false" aria-label="Other Android downloads">${CHEV}</button></div>`;
   const web = `<a class="dla__web" href="${WEB_APP_URL}" target="_blank" rel="noopener">Web app ${ARROW}</a>`;
   const cmd = platform === 'windows' ? INSTALL_COMMAND_WINDOWS : INSTALL_COMMAND_UNIX;
   // A phone needs its store; the desktop builds are a line away in #apps, and the command is for the computer that runs the agents.
   const row = handheld ? (platform === 'android' ? play : store) + web + `<a class="dla__web" href="#apps">All downloads ${ARROW}</a>` : desktop + store + play + web;
-  return `<div class="dla"><div class="dla__row">${row}</div>
+  const alpha = ALPHA_MODE ? `<div class="dla__row"><div class="dlb dlb--lead"><button type="button" class="dlb__go" data-open-waitlist="home-${place}"><span>Join 0.3 Alpha</span></button></div></div><p class="dla__or">Or use 0.2 today</p>` : '';
+  return `<div class="dla${ALPHA_MODE ? ' dla--alpha' : ''}">${alpha}<div class="dla__row">${row}</div>
     <div class="dla__foot"><span class="dla__cli">${handheld ? '<em>On your computer</em>' : ''}<b>$</b><span>${esc(cmd)}</span><button type="button" data-copy="${esc(cmd)}" aria-label="Copy the install command">${COPY_ICON}<span class="label">Copy</span></button></span>${place === 'hero' ? `<span class="dla__count" title="stats.happier.dev">${DOWNLOAD_TOTAL.toLocaleString('en')} downloads</span>` : ''}</div></div>`;
 }
 const NAV_ROWS = () => `<a role="menuitem" href="${APP_STORE_URL}" target="_blank" rel="noopener"><b>App Store</b><small>iPhone and iPad</small></a><a role="menuitem" href="${ANDROID_PLAY_URL}" target="_blank" rel="noopener"><b>Google Play</b><small>Android</small></a><a role="menuitem" href="${ANDROID_APK_URL}"><b>Android APK</b><small>Direct download</small></a><a role="menuitem" href="${WEB_APP_URL}" target="_blank" rel="noopener"><b>Web app</b><small>cloud.happier.dev</small></a>`;
