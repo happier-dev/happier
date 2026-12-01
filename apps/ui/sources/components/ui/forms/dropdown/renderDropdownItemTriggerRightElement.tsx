@@ -6,6 +6,11 @@ import {
     ITEM_CHEVRON_SIZE,
     ITEM_TITLE_TEXT_METRICS,
 } from '@/components/ui/lists/itemDensityMetrics';
+import { useUnistyles } from 'react-native-unistyles';
+
+import { resolveFieldBoxHoverColors } from '@/components/ui/forms/fieldBox';
+import { FieldCardRowsContext } from '@/components/ui/lists/listPresentation';
+import { useItemRowHovered } from '@/components/ui/lists/ItemRowHover';
 import { Text } from '@/components/ui/text/Text';
 import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
@@ -72,7 +77,8 @@ export function renderDropdownItemTriggerRightElement(params: Readonly<{
         });
         return (
             // The field's caret is the shared field box's, so every select on a sheet draws one chevron.
-            <HappierFieldBoxTrigger colors={params.field} leading={params.leading} boxRef={params.boxRef}
+            <FieldCardHoverColors colors={params.field}>{(colors) => (
+            <HappierFieldBoxTrigger colors={colors} leading={params.leading} boxRef={params.boxRef}
                 trailing={<HappierFieldBoxChevron open={params.open} color={params.chevronColor} />}
                 {...(params.fieldSpan === undefined ? {} : { span: params.fieldSpan })}
                 {...(params.fieldDensity === undefined ? {} : { density: params.fieldDensity })}>
@@ -80,7 +86,7 @@ export function renderDropdownItemTriggerRightElement(params: Readonly<{
                     // The bar stands in the value's slot, which grows like the value does, so the chevron keeps its
                     // place at the field's end when the value lands.
                     <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minWidth: 0 }}>
-                        <HappierSkeletonBlock width={72} height={14} radius={5} color={params.field.placeholderColor} />
+                        <HappierSkeletonBlock width={72} height={14} radius={5} color={colors.placeholderColor} />
                     </View>
                 ) :params.value != null && !label.placeholder ? (
                     <View style={{ flexShrink: 1, minWidth: 0 }}>{params.value}</View>
@@ -96,6 +102,7 @@ export function renderDropdownItemTriggerRightElement(params: Readonly<{
                     </Text>
                 ) : null}
             </HappierFieldBoxTrigger>
+            )}</FieldCardHoverColors>
         );
     }
 
@@ -118,4 +125,18 @@ export function renderDropdownItemTriggerRightElement(params: Readonly<{
             {chevron}
         </View>
     );
+}
+
+/** In a form card's field row the field carries the row's hover; anywhere else the row paints it and the box stays idle. */
+function FieldCardHoverColors(props: Readonly<{
+    colors: HappierFieldBoxColors;
+    children: (colors: HappierFieldBoxColors) => React.ReactNode;
+}>) {
+    const { theme } = useUnistyles();
+    const fieldCardRow = React.useContext(FieldCardRowsContext);
+    const rowHovered = useItemRowHovered();
+    const hovered = fieldCardRow && rowHovered;
+    const colors = React.useMemo(() => hovered ? resolveFieldBoxHoverColors(theme, props.colors) : props.colors,
+        [hovered, props.colors, theme]);
+    return <>{props.children(colors)}</>;
 }

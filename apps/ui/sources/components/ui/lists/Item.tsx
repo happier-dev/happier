@@ -826,11 +826,12 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         alignItems: 'stretch',
         gap: theme.space.s10,
     },
-    // A form card's field row (FieldCardRowsContext): the label above its field, the rows a short step apart.
+    // A form card's field row (FieldCardRowsContext): the label close above its field (lab dt12: 4), the card's own gap
+    // between rows, so a label reads with the field it names and apart from the field above it.
     fieldCardRow: {
         flexDirection: 'column',
         alignItems: 'stretch',
-        gap: theme.space.s6,
+        gap: theme.space.s4,
         minHeight: 0,
     },
     fieldCardInlineRow: {
@@ -2353,8 +2354,9 @@ function ItemRow(props: ItemProps & Readonly<{
             if (pressed && isIOS && !isWeb) return theme.colors.surface.pressedOverlay;
             if (pressed && splitRow) return theme.colors.surface.pressed;
             if (showSelectedBackground) return theme.colors.surface.selected;
-            // Web-only hover affordance for interactive rows (no hover when disabled).
-            if (isWeb && hoverFill && isHovered && !disabled && !loading) return hoverBackgroundColor;
+            // Web-only hover affordance for interactive rows (no hover when disabled). A form card's field row paints
+            // none: its field carries the hover, never the label above it (owner 12-01, renderDropdownItemTriggerRightElement).
+            if (isWeb && hoverFill && !fieldCardField && isHovered && !disabled && !loading) return hoverBackgroundColor;
             return 'transparent';
         })();
 
@@ -2388,6 +2390,7 @@ function ItemRow(props: ItemProps & Readonly<{
         bareSectionRow,
         hoverBackgroundColor,
         hoverFill,
+        fieldCardField,
         isHovered,
         isIOS,
         isWeb,

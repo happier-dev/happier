@@ -463,6 +463,13 @@ export function drawPlatformFields<Field extends EffectiveActionInputField>(
       continue;
     }
     const value = readHappierActionInputPath(values as Record<string, unknown>, field.path);
+    // The account behind the connection: a required provider choice read from the connection alone (no draft input it
+    // depends on, no declared options). With one option it is answered for the person and draws no row (below), so
+    // while it is read it draws none either: a loading row would stand beside the connection's own account field and
+    // then vanish (WIZARD-OWNER-FIX-1201 #9). Read with several options it is a real choice and draws.
+    const connectionScope = field.required && field.widget === 'select' && !field.allowCustomValue && !field.options?.length
+      && field.optionsDraftDependencies !== undefined && field.optionsDraftDependencies.length === 0;
+    if (connectionScope && value === undefined && choices.status === 'loading') continue;
     if (field.required && !field.allowCustomValue && (field.widget === 'select' || field.widget === 'multiselect')
       && value === undefined && choices.status === 'ready' && choices.options.length === 0
       && choices.nextCursor === undefined && !paged(field)) {

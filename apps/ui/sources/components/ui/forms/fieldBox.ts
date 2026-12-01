@@ -2,7 +2,7 @@ import { HAPPIER_FIELD_BOX_METRICS, HAPPIER_FIELD_BOX_SHAPE, type HappierRaisedE
 
 import { resolveThemeControlEdge } from '@/components/ui/surfaces/themeRaisedEdge';
 import type { ShadowLevels } from '@/shadowElevation';
-import type { RaisedEdgeColors } from '@/theme/raisedEdge';
+import { compositeRaisedEdgeColor, type RaisedEdgeColors } from '@/theme/raisedEdge';
 
 /**
  * The bordered field box of configuration pages: a page select's trigger and a page text field share
@@ -65,6 +65,17 @@ export function resolveFieldBoxColors(
         edge: resolveThemeControlEdge(theme, 'strong', { invalid: state === 'invalid', focused: state === 'focused' }),
         focusRing: state === 'focused' ? theme.colors.border.focus : null,
     } as const;
+}
+
+/**
+ * A field box under a resting pointer, where the field alone answers it (a form card's field row, whose label takes no
+ * hover): the theme's hover ink laid inside the box over its own fill; border and edge unchanged.
+ */
+export function resolveFieldBoxHoverColors<Colors extends Readonly<{ backgroundColor: string }>>(
+    theme: Readonly<{ colors: Readonly<{ surface: Readonly<{ hover: string }> }> }>,
+    colors: Colors,
+): Colors {
+    return { ...colors, backgroundColor: compositeRaisedEdgeColor(colors.backgroundColor, theme.colors.surface.hover) };
 }
 
 export const fieldBoxShapeStyle: typeof HAPPIER_FIELD_BOX_SHAPE = HAPPIER_FIELD_BOX_SHAPE;

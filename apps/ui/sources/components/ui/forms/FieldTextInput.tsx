@@ -17,6 +17,12 @@ import { FIELD_BOX_METRICS, resolveFieldBoxColors } from '@/components/ui/forms/
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
+/**
+ * An inline field action's square (reveal, clear, choose another): a quiet icon button at the field's end, inside the
+ * box and smaller than its value line, so the field's text stays its loudest part.
+ */
+export const FIELD_INLINE_ACTION_SIZE_PX = 18;
+
 export type FieldTextInputProps = Readonly<{
     value: string;
     onChangeText: (text: string) => void;
@@ -71,7 +77,7 @@ export type FieldTextInputProps = Readonly<{
     /** Test id of the input; its error is `<testID>.error`. */
     testID?: string;
     style?: StyleProp<ViewStyle>;
-    /** Inline field actions (paste, reveal, clear), kept inside the shared field box. */
+    /** Inline field actions (paste, reveal, clear), kept inside the shared field box at `FIELD_INLINE_ACTION_SIZE_PX`. */
     trailing?: React.ReactNode;
     /** Where the typed text sits in the field (a count against its unit sits right). */
     textAlign?: 'left' | 'center' | 'right';

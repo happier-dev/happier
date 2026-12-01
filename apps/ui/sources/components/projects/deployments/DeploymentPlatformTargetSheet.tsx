@@ -44,7 +44,7 @@ import { useProjectSource } from '@/components/projects/sources/useProjectSource
 import { deriveRepositoryName } from '@/components/projects/starters/newAppDraft';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { FIELD_INLINE_ACTION_SIZE_PX, FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { PluginMark } from '@/components/settings/plugins/PluginMark';
 import {
   DropdownMenu,
@@ -1043,7 +1043,7 @@ export function DeploymentPlatformTargetEditor(
               trailing={<View style={styles.createNameTrailing}>
                 <StatusPill variant="neutral" size="compact" hideDot label={t('projects.deployments.platformLink.modeCreate')} />
                 <IconButton testID="project-deployments.platform.chooseExisting" iconName="x" variant="plain"
-                  accessibilityLabel={t('projects.deployments.platformLink.chooseExisting', { resource: resourceField.label })}
+                  size={FIELD_INLINE_ACTION_SIZE_PX} accessibilityLabel={t('projects.deployments.platformLink.chooseExisting', { resource: resourceField.label })}
                   tooltip={t('projects.deployments.platformLink.chooseExisting', { resource: resourceField.label })}
                   disabled={busy !== null || reviewingCreate} onPress={() => chooseMode('existing')} />
               </View>} />

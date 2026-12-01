@@ -7,6 +7,11 @@ import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS, Popover } from '@/components/ui/popover';
 import { resolveThemeHairlineBorderStyle } from '@/components/ui/surfaces/resolveThemeHairlineBorderStyle';
 import { Text } from '@/components/ui/text/Text';
+import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
+import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
 import { formatDeclaredPlanPrice, formatDeclaredPlanSource, presentOwnMachineDeployCost } from '@/components/ui/presentation/providerCostPresentation';
 import { useQualifiedConnectedAccountQuota } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountQuota';
@@ -170,16 +175,21 @@ export function showDeploymentComparePlans(places: readonly ComparedPlace[], tes
 }
 
 function DeploymentComparePlansSheet(props: Readonly<{ places: readonly ComparedPlace[] }> & CustomModalInjectedProps) {
+  // One table anatomy for every platform (lab deploy-target-step-1129 dt13): as many plan columns as the most plans any
+  // platform declares, so each plan column stands at one x in every sheet and a platform with one plan fills from the
+  // left, never mid-page.
+  const planColumns = Math.max(1, ...props.places.map((place) => place.plans.length));
+  // A phone sets each label on its own line above the plans' values, so the values keep the whole width.
+  const stacked = useDeviceType() === 'phone';
   return (
     <View style={styles.compareSheet}>
       {props.places.map((place) => (
-        <View key={place.key} style={styles.comparePlace}>
-          <View style={styles.comparePlaceTitle}>
+        <DeploymentTargetPlanComparison key={place.key} plans={place.plans} planColumns={planColumns} framed stacked={stacked}
+          head={<View style={styles.compareHead}>
             <PluginMark title={place.title} pluginId={place.pluginId} size="glyph" />
-            <Text variant="label" emphasis="medium">{place.title}</Text>
-          </View>
-          <DeploymentTargetPlanComparison plans={place.plans} title={null} testID={`compare-plans:${place.key}`} />
-        </View>
+            <Text variant="meta" emphasis="medium" style={styles.compareHeadTitle}>{place.title}</Text>
+          </View>}
+          testID={`compare-plans:${place.key}`} />
       ))}
     </View>
   );
@@ -219,9 +229,21 @@ function PlanRow(props: Readonly<{ label: string; value: string | null; lead?: b
 
 /**
  * The plans side by side: one row per declared fact label (in the order the plans declare them), one column per plan,
- * an empty cell where a plan declares no such fact, then what each plan includes and where the facts were read.
+ * an em dash where a plan declares no such fact, then what each plan includes and where the facts were read. The label
+ * column and every plan column share the width equally; `planColumns` keeps that count across a set of tables so their
+ * columns line up, and `head` (a platform's mark and name) heads the label column on the plan names' row. `framed` sets
+ * the table on its own sheet, its source on the sheet's text edge beneath it.
  */
-function DeploymentTargetPlanComparison(props: Readonly<{ plans: Plans; title: string | null; testID: string }>) {
+function DeploymentTargetPlanComparison(props: Readonly<{
+  plans: Plans;
+  testID: string;
+  title?: string | null;
+  head?: React.ReactNode;
+  planColumns?: number;
+  framed?: boolean;
+  /** Each label on its own line above its values (phones), so the plan columns take the full width. */
+  stacked?: boolean;
+}>) {
   const { theme } = useUnistyles();
   const labels = React.useMemo(() => [...new Set(props.plans.flatMap((plan) => plan.facts.map((fact) => fact.label)))],
     [props.plans]);
@@ -229,30 +251,56 @@ function DeploymentTargetPlanComparison(props: Readonly<{ plans: Plans; title: s
   const sources = [...new Set(props.plans.map((plan) => sourceLine(plan.source)))];
   const secondary = { color: theme.colors.text.secondary };
   const hairline = resolveThemeHairlineBorderStyle(theme.colors.border.subtle).borderWidth;
-  const row = (key: string, label: string | null, cells: readonly string[]) => (
-    <View key={key} style={[styles.row, { borderTopColor: theme.colors.border.subtle, borderTopWidth: hairline }]}>
-      <Text variant="meta" style={[styles.cell, secondary]}>{label ?? ''}</Text>
-      {cells.map((value, index) => <Text key={index} variant="meta" style={styles.cell}>{value}</Text>)}
+  const columns = Math.max(props.planColumns ?? 0, props.plans.length);
+  const padded = (values: readonly string[]) => Array.from({ length: columns }, (_, index) => values[index] ?? '');
+  const stacked = props.stacked === true;
+  const row = (key: string, label: string | null, cells: readonly string[], numeric = false) => {
+    const values = padded(cells).map((value, index) => (
+      <Text key={index} variant="meta" style={[styles.cell, numeric ? styles.numeric : null]}>{value}</Text>
+    ));
+    return (
+      <View key={key} style={[stacked ? styles.rowStacked : styles.row, props.framed ? styles.rowFramed : null,
+        { borderTopColor: theme.colors.border.subtle, borderTopWidth: hairline }]}>
+        <Text variant="meta" style={[stacked ? null : styles.cell, secondary]}>{label ?? ''}</Text>
+        {stacked ? <View style={styles.cells}>{values}</View> : values}
+      </View>
+    );
+  };
+  const planNames = padded(props.plans.map((plan) => plan.title)).map((title, index) => (
+    <Text key={index} variant="meta" emphasis="medium" style={styles.cell}>{title}</Text>
+  ));
+  const table = (
+    <View>
+      <View style={[stacked ? styles.rowStacked : styles.headerRow, props.framed ? styles.rowFramed : null, stacked ? styles.headerStacked : null]}>
+        {stacked ? props.head ?? null : <View style={styles.cell}>{props.head ?? null}</View>}
+        {stacked ? <View style={styles.cells}>{planNames}</View> : planNames}
+      </View>
+      {props.plans.some((plan) => plan.price) ? row(':price', t('newApp.deploy.plan.price'),
+        props.plans.map((plan) => plan.price ? formatDeclaredPlanPrice(plan.price) : '—'), true) : null}
+      {labels.map((label) => row(label, label,
+        props.plans.map((plan) => {
+          const fact = plan.facts.find((candidate) => candidate.label === label);
+          return fact ? factValue(fact) : '—';
+        })))}
+      {included ? row(':included', t('newApp.deploy.plan.includedLabel'),
+        props.plans.map((plan) => plan.included?.join('\n') || '—')) : null}
     </View>
   );
+  if (props.framed) {
+    return (
+      <View testID={props.testID} style={styles.framedComparison}>
+        <ItemGroup header="none" containerStyle={styles.framedSheet}><BareSectionContent>{table}</BareSectionContent></ItemGroup>
+        {/* Where the facts were read, on the sheet's text edge beneath it. */}
+        <View style={styles.framedSource}>
+          {sources.map((line) => <Text key={line} variant="meta" style={secondary}>{line}</Text>)}
+        </View>
+      </View>
+    );
+  }
   return (
     <View testID={props.testID} style={styles.comparison}>
       {props.title ? <Text variant="body" emphasis="medium">{props.title}</Text> : null}
-      <View>
-        <View style={styles.headerRow}>
-          <View style={styles.cell} />
-          {props.plans.map((plan) => <Text key={plan.id} variant="meta" emphasis="medium" style={styles.cell}>{plan.title}</Text>)}
-        </View>
-        {props.plans.some((plan) => plan.price) ? row(':price', t('newApp.deploy.plan.price'),
-          props.plans.map((plan) => plan.price ? formatDeclaredPlanPrice(plan.price) : '—')) : null}
-        {labels.map((label) => row(label, label,
-          props.plans.map((plan) => {
-            const fact = plan.facts.find((candidate) => candidate.label === label);
-            return fact ? factValue(fact) : '—';
-          })))}
-        {included ? row(':included', t('newApp.deploy.plan.includedLabel'),
-          props.plans.map((plan) => plan.included?.join('\n') || '—')) : null}
-      </View>
+      {table}
       {sources.map((line) => <Text key={line} variant="meta" style={secondary}>{line}</Text>)}
     </View>
   );
@@ -274,11 +322,21 @@ const styles = StyleSheet.create((theme) => ({
   planValue: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
   peek: { alignSelf: 'flex-start' },
   comparison: { gap: theme.space.s12, padding: theme.space.s16 },
-  headerRow: { flexDirection: 'row', gap: theme.space.s12, paddingBottom: theme.space.s8 },
+  headerRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, paddingBottom: theme.space.s8 },
   row: { flexDirection: 'row', gap: theme.space.s12, paddingVertical: theme.space.s8 },
-  cell: { flex: 1 },
+  // On its sheet the table's rows stand at the sheet's row inset, the header a step taller (lab dt13).
+  rowFramed: { paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx },
+  rowStacked: { gap: theme.space.s4, paddingVertical: theme.space.s8 },
+  cells: { flexDirection: 'row', gap: theme.space.s12 },
+  headerStacked: { gap: theme.space.s8, paddingTop: 0 },
+  cell: { flex: 1, flexBasis: 0, minWidth: 0 },
+  numeric: { fontVariant: ['tabular-nums'] },
+  framedComparison: { gap: theme.space.s6 },
+  framedSheet: { paddingTop: theme.space.s10 },
+  // The sheet's text edge: the group's own inset to the sheet, then the sheet's row inset.
+  framedSource: { paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() + PAGE_LIST_METRICS.rowPaddingHorizontalPx },
+  compareHead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0 },
+  compareHeadTitle: { flexShrink: 1, minWidth: 0 },
   compareLine: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: theme.space.s8, paddingTop: theme.space.s8 },
-  compareSheet: { gap: theme.space.s16 },
-  comparePlace: { gap: theme.space.s4 },
-  comparePlaceTitle: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+  compareSheet: { gap: theme.space.s20 },
 }));

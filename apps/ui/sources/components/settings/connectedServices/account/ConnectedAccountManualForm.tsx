@@ -15,7 +15,7 @@ import { ConnectedAccountGuide, type ConnectedAccountGuideContent } from './Conn
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { FIELD_INLINE_ACTION_SIZE_PX, FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { SchemaFieldControl } from '@/components/settings/schemaFields/SchemaFieldControl';
 import { useSavedSecretCatalogEntries } from '@/components/secrets/useSavedSecretCatalog';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -259,9 +259,9 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
             placeholder={resolveProjectedLocalizedText(field.presentation?.placeholder, props.localize)}
             style={props.guided ? styles.field : undefined}
             trailing={props.guided && field.secret ? <View style={styles.accessories}>
-                <IconButton testID={`connected-account-manual:${field.id}.reveal`} iconName={revealed ? 'eye-slash' : 'eye'} variant="plain" size={18}
+                <IconButton testID={`connected-account-manual:${field.id}.reveal`} iconName={revealed ? 'eye-slash' : 'eye'} variant="plain" size={FIELD_INLINE_ACTION_SIZE_PX}
                     accessibilityLabel={t(revealed ? 'connectedServicesSettings.keyHide' : 'connectedServicesSettings.keyReveal')} disabled={props.submitting} onPress={() => setRevealed((value) => !value)} />
-                <IconButton testID={`connected-account-manual:${field.id}.clear`} iconName="x" variant="plain" size={18}
+                <IconButton testID={`connected-account-manual:${field.id}.clear`} iconName="x" variant="plain" size={FIELD_INLINE_ACTION_SIZE_PX}
                     accessibilityLabel={t('connectedServicesSettings.keyClear')} disabled={props.submitting || !draft[field.id]} onPress={() => setDraft((value) => ({ ...value, [field.id]: '' }))} />
             </View> : undefined}
         />;

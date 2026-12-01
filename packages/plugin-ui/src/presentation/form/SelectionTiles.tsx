@@ -473,8 +473,8 @@ function useTileStyles(colors: HappierSelectionTilesColors) {
   const paintColor = useHappierMaterialColorResolver();
   return useMemo(() => createTileStyles({
     ...colors,
-    // A choice tile is a card on its plane, never a field: it keeps its own surface on a floating plane, as native
-    // already paints it, so tiles read lighter than a dialog and select by their outline (journey-deploy, owner 11-16).
+    // A choice tile is a card on its plane, never a field; on a floating plane the card frame drops this fill and the
+    // tile selects by its outline alone (CardTileFrame). The filled check still reads this colour for its glyph.
     tileBackground: colors.tileBackground,
     previewBackground: paintColor(colors.previewBackground),
     actionBackground: paintColor(colors.actionBackground),
@@ -961,6 +961,9 @@ const CARD_PAINT_TRANSITION = Platform.OS === 'web' ? {
 
 type CardTileHoverHandlers = Readonly<{ onHoverIn?: () => void; onHoverOut?: () => void }>;
 
+/** A card tile on a floating plane shows the plane through it: the outline alone draws it (lab dt12, owner 12-01). */
+const FLOATING_PLANE_TILE_PAINT: ViewStyle = Object.freeze({ backgroundColor: 'transparent' });
+
 /**
  * A card tile's frame. Its outline darkens one ink step while a pointer hovers the card's choice (colour only; a
  * finger has no hover, and React Native reports hover for fine pointers alone). The frame holds its own hover so a
@@ -972,8 +975,9 @@ function CardTileFrame(props: Readonly<{
   onLayout?: (event: { nativeEvent: { layout: { height: number } } }) => void;
   /**
    * The frame is an Element on its page (a separate tile, not a sheet's cell): it stands on the Elements material,
-   * glass over an atmosphere and its exact solid paint elsewhere. On a floating plane it keeps its own surface
-   * (a tile reads lighter than its dialog, journey-deploy, owner 11-16), so it never stacks glass on glass.
+   * glass over an atmosphere and its exact solid paint elsewhere. On a floating plane (a dialog, a sheet) it is drawn
+   * on the plane itself: no fill of its own, only its flat ink edge, so it never stacks a second surface on the dialog's
+   * (lab deploy-target-step-1129 dt10/dt12, owner 12-01).
    */
   material: boolean;
   renderMaterialSurface?: HappierMaterialSurfaceRender;
@@ -985,7 +989,8 @@ function CardTileFrame(props: Readonly<{
     onHoverOut: () => setHovered(false),
   }), []);
   const onFloatingPlane = useContainingHappierMaterialRole() === 'floating';
-  const style = [props.style, CARD_PAINT_TRANSITION, hovered && props.hoverBorderColor ? { borderColor: props.hoverBorderColor } : null];
+  const style = [props.style, CARD_PAINT_TRANSITION, props.material && onFloatingPlane ? FLOATING_PLANE_TILE_PAINT : null,
+    hovered && props.hoverBorderColor ? { borderColor: props.hoverBorderColor } : null];
   if (props.material && !onFloatingPlane) {
     return (
       <HappierMaterialSurface materialRole="card" gradient={null} renderMaterialSurface={props.renderMaterialSurface}

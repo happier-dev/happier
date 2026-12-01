@@ -25,7 +25,7 @@ import type { DeploymentEnvironmentCopyChoicesV1 } from '@happier-dev/protocol/d
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { DeploymentTemplateV1 } from '@happier-dev/protocol/registries';
 import { environmentSecretBindingIdentityV1, projectEnvironmentSecretBindingIdentityV1, type DeploymentTemplateRefV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -109,6 +109,7 @@ import { DeploymentPlatformInspectState } from './DeploymentPlatformInspectState
 import { DeploymentPlatformTargetEditor, showDeploymentPlatformTargetSheet, useDeploymentPlatformTargets } from './DeploymentPlatformTargetSheet';
 import { DeploymentAccountPlanCost, DeploymentComparePlansLine, DeploymentOwnMachineCost, DeploymentTargetPlans, DeploymentTargetPlansForAccount, showDeploymentComparePlans } from './DeploymentTargetPlans';
 import { FieldCardRowsContext } from '@/components/ui/lists/listPresentation';
+import { ITEM_GROUP_HEADER_NO_TITLE_PADDING_TOP_PX } from '@/components/ui/lists/itemGroupSpacing';
 import { deployersLabel } from './DeploymentDeployerFields';
 import { DeploySetupPlaceSwitcher } from './DeploySetupPlaceSwitcher';
 import { describeDeploymentPlatformRefusal } from './deploymentPlatformRefusal';
@@ -1710,18 +1711,17 @@ export const DeploymentEnvironmentDraft = React.memo(
         <ItemGroup>{renderPlaceCard(platformEditor)}</ItemGroup>
       </View>
     ) : (
-      <View style={styles.map}>
-        <ItemGroup columns={2} testID="project-deployments.draft.map">
-          {codeCard}
-          {renderPlaceCard(platformEditor)}
-        </ItemGroup>
-        {/* The bridge between the two cards: a hairline and a small chevron in secondary ink, at the cards' centre. */}
+      // Two cards of one row with the bridge between them (lab dt12): each card is its own sheet, so the gap between them
+      // is the bridge's, wide enough for the hairline to read as a connection. The row stretches both cards to one height.
+      <View testID="project-deployments.draft.map" style={styles.map}>
+        <ItemGroup header="none" style={styles.mapSide} containerStyle={styles.mapSideSheet}>{codeCard}</ItemGroup>
         <View pointerEvents="none" style={styles.bridge}>
+          {/* A hairline, the chevron with a breath of air either side and no fill, a hairline (lab dt10–dt12). */}
           <View style={[styles.bridgeLine, { backgroundColor: theme.colors.border.subtle }]} />
-          <View style={[styles.bridgeNode, { backgroundColor: theme.colors.surface.base }]}>
-            <Icon name="caret-right" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
-          </View>
+          <Icon name="caret-right" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+          <View style={[styles.bridgeLine, { backgroundColor: theme.colors.border.subtle }]} />
         </View>
+        <ItemGroup header="none" style={styles.mapSide} containerStyle={styles.mapSideSheet}>{renderPlaceCard(platformEditor)}</ItemGroup>
       </View>
     );
 
@@ -1915,15 +1915,18 @@ const styles = StyleSheet.create((theme) => ({
   detailsToggle: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
   // The route line stands a step above what the press made (lab dt10), never touching the card under it.
   handoff: { gap: theme.space.s16, paddingBottom: theme.space.s12 },
-  map: { position: 'relative' },
-  mapCard: { gap: theme.space.s8, paddingVertical: theme.space.s12 },
+  // The map row opens one untitled section's step below what precedes it, as the sections around it do.
+  map: { flexDirection: 'row', alignItems: 'stretch', paddingTop: Platform.select(ITEM_GROUP_HEADER_NO_TITLE_PADDING_TOP_PX) },
+  mapSide: { flex: 1, flexBasis: 0, minWidth: 0 },
+  mapSideSheet: { flexGrow: 1 },
+  // A card's rows a clear step apart, the label close to its own field (lab dt12: 12 between rows, 4 under a label).
+  mapCard: { gap: theme.space.s12, paddingVertical: theme.space.s12 },
   mapHeader: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, alignSelf: 'flex-start',
     paddingHorizontal: theme.space.s16, minHeight: theme.space.s24 },
   mapField: { paddingHorizontal: theme.space.s16 },
-  bridge: { position: 'absolute', top: 0, bottom: 0, left: '50%', width: theme.space.s24, marginLeft: -theme.space.s12,
-    alignItems: 'center', justifyContent: 'center' },
-  bridgeLine: { position: 'absolute', left: 0, right: 0, top: '50%', height: StyleSheet.hairlineWidth },
-  bridgeNode: { borderRadius: theme.space.s8, padding: theme.space.s2 },
+  // The bridge is the gap between the cards (lab dt12: 56): hairline, chevron, hairline across it, at the cards' centre.
+  bridge: { width: theme.space.s48 + theme.space.s8, flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
+  bridgeLine: { flex: 1, height: StyleSheet.hairlineWidth },
   // The next card's section spacing sits below the bridge; pulling it up centres the bridge in the gap.
   bridgeDown: { alignItems: 'center', gap: theme.space.s2, marginTop: theme.space.s4, marginBottom: -theme.space.s16 },
   bridgeDownLine: { width: StyleSheet.hairlineWidth, height: theme.space.s8 },

@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { DeploymentTargetPlans } from '@/components/projects/deployments/DeploymentTargetPlans';
+import { DeploymentComparePlansLine, DeploymentTargetPlans } from '@/components/projects/deployments/DeploymentTargetPlans';
 import { PluginMark } from '@/components/settings/plugins/PluginMark';
 import { SelectionTiles, type SelectionTile } from '@/components/ui/forms/SelectionTiles';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
@@ -40,6 +40,8 @@ export function DeployWhereSpecimen(props: Readonly<{ phone: boolean; lead: bool
               phone={props.phone} testID={`deploy-where-specimen:${option.id}`} /> : null;
           }}
         />
+        {/* Where's line under the places: it opens Compare plans over every target's declared plans (lab dt13). */}
+        <DeploymentComparePlansLine places={DEPLOYMENT_TARGET_PLAN_FIXTURES} testID="deploy-where-specimen:comparePlans" />
         </BareSectionContent>
       </ItemGroup>
     </ItemList>

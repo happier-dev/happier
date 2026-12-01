@@ -506,6 +506,21 @@ describe('platform choice disclosure', () => {
     expect(drawn.failure).toBeNull();
   });
 
+  // WIZARD-OWNER-FIX-1201 #9: the account behind the connection (a provider choice read from the connection alone) is
+  // answered for the person when it has one option, so while it is read it draws no row: a loading "Cloudflare Account"
+  // above the connection's own Account field would show two accounts, then vanish and move the card.
+  it('draws no row for the account behind the connection while its choices are read', () => {
+    const scope = { ...field('account'), optionsDraftDependencies: [] };
+    const loading = (entry: { path: string }) => ({ status: entry.path === 'account' || entry.path === 'project' ? 'loading' as const : 'ready' as const,
+      options: entry.path === 'environment' ? [{ value: 'production' }] : [] });
+    const drawn = drawPlatformFields([scope, { ...field('project'), optionsDraftDependencies: ['account'] }, field('environment')], {}, loading, () => false);
+    expect(drawn.fields.map((entry: { path: string }) => entry.path)).toEqual(['project', 'environment']);
+    expect(drawn.failure).toBeNull();
+    // Read with more than one account, it is a real choice and draws.
+    const two = drawPlatformFields([scope], {}, () => ({ status: 'ready', options: [{ value: 'a' }, { value: 'b' }] }), () => false);
+    expect(two.fields.map((entry: { path: string }) => entry.path)).toEqual(['account']);
+  });
+
   // PAGE-ACCEPT-176 R8-D4 / R10-D6: a provider choice answered with its only option is not a second row of the same
   // value (the sole Cloudflare account, the Worker just named); a declared static option still draws.
   it('draws no row for a provider choice answered with its only option', () => {
