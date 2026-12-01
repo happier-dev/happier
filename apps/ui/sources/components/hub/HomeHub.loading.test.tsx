@@ -173,7 +173,7 @@ describe('Home Loading at the RN-web layout boundary', () => {
             const image = (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) });
             return {
                 canvas: this,
-                setTransform() {}, clearRect() {}, beginPath() {}, arc() {}, fill() {}, fillText() {}, fillRect() {},
+                setTransform() {}, clearRect() {}, beginPath() {}, arc() {}, rect() {}, fill() {}, fillText() {}, fillRect() {},
                 save() {}, restore() {}, clip() {}, putImageData() {}, createPattern() { return null; },
                 getImageData: (_x: number, _y: number, w: number, h: number) => image(w, h), createImageData: image,
                 drawImage: () => { if (this.closest('[data-testid="loading-planet.assembly"]')) cloudDraws++; },

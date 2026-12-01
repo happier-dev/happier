@@ -2,7 +2,7 @@ import { PLANET_BREATH_SECONDS, PLANET_PALETTES, PLANET_SAMPLER, PLANET_SCENE_RE
 import { orderedFade, rippleRingGeometry } from './atmosphere.mjs';
 import { createGlyphFieldSampler, glyphDotRadii } from './glyph-field.mjs';
 export { fieldDotLayer, glyphFieldDurationS, glyphDotRadii, glyphFieldPhase, glyphFieldTrailCell, glyphFieldTrailLifeS, glyphFieldRippleLifeS } from './glyph-field.mjs';
-import { markSdfAt } from './glyph-mark.mjs';
+import { markCoverageMask, markSdfAt, markTraceExtent } from './glyph-mark.mjs';
 
 const { gradient, lightForReveal, REST_SPIN, BAYER } = PLANET_SAMPLER;
 const { sceneHash: cellHash, digitAtStep: digitOf } = PLANET_SCENE_RENDERER;
@@ -200,6 +200,11 @@ function outlineDepth(fx, fy, mark) {
     const depth = (markSdfAt(bx, by) - Math.hypot(mx - bx, my - by)) * markFit;
     return mark === 1 ? depth : mix(disc, depth, mark);
 }
+/** The mark's silhouette as the body's clip: its coverage mask, placed over the trace's square at this centre and radius. */
+function markClip(cx, cy, R) {
+    const half = markTraceExtent * markFit * R;
+    return { mask: markCoverageMask(), rect: { x: cx - half, y: cy - half, width: half * 2, height: half * 2 } };
+}
 /** How far inside the Loading mark's outline a point is (its offset from the mark's centre in the disc's radii), in radii. */
 export const markOutlineDepth = (fx, fy) => outlineDepth(fx, fy, 1);
 /** Inside the mark's silhouette, its cutouts included: a rounded square about its outer edge. */
@@ -317,9 +322,10 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
                 : fadeBetween(assembly, cellHash(i, j) * 0.8, cellHash(i, j) * 0.8 + 0.2) * fadeBetween(assembly, 0, 0.12);
             const n = j * cols + i;
             const inside = depth > 0;
-            // The wash texture covers the cells inside or straddling the disc's outline, its painter clip trimming the
-            // limb; a mark's wash covers only cells well inside it, the texture's filtering reaching to its outline.
-            if (depth >= (mark > 0 ? edge / 3 : -edge)) {
+            // The wash texture covers the cells inside or straddling the body's outline, its painter clip trimming the
+            // limb (the disc, or the mark's own silhouette); while the outline morphs between them there is no exact
+            // clip, so the wash covers only cells well inside it, the texture's filtering reaching to its outline.
+            if (depth >= (mark > 0 && mark < 1 ? edge / 3 : -edge)) {
                 // Extend the phone's surface ink into the texture samples straddling the limb.
                 // The painter clips the circle after filtering. Halo ink here would bleed back into the body.
                 let bodyRgb = shade.rgb;
@@ -356,7 +362,8 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
                     }
                 }
             }
-            if (!inside || amount < 0.04) continue;
+            // A mark's glyphs stand clear of its outline, so its clipped body draws the edge; the disc's sit on its limb.
+            if (depth <= mark * edge / 8 || amount < 0.04) continue;
             glyphInk(shade.rgb, theme, palette.background, ink);
             cells.light[n] = amount;
             cells.base[n] = base;
@@ -381,8 +388,9 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
         key,
         cells,
         opacity: NaN,
-        // A mark's clip circle holds the whole mark, so its own outline shapes the wash.
-        body: { rgba, cols, rows, disc: { cx: cx * dpr, cy: cy * dpr, R: R * mix(1, markCorner + 0.2, mark) * dpr }, fade: fade && { from: fade.from * dpr, to: fade.to * dpr }, fadeMask },
+        // A mark's clip circle holds the whole mark; the mark clips its body to its own silhouette, as crisp as the disc.
+        body: { rgba, cols, rows, disc: { cx: cx * dpr, cy: cy * dpr, R: R * mix(1, markCorner + 0.2, mark) * dpr }, fade: fade && { from: fade.from * dpr, to: fade.to * dpr }, fadeMask,
+            clip: mark === 1 ? markClip(cx * dpr, cy * dpr, R * dpr) : null },
     };
 }
 

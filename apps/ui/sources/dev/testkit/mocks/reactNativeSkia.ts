@@ -36,7 +36,7 @@ export function createReactNativeSkiaGlyphMock(observe: {
     const boundary = createReactNativeSkiaMock();
     const dispose = () => undefined;
     const canvas = {
-        save() {}, saveLayer() {}, restore() {}, scale() {}, clipPath() {},
+        save() {}, saveLayer() {}, restore() {}, scale() {}, clipPath() {}, clipRect() {},
         drawAtlas(_atlas: unknown, sources: readonly { x: number }[], transforms: readonly { x: number; y: number }[],
             _paint: unknown, _blend: number, colours: readonly Float32Array[]) { observe.onAtlas?.(sources, transforms, colours); },
         drawImageRectOptions() {}, drawRect() {}, drawCircle() {},

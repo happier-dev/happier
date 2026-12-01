@@ -10,6 +10,7 @@ import {
   createGlyphRasterCanvases,
   rasterGlyphFrame,
   warmGlyphAtlas,
+  type GlyphRasterCanvases,
 } from '@/components/atmosphere/glyph/glyphRaster.web';
 
 import { startLaunchShellPlanet } from './launchShellPlanet.web';
@@ -23,6 +24,8 @@ let painted: string[] = [];
 let frames: Array<(now: number) => void> = [];
 const media = { reduced: false, dark: false };
 const fontsAdded: unknown[] = [];
+/** The reference raster's canvases for one test: like the shell's, they draw the mark's clip mask once. */
+let reference: GlyphRasterCanvases | null = null;
 
 function digest(bytes: Uint8ClampedArray) {
   let h = 2166136261;
@@ -31,6 +34,7 @@ function digest(bytes: Uint8ClampedArray) {
 }
 
 beforeEach(() => {
+  reference = null;
   painted = [];
   frames = [];
   media.reduced = false;
@@ -82,6 +86,7 @@ beforeEach(() => {
         restore() {},
         beginPath() {},
         arc() {},
+        rect() {},
         clip() {},
         fillRect() {},
         createPattern: () => '#fff',
@@ -134,6 +139,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   document.documentElement.classList.remove('launch-planet');
   delete document.documentElement.dataset.launchPlanet;
+  delete document.documentElement.dataset.launchTheme;
   document.body.innerHTML = '';
 });
 
@@ -148,7 +154,7 @@ async function runFrame(now: number) {
 }
 
 /** What the brand's Loading scene looks like at `seconds`, through the same raster: the frame the live planet draws then. */
-async function expectedFrame(seconds: number) {
+async function expectedFrame(seconds: number, theme: 'light' | 'dark' = 'light') {
   const dpr = 1;
   const atlas = await warmGlyphAtlas(
     { cell: [8, 16], cols: 0, rows: 0, origin: [0, 0] },
@@ -160,14 +166,15 @@ async function expectedFrame(seconds: number) {
     {
       view: { w: loadingMarkSize, h: loadingMarkSize },
       dpr,
-      theme: 'light',
+      theme,
       layers: scene(seconds),
       cell: [8, 16],
     },
     { time: seconds },
   );
   painted = [];
-  rasterGlyphFrame(createGlyphRasterCanvases(document), frame, atlas);
+  reference ??= createGlyphRasterCanvases(document);
+  rasterGlyphFrame(reference, frame, atlas);
   return painted.slice();
 }
 
@@ -183,6 +190,16 @@ it("draws the brand's Loading planet on the page clock, the clock the live plane
   // The poster under it goes once the planet is drawn; the shell's face is not left in the document's fonts.
   expect(canvas.hasAttribute('data-drawn')).toBe(true);
   expect(fontsAdded).toHaveLength(0);
+});
+
+it("draws in the theme the shell's head decided, not the system's", async () => {
+  // The device prefers dark on a light system: the head marked the document dark (launchShellTheme.web.ts).
+  document.documentElement.dataset.launchTheme = 'dark';
+  media.dark = false;
+  await startLaunchShellPlanet(face);
+  const at3s = await runFrame(3_000);
+  expect(at3s).toEqual(await expectedFrame(3, 'dark'));
+  expect(at3s).not.toEqual(await expectedFrame(3, 'light'));
 });
 
 it('stops when the curtain has carried the planet away or gone', async () => {
@@ -202,7 +219,7 @@ it('stops when the curtain has carried the planet away or gone', async () => {
 
 it('settles on the Still frame and stops when the live planet settles on its own (no GPU)', async () => {
   await startLaunchShellPlanet(face);
-  await runFrame(2_000);
+  expect(await runFrame(2_000)).toEqual(await expectedFrame(2));
   document.documentElement.dataset.launchPlanet = 'still';
   expect(await runFrame(2_016)).toEqual(await expectedFrame(0));
   expect(frames).toHaveLength(0);

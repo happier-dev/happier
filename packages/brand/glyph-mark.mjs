@@ -88,3 +88,38 @@ export function markSdfAt(x, y) {
     const row = Math.round((y + extent) / (2 * extent) * (size - 1));
     return field[row * size + column];
 }
+
+/** The trace spans `-markTraceExtent..markTraceExtent` in the mark's units on each axis. */
+export const markTraceExtent = extent;
+
+/** The signed distance between trace samples, bilinear, so an outline drawn from it is smooth rather than stepped. */
+function smoothSdfAt(x, y) {
+    field ??= createSignedField();
+    const u = clampIndex((x + extent) / (2 * extent) * (size - 1)), v = clampIndex((y + extent) / (2 * extent) * (size - 1));
+    const i = Math.min(size - 2, Math.floor(u)), j = Math.min(size - 2, Math.floor(v));
+    const fu = u - i, fv = v - j, at = j * size + i;
+    const top = field[at] + (field[at + 1] - field[at]) * fu;
+    const bottom = field[at + size] + (field[at + size + 1] - field[at + size]) * fu;
+    return top + (bottom - top) * fv;
+}
+const clampIndex = (value) => Math.min(size - 1, Math.max(0, value));
+
+let coverage;
+/**
+ * The mark's silhouette as an anti-aliased coverage mask (white, alpha = coverage) over the trace's square: what a
+ * painter clips a mark-shaped fill to, the way it clips the planet's body to its disc. Built once.
+ */
+export function markCoverageMask() {
+    if (coverage) return coverage;
+    const width = 320;
+    const pixel = 2 * extent / width;
+    const rgba = new Uint8ClampedArray(width * width * 4).fill(255);
+    for (let j = 0; j < width; j++) {
+        for (let i = 0; i < width; i++) {
+            const distance = smoothSdfAt(-extent + (i + 0.5) * pixel, -extent + (j + 0.5) * pixel);
+            rgba[(j * width + i) * 4 + 3] = Math.round(255 * Math.min(1, Math.max(0, 0.5 + distance / pixel)));
+        }
+    }
+    coverage = { rgba, width, height: width };
+    return coverage;
+}

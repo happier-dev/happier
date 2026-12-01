@@ -94,6 +94,8 @@ export type GlyphRasterCanvases = {
   readonly scratch: HTMLCanvasElement;
   readonly body: HTMLCanvasElement;
   image: ImageData | null;
+  /** The body clip's mask as last drawn (`body.clip`): one mask object for every frame, so it is drawn once. */
+  clip: { mask: NonNullable<NonNullable<GlyphFrame['body']>['clip']>['mask']; canvas: HTMLCanvasElement } | null;
 };
 
 export function createGlyphRasterCanvases(
@@ -105,6 +107,7 @@ export function createGlyphRasterCanvases(
     scratch: doc.createElement('canvas'),
     body: doc.createElement('canvas'),
     image: null,
+    clip: null,
   };
 }
 
@@ -112,7 +115,9 @@ export function createGlyphRasterCanvases(
 export function releaseGlyphRasterScratch(canvases: GlyphRasterCanvases): void {
   releaseCanvasBackingStore(canvases.scratch);
   releaseCanvasBackingStore(canvases.body);
+  if (canvases.clip) releaseCanvasBackingStore(canvases.clip.canvas);
   canvases.image = null;
+  canvases.clip = null;
 }
 
 function rasterSprites(
@@ -173,6 +178,12 @@ function paintBody(
   bodyContext.beginPath();
   bodyContext.arc(body.disc.cx, body.disc.cy, body.disc.R, 0, Math.PI * 2);
   bodyContext.clip();
+  if (body.clip) {
+    const { rect } = body.clip;
+    bodyContext.beginPath();
+    bodyContext.rect(rect.x, rect.y, rect.width, rect.height);
+    bodyContext.clip();
+  }
   bodyContext.drawImage(
     scratch.canvas,
     0,
@@ -181,6 +192,20 @@ function paintBody(
     body.rows * frame.grid.cell[1],
   );
   bodyContext.restore();
+  if (body.clip) {
+    const { mask, rect } = body.clip;
+    if (canvases.clip?.mask !== mask) {
+      const canvas = canvases.clip?.canvas ?? canvases.body.ownerDocument.createElement('canvas');
+      canvas.width = mask.width;
+      canvas.height = mask.height;
+      canvas.getContext('2d')?.putImageData(new ImageData(new Uint8ClampedArray(mask.rgba), mask.width, mask.height), 0, 0);
+      canvases.clip = { mask, canvas };
+    }
+    // The body's own silhouette (the mark): only its coverage keeps the wash.
+    bodyContext.globalCompositeOperation = 'destination-in';
+    bodyContext.drawImage(canvases.clip.canvas, rect.x, rect.y, rect.width, rect.height);
+    bodyContext.globalCompositeOperation = 'source-over';
+  }
   if (body.fadeMask) {
     const mask = body.fadeMask;
     scratch.canvas.width = mask.width;

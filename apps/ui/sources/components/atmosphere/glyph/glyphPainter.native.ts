@@ -37,6 +37,10 @@ export function createNativeGlyphPainter(grid: GlyphGrid, dpr: number, pixels: A
     let previousBody: GlyphFrame['body'];
     let previousMask: NonNullable<GlyphFrame['body']>['fadeMask'] = null;
     let bodyImage: SkImage | null = null, fadeImage: SkImage | null = null;
+    let previousClip: NonNullable<NonNullable<GlyphFrame['body']>['clip']>['mask'] | null = null;
+    let clipImage: SkImage | null = null;
+    const clipPaint = Skia.Paint();
+    clipPaint.setBlendMode(BlendMode.DstIn);
     const maskPaint = Skia.Paint();
     maskPaint.setBlendMode(BlendMode.DstIn);
     const fieldPaint = Skia.Paint();
@@ -106,19 +110,31 @@ export function createNativeGlyphPainter(grid: GlyphGrid, dpr: number, pixels: A
                     Skia.XYWHRect(0, 0, ...maskExtent), FilterMode.Linear, MipmapMode.None, fieldPaint);
                 canvas.restore();
             }
+            const clip = body?.clip ?? null;
+            if ((clip?.mask ?? null) !== previousClip) {
+                clipImage?.dispose();
+                clipImage = clip ? makeImage(clip.mask.width, clip.mask.height, clip.mask.rgba) : null;
+                previousClip = clip?.mask ?? null;
+            }
             if (body && bodyImage) {
-                if (fadeImage) canvas.saveLayer();
+                const layered = fadeImage || (clip && clipImage);
+                if (layered) canvas.saveLayer();
                 canvas.save();
                 path.reset();
                 path.addCircle(body.disc.cx, body.disc.cy, body.disc.R);
                 canvas.clipPath(path, ClipOp.Intersect, true);
+                // The body's own silhouette (the mark): the wash stays inside its mask's rect, then only its
+                // coverage keeps it.
+                if (clip && clipImage) canvas.clipRect(Skia.XYWHRect(clip.rect.x, clip.rect.y, clip.rect.width, clip.rect.height), ClipOp.Intersect, true);
                 canvas.drawImageRectOptions(bodyImage, Skia.XYWHRect(0, 0, body.cols, body.rows),
                     Skia.XYWHRect(0, 0, body.cols * w, body.rows * h), FilterMode.Linear, MipmapMode.None, paint);
                 canvas.restore();
-                if (fadeImage) {
-                    canvas.drawRect(bounds, maskPaint);
-                    canvas.restore();
+                if (clip && clipImage) {
+                    canvas.drawImageRectOptions(clipImage, Skia.XYWHRect(0, 0, clip.mask.width, clip.mask.height),
+                        Skia.XYWHRect(clip.rect.x, clip.rect.y, clip.rect.width, clip.rect.height), FilterMode.Linear, MipmapMode.None, clipPaint);
                 }
+                if (fadeImage) canvas.drawRect(bounds, maskPaint);
+                if (layered) canvas.restore();
             }
             drawSprites(canvas, sprites);
         } finally {
@@ -135,6 +151,8 @@ export function createNativeGlyphPainter(grid: GlyphGrid, dpr: number, pixels: A
             atlas.dispose();
             bodyImage?.dispose();
             fadeImage?.dispose();
+            clipImage?.dispose();
+            clipPaint.dispose();
             fieldImage?.dispose();
             fieldPaint.dispose();
             path.dispose();

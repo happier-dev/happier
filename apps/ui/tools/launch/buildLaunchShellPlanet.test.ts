@@ -12,7 +12,7 @@ import {
   launchPlanetFontPath,
   subsetGlyphFace,
 } from './buildLaunchShellPlanet.mjs';
-import { buildLaunchShellPlanet } from './buildLaunchShellPlanet.mjs';
+import { buildLaunchShellPlanet, buildLaunchShellTheme, readLaunchShellTheme } from './buildLaunchShellPlanet.mjs';
 
 const uiDir = resolve(__dirname, '../..');
 
@@ -67,4 +67,8 @@ it('emits a standalone script that leaves a page without the shell planet alone'
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+it("carries the shell's theme script as built from the theme owner (regenerate: node tools/launch/buildLaunchShellPlanet.mjs)", async () => {
+  expect(await readLaunchShellTheme()).toBe(await buildLaunchShellTheme());
 });

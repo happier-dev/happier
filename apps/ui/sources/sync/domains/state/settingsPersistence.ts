@@ -7,6 +7,7 @@ import type { Settings } from '../settings/settings';
 import { loadHomeViewState } from '../server/serverProfiles';
 import { stripServerSelectionSettingsProjection } from '../server/selection/serverSelectionSettingsAdapter';
 import { getPersistenceStorage, getPersistenceStorageWebKey, subscribePersistenceStorageCleared } from './persistenceStorage';
+import { LOCAL_SETTINGS_STORAGE_KEY } from './persistenceStorageKeys';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { migrateDisclosureUiStateFromSettings } from './disclosureUiState';
 import { UiStatePersistenceError } from './persistentUiState';
@@ -50,7 +51,7 @@ function settingsKey(): string {
 }
 
 function localSettingsKey(): string {
-    return 'local-settings';
+    return LOCAL_SETTINGS_STORAGE_KEY;
 }
 
 /** Other webviews publish one sparse, normalized preference delta without echoing a write. */

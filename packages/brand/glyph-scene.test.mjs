@@ -105,21 +105,42 @@ test('the Loading mark rests whole: the Happier mark drawn as the glyph planet, 
     const origin = { cx: loadingMarkSize / 2, cy: loadingMarkSize / 2, R: loadingMarkRadius };
     for (const theme of ['light', 'dark']) {
         const still = loadingDraw(createLoadingMarkScene()(0), loadingMarkSize, 0, theme);
-        // The wash follows the mark, not a disc: it covers the cells inside the outline and leaves the smile open.
+        // The wash follows the mark, not a disc: it covers the cells inside the outline, reaching across it by at most
+        // a cell, and leaves the smile open.
         const [cw, ch] = still.grid.cell;
+        const cellRadii = Math.hypot(cw, ch) / origin.R;
         let washedOutside = 0, washedInside = 0, inside = 0;
         for (let j = 0; j < still.body.rows; j++) for (let i = 0; i < still.body.cols; i++) {
             const depth = markDepth(origin, (i + 0.5) * cw, (j + 0.5) * ch), alpha = still.body.rgba[(j * still.body.cols + i) * 4 + 3];
-            if (depth < -0.2 && alpha > 0) washedOutside++;
+            if (depth < -cellRadii && alpha > 0) washedOutside++;
             if (depth > 0.1) { inside++; if (alpha > 0) washedInside++; }
         }
         assert.equal(washedOutside, 0, 'no wash outside the mark');
         assert.equal(washedInside, inside, 'a wash under every cell of the mark');
+        // The painters clip that wash to the mark's own silhouette, as the disc's limb clips the planet's: a crisp
+        // body, filled to its outline and empty in its smile and between its ears.
+        const { clip } = still.body;
+        assert.ok(clip, 'the body is clipped to the mark');
+        const coverage = (x, y) => {
+            const u = (x - clip.rect.x) / clip.rect.width, v = (y - clip.rect.y) / clip.rect.height;
+            if (u < 0 || u >= 1 || v < 0 || v >= 1) return 0;
+            return clip.mask.rgba[(Math.floor(v * clip.mask.height) * clip.mask.width + Math.floor(u * clip.mask.width)) * 4 + 3] / 255;
+        };
+        let misplaced = 0, edge = 0;
+        for (let y = 0.5; y < loadingMarkSize; y += 1) for (let x = 0.5; x < loadingMarkSize; x += 1) {
+            const depth = markDepth(origin, x, y), alpha = coverage(x, y);
+            if ((depth > 0.03 && alpha < 0.95) || (depth < -0.03 && alpha > 0.05)) misplaced++;
+            if (alpha > 0.05 && alpha < 0.95) edge++;
+        }
+        assert.equal(misplaced, 0, 'the clip is the mark');
+        // Anti-aliased, about a pixel wide around the outline: no soft band.
+        assert.ok(edge > 0 && edge < 1600, `edge pixels ${edge}`);
         assert.ok(markCoverage(still, origin) > 0.9, `coverage ${markCoverage(still, origin)}`);
         assert.equal(spritesOf(still, isGatheringDigit).length, 0);
         const ramp = spritesOf(still, isRampInk);
-        // The smile and the gap between the ears stay open: no body glyph stands well outside the mark.
-        assert.deepEqual(ramp.filter(({ x, y }) => markDepth(origin, x, y) < -0.08), []);
+        // The smile and the gap between the ears stay open, and the outline stays the body's: every body glyph stands
+        // inside the mark.
+        assert.deepEqual(ramp.filter(({ x, y }) => markDepth(origin, x, y) <= 0), []);
         // Shaded as the planet: several densities, sunrise on one side and blue on the other.
         assert.ok(new Set(ramp.map(({ tile }) => tile)).size >= 6, 'the light ramp spans the mark');
         const warmth = (cells) => cells.reduce((sum, { rgb }) => sum + rgb[0] - rgb[2], 0) / cells.length;

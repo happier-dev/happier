@@ -1,0 +1,117 @@
+/** @vitest-environment node */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { JSDOM } from 'jsdom';
+import { describe, expect, it } from 'vitest';
+
+import {
+  getPersistenceStorageWebKey,
+  LOCAL_SETTINGS_STORAGE_KEY,
+} from '@/sync/domains/state/persistenceStorageKeys';
+import { lightTheme, darkTheme } from '@/theme';
+
+/*
+ * The HTML shell's first frame, before any of the app's code: `public/index.html` run as a browser would, its inline
+ * scripts included, over the device's stored settings and the system's colour scheme (browser boundary: storage and
+ * media queries). Its first frame must already be in the theme the app will draw in.
+ */
+const html = readFileSync(
+  resolve(__dirname, '../../public/index.html'),
+  'utf8',
+);
+
+function openShell({
+  stored,
+  systemDark,
+}: Readonly<{ stored?: unknown; systemDark: boolean }>) {
+  const { window } = new JSDOM(html, {
+    url: 'http://localhost/',
+    runScripts: 'dangerously',
+    beforeParse(win) {
+      if (stored !== undefined) {
+        win.localStorage.setItem(
+          getPersistenceStorageWebKey(LOCAL_SETTINGS_STORAGE_KEY),
+          JSON.stringify(stored),
+        );
+      }
+      win.matchMedia = ((query: string) => ({
+        matches: query.includes('prefers-color-scheme: dark')
+          ? systemDark
+          : query.includes('prefers-color-scheme: light')
+            ? !systemDark
+            : query === 'all',
+        media: query,
+        addEventListener() {},
+        removeEventListener() {},
+      })) as unknown as typeof win.matchMedia;
+    },
+  });
+  const applies = (element: Element) => {
+    const media = element.getAttribute('media');
+    return !media || window.matchMedia(media).matches;
+  };
+  const document = window.document;
+  const mark = document.getElementById('launch-planet')!;
+  const posterUnderMark = window.getComputedStyle(mark).backgroundImage;
+  mark.setAttribute('data-drawn', '');
+  return {
+    posterUnderMark,
+    posterOnceDrawn: window.getComputedStyle(mark).backgroundImage,
+    canvas: window
+      .getComputedStyle(document.documentElement)
+      .getPropertyValue('--launch-canvas')
+      .trim()
+      .toLowerCase(),
+    themeColor: [...document.querySelectorAll('meta[name="theme-color"]')]
+      .filter(applies)
+      .map((meta) => meta.getAttribute('content')),
+    poster: [...document.querySelectorAll('link[rel="preload"][as="image"]')]
+      .filter(applies)
+      .map((link) => link.getAttribute('href')),
+  };
+}
+
+const canvas = {
+  light: lightTheme.colors.background.canvas.toLowerCase(),
+  dark: darkTheme.colors.background.canvas.toLowerCase(),
+};
+
+describe('the launch shell’s first frame', () => {
+  it('is dark when the device prefers dark on a light system', () => {
+    const shell = openShell({
+      stored: { themePreference: 'dark' },
+      systemDark: false,
+    });
+    expect(shell.canvas).toBe(canvas.dark);
+    expect(shell.poster).toEqual(['/launch-planet-dark.png']);
+    // The dark poster sits under the mark until it has drawn, then leaves.
+    expect(shell.posterUnderMark).toContain('/launch-planet-dark.png');
+    expect(shell.posterOnceDrawn).not.toContain('launch-planet');
+    expect(shell.themeColor).toHaveLength(1);
+    expect(shell.themeColor[0]?.toLowerCase()).not.toBe('#f5f5f5');
+  });
+
+  it('is light when the device prefers light on a dark system', () => {
+    const shell = openShell({
+      stored: { themePreference: 'light' },
+      systemDark: true,
+    });
+    expect(shell.canvas).toBe(canvas.light);
+    expect(shell.poster).toEqual(['/launch-planet-light.png']);
+    expect(shell.themeColor).toEqual(['#F5F5F5']);
+  });
+
+  it('follows the system when the preference is adaptive, unset or unreadable', () => {
+    expect(
+      openShell({ stored: { themePreference: 'adaptive' }, systemDark: true })
+        .canvas,
+    ).toBe(canvas.dark);
+    expect(openShell({ systemDark: true }).poster).toEqual([
+      '/launch-planet-dark.png',
+    ]);
+    expect(openShell({ systemDark: false }).canvas).toBe(canvas.light);
+    expect(openShell({ stored: 'not json', systemDark: true }).canvas).toBe(
+      canvas.dark,
+    );
+  });
+});

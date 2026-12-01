@@ -22,6 +22,7 @@ import type { ThemeSurfaceStyleTable } from '../css/types';
 import { applyThemeStyleScales, resolveThemeStyleScales, themeStyleSelectionFromSurfaceFinish, type ThemeStyleSelection } from '../themeStyleScales';
 import type { ThemeProfileMode, ThemeProfileSelectionByMode, ThemeProfilesLocalStateV1 } from './themeProfileTypes';
 import type { ThemeTryOnSnapshot } from './themeTryOn';
+import { resolveThemeRuntimeVisualTheme } from '../visualTheme';
 
 type AppThemeName = 'light' | 'dark';
 
@@ -116,15 +117,7 @@ export const resolveThemeRuntimeThemes = (themeProfiles: ThemeProfilesLocalState
     };
 };
 
-export const resolveThemeRuntimeVisualTheme = (
-    themePreference: ThemePreference,
-    systemTheme: ReturnType<typeof Appearance.getColorScheme> | undefined,
-): AppThemeName => {
-    if (themePreference === 'adaptive') {
-        return systemTheme === 'dark' ? 'dark' : 'light';
-    }
-    return themePreference;
-};
+export { resolveThemeRuntimeVisualTheme };
 
 export const resolveEffectiveThemeRuntimeBackground = (input: Readonly<{
     themes: ThemeRuntimeThemes;

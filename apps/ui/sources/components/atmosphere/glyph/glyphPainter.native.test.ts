@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { fieldDotLayer, glyphFrame, planetGlyphLayer } from '@happier-dev/brand/glyph-scene';
+import { createLoadingMarkScene, fieldDotLayer, glyphFrame, loadingMarkSize, planetGlyphLayer } from '@happier-dev/brand/glyph-scene';
 import { horizonPlanetGeometry } from '@happier-dev/brand/planet-placement';
 
 import { createNativeGlyphPainter, warmNativeGlyphAtlas } from './glyphPainter.native';
@@ -7,6 +7,7 @@ import { createNativeGlyphPainter, warmNativeGlyphAtlas } from './glyphPainter.n
 const native = vi.hoisted(() => ({
     transformAllocations: 0,
     images: 0,
+    imageSizes: [] as string[],
     atlasDraws: 0,
     sprites: [] as [number, number, number, number][],
 }));
@@ -15,7 +16,7 @@ vi.mock('@shopify/react-native-skia', async () => {
     const { createReactNativeSkiaGlyphMock } = await import('@/dev/testkit/mocks/reactNativeSkia');
     return createReactNativeSkiaGlyphMock({
         onTransform: () => { native.transformAllocations++; },
-        onImage: () => { native.images++; },
+        onImage: (info) => { native.images++; native.imageSizes.push(`${info.width}x${info.height}`); },
         onAtlas: (sources, transforms, colours) => {
             expect(sources).toHaveLength(transforms.length);
             expect(colours).toHaveLength(transforms.length);
@@ -62,6 +63,23 @@ it('streams all field and planet glyphs in painter order using transforms reserv
         painter.paint(frame).dispose();
         expect(native.transformAllocations).toBe(initialAllocations);
         expect(native.images).toBe(initializedImages);
+    } finally {
+        painter.dispose();
+    }
+});
+
+it("clips the Loading mark's body to its own silhouette, its mask uploaded once while the mark breathes", async () => {
+    const scene = createLoadingMarkScene();
+    const view = { w: loadingMarkSize, h: loadingMarkSize };
+    const frames = [0, 0.7].map(seconds => glyphFrame({ view, dpr: 2, theme: 'dark', layers: scene(seconds) }, { time: seconds }));
+    const mask = frames[0].body!.clip!.mask;
+    expect(frames[1].body!.clip!.mask).toBe(mask);
+    expect(frames[1].body!.clip!.rect).not.toEqual(frames[0].body!.clip!.rect);
+    const painter = createNativeGlyphPainter(frames[0].grid, 2, await warmNativeGlyphAtlas(frames[0].grid, 2));
+    try {
+        native.imageSizes.length = 0;
+        for (const frame of frames) painter.paint(frame).dispose();
+        expect(native.imageSizes.filter(size => size === `${mask.width}x${mask.height}`)).toHaveLength(1);
     } finally {
         painter.dispose();
     }

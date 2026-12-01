@@ -110,6 +110,14 @@ export type GlyphFrame = Readonly<{
         disc: Readonly<{ cx: number; cy: number; R: number }>;
         fade?: Readonly<{ from: number; to: number }>;
         fadeMask: Readonly<{ rgba: Uint8ClampedArray; width: number; height: number }> | null;
+        /**
+         * The body's own silhouette when it is not a disc (the Loading mark): a coverage mask (alpha) drawn over
+         * `rect` (device px), which the wash is clipped to as well as to `disc`. One mask object for every frame.
+         */
+        clip?: Readonly<{
+            mask: Readonly<{ rgba: Uint8ClampedArray; width: number; height: number }>;
+            rect: Readonly<{ x: number; y: number; width: number; height: number }>;
+        }> | null;
     }> | null;
 }>;
 export function planetGlyphLayer(options: PlanetGlyphOptions): PlanetGlyphLayer;

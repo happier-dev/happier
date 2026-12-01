@@ -35,9 +35,8 @@ export async function startLaunchShellPlanet(face: string): Promise<void> {
     return;
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const dpr = devicePixelRatio || 1;
-  const theme = matchMedia('(prefers-color-scheme: dark)').matches
-    ? 'dark'
-    : 'light';
+  // The theme the shell's head decided before the first frame (`launchShellTheme.web.ts`): the app's own.
+  const theme = root.dataset.launchTheme === 'dark' ? 'dark' : 'light';
   const typeface = new FontFace(family, Uint8Array.from(atob(face), (c) => c.charCodeAt(0)));
   document.fonts.add(await typeface.load());
   // The atlas holds the glyphs it needs; the face leaves the document's fonts once they are set.

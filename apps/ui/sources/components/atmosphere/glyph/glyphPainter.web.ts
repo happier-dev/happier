@@ -54,12 +54,16 @@ uniform vec3 disc;
 uniform sampler2D body;
 uniform sampler2D foot;
 uniform vec2 footSize;
+uniform sampler2D clip;
+uniform vec4 clipRect;
 out vec4 colour;
 void main() {
     vec4 c = texture(body, point / textureSizePx);
     float limb = 1. - smoothstep(disc.z - 0.5, disc.z + 0.5, distance(point, disc.xy));
     float fade = texture(foot, vec2(fract(point.x / footSize.x), point.y / footSize.y)).a;
-    colour = vec4(c.rgb, c.a * limb * fade);
+    vec2 within = (point - clipRect.xy) / clipRect.zw;
+    float shape = clipRect.z > 0. ? texture(clip, within).a * step(0., within.x) * step(within.x, 1.) * step(0., within.y) * step(within.y, 1.) : 1.;
+    colour = vec4(c.rgb, c.a * limb * fade * shape);
 }`;
 
 function createProgram(gl: WebGL2RenderingContext, vertex: string, fragment: string) {
@@ -115,9 +119,10 @@ function preparePrograms(gl: WebGL2RenderingContext) {
     const uniforms = (program: WebGLProgram, names: readonly string[]) =>
         Object.fromEntries(names.map((name) => [name, gl.getUniformLocation(program, name)]));
     const spriteUniform = uniforms(sprite, ['size', 'cell', 'atlas', 'mask', 'maskExtent', 'isField']);
-    const bodyUniform = uniforms(body, ['size', 'textureSizePx', 'disc', 'body', 'foot', 'footSize']);
+    const bodyUniform = uniforms(body, ['size', 'textureSizePx', 'disc', 'body', 'foot', 'footSize', 'clip', 'clipRect']);
 
     const bodyTexture = gl.createTexture(), footTexture = gl.createTexture(), atlasTexture = gl.createTexture();
+    const clipTexture = gl.createTexture();
     const fieldTexture = gl.createTexture();
     upload(gl, fieldTexture, 3, 1, 1, opaque);
     const bodyVao = gl.createVertexArray();
@@ -178,6 +183,7 @@ function preparePrograms(gl: WebGL2RenderingContext) {
     let uploadedBody: GlyphFrame['body'];
     let uploadedFieldWidth = 1, uploadedFieldHeight = 1;
     let uploadedFoot: NonNullable<GlyphFrame['body']>['fadeMask'];
+    let uploadedClip: NonNullable<NonNullable<GlyphFrame['body']>['clip']>['mask'] | undefined;
     let uploadedAtlas: Atlas | undefined;
     return {
         paint(frame: GlyphFrame, atlas: Atlas) {
@@ -208,6 +214,14 @@ function preparePrograms(gl: WebGL2RenderingContext) {
                 gl.uniform2f(bodyUniform.footSize, disc.fadeMask?.width ?? 1, disc.fadeMask?.height ?? height);
                 gl.uniform1i(bodyUniform.body, 1);
                 gl.uniform1i(bodyUniform.foot, 2);
+                // The body's own silhouette (the mark): its coverage mask over its rect.
+                const clip = disc.clip;
+                if (clip && uploadedClip !== clip.mask) {
+                    upload(gl, clipTexture, 4, clip.mask.width, clip.mask.height, clip.mask.rgba, true);
+                    uploadedClip = clip.mask;
+                }
+                gl.uniform4f(bodyUniform.clipRect, clip?.rect.x ?? 0, clip?.rect.y ?? 0, clip?.rect.width ?? 0, clip?.rect.height ?? 0);
+                gl.uniform1i(bodyUniform.clip, 4);
                 gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
             }
             drawSprites(frame, atlas, null);
@@ -217,6 +231,7 @@ function preparePrograms(gl: WebGL2RenderingContext) {
             gl.deleteTexture(bodyTexture);
             gl.deleteTexture(footTexture);
             gl.deleteTexture(fieldTexture);
+            gl.deleteTexture(clipTexture);
             for (const { buffers, vao } of [dynamic, stipple]) {
                 for (const buffer of buffers) gl.deleteBuffer(buffer);
                 gl.deleteVertexArray(vao);
@@ -346,6 +361,13 @@ function stillFrameCacheKey(frame: GlyphFrame, atlas: Atlas): string {
             mixBytes(state, frame.body.fadeMask.rgba);
         } else {
             mixHash32(state, 0);
+        }
+        if (frame.body.clip) {
+            mixHash32(state, 4);
+            mixFloat(state, frame.body.clip.rect.x);
+            mixFloat(state, frame.body.clip.rect.y);
+            mixFloat(state, frame.body.clip.rect.width);
+            mixFloat(state, frame.body.clip.rect.height);
         }
     } else {
         mixHash32(state, 0);
