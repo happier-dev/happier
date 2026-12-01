@@ -104,6 +104,10 @@ type ActionCatalogSurfaceParams = Readonly<{
   includeOutputSchema?: boolean;
 }>;
 
+function resolveActionCatalogBindingSurface(surface: ActionCatalogSurfaceParams['surface']) {
+  return surface === 'api' || surface === 'agent' || surface === 'mcp' || surface === 'voice' ? surface : null;
+}
+
 export function resolveActionCatalogSurfaceProjection(
   spec: ActionSpec,
   surface: keyof ActionSurfaces | null | undefined,
@@ -112,8 +116,9 @@ export function resolveActionCatalogSurfaceProjection(
   inputHints: ActionSpec['inputHints'];
   outputSchema: ActionSpec['outputSchema'];
 }> {
-  const apiBinding = surface === 'api' ? spec.surfaceBindings?.api : undefined;
-  const toolBinding = surface === 'voice' || surface === 'agent' || surface === 'mcp' ? spec.surfaceBindings?.[surface] : undefined;
+  const bindingSurface = resolveActionCatalogBindingSurface(surface);
+  const apiBinding = bindingSurface === 'api' ? spec.surfaceBindings?.api : undefined;
+  const toolBinding = bindingSurface && bindingSurface !== 'api' ? spec.surfaceBindings?.[bindingSurface] : undefined;
   return {
     inputSchema: toolBinding?.inputSchema ?? apiBinding?.inputSchema ?? spec.inputSchema,
     inputHints: toolBinding?.inputHints ?? apiBinding?.inputHints ?? spec.inputHints,
@@ -485,6 +490,30 @@ function freezeDiscoveryMetadata<T>(value: T): T {
   return Object.freeze(Object.fromEntries(
     Object.entries(value).map(([key, child]) => [key, freezeDiscoveryMetadata(child)]),
   )) as T;
+}
+
+const hostActionDiscoveryDefinitions = new WeakMap<ActionSpec, Map<string, ActionDiscoveryDefinitionV1>>();
+
+/** Project the public contract once for each immutable spec and effective schema variant. */
+export function readHostActionDiscoveryDefinition(
+  spec: ActionSpec,
+  options: Readonly<{ surface?: keyof ActionSurfaces | null; includeOutputSchema: boolean }>,
+): ActionDiscoveryDefinitionV1 {
+  let definitions = hostActionDiscoveryDefinitions.get(spec);
+  if (!definitions) {
+    definitions = new Map();
+    hostActionDiscoveryDefinitions.set(spec, definitions);
+  }
+  const { surface, includeOutputSchema } = options;
+  const bindingSurface = resolveActionCatalogBindingSurface(surface);
+  const key = `${bindingSurface ?? 'default'}/${includeOutputSchema}`;
+  const cached = definitions.get(key);
+  if (cached) return cached;
+  const definition = freezeDiscoveryMetadata(projectActionDefinitionForExternalDiscovery(
+    actionSpecToActionDefinitionV1(spec, { surface: bindingSurface, includeOutputSchema }),
+  ));
+  definitions.set(key, definition);
+  return definition;
 }
 
 function compactDiscoverySummary(definition: ActionDefinitionSummaryV1, compact: boolean): ActionDefinitionSummaryV1 {

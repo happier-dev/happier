@@ -39,6 +39,8 @@ export type PreparedCoreAdmission = Readonly<{
     globalEnvironmentScope?: true;
     /** An immediate read admits global-only policy against one settings snapshot. */
     approvalSettings?: ActionsSettingsV1;
+    /** Catalog policy settings for the immediate search, keyed by effective surface. */
+    discoverySettings?: Map<ActionExecutorContext['surface'], ActionExecutorContext['actionsSettings']>;
     automationSubjects?: readonly import('../../automations/automationSubjectV1.js').AutomationSubjectContextV1[];
     memoryAdmission?: MemoryWriteAdmissionV1;
     /** Keep the original creation consequence after effective policy narrows the input. */

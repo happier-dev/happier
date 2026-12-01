@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   type ActionDefinitionV1,
@@ -21,7 +21,8 @@ import { zodSchemaToJsonSchemaObject } from './actionInputJsonSchema.js';
 import { prepareExternalActionResponseEnvelopeV1 } from './externalActionApi.js';
 import { compileProtocolJsonSchema } from '../plugins/actions/jsonSchemaCompiler.js';
 import { createActionExecutor } from './actionExecutor.js';
-import { ActionDiscoveryDefinitionSummaryV1Schema } from './actionDefinitionV1.js';
+import { ActionDiscoveryDefinitionSummaryV1Schema, ActionDiscoveryDefinitionV1Schema } from './actionDefinitionV1.js';
+import type { ActionsSettingsV1 } from './actionSettings.js';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from './notificationConfigurationActionIds.js';
 import { TEAM_POLICY_SET_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
@@ -106,6 +107,43 @@ describe('actionCatalog action-definition adapter', () => {
     ));
     expect(spawn.inputHints?.fields.filter(field => field.path === 'modelSelection' || field.path.startsWith('modelSelection.')))
       .toMatchObject([{ path: 'modelSelection', optionsSourceId: 'agents.models.available' }]);
+  });
+
+  it('reads one settings snapshot per ordinary catalog search and rechecks the next search', async () => {
+    const id = 'session.spawn_new';
+    const context = { surface: 'voice' as const, authority: 'present_user' as const };
+    let settings: ActionsSettingsV1 = { v: 1, actions: {} };
+    const readActionsSettings = vi.fn(() => settings);
+    const executor = createActionExecutor({ readActionsSettings });
+
+    const first = await executor.execute('action.spec.search', { query: id }, context);
+    expect(first).toMatchObject({ ok: true, result: { actionSpecs: expect.arrayContaining([expect.objectContaining({ id })]) } });
+    expect(readActionsSettings).toHaveBeenCalledTimes(1);
+
+    settings = { v: 1, actions: { [id]: { enabled: false } } };
+    const next = await executor.execute('action.spec.search', { query: id }, context);
+    expect(next).toMatchObject({ ok: true });
+    expect(next).not.toMatchObject({ result: { actionSpecs: expect.arrayContaining([expect.objectContaining({ id })]) } });
+    expect(readActionsSettings).toHaveBeenCalledTimes(2);
+  });
+
+  it('projects a built-in Action definition once per immutable discovery variant', async () => {
+    const executor = createActionExecutor({});
+    const id = 'machines.work.summary.get';
+    const context = { surface: 'ui' as const, authority: 'present_user' as const };
+    const parse = vi.spyOn(ActionDiscoveryDefinitionV1Schema, 'parse');
+    try {
+      const read = (includeOutputSchema: boolean) => executor.execute('action.spec.get', { id, includeOutputSchema }, context);
+      const first = await read(false);
+      expect(first).toMatchObject({ ok: true, result: { actionSpec: { id } } });
+      expect(first).not.toHaveProperty('result.actionSpec.outputSchema');
+      expect(await read(false)).toEqual(first);
+      expect(parse).toHaveBeenCalledTimes(1);
+      expect(await read(true)).toHaveProperty('result.actionSpec.outputSchema');
+      expect(parse).toHaveBeenCalledTimes(2);
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it('finds the Store app installation Action from a plain-word Agent search', async () => {

@@ -389,12 +389,12 @@ import { parseSessionFollowActionResponse } from '../sessions/follow/actionTrans
 import { parseSessionReadStateActionResponse } from '../sessions/readState/actionTransport.js';
 import {
   ActionCatalogUnavailableError,
-  actionSpecToActionDefinitionV1,
   findActionInputFieldHint,
   filterResolvedActionOptions,
   getActionSpecForCatalogSurface,
   pageResolvedStringActionOptions,
   projectActionDefinitionForExternalDiscovery,
+  readHostActionDiscoveryDefinition,
   searchActionDiscoveryDefinitionsForSurface,
   serializeActionFieldOptions,
 } from './actionCatalog.js';
@@ -1084,17 +1084,19 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       context: ctx,
     }).settings;
   };
-  const isActionEnabledWithoutSurface = (id: ActionId | QualifiedPluginActionId, ctx: ActionExecutorContext) => {
-    const settings = readAvailabilitySettings(id, ctx);
+  const isActionEnabledWithoutSurface = (id: ActionId | QualifiedPluginActionId, ctx: ActionExecutorContext,
+    readSettings = readHostActionsSettings) => {
+    const settings = readAvailabilitySettings(id, ctx, readSettings);
     return (!settings && !ctx.callerSurface) || isActionEnabledByActionsSettings(id,
       settings ?? { v: 1, actions: {} }, { placement: ctx.placement, callerSurface: ctx.callerSurface });
   };
   // A missing or unknown caller surface is unavailable, never a wildcard (fail closed).
   const isActionEnabled = (spec: ActionSpec, ctx: ActionExecutorContext) =>
     resolveAvailabilityForContext(spec, ctx)?.available ?? false;
-  const isHostInternalActionEnabled = (spec: ActionSpec, ctx: ActionExecutorContext) =>
-    resolveAvailabilityForContext(spec, ctx, true)?.available
-    ?? (isActionEnabledByPolicy(spec, ctx) && isActionEnabledWithoutSurface(spec.id, ctx));
+  const isHostInternalActionEnabled = (spec: ActionSpec, ctx: ActionExecutorContext,
+    readSettings = readHostActionsSettings) =>
+    resolveAvailabilityForContext(spec, ctx, true, undefined, readSettings)?.available
+    ?? (isActionEnabledByPolicy(spec, ctx) && isActionEnabledWithoutSurface(spec.id, ctx, readSettings));
   const listContributedActionDefinitions = (
     selection?: Parameters<NonNullable<ActionExecutorDeps['listContributedActionDefinitions']>>[0],
   ): readonly ActionDefinitionSummaryV1[] => {
@@ -1111,12 +1113,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
   const isContributedActionDefinitionEnabled = (
     definition: ActionDefinitionSummaryV1,
     ctx: ActionExecutorContext,
+    readSettings = readHostActionsSettings,
   ): boolean => {
     const identity = parseQualifiedPluginActionId(definition.id);
     if (!identity) return false;
     const actionId = formatQualifiedPluginActionId(identity);
     return !credentialScopeFailure(actionId, ctx, undefined, true)
-      && (resolveAvailabilityForContext(definition, ctx)?.available ?? isActionEnabledWithoutSurface(actionId, ctx));
+      && (resolveAvailabilityForContext(definition, ctx, false, undefined, readSettings)?.available
+        ?? isActionEnabledWithoutSurface(actionId, ctx, readSettings));
   };
   const getContributedActionDefinition = (
     id: string,
@@ -2948,9 +2952,21 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const accountOnly = (ctx.surface === 'ui' || ctx.surface === 'cli') && isPresentUserHostInvocation(ctx)
       && !ctx.defaultSessionId && ctx.approvalProfileId === undefined && ctx.approvalProfile === undefined;
     let accountSettings: { settings: ReturnType<typeof readHostActionsSettings> } | undefined;
-    const readInvocationSettings = (caller: ActionExecutorContext) => accountOnly
-      ? (accountSettings ??= { settings: readHostActionsSettings(caller) }).settings
-      : readHostActionsSettings(caller);
+    // Workflow and Automation discovery may use a different policy surface than their own read admission.
+    const discoverySettings = actionId === 'action.spec.search'
+      ? existingAdmission?.discoverySettings
+        ?? new Map<ActionExecutorContext['surface'], ReturnType<typeof readHostActionsSettings>>()
+      : undefined;
+    const readInvocationSettings = (caller: ActionExecutorContext) => {
+      if (discoverySettings) {
+        if (!discoverySettings.has(caller.surface)) {
+          discoverySettings.set(caller.surface, readHostActionsSettings(caller));
+        }
+        return discoverySettings.get(caller.surface);
+      }
+      return accountOnly ? (accountSettings ??= { settings: readHostActionsSettings(caller) }).settings
+        : readHostActionsSettings(caller);
+    };
     if (!existingAdmission) {
       const readReference = !accountOnly && ctx.approvalProfileId === undefined ? deps.readActionApprovalProfileId : undefined;
       const readConsents = !accountOnly ? deps.readSessionApprovalConsents : undefined;
@@ -4398,6 +4414,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(globalEnvironmentScope ? { globalEnvironmentScope } : {}),
       ...(creatorDeciderRequirement ? { creatorDeciderRequirement } : {}),
       ...(approvalSettings ? { approvalSettings } : {}),
+      ...(discoverySettings && options?.dispatchImmediately ? { discoverySettings } : {}),
       ...('automationSubjects' in scopeAdmission && scopeAdmission.automationSubjects
         ? { automationSubjects: scopeAdmission.automationSubjects } : {}),
       ...(discussionParticipantLaunch ? { discussionParticipantLaunch } : {}),
@@ -6771,10 +6788,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                 query: typeof data.query === 'string' ? data.query : '',
                 limit: data.limit === null || typeof data.limit === 'number' ? data.limit : undefined,
                 isActionEnabled: (id) => !credentialScopeFailure(id, discoveryContext, undefined, true)
-                  && (purpose === 'automation' ? isHostInternalActionEnabled(getActionSpec(id), discoveryContext)
-                    : resolveAvailabilityForContext(getActionSpec(id), discoveryContext, false, 'catalog_search')?.available === true),
+                  && (purpose === 'automation' ? isHostInternalActionEnabled(getActionSpec(id), discoveryContext, readInvocationSettings)
+                    : resolveAvailabilityForContext(getActionSpec(id), discoveryContext, false, 'catalog_search', readInvocationSettings)?.available === true),
                 additionalDefinitions: listContributedActionDefinitions().filter((definition) => (
-                  isContributedActionDefinitionEnabled(definition, discoveryContext)
+                  isContributedActionDefinitionEnabled(definition, discoveryContext, readInvocationSettings)
                 )),
               }),
             },
@@ -6818,12 +6835,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             if (requestedAvailability ? !requestedAvailability.available : !isActionEnabled(requestedSpec, ctx)) {
               return actionDisabled(requestedAvailability);
             }
-            return projectDiscovery(projectActionDefinitionForExternalDiscovery(
-              actionSpecToActionDefinitionV1(requestedSpec, {
-                surface: ctx.surface ?? null,
-                includeOutputSchema,
-              }),
-            ));
+            return projectDiscovery(readHostActionDiscoveryDefinition(requestedSpec, {
+              surface: ctx.surface ?? null,
+              includeOutputSchema,
+            }));
           } else {
             const contributedDefinition = getContributedActionDefinition(requestedId, ctx);
             if (!contributedDefinition) {
