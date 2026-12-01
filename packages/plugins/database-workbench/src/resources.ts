@@ -1,4 +1,5 @@
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/plugin-sdk/errors';
 import type { PluginDynamicResourceInvocationOptionsV1, PluginDynamicResourceRuntime } from '@happier-dev/plugin-sdk/resources';
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
 import {
@@ -29,6 +30,7 @@ export type DatabaseDemandResolver = (input: Readonly<{
 export type DatabaseOperationExecution = Readonly<{
     result: DatabaseOperationResultV1;
     sourceScope: DatabaseFindingObservationV1['sourceScope'];
+    cleanupFailureCode?: string;
 }>;
 
 function unavailable(): never {
@@ -93,14 +95,23 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                         throw new PluginError({ code: 'database_demand_target_mismatch' });
                     }
                     const { descriptor, connection } = await opening;
-                    const executionConnection = operation.operation === 'stats.read' && descriptor.engine !== 'sqlite'
+                    const statistics = operation.operation === 'stats.read' && descriptor.engine !== 'sqlite'
                         && (operation.request.group === 'activity' || operation.request.group === 'indexAdvice')
-                        ? (await openStatisticsConnection()).connection : connection;
+                        ? openStatisticsConnection() : undefined;
+                    const executionConnection = statistics ? (await statistics).connection : connection;
                     const { serverId, machineId } = descriptor.placement;
                     const result = operation.operation === 'describe'
                         ? { ok: true as const, operation: 'describe' as const, descriptor }
                         : await executionConnection.execute(operation, invocation.signal);
-                    return { result, sourceScope: { serverId, machineId } } satisfies DatabaseOperationExecution;
+                    let cleanupFailureCode: string | undefined;
+                    if (statistics && statisticsConnection === statistics && !result.ok && result.code === 'database_connection_unavailable') {
+                        // This driver session has ended. The next demand can open a fresh one.
+                        statisticsConnection = undefined;
+                        try { await executionConnection.close(); }
+                        catch (error) { cleanupFailureCode = readUnexpectedActionErrorDiagnosticV1(error).errorCode ?? 'action_failed'; }
+                    }
+                    return { result, sourceScope: { serverId, machineId },
+                        ...(cleanupFailureCode ? { cleanupFailureCode } : {}) } satisfies DatabaseOperationExecution;
                 },
                 notify(operand: JsonValue) {
                     const change = DatabaseOwnWriteV1Schema.parse(operand);

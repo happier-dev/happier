@@ -12,7 +12,7 @@ import { databaseActionOperationClass } from '@happier-dev/plugin-sdk/actions';
 import type { DatabaseActionProducers } from './actions.js';
 import type { DatabaseWorkbenchConnection } from './connection.js';
 import { DATABASE_CONNECTION_RESOURCE_ID_V1, type DatabaseOperationExecution } from './resources.js';
-import { projectDatabaseFindingObservation } from './insights/findings.js';
+import { projectDatabaseFinding } from './insights/findings.js';
 import { emitDatabaseFindingObservation } from './insights/events.js';
 import { projectCommittedDatabaseWrite } from './writeAudit.js';
 
@@ -32,9 +32,14 @@ export type DatabaseOperationAdmission = (request: Readonly<{
     access: DatabaseOperationClassV1;
 }>) => Promise<unknown>;
 
+type CompletedOperation = Readonly<{
+    result: DatabaseOperationResultV1;
+    finding?: ReturnType<typeof projectDatabaseFinding>;
+}>;
+
 export type ExecuteResolvedDatabaseOperation = (
     input: DatabaseOperationInputV1, context: PluginInvocationContext,
-) => Promise<DatabaseOperationExecution>;
+) => Promise<CompletedOperation>;
 
 export function createDatabaseRuntime(options: Readonly<{
     resolve: DatabaseOperationResolver;
@@ -54,9 +59,13 @@ export function createDatabaseRuntime(options: Readonly<{
             await options.admit({ input, context, access });
             // A host-owned demand validates its captured target and keeps its existing connection.
             // The same plugin's producer returns the result and placement of the held connection.
-            ({ result, sourceScope } = await context.services.resources.invokeDemand({
+            const execution = await context.services.resources.invokeDemand({
                 subscriptionId: input.subscriptionId, resourceId: DATABASE_CONNECTION_RESOURCE_ID_V1, input,
-            }, { signal: context.signal }) as DatabaseOperationExecution);
+            }, { signal: context.signal }) as DatabaseOperationExecution;
+            ({ result, sourceScope } = execution);
+            if (execution.cleanupFailureCode) {
+                context.services.logger.warn('Database connection cleanup failed', { code: execution.cleanupFailureCode });
+            }
         } else {
             const { descriptor, connection } = await options.resolve({ input, context, access });
             const { serverId, machineId } = descriptor.placement;
@@ -76,12 +85,14 @@ export function createDatabaseRuntime(options: Readonly<{
                 }
             }
         }
+        let finding: CompletedOperation['finding'];
         if (result.ok && result.operation === 'stats.read' && result.observation.status === 'available'
             && result.observation.group !== 'indexAdvice') {
             // The daemon retires the requester context when the handler returns.
             try {
-                const observation = projectDatabaseFindingObservation(result.observation, sourceScope, context);
-                const subject = projectAutomationDatabaseFindingSubjectV1(observation.sourceScope.serverId, input.target);
+                finding = projectDatabaseFinding(result.observation, sourceScope, context);
+                const { observation } = finding;
+                const subject = projectAutomationDatabaseFindingSubjectV1(sourceScope.serverId, input.target);
                 const unsettled = await emitDatabaseFindingObservation({ observation, subject,
                     observationReceivedAt: Date.now(), observedDelta: 1 }, context);
                 if (unsettled) context.services.logger.warn('Database finding observation was not emitted', { code: unsettled.code });
@@ -107,7 +118,7 @@ export function createDatabaseRuntime(options: Readonly<{
                 });
             }
         }
-        return { result, sourceScope };
+        return { result, ...(finding ? { finding } : {}) };
     };
     return {
         listTargets: options.listTargets,

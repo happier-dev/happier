@@ -274,6 +274,13 @@ describe('semantic database Action runtime', () => {
                     operation: 'stats.read', target, subscriptionId: 'open-pane',
                     request: { kind: 'stats.read', group: 'activity', selection: { page: { rows: 20 } } },
                 }, invocation);
+                const sessionPids = async () => {
+                    await holder.query('SELECT pg_stat_clear_snapshot()');
+                    return (await holder.query<{ pid: number }>(
+                        "SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND backend_type='client backend'",
+                    )).rows.map(row => row.pid);
+                };
+                const pidsBeforeActivity = await sessionPids();
                 const activity = readActivity();
                 pending.push(activity);
                 let result: unknown;
@@ -286,6 +293,12 @@ describe('semantic database Action runtime', () => {
                 expect(await workbenchWaits()).toBe(1);
                 expect(await readActivity()).toMatchObject({ ok: true, observation: { group: 'activity', status: 'available' } });
                 expect({ heldOpenings, standaloneOpenings }).toEqual({ heldOpenings: 2, standaloneOpenings: 0 });
+                const auxiliaryPids = (await sessionPids()).filter(pid => !pidsBeforeActivity.includes(pid));
+                expect(auxiliaryPids).toHaveLength(1);
+                await holder.query('SELECT pg_terminate_backend($1, 5000)', auxiliaryPids);
+                expect(await readActivity()).toMatchObject({ ok: false, code: 'database_connection_unavailable' });
+                expect(await readActivity()).toMatchObject({ ok: true, observation: { group: 'activity', status: 'available' } });
+                expect({ heldOpenings, standaloneOpenings }).toEqual({ heldOpenings: 3, standaloneOpenings: 0 });
             } finally {
                 await holder.end();
                 await Promise.allSettled(pending);

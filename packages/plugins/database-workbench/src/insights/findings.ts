@@ -138,12 +138,12 @@ function summaryFor(stats: AvailableStats, rows: readonly FindingRow[]): Summary
 }
 
 /** The native stats completion and finding Actions share this content-free projection. */
-export function projectDatabaseFindingObservation(stats: AvailableStats, sourceScope: DatabaseFindingObservationV1['sourceScope'],
-    context: PluginInvocationContext, rows: readonly FindingRow[] = rowsFor(stats)):
-    DatabaseFindingObservationV1 & Readonly<{ kind: AvailableStats['group'] }> {
+export function projectDatabaseFinding(stats: AvailableStats, sourceScope: DatabaseFindingObservationV1['sourceScope'],
+    context: PluginInvocationContext) {
     if (!context.invocationId) throw new PluginError({ code: 'plugin_service_unavailable',
         message: 'Completed database findings require native Action identity.' });
-    return {
+    const rows = rowsFor(stats);
+    const observation = {
         v: 1, sourceRef: { pluginId: context.plugin.id,
             localId: databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1) },
         sourceScope,
@@ -153,7 +153,8 @@ export function projectDatabaseFindingObservation(stats: AvailableStats, sourceS
         kind: stats.group, observedWindow: { fromMs: stats.observedAtMs, toMs: stats.observedAtMs },
         coverage: stats.coverage,
         summary: summaryFor(stats, rows),
-    };
+    } satisfies DatabaseFindingObservationV1;
+    return { observation, rows };
 }
 
 /** Native stats owns connection custody, demand reuse, SQL and sanitization.
@@ -176,9 +177,9 @@ export function createDatabaseInsightProducers(options: Readonly<{
             code: 'database_stats_unavailable', reason: stats.reason };
         if (stats.group === 'indexAdvice') return { ok: false as const, status: 'unavailable' as const,
             code: 'database_stats_unavailable', reason: 'unsupported_group' };
-        const rows = rowsFor(stats);
-        const observation = projectDatabaseFindingObservation(stats, execution.sourceScope, context, rows);
-        return { ok: true as const, observation, rows, stats };
+        if (!execution.finding) throw new PluginError({ code: 'plugin_service_unavailable',
+            message: 'Completed database findings require native Action identity.' });
+        return { ok: true as const, ...execution.finding, stats };
     }
     const readFinding: NonNullable<DatabaseActionProducers['readFinding']> = async (input, context) => {
         const request = input.request.group === 'statements'
