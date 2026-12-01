@@ -164,24 +164,51 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
         ...(installationId ? { installationId } : {}),
         assertCurrent,
         async readEnvironment(request) {
-            const detail = await readDeploymentEnvironmentForHost(request, { open, assertCurrent,
+            type EnvironmentMetadata = Extract<ReturnType<typeof DeploymentEnvironmentGetResultV1Schema.parse>, { ok: true }>;
+            let metadata: EnvironmentMetadata | undefined;
+            const openedLinks = new Map<string, PromiseSettledResult<Awaited<ReturnType<typeof open>>>>();
+            const isNeededTargetLink = (
+                environment: EnvironmentMetadata['environment'],
+                targetLink: EnvironmentMetadata['targetLinks'][number],
+            ) => {
+                const dataDiscovery = Boolean(request.includeDataTargetLinkContent) && environment.controllerMachineId === machineId
+                    && targetLink.role === 'data'
+                    && targetLink.source.kind === 'plugin' && targetLink.deletedAtMs === undefined && targetLink.detachedAtMs === undefined;
+                return targetLink.id === request.targetLinkId || dataDiscovery;
+            };
+            const detail = await readDeploymentEnvironmentForHost(request, {
+                assertCurrent,
                 async readMetadata(current) {
                     const raw = await storage('deployments.environments.get', { serverId, environmentId: current.environmentId }, current.context);
                     if ('ok' in raw && !raw.ok && 'errorCode' in raw) return refuse(raw.errorCode, 'deployment.target.admission.environment_read', 'failureCause' in raw ? raw.failureCause : undefined);
                     const result = DeploymentEnvironmentGetResultV1Schema.parse(raw);
                     if (!result.ok) return refuse(result.error);
+                    metadata = result;
                     return result;
                 },
+                async open(artifactId, current) {
+                    const needed = metadata
+                        ? metadata.targetLinks.filter(targetLink => isNeededTargetLink(metadata!.environment, targetLink))
+                        : [];
+                    const [environmentResult, ...linkResults] = await Promise.allSettled([
+                        open(artifactId, current),
+                        ...needed.map(targetLink => open(targetLink.contentArtifactId, current)),
+                    ]);
+                    needed.forEach((targetLink, index) => {
+                        openedLinks.set(targetLink.id, linkResults[index]!);
+                    });
+                    if (environmentResult!.status === 'rejected') throw environmentResult!.reason;
+                    return environmentResult!.value;
+                },
             });
-            const targetLinks = await Promise.all(detail.targetLinks.map(async targetLink => {
-                const dataDiscovery = request.includeDataTargetLinkContent && detail.environment.controllerMachineId === machineId
-                    && targetLink.role === 'data'
-                    && targetLink.source.kind === 'plugin' && targetLink.deletedAtMs === undefined && targetLink.detachedAtMs === undefined;
-                if (targetLink.id !== request.targetLinkId && !dataDiscovery) return { targetLink };
-                const content = readDeploymentTargetLinkArtifactV1(targetLink, await open(targetLink.contentArtifactId, request.context));
+            const targetLinks = detail.targetLinks.map(targetLink => {
+                const settled = openedLinks.get(targetLink.id);
+                if (!settled) return { targetLink };
+                if (settled.status === 'rejected') throw settled.reason;
+                const content = readDeploymentTargetLinkArtifactV1(targetLink, settled.value);
                 if (!content.ok) return refuse(content.error, undefined, content.failureCause);
                 return { targetLink, content: content.content };
-            }));
+            });
             return { environment: detail.environment, content: detail.content, targetLinks,
                 ...(detail.savedSecretRevisions === undefined ? {} : { savedSecretRevisions: detail.savedSecretRevisions }) };
         },
