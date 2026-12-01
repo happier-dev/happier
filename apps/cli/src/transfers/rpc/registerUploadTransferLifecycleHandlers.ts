@@ -28,7 +28,7 @@ type UploadTransferSessionTarget<TFinalizeResult> = UploadTransferTarget<TFinali
   destPath: string;
 }>;
 
-type ResolvedUploadInit<TInitResponse, TFinalizeResult> =
+export type ResolvedUploadInit<TInitResponse, TFinalizeResult> =
   | Readonly<{ kind: 'rejected'; response: TInitResponse }>
   | Readonly<{
       kind: 'accepted';
