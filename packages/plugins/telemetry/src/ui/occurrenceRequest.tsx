@@ -110,7 +110,7 @@ function useOccurrenceTrace(
 }
 
 /** "The request": its route, time and version over the waterfall, the span this occurrence threw in tagged once. */
-function RequestWaterfall({
+const RequestWaterfall = React.memo(function RequestWaterfall({
   trace,
   occurrence,
   locale,
@@ -144,7 +144,7 @@ function RequestWaterfall({
         : {})}
     />
   );
-}
+});
 
 /** A cut line's whole body, through the existing capture detail read, only when the person opens it. */
 function RequestLogs({

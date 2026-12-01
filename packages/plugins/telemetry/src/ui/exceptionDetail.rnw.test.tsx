@@ -412,6 +412,36 @@ describe('the Happier exception detail', () => {
     expect(renderCodeBlock).not.toHaveBeenCalled();
   });
 
+  it('keeps a populated request waterfall settled across unrelated host arrivals', async () => {
+    const renderIcon = vi.fn<PluginUiPresentationHost['renderIcon']>(() => null);
+    const trace = {
+      ...TRACE,
+      summaries: [...TRACE.summaries, {
+        ...span('orders-query', 1_365, 12, { parentSpanId: 'span-receipt', shape: 'select orders' }),
+        kind: 'query',
+      }],
+    };
+    const { page, calls } = await mount((await detailInput(false, 'stack-trace')) as unknown as JsonValue,
+      (input, localId) => localId === 'capture/trace/get' ? Promise.resolve(trace as unknown as JsonValue) : collectorRead(input, localId), {
+        renderIcon, renderCodeBlock: () => null, renderMarkdown: () => null, renderPopover: () => null,
+      });
+    const databaseGlyphs = () => renderIcon.mock.calls.filter(([icon]) => icon.name === 'database').length;
+    await vi.waitFor(() => expect(databaseGlyphs()).toBeGreaterThan(0));
+    renderIcon.mockClear();
+
+    for (const textScale of [1.1, 1.2, 1.3]) {
+      await act(async () => {
+        await page.updateSurface(createSurfaceContextFixture({
+          locale: 'en-GB', accountScope: { serverId: 'home-1', accountId: 'account-1' }, textScale,
+        }));
+      });
+    }
+
+    await expect(page.getByText('POST /checkout · 412 ms · v1.43')).resolves.toBeDefined();
+    expect(calls.filter(call => call.localId === 'capture/trace/get')).toHaveLength(1);
+    expect(databaseGlyphs()).toBe(0);
+  });
+
   it.each(['capture/trace/get', 'capture/query/get'])('shows the collector cause when %s refuses the read', async (action) => {
     const { page } = await mount((await detailInput(false, 'stack-trace')) as unknown as JsonValue,
       async (input, localId) => localId === action
