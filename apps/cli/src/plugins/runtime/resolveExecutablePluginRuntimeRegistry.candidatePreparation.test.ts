@@ -357,7 +357,8 @@ describe('Collection candidate preparation runtime owner', () => {
             if (authority.kind !== 'development') throw new Error('Expected development source custody');
             const development = await evaluateManifestPluginDevelopmentCandidate({ source: physicalSource, sourceAuthority: authority });
             const dependencies = accountStorageDependencies([]);
-            runtime = await resolveExecutablePluginRuntimeRegistry({
+            const openActionRuntime = (scopeKey = dependencies.resolveAccountScopeKey!(),
+                baseUrl = dependencies.resolveBaseUrl!()) => resolveExecutablePluginRuntimeRegistry({
                 happyHomeDir, pluginIds: [pluginId],
                 contributes: createResolvedContributionRegistry(contributes),
                 preparedDevelopmentActivationGraphsByPluginId: new Map([[pluginId, development.graph]]),
@@ -368,6 +369,8 @@ describe('Collection candidate preparation runtime owner', () => {
                 }),
                 accountStorageDependencies: {
                     ...dependencies,
+                    resolveAccountScopeKey: () => scopeKey,
+                    resolveBaseUrl: () => baseUrl,
                     http: {
                         ...dependencies.http!,
                         async post(url, body) {
@@ -394,12 +397,33 @@ describe('Collection candidate preparation runtime owner', () => {
                     },
                 },
             });
-            await runtime.activateContributionsOnDemand([{ pluginId, family: 'actions', localId: 'candidate-action' }]);
-            expect(runtime.pluginDiagnosticsByPluginId[pluginId] ?? []).toEqual([]);
-            const result = await runtime.targetActionInvocations?.invoke({ pluginId, localId: 'candidate-action', input: {}, surface: 'cli' });
+            const runAction = async (registry: ResolvedExecutablePluginRuntimeRegistry) => {
+                await registry.activateContributionsOnDemand([{ pluginId, family: 'actions', localId: 'candidate-action' }]);
+                expect(registry.pluginDiagnosticsByPluginId[pluginId] ?? []).toEqual([]);
+                return await registry.targetActionInvocations?.invoke({ pluginId, localId: 'candidate-action', input: {}, surface: 'cli' });
+            };
+            runtime = await openActionRuntime();
+            const result = await runAction(runtime);
             expect(staged, JSON.stringify(requests)).toBe(true);
             expect(result).toEqual({ status: 'executed', value: { status: 'open' } });
             expect(promoted).toBe(true);
+
+            await runtime.dispose();
+            runtime = await openActionRuntime();
+            requests.length = 0;
+            await expect(runAction(runtime)).resolves.toEqual(result);
+            expect(requests.filter(url => url.endsWith('/collection-writers/claim'))).toHaveLength(0);
+
+            for (const [scopeKey, baseUrl] of [
+                ['another-candidate-account', dependencies.resolveBaseUrl!()],
+                [dependencies.resolveAccountScopeKey!(), 'https://other-candidate.example.test'],
+            ] as const) {
+                await runtime.dispose();
+                runtime = await openActionRuntime(scopeKey, baseUrl);
+                requests.length = 0;
+                await expect(runAction(runtime)).resolves.toEqual(result);
+                expect(requests.filter(url => url === `${baseUrl}/v1/plugins/availability/collection-writers/claim`)).toHaveLength(1);
+            }
         } finally {
             await runtime?.dispose();
             Reflect.deleteProperty(globalThis, moduleLoadMarker);

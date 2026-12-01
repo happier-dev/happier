@@ -3813,10 +3813,11 @@ immediately. On the mounted Account host, a child Action admits its target
 after checking its caller. An invocation that waits for live approval re-reads
 the Account selection and credential before the handler starts.
 
-A successful Collection writer claim is retained for its declaration and live
-Account across a daemon's registry replacements and plugin re-activations. Equal
-rebuilt manifests reuse that admission; a changed declaration or independent host
-claims anew. An unrelated change-stream reset is not a new writer declaration.
+A successful Collection writer claim is retained in the host process for the
+exact Home, live Account and declaration. Daemon registry replacements and
+one-shot Account Action registries reuse that admission for equal declarations.
+A changed declaration or a new host process claims anew. An unrelated
+change-stream reset is not a new writer declaration.
 Refusals retain their occurrence/Account recovery inputs and can retry on
 availability hints. Transient failures are retained across unchanged background
 publication and retry on real Collection demand or changed recovery inputs.

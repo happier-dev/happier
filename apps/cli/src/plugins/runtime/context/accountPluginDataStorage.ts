@@ -72,7 +72,7 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
 import { serializeCanonicalPluginManifest } from '@/plugins/manifest/serialize';
 import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
-import type { AccountPluginWriterClaims } from './accountWriterClaims';
+import type { AccountPluginWriterClaim, AccountPluginWriterClaims, PendingAccountPluginWriterClaim } from './accountWriterClaims';
 import { runTracedExternalActionInnerStage, traceExternalActionInnerStage, type ExternalActionInnerDiagnostic } from '@/daemon/externalActions/externalActionPhase';
 
 import type { StablePluginAccountStorageHost } from './storage';
@@ -936,9 +936,17 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             const manifest = resolveReleaseLessDeclaration(lifecycle.pluginId);
             const scopeKey = currentAccountScopeKey();
             if (!manifest || scopeKey === null) return null;
-            const key = `${scopeKey}\u0000${lifecycle.pluginId}`;
+            const key = JSON.stringify([resolveBaseUrl(), scopeKey, lifecycle.pluginId]);
             const availabilityChangeKey = readPluginAccountAvailabilityChangeKey(scopeKey, lifecycle.pluginId);
             const realDemand = triggerKind === 'collection-operation';
+            const readClaimOutcome = ({ result, diagnosticClaimAttemptId }: AccountPluginWriterClaim) => {
+                if (result === null || isPluginError(result)) return result;
+                if (!realDemand || !diagnosticClaimAttemptId) return result.promise;
+                // A background publication can already be in flight. Measure the
+                // first Collection demand that actually has to wait on this attempt.
+                return result.tracedWait ??= runTracedExternalActionInnerStage('collection.writer_claim.wait',
+                    () => result.promise, { claimAttemptId: diagnosticClaimAttemptId });
+            };
             const isTransientRefusal = (refusal: PluginError | null): boolean => refusal !== null
                 && refusal.code !== 'plugin_collection_contract_conflict'
                 && refusal.code !== COLLECTION_WRITERS_CLAIM_SETTLED_REFUSAL;
@@ -951,12 +959,13 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 && (claim.manifest === manifest
                     || serializeCanonicalPluginManifest(claim.manifest) === serializeCanonicalPluginManifest(manifest))) {
                 const retained = claim;
-                const refusal = await retained.result;
+                const outcome = readClaimOutcome(retained);
+                const refusal = outcome instanceof Promise ? await outcome : outcome;
                 await assertBoundCurrent(lifecycle, operationSignal);
                 claim = writerClaimsByScope.get(key);
                 if (claim !== retained) continue;
                 if (refusal === null || (!realDemand && isTransientRefusal(refusal))) {
-                    claim = { ...retained, manifest, occurrenceId: lifecycle.occurrenceId };
+                    claim = { ...retained, result: refusal, manifest, occurrenceId: lifecycle.occurrenceId };
                     writerClaimsByScope.set(key, claim);
                 }
                 break;
@@ -966,7 +975,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 && claim.occurrenceId === lifecycle.occurrenceId
                 && claim.accountLifetimeToken === lifecycle.accountLifetimeToken
                 && claim.availabilityChangeKey !== availabilityChangeKey) {
-                const refusal = await claim.result;
+                const outcome = readClaimOutcome(claim);
+                const refusal = outcome instanceof Promise ? await outcome : outcome;
                 // A peer may already have published the retry while this caller waited.
                 const currentClaim = writerClaimsByScope.get(key);
                 if (currentClaim !== claim) {
@@ -1043,7 +1053,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     // publisher proof and claim owner as the digest request.
                     return await send({ manifest, ...(prepare ? { prepare } : {}) });
                 };
-                const result: Promise<PluginError | null> = (async () => {
+                const result: PendingAccountPluginWriterClaim = { promise: (async () => {
                     try {
                         await claimOnce();
                         return;
@@ -1088,20 +1098,20 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 })().then(() => null, (error: unknown) => {
                     // Keep the failed attempt at its declaration owner. A bind or
                     // registry publication is not a recovery action.
-                    const refusal = isPluginError(error) ? error
+                    return isPluginError(error) ? error
                         : dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Account Collection writer claim failed', true);
+                }).then(outcome => {
                     const current = writerClaimsByScope.get(key);
-                    if (current?.result === result) writerClaimsByScope.set(key, { ...current, result: refusal });
-                    return refusal;
-                });
+                    if (current?.result === result) current.result = outcome;
+                    return outcome;
+                }) };
                 claim = { manifest, occurrenceId: lifecycle.occurrenceId,
                     accountLifetimeToken: lifecycle.accountLifetimeToken, availabilityChangeKey, result,
                     ...(diagnosticClaimAttemptId ? { diagnosticClaimAttemptId } : {}) };
                 writerClaimsByScope.set(key, claim);
             }
-            const retainedClaim = claim;
-            const refusal = await runTracedExternalActionInnerStage('collection.writer_claim.wait', async () => retainedClaim.result,
-                retainedClaim.diagnosticClaimAttemptId ? { claimAttemptId: retainedClaim.diagnosticClaimAttemptId } : {});
+            const outcome = readClaimOutcome(claim);
+            const refusal = outcome instanceof Promise ? await outcome : outcome;
             await assertBoundCurrent(lifecycle, operationSignal);
             if (refusal?.code === 'plugin_collection_contract_conflict') throw refusal;
             return refusal;

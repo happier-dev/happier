@@ -267,6 +267,7 @@ import {
     type CollectionMigrationCandidateHandle,
     type AccountPluginDataStorageHostDependencies,
 } from './context/accountPluginDataStorage';
+import { processAccountPluginWriterClaims } from './context/accountWriterClaims';
 import type { CliServerFeaturesSnapshot } from '@/features/featureDecisionService';
 import {
     collectResolvedGeneratedReactNativeCollectionMigrationArtifactOwners,
@@ -1284,6 +1285,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ? Object.freeze([])
             : (authoritativeContributes.accountCollections ?? Object.freeze([]))
                 .map((entry) => entry.definition),
+        writerClaims: processAccountPluginWriterClaims,
         ...(params?.accountStorageDependencies ?? {}),
         ...(accountCredentialAuthority && !params?.accountExecution
             ? {

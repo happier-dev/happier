@@ -1609,17 +1609,25 @@ describe('Account plugin Data storage host', () => {
             };
         }
 
-        it('measures a shared background claim wait and its HTTP result without publishing request content', async () => {
+        it('waits once for a shared writer attempt across concurrent demand and reuses its settled result', async () => {
             vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
-            const sink = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => undefined);
             let release!: () => void;
             let started!: () => void;
+            let firstDemandWaiting!: () => void;
             const claimStarted = new Promise<void>(resolve => { started = resolve; });
             const claimBoundary = new Promise<void>(resolve => { release = resolve; });
+            const firstWait = new Promise<void>(resolve => { firstDemandWaiting = resolve; });
+            const requestId = '70cc64d3-0386-4914-b7d8-713b7879e99f';
+            const sink = vi.spyOn(logger, 'debugLocalFile').mockImplementation((_message, record: unknown) => {
+                if (record && typeof record === 'object' && 'stage' in record && record.stage === 'collection.writer_claim.wait.begin'
+                    && 'rootRequestId' in record && record.rootRequestId === requestId) firstDemandWaiting();
+            });
+            const calls: string[] = [];
             const bind = claimingHost({
                 resolveReleaseLessDeclaration: () => declaredManifest,
                 scopeKey: () => 'private-account-scope-marker',
                 post: async (url) => {
+                    calls.push(url);
                     if (url === CLAIM_URL) { started(); await claimBoundary; return { status: 200, data: {} }; }
                     if (url.endsWith('/v1/plugins/data/query')) return { status: 200, data: { rows: [], changeCursor: 1 } };
                     return { status: 200, data: { row: null, absenceEpoch: 0 } };
@@ -1629,13 +1637,18 @@ describe('Account plugin Data storage host', () => {
                 const collection = bind('1', 'example.tasks:resource:task-list').collection(collectionDefinition);
                 const publication = bind.publish();
                 await claimStarted;
-                const requestId = '70cc64d3-0386-4914-b7d8-713b7879e99f';
                 const pending = runTracedExternalActionStage('action.invoke', `rpc_${requestId}`, 'contributed.target_invoke', () =>
                     collection.get('private-row-marker'));
+                await firstWait;
+                const concurrent = bind().collection(collectionDefinition).get('second-row');
+                await new Promise<void>(resolve => setImmediate(resolve));
+                expect(calls).toEqual([CLAIM_URL]);
                 release();
                 await expect(pending).resolves.toBeNull();
+                await expect(concurrent).resolves.toBeNull();
                 await publication;
                 await collection.query({ index: 'by-status', order: 'asc' });
+                expect(calls.filter(url => url === CLAIM_URL)).toHaveLength(1);
                 const records = sink.mock.calls.filter(([message]) => message === '[external-action-stage]');
                 const claimHttp = records.find(([, record]) => record && typeof record === 'object'
                     && 'stage' in record && record.stage === 'collection.http.claim.end');
@@ -1646,6 +1659,8 @@ describe('Account plugin Data storage host', () => {
                 const claimId = claimRecord && typeof claimRecord === 'object' && 'claimAttemptId' in claimRecord
                     ? claimRecord.claimAttemptId : undefined;
                 expect(claimId).toEqual(expect.any(String));
+                expect(records.filter(([, record]) => record && typeof record === 'object'
+                    && 'stage' in record && record.stage === 'collection.writer_claim.wait.end')).toHaveLength(1);
                 expect(records).toContainEqual(['[external-action-stage]', expect.objectContaining({
                     rootRequestId: requestId, stage: 'collection.writer_claim.wait.end', claimAttemptId: claimId,
                     elapsedMs: expect.any(Number),
