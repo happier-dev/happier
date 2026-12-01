@@ -116,7 +116,8 @@ function state(record: ExceptionIssueRecord) {
   return record.status === 'open'
     ? {
         presentation: 'active' as const,
-        nativeLabel: record.regressed ? 'Regressed' : 'Open',
+        // A regressed issue is open; its regression is the "regressed" status fact below, said once.
+        nativeLabel: 'Open',
       }
     : record.status === 'resolved'
       ? {

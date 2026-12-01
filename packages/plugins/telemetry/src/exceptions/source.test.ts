@@ -131,7 +131,9 @@ describe('built-in Happier exceptions Triage source', () => {
           ],
       ),
     ).toEqual([
-      ['b', 'active', 'Regressed'],
+      // A regressed issue is open: its state word says the lifecycle and the regression speaks once, as its Signal
+      // (the detail's lead and the list's Signal), never again as the state pill beside it.
+      ['b', 'active', 'Open'],
       ['c', 'closed', 'Ignored'],
       ['a', 'resolved', 'Resolved'],
     ]);
