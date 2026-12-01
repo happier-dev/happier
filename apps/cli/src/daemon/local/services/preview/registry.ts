@@ -51,7 +51,10 @@ function retirePreviewLifetime(registry: LocalServicePreviewRegistry, previewId:
 }
 
 /** Retain the native occurrence controlled by this registry for an admitted route. */
-export function retainLocalServicePreviewLifetime(registry: LocalServicePreviewRegistry, previewId: string) {
+export function retainLocalServicePreviewLifetime(
+    registry: LocalServicePreviewRegistry,
+    previewId: string,
+): { signal: AbortSignal; close: () => void } {
     const lifetime = new AbortController();
     const held = registry.retirements.get(previewId) ?? new Set<AbortController>();
     held.add(lifetime);
