@@ -37,6 +37,8 @@ export const exceptionOccurrencesReadInputSchema = defineProtocolObject(
     ),
     /** Demand one occurrence's redacted stack; list items never carry stacks. */
     occurrenceId: text.optional(),
+    /** Read its detail without walking the occurrence list. */
+    detailOnly: defineProtocolLiteral(true).optional(),
     /** Demand the group's per-bucket counts and Requests affected over an authored retained window. */
     window: defineProtocolObject(
       { since: time, until: time, bucketMs: defineProtocolNumber({ integer: true, minimum: 1 }) },

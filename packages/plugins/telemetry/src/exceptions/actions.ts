@@ -99,6 +99,9 @@ export const exceptionActions = {
       resultSchema: exceptionOccurrencesReadResultSchema,
       async run(value: unknown, context: PluginInvocationContext) {
         const input = exceptionOccurrencesReadInputSchema.parse(value);
+        if (input.detailOnly && (input.occurrenceId === undefined || input.window !== undefined)) {
+          throw new PluginError({ code: 'invalid_parameters', message: 'A detail-only read requires a single occurrence.' });
+        }
         const { admitted, environment: selected } = await admit(input, context);
         if (admitted.capabilities.exceptions !== true)
           return { status: 'disabled' as const };
@@ -109,19 +112,16 @@ export const exceptionActions = {
           throw new PluginError({ code: 'invalid_parameters', message: 'The trend window must end after it starts.' });
         }
         const selection = { worktree: selected.partition, fingerprint: input.fingerprint };
-        const [items, trend] = await Promise.all([
-          runtime.store.exceptionOccurrences({ ...selection, limit: input.page.limit, before: input.page.before }),
+        const [items, trend, detail] = await Promise.all([
+          input.detailOnly ? [] : runtime.store.exceptionOccurrences({ ...selection, limit: input.page.limit, before: input.page.before }),
           window ? runtime.store.exceptionTrend({ ...selection, ...window }) : undefined,
+          input.occurrenceId === undefined ? undefined
+            : runtime.store.detail(selected.partition, input.occurrenceId, { fingerprint: input.fingerprint }),
         ]);
         const last = items.at(-1);
         let stacktrace: string | null | undefined;
         let sourceContext: string | null | undefined;
         if (input.occurrenceId !== undefined) {
-          const detail = await runtime.store.detail(
-            selected.partition,
-            input.occurrenceId,
-            { fingerprint: input.fingerprint },
-          );
           const exception =
             detail && typeof detail === 'object' && 'exception' in detail
               ? detail.exception

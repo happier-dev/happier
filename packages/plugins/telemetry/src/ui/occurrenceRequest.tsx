@@ -53,18 +53,24 @@ function captureReadError(failure: DatabaseFailureV1): PluginError {
     details: projectNativeJsonValueForTransport(failure) });
 }
 
-function useOccurrenceTrace(
-  source: DatabaseCaptureSourceV1,
-  traceId: string,
+const LOADING: TraceState = Object.freeze({ kind: 'loading' });
+
+export function useOccurrenceTrace(
+  source: DatabaseCaptureSourceV1 | null,
+  traceId: string | null,
   signal: AbortSignal,
-): Readonly<{ state: TraceState; retry: () => void }> {
+) {
   const { execute } = useExecutePluginAction(TRACE_ACTION);
   const text = usePluginTranslation();
-  const [state, setState] = React.useState<TraceState>({ kind: 'loading' });
-  const [attempt, setAttempt] = React.useState(0);
-  React.useEffect(() => {
-    let current = true;
-    setState({ kind: 'loading' });
+  type Address = { source: DatabaseCaptureSourceV1; traceId: string };
+  const requested = React.useRef<Address | null>(null);
+  const [result, setResult] = React.useState<(Address & { state: TraceState }) | null>(null);
+  const retry = React.useCallback(() => {
+    if (source === null || traceId === null || signal.aborted) return;
+    const request = { source, traceId };
+    requested.current = request;
+    const settle = (state: TraceState) => setResult({ ...request, state });
+    settle(LOADING);
     void (async () => {
       const execution = await execute(
         {
@@ -78,35 +84,35 @@ function useOccurrenceTrace(
         { signal },
       );
       if (
-        !current ||
+        requested.current !== request ||
         signal.aborted ||
         execution.status === 'pending' ||
         execution.status === 'idle'
       )
         return;
       if (execution.status !== 'success') {
-        setState({ kind: 'unavailable', execution });
+        settle({ kind: 'unavailable', execution });
         return;
       }
       const parsed = DatabaseCaptureTraceGetResultV1Schema.safeParse(
         execution.result,
       );
       if (parsed.success && parsed.data.ok) {
-        setState({ kind: 'ready', trace: parsed.data });
+        settle({ kind: 'ready', trace: parsed.data });
         return;
       }
       const failure = parsed.success && !parsed.data.ok ? captureReadError(parsed.data) : new PluginError({
         code: 'telemetry_trace_unreadable',
         message: text('plugins.telemetry.exceptions.requestUnavailable', 'The request isn’t available'),
       });
-      setState({ kind: 'unavailable', execution: projectPluginActionRejectionV1(failure, text) });
+      settle({ kind: 'unavailable', execution: projectPluginActionRejectionV1(failure, text) });
     })();
-    return () => {
-      current = false;
-    };
-  }, [attempt, execute, signal, source, text, traceId]);
-  const retry = React.useCallback(() => setAttempt((value) => value + 1), []);
-  return { state, retry };
+  }, [execute, signal, source, text, traceId]);
+  const demand = React.useCallback(() => {
+    if (requested.current?.source === source && requested.current?.traceId === traceId) return;
+    retry();
+  }, [retry, source, traceId]);
+  return { state: result?.source === source && result.traceId === traceId ? result.state : LOADING, demand, retry };
 }
 
 /** "The request": its route, time and version over the waterfall, the span this occurrence threw in tagged once. */
@@ -178,43 +184,18 @@ function RequestLogs({
 
 /** The selected occurrence's request, read from the collector while its panel is open. */
 export function OccurrenceRequest({
-  source,
+  read,
   occurrence,
   locale,
   signal,
 }: Readonly<{
-  source: DatabaseCaptureSourceV1;
+  read: ReturnType<typeof useOccurrenceTrace>;
   occurrence: ExceptionOccurrenceV1;
   locale: string;
   signal: AbortSignal;
 }>): React.ReactElement | null {
-  const traceId = occurrence.traceId;
-  if (traceId === null || traceId === undefined) return null;
-  return (
-    <OccurrenceTrace
-      source={source}
-      traceId={traceId}
-      occurrence={occurrence}
-      locale={locale}
-      signal={signal}
-    />
-  );
-}
-
-function OccurrenceTrace({
-  source,
-  traceId,
-  occurrence,
-  locale,
-  signal,
-}: Readonly<{
-  source: DatabaseCaptureSourceV1;
-  traceId: string;
-  occurrence: ExceptionOccurrenceV1;
-  locale: string;
-  signal: AbortSignal;
-}>): React.ReactElement {
-  const { state, retry } = useOccurrenceTrace(source, traceId, signal);
+  if (!occurrence.traceId) return null;
+  const { state, retry } = read;
   if (state.kind === 'loading')
     return (
       <LoadingState

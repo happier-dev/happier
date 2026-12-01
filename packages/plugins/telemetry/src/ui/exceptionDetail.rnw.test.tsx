@@ -351,10 +351,20 @@ describe('the Happier exception detail', () => {
 
   it('draws the occurrence’s request from the capture trace read and reads a log body only when opened', async () => {
     const detailAction = databaseActionLocalIdV1(DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1);
+    let releaseStack!: () => void;
+    const stackPending = new Promise<void>(resolve => { releaseStack = resolve; });
     const { page, calls } = await mount(
       (await detailInput(false, 'stack-trace')) as unknown as JsonValue,
-      collectorRead,
+      async (input, localId) => {
+        if (input.occurrenceId !== undefined) await stackPending;
+        return collectorRead(input, localId);
+      },
     );
+    try {
+      await vi.waitFor(() => {
+        expect(calls.filter(call => call.localId === 'capture/trace/get')).toHaveLength(1);
+      });
+    } finally { await act(async () => { releaseStack(); }); }
     await vi.waitFor(async () => {
       await expect(page.getByText('The request')).resolves.toBeDefined();
     });

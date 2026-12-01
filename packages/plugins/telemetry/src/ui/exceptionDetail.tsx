@@ -62,7 +62,7 @@ import {
   type ExceptionDetailDataV1,
 } from '../exceptions/contracts.js';
 import { HAPPIER_PAGE_METRICS, formatHappierDuration } from '@happier-dev/plugin-ui/components';
-import { OccurrenceRequest } from './occurrenceRequest.js';
+import { OccurrenceRequest, useOccurrenceTrace } from './occurrenceRequest.js';
 import {
   EXCEPTION_TREND_BUCKET_MS,
   TELEMETRY_PLUGIN_ID,
@@ -566,14 +566,14 @@ const StackFrames = React.memo(function StackFrames({ stacktrace, sourceContext,
 
 function StackTracePanel({
   controller,
-  address,
+  trace,
   data,
   locale,
   nowMs,
   signal,
 }: Readonly<{
   controller: ExceptionOccurrencesControllerV1;
-  address: ExceptionOccurrenceAddressV1;
+  trace: ReturnType<typeof useOccurrenceTrace>;
   data: ExceptionDetailDataV1;
   locale: string;
   nowMs: number;
@@ -582,14 +582,15 @@ function StackTracePanel({
   const text = usePluginTranslation();
   const { active } = useTabPanelActivity();
   const { demand, demandStack, selected, state, stack } = controller;
-  const source = React.useMemo(() => ({
-    kind: 'environment' as const, serverId: address.serverId, environmentId: address.environmentId,
-  }), [address.serverId, address.environmentId]);
+  const demandTrace = trace.demand;
   React.useEffect(() => {
     if (!active) return;
     demand();
-    if (selected !== null) demandStack();
-  }, [active, demand, demandStack, selected]);
+    if (selected !== null) {
+      demandStack();
+      demandTrace();
+    }
+  }, [active, demand, demandStack, demandTrace, selected]);
 
   if (state.kind === 'disabled') return <ExceptionsOff />;
   if (state.kind === 'unavailable')
@@ -662,7 +663,7 @@ function StackTracePanel({
         )}
       </ItemGroup>
       <OccurrenceRequest
-        source={source}
+        read={trace}
         occurrence={selected}
         locale={locale}
         signal={signal}
@@ -751,6 +752,10 @@ function ExceptionDetailBody({
     [data.environmentId, fingerprint, serverId],
   );
   const controller = useExceptionOccurrences(address, signal);
+  const traceSource = React.useMemo(() => address === null ? null : ({
+    kind: 'environment' as const, serverId: address.serverId, environmentId: address.environmentId,
+  }), [address]);
+  const trace = useOccurrenceTrace(traceSource, controller.selected?.traceId ?? null, signal);
   const shared = fingerprint === undefined;
 
   const panels: Readonly<Record<string, React.ReactNode>> = {
@@ -769,7 +774,7 @@ function ExceptionDetailBody({
       ) : (
         <StackTracePanel
           controller={controller}
-          address={address}
+          trace={trace}
           data={data}
           locale={locale}
           nowMs={nowMs}

@@ -259,7 +259,7 @@ export function useExceptionOccurrences(
     setStacks(stacksRef.current);
     void (async () => {
       const execution = await executeStack(
-        { ...address, page: { limit: 1 }, occurrenceId },
+        { ...address, page: { limit: 1 }, occurrenceId, detailOnly: true },
         { signal },
       );
       if (signal.aborted) return;

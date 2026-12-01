@@ -98,12 +98,18 @@ describe('native exception Actions on the collector', () => {
     const fixture = createCaptureSqliteFixture();
     for (const migration of captureMigrations) await migration.up(fixture.db);
     let holdOccurrences: Promise<void> | undefined;
+    let holdBuckets: Promise<void> | undefined;
     let trendStarted = false;
+    let distinctStarted = false;
     const db: DaemonDatabase = {
       ...fixture.db,
       async query<T extends DaemonDatabaseRow>(statement: string, params?: readonly DaemonDatabaseValue[]) {
         if (statement.includes('requestFacts AS')) await holdOccurrences;
-        if (statement.includes('GROUP BY bucket')) trendStarted = true;
+        if (statement.includes('GROUP BY bucket')) {
+          trendStarted = true;
+          await holdBuckets;
+        }
+        if (statement.includes('COUNT(DISTINCT traceId)')) distinctStarted = true;
         return fixture.db.query<T>(statement, params);
       },
     };
@@ -173,6 +179,11 @@ describe('native exception Actions on the collector', () => {
       expect(await read({ occurrenceId: 'exception:a' })).toMatchObject({
         items: [{ id: 'exception:b' }], stacktrace: expect.stringContaining('at total'), sourceContext: null,
       });
+      const beforeStack = fixture.statements.length;
+      expect(await read({ occurrenceId: 'exception:b', detailOnly: true })).toMatchObject({
+        items: [], stacktrace: expect.stringContaining('at total'), sourceContext: '3 before();\n4 throw error;\n5 after();',
+      });
+      expect(fixture.statements.length - beforeStack).toBe(1);
       expect(await read()).not.toHaveProperty('sourceContext');
       expect(await read({ occurrenceId: 'not-retained' })).toMatchObject({ sourceContext: null, stacktrace: null });
       expect.soft(await read({ occurrenceId: 'exception:b', fingerprint: 'another-group' }))
@@ -183,10 +194,12 @@ describe('native exception Actions on the collector', () => {
       expect.soft(await readCaptureDetail()).toMatchObject({ ok: true, detail: null });
       // J2 detail: the 7-day trend and Requests affected come from the same retained occurrences.
       let releaseOccurrences!: () => void;
+      let releaseBuckets!: () => void;
       holdOccurrences = new Promise<void>(resolve => { releaseOccurrences = resolve; });
+      holdBuckets = new Promise<void>(resolve => { releaseBuckets = resolve; });
       const trend = read({ window: { since: 0, until: 3000, bucketMs: 1000 } });
-      try { await vi.waitFor(() => expect(trendStarted).toBe(true), { timeout: 200 }); }
-      finally { releaseOccurrences(); await trend; }
+      try { await vi.waitFor(() => expect([trendStarted, distinctStarted]).toEqual([true, true]), { timeout: 200 }); }
+      finally { releaseBuckets(); releaseOccurrences(); await trend; }
       expect(await trend).toMatchObject({
         status: 'ok',
         trend: [
@@ -271,7 +284,7 @@ describe('native exception Actions on the collector', () => {
         code: 'deployment_access_denied',
       });
       expect(published).toHaveLength(2);
-      expect(admissions).toBe(14);
+      expect(admissions).toBe(15);
 
       refuse = false;
       // Retention removes group rows and detail bodies in separate chunks.
