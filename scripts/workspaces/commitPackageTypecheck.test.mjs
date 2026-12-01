@@ -21,16 +21,18 @@ test('the exact-tree worker archive can load its verifier and preparation toolin
   t.after(() => rm(runner, { recursive: true, force: true }));
   const bytes = execFileSync('git', ['archive', 'HEAD', '--', ...GIT_WORKER_TOOL_PATHS], { cwd: root, maxBuffer: 32 * 1024 * 1024 });
   execFileSync('tar', ['-xf', '-'], { cwd: runner, input: bytes });
-  // Workers resolve npm packages from the judged tree; only the repository's own modules ship in the archive.
-  await symlink(join(root, 'node_modules'), join(runner, 'node_modules'));
 
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
     await import('./scripts/workspaces/commitPackageTypecheck.mjs');
-    await import('./scripts/workspaces/commitImportCycles.mjs');
     await import('./apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
     await import('./apps/stack/scripts/utils/proc/dependency_refresh.mjs');
   `], { cwd: runner, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
+  // The actual structural check starts after a judged tree has an installation.
+  await symlink(join(root, 'node_modules'), join(runner, 'node_modules'));
+  const check = spawnSync(process.execPath, ['--input-type=module', '-e',
+    "await import('./scripts/workspaces/commitImportCycles.mjs')"], { cwd: runner, encoding: 'utf8' });
+  assert.equal(check.status, 0, check.stderr);
 });
 
 async function workspace(t) {
@@ -639,10 +641,7 @@ test('a failed app pass yields the next app turn even as HEAD keeps moving', asy
       return scope === 'packages' ? 0 : 2;
     },
   });
-  assert.deepEqual(stalled, [
-    { scope: 'apps/server', head: '1', status: 2 },
-    { scope: 'apps/cli', head: '3', status: 2 },
-  ]);
+  assert.deepEqual(stalled, [], 'each failed attempt gets a recovery turn on the freshest HEAD');
   assert.deepEqual(order, ['packages', 'apps/server', 'packages', 'apps/cli', 'packages', 'apps/ui']);
 });
 

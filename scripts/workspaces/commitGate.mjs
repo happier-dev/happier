@@ -12,13 +12,14 @@ import { commitExtensionBoundaries } from './commitExtensionBoundaries.mjs';
 import { commitImportCycles } from './commitImportCycles.mjs';
 import { defaultCommitTreeLedger } from './commitTreeEntryLoads.mjs';
 import { withCommitLock } from './commitWriterLock.mjs';
+import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { allocateRegisteredScratch } from '../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
 import { removeHappierTempDirAsync } from '../../packages/cli-common/tempDirOwnership.mjs';
 import { assertCommitGateDisk, commitGateScratchRoot } from './commitGateScratch.mjs';
 export { commitGateLockPath, withCommitLock } from './commitWriterLock.mjs';
 
 
-export const COMMIT_GATE_EXIT = Object.freeze({ refused: 10, incomplete: 11, unavailable: 75 });
+export { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 
 class CommitGateUnavailable extends Error {
   constructor(check, cause) {
