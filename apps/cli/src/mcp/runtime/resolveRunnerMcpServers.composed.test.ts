@@ -44,7 +44,7 @@ import { readClaudeMcpConfigServers } from '../../../../../packages/plugins/clau
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { requireSessionHolderExecutablePath } from '@/subprocess/supervision/sessionHolder';
 import { resolveAgentSessionMcpLaunchConfigs } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
-import { buildCodexAppServerConfigOverrides, codexConfigOverridesToThreadConfig } from '@happier-dev/plugins-codex/agent/runtime/appServer/config/overrides';
+import { buildCodexAppServerConfigOverrides } from '@happier-dev/plugins-codex/agent/runtime/appServer/config/overrides';
 
 const packageDownloadNetwork = vi.hoisted(() => ({ origin: '', requests: [] as string[] }));
 
@@ -405,8 +405,7 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       }
       const sdkServers = await resolveAgentSessionMcpLaunchConfigs(admitted.mcpServers, {});
       expect(Object.keys(sdkServers ?? {})).toEqual(['requester_tools']);
-      const { mcpOverrides } = buildCodexAppServerConfigOverrides(sdkServers ?? {}, { mcpToolPolicy: admitted.mcpToolPolicy });
-      const threadConfig = codexConfigOverridesToThreadConfig(mcpOverrides);
+      const { mcpConfig: threadConfig } = buildCodexAppServerConfigOverrides(sdkServers ?? {}, { mcpToolPolicy: admitted.mcpToolPolicy });
       expect(threadConfig['mcp_servers.happier__requester_tools.enabled']).toBe(true);
       const configFileKey = 'HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE';
       const launchEnv = threadConfig['mcp_servers.happier__requester_tools.env'];
@@ -1259,6 +1258,7 @@ describe('resolveRunnerMcpServers catalog admission', () => {
 
   it('keeps built-in tools callable with an unobserved optional catalog and no Account preferences', async () => {
     vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+    const startupLog = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
     const events: unknown[] = [];
     const result = await resolveRunnerMcpServers({ session: { ...session(), getWorkDepth: () => 0,
       getMetadataSnapshot: () => createTestMetadata({}),
@@ -1279,6 +1279,12 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['action_execute', 'action_spec_get']));
       const reply = await client.callTool({ name: 'action_spec_get', arguments: { id: 'session.title.set' } });
       expect(reply, JSON.stringify(reply)).toMatchObject({ isError: false });
+      const bridgePhases = startupLog.mock.calls.flatMap(([message, fields]) => message === '[mcp] Startup phase'
+        && fields && typeof fields === 'object' && 'phase' in fields && typeof fields.phase === 'string'
+        && fields.phase.startsWith('builtin_bridge') ? [fields] : []);
+      expect(bridgePhases).toEqual([
+        'builtin_bridge_module_load', 'builtin_bridge_tool_inventory', 'builtin_bridge_endpoint_registration', 'builtin_bridge',
+      ].map(phase => expect.objectContaining({ phase, sessionId: 'session-1', durationMs: expect.any(Number), elapsedMs: expect.any(Number) })));
     } finally { await connection?.close(); await httpClient.close(); await result.happierMcpServer.stop(); }
   });
 

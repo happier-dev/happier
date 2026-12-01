@@ -128,8 +128,11 @@ export type HappyMcpSessionClient = {
     getStoredContentEncryptionContext?: SessionClientPort['getStoredContentEncryptionContext'];
 };
 
+export type HappyMcpServerStartupPhase = 'tool_inventory' | 'endpoint_registration';
+
 type HappySessionToolRuntimeOptions = Readonly<{
     happierToolsEnabled?: boolean;
+    onStartupPhase?: (phase: HappyMcpServerStartupPhase, startedAt: number) => void;
     localTransport?: SessionMcpLocalTransportOptions;
     sessionToolsBridge?: SessionMcpCustomToolsBridge;
     mcpToolCallIdMetaKey?: string;
@@ -300,6 +303,7 @@ export async function startHappyServer(
     // ordinary Session bridges are prepared before the first native open.
     const ownerSignal = client.getRuntimeLifetimeSignal?.();
     const bridgeSignal = ownerSignal ? AbortSignal.any([bridgeLifetime.signal, ownerSignal]) : bridgeLifetime.signal;
+    const inventoryStartedAt = performance.now();
     const actionSettingsProvider = opts?.actionsSettingsProvider ?? createMcpActionSettingsProvider({
         accountSettings: opts?.accountSettings ?? null,
         getAccountSettings: opts?.getAccountSettings ?? null,
@@ -346,6 +350,7 @@ export async function startHappyServer(
     const happierToolsEnabled = opts?.happierToolsEnabled ?? isSessionHappierToolsEnabled(client.getMetadataSnapshot?.());
     const toolNamesSnapshot = happierToolsEnabled ? listHappierMcpToolNames(toolsSnapshot.map((tool) => tool.name)) : [];
     const supportedSessionReadActions = listAdmittedSessionRunReadActionIds(toolsSnapshot);
+    opts?.onStartupPhase?.('tool_inventory', inventoryStartedAt);
     const keepAliveIntervalMs = configuration.mcpSseKeepAliveIntervalMs;
     // This Session is served by its host's one Session MCP endpoint (the Unix socket where supported,
     // else the Windows 127.0.0.1 endpoint), which dispatches here only connections it resolved to this
@@ -667,6 +672,7 @@ export async function startHappyServer(
     const onOwnerAbort = () => { void stop(); };
     let registration: SessionMcpEndpointRegistration | undefined;
     let baseUrl: URL;
+    const registrationStartedAt = performance.now();
     try {
         registration = await registerSessionMcpEndpointSession(opts?.localTransport, { holderScope, handleRequest, handleUpgrade });
         if (registration.localContext) unregisterHeldRelays = registerSessionMcpRelayAcceptor(holderScope,
@@ -675,6 +681,7 @@ export async function startHappyServer(
         baseUrl = new URL(registration.url!);
         bridgeSignal.addEventListener('abort', onOwnerAbort, { once: true });
         bridgeSignal.throwIfAborted();
+        opts?.onStartupPhase?.('endpoint_registration', registrationStartedAt);
     } catch (error) {
         await stop();
         throw error;

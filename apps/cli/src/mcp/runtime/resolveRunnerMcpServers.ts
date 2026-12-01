@@ -298,16 +298,20 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
   try {
   const startedAt = performance.now();
   let phaseStartedAt = startedAt;
-  const recordStartupPhase = (phase: string, details?: Readonly<{
+  const logStartupPhase = (phase: string, details: Readonly<{
     selectedServers?: readonly Readonly<{ serverId: string; wireName: string }>[];
     materializedServers?: readonly Readonly<{ serverId?: string; wireName: string }>[];
     refusalCode?: string;
     requestId?: string;
-  }>, operationStartedAt = phaseStartedAt) => {
+  }> | undefined, operationStartedAt: number) => {
     const now = performance.now();
     logger.infoFile('[mcp] Startup phase', { sessionId: params.session.sessionId, phase,
       durationMs: Math.round(now - operationStartedAt), elapsedMs: Math.round(now - startedAt), ...details });
-    phaseStartedAt = now;
+    return now;
+  };
+  const recordStartupPhase = (phase: string, details?: Parameters<typeof logStartupPhase>[1],
+    operationStartedAt = phaseStartedAt) => {
+    phaseStartedAt = logStartupPhase(phase, details, operationStartedAt);
   };
   recordStartupPhase('entered');
   const env = params.env ?? sessionProcessEnvironment();
@@ -673,6 +677,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
       ? { pluginRuntimeRegistryLease: params.pluginRuntimeRegistryLease }
       : {}),
     requiredDirectActionIds: run ? SESSION_RUN_PROMPT_READ_ACTION_IDS_V1 : undefined,
+    onStartupPhase: (phase, startedAt) => { logStartupPhase(`builtin_bridge_${phase}`, undefined, startedAt); },
   });
   // The bridge reads the Action tool inventory. The plugin port attaches the
   // already-selected MCP servers. Join both before auth, publication or cleanup.

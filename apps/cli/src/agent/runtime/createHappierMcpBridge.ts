@@ -1,5 +1,5 @@
 import { isSessionHappierToolsEnabled } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1'
-import type { HappyMcpSessionClient } from '@/mcp/startHappyServer'
+import type { HappyMcpSessionClient, HappyMcpServerStartupPhase } from '@/mcp/startHappyServer'
 import { resolveAgentSessionHolderExecutablePath } from '@/subprocess/supervision/sessionHolder'
 import { readSessionTargetPlacement, resolveSessionAgentMcpContextFile } from '@/subprocess/supervision/sessionTargetRelay'
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope'
@@ -45,26 +45,29 @@ export function resolveHappierMcpServerConfig(
     ...(relayEnvironment ? { env: relayEnvironment } : {}) }
 }
 
+type HappierMcpBridgeOptions = {
+  localTransport?: SessionMcpLocalTransportOptions
+  managedHappierBinaryPath?: string
+  sessionMetadata?: unknown
+  sessionToolsBridge?: SessionMcpCustomToolsBridge
+  commandMode?: 'direct-script' | 'current-process'
+  mcpToolCallIdMetaKey?: string
+  sessionCredentials?: StoredCredentials | null
+  credentials?: StoredCredentials | null
+  isCredentialCurrent?: () => boolean | Promise<boolean>
+  authorityScope?: 'account' | 'session'
+  sessionList?: ActionExecutorDeps['sessionList']
+  accountSettings?: AccountSettings | null
+  getAccountSettings?: (() => AccountSettings | null) | null
+  actionsSettingsProvider?: RuntimeActionSettingsProvider
+  requiredDirectActionIds?: readonly ActionId[]
+  pluginRuntimeRegistryLease?: PluginRuntimeRegistryLease
+  onStartupPhase?: (phase: 'module_load' | HappyMcpServerStartupPhase, startedAt: number) => void
+}
+
 export async function createHappierMcpBridge(
   session: HappyMcpSessionClient,
-  opts: {
-    localTransport?: SessionMcpLocalTransportOptions
-    managedHappierBinaryPath?: string
-    sessionMetadata?: unknown
-    sessionToolsBridge?: SessionMcpCustomToolsBridge
-    commandMode?: 'direct-script' | 'current-process'
-    mcpToolCallIdMetaKey?: string
-    sessionCredentials?: StoredCredentials | null
-    credentials?: StoredCredentials | null
-    isCredentialCurrent?: () => boolean | Promise<boolean>
-    authorityScope?: 'account' | 'session'
-    sessionList?: ActionExecutorDeps['sessionList']
-    accountSettings?: AccountSettings | null
-    getAccountSettings?: (() => AccountSettings | null) | null
-    actionsSettingsProvider?: RuntimeActionSettingsProvider
-    requiredDirectActionIds?: readonly ActionId[]
-    pluginRuntimeRegistryLease?: PluginRuntimeRegistryLease
-  } = {},
+  opts: HappierMcpBridgeOptions = {},
 ): Promise<{
   happierMcpServer: {
     url: string
@@ -81,24 +84,7 @@ export async function createHappierMcpBridge(
 
 export async function createHappierMcpBridgeWithOptions(
   session: HappyMcpSessionClient,
-  opts: {
-    localTransport?: SessionMcpLocalTransportOptions
-    managedHappierBinaryPath?: string
-    sessionMetadata?: unknown
-    sessionToolsBridge?: SessionMcpCustomToolsBridge
-    commandMode?: 'direct-script' | 'current-process'
-    mcpToolCallIdMetaKey?: string
-    sessionCredentials?: StoredCredentials | null
-    credentials?: StoredCredentials | null
-    isCredentialCurrent?: () => boolean | Promise<boolean>
-    authorityScope?: 'account' | 'session'
-    sessionList?: ActionExecutorDeps['sessionList']
-    accountSettings?: AccountSettings | null
-    getAccountSettings?: (() => AccountSettings | null) | null
-    actionsSettingsProvider?: RuntimeActionSettingsProvider
-    requiredDirectActionIds?: readonly ActionId[]
-    pluginRuntimeRegistryLease?: PluginRuntimeRegistryLease
-  } = {},
+  opts: HappierMcpBridgeOptions = {},
 ): Promise<{
   happierMcpServer: {
     url: string
@@ -115,9 +101,13 @@ export async function createHappierMcpBridgeWithOptions(
     return { happierMcpServer: { url: '', supportedSessionReadActions: [],
       readToolNames: async () => [], stop: async () => {} }, mcpServers: {} }
   }
-  const { startHappyServer } = await import('@/mcp/startHappyServer')
+  const moduleLoadStartedAt = performance.now()
+  const { startHappyServer } = await import('@/mcp/startHappyServer').finally(() => {
+    opts.onStartupPhase?.('module_load', moduleLoadStartedAt)
+  })
   const happierMcpServer = await startHappyServer(session, {
     happierToolsEnabled,
+    onStartupPhase: opts.onStartupPhase,
     ...(opts.sessionToolsBridge ? { sessionToolsBridge: opts.sessionToolsBridge } : {}),
     ...(opts.localTransport ? { localTransport: opts.localTransport }
       : supportsSessionMcpLocalTransport() && process.getuid ? { localTransport: { agentUid: process.getuid() } } : {}),
