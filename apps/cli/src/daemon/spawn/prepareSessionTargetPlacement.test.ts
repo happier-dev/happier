@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { execFile as execFileCallback, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
@@ -14,6 +14,7 @@ import { createScmBackendRegistry } from '@/scm/registry';
 import type { ManagedSessionTargetRequest } from '@/machines/managed/acquire';
 import { connectSessionTarget } from '@/subprocess/supervision/sessionTargetRelay';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol';
+import { createDeferred } from '@/testkit/async/deferred';
 
 import { createSessionHolderSocketPath } from '@/subprocess/supervision/sessionHolder';
 import { resolveSessionTargetWorkspaceTransfer } from '@/daemon/sessions/sessionTargetWorkspaces';
@@ -679,7 +680,63 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
         expect(existsSync(join(other, '.local', 'bin', 'fake-agent'))).toBe(false);
     }, 60_000);
 
-    it.each(['linux', 'darwin'] as const)('stages a %s Agent release through its catalog and verifies all streamed files in the target', async os => {
+    it('visits only declared credential paths and delivers exactly their regular files', async () => {
+        const { target } = await localGuest();
+        const home = await agentHome();
+        await Promise.all(Array.from({ length: 64 }, async (_, index) => {
+            const directory = join(home, 'history', String(index));
+            await mkdir(directory, { recursive: true });
+            await writeFile(join(directory, 'turn.json'), '{}');
+        }));
+        await writeFile(join(home, 'CASE.json'), 'case-distinct file');
+        const outside = join(dirname(home), 'outside');
+        await mkdir(outside);
+        await writeFile(join(outside, 'token.json'), 'must stay on the host');
+        await symlink(outside, join(home, 'linked'), 'dir');
+        await symlink(join(outside, 'token.json'), join(home, 'accounts', 'linked.json'), 'file');
+        await symlink(join(outside, 'token.json'), join(home, 'linked.json'), 'file');
+
+        const fs = await import('node:fs/promises');
+        const reads = vi.spyOn(fs, 'readdir');
+        const stats = vi.spyOn(fs, 'stat');
+        const lstats = vi.spyOn(fs, 'lstat');
+        const end = sessionEnd();
+        try {
+            const launch = await deliverSessionTargetLaunch({ target, sessionKey: 'declared-credentials',
+                onSessionEnd: end.onSessionEnd, runnerEnvironment: {}, materializedRoot: home, requestAuthMaterializedRoot: null,
+                agent: leasedAgent('codex', ['auth.json', 'accounts', 'accounts/a1/token.json', 'linked/token.json',
+                    'linked.json', 'missing', 'case.json', '../outside/token.json', './config.toml', join(home, 'hooks.json')]),
+                agentCommand: null, workspace: { hostRoot: '/h', targetRoot: '/t' } });
+            const delivered = join(launch.runtimeHome!, 'agent-home');
+            expect((await readdir(delivered)).sort()).toEqual(['accounts', 'auth.json']);
+            expect(await readdir(join(delivered, 'accounts'))).toEqual(['a1']);
+            expect(await readdir(join(delivered, 'accounts', 'a1'))).toEqual(['token.json']);
+            await expect(readFile(join(delivered, 'auth.json'), 'utf8')).resolves.toBe('fixture-credential');
+            await expect(readFile(join(delivered, 'accounts', 'a1', 'token.json'), 'utf8')).resolves.toBe('fixture-account');
+
+            const homePaths = (calls: readonly (readonly unknown[])[]) => calls.map(([path]) => String(path))
+                .filter(path => path === home || path.startsWith(`${home}/`)).map(path => path.slice(home.length + 1));
+            expect({
+                directoryReads: homePaths(reads.mock.calls).sort(),
+                pathProbes: [...homePaths(stats.mock.calls), ...homePaths(lstats.mock.calls)].sort(),
+            }).toEqual({
+                directoryReads: ['', 'accounts', 'accounts/a1'],
+                pathProbes: [],
+            });
+        } finally {
+            reads.mockRestore();
+            stats.mockRestore();
+            lstats.mockRestore();
+            await end.end();
+        }
+    });
+
+    it.each([
+        { os: 'linux', failure: null },
+        { os: 'darwin', failure: null },
+        { os: 'linux', failure: 'workspace' },
+        { os: 'linux', failure: 'release' },
+    ] as const)('overlaps Copy once with a staged $os release and settles both branches ($failure failure)', async ({ os, failure }) => {
         const { guest, target, channels } = await localGuest();
         const { mkdir: mkdirAsync, readFile: readFileAsync, writeFile: writeFileAsync } = await import('node:fs/promises');
         // The target runs the other CPU architecture than this Machine (arm64 container on an x64 host, or the reverse).
@@ -700,11 +757,30 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
                     { archivePath: 'resources/helper', destinationPath: 'resources/helper' }]])) } } };
         // Only GitHub (release listing, asset download) is the boundary; selection, staging, promotion are the installer's own.
         const downloads: string[] = [];
+        const downloadStarted = createDeferred<string>();
+        const transferStarted = createDeferred();
+        const downloadGate = createDeferred();
+        const workspaceGate = createDeferred();
+        const primaryFailure = Object.assign(new Error('preparation failed'), { code: 'workspace_source_operation_unavailable' });
+        let workspaceSignal: AbortSignal | undefined;
+        let downloadSignal: AbortSignal | undefined;
+        async function waitForPreparation(gate: typeof workspaceGate, signal?: AbortSignal) {
+            const abort = () => gate.reject(signal?.reason);
+            signal?.throwIfAborted();
+            signal?.addEventListener('abort', abort, { once: true });
+            try { await gate.promise; } finally { signal?.removeEventListener('abort', abort); }
+        }
         const agentCliInstall = { env: { ...process.env, HAPPIER_MANAGED_TOOLS_ROOT: tools },
             deps: {
                 fetchGitHubReleaseByTag: async () => ({ assets: ['aarch64', 'x86_64'].map(arch => ({ name: `fakerel-${arch}-${os === 'darwin' ? 'apple-darwin' : 'unknown-linux-musl'}.tar.gz`,
                     browser_download_url: `https://example.test/${arch}`, digest: `sha256:${'c'.repeat(64)}` })) }),
-                downloadGitHubReleaseAsset: async (params: { url: string; destinationPath: string }) => { downloads.push(params.url); await writeFileAsync(params.destinationPath, 'archive'); },
+                downloadGitHubReleaseAsset: async (params: { url: string; destinationPath: string; signal?: AbortSignal }) => {
+                    downloads.push(params.url);
+                    await writeFileAsync(params.destinationPath, 'archive');
+                    downloadSignal = params.signal;
+                    downloadStarted.resolve(params.destinationPath);
+                    await waitForPreparation(downloadGate, params.signal);
+                },
                 extractGitHubReleaseAsset: async (params: { outputDir?: string; archiveEntries?: ReadonlyArray<{ destinationPath: string }> }) => {
                     const arch = downloads.at(-1)!.endsWith('aarch64') ? 'arm64' : 'x64';
                     for (const entry of params.archiveEntries ?? []) {
@@ -716,7 +792,51 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
         const base = { target: { ...target, platform: { ...target.platform, os, arch: foreign } }, runnerEnvironment: {}, materializedRoot: null,
             agent: leasedAgent('fakerel', [], runtimeSpec), requestAuthMaterializedRoot: null, agentCommand: hostCli,
             workspace: { hostRoot: '/h', targetRoot: '/t' }, onSessionEnd: () => undefined, agentCliInstall };
-        const launch = await deliverSessionTargetLaunch({ ...base, sessionKey: 'spawn-20' });
+        const source = { serverId: 'home', workspaceId: 'source', machineId: 'source-host', rootPath: '/host/source' };
+        const pending = deliverSessionTargetLaunch({ ...base, sessionKey: 'spawn-20',
+            target: { ...base.target, openChannel: argv => {
+                transferStarted.resolve();
+                return target.openChannel(argv);
+            } },
+            projectFiles: {
+                selection: { kind: 'copy_once' }, activeServerDir: '/unused', projectFilesSourceWorkspace: source,
+                prepareSource: async ({ targetRootPath, signal }) => {
+                    workspaceSignal = signal;
+                    await waitForPreparation(workspaceGate, signal);
+                    return { targetRootPath, baseline: null };
+                },
+            },
+        });
+        const settled = pending.catch(() => undefined);
+        let archive: string;
+        try {
+            archive = await Promise.race([downloadStarted.promise, pending.then(() => { throw new Error('Expected a cold download'); })]);
+            expect(workspaceSignal).toBeDefined();
+            expect(downloadSignal).toBe(workspaceSignal);
+
+            if (failure === 'workspace') {
+                workspaceGate.reject(primaryFailure);
+                await expect(pending).rejects.toBe(primaryFailure);
+                expect(downloadSignal?.reason).toBe(primaryFailure);
+            } else if (failure === 'release') {
+                downloadGate.reject(primaryFailure);
+                await expect(pending).rejects.toMatchObject({ code: 'agent_cli_target_unavailable' });
+                expect(workspaceSignal?.reason).toMatchObject({ code: 'agent_cli_target_unavailable' });
+            }
+            if (failure) {
+                await expect(stat(dirname(archive))).rejects.toMatchObject({ code: 'ENOENT' });
+                expect(channels).toHaveLength(0);
+                return;
+            }
+            downloadGate.resolve();
+            await Promise.race([transferStarted.promise, pending.then(() => { throw new Error('Expected a cold transfer'); })]);
+        } finally {
+            downloadGate.resolve();
+            workspaceGate.resolve();
+            await settled;
+        }
+        const launch = await pending;
+        expect(launch.workspace?.hostRoot).toBe(source.rootPath);
         const placedCli = launch.executables[hostCli]!;
         expect(placedCli).toMatch(new RegExp(`^${join(guest, '.happier', 'agent-cli')}/[0-9a-f]{64}/bin/fakerel$`));
         // The target-architecture release, not this Machine's: one download, staged apart from this Machine's managed CLI.

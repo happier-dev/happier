@@ -144,14 +144,32 @@ function isWithin(root: string, path: string): string | null {
     return rest === '' || (rest !== '..' && !rest.startsWith(`..${sep}`) && !isAbsolute(rest)) ? rest : null;
 }
 
-async function listFiles(root: string, prefix = ''): Promise<string[]> {
-    const files: string[] = [];
-    for (const entry of await readdir(join(root, prefix), { withFileTypes: true })) {
-        const path = prefix ? join(prefix, entry.name) : entry.name;
-        if (entry.isDirectory()) files.push(...await listFiles(root, path));
-        else if (entry.isFile()) files.push(path);
-        // Links and special files are not part of an Agent home a target can use; never followed.
+async function listDeclaredCredentialFiles(root: string, secretEntries: readonly string[]): Promise<string[]> {
+    const declared = new Set(secretEntries);
+    const ancestors = new Set<string>();
+    for (const entry of declared) {
+        const segments = entry.split('/');
+        if (segments.some(segment => !segment || segment === '.' || segment === '..' || (sep !== '/' && segment.includes(sep)))) continue;
+        let parent = '';
+        for (const segment of segments.slice(0, -1)) {
+            parent = parent ? `${parent}/${segment}` : segment;
+            ancestors.add(parent);
+        }
     }
+
+    const files: string[] = [];
+    async function visit(prefix: string, included: boolean): Promise<void> {
+        // Match actual directory-entry names so case and filesystem aliases cannot select other files.
+        for (const entry of await readdir(join(root, prefix), { withFileTypes: true })) {
+            const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+            const selected = included || declared.has(path);
+            if (!selected && !ancestors.has(path)) continue;
+            if (entry.isDirectory()) await visit(path, selected);
+            else if (selected && entry.isFile()) files.push(path);
+            // Links and special files are not part of an Agent home a target can use; never followed.
+        }
+    }
+    await visit('', false);
     return files;
 }
 
@@ -404,33 +422,35 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
     const targetLifetime = input.target.lifetime ?? signal;
     const command = input.agentCommand;
     const executables: Record<string, string> = {};
-    const resolveRelease = async () => {
-        if (!command) return null;
+    const prepareRelease = async (operationSignal: AbortSignal) => {
+        if (!command) return;
+        operationSignal.throwIfAborted();
         const { platform } = input.target;
         const executable = await readExecutablePlatform(command).catch(() => null);
-        return executable && executable !== 'script' && executable.os === platform.os && executable.arch === platform.arch
+        operationSignal.throwIfAborted();
+        const release = executable && executable !== 'script' && executable.os === platform.os && executable.arch === platform.arch
             ? { root: dirname(command), files: [basename(command)], command: basename(command) }
             : await measureSessionLaunchPhase('guest_agent_cli_stage', correlation, () =>
-                stageAgentCliReleaseForTarget({ platform, runtime, install: input.agentCliInstall, signal }));
-    };
-    const transferRelease = (release: AgentCliRelease, operationSignal: AbortSignal) =>
-        measureSessionLaunchPhase('guest_agent_cli_transfer', correlation, () =>
+                stageAgentCliReleaseForTarget({ platform, runtime, install: input.agentCliInstall, signal: operationSignal }));
+        if (!release) return;
+        return await measureSessionLaunchPhase('guest_agent_cli_transfer', correlation, () =>
             placeAgentCliRelease({ target: input.target, sessionKey: input.sessionKey, release,
                 run: command => run(command, operationSignal), signal: operationSignal, targetSignal: targetLifetime }));
+    };
 
     let workspace: NonNullable<SessionTargetLaunch['workspace']>;
     let executablePath: string | undefined;
-    const overlapRelease = input.projectFiles ? await resolveRelease() : null;
-    if (overlapRelease) {
+    if (input.projectFiles && command) {
         const stop = new AbortController();
         const preparationSignal = AbortSignal.any([signal, stop.signal]);
         const work = [
             prepareSessionTargetWorkspace(input, preparationSignal),
-            transferRelease(overlapRelease, preparationSignal),
+            prepareRelease(preparationSignal),
         ] as const;
         try {
             [workspace, executablePath] = await Promise.all(work);
         } catch (error) {
+            // Keep the first rejection, then let both owners finish cancellation and cleanup.
             stop.abort(error);
             await Promise.allSettled(work);
             throw error;
@@ -452,11 +472,7 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
     let credentialFiles: string[] = [];
     if (input.materializedRoot) {
         const root = input.materializedRoot;
-        const declared = credentialEntries ?? [];
-        credentialFiles = (await listFiles(root)).filter(file => {
-            const path = file.split(sep).join('/');
-            return declared.some(entry => path === entry || path.startsWith(`${entry}/`));
-        });
+        credentialFiles = await listDeclaredCredentialFiles(root, credentialEntries ?? []);
         for (const [name, value] of Object.entries(input.runnerEnvironment)) {
             const rest = isAbsolute(value) ? isWithin(root, value) : null;
             if (rest !== null) env[name] = rest ? posix.join(agentHome, ...rest.split(sep)) : agentHome;
@@ -475,7 +491,7 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
             try {
                 const archive = Readable.from(createTar(
                     { cwd: root, follow: false, portable: true, strict: true },
-                    credentialFiles.map(file => file.split(sep).join('/')),
+                    credentialFiles,
                 ));
                 const [reply] = await Promise.all([readStreamText(channel), pipeline(archive, channel, { signal })]);
                 if (reply !== 'delivered\n') {
@@ -504,8 +520,7 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
     for (const key of providerEnvironmentKeys ?? []) installEnvironment[key] = input.runnerEnvironment[key];
 
     if (!input.projectFiles) {
-        const release = await resolveRelease();
-        if (release) executablePath = await transferRelease(release, signal);
+        executablePath = await prepareRelease(signal);
     }
     if (command && executablePath) executables[command] = executablePath;
     else if (command) {
