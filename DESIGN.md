@@ -827,7 +827,8 @@ live in the page-presentation owners in code.
     columns, the Settings column's disclosed pages, the Sessions list's reporting rows) by
     `resolveHappierCollectionTreeChildIndentPx`. A section label (Sessions, Library, Shared with you,
     Built-in) does not indent its rows; a folder (a Project group, a subfolder) indents its children one
-    step, so each child's glyph stands under the folder's name (owner, 2026-12-01).
+    12 px step per level, short of the folder's name: it only signals the level and saves the column's
+    width (owner, 2026-12-01, as Linear and a little less). A column glyph stands 8 px from its label.
   - **One set of column lines.** Every element in a column stands on the same vertical lines: the text
     edge (title, group labels, each row's glyph box, a bot face's edge, the title strip's first glyph),
     the row text edge one glyph column in (row titles, a group label's name after its mark), the gutter

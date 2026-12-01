@@ -254,7 +254,7 @@ describe('ConnectedServicesRailView (lab csvc C1 rail)', () => {
     it('keeps the service mark at rest and swaps it for the disclosure on hover; accounts carry the mark one step in', async () => {
         const screen = await render();
         const { Item } = await import('@/components/ui/lists/Item');
-        const { HAPPIER_COLLECTION_LIST_METRICS, resolveHappierCollectionListRowPadding } = await import('@happier-dev/plugin-ui/presentation');
+        const { resolveHappierCollectionListRowPadding, resolveHappierCollectionTreeChildIndentPx } = await import('@happier-dev/plugin-ui/presentation');
         const items = screen.findAllByType(Item);
         const service = items.find(node => node.props.testID === `connected-services-rail:service:${CLAUDE_KEY}`)!;
         // No persistent caret: the mark leads; hover (and keyboard focus) shows the disclosure in its place.
@@ -262,9 +262,9 @@ describe('ConnectedServicesRailView (lab csvc C1 rail)', () => {
         expect(service.props.leftElement).toBeTruthy();
         expect(service.props.leftElementWhenHovered).toBeTruthy();
         expect(service.props.leftElement).not.toBe(service.props.leftElementWhenHovered);
-        // An account starts where its service's mark ends: the mark's box and gap, and draws the mark itself.
+        // An account stands one tree step in from its service, and draws the mark itself.
         const accountRow = items.find(node => node.props.testID === `connected-services-rail:account:${CLAUDE_KEY}:work`)!;
-        const nested = resolveHappierCollectionListRowPadding(HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox + HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap);
+        const nested = resolveHappierCollectionListRowPadding(resolveHappierCollectionTreeChildIndentPx());
         expect(accountRow.props.style).toMatchObject({ paddingLeft: nested.paddingLeft });
         expect(accountRow.props.icon).toBeTruthy();
     });

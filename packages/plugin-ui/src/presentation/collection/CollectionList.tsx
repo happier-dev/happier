@@ -290,7 +290,17 @@ export const HAPPIER_COLLECTION_LIST_METRICS = Object.freeze({
   }),
   /** The glyph column; on the phone it is the page row's (22 + 14), so a list glyph and a sheet glyph match. */
   rowGlyphBox: PHONE_COLUMN ? HAPPIER_PAGE_METRICS.rowLeadingColumnPx : 20,
-  rowGlyphGap: PHONE_COLUMN ? HAPPIER_PAGE_METRICS.rowLeadingGapPx : 10,
+  /**
+   * Glyph box → title: a 16 px glyph centred in the 20 px box then stands 8 px from its label (owner, 2026-12-01: the
+   * 13 px icon→label gap read loose), for rows, group labels and folder headers alike.
+   */
+  rowGlyphGap: PHONE_COLUMN ? HAPPIER_PAGE_METRICS.rowLeadingGapPx : 6,
+  /**
+   * One tree level's indent in a column (a folder's rows, a Settings child page, a report under its lead): a short step
+   * that only signals the level, well short of the parent's label, to save the column's width (owner, 2026-12-01, as
+   * Linear indents and a little less).
+   */
+  treeChildIndent: 12,
   /** The header's title row (title, count, the header action's 30px icon buttons). */
   titleRowHeight: COLUMN_TITLE_ROW_HEIGHT_PX,
   /** Between the title row's trailing icon buttons (Search, then "+" or "⋯"): one cluster at the row's end. */
@@ -390,14 +400,11 @@ export const COLLECTION_RAIL_MIN_WIDTH_PX = Math.ceil(
 );
 
 /**
- * How far a disclosed child row is indented: one step, so the child's own mark starts where its parent's mark
- * ends (the mark's box and its gap). The parent shows its disclosure in place of its mark on hover or focus, so
- * no caret column is reserved (owner 10-31).
+ * How far a disclosed child row is indented per level: the column's one tree step (`treeChildIndent`). The parent
+ * shows its disclosure in place of its mark on hover or focus, so no caret column is reserved (owner 10-31).
  */
 export function resolveHappierCollectionTreeChildIndentPx(): number {
-  const M = HAPPIER_COLLECTION_LIST_METRICS;
-  // Trees live in columns, where every row role draws its mark in the column's glyph box.
-  return M.rowGlyphBox + M.rowGlyphGap;
+  return HAPPIER_COLLECTION_LIST_METRICS.treeChildIndent;
 }
 
 /**
@@ -677,8 +684,8 @@ const groupLabelLeadStyle: HappierPortableStyle = { flexDirection: 'row', alignI
 /**
  * A group label's mark (a project's folder) and its gap to the label's text: the rows' glyph column on every
  * platform, so the label's text starts on the rows' title edge (PHONE-GEOMETRY-1110 on the phone; owner, 2026-12-01
- * on the desktop) and a folder's children, one tree step in, stand their glyphs under its name. The lead's own `gap`
- * is the first part of that gap.
+ * on the desktop). The lead's own `gap` is the first part of that gap; the mark's margin takes the rest (negative
+ * when the rows' gap is the smaller).
  */
 const GROUP_LABEL_MARK_PX = M.rowGlyphBox;
 const GROUP_LABEL_MARK_GAP_PX = M.rowGlyphGap;
