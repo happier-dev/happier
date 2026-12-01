@@ -5,7 +5,7 @@ import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/j
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol';
 import { PluginWebhookEndpointCheckCorrespondenceInputV1Schema, PluginWebhookEndpointCheckCorrespondenceResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1, serializeAutomationOccurrenceEvidenceEqualityV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { computeCanonicalDomainSeparatedDigest, PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import type { HostEventEnvelope } from '@happier-dev/plugin-sdk/events';
 import type {
@@ -1412,7 +1412,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(http.request).toHaveBeenCalledTimes(1);
   });
 
-  it.each([0, 1, 3])('reads Preview heads only after repository Events change (%i live Previews)', async liveCount => {
+  it.each([0, 1, 3])('reads Preview heads across repository polls and admits only moved open serving Previews (%i live Previews)', async liveCount => {
     const def = definition({ automationId: 'preview-heads', sourceSelectorId: sourceSelectorA,
       eventLocalId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle });
     const source = { ...def, deploymentPreview: { serverId: 'srv_preview', environmentId: 'preview-template' } };
@@ -1455,6 +1455,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     }) };
     let now = 2_000;
     let eventsChanged = false;
+    let headAdvanced = false;
     let previewReadUnavailable = false;
     const changedEtag = 'preview-head-moved';
     const http = { request: vi.fn(async ({ url, headers }: { url: string; headers?: Record<string, string> }) => {
@@ -1473,7 +1474,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ id: Number(id(i)),
         number: number(i), state: i === 2 ? 'closed' : 'open', author_association: 'MEMBER',
         user: { id: 99, login: 'octocat', type: 'User' },
-        head: { sha: i === 1 ? oldSha : headSha, ref: 'preview', repo: { id: 77, full_name: 'acme/widgets' } },
+        head: { sha: !headAdvanced || i === 1 ? oldSha : headSha, ref: 'preview', repo: { id: 77, full_name: 'acme/widgets' } },
         base: { ref: 'main', repo: { id: 77, full_name: 'acme/widgets' } } })) };
     }) };
     const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => now });
@@ -1485,11 +1486,10 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       await observer.runCycle(sourceAttemptContext(observer, context));
       now += 60_000;
     }
-    expect(paths()).toEqual(Array.from({ length: unchangedPolls }, () => '/repos/acme/widgets/events'));
-    expect(deploymentReads()).toEqual([]);
     expect(admissions).toHaveLength(0);
 
     eventsChanged = true;
+    headAdvanced = true;
     if (liveCount === 1) {
       previewReadUnavailable = true;
       await observer.runCycle(sourceAttemptContext(observer, context));
@@ -1505,6 +1505,191 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(deploymentReads().slice(priorDeploymentReads)).toEqual(['deployments.environments.list', ...live.map(() => 'deployments.receipts.get')]);
     expect(admissions).toHaveLength(liveCount ? 1 : 0);
     if (liveCount) expect(admissions[0]?.payload).toMatchObject({ pullRequest: { action: 'synchronize', headSha } });
+  });
+
+  it('reads Preview heads and emits preview-sync on HTTP 304 Not Modified without affecting non-preview watchers or advancing checkpoints on read failure', async () => {
+    const previewDef = {
+      ...definition({ automationId: 'preview-304', sourceSelectorId: sourceSelectorA,
+        eventLocalId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle }),
+      deploymentPreview: { serverId: 'srv_preview', environmentId: 'preview-template' },
+    };
+    const previewRow = checkpointRow({ automationId: previewDef.automationId,
+      sourceSelectorId: previewDef.sourceSelectorId, eventLocalId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle });
+    const oldSha = 'a'.repeat(40);
+    const sha2 = 'b'.repeat(40);
+    const sha3 = 'c'.repeat(40);
+    const repo = { kind: 'github', deployment: 'https://github.com', repository: 'acme/widgets' };
+    const occSha2 = computeCanonicalDomainSeparatedDigest(
+      'happier.github.preview-sync.v1',
+      ['77', '900', 'env-0', 'deploy-0', sha2],
+    );
+    const occSha3 = computeCanonicalDomainSeparatedDigest(
+      'happier.github.preview-sync.v1',
+      ['77', '900', 'env-0', 'deploy-0', sha3],
+    );
+
+    // 1. Preview watcher on HTTP 304 across multi-poll sequence:
+    //    Poll 1: failing preview read rejects without advancing checkpoint.
+    //    Poll 2: healthy read emits preview-sync(sha2) once and persists seenPreviewSyncIds: [occSha2].
+    //    Poll 3: deploy still in flight (+60s) -> 0 admit calls, normal poll delay (not 1s retry loop).
+    //    Poll 4: PR pushed to sha3 (+60s) while deploy of sha2 still not serving -> emits preview-sync(sha3), prunes occSha2.
+    //    Poll 5: deploy settled (deployedSha === sha3) -> 0 admit calls, clears seenPreviewSyncIds.
+    const previewCheckpoints = createCheckpointCollection([previewRow]);
+    const admissions: AutomationEventAdmitInput[] = [];
+    const admittedOccurredAtByOccurrenceId = new Map<string, number>();
+    const statuses: AutomationEventSourceStatusReport[] = [];
+    let deployedSha = oldSha;
+    const previewActions = { execute: vi.fn(async (action: string, input: unknown) => {
+      if (action === 'automation.event.sources.list') return sourceListResult(input, '7', [previewDef]);
+      if (action === 'automation.event.source.status.report') {
+        statuses.push(input as AutomationEventSourceStatusReport);
+        return {};
+      }
+      if (action === 'automation.event.admit') {
+        const parsed = AutomationEventAdmitInputV1Schema.parse(input);
+        admissions.push(parsed);
+        const priorOccurredAt = admittedOccurredAtByOccurrenceId.get(parsed.occurrenceId);
+        if (priorOccurredAt !== undefined && priorOccurredAt !== parsed.occurredAt) {
+          return { results: [{ kind: 'occurrenceConflict', checkpointSafe: false }] };
+        }
+        admittedOccurredAtByOccurrenceId.set(parsed.occurrenceId, parsed.occurredAt);
+        return { results: [{ kind: 'admitted', runId: 'preview-304-run', checkpointSafe: true }] };
+      }
+      if (action === 'deployments.environments.list') {
+        return {
+          ok: true, nextCursor: null, coverage: 'complete',
+          items: [{ id: 'env-0', purpose: 'preview', serverId: 'srv_preview',
+            previewTemplateEnvironmentId: 'preview-template', previewPullRequestId: '900',
+            runtimeTargetLinkId: 'link-0', previewTargetLinkId: 'template-link', projectSourceId: 'source',
+            contentArtifactId: 'env-0', contentHeaderVersion: 1, contentBodyVersion: 1 }],
+          servingDeployments: [{ id: 'deploy-0', environmentId: 'env-0', targetLinkId: 'link-0',
+            operation: 'deploy', state: 'succeeded', contentArtifactId: 'deploy-0', contentHeaderVersion: 1, contentBodyVersion: 1 }],
+        };
+      }
+      if (action === 'deployments.receipts.get') {
+        return { ok: true, previewHead: { templateEnvironmentId: 'preview-template', repository: repo,
+          pullRequestId: '900', pullRequestNumber: 40, deployedSha } };
+      }
+      throw new Error(`Unexpected Action ${action}`);
+    }) };
+    let now = 2_000;
+    let previewReadFails = true;
+    let currentPrHeadSha = sha2;
+    const previewHttp = { request: vi.fn(async ({ url }: { url: string }) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/events')) return { status: 304, headers: {}, body: new Uint8Array() };
+      if (path.endsWith('/pulls/40')) {
+        if (previewReadFails) return { status: 503, headers: {}, body: new Uint8Array() };
+        return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+          id: 900, number: 40, state: 'open', author_association: 'MEMBER',
+          user: { id: 99, login: 'octocat', type: 'User' },
+          head: { sha: currentPrHeadSha, ref: 'preview', repo: { id: 77, full_name: 'acme/widgets' } },
+          base: { ref: 'main', repo: { id: 77, full_name: 'acme/widgets' } },
+        })) };
+      }
+      throw new Error(`Unexpected GitHub read ${path}`);
+    }) };
+    const retryDelayMs = 1_000;
+    const previewObserver = createGithubAutomationEventCheckpointedPullObserver({ now: () => now, retryDelayMs });
+    const attemptNextEligibleAt: (number | null)[] = [];
+    const runPreviewPoll = async () => {
+      const context = sourceAttemptContext({
+        runSourceAttempt: async (input, actionContext) => {
+          const result = await previewObserver.runSourceAttempt(input, actionContext);
+          attemptNextEligibleAt.push((result as { nextEligibleAt: number | null }).nextEligibleAt);
+          return result;
+        },
+      }, observerBackgroundContext({ actions: previewActions, collection: previewCheckpoints.collection, http: previewHttp }));
+      await previewObserver.runCycle(context);
+    };
+
+    // Poll 1 (304, head advanced to sha2, 503 preview read): fails closed, checkpoint NOT saved.
+    await runPreviewPoll();
+    expect(admissions).toHaveLength(0);
+    expect(previewCheckpoints.put).not.toHaveBeenCalled();
+    expect(previewCheckpoints.read(previewRow.id)?.revision).toBe(1);
+    expect(parseGithubRepositoryEventsCursor(previewCheckpoints.read(previewRow.id)!.value.payload.cursor)?.observedAtMs).toBe(1_000);
+
+    // Poll 2 (304, head sha2, preview read succeeds): emits preview-sync(sha2) once, checkpoint saved with seenPreviewSyncIds: [occSha2].
+    previewReadFails = false;
+    now += 60_000;
+    await runPreviewPoll();
+    expect(admissions).toHaveLength(1);
+    expect(admissions[0]).toMatchObject({
+      eventRef: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle },
+      occurrenceId: occSha2,
+      payload: { pullRequest: { action: 'synchronize', number: 40, headSha: sha2 } },
+    });
+    expect(previewCheckpoints.put).toHaveBeenCalledTimes(1);
+    expect(previewCheckpoints.read(previewRow.id)?.revision).toBe(2);
+    expect(parseGithubRepositoryEventsCursor(previewCheckpoints.read(previewRow.id)!.value.payload.cursor).seenPreviewSyncIds).toEqual([occSha2]);
+    expect(attemptNextEligibleAt.at(-1)).toBe(now + 60_000);
+    expect(statuses.filter((status) => status.kind === 'source').at(-1)).toMatchObject({
+      state: 'observing',
+      code: 'none',
+      lastObservedAt: now,
+      lastDispositionAt: now,
+    });
+
+    // Poll 3 (304, +60_000 ms, deploy still in flight so deployedSha unchanged & PR still at sha2):
+    // 0 new automation.event.admit calls (no occurrenceConflict, no 1s retry loop; normal 60s poll delay).
+    now += 60_000;
+    await runPreviewPoll();
+    expect(admissions).toHaveLength(1);
+    expect(attemptNextEligibleAt.at(-1)).toBe(now + 60_000);
+    expect(attemptNextEligibleAt.at(-1)).not.toBe(now + retryDelayMs);
+    expect(previewCheckpoints.put).toHaveBeenCalledTimes(2);
+    expect(parseGithubRepositoryEventsCursor(previewCheckpoints.read(previewRow.id)!.value.payload.cursor).seenPreviewSyncIds).toEqual([occSha2]);
+
+    // Poll 4 (304, +60_000 ms, PR pushed again to sha3 while deploy of sha2 still not serving):
+    // emits preview-sync(sha3), checkpoint updates to seenPreviewSyncIds: [occSha3] (occSha2 pruned).
+    currentPrHeadSha = sha3;
+    now += 60_000;
+    await runPreviewPoll();
+    expect(admissions).toHaveLength(2);
+    expect(admissions[1]).toMatchObject({
+      eventRef: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle },
+      occurrenceId: occSha3,
+      payload: { pullRequest: { action: 'synchronize', number: 40, headSha: sha3 } },
+    });
+    expect(attemptNextEligibleAt.at(-1)).toBe(now + 60_000);
+    expect(previewCheckpoints.put).toHaveBeenCalledTimes(3);
+    expect(parseGithubRepositoryEventsCursor(previewCheckpoints.read(previewRow.id)!.value.payload.cursor).seenPreviewSyncIds).toEqual([occSha3]);
+
+    // Poll 5 (304, deploy settled so deployedSha === sha3):
+    // 0 new admit calls, checkpoint clears seenPreviewSyncIds (omitted / undefined).
+    deployedSha = sha3;
+    now += 60_000;
+    await runPreviewPoll();
+    expect(admissions).toHaveLength(2);
+    expect(attemptNextEligibleAt.at(-1)).toBe(now + 60_000);
+    expect(previewCheckpoints.put).toHaveBeenCalledTimes(4);
+    const settledCursorRaw = previewCheckpoints.read(previewRow.id)!.value.payload.cursor as Record<string, unknown>;
+    expect('seenPreviewSyncIds' in settledCursorRaw).toBe(false);
+    expect(parseGithubRepositoryEventsCursor(settledCursorRaw).seenPreviewSyncIds).toBeUndefined();
+
+    // 2. Non-preview watcher on HTTP 304 must make zero preview reads.
+    const ordinaryDef = definition({ automationId: 'ordinary-304', sourceSelectorId: sourceSelectorB });
+    const ordinaryRow = checkpointRow({ automationId: ordinaryDef.automationId, sourceSelectorId: ordinaryDef.sourceSelectorId });
+    const ordinaryCheckpoints = createCheckpointCollection([ordinaryRow]);
+    const ordinaryActions = { execute: vi.fn(async (action: string, input: unknown) => {
+      if (action === 'automation.event.sources.list') return sourceListResult(input, '7', [ordinaryDef]);
+      if (action === 'automation.event.source.status.report') return {};
+      throw new Error(`Unexpected Action ${action}`);
+    }) };
+    const ordinaryHttp = { request: vi.fn(async ({ url }: { url: string }) => {
+      expect(new URL(url).pathname).toBe('/repos/acme/widgets/events');
+      return { status: 304, headers: {}, body: new Uint8Array() };
+    }) };
+    const ordinaryObserver = createGithubAutomationEventCheckpointedPullObserver({ now: () => 120_000 });
+    await ordinaryObserver.runCycle(sourceAttemptContext(
+      ordinaryObserver,
+      observerBackgroundContext({ actions: ordinaryActions, collection: ordinaryCheckpoints.collection, http: ordinaryHttp }),
+    ));
+    expect(ordinaryHttp.request).toHaveBeenCalledTimes(1);
+    expect(ordinaryActions.execute.mock.calls.filter(([action]) => String(action).startsWith('deployments.'))).toHaveLength(0);
+    expect(ordinaryCheckpoints.put).toHaveBeenCalledTimes(1);
+    expect('seenPreviewSyncIds' in (ordinaryCheckpoints.read(ordinaryRow.id)!.value.payload.cursor as Record<string, unknown>)).toBe(false);
   });
 
   it('does not admit a historical opening for a closed PR when the Preview source resumes', async () => {

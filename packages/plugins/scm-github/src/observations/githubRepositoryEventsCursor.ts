@@ -17,6 +17,7 @@ const GithubRepositoryEventsCursorV1Schema = defineProtocolObject({
   observedAtMs: defineProtocolNumber({ integer: true, minimum: 0 }),
   seenEventIds: defineProtocolArray(defineProtocolString()),
   etag: defineProtocolString().nullable(),
+  seenPreviewSyncIds: defineProtocolArray(defineProtocolString()).optional(),
 }, { policy: 'closed' });
 
 export type GithubRepositoryEventsCursorV1 = ReturnType<typeof GithubRepositoryEventsCursorV1Schema.parse>;
@@ -60,6 +61,16 @@ function validateCursor(cursor: GithubRepositoryEventsCursorV1): void {
   if (cursor.observedAtMs < cursor.observationStartsAtMs) {
     throw new RangeError('GitHub repository event observation cannot precede its activation cutoff');
   }
+  if (cursor.seenPreviewSyncIds !== undefined) {
+    const seen = new Set<string>();
+    for (const id of cursor.seenPreviewSyncIds) {
+      validateEventId(id);
+      if (seen.has(id)) {
+        throw new RangeError('GitHub repository event checkpoint has duplicate preview-sync IDs');
+      }
+      seen.add(id);
+    }
+  }
 }
 
 /** Parses the provider-owned cursor before a background observer lends it any cursor semantics. */
@@ -74,12 +85,16 @@ export function parseGithubRepositoryEventsCursor(value: unknown): GithubReposit
     || new Set(seenEventIds).size !== seenEventIds.length) {
     throw new RangeError('GitHub repository event checkpoint has an invalid seen-event set');
   }
+  const seenPreviewSyncIds = current.seenPreviewSyncIds !== undefined && current.seenPreviewSyncIds.length > 0
+    ? Object.freeze(current.seenPreviewSyncIds.map((id) => validateEventId(id)))
+    : undefined;
   const cursor = Object.freeze({
     v: 1 as const,
     observationStartsAtMs: validateTimestamp(current.observationStartsAtMs),
     observedAtMs: validateTimestamp(current.observedAtMs),
     seenEventIds: Object.freeze(seenEventIds),
     etag: current.etag,
+    ...(seenPreviewSyncIds === undefined ? {} : { seenPreviewSyncIds }),
   });
   validateCursor(cursor);
   return cursor;
@@ -166,6 +181,20 @@ export function createGithubRepositoryEventsBaseline<TObservation>(input: Readon
   });
 }
 
+export function withGithubRepositoryEventsPreviewSyncIds(
+  cursor: GithubRepositoryEventsCursorV1,
+  ids: readonly string[],
+): GithubRepositoryEventsCursorV1 {
+  validateCursor(cursor);
+  const uniqueIds = [...new Set(ids.map((id) => validateEventId(id)))];
+  const { seenPreviewSyncIds: _prior, ...rest } = cursor;
+  return Object.freeze({
+    ...rest,
+    seenEventIds: Object.freeze([...cursor.seenEventIds]),
+    ...(uniqueIds.length > 0 ? { seenPreviewSyncIds: Object.freeze(uniqueIds) } : {}),
+  });
+}
+
 export function reuseGithubRepositoryEventsCheckpointOnNotModified(
   cursor: GithubRepositoryEventsCursorV1,
   observedAtMs: number,
@@ -175,10 +204,14 @@ export function reuseGithubRepositoryEventsCheckpointOnNotModified(
   if (observedAtMs < cursor.observedAtMs) {
     throw new RangeError('GitHub repository event observation watermark cannot move backwards');
   }
+  const { seenPreviewSyncIds, ...rest } = cursor;
   return Object.freeze({
-    ...cursor,
+    ...rest,
     observedAtMs,
     seenEventIds: Object.freeze([...cursor.seenEventIds]),
+    ...(seenPreviewSyncIds !== undefined && seenPreviewSyncIds.length > 0
+      ? { seenPreviewSyncIds: Object.freeze([...seenPreviewSyncIds]) }
+      : {}),
   });
 }
 
