@@ -1960,6 +1960,14 @@ function PluginSurfaceHostMount(props: Readonly<(
     const ordinaryLaunch = React.useMemo<RenderContext['launch']>(() => props.launch === undefined ? undefined
         : Object.freeze({ kind: 'explicit', ...(ordinaryLaunchInput === undefined ? {} : { input: ordinaryLaunchInput }) }),
     [ordinaryLaunchInput, props.launch]);
+    const accountExecutionOrigin = React.useMemo(() => targetedBinding?.mount.accountExecutionOrigin
+        ?? (!hasEmbeddedRendererMount ? readPluginUiAccountExecutableOrigin(descriptor) : null),
+    [hasEmbeddedRendererMount, descriptor, targetedBinding]);
+    const layoutPresented = useLayoutPresentationActive();
+    // Declarative presentation and embedded renderers already have an admitted
+    // declaration. Their Account Actions and Resources acquire execution on use.
+    const needsAccountExecutionDeclaration = !hasEmbeddedRendererMount && accountExecutionOrigin !== null
+        && (renderer.kind === 'reactNative' || renderer.kind === 'hostedWeb');
     const availabilityReader = useActivePluginAccountAvailabilityReader(mountedPluginId);
     const [declarationLoad, setDeclarationLoad] = React.useState<Readonly<{
         reader: PluginAccountAvailabilityReader;
@@ -1970,8 +1978,9 @@ function PluginSurfaceHostMount(props: Readonly<(
     const declarationAdmission = availabilityReader?.readCurrentAccountExecution(mountedPluginId);
     const declarationPending = declarationAdmission?.kind === 'unavailable'
         && declarationAdmission.code === 'plugin_ui_declaration_pending';
+    const shouldLoadAccountDeclaration = layoutPresented && needsAccountExecutionDeclaration && declarationPending;
     React.useEffect(() => {
-        if (!availabilityReader || !declarationPending) return;
+        if (!availabilityReader || !shouldLoadAccountDeclaration) return;
         let active = true;
         const settle = (failure: NonNullable<typeof declarationLoad>['failure']) => {
             if (active) setDeclarationLoad({ reader: availabilityReader, pluginId: mountedPluginId, failure });
@@ -1981,7 +1990,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             settle(outcomeCode === 'plugin_ui_declaration_invalid' ? 'plugin_ui_artifact_invalid' : 'artifact_source_unavailable');
         });
         return () => { active = false; };
-    }, [availabilityReader, declarationPending, declarationRetry, mountedPluginId]);
+    }, [availabilityReader, declarationRetry, mountedPluginId, shouldLoadAccountDeclaration]);
     // Registry projections are immutable for the lifetime of one render input.
     // Parse that exact input once rather than cloning its normalized binding on
     // every unrelated host render. Object identity is only the React cache key:
@@ -2034,9 +2043,6 @@ function PluginSurfaceHostMount(props: Readonly<(
     // Composition depth does not select execution: ordinary app inline widgets
     // consume the same Account union and Administration owner as app pages.
     // Daemon-selected embedded mounts already carry their exact contextual origin.
-    const accountExecutionOrigin = React.useMemo(() => targetedBinding?.mount.accountExecutionOrigin
-        ?? (!hasEmbeddedRendererMount ? readPluginUiAccountExecutableOrigin(descriptor) : null),
-    [hasEmbeddedRendererMount, descriptor, targetedBinding]);
     // Account custody belongs to the admitted executable, not its page's
     // subject. A portable Project page has the same Account owner as an app page.
     const accountUnionMount = !hasEmbeddedRendererMount && (accountExecutionOrigin !== null
@@ -2059,6 +2065,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         [requesterAccountEntry]);
     const requesterAccountObservationLoaded = requesterAccountAdmission !== undefined
         && (requesterAccountAdmission.kind === 'available'
+            || (declarationPending && !needsAccountExecutionDeclaration && requesterAccountProjection !== null)
             || (requesterAccountAdmission.code !== 'plugin_ui_declaration_pending'
                 && requesterAccountAdmission.code !== 'account_availability_not_loaded'
                 && requesterAccountAdmission.code !== 'account_availability_scope_mismatch'));
@@ -2273,7 +2280,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         serverId,
         pluginId: mountedTarget?.pluginId ?? mountedPluginId,
         mountedOccurrenceId: mountedTarget?.occurrenceId,
-        enabled: mountedTargetSnapshotRequired,
+        enabled: mountedTargetSnapshotRequired && (accountExecutionOrigin === null || layoutPresented),
         machineReachable: daemonInteraction.daemonReachable,
         disabledByAvailability: pluginDisabled,
         emptyTargetedContributions: pointlessTargetedContributions,
@@ -3616,7 +3623,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         }
         return renderUnavailable(renderGate.reason, renderGate.state);
     }
-    if (declarationPending) {
+    if (shouldLoadAccountDeclaration) {
         return declarationLoad?.failure && declarationLoad.reader === availabilityReader && declarationLoad.pluginId === mountedPluginId
             ? renderUnavailable(declarationLoad.failure, 'unavailable', retryDeclaration)
             : renderUnavailable('plugin_ui_declaration_pending', 'loading');

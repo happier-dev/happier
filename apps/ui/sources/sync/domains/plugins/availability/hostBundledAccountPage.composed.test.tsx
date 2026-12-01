@@ -21,9 +21,11 @@ import { createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usage
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createDeferred, renderScreen } from '@/dev/testkit';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 const packaged = vi.hoisted(() => ({
     declarationRead: null as Promise<void> | null,
+    declarationLoads: [] as string[],
     accountExecutableBytes: null as Promise<void> | null,
     accountExecutableReads: 0,
     bytes: new TextEncoder().encode(`
@@ -186,14 +188,19 @@ vi.mock('./generatedBundledPluginUiArtifacts', async () => {
         declaredExecution: { daemonActions: true, contributionPoints: true } };
     const pointlessManifest = PluginPortableReleaseManifestV1Schema.parse({ ...manifest, id: 'happier.pointless-fixture',
         contributes: { ...manifest.contributes, pluginContributionPoints: [], targetedPluginContributions: [],
-            ui: { ...manifest.contributes.ui, views: [{ id: 'machine-page', container: 'rightSidebarTab',
-                target: { kind: 'app' }, renderer: 'account', title: 'Current Machine page' }] } } });
+            ui: { ...manifest.contributes.ui, renderers: [...manifest.contributes.ui.renderers,
+                { id: 'home-glance', kind: 'declarative', root: { kind: 'text', text: 'Home status' } }],
+                views: [{ id: 'machine-page', container: 'rightSidebarTab',
+                    target: { kind: 'app' }, renderer: 'account', title: 'Current Machine page' },
+                { id: 'home-glance', container: 'widget', target: { kind: 'app' }, renderer: 'home-glance',
+                    sizeDeclaration: { sizes: ['small'], defaultSize: 'small' }, title: 'Home status' }] } } });
     const pointlessDeclaration = { ...uiDeclaration, pluginId: pointlessManifest.id, normalizedManifest: pointlessManifest,
         entriesById: projectPluginPortableUiDeclarationsV1(pointlessManifest, [artifactGraph, accountGraph]),
         declaredExecution: { daemonActions: true, contributionPoints: false } };
     return { BUNDLED_PLUGIN_UI_APP_DECLARATIONS: [uiDeclaration, pointlessDeclaration].map(declaration => ({
         ...declaration, normalizedManifest: undefined, presentationManifest: declaration.normalizedManifest,
         loadDeclaration: async () => {
+            packaged.declarationLoads.push(declaration.pluginId);
             await packaged.declarationRead;
             return declaration;
         },
@@ -370,6 +377,56 @@ it('presents a retryable declaration read failure on a cold Account route and ad
             expect(screen.findByTestId('plugin-surface-unavailable-diagnostic-plugin_ui_declaration_pending')).toBeNull();
         });
     } finally {
+        read.resolve(undefined);
+        await screen.unmount();
+    }
+});
+
+it('does not fetch an execution declaration for a Home glance or a hidden Account surface', async () => {
+    const pluginId = 'happier.pointless-fixture';
+    const read = createDeferred<void>();
+    packaged.declarationLoads.length = 0;
+    packaged.declarationRead = read.promise;
+    await account.restore({ machines: [], features: enabledPluginFeatures, serverIdentityId: 'srv_bundled_account_page' });
+    const scope = storage.getState().profileScope!;
+    replacePluginAccountAvailabilityProjection({ scope, snapshot: {
+        availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [],
+    } });
+    const declaration = BUNDLED_PLUGIN_UI_APP_DECLARATIONS.find(item => item.pluginId === pluginId)!;
+    const machineProjection = normalizePluginInstalledUiDeclarations(declaration.entriesById);
+    const glance = machineProjection.surfacePlacementsById[`surfacePlacement:${pluginId}:home-glance`]!;
+    const reader = readPluginAccountAvailability(scope);
+    expect(reader.readCurrentAccountExecution(pluginId)).toMatchObject({
+        kind: 'unavailable', code: 'plugin_ui_declaration_pending',
+    });
+    const accountProjection = reader.readAccountUiProjection()!;
+    const accountPlacement = accountProjection.surfacePlacementsById[`surfacePlacement:${pluginId}:machine-page`]!;
+    let presentAccountSurface!: () => void;
+    function Home() {
+        const [presented, setPresented] = React.useState(false);
+        presentAccountSurface = () => setPresented(true);
+        return <>
+            <PluginSurfacePlacementHost placement={glance} pluginUiProjection={machineProjection}
+                inlineMount={{ role: 'widget', presentation: 'content' }}
+                machineId={null} serverId={scope.serverId} platform="web" />
+            <PluginSurfaceFocusEligibilityProvider active={presented}>
+                <PluginSurfacePlacementHost placement={accountPlacement} pluginUiProjection={accountProjection}
+                    machineId={null} serverId={scope.serverId} platform="web" />
+            </PluginSurfaceFocusEligibilityProvider>
+        </>;
+    }
+    const screen = await renderWithAppProviders(<AppPaneProvider><Home /></AppPaneProvider>);
+    try {
+        await flushHookEffects();
+        expect(packaged.declarationLoads).toEqual([]);
+        expect(JSON.stringify(screen.tree.toJSON())).toContain('Home status');
+        await act(async () => { presentAccountSurface(); });
+        await waitForHomeGovernance(() => expect(packaged.declarationLoads).toEqual([pluginId]));
+        await act(async () => { read.resolve(undefined); });
+        await waitForHomeGovernance(() => expect(reader.readCurrentAccountExecution(pluginId)).toMatchObject({ kind: 'available' }));
+        expect(packaged.declarationLoads).toEqual([pluginId]);
+    } finally {
+        packaged.declarationRead = null;
         read.resolve(undefined);
         await screen.unmount();
     }
