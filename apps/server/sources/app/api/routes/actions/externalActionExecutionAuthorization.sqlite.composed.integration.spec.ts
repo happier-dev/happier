@@ -36,6 +36,7 @@ import { bootstrapAccountSettingsContext } from '../../../../../../cli/src/setti
 import { runWithServerHttpBaseUrl } from '../../../../../../cli/src/api/client/serverHttpBaseUrl';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 
 import {
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
@@ -11558,7 +11559,12 @@ describe("external Action execution authorization", () => {
                             effectActionId: 'session.handoff.prepare_target', target: authorization.binding.target,
                             installationId: authorization.binding.installationId, requestId: authorization.binding.requestId,
                             method: 'POST', path, body: payload, privateKey }) } });
-                const prepareExport = vi.fn(async ({ callParams }: ServerOwnedRpcForwardRequest) => {
+                const prepareExport = vi.fn(async ({ callParams, machineAdmission }: ServerOwnedRpcForwardRequest) => {
+                    expect(SocketRpcMachineAdmissionContextV1Schema.parse(machineAdmission)).toEqual({
+                        actorAccountId: fixture.account.id, custodianAccountId: fixture.account.id,
+                        machineId: fixture.machine.id, installationId: fixture.machine.installationId,
+                        encryptionMode: 'plain', role: 'manage',
+                    });
                     expect(callParams).toMatchObject({
                         sessionId: session.id, handoffId, actorAccountId: fixture.account.id,
                         exporter: { machineId: fixture.machine.id, installationId: fixture.machine.installationId },

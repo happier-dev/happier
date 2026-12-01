@@ -1288,7 +1288,8 @@ class AuthModule {
 
         const exporter = await readAdmittedExternalActionHandoffMachineInTx(db, binding, binding.handoffAdmission.sourceMachineId);
         if (!exporter) return { kind: 'unavailable' as const, allowServerRelay: false };
-        return prepareSessionHandoffFiniteCarrier({ exporter,
+        const { kind: _kind, disconnectedDiagnostic: _diagnostic, ...admission } = exporter;
+        return prepareSessionHandoffFiniteCarrier({ exporter: admission,
             receiver: { machineId: binding.machineId, installationId: binding.installationId, custodianAccountId: accountId },
             sessionId: binding.handoffAdmission.sessionId, handoffId: binding.handoffContinuation.handoffId,
             root: { requestId: binding.handoffContinuation.rootRequestId, requestEnvelopeDigest: binding.handoffContinuation.rootRequestEnvelopeDigest },
