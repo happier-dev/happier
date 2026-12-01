@@ -120,10 +120,14 @@ describe('resolveCurrentProviderSpawnDefinitiveRejection', () => {
         uses: ['probe', 'runtime'], destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } }] },
       catalog: { source: 'static', manualModelPolicy: 'allowed', staticModels: [{ id: 'model', name: 'Model' }] },
     });
-    const runtime = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{
-      manifest: createPluginManifestV2Fixture({ id: 'example.spawn-provider', contributes: { providers: [provider] } }),
-      files: { 'daemon.mjs': 'export function activate() {}' },
-    }] });
+    const pluginId = 'example.spawn-provider';
+    const runtime = await createAuthoredAdmittedPluginRuntimeFixture({
+      runtimeOptions: { pluginIds: [pluginId, 'happier.agent.codex'] },
+      plugins: [{
+        manifest: createPluginManifestV2Fixture({ id: pluginId, contributes: { providers: [provider] } }),
+        files: { 'daemon.mjs': 'export function activate() {}' },
+      }],
+    });
     try {
       resetActiveAccountSettingsSnapshotForTests();
       const providerSettings = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [{ v: 1, id: 'pc_gateway',
