@@ -86,8 +86,10 @@ export function mountedPluginUiSections(pluginId: string): readonly string[] {
     }
     return sections;
 }
-/** Session-tree plugin surfaces (header, panes, runtime, message Actions): the UI demand, Session plugins only. */
-export const SESSION_PLUGIN_UI_SECTIONS = sessionSlices(PLUGIN_UI_SECTIONS);
+/** Session header, panes and runtime present Session plugins and their Browser and Account integrations. */
+export const SESSION_PLUGIN_UI_SECTIONS = sessionSlices([
+    ...MOUNTED_PLUGIN_UI_SECTIONS, 'familiesById.pluginBrowser', ...CONNECTED_ACCOUNT_PROJECTION_SECTIONS,
+]);
 // Message Actions resolve their Actions, UI entries and Resources for the Session's plugins.
 export const SESSION_MESSAGE_ACTION_PROJECTION_SECTIONS = sessionSlices(['actionsById', 'familiesById.pluginUi', 'resourcesById']);
 // Transcript Activities render their declared Resource rows from the UI family alone.

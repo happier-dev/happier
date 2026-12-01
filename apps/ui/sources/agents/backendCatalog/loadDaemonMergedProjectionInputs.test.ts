@@ -1303,6 +1303,74 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         expect(pages).toHaveLength(carrierPages);
     });
 
+    it('keeps unrelated Account catalog pages out of cold Voice carrier readback', async () => {
+        const { loadDaemonMergedProjectionCacheEntry } = await import('./loadDaemonMergedProjectionInputs');
+        const { DAEMON_AGENT_CATALOG_SECTIONS } = await import('./agentCatalogSections');
+        const {
+            COMPOSER_HOST_PROJECTION_SECTIONS,
+            SESSION_MESSAGE_ACTION_PROJECTION_SECTIONS,
+            SESSION_PLUGIN_UI_SECTIONS,
+            TRANSCRIPT_ACTIVITY_PROJECTION_SECTIONS,
+        } = await import('@/sync/domains/plugins/ui/projectionSections');
+        const account = createAccountLifetime('account-a');
+        onTestFinished(account.retire);
+        const projectionDigest = 'a'.repeat(64);
+        const snapshot = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+            protocolVersion: 1,
+            projectionDigest,
+            composerSurfaceCatalog,
+            projection: {
+                ...daemonProjection(7),
+                agentsById: { codex: { id: 'codex', title: 'Codex' } },
+                familiesById: {
+                    pluginBrowser: { family: 'pluginBrowser', entriesById: {} },
+                    voiceProviders: { family: 'voiceProviders', entriesById: {} },
+                    storeKinds: { family: 'storeKinds', entriesById: {} },
+                    registrySources: { family: 'registrySources', entriesById: {} },
+                    themes: { family: 'themes', entriesById: {} },
+                    backupDestinations: { family: 'backupDestinations', entriesById: {} },
+                },
+            },
+        }));
+        let manifestRequests = 0;
+        const pages: Array<{ digest: string; offset: number; includeDigests?: readonly string[] }> = [];
+        network.setRpcAckResponder(async ({ payload }) => {
+            const request = payload as Readonly<{
+                sectionDemand?: readonly string[];
+                sectionRead?: { digest: string; offset: number; includeDigests?: readonly string[] };
+            }>;
+            if (!request.sectionRead) {
+                manifestRequests++;
+                return { ok: true, result: snapshot.describe(request.sectionDemand) };
+            }
+            const { digest, offset, includeDigests } = request.sectionRead;
+            pages.push(request.sectionRead);
+            return { ok: true, result: snapshot.read(digest, offset, includeDigests) };
+        });
+        const params = { ...projectionScope, accountLifetime: account.lifetime, reuseFreshReady: true };
+        await expect(loadDaemonMergedProjectionCacheEntry({ ...params, sections: DAEMON_AGENT_CATALOG_SECTIONS }))
+            .resolves.toMatchObject({ kind: 'ready', projectionDigest });
+        pages.length = 0;
+        const readCarrier = () => Promise.all([
+            SESSION_PLUGIN_UI_SECTIONS,
+            TRANSCRIPT_ACTIVITY_PROJECTION_SECTIONS,
+            SESSION_MESSAGE_ACTION_PROJECTION_SECTIONS,
+            COMPOSER_HOST_PROJECTION_SECTIONS,
+        ].map(sections => loadDaemonMergedProjectionCacheEntry({ ...params, sections })));
+        const results = await readCarrier();
+        for (const result of results) expect(result).toMatchObject({ kind: 'ready', projectionDigest });
+        expect(results[3]).toMatchObject({ inputs: { composerSurfaceCatalog } });
+        const delivered = new Set(pages.flatMap(page => [page.digest, ...(page.includeDigests ?? [])]));
+        const unrelated = ['voiceProviders', 'storeKinds', 'registrySources', 'themes', 'backupDestinations'];
+        expect(unrelated.filter(family => delivered.has(snapshot.manifest.sections[`familiesById.${family}`]!))).toEqual([]);
+        expect(delivered.has(snapshot.manifest.sections['familiesById.pluginBrowser']!)).toBe(true);
+        const carrierDescribeCount = pages.length;
+        expect(new Set(pages.map(page => `${page.digest}:${page.offset}`)).size).toBe(carrierDescribeCount);
+        await readCarrier();
+        expect(pages).toHaveLength(carrierDescribeCount);
+        expect(manifestRequests).toBe(1);
+    });
+
     it('is the one per-machine owner: readers share one describe per projection revision', async () => {
         let resolveDescribe!: (value: unknown) => void;
         projectionDescribeMock.mockImplementationOnce(async () => await new Promise((resolve) => {
