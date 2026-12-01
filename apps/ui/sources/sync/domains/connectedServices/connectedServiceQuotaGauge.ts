@@ -7,6 +7,7 @@ import type {
     SessionRuntimeIssueV1,
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress, readBuiltInLegacyConnectedServiceIdForQualifiedService } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { readConnectedServiceLimitCategoryV1 } from '@happier-dev/protocol/connect/connected-service-limit-category';
 import { resolveConnectedServiceQuotaMeterLabel } from '@happier-dev/protocol/connect/connectedServiceQuotaMeterLabel';
@@ -349,6 +350,8 @@ export type ConnectedServiceQuotaGaugeSnapshotInput =
 
 export function computeConnectedServiceQuotaGaugeViewModel(_params: Readonly<{
     snapshot: ConnectedServiceQuotaGaugeSnapshotInput | null;
+    /** Freshness already decided by the provider account read, when available. */
+    isStale?: boolean;
     activeModelId?: string | null;
     windowMode: ConnectedServiceQuotaGaugeWindowMode;
     windowModes?: readonly ConnectedServiceQuotaGaugeWindowMode[] | null;
@@ -429,8 +432,9 @@ export function computeConnectedServiceQuotaGaugeViewModel(_params: Readonly<{
         : resolveConnectedServiceQuotaMeterScopePrefix(effectiveMeter);
     const roundedRemaining = Math.round(effectiveRemainingPct);
     const remainingValueLabel = params.formatter.remaining({ percent: `${roundedRemaining}%` });
-    const staleAt = params.snapshot.fetchedAt + params.snapshot.staleAfterMs;
-    const isStale = params.nowMs >= staleAt;
+    const isStale = params.isStale ?? !isConnectedServiceQuotaObservationFresh({
+        observedAtMs: params.snapshot.fetchedAt, maxAgeMs: params.snapshot.staleAfterMs, nowMs: params.nowMs,
+    });
     return {
         serviceId: params.snapshot.serviceId ?? null,
         providerDisplayName: params.providerDisplayName ?? null,

@@ -311,6 +311,31 @@ describe("usageWriteService", () => {
         expect(await db.session.count()).toBe(0);
     });
 
+    it('canonicalizes bundled native routing ids and refuses a bare id for an installed Agent', async () => {
+        const account = await db.account.create({ data: { publicKey: 'native-agent-routing' } });
+        const machine = await db.machine.create({ data: { id: 'native-agent-machine', accountId: account.id, metadata: '{}' } });
+        const request = UsageEventIngestRequestSchema.parse({
+            subject: { kind: 'native', machineId: machine.id, agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                sourceRootKey: 'root', nativeSessionKey: 'native' },
+            observedAt: 10, agentId: 'happier.agent.codex/codex', source: 'native', scope: 'turn_delta',
+            externalKey: 'record', isCumulative: false,
+            tokens: { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 },
+            cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' },
+        });
+        expect(await recordUsageEvent(account.id, request)).toMatchObject({ ok: true });
+        const bundled = await db.usageEvent.findFirstOrThrow({ where: { accountId: account.id } });
+        expect(bundled.agentId).toBe('codex');
+        const installed = { ...request, subject: { ...request.subject!, agent: { pluginId: 'acme.agent', localId: 'codex' } } };
+        expect(await recordUsageEvent(account.id, { ...installed, agentId: 'acme.agent/codex' })).toMatchObject({ ok: true });
+        expect(await recordUsageEvent(account.id, { ...installed, agentId: 'codex' })).toEqual({ ok: false, error: 'invalid-params' });
+        const query = (agentId: string) => queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({
+            filters: { agentIds: [agentId] },
+        }));
+        expect((await query('happier.agent.codex/codex')).contributions?.map(row => row.agentId)).toEqual(['codex']);
+        await db.usageEvent.update({ where: { id: bundled.id }, data: { agentId: 'happier.agent.codex/codex' } });
+        expect((await query('codex')).contributions?.map(row => row.agentId)).toEqual(['codex']);
+    });
+
     it('keeps native replay identity without inventing an inference witness', async () => {
         const account = await db.account.create({ data: { publicKey: 'native-replay-only-account' } });
         await db.machine.create({ data: { id: 'native-replay-only-machine', accountId: account.id, metadata: 'ciphertext' } });

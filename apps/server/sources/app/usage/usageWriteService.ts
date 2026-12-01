@@ -1,7 +1,8 @@
 import { recordTeamCredentialAdmissionCountersInTx, refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
 import { createHash, randomUUID } from "node:crypto";
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from '@happier-dev/agents/agent-ids';
-import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { areSameAgentRoutingIdentity, expandAgentRoutingIdAliases, normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents';
 import { isDeepStrictEqual } from "node:util";
 import type { UsageEventIngestRefusalCode, UsageEventIngestRequest, UsageNativeAccountingSubject, UsageNativeHistoryDeleteRequest, UsageObservationCost, UsageObservationTokens } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -387,7 +388,7 @@ function toUsageEventCreateInput(
         accountId,
         sessionId: request.sessionId || request.subject?.linkedSessionId || null,
         observedAt: new Date(request.observedAt),
-        agentId: request.agentId,
+        agentId: normalizeBundledAgentRoutingId(request.agentId),
         backendMode: request.backendMode ?? null,
         modelId: request.modelId ?? null,
         projectKey: request.projectKey ?? null,
@@ -472,9 +473,10 @@ function normalizeUsageOverlap(accountId: string, request: UsageEventIngestReque
     const evidence = request.accounting ?? runtime;
     const machineId = subject?.machineId ?? request.machineId;
     if (!evidence?.nativeSessionKey || !machineId || (!request.subject && runtime?.path !== 'runtime')) return undefined;
-    const agent = subject?.agent ?? (isBundledAgentId(request.agentId)
-        ? BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[request.agentId]
-        : parseQualifiedPluginContributionKey(request.agentId));
+    const agentId = normalizeBundledAgentRoutingId(request.agentId);
+    const agent = subject?.agent ?? (isBundledAgentId(agentId)
+        ? BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId]
+        : parseQualifiedPluginContributionKey(agentId));
     if (!agent) return undefined;
     return {
         nativeSessionKey: createHash('sha256').update(JSON.stringify([
@@ -781,7 +783,7 @@ export async function recordUsageEvent(
         let subject = request.subject ?? readStoredNativeSubject(request.metadata);
         if (request.metadata?.accountingSubject !== undefined && !subject) return { ok: false, error: 'invalid-params' };
         if (subject) {
-            if (request.agentId !== subject.agent.localId && request.agentId !== `${subject.agent.pluginId}/${subject.agent.localId}`) return { ok: false, error: 'invalid-params' };
+            if (!areSameAgentRoutingIdentity(request.agentId, buildQualifiedPluginContributionKey(subject.agent))) return { ok: false, error: 'invalid-params' };
             if (request.machineId && request.machineId !== subject.machineId) return { ok: false, error: 'invalid-params' };
             if (!(await ensureNativeSubjectOwnedInTx(tx, accountId, subject, request.sessionId ?? subject.linkedSessionId))) return { ok: false, error: 'machine-not-found' };
             if (request.subject?.linkedSessionId && !(await hasNativeSessionLinkWitnessInTx(tx, accountId, subject))) return { ok: false, error: 'native-link-not-found' };
@@ -837,7 +839,7 @@ export async function recordUsageEvent(
             let existing: UsageEvent | null;
             if (formerBoundKey && subject) {
                 const matching = await tx.usageEvent.findMany({ where: { OR: [where, {
-                    idempotencyKey: formerBoundKey, agentId: request.agentId, machineId: subject.machineId,
+                    idempotencyKey: formerBoundKey, agentId: { in: expandAgentRoutingIdAliases([request.agentId]) }, machineId: subject.machineId,
                     metadata: jsonPathEquals(['usageAccounting', 'nativeSessionId'], nativeSubjectKey(subject)),
                 }] } });
                 existing = matching.find(row => row.idempotencyKey === idempotencyKey) ?? matching[0] ?? null;

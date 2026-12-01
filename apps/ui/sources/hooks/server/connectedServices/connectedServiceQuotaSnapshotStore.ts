@@ -8,6 +8,7 @@ import {
 } from '@/sync/api/account/apiConnectedServicesQuotasV3';
 import { openConnectedServiceQuotaViewSnapshot } from '@/sync/domains/connectedServices/openConnectedServiceQuotaViewSnapshot';
 import { connectedServiceProfileKey } from '@/sync/domains/connectedServices/connectedServiceProfilePreferences';
+import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
 import { observeUsageProjection } from '@/sync/api/account/usageQueryInvalidation';
 import {
     connectedServiceQuotaRecoveryCreditConsume,
@@ -208,7 +209,11 @@ function reconcilePolling(key: string, initialReadCompleted?: boolean): void {
         entry.view.read
         && entry.view.snapshot
         && entry.view.error === null
-        && Date.now() <= entry.view.snapshot.fetchedAt + entry.view.snapshot.staleAfterMs,
+        && isConnectedServiceQuotaObservationFresh({
+            observedAtMs: entry.view.snapshot.fetchedAt,
+            nowMs: Date.now(),
+            maxAgeMs: entry.view.snapshot.staleAfterMs,
+        }),
     );
     if (!entry.observation) entry.observation = observeUsageProjection({
         serverId: ctx.serverBasis.serverId,

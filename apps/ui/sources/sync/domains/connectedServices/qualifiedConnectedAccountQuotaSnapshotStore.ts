@@ -23,6 +23,7 @@ import { canRetainUsageReadFailure } from '@happier-dev/protocol/usage/resolveUs
 import { readQuotaProfileChanges } from './quotaProfileChanges';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { presentConnectedServiceQuotaFreshness } from './presentConnectedServiceQuotaFreshness';
+import { resolveConnectedServiceQuotaFreshUntilMs } from '@happier-dev/protocol/connect/quotaObservationTime';
 import { quotaResetOfferIsDefinitivelyAbsent } from './connectedServiceQuotaResetOffers';
 
 import {
@@ -200,9 +201,8 @@ function publish(key: string, entry: InternalEntry): void {
         read: entry.loadAttempted && !entry.loading,
     };
     // The observer also publishes the time-derived stale transition without a GET.
-    const wasStale = Boolean(entry.view.snapshot
-        && entry.publishedAtMs > entry.view.snapshot.fetchedAt + entry.view.snapshot.staleAfterMs);
-    const isStale = Boolean(entry.snapshot && nowMs > entry.snapshot.fetchedAt + entry.snapshot.staleAfterMs);
+    const wasStale = presentConnectedServiceQuotaFreshness(entry.view.snapshot, entry.publishedAtMs).staleSince !== null;
+    const isStale = presentConnectedServiceQuotaFreshness(entry.snapshot, nowMs).staleSince !== null;
     if (entry.view.snapshot === next.snapshot && sameStrictJsonValue(entry.view, next) && wasStale === isStale) return;
     entry.view = Object.freeze(next);
     entry.publishedAtMs = nowMs;
@@ -229,7 +229,7 @@ function reconcilePolling(key: string, initialReadCompleted?: boolean): void {
         serverId: context.serverBasis.serverId,
         initialReadCompleted: initialReadCompleted ?? Boolean(entry.view.read && entry.snapshot
             && entry.error === null && !entry.producerRefreshPending
-            && Date.now() <= entry.snapshot.fetchedAt + entry.snapshot.staleAfterMs),
+            && presentConnectedServiceQuotaFreshness(entry.snapshot, Date.now()).staleSince === null),
         readRecordId: () => entry.usageRecordId,
         read: recordId => {
             entry.loadAttempted = true;
@@ -237,7 +237,8 @@ function reconcilePolling(key: string, initialReadCompleted?: boolean): void {
         },
         busy: () => Boolean(entry.loadPromise || entry.refreshPromise),
         nextReadAtMs: () => entry.nextFetchAtMs,
-        presentationDeadlineMs: () => entry.snapshot ? entry.snapshot.fetchedAt + entry.snapshot.staleAfterMs + 1 : undefined,
+        presentationDeadlineMs: () =>
+            resolveConnectedServiceQuotaFreshUntilMs(entry.snapshot?.fetchedAt, entry.snapshot?.staleAfterMs) ?? undefined,
         publish: () => publish(key, entry),
     });
     entry.observation.reconcile();

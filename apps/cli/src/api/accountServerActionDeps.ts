@@ -33,7 +33,7 @@ import { AccountSignInNotFoundSchema, AccountSignInsListOutputSchema, AccountSig
 import { ReviewHumanStateV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { executeCliReviewHumanAction } from '@/api/reviewHumanAction';
 import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1, homeDomainActionOutputSchemaV1, readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
-import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { USAGE_COACH_DISMISS_ACTION_ID, USAGE_PRICE_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { bindPublicProfileActionPorts } from '@happier-dev/protocol/actions/executor/publicProfileActions';
 import { buildPublicProfileSnapshot } from '@happier-dev/protocol/account/publicProfileSnapshot';
 import { bindHomeDomainHttpRequestV1, classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -606,7 +606,7 @@ export function createAccountServerActionDeps(input: Readonly<{
         }
       };
   const coachSuppressions = (context: ActionExecutorContext,
-    effectActionId = context.externalActionExecutionAuthorization?.binding.actionId ?? 'usage.coach.dismiss'): UsageCoachSuppressionPort => {
+    effectActionId = context.externalActionExecutionAuthorization?.binding.actionId ?? USAGE_COACH_DISMISS_ACTION_ID): UsageCoachSuppressionPort => {
     const open = async () => {
       const { createUsageCoachSuppressionPort, USAGE_COACH_SUPPRESSIONS_KV_KEY } =
         await import('@happier-dev/protocol/usage/coach/coachActions');
@@ -728,7 +728,7 @@ export function createAccountServerActionDeps(input: Readonly<{
         });
         const read = async (path: string) => {
           context.signal?.throwIfAborted();
-          const authorization = resolveRequestHeaders({ context, effectActionId: 'usage.query', method: 'GET', path });
+          const authorization = resolveRequestHeaders({ context, effectActionId: USAGE_QUERY_ACTION_ID_V1, method: 'GET', path });
           if (!authorization.ok) throw Object.assign(new Error('Action authorization unavailable'), { code: 'action_authorization_unavailable' });
           const result = await dispatchAccountServerActionHttpRequest({ headers: authorization.headers, method: 'GET', path,
             signal: context.signal, sideEffectClass: 'read' });
@@ -750,7 +750,7 @@ export function createAccountServerActionDeps(input: Readonly<{
         const profileRead = settleRead(read(profileRequest.path).then(AccountProfileResponseSchema.parse));
         const storageRead = settleRead((async () => {
           context.signal?.throwIfAborted();
-          const authorization = resolveRequestHeaders({ context, effectActionId: 'usage.query', method: 'GET', path: '/v1/account/encryption/currentness' });
+          const authorization = resolveRequestHeaders({ context, effectActionId: USAGE_QUERY_ACTION_ID_V1, method: 'GET', path: '/v1/account/encryption/currentness' });
           if (!authorization.ok) throw Object.assign(new Error('Action authorization unavailable'), { code: 'action_authorization_unavailable' });
           return await resolveCliAccountStorageContext({ credentials, serverBaseUrl: serverHttpBaseUrl,
             authorizationHeaders: authorization.headers, signal: context.signal });
@@ -786,7 +786,7 @@ export function createAccountServerActionDeps(input: Readonly<{
             return readServerEnabledBit(features.features, 'usage.compactBatch') === true;
           },
           post: async (path, body, accept) => {
-            const authorization = resolveRequestHeaders({ context, effectActionId: 'usage.query', method: 'POST', path, body });
+            const authorization = resolveRequestHeaders({ context, effectActionId: USAGE_QUERY_ACTION_ID_V1, method: 'POST', path, body });
             if (!authorization.ok) return externalActionHeaderRefusalFailure(authorization);
             const dispatched = await dispatchAccountServerActionHttpRequest({ headers: authorization.headers, method: 'POST', path, body,
               signal: context.signal, sideEffectClass: 'read', accept });
@@ -815,7 +815,7 @@ export function createAccountServerActionDeps(input: Readonly<{
         const coachQueryKeys = new Set(request.queries
           .filter(query => query.includeAccounting && query.includeSessionEvidence && query.includeCoach !== false)
           .map(getUsageQueryKey));
-        const readSuppressions = () => settleRead(coachSuppressions(context, 'usage.query').read());
+        const readSuppressions = () => settleRead(coachSuppressions(context, USAGE_QUERY_ACTION_ID_V1).read());
         let suppressionsRead: ReturnType<typeof readSuppressions> | undefined;
         try {
           const storageResult = await storageRead;
@@ -942,7 +942,7 @@ export function createAccountServerActionDeps(input: Readonly<{
           allowPrivateRead: !context.externalActionCredential && !context.externalActionExecutionAuthorization,
           nowMs: accountingNowMs, signal: context.signal,
           resolveHeaders: request => {
-            const authorization = resolveRequestHeaders({ context, effectActionId: 'usage.query', ...request });
+            const authorization = resolveRequestHeaders({ context, effectActionId: USAGE_QUERY_ACTION_ID_V1, ...request });
             return requireExternalActionHeaders(authorization);
           },
         });

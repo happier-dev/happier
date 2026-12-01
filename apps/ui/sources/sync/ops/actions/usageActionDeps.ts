@@ -1,4 +1,5 @@
 import { publishUsageHistoryOperationProgress } from '@happier-dev/protocol/usage/usageHistoryRead';
+import { USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import type { UsageActionPorts } from '@happier-dev/protocol/actions/executor/usageActions';
@@ -132,7 +133,7 @@ export function createUiUsageActionPorts(account: UsageQueryAccountContext & Pic
       account.assertCurrent();
       let release: (() => void) | undefined;
       try {
-        const entry = getUsageQueryResourceStore(account).getEntry({ hostRead: 'usage.query', input: projectNativeJsonValueForTransport(input) });
+        const entry = getUsageQueryResourceStore(account).getEntry({ hostRead: USAGE_QUERY_ACTION_ID_V1, input: projectNativeJsonValueForTransport(input) });
         const joined = entry.acquire(context);
         const needsEvidence = joined.workAwaitingOwnRead || joined.needsCoachEvidence
           || context.usageQueryReadiness === 'public_profile';

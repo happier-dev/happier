@@ -1,3 +1,4 @@
+import { USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import type { Readable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
@@ -7,6 +8,7 @@ import { readSessionReadBatchFailureCodeV1 } from '@happier-dev/protocol/session
 import { readStoredSessionMessageDeliveryResolutionV1, SessionMessageAcceptedDeliveryFactsV1StoredSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
+import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import { projectSessionUsageWorkEvidence, projectUsageQueryWorkEvidence, readUsageAccountingSessionMembership, selectUsageQueryWorkEvidenceSessionIds, usageQueryNeedsSessionCandidates, hasUsageActivitySessionPopulation,
     type OpenedUsageMessage, type OpenedUsageSession } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionEvidenceResponseSchema, createUsageSessionEvidenceStreamDecoder,
@@ -66,7 +68,7 @@ export async function readCliUsageDetail(input: Readonly<{
         const sessionMembership = membership.get(getUsageQueryKey(query));
         const admittedTurns = sessionMembership?.turns;
         const sessionIds = query.includeSessionEvidence
-            ? selectUsageQueryWorkEvidenceSessionIds({ query, sessions: [], contributions, sessionMembership }) : [];
+            ? selectUsageQueryWorkEvidenceSessionIds({ query, normalizeAgentRoutingId: normalizeBundledAgentRoutingId, sessions: [], contributions, sessionMembership }) : [];
         if (query.includeSessionEvidence && usageQueryNeedsSessionCandidates(query)) {
             plans.push({ query, evidence: true });
         }
@@ -119,7 +121,7 @@ export async function readCliUsageDetail(input: Readonly<{
             try {
                 input.signal?.throwIfAborted();
                 if (response.status === 404) {
-                    const details: OperationUpdateRequiredV1 = { kind: 'update_required', operation: 'usage.query',
+                    const details: OperationUpdateRequiredV1 = { kind: 'update_required', operation: USAGE_QUERY_ACTION_ID_V1,
                         component: 'server', reason: 'usage_session_evidence_unsupported' };
                     throw Object.assign(createHttpStatusError(response.status, 'Usage Session evidence requires a newer server', 'update_required'), { details });
                 }
@@ -313,7 +315,7 @@ export async function readCliUsageDetail(input: Readonly<{
     for (const query of input.queries) {
         const key = getUsageQueryKey(query);
         const candidates = query.includeSessionEvidence ? idsByQuery.get(key) ?? [] : [...sessions.keys()];
-        const ids = selectUsageQueryWorkEvidenceSessionIds({ query,
+        const ids = selectUsageQueryWorkEvidenceSessionIds({ query, normalizeAgentRoutingId: normalizeBundledAgentRoutingId,
             selectedSessionIds: candidates,
             sessions: candidates.flatMap(id => sessions.has(id) ? [sessions.get(id)!.session] : [{ id }]),
             contributions: accounting.get(key), sessionMembership: membership.get(key) });
@@ -355,7 +357,7 @@ export async function readCliUsageDetail(input: Readonly<{
         const contributions = accounting.get(key);
         const sessionMembership = membership.get(key);
         const opened = openedByQuery.get(key) ?? [];
-        const detail = projectUsageQueryWorkEvidence({ query,
+        const detail = projectUsageQueryWorkEvidence({ query, normalizeAgentRoutingId: normalizeBundledAgentRoutingId,
             sessions: opened.map(row => row.session),
             sessionEvidence: new Map(opened.map(row => [row.session.id,
                 query.includeTranscriptEvidence ? row.evidence : projectSessionUsageWorkEvidence(row.session)])),

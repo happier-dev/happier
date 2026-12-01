@@ -1,4 +1,4 @@
-import { USAGE_SOURCE_ACTION_IDS } from './usageSourcesActionIdsV1.js';
+import { USAGE_SOURCE_ACTION_IDS, USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID, USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID, USAGE_SOURCE_ROOT_SET_ACTION_ID, USAGE_SOURCE_HISTORY_DELETE_ACTION_ID } from './usageSourcesActionIdsV1.js';
 export { USAGE_SOURCE_ACTION_IDS, USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_DISMISS_ACTION_ID,
   USAGE_SOURCE_GET_ACTION_ID } from './usageSourcesActionIdsV1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -121,29 +121,29 @@ export const UsageSourceDismissResultV1Schema = lazyZodSchema(() => z.strictObje
 }));
 
 export const USAGE_SOURCE_ACTION_INPUT_SCHEMAS = {
-  'usage.sources.discover': target,
-  'usage.sources.get': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(target, { sourceId: z.optional(id) }))),
-  'usage.sources.dismiss': lazyZodSchema(() => z.strictObject({
+  [USAGE_SOURCE_DISCOVER_ACTION_ID]: target,
+  [USAGE_SOURCE_GET_ACTION_ID]: lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(target, { sourceId: z.optional(id) }))),
+  [USAGE_SOURCE_DISMISS_ACTION_ID]: lazyZodSchema(() => z.strictObject({
     ...sourceTarget.shape, dismissed: z.optional(z.boolean()),
   })),
-  'usage.sources.consent.set': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(sourceTarget, { enabled: z.boolean() }))),
-  'usage.sources.stop': sourceTarget,
-  'usage.sources.root.set': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(sourceTarget, { root: z.nullable(id) }))),
-  'usage.sources.history.delete': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(sourceTarget, { dateRange: z.optional(UsageSourceDateRangeV1Schema) }))),
+  [USAGE_SOURCE_CONSENT_SET_ACTION_ID]: lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(sourceTarget, { enabled: z.boolean() }))),
+  [USAGE_SOURCE_STOP_ACTION_ID]: sourceTarget,
+  [USAGE_SOURCE_ROOT_SET_ACTION_ID]: lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(sourceTarget, { root: z.nullable(id) }))),
+  [USAGE_SOURCE_HISTORY_DELETE_ACTION_ID]: lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(sourceTarget, { dateRange: z.optional(UsageSourceDateRangeV1Schema) }))),
 } as const;
 const nativeSourceOutputSchemas = {
-  'usage.sources.discover': UsageSourcesListV1Schema,
-  'usage.sources.get': UsageSourcesListV1Schema,
-  'usage.sources.dismiss': UsageSourceDismissResultV1Schema,
-  'usage.sources.consent.set': UsageSourceResultV1Schema,
-  'usage.sources.stop': UsageSourceResultV1Schema,
-  'usage.sources.root.set': UsageSourceResultV1Schema,
-  'usage.sources.history.delete': UsageSourceDeleteResultV1Schema,
+  [USAGE_SOURCE_DISCOVER_ACTION_ID]: UsageSourcesListV1Schema,
+  [USAGE_SOURCE_GET_ACTION_ID]: UsageSourcesListV1Schema,
+  [USAGE_SOURCE_DISMISS_ACTION_ID]: UsageSourceDismissResultV1Schema,
+  [USAGE_SOURCE_CONSENT_SET_ACTION_ID]: UsageSourceResultV1Schema,
+  [USAGE_SOURCE_STOP_ACTION_ID]: UsageSourceResultV1Schema,
+  [USAGE_SOURCE_ROOT_SET_ACTION_ID]: UsageSourceResultV1Schema,
+  [USAGE_SOURCE_HISTORY_DELETE_ACTION_ID]: UsageSourceDeleteResultV1Schema,
 } as const;
 export const USAGE_SOURCE_ACTION_OUTPUT_SCHEMAS = {
   ...nativeSourceOutputSchemas,
-  'usage.sources.discover': UsageSourcesActionListV1Schema,
-  'usage.sources.get': UsageSourcesActionListV1Schema,
+  [USAGE_SOURCE_DISCOVER_ACTION_ID]: UsageSourcesActionListV1Schema,
+  [USAGE_SOURCE_GET_ACTION_ID]: UsageSourcesActionListV1Schema,
 } as const;
 export type UsageSourceActionInputById = { readonly [K in UsageSourceActionId]: z.infer<(typeof USAGE_SOURCE_ACTION_INPUT_SCHEMAS)[K]> };
 export type UsageSourceActionOutputById = { readonly [K in UsageSourceActionId]: z.infer<(typeof USAGE_SOURCE_ACTION_OUTPUT_SCHEMAS)[K]> };
@@ -162,7 +162,7 @@ export function parseUsageSourceActionResult(actionId: UsageSourceActionId,
   const result = parsed.data;
   const sources = 'sources' in result ? result.sources : 'source' in result ? [result.source] : [];
   const wrongTarget = (source: UsageSourceV1) => source.serverId !== target.serverId || source.machineId !== target.machineId
-    || actionId !== 'usage.sources.root.set' && target.sourceId !== undefined && source.sourceId !== target.sourceId;
+    || actionId !== USAGE_SOURCE_ROOT_SET_ACTION_ID && target.sourceId !== undefined && source.sourceId !== target.sourceId;
   if (sources.some(wrongTarget) || ('dismissedSources' in result && Array.isArray(result.dismissedSources) && result.dismissedSources.some(wrongTarget))) return null;
   return result;
 }

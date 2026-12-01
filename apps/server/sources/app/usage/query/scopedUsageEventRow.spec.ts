@@ -63,7 +63,7 @@ describe('captured Usage metadata admission', () => {
         try {
             for (let index = 0; index < 107_019; index++) {
                 const metadata = index % 2 === 0 ? value(index) : JSON.stringify(value(index));
-                const admitted = normalize({ id: index, metadata });
+                const admitted = normalize({ agentId: null, id: index, metadata });
                 if (admitted.accountingEvidence.subject) subjects.add(admitted.accountingEvidence.subject);
                 if (index === 107_018) last = admitted;
             }
@@ -75,10 +75,10 @@ describe('captured Usage metadata admission', () => {
         expect(last).toMatchObject({ id: 107_018, metadata: {
             usageAccounting: { path: 'native', status: 'available', asOfMs: 107_018 }, measurement: 107_018,
         } });
-        const first = normalize({ id: 'first', metadata: value(0) });
-        const changed = normalize({ id: 'changed', metadata: value(1) });
+        const first = normalize({ agentId: null, id: 'first', metadata: value(0) });
+        const changed = normalize({ agentId: null, id: 'changed', metadata: value(1) });
         expect(changed.metadata).not.toBe(first.metadata);
-        expect(createScopedUsageEvidenceRowNormalizer()({ metadata: value(0) }).accountingEvidence.subject)
+        expect(createScopedUsageEvidenceRowNormalizer()({ agentId: null, metadata: value(0) }).accountingEvidence.subject)
             .not.toBe(first.accountingEvidence.subject);
         const attribution = (accountScope: 'personal' | 'workspace') => JSON.stringify({
             usageAccounting: { path: 'runtime' }, accountingSubject: subject(0),
@@ -97,17 +97,17 @@ describe('captured Usage metadata admission', () => {
         for (const metadata of [undefined, null, '{malformed', 'null', '[]', '{"usageAccounting":{"path":123}}',
             JSON.stringify({ usageAccounting: { path: 'native', extra: 'drop' }, accountingSubject: subject, opaque: { key: 'value' } }),
             { usageAccounting: { path: 'runtime' }, accountingSubject: { ...subject, machineId: 123 } }]) {
-            expect(normalize({ metadata })).toEqual(toScopedUsageEvidenceRow({ metadata }));
-            expect(normalize({ metadata })).toEqual(toScopedUsageEvidenceRow({ metadata }));
+            expect(normalize({ agentId: null, metadata })).toEqual(toScopedUsageEvidenceRow({ agentId: null, metadata }));
+            expect(normalize({ agentId: null, metadata })).toEqual(toScopedUsageEvidenceRow({ agentId: null, metadata }));
         }
         const metadata = JSON.stringify({ usageAccounting: { path: 'native' } });
-        normalize({ metadata });
+        normalize({ agentId: null, metadata });
         const admitted = { accounting: { path: 'runtime' as const }, subject: null };
-        expect(normalize({ metadata, accountingEvidence: admitted }).accountingEvidence).toBe(admitted);
+        expect(normalize({ agentId: null, metadata, accountingEvidence: admitted }).accountingEvidence).toBe(admitted);
         const mutable = { usageAccounting: { path: 'runtime' as 'runtime' | 'native' } };
-        normalize({ metadata: mutable });
+        normalize({ agentId: null, metadata: mutable });
         mutable.usageAccounting.path = 'native';
-        expect(normalize({ metadata: mutable }).accountingEvidence.accounting?.path).toBe('native');
+        expect(normalize({ agentId: null, metadata: mutable }).accountingEvidence.accounting?.path).toBe('native');
     });
 });
 

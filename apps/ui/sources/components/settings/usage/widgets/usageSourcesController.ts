@@ -1,3 +1,4 @@
+import { USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID, USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_ROOT_SET_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID, USAGE_SOURCE_HISTORY_DELETE_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
 import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCreatedResult,
     type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildUsageSourceDismissalsKvKey, isDismissibleUsageSource, parseUsageSourceActionResult, USAGE_SOURCE_ACTION_INPUT_SCHEMAS, USAGE_SOURCE_CONSENT_DISCLOSURE,
@@ -43,7 +44,7 @@ export type UsageSourcesController = Readonly<{
 }>;
 
 const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
-const isRead = (id: UsageSourceActionId) => id === 'usage.sources.discover' || id === 'usage.sources.get';
+const isRead = (id: UsageSourceActionId) => id === USAGE_SOURCE_DISCOVER_ACTION_ID || id === USAGE_SOURCE_GET_ACTION_ID;
 
 /**
  * The last sources each Machine answered, per Account scope (stale-while-revalidate, R139): a revisit opens on
@@ -65,7 +66,7 @@ export function createUsageSourcesController(options: Readonly<{
     credentials?: AuthCredentials;
     executor?: Pick<ReturnType<typeof createDefaultActionExecutor>, 'execute'>;
 }>): UsageSourcesController {
-    const target = USAGE_SOURCE_ACTION_INPUT_SCHEMAS['usage.sources.discover'].parse({
+    const target = USAGE_SOURCE_ACTION_INPUT_SCHEMAS[USAGE_SOURCE_DISCOVER_ACTION_ID].parse({
         serverId: options.lifetime.scope.serverId, machineId: options.machineId,
     });
     const lastKnown = readUsageSourcesLastKnown(options.lifetime, options.machineId);
@@ -167,7 +168,7 @@ export function createUsageSourcesController(options: Readonly<{
                 ...(callerContext ?? { surface: 'ui' as const }),
                 serverId: target.serverId, expectedAccountId: options.lifetime.scope.accountId,
                 signal: controller.signal,
-                ...(actionId === 'usage.sources.discover' && callerContext ? {
+                ...(actionId === USAGE_SOURCE_DISCOVER_ACTION_ID && callerContext ? {
                     captureUsageSourceDiscovery: inventory => { discovered = inventory; },
                 } : {}),
             });
@@ -224,7 +225,7 @@ export function createUsageSourcesController(options: Readonly<{
         } catch {
             if (!current()) return failure('action_account_scope_changed');
             const error = failure(controller.signal.aborted ? 'cancelled'
-                : isRead(actionId) || actionId === 'usage.sources.dismiss' ? 'usage_source_unavailable' : 'usage_source_mutation_outcome_unknown');
+                : isRead(actionId) || actionId === USAGE_SOURCE_DISMISS_ACTION_ID ? 'usage_source_unavailable' : 'usage_source_mutation_outcome_unknown');
             if (operations.has(controller)) publishFailure(actionId, sourceId, error);
             return error;
         } finally {
@@ -235,7 +236,7 @@ export function createUsageSourcesController(options: Readonly<{
     function drainRefresh() {
         if (!refreshRequested || operations.size > 0 || !current() || !snapshot.loaded) return;
         refreshRequested = false;
-        void run('usage.sources.get', target);
+        void run(USAGE_SOURCE_GET_ACTION_ID, target);
     }
     // A retained list can be displayed before its mounted Action engine binds.
     // Push reads start with the first explicit demand, never with presentation alone.
@@ -260,21 +261,21 @@ export function createUsageSourcesController(options: Readonly<{
         disclosure: USAGE_SOURCE_CONSENT_DISCLOSURE,
         getSnapshot: () => { current(); return snapshot; },
         subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-        discover: callerContext => run('usage.sources.discover', target, callerContext),
+        discover: callerContext => run(USAGE_SOURCE_DISCOVER_ACTION_ID, target, callerContext),
         refresh: sourceId => {
             const source = sourceId === undefined ? undefined : snapshot.sources.find(source => source.sourceId === sourceId);
             // Retry restarts the Machine's existing consented capture lifetime;
             // status/push reads remain passive and never grant disabled consent.
             return source?.consent === 'enabled' && (source.status === 'unavailable' || source.status === 'error')
-                ? run('usage.sources.consent.set', { ...target, sourceId: source.sourceId, enabled: true })
-                : run('usage.sources.get', { ...target, ...(sourceId === undefined ? {} : { sourceId }) });
+                ? run(USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...target, sourceId: source.sourceId, enabled: true })
+                : run(USAGE_SOURCE_GET_ACTION_ID, { ...target, ...(sourceId === undefined ? {} : { sourceId }) });
         },
-        setConsent: (sourceId, enabled) => run('usage.sources.consent.set', { ...target, sourceId, enabled }),
-        notNow: sourceId => run('usage.sources.dismiss', { ...target, sourceId }),
-        restore: sourceId => run('usage.sources.dismiss', { ...target, sourceId, dismissed: false }),
-        setRoot: (sourceId, root, callerContext) => run('usage.sources.root.set', { ...target, sourceId, root }, callerContext),
-        stop: sourceId => run('usage.sources.stop', { ...target, sourceId }),
-        deleteHistory: (sourceId, dateRange) => run('usage.sources.history.delete', { ...target, sourceId,
+        setConsent: (sourceId, enabled) => run(USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...target, sourceId, enabled }),
+        notNow: sourceId => run(USAGE_SOURCE_DISMISS_ACTION_ID, { ...target, sourceId }),
+        restore: sourceId => run(USAGE_SOURCE_DISMISS_ACTION_ID, { ...target, sourceId, dismissed: false }),
+        setRoot: (sourceId, root, callerContext) => run(USAGE_SOURCE_ROOT_SET_ACTION_ID, { ...target, sourceId, root }, callerContext),
+        stop: sourceId => run(USAGE_SOURCE_STOP_ACTION_ID, { ...target, sourceId }),
+        deleteHistory: (sourceId, dateRange) => run(USAGE_SOURCE_HISTORY_DELETE_ACTION_ID, { ...target, sourceId,
             ...(dateRange === undefined ? {} : { dateRange }) }),
         dispose,
     };

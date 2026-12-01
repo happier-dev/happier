@@ -251,6 +251,40 @@ describe('Usage analytics PostgreSQL event transport', () => {
         }
     });
 
+    it('folds both stored spellings of a bundled Agent across the requested window', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(),
+            encryptionMode: 'plain', metadata: '{}' } });
+        const base = { accountId: account.id, sessionId: session.id, source: 'runtime',
+            scope: 'session_cumulative', isCumulative: true, modelId: 'mixed-routing-price', backendMode: 'app-server',
+            costSource: 'provider_reported', currency: 'USD' } as const;
+        await db.usageEvent.createMany({ data: [
+            { ...base, agentId: 'codex', observedAt: new Date(100), inputTokens: 10, totalTokens: 10, reportedCostUsd: 0.1 },
+            { ...base, agentId: 'happier.agent.codex/codex', observedAt: new Date(200),
+                inputTokens: 16, totalTokens: 16, reportedCostUsd: 0.16 },
+            { ...base, agentId: 'acme.agent/codex', observedAt: new Date(210), backendMode: 'acme-engine',
+                inputTokens: 3, totalTokens: 3, reportedCostUsd: 0.03 },
+        ] });
+        await withAuthenticatedTestApp(app => registerAccountUsageRoutes(app), async app => {
+            const response = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
+                headers: { 'x-test-user-id': account.id }, payload: {
+                    queries: [{ dateRange: { startMs: 200, endMs: 300 }, breakdowns: ['agent', 'backendMode'] }],
+                    includeContributions: true,
+                } });
+            expect(response.statusCode, response.body).toBe(200);
+            const first = UsageAnalyticsQueryBatchResponseSchema.parse(response.json()).results[0];
+            if (!first || !('value' in first)) throw new Error('Expected accounting result');
+            const value = first.value;
+            expect(value.totals.tokens.total).toBe(9);
+            expect(value.totals.cost.reportedUsd).toBeCloseTo(0.09);
+            expect(value.breakdowns?.agent?.map(row => [row.key, row.tokens.total])).toEqual([['codex', 6], ['acme.agent/codex', 3]]);
+            expect(value.breakdowns?.backendMode?.map(row => [row.key, row.tokens.total])).toEqual([['app-server', 6], ['acme-engine', 3]]);
+            expect(value.contributions?.map(row => [row.agentId, row.tokens.total]))
+                .toEqual(expect.arrayContaining([['codex', 6], ['acme.agent/codex', 3]]));
+            expect(value.contributions).toHaveLength(2);
+        });
+    });
+
     it('hydrates earlier contributions for an opaque stream in a later-day Accounting read', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         const startMs = Date.UTC(2026, 6, 1);

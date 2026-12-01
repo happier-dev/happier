@@ -18,7 +18,7 @@ import { createUsageCoachDigestSuggestion } from './coach/coachDigestSuggestion.
 import { createUsagePricingReuse, projectUsageAnalyticsSummary, repriceUsageAnalyticsResponse, type UsagePricingReuse, type UsagePricingReuseSource } from './usageCostProjection.js';
 import type { UsageModelPriceCatalog, UsageModelPriceOverridesV1 } from './usageModelPriceCatalog.js';
 import { projectUsagePlanInsights } from './usagePlanInsights.js';
-import { hasSameUsageQueryWorkEvidenceMembership } from './usageWorkEvidence.js';
+import { hasSameUsageQueryWorkEvidenceMembership, type NormalizeUsageAgentRoutingId } from './usageWorkEvidence.js';
 import { projectUsageAgentAccountingCalendar, resolveUsageAccountingCalendarPeriod, type UsageAgentAccountingCalendar } from './usageAgentCalendar.js';
 import type { OperationUpdateRequiredV1 } from '../compat/operationUpdateRequiredV1.js';
 import { readUsageAccountingSessionMembership } from './usageAccountingMembership.js';
@@ -536,6 +536,7 @@ export function projectUsageQuotaCoverage(reads: readonly UsageQuotaCoverageRead
 
 export type UsagePageAggregationInput = Readonly<{
   queries: readonly UsageQuery[];
+  normalizeAgentRoutingId?: NormalizeUsageAgentRoutingId;
   /** Opened Account preferences share one resolution path across UI, CLI and daemon callers. */
   accountSettings?: Readonly<Partial<Pick<AccountSettings,
     'usageNightHoursV1' | 'usageModelPriceOverridesV1' | 'usageCoachPreferencesV1'>>>;
@@ -780,7 +781,8 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
     const canRetainDetail = query.population !== 'public_eligible_personal' && query.execution === undefined
       || snapshot?.value?.contributions !== undefined && snapshot.value.contributions === prior?.accounting?.contributions
       || hasSameUsageQueryWorkEvidenceMembership({
-      query, contributions: snapshot?.value?.contributions, previousContributions: prior?.accounting?.contributions,
+      query, normalizeAgentRoutingId: input.normalizeAgentRoutingId,
+      contributions: snapshot?.value?.contributions, previousContributions: prior?.accounting?.contributions,
       sessionMembership: readUsageAccountingSessionMembership(snapshot?.value),
       previousSessionMembership: readUsageAccountingSessionMembership(prior?.accounting),
     });

@@ -1,3 +1,4 @@
+import { USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_ROOT_SET_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
 import * as React from 'react';
 import { useWindowDimensions, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -7,7 +8,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { isJsonObject, projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/resolveBundledAgentIdFromContributionIdentity';
+import { areSameAgentRoutingIdentity, normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import { Modal } from '@/modal';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -350,8 +351,7 @@ const MachineSources = React.memo(function MachineSources(
   }, [controller, props.online, ready]);
   const inScope = (source: UsageSourceV1) => matchesUsageSourceAccountingScope(source, props.accountingSources)
     && (!props.agentIds.length || props.agentIds.some(agentId =>
-    agentId === buildQualifiedPluginContributionKey(source.agent)
-      || agentId === resolveBundledAgentIdFromContributionIdentity(source.agent)));
+      areSameAgentRoutingIdentity(agentId, buildQualifiedPluginContributionKey(source.agent))));
   const scoped = selectUsageSourceDiscoveryInventory(snapshot.sources).filter(inScope);
   const dismissedSources = selectUsageSourceDiscoveryInventory(snapshot.dismissedSources).filter(inScope);
   const rows = scoped.map(source => ({ source, status: resolveUsageSourceRowStatus(source) }));
@@ -362,7 +362,7 @@ const MachineSources = React.memo(function MachineSources(
     .sort((a, b) => a.agent.localeCompare(b.agent));
   const missing = rows.filter(row => row.status.kind === 'missing').map(row => row.source);
   const counted = scoped.filter(source => source.consent === 'enabled').length;
-  const discovering = snapshot.pending.some(operation => operation.actionId === 'usage.sources.discover');
+  const discovering = snapshot.pending.some(operation => operation.actionId === USAGE_SOURCE_DISCOVER_ACTION_ID);
   // One status per machine: an unreadable machine is never also "looking", and a machine with
   // nothing to show joins its group's single line instead of drawing a header of its own.
   const state: UsageSourcesMachineState = snapshot.approval || (snapshot.loaded && scoped.length + dismissedSources.length > 0) ? 'content'
@@ -455,7 +455,7 @@ function DismissedSources(props: Readonly<{ testID: string; visible: boolean; ch
 }
 
 const usageSourceAgentKey = (source: UsageSourceV1) =>
-  resolveBundledAgentIdFromContributionIdentity(source.agent) ?? buildQualifiedPluginContributionKey(source.agent);
+  normalizeBundledAgentRoutingId(buildQualifiedPluginContributionKey(source.agent));
 
 type SourceRowProps = Readonly<{
   source: UsageSourceV1;
@@ -487,7 +487,7 @@ function useSourceFolderPrompt(controller: UsageSourcesController, sourceId: str
     const settled = await controller.setRoot(sourceId, proposed, confirmedContext ?? context);
     if (!settled.ok || isDeferredApprovalResult(settled)) return projectActionResultForCurrentUiCommand(settled);
     // The confirming person updates the mounted row. The caller receives the root Action's observation.
-    const project = getActionSpec('usage.sources.root.set').projectObservationOutput;
+    const project = getActionSpec(USAGE_SOURCE_ROOT_SET_ACTION_ID).projectObservationOutput;
     const observed = projectNativeJsonValueForTransport(project?.(settled.result) ?? {});
     return projectActionResultForCurrentUiCommand({
       ...settled,
@@ -501,7 +501,7 @@ function useSourceRow(props: SourceRowProps, visible = true) {
   const { source, controller } = props;
   const agentId = usageSourceAgentKey(source);
   const agent = usageAgentTitle(agentId);
-  const busy = props.snapshot.pending.some(operation => operation.sourceId === source.sourceId && operation.actionId !== 'usage.sources.get');
+  const busy = props.snapshot.pending.some(operation => operation.sourceId === source.sourceId && operation.actionId !== USAGE_SOURCE_GET_ACTION_ID);
   const folder = source.root.path ? formatPathRelativeToHome(source.root.path, props.homeDir) : t('usage.board.sources.defaultFolder');
   const accessibilityContext = `${folder}, ${props.machineName}`;
   const changeFolder = useSourceFolderPrompt(controller, source.sourceId, source.root.path, agent, props.machineName);

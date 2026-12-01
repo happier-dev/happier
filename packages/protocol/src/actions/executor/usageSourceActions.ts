@@ -1,3 +1,4 @@
+import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID } from '../../usage/usageSourcesActionIdsV1.js';
 import { buildUsageSourceDismissalsKvKey, isDismissibleUsageSource, parseUsageSourceActionResult, UsageSourceDismissalsV1Schema,
   type UsageSourceActionId, type UsageSourceActionInputById,
   type UsageSourceActionOutputById } from '../../usage/usageSources.js';
@@ -18,7 +19,7 @@ export const usageSourceMutationAcknowledgedScopeRetired = (): ActionExecuteFail
   ...failure('usage_source_mutation_acknowledged_scope_retired'), details: { mutationStatus: 'applied' },
 });
 
-type MachineRequest = Exclude<UsageSourceActionRequest, { actionId: 'usage.sources.dismiss' }>;
+type MachineRequest = Exclude<UsageSourceActionRequest, { actionId: typeof USAGE_SOURCE_DISMISS_ACTION_ID }>;
 type UsageSourceDismissalTransport = Readonly<{
   read(): Promise<Readonly<{ value: unknown; version: number }>>;
   compareAndSet(value: unknown, version: number): Promise<Readonly<{ success: boolean }>>;
@@ -43,7 +44,7 @@ export function createUsageSourceActionPort(host: Readonly<{
   dismissalTransport?(key: string, context: ActionExecutorContext): UsageSourceDismissalTransport | Promise<UsageSourceDismissalTransport>;
 }>): UsageSourceActionPort {
   const machine: (request: MachineRequest, context: ActionExecutorContext) => ReturnType<UsageSourceActionPort> = async (request, context) => {
-    const read = request.actionId === 'usage.sources.discover' || request.actionId === 'usage.sources.get';
+    const read = request.actionId === USAGE_SOURCE_DISCOVER_ACTION_ID || request.actionId === USAGE_SOURCE_GET_ACTION_ID;
     let raw: unknown;
     try { raw = await host.rpc(request, context); }
     catch (error) {
@@ -72,11 +73,11 @@ export function createUsageSourceActionPort(host: Readonly<{
     // Core admitted the caller's Home; this port only binds the exact captured transport target.
     if (host.serverId !== request.input.serverId) return failure('server_target_mismatch');
     const key = buildUsageSourceDismissalsKvKey(request.input.machineId);
-    if (request.actionId === 'usage.sources.dismiss') {
+    if (request.actionId === USAGE_SOURCE_DISMISS_ACTION_ID) {
       if (!host.dismissalTransport) return { status: 'unavailable' };
       const { dismissed = true, ...target } = request.input;
       if (dismissed) {
-        const source = await machine({ actionId: 'usage.sources.get', input: target }, context);
+        const source = await machine({ actionId: USAGE_SOURCE_GET_ACTION_ID, input: target }, context);
         if ('ok' in source) return source;
         if (!('sources' in source) || !source.sources.some(isDismissibleUsageSource)) return { status: 'unavailable' };
       }

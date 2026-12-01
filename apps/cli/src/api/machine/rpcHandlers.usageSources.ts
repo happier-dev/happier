@@ -1,3 +1,4 @@
+import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID, USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID, USAGE_SOURCE_ROOT_SET_ACTION_ID, USAGE_SOURCE_HISTORY_DELETE_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
 import { USAGE_SOURCE_ACTION_IDS, USAGE_SOURCE_ACTION_INPUT_SCHEMAS, parseUsageSourceActionResult,
   type UsageSourceV1, type UsageSourceDateRangeV1 } from '@happier-dev/protocol/usage/usageSources';
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '../rpc/types';
@@ -32,7 +33,7 @@ export function registerMachineUsageSourceRpcHandlers(params: NativeUsageSourceR
     catch { return false; }
   };
   for (const actionId of USAGE_SOURCE_ACTION_IDS) {
-    if (actionId === 'usage.sources.dismiss') continue;
+    if (actionId === USAGE_SOURCE_DISMISS_ACTION_ID) continue;
     params.rpcHandlerManager.registerHandler(actionId, async (raw: unknown, context) => {
       const parsed = USAGE_SOURCE_ACTION_INPUT_SCHEMAS[actionId].safeParse(raw);
       if (!parsed.success) return failure('invalid_parameters');
@@ -41,29 +42,29 @@ export function registerMachineUsageSourceRpcHandlers(params: NativeUsageSourceR
       try {
         let result: unknown;
         switch (actionId) {
-          case 'usage.sources.discover': result = { sources: await params.service.discover(context.signal) }; break;
-          case 'usage.sources.get': {
+          case USAGE_SOURCE_DISCOVER_ACTION_ID: result = { sources: await params.service.discover(context.signal) }; break;
+          case USAGE_SOURCE_GET_ACTION_ID: {
             const request = USAGE_SOURCE_ACTION_INPUT_SCHEMAS[actionId].parse(input);
             result = { sources: await params.service.get(request.sourceId, context.signal) }; break;
           }
-          case 'usage.sources.consent.set': {
+          case USAGE_SOURCE_CONSENT_SET_ACTION_ID: {
             const request = USAGE_SOURCE_ACTION_INPUT_SCHEMAS[actionId].parse(input);
             result = { source: await params.service.setConsent(request.sourceId, request.enabled, context.signal) }; break;
           }
-          case 'usage.sources.stop': {
+          case USAGE_SOURCE_STOP_ACTION_ID: {
             const request = USAGE_SOURCE_ACTION_INPUT_SCHEMAS[actionId].parse(input);
             result = { source: await params.service.stop(request.sourceId, context.signal) }; break;
           }
-          case 'usage.sources.root.set': {
+          case USAGE_SOURCE_ROOT_SET_ACTION_ID: {
             const request = USAGE_SOURCE_ACTION_INPUT_SCHEMAS[actionId].parse(input);
             result = { source: await params.service.setRoot(request.sourceId, request.root, context.signal) }; break;
           }
-          case 'usage.sources.history.delete': {
+          case USAGE_SOURCE_HISTORY_DELETE_ACTION_ID: {
             const request = USAGE_SOURCE_ACTION_INPUT_SCHEMAS[actionId].parse(input);
             result = await params.service.deleteHistory(request.sourceId, request.dateRange, context.signal); break;
           }
         }
-        const read = actionId === 'usage.sources.discover' || actionId === 'usage.sources.get';
+        const read = actionId === USAGE_SOURCE_DISCOVER_ACTION_ID || actionId === USAGE_SOURCE_GET_ACTION_ID;
         // The collector owns durable custody under this daemon's Home label.
         // Validate there first; only served metadata uses the already-admitted
         // caller's routing label. Never rebind stored sources or relax the parser.

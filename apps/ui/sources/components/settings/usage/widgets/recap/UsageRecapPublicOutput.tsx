@@ -1,3 +1,4 @@
+import { CLIPBOARD_ACTION_IDS } from '@happier-dev/protocol/actions/clipboardActionIdsV1';
 import * as React from 'react';
 import { View } from 'react-native';
 import { Image } from 'expo-image';
@@ -117,7 +118,7 @@ function useCopyText(execution: Execution, text: string | null) {
     setCopying(true);
     setNotice(null);
     try {
-      const result = await invocation.execute(execution, 'clipboard.write', { text });
+      const result = await invocation.execute(execution, CLIPBOARD_ACTION_IDS[0], { text });
       if (isCurrent()) setNotice(result.ok
         ? (isDeferredApprovalResult(result) ? null : 'copied')
         : (isActionApprovalDeclinedErrorCode(result.errorCode) ? null : 'failed'));

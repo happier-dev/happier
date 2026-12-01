@@ -1,3 +1,5 @@
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../../actions/workflowTriggerActionIds.js';
+import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '../../actions/notificationConfigurationActionIds.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { getUsageQueryKey, normalizeUsageQuery, UsageQuerySchema, type UsageQuery } from '../../inputs/usageQuery.js';
@@ -8,7 +10,7 @@ import { agent, literal, result } from '../../workflows/builtins/definitionParts
 /** A read-only recipe, not a schedule, assignment or grant to create an Automation. */
 export const UsageCoachDigestSuggestionSchema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('recurring_automation'), queryKey: z.string().check(z.minLength(1)), query: UsageQuerySchema,
-    lookbackMs: z.number().check(z.int(), z.positive()), actionId: z.literal('workflow.trigger.add'),
+    lookbackMs: z.number().check(z.int(), z.positive()), actionId: z.literal(WORKFLOW_TRIGGER_ADD_ACTION_ID),
     requiredInputs: z.tuple([z.literal('project'), z.literal('trigger')]),
     target: z.strictObject({ kind: z.literal('inline'), definition: WorkflowDefinitionV1Schema }),
 }).check(z.refine(value => value.queryKey === getUsageQueryKey(value.query), {
@@ -25,7 +27,7 @@ export function createUsageCoachDigestSuggestion(
     const query = normalizeUsageQuery(value);
     return {
         kind: 'recurring_automation', queryKey: getUsageQueryKey(query), query, lookbackMs,
-        actionId: 'workflow.trigger.add', requiredInputs: ['project', 'trigger'],
+        actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID, requiredInputs: ['project', 'trigger'],
         target: { kind: 'inline', definition: {
             version: 1, defaults: {}, inputs: [],
             blocks: [
@@ -36,7 +38,7 @@ export function createUsageCoachDigestSuggestion(
                     + 'State unavailable or insufficient evidence honestly. Do not infer model quality or guaranteed savings, inspect prompt content, '
                     + 'apply remedies or change settings. Return a concise usage digest.',
                     [literal(projectNativeJsonValueForTransport({ query, lookbackMs }))], true),
-                { kind: 'action', id: 'notify', name: 'Notify me', actionId: 'notifications.notify_me',
+                { kind: 'action', id: 'notify', name: 'Notify me', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
                     input: { title: literal('Usage digest'), message: result('digest') } },
             ],
             finalOutput: result('digest'),

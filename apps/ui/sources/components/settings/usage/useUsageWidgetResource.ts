@@ -1,3 +1,4 @@
+import { USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import * as React from 'react';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -99,7 +100,7 @@ export function useUsageWidgetResource(input: Readonly<{
         if (!context || !input.plan.input) return null;
         const origin = input.callerQuery ?? input.callerContext;
         const callerContext = origin && origin !== consumedOrigin.current ? input.callerContext : undefined;
-        const acquired = getUsageQueryResourceStore(context).getEntry({ hostRead: 'usage.query', input: projectNativeJsonValueForTransport(input.plan.input) }, callerContext);
+        const acquired = getUsageQueryResourceStore(context).getEntry({ hostRead: USAGE_QUERY_ACTION_ID_V1, input: projectNativeJsonValueForTransport(input.plan.input) }, callerContext);
         if (!callerContext) return acquired;
         return Object.freeze({ ...acquired, subscribe(listener: () => void, live: boolean) {
             consumedOrigin.current = origin;

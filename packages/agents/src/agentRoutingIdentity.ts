@@ -4,9 +4,26 @@ import {
   type PluginContributionIdentityV1,
 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { normalizeBundledAgentRoutingId } from './resolveAgentIdFromSessionMetadata.js';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from './generated/agentIds.js';
+
+export { normalizeBundledAgentRoutingId };
 
 export function areSameAgentRoutingIdentity(left: string, right: string): boolean {
   return normalizeBundledAgentRoutingId(left) === normalizeBundledAgentRoutingId(right);
+}
+
+/** Storage filters must also match rows written with the other bundled spelling. */
+export function expandAgentRoutingIdAliases(agentIds: readonly string[]): string[] {
+  if (agentIds.length === 0) return [];
+  const aliases = new Set<string>();
+  for (const agentId of agentIds) {
+    const canonical = normalizeBundledAgentRoutingId(agentId);
+    aliases.add(canonical);
+    if (isBundledAgentId(canonical)) {
+      aliases.add(buildQualifiedPluginContributionKey(BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[canonical]));
+    }
+  }
+  return [...aliases];
 }
 
 export type AgentRoutingIdentityEntry = Readonly<{

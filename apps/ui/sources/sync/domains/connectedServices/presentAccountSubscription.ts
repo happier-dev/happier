@@ -1,4 +1,5 @@
 import type { ProviderAccountSubscriptionV1 } from '@happier-dev/protocol/connect/accountSubscription';
+import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -26,7 +27,9 @@ export function presentAccountSubscription(
 ): AccountSubscriptionPresentation | null {
     if (!subscription || subscription.status === 'unavailable') return null;
     const checkedAtMs = Math.max(subscription.observedAtMs, subscription.lastRefreshError?.observedAtMs ?? 0);
-    const stale = nowMs - subscription.observedAtMs > subscription.staleAfterMs;
+    const stale = !isConnectedServiceQuotaObservationFresh({
+        observedAtMs: subscription.observedAtMs, maxAgeMs: subscription.staleAfterMs, nowMs,
+    });
     if (subscription.status === 'none') return { state: 'none', days: null, endsAtMs: null, checkedAtMs, stale };
     const endsAtMs = subscription.currentPeriodEndAtMs;
     if (typeof endsAtMs !== 'number') return null;

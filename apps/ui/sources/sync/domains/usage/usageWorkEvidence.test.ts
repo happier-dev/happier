@@ -80,7 +80,8 @@ describe('opened Session usage work evidence', () => {
             isCurrent: false, sessions: [session], openedMessages: new Map([['session', [compaction]]]) })).toEqual({ status: 'unknown' });
     });
     it.each([{ projects: ['project'] }, { sources: ['runtime'] }, { modelIds: ['model'] }, { modelIds: ['claude-haiku-4-5'] },
-        { workspaceIds: ['workspace'] }, { backendModes: ['agent'] }])('admits exact accounting turns for private evidence scope %j', filters => {
+        { workspaceIds: ['workspace'] }, { backendModes: ['agent'] },
+        { agents: ['happier.agent.codex/codex'], projects: ['project'] }])('admits exact accounting turns for private evidence scope %j', filters => {
         const scope = { serverId: 'home', accountId: 'account' };
         const session = createSessionFixture({ id: 'session', serverId: 'home', encryptionMode: 'plain', metadata: null,
             sessionTurns: { v: 1, sessionId: 'session', updatedAt: 900, turns: ['selected', 'foreign'].map(turnId => ({
@@ -90,7 +91,7 @@ describe('opened Session usage work evidence', () => {
             agentId: 'codex', machineId: null, projectKey: 'project', source: 'runtime', modelId: filters.modelIds?.[0] === 'claude-haiku-4-5' ? 'claude-haiku-4-5-20251001' : 'model',
             workspaceId: 'workspace', backendMode: 'agent', tokens: { input: 10, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 15 },
             cost: { reportedUsd: 1, estimatedUsd: 0, currency: 'USD' } }];
-        contributions.push({ ...contributions[0]!, id: 'foreign', turnId: 'foreign', projectKey: 'foreign', source: 'foreign',
+        contributions.push({ ...contributions[0]!, id: 'foreign', turnId: 'foreign', agentId: 'acme.agent/codex', projectKey: 'agents' in filters ? 'project' : 'foreign', source: 'foreign',
             modelId: 'foreign', workspaceId: 'foreign', backendMode: 'foreign' });
         const messages = ['selected', 'foreign'].map(turnId => ({ id: turnId, localId: turnId, acceptedDelivery: {
             v: 1 as const, acceptedAtMs: 500, delivery: { kind: 'steer' as const, turnId },

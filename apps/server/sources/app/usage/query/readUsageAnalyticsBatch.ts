@@ -216,7 +216,8 @@ async function admitUsageBatchMetadata(snapshot: Awaited<ReturnType<typeof captu
         const evidenceById = snapshot.snapshots.get(keys[0]!)?.normalizedEvidenceById;
         for (const row of rows) {
             const evidence = evidenceById?.get(row.id);
-            const body = evidence ? { ...row, metadata: evidence.metadata, accountingEvidence: evidence.accountingEvidence }
+            const body = evidence ? { ...row, agentId: evidence.agentId, metadata: evidence.metadata,
+                accountingEvidence: evidence.accountingEvidence }
                 : normalizeEvidence(row);
             admitted.push(body);
             admittedBodies.set(row, body);

@@ -1,4 +1,5 @@
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents';
+import { isConnectedServiceQuotaObservationFresh, resolveConnectedServiceQuotaFreshUntilMs } from '@happier-dev/protocol/connect/quotaObservationTime';
 
 import { ProviderAccountUsageRecordIdSchema, type ProviderAccountUsageRecordId, type ProviderAccountUsageSnapshotV1, type ProviderAccountUsageStateV1 } from '@happier-dev/protocol/connect/account-usage-primitives';
 import type { ConnectedServiceQuotaSnapshotV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
@@ -121,7 +122,9 @@ export function resolveProviderAccountUsageSnapshotState(params: Readonly<{
     if (params.snapshot.state === 'loaded_empty') return 'loaded_empty';
     if (params.snapshot.state === 'stale_data') return 'stale_data';
     if (params.snapshot.meters.length === 0) return 'loaded_empty';
-    if (params.nowMs > params.snapshot.fetchedAtMs + params.snapshot.staleAfterMs) return 'stale_data';
+    if (!isConnectedServiceQuotaObservationFresh({
+        observedAtMs: params.snapshot.observedAtMs, maxAgeMs: params.snapshot.staleAfterMs, nowMs: params.nowMs,
+    })) return 'stale_data';
     return 'loaded_data';
 }
 
@@ -147,7 +150,7 @@ function toGaugeQuotaSnapshot(snapshot: ProviderAccountUsageSnapshotV1): Connect
         providerId: snapshot.providerId,
         activeAccountId: snapshot.recordKey.accountSubjectId,
         fetchedAtMs: snapshot.fetchedAtMs,
-        staleAtMs: snapshot.fetchedAtMs + snapshot.staleAfterMs,
+        staleAtMs: resolveConnectedServiceQuotaFreshUntilMs(snapshot.observedAtMs, snapshot.staleAfterMs) ?? undefined,
         ...(snapshot.recoveryCredits ? { recoveryCredits: snapshot.recoveryCredits } : {}),
         meters: snapshot.meters,
     };
@@ -173,8 +176,9 @@ export function computeProviderAccountUsageGaugeViewModel(params: Readonly<{
 }>): ConnectedServiceQuotaGaugeViewModel | null {
     if (!params.snapshot) return null;
     if (params.state === 'not_loaded' || params.state === 'loaded_empty') return null;
-    const viewModel = computeConnectedServiceQuotaGaugeViewModel({
+    return computeConnectedServiceQuotaGaugeViewModel({
         snapshot: toGaugeQuotaSnapshot(params.snapshot),
+        isStale: params.state === 'stale_data' || params.state === 'error_last_known_good',
         activeModelId: params.activeModelId,
         windowMode: params.windowMode,
         windowModes: params.windowModes,
@@ -184,13 +188,6 @@ export function computeProviderAccountUsageGaugeViewModel(params: Readonly<{
         activeAccountDisplayLabel: params.activeAccountDisplayLabel,
         presentIdentity: params.presentIdentity,
     });
-    if (!viewModel) return null;
-    // `error_last_known_good` means the retained snapshot is the newest good one and
-    // the latest fetch failed. Its `fetchedAtMs` can still be inside the stale window,
-    // so freshness derived from the snapshot alone would present failed data as current.
-    return params.state === 'error_last_known_good' && !viewModel.isStale
-        ? { ...viewModel, isStale: true }
-        : viewModel;
 }
 
 export function normalizeProviderAccountUsageRecordIds(

@@ -226,7 +226,7 @@ describe('qualifiedConnectedAccountQuotaSnapshotStore', () => {
         expect(before).toMatchObject({ snapshot, loading: false, read: true });
         const listener = vi.fn();
         const unsubscribe = store.subscribeQualifiedQuotaSnapshotEntry(key, listener);
-        await vi.advanceTimersByTimeAsync(snapshot.fetchedAt + snapshot.staleAfterMs - Date.now());
+        await vi.advanceTimersByTimeAsync(snapshot.fetchedAt + snapshot.staleAfterMs - Date.now() - 1);
         expect(store.getQualifiedQuotaSnapshotEntry(key)).toBe(before);
         expect(listener).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);

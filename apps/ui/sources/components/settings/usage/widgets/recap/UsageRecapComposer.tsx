@@ -1,3 +1,4 @@
+import { USAGE_PUBLIC_RECAP_ACTION_IDS, USAGE_PRIVATE_RECAP_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -306,14 +307,14 @@ function UsageRecapImageOutput(
           period: { relative: period }, timeZoneOffsetMinutes: compositionQuery.timeZoneOffsetMinutes ?? 0,
         }, Date.now()),
       });
-      const run = (actionId: 'usage.recap.compose' | 'usage.recap.private.compose', input: unknown) => origin
+      const run = (actionId: typeof USAGE_PUBLIC_RECAP_ACTION_IDS.compose | typeof USAGE_PRIVATE_RECAP_ACTION_IDS.compose, input: unknown) => origin
         ? origin.execute(executionRef.current, actionId, input, operation)
         : execute(actionId, input, operation);
       const executed = query === null
-        ? await run('usage.recap.compose', {
+        ? await run(USAGE_PUBLIC_RECAP_ACTION_IDS.compose, {
           style, format, source: { kind: 'public_profile' }, selectedFields: selectedFields.filter(isPublicRecapField),
         })
-        : await run('usage.recap.private.compose', { style, format, query, sourceSelection, selectedFields });
+        : await run(USAGE_PRIVATE_RECAP_ACTION_IDS.compose, { style, format, query, sourceSelection, selectedFields });
       if (!isCurrent()) return failure('action_account_scope_changed');
       if (cancellation.signal.aborted) return failure('cancelled');
       if (!executed.ok) {
@@ -396,9 +397,9 @@ function UsageRecapImageOutput(
           } } };
         // The same source that composed the card delivers it: public through the public Action, never a private fallback.
         const executed = state.query === null
-          ? await invocation.execute(execution, 'usage.recap.deliver', { source: { kind: 'public_profile' }, style, format,
+          ? await invocation.execute(execution, USAGE_PUBLIC_RECAP_ACTION_IDS.deliver, { source: { kind: 'public_profile' }, style, format,
             selectedFields: fields.filter(isPublicRecapField), intent }, render)
-          : await invocation.execute(execution, 'usage.recap.private.deliver',
+          : await invocation.execute(execution, USAGE_PRIVATE_RECAP_ACTION_IDS.deliver,
             { query: state.query, sourceSelection, style, format, selectedFields: [...fields], intent }, render);
         cancellation.signal.throwIfAborted();
         if (!executionIsCurrent()) return { ok: false as const, code: 'action_account_scope_changed', errorCode: 'action_account_scope_changed' };

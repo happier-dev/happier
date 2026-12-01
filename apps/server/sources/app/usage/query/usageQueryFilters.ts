@@ -1,3 +1,4 @@
+import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import type { UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { canonicalUsageModelPriceId } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { resolveUsageContributionDimensionKey } from '@happier-dev/protocol/usage/usageCost';
@@ -31,7 +32,8 @@ export function matchesUsageFilters(row: UsageFilterRow, filters: UsageAnalytics
     const matches = (values: readonly string[] | undefined, field: UsageFilterIndexColumn) =>
         !values?.length || values.includes(usageFilterIndexValue(row, field));
     return matches(filters.sessionIds, 'sessionId')
-        && matches(filters.agentIds, 'agentId')
+        && (!filters.agentIds?.length || filters.agentIds.some(id =>
+            normalizeBundledAgentRoutingId(id) === usageFilterIndexValue(row, 'agentId')))
         && (!filters.modelIds?.length || filters.modelIds.some(id =>
             (canonicalUsageModelPriceId(id) ?? 'unknown') === usageFilterIndexValue(row, 'modelKey')))
         && matches(filters.projectKeys, 'projectKey')

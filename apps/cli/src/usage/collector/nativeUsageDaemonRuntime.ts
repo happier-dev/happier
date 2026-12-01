@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import axios from '@/api/client/credentialAxios';
 import type { AgentExternalSessionSource, AgentExternalSessionsReadAccountingResult, AgentExternalSessionsResult } from '@happier-dev/plugin-sdk/sessions/external';
 import { UsageSourceDeleteResultV1Schema } from '@happier-dev/protocol/usage/usageSources';
@@ -76,10 +77,10 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
             const agents = lease.registry.contributes.agents;
             // Restored consent resumes through this boundary without a discovery request.
             sourceAgents = agents;
-            const selected = agents.find(candidate => candidate.identity?.pluginId === agent.pluginId && candidate.identity.localId === agent.localId);
-            if (!selected) return null;
-            const boundary = await resolveBoundary(lease.registry, selected.id);
-            return boundary ? { agents, agentId: selected.id, boundary } : null;
+            const agentId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(agents), agent);
+            if (!agentId) return null;
+            const boundary = await resolveBoundary(lease.registry, agentId);
+            return boundary ? { agents, agentId, boundary } : null;
         } finally { await lease.release(); }
     };
     const metadata = async (source: NativeUsageCaptureSource, signal: AbortSignal, admittedSourceKey?: string) => {

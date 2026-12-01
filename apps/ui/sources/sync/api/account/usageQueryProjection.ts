@@ -20,6 +20,7 @@ import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { buildUsageCoachRemedies } from '@/sync/domains/usage/buildUsageCoachRemedies';
+import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import { projectUsageQueryWorkEvidence } from '@/sync/domains/usage/usageWorkEvidence';
 import type { SessionInputEvidence } from './usageQuerySessionInputs';
 import { projectUsageQueryProfileEvidence } from './usageQueryProfileEvidence';
@@ -316,7 +317,8 @@ function projectChangedUsageQueryBatch(input: UsageQueryProjectionInput, account
         return value === slice.accounting && compared === comparison?.accounting ? slice : { ...slice,
             accounting: value, ...(comparison ? { comparison: { ...comparison, accounting: compared } } : {}) };
     }) };
-    const batch = resolveUsagePageAggregation({ queries, accounting: [...accounting.values(), ...witnessedComparison],
+    const batch = resolveUsagePageAggregation({ queries, normalizeAgentRoutingId: normalizeBundledAgentRoutingId,
+        accounting: [...accounting.values(), ...witnessedComparison],
         previous: restorePrevious(previous), projectionPrevious: restorePrevious(admittedPrevious),
         sourceLocations,
         accountSettings,
@@ -367,7 +369,7 @@ export function projectRetainedUsageActivity(
         const accounting = slice.sources.find(source => source.source === 'accounting');
         const quota = slice.sources.find(source => source.source === 'quota');
         const batch = resolveUsagePageAggregation({
-            queries: [query], nowMs, accountSettings,
+            queries: [query], normalizeAgentRoutingId: normalizeBundledAgentRoutingId, nowMs, accountSettings,
             coachPreferences: suppressions ? accountSettings.usageCoachPreferencesV1 : null,
             accounting: [{ ...accounting, query, status: accounting?.status ?? 'unknown', value: slice.accounting,
                 period: prior.howYouWork?.intervals?.period ?? resolveUsageQueryPeriod(prior.shownQuery, nowMs) }],

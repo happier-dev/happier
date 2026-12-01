@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { View } from 'react-native';
@@ -57,7 +58,8 @@ export function UsageExternalSessionCandidates(props: Readonly<{
         const resolved = projected.phase === 'ready' && props.source.externalSessionSource
             ? resolveExternalSessionBrowseTargetForQualifiedSource({ agent: props.source.agent,
                 source: props.source.externalSessionSource, projection: projected.inputs?.pluginProjectionV2 }) : null;
-        return resolved && (!props.agentIds?.length || props.agentIds.includes(resolved.agentId)) ? resolved : null;
+        return resolved && (!props.agentIds?.length
+            || props.agentIds.some(agentId => areSameAgentRoutingIdentity(agentId, resolved.agentId))) ? resolved : null;
     }, [projected.phase, projected.inputs, props.source.agent, props.source.externalSessionSource, props.agentIds]);
     // This mounted request is not capture consent. Its scope changes during render,
     // so a new root or consent transition cannot display the previous history.

@@ -1,3 +1,5 @@
+import { AGENT_IDS } from '@happier-dev/agents/agent-ids';
+import { expandAgentRoutingIdAliases } from '@happier-dev/agents/runtime/identity/routing';
 import type { UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { Tx } from '@/storage/inTx';
 import { prismaRuntime } from '@/storage/prisma';
@@ -13,6 +15,11 @@ export type CapturedUsageAccountingRow = ({ captureKind: 'body' } & UsageQueryEv
 
 type PackedUsageAccountingRow = { payload: string; observedAt: Date | null;
     createdAt: Date; reportUpdatedAt: Date | null };
+
+// SQL selects retained bodies by subject, including rows stored under a bundled Agent's old spelling.
+const bundledAgentAliases = AGENT_IDS.flatMap(id => expandAgentRoutingIdAliases([id])
+    .filter(alias => alias !== id)
+    .map(alias => [alias, id] as const));
 
 const payloadKeys = ['captureKind', ...Object.keys(usageEventSelect)
     .filter(key => key !== 'observedAt' && key !== 'createdAt'), 'reportKey', 'reportData'];
@@ -45,7 +52,10 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
     const hints = prismaRuntime.sql`CASE WHEN jsonb_typeof("metadata") = 'object' THEN "metadata"
         WHEN jsonb_typeof("metadata") = 'string' AND pg_input_is_valid("metadata" #>> '{}', 'jsonb')
         THEN CAST("metadata" #>> '{}' AS jsonb) END`;
-    const identities = prismaRuntime.sql`"id", "sessionId", "agentId", "machineId", "source", "observedAt",
+    const aliasCases = bundledAgentAliases.map(([alias, id]) => prismaRuntime.sql`WHEN ${alias}::text THEN ${id}::text`);
+    const selectedAgentId = prismaRuntime.sql`CASE "agentId" ${prismaRuntime.join(aliasCases, ' ')} ELSE "agentId" END`;
+    const identities = prismaRuntime.sql`"id", "sessionId", "agentId", ${selectedAgentId} AS "agentMatchId",
+        "machineId", "source", "observedAt",
         (${hints}) #>> '{accountingSubject,sourceRootKey}' AS root,
         (${hints}) #>> '{accountingSubject,nativeSessionKey}' AS native,
         COALESCE('key:' || ((${hints}) #>> '{usageAccounting,nativeSessionKey}'),
@@ -90,8 +100,8 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
             AND "source" NOT IN (${sources})
             AND NOT (${windows})
     ), sessions AS (
-        SELECT DISTINCT "sessionId", "agentId" FROM window_rows WHERE "sessionId" IS NOT NULL
-        UNION SELECT "sessionId", ${legacyUsageReportAgentId}::text AS "agentId" FROM retained_reports
+        SELECT DISTINCT "sessionId", "agentMatchId" FROM window_rows WHERE "sessionId" IS NOT NULL
+        UNION SELECT "sessionId", ${legacyUsageReportAgentId}::text AS "agentMatchId" FROM retained_reports
             WHERE "sessionId" IS NOT NULL AND (${reportWindows})
     ), legacy_sessions AS (
         SELECT "sessionId", MAX(cutoff) AS cutoff FROM (
@@ -103,17 +113,17 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
     ), native_subjects AS (
         SELECT DISTINCT root, native FROM window_rows
     ), producers AS (
-        SELECT DISTINCT "machineId", "agentId", producer FROM window_rows
+        SELECT DISTINCT "machineId", "agentMatchId", producer FROM window_rows
     ), candidates AS (
         SELECT "id" FROM window_rows
         UNION SELECT h."id" FROM history h JOIN sessions s ON h."sessionId" = s."sessionId"
-            AND h."agentId" IS NOT DISTINCT FROM s."agentId"
+            AND h."agentMatchId" IS NOT DISTINCT FROM s."agentMatchId"
         UNION SELECT h."id" FROM history h JOIN legacy_sessions l
             ON h."sessionId" = l."sessionId" AND h."observedAt" <= l.cutoff
         UNION SELECT h."id" FROM history h JOIN native_subjects n
             ON h.root = n.root AND h.native = n.native
         UNION SELECT h."id" FROM history h JOIN producers p
-            ON h."machineId" IS NOT DISTINCT FROM p."machineId" AND h."agentId" IS NOT DISTINCT FROM p."agentId"
+            ON h."machineId" IS NOT DISTINCT FROM p."machineId" AND h."agentMatchId" IS NOT DISTINCT FROM p."agentMatchId"
             AND h.producer = p.producer
     ), historical_coverage AS (
         SELECT min(h."id") AS "id", min(h."observedAt") AS "observedAt", min(h."createdAt") AS "createdAt",

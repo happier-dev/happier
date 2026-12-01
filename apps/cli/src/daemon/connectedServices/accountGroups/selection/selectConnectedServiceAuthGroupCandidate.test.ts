@@ -172,6 +172,25 @@ describe('expiry-first selection', () => {
     expect(result.selected?.profileId).toBe(scenario.expected);
   });
 
+  it.each([
+    { nowMs: 1_499, expected: 'early' },
+    { nowMs: 1_500, expected: 'fresh' },
+    { nowMs: 1_501, expected: 'fresh' },
+  ])('uses the subscription deadline only while the observation is fresh at $nowMs ms', ({ nowMs, expected }) => {
+    const subscription: ProviderAccountSubscriptionV1 = {
+      status: 'subscribed', renewal: 'off', observedAtMs: 1_000, staleAfterMs: 500, currentPeriodEndAtMs: 5_000,
+    };
+    const result = selectConnectedServiceAuthGroupCandidate({
+      nowMs, activeProfileId: null, policy: basePolicy,
+      members: [member('early', 2, 2), member('fresh', 1, 1)],
+      memberStatesByProfileId: new Map([
+        ['early', state(40, 30_000, subscription)],
+        ['fresh', state(95, 20_000)],
+      ]),
+    });
+    expect(result.selected?.profileId).toBe(expected);
+  });
+
   it('does not promote estimated headroom when selecting a pool-specific allowance', () => {
     const early = state(95, 2_000);
     const fresh = state(40, 20_000);

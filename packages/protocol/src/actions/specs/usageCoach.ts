@@ -1,3 +1,4 @@
+import { USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID, USAGE_COACH_DISMISS_ACTION_ID, USAGE_COACH_SNOOZE_ACTION_ID } from '../../usage/usageActionIdsV1.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { UsageCoachApplyInputSchema, UsageCoachApplyResultSchema, UsageCoachUndoInputSchema, UsageCoachUndoResultSchema,
     UsageCoachDismissInputSchema, UsageCoachSnoozeInputSchema, UsageCoachPreferenceResultSchema } from '../../usage/coach/coachActions.js';
@@ -12,10 +13,10 @@ const common = { approvalPolicy: { uiConfirmation: 'direct' }, approval: { resul
 } satisfies Pick<PreNormalizedActionSpec, 'approvalPolicy' | 'approval' | 'safety' | 'sideEffectClass' | 'requiredAuthority' | 'executionPlacement' | 'placements' | 'surfaces' | 'cli' | 'inputHints'>;
 
 type UsageCoachActionSchemas = {
-    'usage.coach.apply': { inputSchema: typeof UsageCoachApplyInputSchema; outputSchema: typeof UsageCoachApplyResultSchema };
-    'usage.coach.undo': { inputSchema: typeof UsageCoachUndoInputSchema; outputSchema: typeof UsageCoachUndoResultSchema };
-    'usage.coach.dismiss': { inputSchema: typeof UsageCoachDismissInputSchema; outputSchema: typeof UsageCoachPreferenceResultSchema };
-    'usage.coach.snooze': { inputSchema: typeof UsageCoachSnoozeInputSchema; outputSchema: typeof UsageCoachPreferenceResultSchema };
+    [USAGE_COACH_APPLY_ACTION_ID]: { inputSchema: typeof UsageCoachApplyInputSchema; outputSchema: typeof UsageCoachApplyResultSchema };
+    [USAGE_COACH_UNDO_ACTION_ID]: { inputSchema: typeof UsageCoachUndoInputSchema; outputSchema: typeof UsageCoachUndoResultSchema };
+    [USAGE_COACH_DISMISS_ACTION_ID]: { inputSchema: typeof UsageCoachDismissInputSchema; outputSchema: typeof UsageCoachPreferenceResultSchema };
+    [USAGE_COACH_SNOOZE_ACTION_ID]: { inputSchema: typeof UsageCoachSnoozeInputSchema; outputSchema: typeof UsageCoachPreferenceResultSchema };
 };
 type UsageCoachActionSpec = {
     [Id in keyof UsageCoachActionSchemas]: ActionSpecProjectionMetadata & typeof common & Readonly<UsageCoachActionSchemas[Id]> & Readonly<{
@@ -23,16 +24,16 @@ type UsageCoachActionSpec = {
     }>;
 }[keyof UsageCoachActionSchemas];
 export const USAGE_COACH_ACTION_SPECS: readonly UsageCoachActionSpec[] = lazyActionSpecArray(() => [
-    { ...common, id: 'usage.coach.apply', title: 'Apply a Coach remedy',
+    { ...common, id: USAGE_COACH_APPLY_ACTION_ID, title: 'Apply a Coach remedy',
         description: 'Re-read the exact authorized query and apply its current supported finding remedy through the canonical owner. Caller-supplied effects and confirmation flags are refused.',
         bindings: { mcpToolName: 'usage_coach_apply' }, inputSchema: UsageCoachApplyInputSchema, outputSchema: UsageCoachApplyResultSchema },
-    { ...common, id: 'usage.coach.undo', title: 'Undo a Coach remedy',
+    { ...common, id: USAGE_COACH_UNDO_ACTION_ID, title: 'Undo a Coach remedy',
         description: 'Restore an exact captured owner value under its atomic conditional mutation and captured Home/Account authority. Incompatible intervening writes refuse restoration even when the original finding is no longer reported.',
         bindings: { mcpToolName: 'usage_coach_undo' }, inputSchema: UsageCoachUndoInputSchema, outputSchema: UsageCoachUndoResultSchema },
-    { ...common, id: 'usage.coach.dismiss', title: 'Dismiss or re-enable a Coach finding',
+    { ...common, id: USAGE_COACH_DISMISS_ACTION_ID, title: 'Dismiss or re-enable a Coach finding',
         description: 'Persist dismissal for this exact finding evidence in Account KV. Materially different evidence remains visible.',
         bindings: { mcpToolName: 'usage_coach_dismiss' }, inputSchema: UsageCoachDismissInputSchema, outputSchema: UsageCoachPreferenceResultSchema },
-    { ...common, id: 'usage.coach.snooze', title: 'Snooze a Coach finding',
+    { ...common, id: USAGE_COACH_SNOOZE_ACTION_ID, title: 'Snooze a Coach finding',
         description: 'Persist an explicit snooze deadline for this exact finding evidence in Account KV.',
         bindings: { mcpToolName: 'usage_coach_snooze' }, inputSchema: UsageCoachSnoozeInputSchema, outputSchema: UsageCoachPreferenceResultSchema },
 ] as const satisfies readonly PreNormalizedActionSpec[]);

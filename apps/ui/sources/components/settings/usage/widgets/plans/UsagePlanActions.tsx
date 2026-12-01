@@ -1,3 +1,5 @@
+import { USAGE_CALENDAR_EXPORT_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { CONNECTED_SUBSCRIPTION_PRICE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -44,7 +46,7 @@ export function UsageCalendarExportButton(props: Readonly<{ input: UsageCalendar
     pending.current = controller;
     const current = () => !controller.signal.aborted && isCurrent();
     try {
-      const result = await execute('usage.calendar.export', props.input, { signal: controller.signal });
+      const result = await execute(USAGE_CALENDAR_EXPORT_ACTION_ID_V1, props.input, { signal: controller.signal });
       if (controller.signal.aborted) return;
       if (!isCurrent()) { setState('idle'); return; }
       if (!result.ok && isActionApprovalDeclinedErrorCode(result.errorCode)) { setState('idle'); return; }
@@ -97,7 +99,7 @@ export function UsageBillingButton(props: Readonly<{ account: UsagePlanAccount; 
 }
 
 export type UsagePlanActionState = 'idle' | 'pending' | 'approval' | 'failed';
-type UsagePlanWriteActionId = 'session.pending.resetStart.set' | 'session.pending.resetStart.cancel' | 'connectedServices.subscription.price.set';
+type UsagePlanWriteActionId = 'session.pending.resetStart.set' | 'session.pending.resetStart.cancel' | typeof CONNECTED_SUBSCRIPTION_PRICE_SET_ACTION_ID_V1;
 
 /**
  * One approval-gated Plans write through the mounted Action owner, under the Account lifetime it
@@ -186,11 +188,11 @@ function SubscriptionPriceFields(props: React.ComponentProps<typeof UsageSubscri
         <RoundButton size="small" display="secondary" testID={`${props.testID}.save`} title={t('common.save')}
           disabled={!available || !price.success} loading={state === 'pending'} action={async () => {
             if (!price.success || !available) return;
-            return run('connectedServices.subscription.price.set', { account: props.account.source.ref,
+            return run(CONNECTED_SUBSCRIPTION_PRICE_SET_ACTION_ID_V1, { account: props.account.source.ref,
               price: { amount: price.data.amount, currency: price.data.currency } }, props.onSettled);
           }} />
         {entered ? <RoundButton size="small" display="secondary" testID={`${props.testID}.clear`} title={t('usage.board.plans.monthlyPriceClear')}
-          disabled={!available} action={() => run('connectedServices.subscription.price.set',
+          disabled={!available} action={() => run(CONNECTED_SUBSCRIPTION_PRICE_SET_ACTION_ID_V1,
             { account: props.account.source.ref, price: null }, () => { setAmount(''); setCurrency(''); props.onSettled(); })} /> : null}
       </View>
     </View>

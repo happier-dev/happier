@@ -26,6 +26,20 @@ export function isConnectedServiceQuotaObservationAtOrBeforeNow(input: Readonly<
   return observedAtMs !== null && nowMs !== null && observedAtMs <= nowMs;
 }
 
+/** The exclusive end of the observation's freshness window. */
+export function resolveConnectedServiceQuotaFreshUntilMs(
+  observedAtMs: number | null | undefined,
+  maxAgeMs: number | undefined,
+): number | null {
+  const observed = observedAtMs == null ? null : normalizeTimestamp(observedAtMs);
+  const maxAge = maxAgeMs === undefined ? null : normalizeTimestamp(maxAgeMs);
+  return observed === null || maxAge === null ? null : observed + maxAge;
+}
+
+export function hasConnectedServiceQuotaFreshnessExpired(freshUntilMs: number | null, nowMs: number): boolean {
+  return freshUntilMs !== null && freshUntilMs <= nowMs;
+}
+
 export function isConnectedServiceQuotaObservationFresh(input: Readonly<{
   observedAtMs: number;
   nowMs: number;
@@ -33,12 +47,12 @@ export function isConnectedServiceQuotaObservationFresh(input: Readonly<{
 }>): boolean {
   const observedAtMs = normalizeTimestamp(input.observedAtMs);
   const nowMs = normalizeTimestamp(input.nowMs);
-  const maxAgeMs = normalizeTimestamp(input.maxAgeMs);
+  const freshUntilMs = resolveConnectedServiceQuotaFreshUntilMs(observedAtMs, input.maxAgeMs);
   return observedAtMs !== null
     && nowMs !== null
-    && maxAgeMs !== null
+    && freshUntilMs !== null
     && observedAtMs <= nowMs
-    && nowMs - observedAtMs < maxAgeMs;
+    && !hasConnectedServiceQuotaFreshnessExpired(freshUntilMs, nowMs);
 }
 
 /**

@@ -1,3 +1,5 @@
+import { USAGE_EXPORT_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { CLIPBOARD_ACTION_IDS } from '@happier-dev/protocol/actions/clipboardActionIdsV1';
 import * as React from 'react';
 import { UsageAccountingMetricSchema } from '@happier-dev/protocol/inputs/usageQuery';
 import { View } from 'react-native';
@@ -92,7 +94,7 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
     setExporting(format);
     setExportNotice(null);
     try {
-      const executed = await invocation.execute(execution, 'usage.export', {
+      const executed = await invocation.execute(execution, USAGE_EXPORT_ACTION_ID_V1, {
         query: shownQuery, format, fields: format === 'text' ? ['totals']
           : [...new Set([...exportFields, 'contributions' as const])],
       }, { signal: cancellation.signal });
@@ -101,7 +103,7 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
       const file = UsageFileResultSchema.parse(executed.result);
       const content = new TextDecoder().decode(decodeBase64(file.base64));
       if (format === 'text') {
-        const copied = await invocation.execute(execution, 'clipboard.write', { text: content }, { signal: cancellation.signal });
+        const copied = await invocation.execute(execution, CLIPBOARD_ACTION_IDS[0], { text: content }, { signal: cancellation.signal });
         if (!copied.ok || isDeferredApprovalResult(copied)) return settle(copied);
         const receipt = ClipboardWriteResultSchema.safeParse(copied.result);
         return receipt.success ? settle({ ...copied, result: receipt.data }) : refuse('invalid_action_output');

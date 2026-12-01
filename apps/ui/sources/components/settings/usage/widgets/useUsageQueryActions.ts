@@ -1,3 +1,4 @@
+import { CLIPBOARD_ACTION_IDS } from '@happier-dev/protocol/actions/clipboardActionIdsV1';
 import * as React from 'react';
 import {
   normalizeUsageQuery,
@@ -75,7 +76,7 @@ export function useUsageQueryActions(
           if (!lifetime.isCurrent()) return;
           let copied = false;
           try {
-            copied = (await execution.execute('clipboard.write', {
+            copied = (await execution.execute(CLIPBOARD_ACTION_IDS[0], {
               text: formatUsageQueryForHandoff(query),
             })).ok;
           } catch {

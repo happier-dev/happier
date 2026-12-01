@@ -1,3 +1,5 @@
+import { USAGE_COACH_UNDO_ACTION_ID, USAGE_COACH_DISMISS_ACTION_ID, USAGE_COACH_SNOOZE_ACTION_ID, USAGE_QUERY_ACTION_ID_V1 } from '../../usage/usageActionIdsV1.js';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actionIds.js';
 import type { ActionId } from '../actionIds.js';
 import type { ActionExecuteResult, ActionExecuteFailure } from '../actionExecutionResult.js';
 import { ActionApprovalRequestCreatedResultSchema } from '../actionExecutionResult.js';
@@ -27,14 +29,14 @@ const paused = (result: ActionExecuteResult) => !result.ok || ActionApprovalRequ
 /** Query Apply evidence and delegate effects; only mutation owners capture or restore state. */
 export async function executeUsageCoachAction(actionId: UsageCoachActionId, value: unknown, child: Child,
     suppressionsOwner?: UsageCoachSuppressionPort): Promise<ActionExecuteResult> {
-    const parsedRequest = actionId === 'usage.coach.undo' ? { actionId, request: UsageCoachUndoInputSchema.parse(value) } as const
-        : actionId === 'usage.coach.dismiss' ? { actionId, request: UsageCoachDismissInputSchema.parse(value) } as const
-        : actionId === 'usage.coach.snooze' ? { actionId, request: UsageCoachSnoozeInputSchema.parse(value) } as const
+    const parsedRequest = actionId === USAGE_COACH_UNDO_ACTION_ID ? { actionId, request: UsageCoachUndoInputSchema.parse(value) } as const
+        : actionId === USAGE_COACH_DISMISS_ACTION_ID ? { actionId, request: UsageCoachDismissInputSchema.parse(value) } as const
+        : actionId === USAGE_COACH_SNOOZE_ACTION_ID ? { actionId, request: UsageCoachSnoozeInputSchema.parse(value) } as const
         : { actionId, request: UsageCoachApplyInputSchema.parse(value) } as const;
     const request = parsedRequest.request;
     // A successful remedy can remove its finding. The original mutation
     // owner's atomic receipt admits Undo without requiring fresh advice.
-    if (parsedRequest.actionId === 'usage.coach.undo') {
+    if (parsedRequest.actionId === USAGE_COACH_UNDO_ACTION_ID) {
         const reversal = parsedRequest.request.reversal;
         if (reversal.kind === 'model' && request.query.session !== null
             && !(typeof request.query.session === 'string' ? [request.query.session] : request.query.session).includes(reversal.sessionId)) {
@@ -73,7 +75,7 @@ export async function executeUsageCoachAction(actionId: UsageCoachActionId, valu
         }
         return { ok: true, result: { kind: 'undone', evidenceKey: request.evidenceKey } };
     }
-    if (parsedRequest.actionId === 'usage.coach.dismiss' || parsedRequest.actionId === 'usage.coach.snooze') {
+    if (parsedRequest.actionId === USAGE_COACH_DISMISS_ACTION_ID || parsedRequest.actionId === USAGE_COACH_SNOOZE_ACTION_ID) {
         const preferenceRequest = parsedRequest.request;
         if (!suppressionsOwner) return failure('coach_preferences_unavailable');
         await suppressionsOwner.edit({ evidenceKey: request.evidenceKey,
@@ -81,7 +83,7 @@ export async function executeUsageCoachAction(actionId: UsageCoachActionId, valu
         return { ok: true, result: { kind: 'preference_updated', evidenceKey: request.evidenceKey,
             ...('dismissed' in preferenceRequest ? { dismissed: preferenceRequest.dismissed } : {}), ...('untilMs' in preferenceRequest ? { untilMs: preferenceRequest.untilMs } : {}) } };
     }
-    const queried = await child('usage.query', { queries: [request.query] });
+    const queried = await child(USAGE_QUERY_ACTION_ID_V1, { queries: [request.query] });
     if (paused(queried)) return queried;
     const batch = UsageQueryBatchResultSchema.safeParse(queried.ok ? queried.result : undefined);
     if (!batch.success || batch.data.results.length !== 1 || batch.data.results[0]?.key !== getUsageQueryKey(request.query))
@@ -109,7 +111,7 @@ export async function executeUsageCoachAction(actionId: UsageCoachActionId, valu
             expectedRevision: remedy.expectedRevision,
             change: { kind: 'write', write: { place: remedy.target, state: remedy.enabled ? 'on' : 'off',
                 ...(remedy.agentId ? { agentId: remedy.agentId } : {}) } } }); break;
-        case 'prepared_session': applied = await child('session.spawn_new', projectSessionSpawnNewActionInputV2(remedy.input)); break;
+        case 'prepared_session': applied = await child(SESSION_SPAWN_NEW_ACTION_ID_V1, projectSessionSpawnNewActionInputV2(remedy.input)); break;
         case 'recovery': applied = await child(remedy.actionId, { sessionId: remedy.sessionId }); break;
     }
     if (paused(applied)) return applied;

@@ -1,3 +1,4 @@
+import { USAGE_COACH_APPLY_ACTION_ID } from '../usageActionIdsV1.js';
 import type { UsageCoachSuppressionStateV1 } from './coachActions.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
 import { selectLatestUsageMcpBindingWindows } from './usageMcpBindingUsage.js';
@@ -113,7 +114,7 @@ export function admitUsageCoachRemedies(evaluation: UsageCoachEvaluation, admitt
         // Ambiguous owner proposals grant no Apply. The Action owner revalidates at execution.
         const remedy = remedies.length === 1 ? remedies[0]!.remedy : null;
         return { ...row, finding: { ...row.finding, remedy,
-            action: remedy ? { actionId: 'usage.coach.apply' as const, detectorId: row.detectorId, evidenceKey: row.finding.evidenceKey } : null } };
+            action: remedy ? { actionId: USAGE_COACH_APPLY_ACTION_ID, detectorId: row.detectorId, evidenceKey: row.finding.evidenceKey } : null } };
     });
     return { ...evaluation, evaluations,
         findings: evaluations.flatMap(row => row.status === 'finding' ? [row.finding] : []) };

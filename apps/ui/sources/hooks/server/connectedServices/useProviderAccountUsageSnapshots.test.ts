@@ -792,7 +792,7 @@ describe('useProviderAccountUsageSnapshots', () => {
         const fresh = hook.getCurrent();
         expect(fresh.snapshotsByRecordId[snapshot.recordId]?.fetchedAtMs).toBe(snapshot.fetchedAtMs + 50);
         expect(fresh.stateByRecordId[snapshot.recordId]).toBe('loaded_data');
-        await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(99); });
         expect(hook.getCurrent()).toBe(fresh);
         await act(async () => { await vi.advanceTimersByTimeAsync(1); });
         const stale = hook.getCurrent();

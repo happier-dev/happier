@@ -1,3 +1,4 @@
+import { USAGE_COACH_APPLY_ACTION_ID } from '../usageActionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import type { UsageAnalyticsQueryResponse } from '../usageAnalyticsContracts.js';
@@ -101,7 +102,7 @@ export const UsageCoachFindingSchema = lazyZodSchema(() => z.strictObject({
     evidenceSeries: z.optional(z.array(UsageCoachEvidenceSeriesSchema).check(z.minLength(1))),
     remedy: z.nullable(UsageCoachRemedySchema),
     /** The query comes from the admitted consumer scope, never from the remedy. */
-    action: z.nullable(z.strictObject({ actionId: z.literal('usage.coach.apply'), detectorId: UsageCoachDetectorIdSchema, evidenceKey: Id })),
+    action: z.nullable(z.strictObject({ actionId: z.literal(USAGE_COACH_APPLY_ACTION_ID), detectorId: UsageCoachDetectorIdSchema, evidenceKey: Id })),
     estimate: z.optional(UsageCoachEstimateSchema),
     modelComparison: z.optional(UsageCoachModelComparisonDetailSchema),
     cacheCauses: z.optional(z.array(z.strictObject({ cause: z.enum(['ttl_expired', 'prefix_change']), cacheWriteTokens: Amount,

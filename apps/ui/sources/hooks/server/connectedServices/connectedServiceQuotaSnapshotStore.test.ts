@@ -494,9 +494,12 @@ describe('connectedServiceQuotaSnapshotStore', () => {
         ]);
     });
 
-    it('reuses a fresh cached snapshot across release and re-retain without refetching', async () => {
+    it('reuses a cached scalar snapshot until its exclusive freshness deadline', async () => {
         const { buildQuotaSnapshotScopeKey, retainQuotaSnapshotPolling } = await import('./connectedServiceQuotaSnapshotStore');
-        const now = Date.now();
+        const fetchedAt = 100_000;
+        const initialRead = buildRead(fetchedAt);
+        const deadline = fetchedAt + initialRead.snapshot.staleAfterMs;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(fetchedAt);
         const ctx = {
             credentials: { token: 't', secret: 's' },
             credentialScope: 'scope-fresh',
@@ -506,22 +509,29 @@ describe('connectedServiceQuotaSnapshotStore', () => {
             resolveAccountMode: async () => 'plain' as const,
             assertOperationAllowed: async () => {},
         } as const;
-        getConnectedServiceQuotaSnapshotPlainSpy.mockResolvedValue({
-            metadata: { fetchedAt: now, staleAfterMs: 30 * 60_000, status: 'ok' },
-            snapshot: buildSnapshot(now),
-        });
+        getConnectedServiceQuotaSnapshotPlainSpy.mockResolvedValueOnce(initialRead)
+            .mockResolvedValue(buildRead(deadline));
         const key = buildQuotaSnapshotScopeKey(ctx.credentialScope, ctx.serviceId, ctx.profileId);
 
-        const releaseFirst = retainQuotaSnapshotPolling(key, ctx);
-        await flushAsyncTurns();
-        expect(getConnectedServiceQuotaSnapshotPlainSpy).toHaveBeenCalledTimes(1);
+        try {
+            const releaseFirst = retainQuotaSnapshotPolling(key, ctx);
+            await flushAsyncTurns();
+            expect(getConnectedServiceQuotaSnapshotPlainSpy).toHaveBeenCalledTimes(1);
+            releaseFirst();
 
-        releaseFirst();
+            clock.mockReturnValue(deadline - 1);
+            const releaseFresh = retainQuotaSnapshotPolling(key, ctx);
+            await flushAsyncTurns();
+            expect(getConnectedServiceQuotaSnapshotPlainSpy).toHaveBeenCalledTimes(1);
+            releaseFresh();
 
-        const releaseSecond = retainQuotaSnapshotPolling(key, ctx);
-        await flushAsyncTurns();
-        expect(getConnectedServiceQuotaSnapshotPlainSpy).toHaveBeenCalledTimes(1);
-
-        releaseSecond();
+            clock.mockReturnValue(deadline);
+            const releaseExpired = retainQuotaSnapshotPolling(key, ctx);
+            await flushAsyncTurns();
+            releaseExpired();
+            expect(getConnectedServiceQuotaSnapshotPlainSpy).toHaveBeenCalledTimes(2);
+        } finally {
+            clock.mockRestore();
+        }
     });
 });

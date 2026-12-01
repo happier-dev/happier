@@ -2,7 +2,7 @@ import type { ProviderAccountUsageSnapshotV1 } from './providerAccountUsagePrimi
 import { PROVIDER_ACCOUNT_USAGE_DAY_MS, ProviderAccountUsageRecordIdSchema } from './providerAccountUsagePrimitives.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { isConnectedServiceQuotaObservationFresh } from './quotaObservationTime.js';
+import { isConnectedServiceQuotaObservationFresh, resolveConnectedServiceQuotaFreshUntilMs } from './quotaObservationTime.js';
 import type { ConnectedServiceQuotaMeterV1 } from './connectedServiceSchemas.js';
 import type { ProviderAccountUsageDaySummaryV1 } from './providerAccountUsageDaySummary.js';
 
@@ -165,7 +165,8 @@ export function getProviderAccountUsageDerivationInterval(input: Readonly<{
   if (input.current) {
     if (input.boundaries !== 'windows') {
       boundary(input.current.observedAtMs);
-      boundary(input.current.observedAtMs + input.current.staleAfterMs);
+      const freshUntilMs = resolveConnectedServiceQuotaFreshUntilMs(input.current.observedAtMs, input.current.staleAfterMs);
+      if (freshUntilMs !== null) boundary(freshUntilMs);
     }
     for (const meter of input.current.meters) {
       const window = resolveProviderAccountUsagePaceWindow(input.current, meter.meterId);

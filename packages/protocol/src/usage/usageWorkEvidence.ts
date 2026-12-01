@@ -418,6 +418,7 @@ export function projectUsageSessionMessageTimingV1(input: Readonly<{
 
 type AdmittedUsageTurn = Pick<UsageAccountingSessionMembership['turns'][number], 'sessionId' | 'turnId'>;
 type AccountingSessionMembership = ReturnType<typeof readUsageAccountingSessionMembership>;
+export type NormalizeUsageAgentRoutingId = (id: string) => string;
 
 function needsAccountingSessionMembership(query: UsageQuery): boolean {
     // Session metadata cannot prove public-population or historical model/source/project membership.
@@ -434,17 +435,19 @@ export function hasUsageActivitySessionPopulation(query: UsageQuery, contributio
 
 function resolveAccountingWorkMembership(query: UsageQuery, contributions: readonly UsageAnalyticsContribution[] = [],
     admittedTurns?: readonly AdmittedUsageTurn[], sessionMembership?: AccountingSessionMembership,
-    demand: 'all' | 'detail' = 'all') {
+    demand: 'all' | 'detail' = 'all', normalizeAgentRoutingId?: NormalizeUsageAgentRoutingId) {
+    const agentIds = query.agents.length ? new Set(query.agents.map(id => normalizeAgentRoutingId?.(id) ?? id)) : null;
+    const matchesAgent = (id: string | null) => agentIds === null || id !== null && agentIds.has(normalizeAgentRoutingId?.(id) ?? id);
     const selected = query.session === null ? null : new Set(typeof query.session === 'string' ? [query.session] : query.session);
     const needsAccountingMembership = needsAccountingSessionMembership(query);
     const requiresWorkMembership = needsAccountingMembership || query.agents.length > 0 || query.machines.length > 0;
     // Broad detail consumes its already-selected Sessions, while Session discovery
     // still needs accounting subjects even without historical dimension filters.
     if (demand === 'detail' && !requiresWorkMembership) return { selected, needsAccountingMembership, requiresWorkMembership,
-        accountingWork: new Set<string>(), accountingSessions: new Set<string>(), matching: [] };
+        accountingWork: new Set<string>(), accountingSessions: new Set<string>(), matching: [], matchesAgent };
     const matching = contributions.filter(row => row.sessionId !== null
         && (!selected || selected.has(row.sessionId))
-        && (!query.agents.length || row.agentId !== null && query.agents.includes(row.agentId))
+        && matchesAgent(row.agentId)
         && (!query.machines.length || row.machineId !== null && query.machines.includes(row.machineId))
         && (!query.projects.length || row.projectKey !== null && query.projects.includes(row.projectKey))
         && (!query.sources.length || row.source !== null && query.sources.includes(row.source))
@@ -463,7 +466,7 @@ function resolveAccountingWorkMembership(query: UsageQuery, contributions: reado
         ...matching.flatMap(row => row.sessionId === null ? [] : [row.sessionId]),
         ...turns.map(turn => turn.sessionId),
     ].filter(sessionId => !selected || selected.has(sessionId)));
-    return { selected, needsAccountingMembership, requiresWorkMembership, accountingWork, accountingSessions, matching };
+    return { selected, needsAccountingMembership, requiresWorkMembership, accountingWork, accountingSessions, matching, matchesAgent };
 }
 
 /** Read demand and disclosed facts share the same historical membership owner. */
@@ -481,14 +484,15 @@ export function hasSameUsageQueryWorkEvidenceMembership(input: Readonly<{
     previousAdmittedTurns?: readonly AdmittedUsageTurn[];
     sessionMembership?: AccountingSessionMembership;
     previousSessionMembership?: AccountingSessionMembership;
+    normalizeAgentRoutingId?: NormalizeUsageAgentRoutingId;
 }>): boolean {
     if (input.contributions === undefined && input.admittedTurns === undefined && input.sessionMembership === undefined
         || input.previousContributions === undefined && input.previousAdmittedTurns === undefined && input.previousSessionMembership === undefined) return false;
     if (input.contributions === input.previousContributions
         && input.admittedTurns === input.previousAdmittedTurns
         && input.sessionMembership === input.previousSessionMembership) return true;
-    const current = resolveAccountingWorkMembership(input.query, input.contributions, input.admittedTurns, input.sessionMembership);
-    const previous = resolveAccountingWorkMembership(input.query, input.previousContributions, input.previousAdmittedTurns, input.previousSessionMembership);
+    const current = resolveAccountingWorkMembership(input.query, input.contributions, input.admittedTurns, input.sessionMembership, 'all', input.normalizeAgentRoutingId);
+    const previous = resolveAccountingWorkMembership(input.query, input.previousContributions, input.previousAdmittedTurns, input.previousSessionMembership, 'all', input.normalizeAgentRoutingId);
     return current.accountingWork.size === previous.accountingWork.size
         && [...current.accountingWork].every(workId => previous.accountingWork.has(workId))
         && current.accountingSessions.size === previous.accountingSessions.size
@@ -500,6 +504,7 @@ export function selectUsageQueryWorkEvidenceSessionIds(input: Readonly<{
     contributions?: readonly UsageAnalyticsContribution[];
     admittedTurns?: readonly AdmittedUsageTurn[];
     sessionMembership?: AccountingSessionMembership;
+    normalizeAgentRoutingId?: NormalizeUsageAgentRoutingId;
     /** Finalize an already-discovered population using its opened lifecycle facts. */
     selectedSessionIds?: readonly string[];
 }>): readonly string[] {
@@ -517,7 +522,8 @@ export function selectUsageQueryWorkEvidenceSessionIds(input: Readonly<{
             && !Object.keys(session.agentState?.completedRequests ?? {}).length;
     });
     if (input.selectedSessionIds && !unstarted.length) return input.selectedSessionIds;
-    const membership = resolveAccountingWorkMembership(input.query, input.contributions, input.admittedTurns, input.sessionMembership);
+    const membership = resolveAccountingWorkMembership(input.query, input.contributions, input.admittedTurns, input.sessionMembership,
+        'all', input.normalizeAgentRoutingId);
     const empty = new Set(unstarted.filter(session => !membership.accountingSessions.has(session.id)).map(session => session.id));
     if (input.selectedSessionIds) return input.selectedSessionIds.filter(id => !empty.has(id));
     if (membership.needsAccountingMembership) return [...membership.accountingSessions];
@@ -534,11 +540,12 @@ export function projectUsageQueryWorkEvidence(input: Readonly<{
     contributions?: readonly UsageAnalyticsContribution[];
     admittedTurns?: readonly AdmittedUsageTurn[];
     sessionMembership?: AccountingSessionMembership;
+    normalizeAgentRoutingId?: NormalizeUsageAgentRoutingId;
 }>): UsageHowYouWorkDetailInput {
     const unknown = { status: 'unknown' as const };
     const { query } = input;
-    const { selected, needsAccountingMembership, requiresWorkMembership, accountingWork, accountingSessions } = resolveAccountingWorkMembership(
-        query, input.contributions, input.admittedTurns, input.sessionMembership, 'detail');
+    const { selected, needsAccountingMembership, requiresWorkMembership, accountingWork, accountingSessions, matchesAgent } = resolveAccountingWorkMembership(
+        query, input.contributions, input.admittedTurns, input.sessionMembership, 'detail', input.normalizeAgentRoutingId);
     if (needsAccountingMembership && accountingWork.size === 0) return unknown;
     const sessions = input.sessions.filter(session => (!selected || selected.has(session.id))
         && (!needsAccountingMembership || accountingSessions.has(session.id)));
@@ -550,7 +557,7 @@ export function projectUsageQueryWorkEvidence(input: Readonly<{
     // work-id index or re-filter the entire corpus when one Session changes.
     const selectAdmittedWork = <T>(rows: T[], keep: (row: T) => boolean) => requiresWorkMembership ? rows.filter(keep) : rows;
     const facts = selectAdmittedWork(opened.flatMap(detail => detail.facts ?? []), fact => accountingWork.has(fact.workId)
-        || !needsAccountingMembership && (!query.agents.length || (fact.agentId !== null && query.agents.includes(fact.agentId)))
+        || !needsAccountingMembership && matchesAgent(fact.agentId)
         && (!query.machines.length || (fact.machineId !== null && query.machines.includes(fact.machineId))));
     const knownWork = new Set(requiresWorkMembership ? [...accountingWork, ...facts.map(fact => fact.workId)] : []);
     const permissions = selectAdmittedWork(opened.flatMap(detail => detail.permissions ?? []), fact => knownWork.has(fact.workId));

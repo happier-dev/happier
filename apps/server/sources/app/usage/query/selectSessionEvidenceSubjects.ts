@@ -1,3 +1,4 @@
+import { expandAgentRoutingIdAliases } from '@happier-dev/agents/runtime/identity/routing';
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { resolveUsageQueryPeriod } from '@happier-dev/protocol/inputs/usageQuery';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
@@ -129,7 +130,7 @@ async function readSessionEvidenceSubjectsInWindowInTx(tx: Tx, input: Readonly<{
         OR (${prismaRuntime.raw(c('s', 'metadataLayoutVersion'))}=1 AND ${prismaRuntime.raw(j.text(ownerEnvelope, 't'))}='encrypted'))`;
     const agentFilter = input.query.agents.length ? prismaRuntime.sql`AND (${opaqueFacts} OR EXISTS (SELECT 1 FROM ${prismaRuntime.raw(j.column('SessionTurn'))} a
         WHERE ${prismaRuntime.raw(c('a', 'sessionId'))}=${prismaRuntime.raw(c('s', 'id'))}
-        AND ${prismaRuntime.raw(c('a', 'agentId'))} IN (${prismaRuntime.join(input.query.agents)})))` : prismaRuntime.empty;
+        AND ${prismaRuntime.raw(c('a', 'agentId'))} IN (${prismaRuntime.join(expandAgentRoutingIdAliases(input.query.agents))})))` : prismaRuntime.empty;
     const machineFilter = input.query.machines.length ? prismaRuntime.sql`AND (
         ${opaqueFacts}
         OR (${prismaRuntime.raw(j.machineId(metadata, ownerEnvelope, c('s', 'metadataLayoutVersion')))}) IN (${prismaRuntime.join(input.query.machines)}))` : prismaRuntime.empty;

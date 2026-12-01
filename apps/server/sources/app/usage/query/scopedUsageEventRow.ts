@@ -1,3 +1,4 @@
+import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import type { UsageAccountingMetadata, UsageNativeAccountingSubject, UsageObservationCost } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readUsageAccountingMetadata, readUsageRequestAttribution, UsageNativeAccountingSubjectSchema, UsageObservationCostSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -137,16 +138,24 @@ function normalizeScopedUsageMetadata(value: unknown, admittedEvidence?: ScopedU
         ? projectedMetadata : undefined, accountingEvidence };
 }
 
-function normalizeScopedUsageEvidenceRow<Row extends Pick<ScopedUsageEvidenceDbRow, 'metadata' | 'accountingEvidence'>>(
+type ScopedUsageIdentityFields = Pick<ScopedUsageEvidenceDbRow, 'agentId' | 'metadata' | 'accountingEvidence'>;
+type AdmittedScopedUsageIdentityFields = Pick<ScopedUsageEvidenceRow, keyof ScopedUsageIdentityFields>;
+
+function normalizeScopedUsageIdentityFields(row: ScopedUsageIdentityFields, readSubject = readNativeSubject): AdmittedScopedUsageIdentityFields {
+    return {
+        agentId: row.agentId === null ? null : normalizeBundledAgentRoutingId(row.agentId),
+        ...normalizeScopedUsageMetadata(row.metadata, row.accountingEvidence, readSubject),
+    };
+}
+
+function normalizeScopedUsageEvidenceRow<Row extends ScopedUsageIdentityFields>(
     row: Row, readSubject: typeof readNativeSubject,
-) {
-    const captured = { ...row };
-    return Object.assign(captured, normalizeScopedUsageMetadata(captured.metadata, captured.accountingEvidence, readSubject));
+): Omit<Row, keyof ScopedUsageIdentityFields> & AdmittedScopedUsageIdentityFields {
+    return { ...row, ...normalizeScopedUsageIdentityFields(row, readSubject) };
 }
 
 /** Normalize historical identity and coverage without token or monetary row bodies. */
-export function toScopedUsageEvidenceRow<Row extends Pick<ScopedUsageEvidenceDbRow, 'metadata' | 'accountingEvidence'>>(row: Row):
-    Omit<Row, 'metadata' | 'accountingEvidence'> & Pick<ScopedUsageEvidenceRow, 'metadata' | 'accountingEvidence'> {
+export function toScopedUsageEvidenceRow<Row extends ScopedUsageIdentityFields>(row: Row) {
     return normalizeScopedUsageEvidenceRow(row, readNativeSubject);
 }
 
@@ -164,9 +173,7 @@ export function createScopedUsageEvidenceRowNormalizer() {
         }
         return subject;
     };
-    return <Row extends Pick<ScopedUsageEvidenceDbRow, 'metadata' | 'accountingEvidence'>>(row: Row):
-        Omit<Row, 'metadata' | 'accountingEvidence'> & Pick<ScopedUsageEvidenceRow, 'metadata' | 'accountingEvidence'> =>
-        normalizeScopedUsageEvidenceRow(row, readSubject);
+    return <Row extends ScopedUsageIdentityFields>(row: Row) => normalizeScopedUsageEvidenceRow(row, readSubject);
 }
 
 function readCostBreakdown(value: string | null): Record<string, number> | undefined {
@@ -217,7 +224,7 @@ export function toScopedUsageEventRow(row: ScopedUsageEventDbRow): ScopedUsageEv
 
 /** Captured thin evidence already owns metadata normalization for this row. */
 export function toScopedUsageEventRowWithEvidence(row: ScopedUsageEventDbRow, evidence?: ScopedUsageEvidenceRow): ScopedUsageEventRow {
-    const { metadata, accountingEvidence } = evidence ?? normalizeScopedUsageMetadata(row.metadata, row.accountingEvidence);
+    const { agentId, metadata, accountingEvidence } = evidence ?? normalizeScopedUsageIdentityFields(row);
     const cost: UsageObservationCost = {
         reportedUsd: row.reportedCostUsd,
         estimatedUsd: row.estimatedCostUsd,
@@ -229,7 +236,7 @@ export function toScopedUsageEventRowWithEvidence(row: ScopedUsageEventDbRow, ev
         sessionId: row.sessionId,
         observedAt: row.observedAt,
         createdAt: row.createdAt,
-        agentId: row.agentId,
+        agentId,
         backendMode: row.backendMode,
         modelId: row.modelId,
         projectKey: row.projectKey,

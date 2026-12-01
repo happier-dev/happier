@@ -1,3 +1,4 @@
+import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID } from '../usage/usageSourcesActionIdsV1.js';
 import { isModelRefGrantedByConstraintsV1 } from '../auth/apiTokenGrant.js';
 import { MACHINE_DETAIL_ACTION_ID_V1, SESSION_TOOLS_SEARCH_ACTION_ID_V1, SESSION_TOOLS_DESCRIBE_ACTION_ID_V1, SESSION_TOOLS_CALL_ACTION_ID_V1 } from './actionIds.js';
 import { MachineDetailInputSchema } from './specs/machine/discovery.js';
@@ -272,9 +273,8 @@ import { executeWaitActionV1 } from './executor/waitAction.js';
 import { projectDeploymentTelemetryReadAdmissionV1 } from '../deployments/deploymentReadAdmissionV1.js';
 import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
-import { USAGE_HISTORY_ACTION_IDS } from '../usage/usageActionIdsV1.js';
 import { executeUsageAction, type UsageActionReadChild } from './executor/usageActions.js';
-import { isUsageActionIdV1, USAGE_PUBLIC_RECAP_ACTION_IDS, USAGE_PRIVATE_RECAP_ACTION_IDS } from '../usage/usageActionIdsV1.js';
+import { isUsageActionIdV1, USAGE_PUBLIC_RECAP_ACTION_IDS, USAGE_PRIVATE_RECAP_ACTION_IDS, USAGE_HISTORY_ACTION_IDS, USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID, USAGE_COACH_DISMISS_ACTION_ID, USAGE_COACH_SNOOZE_ACTION_ID, USAGE_QUERY_ACTION_ID_V1 } from '../usage/usageActionIdsV1.js';
 import { isPublicProfilePreparationActionIdV1 } from '../account/publicProfileActionIds.js';
 import { preparePublicProfileAction, executePublicProfileAction } from './executor/publicProfileActions.js';
 import { executeUsageCoachAction } from './executor/usageCoachActions.js';
@@ -5124,10 +5124,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             return await executeUsageAction(actionId, admittedInput, deps.usageActions, ctx);
           }
           if (actionId === 'template.open') return { ok: false, errorCode: 'surface_unavailable', error: 'surface_unavailable' };
-          if (actionId === 'usage.coach.apply' || actionId === 'usage.coach.undo'
-            || actionId === 'usage.coach.dismiss' || actionId === 'usage.coach.snooze') {
+          if (actionId === USAGE_COACH_APPLY_ACTION_ID || actionId === USAGE_COACH_UNDO_ACTION_ID
+            || actionId === USAGE_COACH_DISMISS_ACTION_ID || actionId === USAGE_COACH_SNOOZE_ACTION_ID) {
             return await executeUsageCoachAction(actionId, admittedInput, (childId, childInput) => executeHostChild(childId, childInput,
-              childId === 'usage.query' && actionId !== 'usage.coach.undo' ? { ...ctx, usageQueryReadiness: 'coach_evidence' } : ctx), deps.usageActions?.coachSuppressions?.(ctx));
+              childId === USAGE_QUERY_ACTION_ID_V1 && actionId !== USAGE_COACH_UNDO_ACTION_ID ? { ...ctx, usageQueryReadiness: 'coach_evidence' } : ctx), deps.usageActions?.coachSuppressions?.(ctx));
           }
           if ((actionId === 'settings.get' || actionId === 'settings.set') && deps.settingsDeclarationAction
             && !('reversal' in readRecord(admittedInput))) {
@@ -5188,10 +5188,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (isUsageActionIdV1(actionId)) {
         return executeUsageAction(actionId, admittedInput, deps.usageActions, ctx, executeUsageReadChild);
       }
-      if (actionId === 'usage.coach.apply' || actionId === 'usage.coach.undo'
-        || actionId === 'usage.coach.dismiss' || actionId === 'usage.coach.snooze') {
+      if (actionId === USAGE_COACH_APPLY_ACTION_ID || actionId === USAGE_COACH_UNDO_ACTION_ID
+        || actionId === USAGE_COACH_DISMISS_ACTION_ID || actionId === USAGE_COACH_SNOOZE_ACTION_ID) {
         return await executeUsageCoachAction(actionId, admittedInput, (childId, childInput) => executeHostChild(childId, childInput,
-          childId === 'usage.query' && actionId !== 'usage.coach.undo' ? { ...ctx, usageQueryReadiness: 'coach_evidence' } : ctx), deps.usageActions?.coachSuppressions?.(ctx));
+          childId === USAGE_QUERY_ACTION_ID_V1 && actionId !== USAGE_COACH_UNDO_ACTION_ID ? { ...ctx, usageQueryReadiness: 'coach_evidence' } : ctx), deps.usageActions?.coachSuppressions?.(ctx));
       }
       if (MEMORY_DOCUMENT_ACTION_IDS_V1.some(id => id === actionId)) {
         if (!deps.memoryLibrary) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
@@ -6336,7 +6336,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const id = usageSourceActionId;
         const input = (parsed.data as z.infer<(typeof USAGE_SOURCE_ACTION_INPUT_SCHEMAS)[typeof id]>);
         if (ctx.serverId && !isSameHome(input.serverId, ctx.serverId, ctx)) return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
-        if (!deps.usageSourceAction) return id === 'usage.sources.dismiss'
+        if (!deps.usageSourceAction) return id === USAGE_SOURCE_DISMISS_ACTION_ID
           ? { ok: true, result: { status: 'unavailable' } }
           : { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         const request = { actionId: id, input } as UsageSourceActionRequest;
@@ -6344,7 +6344,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const refusal = readActionFailureEnvelope(result);
         if (refusal) return refusal;
         if (!('sources' in result)) return { ok: true, result };
-        if (id === 'usage.sources.discover') ctx.captureUsageSourceDiscovery?.(result);
+        if (id === USAGE_SOURCE_DISCOVER_ACTION_ID) ctx.captureUsageSourceDiscovery?.(result);
         return { ok: true, result: projectUsageSourcesDelivery(result, 'sourceId' in input ? input.sourceId : undefined, ctx.surface) };
       }
       const connectedServiceActionId = isActionFamilyId(actionId, ConnectedServiceConfigurationActionIdV1Schema) ? actionId : null;

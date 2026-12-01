@@ -2,7 +2,7 @@ import { USAGE_ANALYTICS_COST_MODES } from './usageVocabularyV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
+import { agentRoutingIdAddressesContributionIdentityV1, PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { NonBlankOpaqueIdentifierSchema } from '../strings/opaqueIdentifier.js';
 import { ProviderConnectionIdSchema, ProviderContributionKeySchema } from '../providers/ids.js';
@@ -189,7 +189,7 @@ export const UsageEventIngestRequestSchema = lazyZodSchema(() => z.strictObject(
     if (!request.externalKey) ctx.addIssue({ code: 'custom', path: ['externalKey'], message: 'Native accounting requires replay identity.' });
     if (request.metadata !== undefined) ctx.addIssue({ code: 'custom', path: ['metadata'], message: 'Native accounting does not accept arbitrary metadata.' });
     if (request.machineId && request.machineId !== request.subject.machineId) ctx.addIssue({ code: 'custom', path: ['machineId'], message: 'Machine identity must agree with the subject.' });
-    if (request.agentId !== request.subject.agent.localId && request.agentId !== `${request.subject.agent.pluginId}/${request.subject.agent.localId}`) ctx.addIssue({ code: 'custom', path: ['agentId'], message: 'Agent identity must agree with the subject.' });
+    if (!agentRoutingIdAddressesContributionIdentityV1(request.agentId, request.subject.agent)) ctx.addIssue({ code: 'custom', path: ['agentId'], message: 'Agent identity must agree with the subject.' });
   }
   if (request.nativeSessionLink && !request.subject) ctx.addIssue({ code: 'custom', path: ['nativeSessionLink'], message: 'Native Session link requires a native subject.' });
   if (request.accounting && !request.subject) ctx.addIssue({ code: 'custom', path: ['accounting'], message: 'Native evidence requires a native subject.' });

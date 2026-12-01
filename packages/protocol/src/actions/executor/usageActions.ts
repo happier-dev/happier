@@ -6,7 +6,7 @@ import type { ActionExecuteFailure, ActionExecuteResult } from '../actionExecuti
 import type { ActionExecutorContext } from './types.js';
 import type { UsageActionId } from '../specs/usage.js';
 import { USAGE_HISTORY_ACTION_IDS, USAGE_PRICE_ACTION_IDS, USAGE_PUBLIC_RECAP_ACTION_IDS, USAGE_PRIVATE_RECAP_ACTION_IDS,
-  isUsagePriceActionIdV1, isUsagePublicRecapActionIdV1, isUsagePrivateRecapActionIdV1 } from '../../usage/usageActionIdsV1.js';
+  isUsagePriceActionIdV1, isUsagePublicRecapActionIdV1, isUsagePrivateRecapActionIdV1, USAGE_QUERY_ACTION_ID_V1, USAGE_CALENDAR_EXPORT_ACTION_ID_V1 } from '../../usage/usageActionIdsV1.js';
 import { UsageHistoryReadInputSchema, UsageHistoryReadStateSchema, type UsageHistoryReadInput, type UsageHistoryReadState } from '../../inputs/usageQuery.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { UsageRecapPrivateComposeInputSchema, UsageRecapPublicComposeInputSchema, UsageRecapExportResultSchema,
@@ -58,7 +58,7 @@ function bindUsageReadChild(readChild: UsageActionReadChild, environmentIds: rea
 const failure = (errorCode: string, details?: ActionExecuteFailure['details']): ActionExecuteFailure =>
   ({ ok: false, errorCode, error: errorCode, ...(details === undefined ? {} : { details }) });
 
-export function executeUsageAction(actionId: 'usage.query', value: unknown, ports: UsageActionPorts | undefined, context: ActionExecutorContext, readChild?: UsageActionReadChild): Promise<ActionExecuteFailure | Readonly<{ ok: true; result: UsageQueryBatchResult }>>;
+export function executeUsageAction(actionId: typeof USAGE_QUERY_ACTION_ID_V1, value: unknown, ports: UsageActionPorts | undefined, context: ActionExecutorContext, readChild?: UsageActionReadChild): Promise<ActionExecuteFailure | Readonly<{ ok: true; result: UsageQueryBatchResult }>>;
 export function executeUsageAction(actionId: UsageActionId, value: unknown, ports: UsageActionPorts | undefined, context: ActionExecutorContext, readChild?: UsageActionReadChild): Promise<ActionExecuteResult>;
 export async function executeUsageAction(actionId: UsageActionId, value: unknown, ports: UsageActionPorts | undefined, context: ActionExecutorContext, readChild?: UsageActionReadChild): Promise<ActionExecuteResult> {
   if (context.signal?.aborted) return failure('cancelled');
@@ -104,7 +104,7 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
     }
     return parsed.data;
   };
-  if (actionId === 'usage.query') {
+  if (actionId === USAGE_QUERY_ACTION_ID_V1) {
     const result = await read(UsageQueryBatchInputSchema.parse(value));
     return 'ok' in result ? result : { ok: true, result: projectUsageQueryDelivery(result,
       context.surface === 'agent' || context.surface === 'mcp' ? context.surface : undefined) };
@@ -169,7 +169,7 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
     if (!outcome.success) return failure('usage_recap_result_invalid');
     return { ok: true, result: UsageRecapDeliveryResultSchema.parse({ ...outcome.data, compose }) };
   }
-  if (actionId === 'usage.calendar.export') {
+  if (actionId === USAGE_CALENDAR_EXPORT_ACTION_ID_V1) {
     const request = UsageCalendarExportInputSchema.parse(value);
     if (ports.readQuota) {
       const accounts = request.selectedEvents.map(event => event.account).filter((account, index, all) =>

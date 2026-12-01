@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { resolveConnectedServiceQuotaFreshUntilMs } from '@happier-dev/protocol/connect/quotaObservationTime';
 import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -87,7 +88,7 @@ function createUsageRowObserver(input: Readonly<{
         const readEntry = () => getProviderAccountUsageCacheState().entriesByCredentialScope[input.credentialScope]?.[recordId];
         const current = () => !disposed && input.isCurrent();
         const presentationDeadline = (snapshot: ProviderAccountUsageSnapshotV1 | null | undefined) =>
-            snapshot ? snapshot.fetchedAtMs + snapshot.staleAfterMs + 1 : undefined;
+            resolveConnectedServiceQuotaFreshUntilMs(snapshot?.observedAtMs, snapshot?.staleAfterMs) ?? undefined;
         const retained = readEntry();
         const nowMs = Date.now();
         const retainedState = retained && resolveProviderAccountUsageReadState({ ...retained, nowMs });

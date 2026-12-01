@@ -7,7 +7,7 @@ import { createFrontDoorActionExecute, createFrontDoorUiActionExecutor, requireA
 import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
 import { readUsageAppCallsAccounting, readUsageAppCallsPriceOverrides } from './usageAppCallsAccounting';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { USAGE_PRICE_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { createPluginUiResourceStore, isPluginUiResourceReadAuthorityLost, pluginUiResourceReferenceKey, type PluginUiResourceStore, type PluginUiResourceEntry } from '@happier-dev/plugin-ui/advanced';
 import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
@@ -809,7 +809,7 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
                 const payload: unknown = await response.json().catch(() => null);
                 const requirement = OperationUpdateRequiredV1Schema.safeParse(payload);
                 throw new SessionEvidenceRequestHttpError(response.status, payload, requirement.success ? requirement.data
-                    : response.status === 404 ? { kind: 'update_required', operation: 'usage.query', component: 'server',
+                    : response.status === 404 ? { kind: 'update_required', operation: USAGE_QUERY_ACTION_ID_V1, component: 'server',
                         reason: 'usage_session_evidence_unsupported' } : undefined);
             }
             let body: UsageSessionEvidenceResponse = { requests: [], results: [] };
@@ -2473,17 +2473,12 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         const interval = getProviderAccountUsageDerivationInterval({ current: read.current,
             history: read.history?.entries.map(entry => entry.snapshot) ?? [], nowMs });
         if (!interval) return null;
-        // Source freshness belongs to readOpenedQuota above and uses fetchedAt,
-        // while pace uses the provider observation's timestamp.
-        const staleAtMs = read.current ? read.current.fetchedAtMs + read.current.staleAfterMs : Infinity;
-        const value = { fromMs: Math.max(interval.fromMs, nowMs >= staleAtMs ? staleAtMs : 0),
-            untilMs: Math.min(interval.untilMs, nowMs < staleAtMs ? staleAtMs : Infinity) };
         // Crossing only a freshness boundary changes no fact a reread returns: the same record
         // reconciles to `stale` with its prior pace kept (`reconcileQuotaRead`), and a newer record
         // arrives as a pushed record change. Window resets still need the read's projected history.
         const windows = getProviderAccountUsageDerivationInterval({ current: read.current,
             history: read.history?.entries.map(entry => entry.snapshot) ?? [], nowMs, boundaries: 'windows' });
-        return { value, derivation: windows ?? { fromMs: Infinity, untilMs: 0 } };
+        return { value: interval, derivation: windows ?? { fromMs: Infinity, untilMs: 0 } };
     };
     // Quota pushes replace the retained resource identity. Each replacement keeps the record
     // ids it named, so a view reopened after closed-view pushes rereads only those records.
@@ -2542,8 +2537,8 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         return () => { subscription.detach?.(); demandSubscriptions.delete(attach); };
     };
     const resourceKey = (reference: Parameters<PluginUiResourceStore['getEntry']>[0]) => {
-        if (typeof reference !== 'string' && 'hostRead' in reference && reference.hostRead === 'usage.query') {
-            return JSON.stringify(['host', 'usage.query', getUsageQueryBatchKey(reference.input)]);
+        if (typeof reference !== 'string' && 'hostRead' in reference && reference.hostRead === USAGE_QUERY_ACTION_ID_V1) {
+            return JSON.stringify(['host', USAGE_QUERY_ACTION_ID_V1, getUsageQueryBatchKey(reference.input)]);
         }
         return pluginUiResourceReferenceKey(reference, null);
     };
@@ -2562,7 +2557,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
     const readNeedsRecovery = (reference: Parameters<PluginUiResourceStore['getEntry']>[0]) => {
         const snapshot = owner.store.getEntry(reference).getSnapshot();
         if (snapshot.pending !== 'idle' || snapshot.value === undefined || snapshot.error) return true;
-        if (typeof reference === 'string' || !('hostRead' in reference) || reference.hostRead !== 'usage.query') return false;
+        if (typeof reference === 'string' || !('hostRead' in reference) || reference.hostRead !== USAGE_QUERY_ACTION_ID_V1) return false;
         // The batch can settle successfully while accounting keeps a failed
         // acquisition on an individual slice, including a retained stale value.
         return decodeUsageQueryResource(snapshot.value).results.some(slice =>
@@ -2946,7 +2941,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                     const digest = computePluginUiArtifactSha256DigestV1(bytes);
                     return { contentType: 'application/json', bytes, digest };
                 }
-                if (reference.hostRead !== 'usage.query') throw Object.assign(new Error('Unsupported host read'), { code: 'unsupported_method' });
+                if (reference.hostRead !== USAGE_QUERY_ACTION_ID_V1) throw Object.assign(new Error('Unsupported host read'), { code: 'unsupported_method' });
                 const entry = owner.store.getEntry(reference);
                 const entryKey = resourceKey(reference);
                 let terminal: UsageEntryAccountingOutcome | undefined;
@@ -3465,7 +3460,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                             admittedResult = await read();
                             return admittedResult;
                         } });
-                        const outcome = await execute('usage.query', { queries }, { ...caller.context,
+                        const outcome = await execute(USAGE_QUERY_ACTION_ID_V1, { queries }, { ...caller.context,
                             serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
                             signal: options?.signal });
                         requireActionSuccess(outcome);
@@ -3550,9 +3545,9 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                 if (typeof reference === 'string' || !('hostRead' in reference)) {
                     throw Object.assign(new Error('Unsupported host read'), { code: 'unsupported_method' });
                 }
-                const queries = reference.hostRead === 'usage.query' ? normalizeUsageQueryBatchInput(reference.input).queries : [];
-                const readsAllowance = reference.hostRead !== 'usage.query' || usageQueriesReadAllowance(queries);
-                const allowanceOnlyQuery = reference.hostRead === 'usage.query' && queries.every(query => !query.includeAccounting);
+                const queries = reference.hostRead === USAGE_QUERY_ACTION_ID_V1 ? normalizeUsageQueryBatchInput(reference.input).queries : [];
+                const readsAllowance = reference.hostRead !== USAGE_QUERY_ACTION_ID_V1 || usageQueriesReadAllowance(queries);
+                const allowanceOnlyQuery = reference.hostRead === USAGE_QUERY_ACTION_ID_V1 && queries.every(query => !query.includeAccounting);
                 const quotaSourceKey = reference.hostRead === 'connectedServices.quota.get'
                     ? createCanonicalJsonSigningInput(ConnectedServiceQuotaGetInputV1Schema.parse(reference.input).source) : undefined;
                 const readQuotaRecordIds = () => {
@@ -3716,7 +3711,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                     readsAllowance,
                     queries,
                     workInputs: () => {
-                        if (reference.hostRead !== 'usage.query') return [];
+                        if (reference.hostRead !== USAGE_QUERY_ACTION_ID_V1) return [];
                         const content = owner.store.getEntry(reference).getSnapshot().value;
                         return content ? decodedValues.get(content)?.admission?.workMachineInputs ?? [] : [];
                     },
@@ -3726,7 +3721,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                 syncQualifiedSubscriptions();
                 // Demand reattaches retained collection observations first;
                 // their closed-view changes belong to this same admission.
-                const admission = reference.hostRead === 'usage.query' ? readUsageAdmission(reference, queries) : undefined;
+                const admission = reference.hostRead === USAGE_QUERY_ACTION_ID_V1 ? readUsageAdmission(reference, queries) : undefined;
                 // A settled admission whose accounting and Session inputs still stand, closed while only
                 // source freshness or named quota records changed, rereads just those records (often none)
                 // and reprojects the rest at this instant (P03-TAB-CONTENT-2 W8).
@@ -3754,7 +3749,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
             acquisitionCaller = context || kind !== 'presentation' ? { context, kind } : undefined;
             try { return acquire(); } finally { acquisitionCaller = undefined; }
         }, (reference, failedOnly) => {
-            const usageQuery = typeof reference !== 'string' && 'hostRead' in reference && reference.hostRead === 'usage.query';
+            const usageQuery = typeof reference !== 'string' && 'hostRead' in reference && reference.hostRead === USAGE_QUERY_ACTION_ID_V1;
             if (usageQuery && !failedOnly) {
                 const queries = normalizeUsageQueryBatchInput(reference.input).queries.filter(query => query.includeAccounting
                     && (query.includeSessionEvidence || query.includeTranscriptEvidence || query.includeWorkEvidence));
@@ -3769,10 +3764,10 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
             }
         }, reference => [...listeners.values()].some(watched => resourceKey(watched.reference) === resourceKey(reference)
             && watched.isAllowanceReadPending()), observeAllowanceActivity, (reference, projected) => typeof reference !== 'string' && 'hostRead' in reference
-                && reference.hostRead === 'usage.query'
+                && reference.hostRead === USAGE_QUERY_ACTION_ID_V1
                 ? readUsageAdmission(reference, normalizeUsageQueryBatchInput(reference.input).queries, projected)
                 : { reusable: false, currentSnapshot: undefined }, (reference, entry) => {
-            if (typeof reference === 'string' || !('hostRead' in reference) || reference.hostRead !== 'usage.query') return usagePresentationReady;
+            if (typeof reference === 'string' || !('hostRead' in reference) || reference.hostRead !== USAGE_QUERY_ACTION_ID_V1) return usagePresentationReady;
             const queries = normalizeUsageQueryBatchInput(reference.input).queries;
             const { reusable } = readUsageAdmission(reference, queries);
             const initial = entry.getSnapshot();

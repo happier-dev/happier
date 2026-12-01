@@ -666,7 +666,11 @@ function resolvePreferenceDeadline(
   const deadlines = relevant.map((meter) => meter.resetAtMs)
     .filter((date): date is number => date !== null && Number.isFinite(date) && date > nowMs);
   if (subscription?.status === 'subscribed' && subscription.renewal === 'off'
-    && subscription.observedAtMs <= nowMs && nowMs - subscription.observedAtMs <= subscription.staleAfterMs
+    && isConnectedServiceQuotaObservationFresh({
+      observedAtMs: subscription.observedAtMs,
+      nowMs,
+      maxAgeMs: subscription.staleAfterMs,
+    })
     && subscription.currentPeriodEndAtMs !== undefined && subscription.currentPeriodEndAtMs > nowMs) {
     deadlines.push(subscription.currentPeriodEndAtMs);
   }
