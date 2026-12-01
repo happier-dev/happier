@@ -2332,11 +2332,15 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         let identitiesVisible = captured;
         let project = '';
         let nativeReads = 0;
+        let engineReads = 0;
         const id = 'a'.repeat(64);
         Object.assign(h.runtime, { environmentIo: { ...h.runtime.environmentIo, async run(request: Parameters<ProjectFiniteActionRuntime['environmentIo']['run']>[0]) {
             nativeReads++;
             if (unavailable) return { exitCode: 1, stdout: '', stderr: 'permission denied while trying to connect to the docker API at unix:///var/run/docker.sock' };
-            if (request.args.includes('info')) return { exitCode: 0, stdout: JSON.stringify({ ID: 'test-compose-engine', OperatingSystem: 'Linux' }) };
+            if (request.args.includes('info')) {
+                engineReads++;
+                return { exitCode: 0, stdout: JSON.stringify({ ID: 'test-compose-engine', OperatingSystem: 'Linux' }) };
+            }
             const filter = request.args.find(arg => arg.startsWith('label=com.docker.compose.project='));
             if (filter) project = filter.slice('label=com.docker.compose.project='.length);
             const stdout = request.args.includes('ps') ? identitiesVisible ? id : 'invalid-container-list'
@@ -2347,8 +2351,10 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         } } });
         const review = await h.selectStart();
         if (!review.reviewedEffectDigest) throw new Error(`Expected Compose effect review: ${JSON.stringify(review)}`);
+        engineReads = 0;
         const started = await h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context);
         expect(started).toMatchObject({ status: 'succeeded' });
+        expect(engineReads).toBe(2); // Reviewed host tuple and final admitted launch tuple.
         if (!started.currentTarget) throw new Error('Expected real managed Compose binding');
         const handle = h.owner.listProjectServices()[0];
         if (!handle) throw new Error('Expected the launched Workspace service');

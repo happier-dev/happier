@@ -81,6 +81,7 @@ type SelectedDeclaration = Readonly<{
     declaration: ProjectServiceDeclarationRefV1;
     runtime: ProjectFiniteActionRuntime;
     source?: SourceReview;
+    localComposeReview?: Review;
 }>;
 type PluginRuntimeLease = Readonly<{
     registry: Readonly<{ projectManagedServices: Pick<ReturnType<typeof createManagedServicesOwner>, 'superviseProject'> }>
@@ -530,7 +531,8 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 if (source.tool === 'compose') {
                     // A toolchain may select a different Docker endpoint. Its
                     // engine prerequisite belongs to the final produced environment.
-                    if (plan.toolchain.kind === 'host'
+                    if (!(admittedLaunch && prepared.kind === 'notRequired' && !worker && !isProjectCheckoutReadAsMember(runtime))
+                        && plan.toolchain.kind === 'host'
                         && !plan.manifest?.environmentVariables?.some(requirement => requirement.kind !== 'config')) {
                         await phase('native_prerequisite', () => assertNativeComposeAvailable({ io: runtime.environmentIo, command: resolved.command,
                             prefix: resolved.args.slice(0, resolved.args.length - resolved.reviewInvocation.args.length), cwd: resolved.cwd,
@@ -706,6 +708,9 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             };
             const destination = current.kind === 'target' ? current.plan.workspace : current.basis.target;
             return { ok: true, declaration: { targetId: request.targetId, reviewedEffectDigest: current.reviewedEffectDigest, runtime,
+                ...(current.kind === 'target' && current.setupNotRequired && current.builtinNative && !current.source
+                    && current.plan.toolchain.kind === 'host' && !isProjectCheckoutReadAsMember(current.runtime)
+                    ? { localComposeReview: current } : {}),
                 ...(current.kind === 'source' ? { source: current } : current.source ? { source: current.source } : {}),
                 workspace: workspaceAddressFromRefV1(destination),
                 declaration: current.kind === 'target' ? current.declaration : { ...request.declaration!, workspaceRefId: destination.id } } };
@@ -819,7 +824,12 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 originalEnvironment: Object.freeze({ ...(selected.runtime.hostEnvironment ?? process.env) }),
                 request: { ...request, workspace: request.workspace, declaration: request.declaration },
                 ingress: { ...ingress, machineAdmission: ingress.machineAdmission, verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent }, context };
-            const initial = await review(nativeInvocations, reviewInputs, false, executeCanonicalAction, undefined, false, selected.source, true);
+            // Local Compose without finite setup can consume selection until the
+            // final launch review. That review still compares current source and
+            // placement before producing the Exec tuple under operation custody.
+            const initial = selected.localComposeReview
+                ? { ...selected.localComposeReview, preparation: { ...selected.localComposeReview.preparation, signal: context.signal ?? ingress.signal } }
+                : await review(nativeInvocations, reviewInputs, false, executeCanonicalAction, undefined, false, selected.source, true);
             const initialSource = initial.kind === 'source' ? initial : initial.source;
             // Without durable approval, a native TARGET review has already made
             // its causal copy to inspect native facts. Retain that SOURCE basis
@@ -945,8 +955,10 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 parent: { actionId: 'localServices.launcher.start', input: projectNativeJsonValueForTransport(request) as Record<string, JsonValue> },
                 ...(request.declaration.selection.kind === 'manifest' ? { excludeServiceName: request.declaration.selection.name } : {}) });
             if (autostartFailure) throw new ServiceStartRefusal(autostartFailure.errorCode, undefined, autostartFailure);
-            current = await reviewTarget(nativeInvocations, reviewInputs, executeCanonicalAction, undefined, initialSource);
-            unchanged(current);
+            if (!selected.localComposeReview) {
+                current = await reviewTarget(nativeInvocations, reviewInputs, executeCanonicalAction, undefined, initialSource);
+                unchanged(current);
+            }
             if (current.setupReview) throw new ServiceStartRefusal(current.setupReview.code, current.setupReview);
             lease = await input.acquirePluginRuntime();
             const registry = lease.registry;
