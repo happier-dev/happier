@@ -323,10 +323,35 @@ test('validateRpcActionCoverage classifies retained prompt asset downloads as in
   }
 });
 
+test('validateRpcActionCoverage classifies the machine-local memory ABI by its canonical Actions', () => {
+  const result = validateRpcActionCoverage();
+  for (const method of [
+    RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET,
+    RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET,
+    RPC_METHODS.DAEMON_MEMORY_STATUS,
+    RPC_METHODS.DAEMON_MEMORY_CLEAR_INDEX,
+  ]) {
+    assert.equal(result.actionBoundRpcMethods.includes(method), true, method);
+    assert.equal(result.internalOnlyRpcMethods.includes(method), false, method);
+    assert.equal(result.unclassifiedRpcMethods.includes(method), false, method);
+    assert.deepEqual(result.errors.filter((error) => error.method === method), [], method);
+  }
+});
+
+test('validateRpcActionCoverage requires a matching custom handler for a non-generic memory binding', () => {
+  const method = RPC_METHODS.DAEMON_MEMORY_STATUS;
+  const result = validateRpcActionCoverage({
+    actionSpecRpcExceptions: ACTION_SPEC_RPC_EXCEPTIONS.map((exception) => exception.method === method
+      ? { ...exception, actionId: 'memory.clear_index' }
+      : exception),
+  });
+  assert.equal(result.actionBoundRpcMethods.includes(method), false);
+  assert.equal(result.errors.some((error) => error.method === method && error.code === 'route-policy-governance-mismatch'), true);
+});
+
 test('validateRpcActionCoverage classifies A.12 voice cleanup RPCs as bounded internal transport or targeted status', () => {
   const result = validateRpcActionCoverage();
   const voiceCleanupMethods = [
-    RPC_METHODS.DAEMON_MEMORY_STATUS,
     RPC_METHODS.DAEMON_VOICE_INFERENCE_STATUS,
     RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_LIST,
     RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_INSTALL,
