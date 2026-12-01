@@ -1,4 +1,6 @@
 import {
+    createSessionOwnerDisplayOpenerV1,
+    createSessionOwnerMetadataOpenerV1,
     openSessionOwnerDisplayEnvelopeV1,
     openSessionSharedDisplayEnvelopeV1,
     sealSessionOwnerDisplayEnvelopeV1,
@@ -22,9 +24,50 @@ export type SessionDisplayCipher = Readonly<{
 export function createCurrentAccountMaterialReader(params: Readonly<{
     credentials: AuthCredentials;
     accountCurrentness: Pick<AccountEncryptionIdentity, 'mode' | 'contentKeyFingerprint'>;
+    serverId?: string | null;
 }>): () => AccountScopedCryptoMaterial | null {
     let proved: { material: AccountScopedCryptoMaterial | null } | null = null;
     return () => (proved ??= { material: resolveCurrentAccountScopedCryptoMaterialSnapshot(params)?.material ?? null }).material;
+}
+
+/** Shares the Account proof and each owner-domain key within one finite Session-list read. */
+export function createSessionListOwnerContentReader(params: Readonly<{
+    credentials: AuthCredentials;
+    serverId?: string | null;
+    readCurrentness: () => AccountEncryptionIdentity | undefined;
+}>) {
+    let identity: AccountEncryptionIdentity | undefined;
+    let readMaterial: ReturnType<typeof createCurrentAccountMaterialReader> | undefined;
+    let openDisplay: ReturnType<typeof createSessionOwnerDisplayOpenerV1> | undefined;
+    let openMetadata: ReturnType<typeof createSessionOwnerMetadataOpenerV1> | undefined;
+    const syncCurrentness = () => {
+        const observed = params.readCurrentness();
+        if (identity === observed) return;
+        identity = observed;
+        readMaterial = identity ? createCurrentAccountMaterialReader({ ...params, accountCurrentness: identity }) : undefined;
+        openDisplay = undefined;
+        openMetadata = undefined;
+    };
+    return {
+        readAccountMaterial() {
+            syncCurrentness();
+            return readMaterial?.() ?? null;
+        },
+        openAccountOwnerMetadata(material: AccountScopedCryptoMaterial, ciphertext: string) {
+            // The caller validated the envelope and read this operation's current material above.
+            return (openMetadata ??= createSessionOwnerMetadataOpenerV1(material))(ciphertext);
+        },
+        openOwnerDisplay(envelope: unknown) {
+            syncCurrentness();
+            if (!identity) return { ok: false as const, reason: 'crypto_unavailable' as const };
+            if (!openDisplay) {
+                const material = identity.mode === 'e2ee' ? readMaterial?.() : null;
+                if (identity.mode === 'e2ee' && !material) return { ok: false as const, reason: 'crypto_unavailable' as const };
+                openDisplay = createSessionOwnerDisplayOpenerV1({ accountMode: identity.mode, material });
+            }
+            return openDisplay(envelope);
+        },
+    };
 }
 
 /** Thin adapters to the existing Session and Account key owners; modes are independent. */

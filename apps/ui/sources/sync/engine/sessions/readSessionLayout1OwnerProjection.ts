@@ -127,6 +127,8 @@ export function readSessionLayout1OwnerMetadata(params: Readonly<{
     accountCurrentness?: AccountEncryptionCurrentnessResponse | AccountEncryptionIdentity;
     /** The containing finite Account read has already bound this material to its identity. */
     readAccountMaterial?: () => AccountScopedCryptoMaterial | null;
+    /** A finite list read can reuse the same owner-domain key across its validated ciphertexts. */
+    openAccountOwnerMetadata?: (material: AccountScopedCryptoMaterial, ciphertext: string) => ReturnType<typeof openSessionOwnerMetadataV1>;
     credentials: AuthCredentials;
     composerOptionsInput?: ComposerOptionsInputV1 | null;
     composerOptionsGrant?: ApiTokenGrantV1 | null;
@@ -197,7 +199,10 @@ export function readSessionLayout1OwnerMetadata(params: Readonly<{
     // ciphertext codec without sending that parsed envelope through the raw-input reader again.
     const ownerMetadata = validated.envelope.t === 'plain'
         ? validated.envelope.v
-        : material ? openSessionOwnerMetadataV1({ material, ciphertext: validated.envelope.c }) : null;
+        : material ? params.openAccountOwnerMetadata
+            ? params.openAccountOwnerMetadata(material, validated.envelope.c)
+            : openSessionOwnerMetadataV1({ material, ciphertext: validated.envelope.c })
+            : null;
     if (!ownerMetadata) return { kind: 'unavailable', reason: 'invalid_ciphertext' };
     // Reuse equal plain owner facts only under the same captured Account authority.
     if (validated.envelope.t === 'plain' && params.previousProjection?.ownerMetadataEnvelope.t === 'plain'

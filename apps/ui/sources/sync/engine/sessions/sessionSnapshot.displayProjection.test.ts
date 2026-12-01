@@ -2,6 +2,7 @@ import React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { sha512 } from '@noble/hashes/sha512';
 import { SessionOwnerMetadataV1Schema, SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { projectSessionDisplayV1, SessionDisplayProjectionV1Schema, validateSessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions';
 import { SessionListQueryResponseV1Schema } from '@happier-dev/protocol/sessions/listing/response';
@@ -338,49 +339,69 @@ it.each(['display', 'full'] as const)('refuses old Account material under a fres
     expect(readRow()?.[SESSION_LIST_DOCUMENT_ADMISSION]?.openedMetadataVersion).toBeUndefined();
 });
 
-it('proves Account material once per list read, however many E2EE owner displays it opens', async () => {
-    const serverId = 'owner-material-once-home';
-    const secret = new Uint8Array(32).fill(74);
-    const credentials = { token: 'owner-material-once-token', secret: encodeBase64(secret) };
-    const fingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-        createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint);
-    const crypto = createSessionDisplayCrypto({ sessionMode: 'plain', accountMode: 'e2ee', credentials });
-    const rows = await Promise.all(['a', 'b', 'c', 'd'].map(async suffix => {
-        const id = `owner-material-${suffix}`;
-        const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { name: `Private ${suffix}`, path: `/private/${suffix}`, host: 'host' },
-            runtime: { agentRuntimeCapabilitiesV1: { backend: { session: { media: { acceptsImageInput: { supported: false } } } } } },
+it.each([['display', 'legacy'], ['document', 'legacy'], ['display', 'dataKey'], ['document', 'dataKey']] as const)(
+    'proves Account material once for a list of E2EE owner %s rows using %s credentials', async (source, credentialsType) => {
+        const serverId = `owner-material-once-${source}-${credentialsType}-home`;
+        const secret = new Uint8Array(32).fill(source === 'display' ? 74 : 79);
+        const publicKey = tweetnacl.box.keyPair.fromSecretKey(secret).publicKey;
+        const material = credentialsType === 'legacy' ? { type: 'legacy' as const, secret } : { type: 'dataKey' as const, machineKey: secret };
+        const credentials = credentialsType === 'legacy' ? { token: 'owner-material-once-token', secret: encodeBase64(secret) }
+            : { token: 'owner-material-once-token', encryption: { machineKey: encodeBase64(secret), publicKey: encodeBase64(publicKey) } };
+        const fingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+            createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material,
+                ...(credentialsType === 'dataKey' ? { dataKeyPublicKey: publicKey } : {}) }).contentPublicKeyFingerprint);
+        const crypto = createSessionDisplayCrypto({ sessionMode: 'plain', accountMode: 'e2ee', credentials });
+        const rows = await Promise.all(['a', 'b', 'c', 'd'].map(async suffix => {
+            const id = `owner-material-${suffix}`;
+            const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { name: `Private ${suffix}`, path: `/private/${suffix}`, host: 'host' },
+                runtime: { agentRuntimeCapabilitiesV1: { backend: { session: { media: { acceptsImageInput: { supported: false } } } } } },
+            });
+            const sharedMetadata = SessionSharedMetadataV1Schema.parse({ v: 1, summary: { text: 'Shared', updatedAt: 3 } });
+            const record = { ...createPlainSessionCurrentProjectionRecordFixture({ id, metadataVersion: 3 }), metadata: JSON.stringify(sharedMetadata),
+                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material, ownerMetadata, randomBytes: size => new Uint8Array(size).fill(75) }) };
+            const display = projectSessionDisplayV1({ sharedMetadata, ownerMetadata });
+            const compact = createCompactSessionListRowFixture(record);
+            const row = source === 'display' ? { ...compact, displayProjectionV1: SessionDisplayProjectionV1Schema.parse({ v: 1,
+                sourceMetadataVersion: 3, metadataLayoutVersion: 1,
+                shared: await crypto.encodeSharedDisplay(display.shared), owner: crypto.encodeOwnerDisplay(display.owner!) }) } : compact;
+            return { id, row, record };
+        }));
+        let documentReads = 0;
+        const readRow = (id: string) => storage.getState().sessionListRowsByServerId[serverId]?.[id];
+        const derivations = vi.spyOn(tweetnacl.box.keyPair, 'fromSecretKey');
+        // The data-key fixture isolates the owner-domain HMAC from legacy key-tree derivation.
+        const sha512Contexts = vi.spyOn(sha512, 'create');
+        await fetchAndApplySessions({ serverId, credentials, encryption: null,
+            accountCurrentness: { mode: 'e2ee', version: 2, signingKeyFingerprint: 'current-signing', contentKeyFingerprint: fingerprint,
+                updatedAt: 2, recipientEnvelopeReadiness: { status: 'available' } },
+            sessionDataKeys: new Map(), contentDemand: 'list-projection', sessionListBackgroundHydrationMaxRows: 0,
+            request: async path => {
+                if (path === '/v2/sessions/read-batch') {
+                    documentReads++;
+                    return Response.json({ results: rows.map(({ id, record }) => ({
+                        sessionId: id, detail: { status: 200, body: { session: record } },
+                    })) });
+                }
+                return Response.json({ sessions: rows.map(({ row }) => row) });
+            },
+            getCurrentSessionListRenderable: readRow,
+            applySessionListRenderables: list => storage.getState().applyServerScopedSessionListRows(serverId, list, { source: 'ordinary', mode: 'replace' }),
+            applySessionListRenderablePatches: patches => storage.getState().applyServerScopedSessionListRowPatches(serverId, patches),
+            applySessions: list => storage.getState().applySessions(list), log: { log() {} },
         });
-        const sharedMetadata = SessionSharedMetadataV1Schema.parse({ v: 1, summary: { text: 'Shared', updatedAt: 3 } });
-        const record = { ...createPlainSessionCurrentProjectionRecordFixture({ id, metadataVersion: 3 }), metadata: JSON.stringify(sharedMetadata),
-            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret }, ownerMetadata, randomBytes: size => new Uint8Array(size).fill(75) }) };
-        const display = projectSessionDisplayV1({ sharedMetadata, ownerMetadata });
-        return { id, row: { ...createCompactSessionListRowFixture(record), displayProjectionV1: SessionDisplayProjectionV1Schema.parse({ v: 1,
-            sourceMetadataVersion: 3, metadataLayoutVersion: 1, shared: await crypto.encodeSharedDisplay(display.shared), owner: crypto.encodeOwnerDisplay(display.owner!) }) } };
-    }));
-    const readRow = (id: string) => storage.getState().sessionListRowsByServerId[serverId]?.[id];
-    const derivations = vi.spyOn(tweetnacl.box.keyPair, 'fromSecretKey');
-    await fetchAndApplySessions({ serverId, credentials, encryption: null,
-        accountCurrentness: { mode: 'e2ee', version: 2, signingKeyFingerprint: 'current-signing', contentKeyFingerprint: fingerprint,
-            updatedAt: 2, recipientEnvelopeReadiness: { status: 'available' } },
-        sessionDataKeys: new Map(), contentDemand: 'list-projection', sessionListBackgroundHydrationMaxRows: 0,
-        request: async path => {
-            if (path === '/v2/sessions/read-batch') throw new Error('Owner displays need no full read');
-            return Response.json({ sessions: rows.map(({ row }) => row) });
-        },
-        getCurrentSessionListRenderable: readRow,
-        applySessionListRenderables: list => storage.getState().applyServerScopedSessionListRows(serverId, list, { source: 'ordinary', mode: 'replace' }),
-        applySessionListRenderablePatches: patches => storage.getState().applyServerScopedSessionListRowPatches(serverId, patches),
-        applySessions: list => storage.getState().applySessions(list), log: { log() {} },
-    });
-    const opened = rows.map(({ id }) => readRow(id)?.metadata?.name);
-    const proofs = derivations.mock.calls.length;
-    derivations.mockRestore();
-    expect(opened).toEqual(['Private a', 'Private b', 'Private c', 'Private d']);
-    expect(rows.map(({ id }) => readRow(id)?.imageInputAvailability)).toEqual(rows.map(() => ({
-        available: false, reason: 'image_input_unsupported',
-    })));
-    expect(proofs).toBe(1);
-});
+        const opened = rows.map(({ id }) => readRow(id)?.metadata?.name);
+        const proofs = derivations.mock.calls.length;
+        derivations.mockRestore();
+        const hashContexts = sha512Contexts.mock.calls.length;
+        sha512Contexts.mockRestore();
+        expect(opened).toEqual(['Private a', 'Private b', 'Private c', 'Private d']);
+        expect(rows.map(({ id }) => readRow(id)?.imageInputAvailability)).toEqual(rows.map(() => ({
+            available: false, reason: 'image_input_unsupported',
+        })));
+        expect(documentReads).toBe(source === 'document' ? 1 : 0);
+        expect(proofs).toBe(1);
+    },
+);
 
 it('renders a cold current owner display without reading or publishing full Session documents', async () => {
     const serverId = 'cold-display-home';

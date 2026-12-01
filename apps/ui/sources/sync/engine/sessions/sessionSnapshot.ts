@@ -93,7 +93,7 @@ import { readSessionListRenderableOwnerMetadataView } from '@/sync/domains/sessi
 import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacingSession';
 import { hasAuthoritativeSessionRouteData, isHydratedSessionCurrentForListState } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
 import { validateSessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions';
-import { createCurrentAccountMaterialReader, createSessionDisplayCrypto } from '@/sync/encryption/sessionDisplayCrypto';
+import { createSessionListOwnerContentReader, createSessionDisplayCrypto } from '@/sync/encryption/sessionDisplayCrypto';
 import { isSessionListRowVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { resolveSessionLiveConsumption } from '@/sync/runtime/sessionLiveConsumption';
 import { admitOpenedSessionListDisplayProjection, SESSION_LIST_OPENED_OWNER_DISPLAY } from '@/sync/domains/session/sessionDocumentAdmission';
@@ -406,6 +406,7 @@ function readSessionListRowOwnerMetadata(params: Readonly<{
     credentials: AuthCredentials;
     accountCurrentness: AccountEncryptionIdentity | undefined;
     previousProjection?: Session[typeof SESSION_OWNER_METADATA_PROJECTION];
+    ownerContentReader?: ReturnType<typeof createSessionListOwnerContentReader>;
 }>): SessionLayout1OwnerMetadataRead | null {
     if (readSessionMetadataLayoutVersion(params.row.metadataLayoutVersion) !== 1) {
         return null;
@@ -418,6 +419,8 @@ function readSessionListRowOwnerMetadata(params: Readonly<{
         ownerMetadataEnvelope: params.row.ownerMetadata,
         credentials: params.credentials,
         previousProjection: params.previousProjection,
+        readAccountMaterial: params.ownerContentReader?.readAccountMaterial,
+        openAccountOwnerMetadata: params.ownerContentReader?.openAccountOwnerMetadata,
     });
 }
 
@@ -495,6 +498,7 @@ export function buildRenderableFromRowAndCache(
     existingSession?: Session | null | undefined,
     currentRenderable?: SessionListRenderableSession | null | undefined,
     admissionScope?: SessionListDocumentAdmissionScopes,
+    ownerContentReader?: ReturnType<typeof createSessionListOwnerContentReader>,
 ): SessionListRenderableSession {
     if (isCompactSessionListRow(row)) {
         const admission = documentAdmission(row, admissionScope ?? resolveDocumentAdmissionScope(
@@ -555,6 +559,7 @@ export function buildRenderableFromRowAndCache(
         accountCurrentness,
         previousProjection: currentRenderable?.[SESSION_OWNER_METADATA_PROJECTION]
             ?? existingSession?.[SESSION_OWNER_METADATA_PROJECTION],
+        ownerContentReader,
     });
     if (ownerMetadataRead?.kind === 'unavailable') {
         const lockedSession = buildSessionOwnerMetadataUnavailableShell(buildLockedHydratedSessionFromRow(
@@ -1172,8 +1177,12 @@ async function decryptSessionRow(
     hydrationState: SessionDataKeyHydrationState = 'missing_envelope',
     recipientReadiness?: RecipientEncryptionReadiness,
     previousProjection?: Session[typeof SESSION_OWNER_METADATA_PROJECTION],
-    includeAgentState = true,
+    options?: Readonly<{
+        includeAgentState?: boolean;
+        ownerContentReader?: ReturnType<typeof createSessionListOwnerContentReader>;
+    }>,
 ): Promise<HydratedSession | null> {
+    const includeAgentState = options?.includeAgentState ?? true;
     return syncPerformanceTelemetry.measureAsync(
         'sync.sessions.snapshot.decryptRow',
         {
@@ -1204,6 +1213,7 @@ async function decryptSessionRow(
                 credentials,
                 accountCurrentness,
                 previousProjection,
+                ownerContentReader: options?.ownerContentReader,
             });
             const lockedOwnerVisibility = projectSessionLayout1LockedOwnerVisibility(
                 ownerMetadataRead,
@@ -1724,6 +1734,9 @@ export async function fetchAndApplySessions(params: {
     let fetchedAttentionPages = 0;
     let source: 'v2' | 'v1' = 'v2';
     let accountCurrentness: AccountEncryptionCurrentnessResponse | AccountEncryptionIdentity | undefined = params.accountCurrentness;
+    const ownerContentReader = createSessionListOwnerContentReader({
+        credentials, serverId: params.serverId, readCurrentness: () => accountCurrentness,
+    });
     // Acquire only when returned rows need owner metadata or recipient readiness.
     // The Session server already admits mode before disclosure. Reuse its live
     // socket identity; independent/unsubscribed reads retain the HTTP fallback.
@@ -2022,7 +2035,7 @@ export async function fetchAndApplySessions(params: {
         const staged = queryDisplayBases?.get(row.id);
         if (staged && staged.previous === previous) return staged.renderable;
         const renderable = buildRenderableFromRowAndCache(row, credentials, accountCurrentness, cachedSessionListEntries[row.id],
-            params.getExistingSession?.(row.id), previous, admissionScope);
+            params.getExistingSession?.(row.id), previous, admissionScope, ownerContentReader);
         queryDisplayBases?.set(row.id, { renderable, previous });
         return renderable;
     };
@@ -2121,7 +2134,6 @@ export async function fetchAndApplySessions(params: {
     const encryptedDisplayRows = displayCandidates.filter(({ row }) => row.encryptionMode !== 'plain'
         && hasDisplayDemand(row.id)).map(({ row }) => row);
     if (encryptedDisplayRows.length && !(await hydrateDataKeyRows(encryptedDisplayRows))) return buildFetchResult();
-    const readOwnerMaterial = accountCurrentness && createCurrentAccountMaterialReader({ credentials, accountCurrentness });
     for (const { row, projection } of displayCandidates) {
         if (!isDataKeyHydrationCurrent()) return buildFetchResult();
         if (!isSessionCurrent(row.id)) continue;
@@ -2141,7 +2153,7 @@ export async function fetchAndApplySessions(params: {
         const owner = row.metadataAudience === 'owner'
             ? previousOwner && previousOwner.ciphertext === ownerCiphertext
                 ? { ok: true as const, display: previousOwner.display }
-                : accountCurrentness ? crypto.openOwnerDisplay(projection.owner, accountCurrentness, readOwnerMaterial)
+                : accountCurrentness ? ownerContentReader.openOwnerDisplay(projection.owner)
                     : { ok: false as const, reason: 'crypto_unavailable' as const }
             : undefined;
         const openedOwner = owner?.ok && ownerCiphertext !== undefined
@@ -2269,7 +2281,7 @@ export async function fetchAndApplySessions(params: {
         if (previous && !classifySessionTupleApplyCurrentness(previous, fullRow).metadataCurrent) continue;
         openedDisplayRows.set(row.id, {
             ...buildRenderableFromRowAndCache(fullRow, credentials, accountCurrentness,
-                cachedSessionListEntries[row.id], params.getExistingSession?.(row.id), previous, admissionScope),
+                cachedSessionListEntries[row.id], params.getExistingSession?.(row.id), previous, admissionScope, ownerContentReader),
             [SESSION_LIST_DOCUMENT_ADMISSION]: documentAdmission(row, admissionScope),
         });
     }
@@ -2280,7 +2292,7 @@ export async function fetchAndApplySessions(params: {
             params.applySessionListRenderables?.(sessions.map(row => openedDisplayRows.get(row.id)
                 ?? params.getCurrentSessionListRenderable?.(row.id)
                 ?? buildRenderableFromRowAndCache(row, credentials, accountCurrentness, cachedSessionListEntries[row.id],
-                    params.getExistingSession?.(row.id), undefined, admissionScope)), { replace: true });
+                    params.getExistingSession?.(row.id), undefined, admissionScope, ownerContentReader)), { replace: true });
         }
     }
     const hydratedKeys = await hydrateDataKeyRows([...fullRows.values()].filter(session => !shouldApplyRenderables
@@ -2422,7 +2434,7 @@ export async function fetchAndApplySessions(params: {
                 || (row.pendingUserActionRequestCount ?? 0) > 0);
             const opened = await decryptSessionRow(fullRow, credentials, accountCurrentness, encryption,
                 params.serverId, undefined, hydrationStates.get(row.id), recipientReadiness,
-                previous?.[SESSION_OWNER_METADATA_PROJECTION], needsRequestDetails);
+                previous?.[SESSION_OWNER_METADATA_PROJECTION], { includeAgentState: needsRequestDetails, ownerContentReader });
             if (!opened || !shouldContinue() || !isSessionCurrent(row.id)) return null;
             // The list descriptor observes remote Agent-state revision; only an opened state
             // or a privacy tombstone can advance the display's request-document revision.
@@ -2450,7 +2462,7 @@ export async function fetchAndApplySessions(params: {
                 const previous = sameDocumentAdmission(current?.[SESSION_LIST_DOCUMENT_ADMISSION],
                     opened?.[SESSION_LIST_DOCUMENT_ADMISSION] ?? documentAdmission(row, admissionScope)) ? current : undefined;
                 if (!opened) return previous ?? buildRenderableFromRowAndCache(row, credentials, accountCurrentness,
-                    undefined, params.getExistingSession?.(row.id), previous, admissionScope);
+                    undefined, params.getExistingSession?.(row.id), previous, admissionScope, ownerContentReader);
                 if (!previous) return buildSessionListRenderableFromSession(opened);
                 const patch = buildHydratedSessionRenderablePatch(opened, previous);
                 const projected = patch ? applySessionListRenderablePatch(previous, patch.patch) : previous;
@@ -2667,6 +2679,7 @@ export async function fetchAndApplySessions(params: {
                                             recipientReadiness,
                                             params.getCurrentSessionListRenderable?.(row.id)?.[SESSION_OWNER_METADATA_PROJECTION]
                                                 ?? params.getExistingSession?.(row.id)?.[SESSION_OWNER_METADATA_PROJECTION],
+                                            { ownerContentReader },
                                         ) : null;
                                         if (decryptedSession) decryptedSession[SESSION_LIST_DOCUMENT_ADMISSION] = admitOpenedSessionDocuments(fullRow!, admissionScope, decryptedSession,
                                             params.getExistingSession?.(row.id)?.[SESSION_LIST_DOCUMENT_ADMISSION]);
@@ -2903,6 +2916,7 @@ export async function fetchAndApplySessions(params: {
                     recipientReadiness,
                     params.getCurrentSessionListRenderable?.(row.id)?.[SESSION_OWNER_METADATA_PROJECTION]
                         ?? params.getExistingSession?.(row.id)?.[SESSION_OWNER_METADATA_PROJECTION],
+                    { ownerContentReader },
                     );
                     if (session) session[SESSION_LIST_DOCUMENT_ADMISSION] = admitOpenedSessionDocuments(fullRow, admissionScope, session,
                         params.getExistingSession?.(row.id)?.[SESSION_LIST_DOCUMENT_ADMISSION]);
