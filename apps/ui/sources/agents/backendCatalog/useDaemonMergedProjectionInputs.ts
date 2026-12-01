@@ -336,9 +336,15 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
                     ...(accountLifetime ? { accountLifetime } : {}),
                     signal: abort.signal,
                 });
-                if (!alive || !entry) return;
+                if (!alive || !accountLifetime.isCurrent()) return;
                 stateAccountLifetimeRef.current = accountLifetime;
-                if (entry.kind === 'ready') {
+                if (!entry) {
+                    // The shared read may be interrupted while this reader is still mounted.
+                    // Settle its pending UI while preserving any ready answer already observed.
+                    publishState(previous => previous.phase === 'ready' ? previous : {
+                        phase: 'error', inputs: previous.inputs, failureReason: 'aborted',
+                    });
+                } else if (entry.kind === 'ready') {
                     publishState({ phase: 'ready', inputs: entry.inputs });
                 } else if (entry.kind === 'error') {
                     publishState((previous) => ({

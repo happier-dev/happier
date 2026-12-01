@@ -1112,6 +1112,25 @@ describe('useDaemonMergedProjectionInputs', () => {
         expect(hook.getCurrent().inputs?.pluginProjectionV2?.generation).toBe(1);
         expect(daemonDescribe).toHaveBeenCalledTimes(2);
     });
+    it('settles an interrupted Event catalog read while its reader stays mounted', async () => {
+        daemonDescribe.mockRejectedValueOnce(Object.assign(new Error('Machine RPC aborted'), {
+            name: 'AbortError', code: 'MACHINE_RPC_ABORTED',
+        }));
+        daemonDescribe.mockResolvedValueOnce({ ...readyResponse(1), automationEligibleEvents: [] });
+        const hook = await renderHook(({ refreshKey }: { refreshKey: number }) => (
+            useDaemonMergedProjectionInputs({ sections: ['automationEligibleEvents'], machineId: 'machine-1', serverId, refreshKey })
+        ), { initialProps: { refreshKey: 0 } });
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent()).toEqual({ phase: 'error', inputs: null, failureReason: 'aborted' }));
+            expect(daemonDescribe).toHaveBeenCalledTimes(1);
+
+            await hook.rerender({ refreshKey: 1 });
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({
+                phase: 'ready', inputs: { automationEligibleEvents: [] },
+            }));
+            expect(daemonDescribe).toHaveBeenCalledTimes(2);
+        } finally { await hook.unmount(); }
+    });
     it('does not re-read a current projection when a Session reader mounts after it has aged, and re-reads it once after invalidation', async () => {
         // Session open mounts the composer/transcript readers. Currentness is
         // the Machine projection revision, never elapsed time (P03-SESSION-SETTLE).
