@@ -1282,7 +1282,7 @@ describe('ApiMachineClient transports', () => {
         updatedAtMs: 0,
       })),
       removeModel: vi.fn(async () => {}),
-      synthesizeTts: vi.fn(async (_input) => ({
+      synthesizeTts: vi.fn<VoiceInferenceWorkerHandle['synthesizeTts']>(async (_input) => ({
         requestId: 'tts-1',
         output: { codec: 'wav', mimeType: 'audio/wav' } as const,
         filePath: '/tmp/fake.wav',

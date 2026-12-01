@@ -42,7 +42,7 @@ describe.each(['plain', 'e2ee'] as const)('authored labels through the CLI Accou
   let app: FastifyInstance;
   let restore: () => void;
   let expectedOwner: { kind: 'team'; teamId: string } | { kind: 'account'; accountId: string };
-  let routeError: Error | undefined;
+  let routeError: unknown | undefined;
   beforeEach(() => {
     routeError = undefined;
     app = fastify();
