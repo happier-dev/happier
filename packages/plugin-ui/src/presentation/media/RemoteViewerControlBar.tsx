@@ -112,8 +112,6 @@ const ROOT_STYLE = { position: 'absolute', left: 0, right: 0, bottom: 0, zIndex:
 const ROW_STYLE = { flexDirection: 'row', alignItems: 'center', justifyContent: 'center' } as const;
 /** A row's cells share its width by weight from an equal basis, so a cell's column never depends on its content. */
 const CELL_STYLE = { flexGrow: 1, flexShrink: 1, flexBasis: 0, alignItems: 'center', justifyContent: 'center' } as const;
-/** The icon row's columns: keyboard, Escape and the four drawers. */
-const ROW_COLUMNS = 6;
 /**
  * Hand back holds the touch drawer's last two columns and ends where a key centred in the last column ends: half a
  * column (a share of the row's width) in from the trailing edge, less half a key, the leading key's inset mirrored.
@@ -160,6 +158,7 @@ export function RemoteViewerControlBar(props: RemoteViewerControlBarProps) {
     const lastModifierTap = React.useRef<Readonly<{ modifier: RemoteViewerModifier; at: number }> | null>(null);
     const { actions, controls, testID, labels, spacing } = props;
     const { Surface, IconButton } = props.host;
+    const rowColumns = actions.keyboard == null ? 5 : 6;
     const modifiers = MODIFIER_ORDER.filter(modifier => !actions.supportedModifiers || actions.supportedModifiers.includes(modifier));
     const selectPanel = (next: Panel) => setPanel(current => current === next ? '' : next);
     const tapModifier = (modifier: RemoteViewerModifier) => {
@@ -180,15 +179,15 @@ export function RemoteViewerControlBar(props: RemoteViewerControlBarProps) {
                 localCommand onPress={() => selectPanel(id)} testID={`${testID}-tabs:${id}`} />
         </View>;
     // Every row is a strip of key cells as wide as the widest drawer: the capsule keeps one width.
-    const columns = Math.max(ROW_COLUMNS, NAVIGATION_KEYS.length, EDIT_KEYS.length + 1 + modifiers.length);
+    const columns = Math.max(rowColumns, NAVIGATION_KEYS.length, EDIT_KEYS.length + 1 + modifiers.length);
     const rowsStyle = { width: columns * spacing.key.width, maxWidth: '100%' as const, gap: spacing.gap };
     const rowStyle = [ROW_STYLE, { height: spacing.key.height }];
-    // A drawer of up to six columns stands on the icon row's own columns, from its leading edge, so each key sits
+    // A drawer that fits the icon row stands on the icon row's own columns, from its leading edge, so each key sits
     // over a key of the row; a wider one (Arrows) runs edge to edge on the widest drawer's grid. Free columns stand
     // between a drawer's leading and trailing keys.
     const onGrid = (leading: readonly DrawerCell[], trailing: readonly DrawerCell[] = []) => {
         const used = [...leading, ...trailing].reduce((sum, cell) => sum + (cell.style?.flexGrow ?? 1), 0);
-        const free = Array.from({ length: Math.max(0, (used <= ROW_COLUMNS ? ROW_COLUMNS : columns) - used) },
+        const free = Array.from({ length: Math.max(0, (used <= rowColumns ? rowColumns : columns) - used) },
             (_, index): DrawerCell => ({ id: `free-${index}`, node: null }));
         return [...leading, ...free, ...trailing].map(cell =>
             <View key={cell.id} style={cell.style ? [CELL_STYLE, cell.style] : CELL_STYLE}>{cell.node}</View>);
@@ -221,13 +220,13 @@ export function RemoteViewerControlBar(props: RemoteViewerControlBarProps) {
             <View style={rowsStyle}>
                 {drawer ? <DrawerRow key={panel} style={rowStyle} rise={spacing.gap} testID={`${testID}-drawer`}>{drawer}</DrawerRow> : null}
                 <View style={rowStyle} testID={`${testID}-row`}>
-                    <View style={CELL_STYLE}>
+                    {actions.keyboard != null ? <View style={CELL_STYLE}>
                         <IconButton iconName="keyboard" accessibilityLabel={actions.keyboard?.focused ? labels.hideKeyboard : labels.showKeyboard}
                             selected={actions.keyboard?.focused} disabled={!props.enabled || !actions.keyboard?.available}
                             preserveFocusOnPress localCommand
                             onPress={() => { if (actions.keyboard?.focused) actions.keyboard.hideKeyboard(); else actions.keyboard?.showKeyboard(); }}
                             testID={`${testID}-keyboard`} />
-                    </View>
+                    </View> : null}
                     <View style={CELL_STYLE}>{keyButton(['Escape', 'arrow-circle-up-left'])}</View>
                     {panelButton('modifiers', 'command', labels.modifiers)}
                     {panelButton('arrows', 'arrows-out-cardinal', labels.arrows)}

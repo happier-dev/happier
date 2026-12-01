@@ -47,7 +47,6 @@ const labels: RemoteViewerControlBarProps['labels'] = {
   clipboard: 'Clipboard',
   hideKeyboard: 'Hide keyboard',
   showKeyboard: 'Show keyboard',
-  escape: 'Escape',
 };
 
 function Bar(
@@ -56,9 +55,16 @@ function Bar(
     handBack?: RemoteViewerControlBarProps['handBack'];
     mode?: 'direct' | 'trackpad';
     supportedModifiers?: readonly RemoteViewerModifier[];
+    keyboard?: boolean;
   }>,
 ) {
+  const [focused, setFocused] = React.useState(false);
   const actions = useRemoteViewerActions({
+    keyboard: props.keyboard === false ? undefined : {
+      available: true, focused,
+      showKeyboard: () => setFocused(true),
+      hideKeyboard: () => setFocused(false),
+    },
     enabled: true,
     supportedModifiers: props.supportedModifiers,
     sendGesture: (gesture) => {
@@ -167,6 +173,23 @@ describe('remote viewer control bar', () => {
         query(container, 'bar-tabs:arrows')!.click();
       });
       expect(query(container, 'bar-drawer')).toBeNull();
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('shows and hides the phone keyboard from its sixth cell', async () => {
+    const mounted = mountThroughReactNativeWeb(<Bar gestures={[]} />);
+    try {
+      const { container } = mounted;
+      expect(query(container, 'bar-row')!.children).toHaveLength(6);
+      expect(query(container, 'bar-keyboard')!.getAttribute('aria-label')).toBe('Show keyboard');
+      await act(async () => { query(container, 'bar-keyboard')!.click(); });
+      expect(query(container, 'bar-keyboard')!.getAttribute('aria-label')).toBe('Hide keyboard');
+      expect(query(container, 'bar-keyboard')!.getAttribute('aria-selected')).toBe('true');
+      await act(async () => { query(container, 'bar-keyboard')!.click(); });
+      expect(query(container, 'bar-keyboard')!.getAttribute('aria-label')).toBe('Show keyboard');
+      expect(query(container, 'bar-keyboard')!.getAttribute('aria-selected')).toBe('false');
     } finally {
       mounted.unmount();
     }
@@ -291,15 +314,28 @@ describe('remote viewer control bar', () => {
     }
   });
 
-  it('keeps Hand back inside the last two columns without shrinking sibling columns, its trailing inset the leading key\'s', async () => {
+  it.each([5, 6])('aligns Touch and Hand back exactly with the %i-column row', async (columns) => {
     const mounted = mountThroughReactNativeWeb(
-      <Bar gestures={[]} handBack={{ title: 'You have control', label: 'Hand back', onPress: () => {} }} />,
+      <Bar gestures={[]} keyboard={columns === 6} handBack={{ title: 'You have control', label: 'Hand back', onPress: () => {} }} />,
     );
     try {
       const { container } = mounted;
       await act(async () => { query(container, 'bar-tabs:touch')!.click(); });
       const slot = columnOf(container, 'bar-drawer', 'bar-surface-hand-back');
-      expect([slot.start, slot.span]).toEqual([4 / 6, 2 / 6]);
+      const row = query(container, 'bar-row')!;
+      expect(row.children).toHaveLength(columns);
+      expect(query(container, 'bar-keyboard') === null).toBe(columns === 5);
+      const mainIds = columns === 6
+        ? ['keyboard', 'key-Escape', 'tabs:modifiers']
+        : ['key-Escape', 'tabs:modifiers', 'tabs:arrows'];
+      for (const [index, id] of ['mode:direct', 'mode:trackpad', 'reset-zoom'].entries()) {
+        const main = columnOf(container, 'bar-row', `bar-${mainIds[index]}`);
+        const drawer = columnOf(container, 'bar-drawer', `bar-${id}`);
+        expect(drawer.columns).toBe(columns);
+        expect((drawer.start - main.start) * 8 * KEY.width).toBe(0);
+        expect(drawer.span).toBe(main.span);
+      }
+      expect([slot.start, slot.span]).toEqual([(columns - 2) / columns, 2 / columns]);
       // Flex-item padding would be deducted from shared free space before flexGrow divides it, shrinking every
       // sibling column in the touch drawer. The cell itself must carry zero horizontal padding; the trailing inset
       // lives inside the two-column cell.
@@ -308,14 +344,14 @@ describe('remote viewer control bar', () => {
       // The rows are as wide as the widest drawer (8 keys); a key centred in column 1 starts half a column, less
       // half a key, in. Hand back ends the same distance before the trailing edge.
       const rowsWidth = 8 * KEY.width;
-      const column = rowsWidth / 6;
+      const column = rowsWidth / columns;
       const leadingInset = column / 2 - KEY.width / 2;
       const insetBox = slot.cell.firstElementChild as HTMLElement;
       const percent = Number.parseFloat(insetBox.style.paddingRight) / 100;
       expect(insetBox.style.paddingRight.endsWith('%')).toBe(true);
       const keyBox = insetBox.firstElementChild as HTMLElement;
       const trailingInset = (2 * column) * percent + Number.parseFloat(keyBox.style.marginRight || '0');
-      expect(trailingInset).toBeCloseTo(leadingInset, 5);
+      expect(trailingInset - leadingInset).toBe(0);
       expect(keyBox.contains(query(container, 'bar-surface-hand-back'))).toBe(true);
     } finally {
       mounted.unmount();
