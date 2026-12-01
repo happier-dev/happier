@@ -925,7 +925,10 @@ describe('sync AccountChange catch-up projection', () => {
             }
             if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) {
                 exactReads++;
-                return Promise.resolve(jsonResponse({ status: 'absent' }));
+                const { key } = ProjectAccountRowReadRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                if (census.status !== 'listed') throw new Error('Expected listed Project fixture');
+                const row = census.rows.find(row => buildProjectAccountRowPhysicalKeyV1(row.key) === buildProjectAccountRowPhysicalKeyV1(key));
+                return Promise.resolve(jsonResponse(row ? { status: 'present', row } : { status: 'absent' }));
             }
             return undefined;
         } });
@@ -942,18 +945,120 @@ describe('sync AccountChange catch-up projection', () => {
         for (const listener of socket.listeners('connect')) listener();
         census = createPlainProjectAccountRowListFixture({ workspaceRefs: [{ id: 'reconnected-project',
             serverId: scope.serverId, machineId: 'machine', rootPath: '/reconnected', createdAtMs: 1, label: 'Recovered' }] });
+        if (census.status !== 'listed') throw new Error('Expected listed Project fixture');
+        const row = census.rows.find(row => row.key.kind === 'workspace-ref');
+        if (!row) throw new Error('Expected changed Workspace Ref');
+        changesResponse.mockResolvedValue({ changes: [], nextCursor: 1 }).mockResolvedValueOnce({
+            changes: [{ cursor: 1, changedAt: 1, kind: 'account', entityId: buildProjectAccountRowPhysicalKeyV1(row.key),
+                hint: ProjectAccountRowChangeHintV1Schema.parse({ projectAccountRow: true, key: row.key, revision: row.revision }) }],
+            nextCursor: 1,
+        });
         listReads = 0;
         socket.connected = false;
         for (const listener of socket.listeners('disconnect')) listener('transport close');
         socket.connected = true;
         for (const listener of socket.listeners('connect')) listener();
         await runtime.resumeInFlight;
-        expect(listReads).toBe(1);
+        expect(listReads).toBe(0);
         expect(storage.getState().projectAccountRows?.workspaceRefs).toMatchObject([{ id: 'reconnected-project', label: 'Recovered' }]);
         await runtime.resumeSync('changes-catch-up');
         await runtime.resumeSync('changes-catch-up');
+        expect(listReads).toBe(0);
+        expect(exactReads).toBe(1);
+        await runtime.resumeSync('manual');
         expect(listReads).toBe(1);
-        expect(exactReads).toBe(0);
+    });
+
+    it('materializes a post-base Project census before checkpointing cursor-gap repair', async () => {
+        const oldReadStarted = createDeferred<void>();
+        const releaseOldRead = createDeferred<void>();
+        const releaseRepairRead = createDeferred<void>();
+        let holdNextCensus = false;
+        let gap = false;
+        let baseCursor = 0;
+        let capturedBase = 0;
+        let oldSignal: AbortSignal | null | undefined;
+        let repairLists = 0;
+        let census = createPlainProjectAccountRowListFixture();
+        const replayCursors: string[] = [];
+        await restoreTestAccount({
+            runtimeRequest(path, init) {
+                return createEmptyAccountBootstrapHttpResponse(path, init) ?? undefined;
+            },
+            physicalRequest: (url, init) => {
+                const request = new URL(url);
+                if (request.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
+                    const snapshot = census;
+                    if (holdNextCensus) {
+                        holdNextCensus = false;
+                        oldSignal = init?.signal;
+                        oldReadStarted.resolve();
+                        return releaseOldRead.promise.then(() => jsonResponse(snapshot));
+                    }
+                    if (baseCursor > 0) {
+                        repairLists++;
+                        return releaseRepairRead.promise.then(() => jsonResponse(snapshot));
+                    }
+                    return Promise.resolve(jsonResponse(snapshot));
+                }
+                if (request.pathname === '/v2/cursor') {
+                    capturedBase = baseCursor;
+                    return Promise.resolve(jsonResponse({ cursor: baseCursor, changesFloor: baseCursor }));
+                }
+                if (request.pathname === '/v2/changes' && baseCursor > 0) {
+                    if (gap) {
+                        gap = false;
+                        return Promise.resolve(Response.json({ error: 'cursor-gone', currentCursor: baseCursor }, { status: 410 }));
+                    }
+                    replayCursors.push(request.searchParams.get('after') ?? '');
+                    return Promise.resolve(jsonResponse({ changes: [], nextCursor: baseCursor }));
+                }
+                return undefined;
+            },
+        });
+        const sync = syncRuntime!;
+        const runtime = sync as unknown as SyncAccountChangeWakeSchedulingHarness;
+        const { storage } = await import('./domains/state/storage');
+        const { loadChangesCursor } = await import('./domains/state/persistence');
+        await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+        expect(runtime.changesCursor).toBe('0');
+        const cursorScope = runtime.getChangesCursorScope();
+        if (!cursorScope) throw new Error('Expected the Account checkpoint scope');
+        const persistedBeforeRepair = loadChangesCursor(cursorScope);
+        const scope = storage.getState().projectAccountRows?.scope;
+        if (!scope) throw new Error('Expected the applied Project Account scope');
+
+        holdNextCensus = true;
+        const older = sync.refreshProjectAccountRows().catch(() => undefined);
+        await oldReadStarted.promise;
+        // A second client writes after the ordinary list took its snapshot and
+        // before reconnect asks the server for the new base cursor.
+        census = createPlainProjectAccountRowListFixture({ workspaceRefs: [{ id: 'gap-project',
+            serverId: scope.serverId, machineId: 'machine', rootPath: '/during-gap', createdAtMs: 1, label: 'During gap' }] });
+        baseCursor = 8;
+        gap = true;
+        const repair = runtime.resumeSync('socket-reconnect');
+        void repair.catch(() => undefined);
+        try {
+            await vi.waitFor(() => expect(repairLists).toBe(1));
+            expect(capturedBase).toBe(8);
+            expect(oldSignal?.aborted).toBe(true);
+            expect(runtime.changesCursor).toBe('0');
+            expect(loadChangesCursor(cursorScope)).toBe(persistedBeforeRepair);
+            expect(replayCursors).toEqual([]);
+            releaseRepairRead.resolve();
+            await repair;
+            expect(runtime.changesCursor).toBe('8');
+            expect(loadChangesCursor(cursorScope)).toBe('8');
+            expect(replayCursors).toEqual(['8']);
+            expect(storage.getState().projectAccountRows?.workspaceRefs).toMatchObject([{ id: 'gap-project' }]);
+        } finally {
+            releaseOldRead.resolve();
+            releaseRepairRead.resolve();
+            await Promise.allSettled([older, repair]);
+        }
+        expect(storage.getState().projectAccountRows?.status).toBe('ready');
+        expect(storage.getState().projectAccountRows?.workspaceRefs).toMatchObject([{ id: 'gap-project' }]);
     });
 
     it.each(['default', 1, 8] as const)('reads only hinted Project rows through Sync (concurrency: %s)', async concurrency => {

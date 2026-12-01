@@ -19,6 +19,7 @@ import { NO_PINNED_ENVIRONMENTS } from '@/sync/domains/workspaces/projectAccount
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { isTransientConnectivityError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { ProjectSessionDefaultsV1Schema, type ProjectSessionDefaultsV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsV1';
 
 export type ProjectAccountRowsTransport = Readonly<{
@@ -58,7 +59,7 @@ export function createProjectAccountRowsSync(options: Readonly<{
         options.apply(snapshot, source, materialization);
     }
     let censusValidator: string | undefined;
-    let refreshInFlight: Promise<ProjectAccountRowsSnapshot> | null = null;
+    let refreshInFlight: { controller: AbortController; task: Promise<ProjectAccountRowsSnapshot> } | null = null;
     let readRecency = options.readRecency;
     function assertCurrent() { if (!options.isCurrent()) throw failure('project_account_scope_retired'); }
     function project(rows: Iterable<OpenedRow>): ProjectAccountRowsSnapshot {
@@ -123,13 +124,17 @@ export function createProjectAccountRowsSync(options: Readonly<{
         }
         return snapshot;
     }
-    async function refresh(signal?: AbortSignal): Promise<ProjectAccountRowsSnapshot> {
+    async function refresh(signal?: AbortSignal, { fresh = false }: { fresh?: boolean } = {}): Promise<ProjectAccountRowsSnapshot> {
         signal?.throwIfAborted();
         assertCurrent();
-        if (refreshInFlight) return await refreshInFlight;
-        const task = (async () => {
-            const result = await options.transport.list({ signal, validator: censusValidator });
-            assertCurrent(); signal?.throwIfAborted();
+        const older = refreshInFlight;
+        if (older && !fresh) return await older.task;
+        const controller = new AbortController();
+        const cancellation = mergeAbortSignals([controller.signal, signal]);
+        const task = Promise.resolve().then(async () => {
+            cancellation.signal.throwIfAborted();
+            const result = await options.transport.list({ signal: cancellation.signal, validator: censusValidator });
+            assertCurrent(); cancellation.signal.throwIfAborted();
             if (result.status === 'not-modified' && held && censusValidator) {
                 options.onCensusRevalidated?.();
                 notifyMaterialization();
@@ -139,17 +144,24 @@ export function createProjectAccountRowsSync(options: Readonly<{
             const snapshot = observe(result.rows, 'census');
             censusValidator = result.validator;
             return snapshot;
-        })();
-        refreshInFlight = task;
+        });
+        refreshInFlight = { controller, task };
+        // A pre-base census cannot prove a reconnect checkpoint. Stop its read
+        // and withhold publication even if the transport still returns a body.
+        older?.controller.abort();
         try { return await task; }
         catch (error: unknown) {
+            if (controller.signal.aborted) throw error;
             // A transient read leaves the same admitted census in place. Its validator
             // stays usable until a successful replacement or authoritative failure.
             if (!isTransientConnectivityError(error)) censusValidator = undefined;
             notifyMaterialization(error);
             if (options.isCurrent()) options.onRefreshFailure?.(error);
             throw error;
-        } finally { if (refreshInFlight === task) refreshInFlight = null; }
+        } finally {
+            cancellation.dispose();
+            if (refreshInFlight?.task === task) refreshInFlight = null;
+        }
     }
     /** Read the hint-maintained rows, or take one census if the caller needs to confirm a cached miss. */
     async function read(signal?: AbortSignal, acceptHeld?: (snapshot: ProjectAccountRowsSnapshot) => boolean): Promise<ProjectAccountRowsSnapshot> {

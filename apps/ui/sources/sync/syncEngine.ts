@@ -9197,6 +9197,7 @@ class Sync {
           const manualGeneration = this.manualResumeGeneration;
           const isCurrent = () => scopeIsCurrent() && this.credentials === credentials
               && this.manualResumeGeneration === manualGeneration
+              && !opts.signal?.aborted
               && (opts.shouldContinue?.() ?? true) && !this.pauseController.isPaused();
           await this.pauseController.waitUntilResumed();
           if (!credentials || !isCurrent()) {
@@ -9239,8 +9240,8 @@ class Sync {
                   () => invalidateBounded(this.pluginAvailabilitySync, this.syncTuning.invalidateSyncAwaitTimeoutMs),
                   async () => {
                       if (!isCurrent()) return { status: 'stopped' } as const;
-                      await this.refreshProjectAccountRows(opts.signal);
-                      return { status: 'completed' } as const;
+                      const projects = await this.refreshProjectAccountRows(opts.signal, { fresh: true });
+                      return { status: projects.status === 'ready' ? 'completed' : 'stopped' } as const;
                   },
               ],
               concurrencyLimit
@@ -10797,7 +10798,8 @@ class Sync {
         }
     }
 
-    private ensureProjectAccountRowsRuntime(): Promise<ReturnType<typeof createProjectAccountRowsSync>> {
+    // Let cursor repair reach the owner even while its bootstrap census is pending.
+    private acquireProjectAccountRowsRuntime(): Promise<ReturnType<typeof createProjectAccountRowsSync>> {
         if (this.embedSessionScope || isEmbedWindowContext()) throw new Error('Project rows require Account authority');
         if (this.projectAccountRowsRuntime) return this.projectAccountRowsRuntime;
         const credentials = this.credentials;
@@ -10865,7 +10867,6 @@ class Sync {
                     if (!isCurrent()) throw new StaleServerGenerationError();
                 },
             });
-            await owner.refresh();
             const memoryRuntime = this.authoringMemoryRuntime;
             if (memoryRuntime) fireAndForget(memoryRuntime.then(memory => {
                 if (isCurrent() && this.authoringMemoryRuntime === memoryRuntime) owner.refreshRecency(
@@ -10881,6 +10882,13 @@ class Sync {
         return task;
     }
 
+    private ensureProjectAccountRowsRuntime() {
+        return this.acquireProjectAccountRowsRuntime().then(async owner => {
+            await owner.read();
+            return owner;
+        });
+    }
+
     /**
      * The app's one Project rows owner when `scope` is this Account/Home, else null. Actions for the
      * same Account read its held, hint-maintained rows instead of re-listing and re-opening every row.
@@ -10893,15 +10901,14 @@ class Sync {
     };
 
     /** Complete Project census for explicit recovery and refresh. */
-    public refreshProjectAccountRows = async (signal?: AbortSignal): Promise<
+    public refreshProjectAccountRows = async (signal?: AbortSignal, options?: { fresh?: boolean }): Promise<
         Readonly<{ status: 'ready' }> | Readonly<{ status: 'unavailable'; reason: 'project_account_home_unavailable' }>
     > => {
         signal?.throwIfAborted();
         const scope = this.pendingSettingsScope;
-        const needsInitialCensus = this.projectAccountRowsRuntime === null;
         let runtime: Promise<ReturnType<typeof createProjectAccountRowsSync>>;
         try {
-            runtime = this.ensureProjectAccountRowsRuntime();
+            runtime = this.acquireProjectAccountRowsRuntime();
         } catch (error) {
             if (error instanceof HappyError && error.code === 'project_account_home_unavailable') {
                 return { status: 'unavailable', reason: error.code };
@@ -10909,13 +10916,12 @@ class Sync {
             throw error;
         }
         const owner = await runtime;
-        // A newly created owner has already read and applied this refresh's census.
-        if (needsInitialCensus) return { status: 'ready' };
+        signal?.throwIfAborted();
         if (scope && this.projectAccountRowsRuntime === runtime) {
             // Retain admitted display rows while withholding fresh mutation authority.
             storage.getState().setProjectAccountRowsStatusForScope(scope, 'loading');
         }
-        await owner.refresh(signal);
+        await owner.refresh(signal, options);
         return { status: 'ready' };
     };
 
