@@ -177,9 +177,9 @@ export function createDatabaseInsightProducers(options: Readonly<{
             code: 'database_stats_unavailable', reason: stats.reason };
         if (stats.group === 'indexAdvice') return { ok: false as const, status: 'unavailable' as const,
             code: 'database_stats_unavailable', reason: 'unsupported_group' };
-        if (!execution.finding) throw new PluginError({ code: 'plugin_service_unavailable',
+        if (!execution.projectFinding) throw new PluginError({ code: 'plugin_service_unavailable',
             message: 'Completed database findings require native Action identity.' });
-        return { ok: true as const, ...execution.finding, stats };
+        return { ok: true as const, ...execution.projectFinding(), stats };
     }
     const readFinding: NonNullable<DatabaseActionProducers['readFinding']> = async (input, context) => {
         const request = input.request.group === 'statements'

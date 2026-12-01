@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { StorageScopeService } from '@happier-dev/plugin-sdk/storage';
-import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
+import { createPluginTestkit, createTestResourceInvocationContext, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
 import {
     DatabaseFindingsListResultV1Schema,
     DatabaseFindingReadResultV1Schema,
@@ -13,6 +13,7 @@ import {
     DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1,
     DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1,
     DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1,
+    DATABASE_STATS_READ_ACTION_ID_V1,
 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { createDatabaseActions } from '../actions.js';
@@ -46,6 +47,7 @@ describe('selected native finding identity', () => {
             deploymentId: 'deployed', targetLinkId: 'link', serviceId: 'postgres', database: 'main' } satisfies DatabaseTargetV1;
         const sourceScope = { serverId: 'server', machineId: 'database-worker' };
         let relationProjections = 0;
+        let statsProjections = 0;
         const resolve = async () => {
             // The driver boundary supplies a real SQLite connection in place of the deployment connection.
             const { descriptor, connection } = await native.resolve();
@@ -63,7 +65,13 @@ describe('selected native finding identity', () => {
         const admit = async () => {};
         const runtime = createDatabaseRuntime({ resolve, admit });
         const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', actions: createDatabaseActions({
-            ...runtime, ...createDatabaseInsightProducers({ executeResolvedOperation: runtime.executeResolvedOperation, admit }),
+            ...runtime,
+            async executeOperation(...args) {
+                const result = await runtime.executeOperation(...args);
+                statsProjections = relationProjections; // Count before Action result serialization reads its fields.
+                return structuredClone(result);
+            },
+            ...createDatabaseInsightProducers({ executeResolvedOperation: runtime.executeResolvedOperation, admit }),
         }) });
         const context = createTestResourceInvocationContext({
             requesterAccount: { accountId: 'alice' },
@@ -71,21 +79,29 @@ describe('selected native finding identity', () => {
             context: { kind: 'surface', mountInstanceKey: 'environment', launchInput: { operation: 'describe', target: selected } },
         });
         const producer = held ? await createDatabaseConnectionResourceRuntime({ resolve }).createProducer!(context) : undefined;
+        const emptyCatalog = { async execute(actionId: string) {
+            if (actionId !== 'automation.event.sources.list') throw new Error('Unexpected host Action ' + actionId);
+            return { kind: 'page', nextCursor: null, revision: '1', definitions: [] };
+        } } as unknown as NonNullable<PluginTestServicesFixture['actions']>;
         const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin,
             services: {
-                logger,
+                logger, actions: emptyCatalog,
                 storage: createDismissalStorageFixture().storage,
                 resources: { ...context.resources, async invokeDemand(request, options) {
                     return producer!.invoke!(request.input, { signal: options?.signal ?? context.signal });
                 } },
             } });
         try {
-            const result = await kit.invokeAction(databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1),
-                { target: selected, ...(held ? { subscriptionId: 'selected' } : {}),
-                    request: { kind: 'stats.read', group: 'tables', selection: { schema: 'main', page: { rows: 20 } } } },
-                { requesterAccount: { accountId: 'alice' } });
+            const request = { target: selected, ...(held ? { subscriptionId: 'selected' } : {}),
+                request: { kind: 'stats.read', group: 'tables', selection: { schema: 'main', page: { rows: 20 } } } };
+            const requester = { requesterAccount: { accountId: 'alice' } };
+            expect(await kit.invokeAction(databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1),
+                { operation: 'stats.read', ...request }, invocation)).toMatchObject({ ok: true, observation: { status: 'available' } });
+            expect(statsProjections).toBe(0);
+            relationProjections = 0;
+            const result = await kit.invokeAction(databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1), request, requester);
             expect(result).toMatchObject({ ok: true, observation: { sourceScope, summary: { records: 2 } } });
-            expect(native.sqlReads()).toBe(1);
+            expect(native.sqlReads()).toBe(2); // One SQL read per Action.
             // Each table's relation supplies its identity and displayed object in one projection.
             expect(relationProjections).toBe(4);
         } finally { await producer?.dispose(); await kit.dispose(); await native.dispose(); }

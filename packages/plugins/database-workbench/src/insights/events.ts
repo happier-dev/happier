@@ -1,8 +1,8 @@
 import { computeCanonicalDomainSeparatedDigest, createCanonicalJsonSigningInput, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { AutomationDatabaseFindingSubjectV1ProtocolSchema, automationSubjectKeyV1,
     type AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
-import { admitCheckpointedPluginEventObservationV1, createPluginEventAutomationSetupResultV1JsonSchema,
-    type PluginEventObservationV1 } from '@happier-dev/plugin-sdk/events';
+import { admitCheckpointedPluginEventObservationForSourcesV1,
+    createPluginEventAutomationSetupResultV1JsonSchema } from '@happier-dev/plugin-sdk/events';
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import {
     DatabaseFindingObservationV1ProtocolSchema,
@@ -57,31 +57,38 @@ export const databaseFindingEvent = {
 
 /** AE owns matching, conditions and occurrence dedupe. No source-local seen store. */
 export async function emitDatabaseFindingObservation(input: Readonly<{
-    observation: DatabaseFindingObservationV1;
     subject: AutomationDatabaseFindingSubjectV1;
     /** The producer retains this fact when replaying the same evidence. */
     observationReceivedAt: number;
     observedDelta: 0 | 1;
-}>, context: PluginInvocationContext): Promise<Readonly<{ code: string }> | undefined> {
+} & (
+    | { observation: DatabaseFindingObservationV1 }
+    | { sourceScope: DatabaseFindingObservationV1['sourceScope']; projectObservation: () => DatabaseFindingObservationV1 }
+)>, context: PluginInvocationContext): Promise<Readonly<{ code: string }> | undefined> {
     const subject = AutomationDatabaseFindingSubjectV1ProtocolSchema.parse(input.subject);
-    const observation = input.observation;
-    const source = { v: 1 as const, subject, sourceScope: observation.sourceScope };
-    const evidence: Omit<PluginEventObservationV1, 'sourceInstanceId'> = {
+    const [sourceScope, projectObservation] = 'observation' in input
+        ? [input.observation.sourceScope, () => input.observation] as const
+        : [input.sourceScope, input.projectObservation] as const;
+    const source = { v: 1 as const, subject, sourceScope };
+    const disposition = await admitCheckpointedPluginEventObservationForSourcesV1({
         eventRef: DATABASE_FINDING_EVENT_REF,
         sourceContractVersion: DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
-        occurrenceId: computeCanonicalDomainSeparatedDigest('happier.database.finding-evidence.v1', [
-            createCanonicalJsonSigningInput(observation.sourceRef), observation.evidenceIdentity,
-        ]),
-        occurredAt: observation.observedWindow.toMs,
-        observationReceivedAt: input.observationReceivedAt, observedDelta: input.observedDelta,
-        payload: DatabaseFindingEventPayloadV1Schema.parse({ subject, observation }),
-        subjectContexts: [{ role: 'operand', subject }],
-    };
-    // One completed read supplies the Machine-wide source and its exact Database source.
-    const dispositions = await Promise.all([
-        databaseFindingEventSourceInstanceId({ v: 1, sourceScope: observation.sourceScope }),
-        databaseFindingEventSourceInstanceId(source),
-    ].map(sourceInstanceId => admitCheckpointedPluginEventObservationV1({ ...evidence, sourceInstanceId }, context)));
-    const unsettled = dispositions.find(disposition => disposition.kind === 'unsettled');
-    return unsettled && (unsettled.failure ?? { code: 'action_failed' });
+        sourceInstanceIds: [
+            databaseFindingEventSourceInstanceId({ v: 1, sourceScope }),
+            databaseFindingEventSourceInstanceId(source),
+        ],
+        buildObservation: () => {
+            const observation = projectObservation();
+            return {
+                occurrenceId: computeCanonicalDomainSeparatedDigest('happier.database.finding-evidence.v1', [
+                    createCanonicalJsonSigningInput(observation.sourceRef), observation.evidenceIdentity,
+                ]),
+                occurredAt: observation.observedWindow.toMs,
+                observationReceivedAt: input.observationReceivedAt, observedDelta: input.observedDelta,
+                payload: DatabaseFindingEventPayloadV1Schema.parse({ subject, observation }),
+                subjectContexts: [{ role: 'operand', subject }],
+            };
+        },
+    }, context);
+    if (disposition.kind === 'unsettled') return disposition.failure ?? { code: 'action_failed' };
 }

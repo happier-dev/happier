@@ -1,4 +1,3 @@
-import { createDeferred } from '../../../../../apps/cli/src/testkit/async/deferred.js';
 import { describe, expect, it } from 'vitest';
 import { PluginEventAutomationDeclarationV1Schema, readAutomationEventSubjectKindsV1 } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
 import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
@@ -63,7 +62,7 @@ describe('native completed observation admission', () => {
 
     it.each([false, true])('admits a completed native stats read through AE (held demand: %s) without database content', async held => {
         const admissions: unknown[] = [];
-        const bothAdmitted = createDeferred<void>();
+        const selections: string[][] = [];
         const managedTarget = { kind: 'managed_deployment', environment: { serverId: 'server', environmentId: 'environment',
             projectSourceId: 'source' }, targetLinkId: 'link', contribution: { pluginId: 'happier.deployment.neon', contributionId: 'database' },
             platformProjectId: 'provider-project', branchId: 'provider-branch', database: 'private_database_name' } as const;
@@ -100,14 +99,16 @@ describe('native completed observation admission', () => {
         // Host Action transport is the system boundary; native SQL, projections and AE admission remain real.
         const actions = { async execute(actionId: string, input: unknown) {
             if (actionId === 'automation.event.sources.list') {
-                const { source } = input as { source: { sourceInstanceId: string } };
+                const { source } = input as { source: { sourceInstanceId?: string; sourceInstanceIds?: string[] } };
+                const selectedIds = source.sourceInstanceIds ?? (source.sourceInstanceId ? [source.sourceInstanceId] : []);
+                selections.push(selectedIds);
                 return { kind: 'page', revision: '1', nextCursor: null,
-                    definitions: definitions.filter(definition => definition.sourceInstanceId === source.sourceInstanceId) };
+                    definitions: definitions.filter(definition => selectedIds.includes(definition.sourceInstanceId)) };
             }
             if (actionId === 'automation.event.admit') {
                 admissions.push(input);
-                if (admissions.length === 2) bothAdmitted.resolve();
-                return { results: [{ kind: 'admitted', checkpointSafe: true, runId: 'run-1' }] };
+                const { definitions } = input as { definitions: unknown[] };
+                return { results: definitions.map(() => ({ kind: 'admitted', checkpointSafe: true, runId: 'run-1' })) };
             }
             if (actionId === 'automation.event.source.status.report') return {};
             throw new Error(`Unexpected host Action ${actionId}`);
@@ -119,12 +120,14 @@ describe('native completed observation admission', () => {
                 { operation: 'stats.read', target: selected, ...(held ? { subscriptionId: 'fixture' } : {}),
                     request: { kind: 'stats.read', group: 'tables', selection: { schema: 'main', page: { rows: 20 } } } }, invocation))
                 .toMatchObject({ ok: true, observation: { status: 'available', group: 'tables' } });
-            await bothAdmitted.promise;
-            expect(admissions).toEqual(expect.arrayContaining([
-                expect.objectContaining({ definitions: [expect.objectContaining({ triggerId: 'exact' })] }),
-                expect.objectContaining({ definitions: [expect.objectContaining({ triggerId: 'any' })] }),
-            ]));
-            expect(admissions).toHaveLength(2);
+            const expectedSourceIds = definitions.filter(definition => definition.triggerId !== 'other-exact')
+                .map(definition => definition.sourceInstanceId);
+            expect(selections).toEqual([expect.arrayContaining(expectedSourceIds)]);
+            expect(selections[0]).toHaveLength(2);
+            expect(admissions).toHaveLength(1);
+            expect(admissions[0]).toMatchObject({ definitions: [
+                { triggerId: 'exact' }, { triggerId: 'any' },
+            ] });
             expect(native.sqlReads()).toBe(1); // Emission consumes completed evidence; it performs no second SQL read.
             expect(JSON.stringify(admissions)).not.toContain('first');
             expect(JSON.stringify(admissions)).not.toContain('CREATE');
@@ -136,7 +139,8 @@ describe('native completed observation admission', () => {
                 { operation: 'stats.read', target: selected, ...(held ? { subscriptionId: 'fixture' } : {}),
                     request: { kind: 'stats.read', group: 'statements', selection: { page: { rows: 20 }, order: 'calls' } } }, invocation))
                 .toMatchObject({ ok: true, observation: { status: 'unavailable' } });
-            expect(admissions).toHaveLength(2);
+            expect(selections).toHaveLength(1);
+            expect(admissions).toHaveLength(1);
             expect(native.sqlReads()).toBe(1);
         } finally { await kit.dispose(); await native.dispose(); }
     });

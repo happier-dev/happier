@@ -344,9 +344,11 @@ describe('semantic database Action runtime', () => {
                         .toMatchObject({ ok: true, operation: 'stats.read', observation: { status: 'available' } });
                 }
                 // Each completed stats read addresses the Machine-wide and exact Database sources.
-                expect(readSourceCatalog).toHaveBeenCalledTimes(12);
+                expect(readSourceCatalog).toHaveBeenCalledTimes(6);
                 expect(readSourceCatalog).toHaveBeenLastCalledWith('automation.event.sources.list',
-                    expect.objectContaining({ transport: { kind: 'checkpointedPull' } }), expect.anything());
+                    expect.objectContaining({ transport: { kind: 'checkpointedPull' },
+                        source: expect.objectContaining({ sourceInstanceIds: [expect.any(String), expect.any(String)] }) }),
+                    expect.anything());
                 await vi.waitFor(() => expect(logger.warn).toHaveBeenCalledTimes(6));
             } finally { await kit.dispose(); }
         });
