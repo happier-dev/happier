@@ -99,7 +99,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     const result = resolveSourceValidationPlanFromEnvironment(process.env);
     const output = process.argv.includes('--pre-release-checks') ? resolvePreReleaseCheckPlan({
       eventName: process.env.EVENT_NAME ?? '',
-      changedPaths: JSON.parse(process.env.CHANGED_PATHS_JSON || '[]'),
+      changedPaths: fs.readFileSync(0, 'utf8').split('\0').filter(Boolean),
     }) : {
       run_mysql: String(result.runMysql),
       run_platform: String(result.runPlatform),

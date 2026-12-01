@@ -3185,6 +3185,27 @@ test('hosted CI public compiler scripts execute locally on a small host and pres
     assert.equal(development.stdout, '');
     assert.match(development.stderr, /HSTACK_MEMORY_CAPACITY/);
 
+    // GitHub's Ubuntu 22.04 image has a user systemd instance but its
+    // systemd-run does not support --expand-environment.
+    const hostedBin = join(root, 'hosted-bin');
+    await mkdir(hostedBin, { recursive: true });
+    await executable(join(hostedBin, 'systemctl'),
+      '#!/bin/sh\ncase "$*" in *LoadState*) printf "loaded\\n" ;; esac\n');
+    await executable(join(hostedBin, 'systemd-run'),
+      '#!/bin/sh\nprintf "systemd-run: unrecognized option --expand-environment=no\\n" >&2\nexit 1\n');
+    await executable(join(hostedBin, 'sed'),
+      '#!/bin/sh\ncase "$*" in *"/proc/self/cgroup") printf "0::/user.slice/runner.scope\\n" ;; *) exec /usr/bin/sed "$@" ;; esac\n');
+    await writeFile(join(invocation.cwd, 'hosted-focused.test.mjs'),
+      'import test from "node:test"; import { writeFileSync } from "node:fs"; test("hosted focused payload", () => writeFileSync("hosted-focused-marker", "executed"));\n');
+    const hostedEnv = { ...env, PATH: `${hostedBin}:${env.PATH}`, HAPPIER_EXEC_CONFIG_PATH: '',
+      HAPPIER_STACK_STORAGE_DIR: join(root, 'hosted-stacks') };
+    delete hostedEnv.NODE_TEST_CONTEXT;
+    const focused = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'hosted-focused.test.mjs'], {
+      ...invocation, env: hostedEnv,
+    });
+    assert.equal(focused.status, 0, focused.stderr);
+    assert.equal(await readFile(join(invocation.cwd, 'hosted-focused-marker'), 'utf8'), 'executed');
+
     const explicitlyAdmitted = spawnSync('/bin/sh', [launcher, '--heavyweight-admission', '--class=validation', '--machine=fixture', '--', '/bin/sh', launcher, '--script=typecheck:compiler:local'], {
       ...invocation, env,
     });

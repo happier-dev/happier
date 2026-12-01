@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import { resolveSourceValidationPlan } from './resolve-source-validation-plan.mjs';
@@ -89,6 +91,21 @@ test('Runner changes and resumed Runner publication select platform validation w
       risks: { ...base.risks, platformServices: true, mysqlContract: true },
     }), { runMysql: false, runPlatform: true, runTrustRoots: false });
   }
+});
+
+test('pre-release CLI selects from a path stream larger than an environment variable', () => {
+  const irrelevant = Array.from({ length: 10_000 }, (_, i) => `docs/guide/example-${i}.md`);
+  const result = spawnSync(process.execPath, [
+    fileURLToPath(new URL('./resolve-source-validation-plan.mjs', import.meta.url)), '--pre-release-checks',
+  ], {
+    input: [...irrelevant, 'apps/ui/sources/app.tsx', ''].join('\0'),
+    encoding: 'utf8',
+    env: { ...process.env, EVENT_NAME: 'push', GITHUB_OUTPUT: '' },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    run_self_host_schtasks: false, run_packaged_cli: false, run_mobile_native: true,
+  });
 });
 
 // G1: exercise the real selection owner before a release reaches these checks.

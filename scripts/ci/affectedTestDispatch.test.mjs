@@ -41,6 +41,8 @@ test('the public affected test launcher sends a resolved file list to the worker
       ['--script=test:affected:local', '--plan', '--changed-files-resolved', `--changed-file=${file}`]);
     assert.deepEqual(await invoke('--base', commit, '--plan'),
       ['--script=test:affected:local', '--plan', '--changed-files-resolved']);
+    const emptyTree = git(['mktree'], '');
+    assert.deepEqual(await invoke('--base', emptyTree, '--plan'), projected);
     assert.deepEqual(await invoke('--plan', 'existing.ts'),
       ['--script=test:affected:local', '--plan', 'existing.ts']);
     const repo = fileURLToPath(new URL('../../', import.meta.url));

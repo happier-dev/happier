@@ -244,7 +244,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      pull-requests: read
+      actions: read
     outputs:
       run_self_host_schtasks: ${{ steps.pre_release.outputs.run_self_host_schtasks }}
       run_packaged_cli: ${{ steps.pre_release.outputs.run_packaged_cli }}
@@ -263,22 +263,24 @@ jobs:
         with:
           node-version-file: .node-version
 
-      - name: Classify changed source paths
-        id: changes
+      - name: Resolve the selection baseline
+        id: baseline
         if: ${{ !inputs.select_jobs_explicitly && github.event_name != 'schedule' }}
-        uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad
-        with:
-          list-files: json
-          filters: |
-            changed:
-              - '**'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/resolveGateBaseSha.mjs
       - name: Select release-only checks before publication
         id: pre_release
         if: ${{ !inputs.select_jobs_explicitly }}
         env:
           EVENT_NAME: ${{ github.event_name }}
-          CHANGED_PATHS_JSON: ${{ steps.changes.outputs.changed_files || '[]' }}
-        run: node scripts/pipeline/release/resolve-source-validation-plan.mjs --pre-release-checks
+          BASE_SHA: ${{ steps.baseline.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          base="${BASE_SHA:-$(git hash-object -t tree /dev/null)}"
+          git diff --no-renames --name-only -z "$base" HEAD -- |
+            node scripts/pipeline/release/resolve-source-validation-plan.mjs --pre-release-checks
 
   gate-prepare:
     name: Gate — select and prepare shared workspace

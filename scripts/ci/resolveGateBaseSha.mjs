@@ -5,8 +5,8 @@ import { pathToFileURL } from 'node:url';
 
 const commitSha = /^[0-9a-f]{40}$/u;
 
-async function ghApiCli(path) {
-  const result = spawnSync('gh', ['api', path], { encoding: 'utf8' });
+async function ghApiCli(path, projection) {
+  const result = spawnSync('gh', ['api', path, '--jq', projection], { encoding: 'utf8' });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`gh api ${path.split('?')[0]} failed`);
   return JSON.parse(result.stdout);
@@ -20,18 +20,22 @@ async function ghApiCli(path) {
  * An empty result means "no usable baseline": callers select the whole tree.
  * @param {{repoRoot?: string; eventName: string; pullRequestBaseSha?: string; repository?: string;
  *   branch?: string; runId?: string; headSha: string;
- *   ghApi?: (path: string) => Promise<any>; log?: (line: string) => void}} input
+ *   ghApi?: (path: string, projection: string) => Promise<any>; log?: (line: string) => void}} input
  */
 export async function resolveGateBaseSha({ repoRoot = process.cwd(), eventName, pullRequestBaseSha = '',
   repository = '', branch = '', runId = '', headSha, ghApi = ghApiCli, log = () => {} }) {
   if (eventName === 'pull_request') return pullRequestBaseSha;
   if (eventName !== 'push') return '';
-  const listing = await ghApi(`repos/${repository}/actions/workflows/tests.yml/runs?event=push&branch=${encodeURIComponent(branch)}&per_page=100`);
+  // Keep the 100-run search window without buffering unused run metadata.
+  const listing = await ghApi(
+    `repos/${repository}/actions/workflows/tests.yml/runs?event=push&branch=${encodeURIComponent(branch)}&per_page=100`,
+    '{workflow_runs: [.workflow_runs[] | {id, head_sha}]}',
+  );
   const earlier = (listing.workflow_runs ?? [])
     .filter(run => Number(run.id) < Number(runId) && commitSha.test(String(run.head_sha)) && run.head_sha !== headSha)
     .sort((a, b) => Number(b.id) - Number(a.id));
   for (const run of earlier) {
-    const jobs = await ghApi(`repos/${repository}/actions/runs/${run.id}/jobs?per_page=1`);
+    const jobs = await ghApi(`repos/${repository}/actions/runs/${run.id}/jobs?per_page=1`, '{total_count}');
     if (!(Number(jobs.total_count) > 0)) continue;
     const present = spawnSync('git', ['cat-file', '-e', `${run.head_sha}^{commit}`], { cwd: repoRoot }).status === 0;
     if (!present) {

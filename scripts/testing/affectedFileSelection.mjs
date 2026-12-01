@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 
-export const AFFECTED_TEST_USAGE = 'Usage: pnpm test:affected -- <changed file>... | --commit <sha> | --base <ref> [--journeys | --units] [--list | --plan]';
+export const AFFECTED_TEST_USAGE = 'Usage: pnpm test:affected -- <changed file>... | --commit <sha> | --base <tree-ish> [--journeys | --units] [--list | --plan]';
 const GIT_REF_OPTIONS = new Set(['--commit', '--base']);
 const OPTIONS_WITH_VALUES = new Set([...GIT_REF_OPTIONS, '--owners']);
 const CHANGED_FILES_RESOLVED = '--changed-files-resolved';
@@ -25,7 +25,8 @@ export function readAffectedFileSelection(rootDir, args) {
   if (commit || base) {
     /** @param {string[]} gitArgs */
     const git = gitArgs => execFileSync('git', gitArgs, { cwd: rootDir, encoding: 'utf8', maxBuffer: 64 << 20 });
-    const revision = git(['rev-parse', '--verify', '--end-of-options', `${commit ?? base}^{commit}`]).trim();
+    const objectType = commit ? 'commit' : 'tree';
+    const revision = git(['rev-parse', '--verify', '--end-of-options', `${commit ?? base}^{${objectType}}`]).trim();
     const names = commit
       ? git(['diff-tree', '--no-commit-id', '--no-renames', '--name-only', '-z', '-r', '--root', revision])
       : git(['diff', '--no-renames', '--name-only', '-z', revision, 'HEAD', '--']);

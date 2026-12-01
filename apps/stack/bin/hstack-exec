@@ -638,13 +638,18 @@ run_local() {
     if [ -z "${HAPPIER_VITEST_GOVERNOR_MAX_WORKERS-}" ]; then HAPPIER_VITEST_GOVERNOR_MAX_WORKERS=$local_focused_cpu; export HAPPIER_VITEST_GOVERNOR_MAX_WORKERS; fi
     if [ -z "${GOMAXPROCS-}" ]; then GOMAXPROCS=$local_focused_cpu; export GOMAXPROCS; fi
     printf '[preferred-execution] focused test run (class=%s) starts without the admission queue\n' "$heavyweight_local_class" >&2
+  fi
+  # CI owns its local executor's capacity and does not rely on the developer
+  # jobs slice. Placed workers and explicit admission descendants retain their
+  # existing resource guard and escalation.
+  if [ -n "${CI-}" ] && [ "${HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED-0}" != 1 ] \
+    && [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ] && [ -z "${HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN-}" ]; then
+    exec "$@"
+  fi
+  if [ "$local_focused_test" = 1 ]; then
     exec_in_jobs_slice "$@"
   fi
-  # CI owns its local executor's capacity. Only automatic local CI execution
-  # skips development admission; placed workers and explicit admission
-  # descendants retain their existing resource guard and escalation.
   if [ -n "$heavyweight_local_class" ] && [ "${policy_selfPublisher-0}" != 1 ] \
-    && { [ -z "${CI-}" ] || [ "${HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED-0}" = 1 ] || [ "${HAPPIER_DEV_TARGET_EXECUTION-}" = 1 ] || [ -n "${HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN-}" ]; } \
     && { [ "$(uname -s 2>/dev/null || true)" = Linux ] || [ "$(uname -s 2>/dev/null || true)" = Darwin ]; }; then
     heavyweight_local_root=
     if [ "$(uname -s 2>/dev/null || true)" = Linux ]; then
