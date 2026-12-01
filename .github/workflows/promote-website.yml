@@ -315,7 +315,7 @@ jobs:
         env:
           npm_config_production: "false"
         uses: ./.github/actions/install-pnpm-dependencies
-      - name: Load the static Store export
+      - name: Load the static Store and changelog exports
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ job.workflow_repository }}
@@ -335,6 +335,19 @@ jobs:
           if [ ! -d apps/website/public/r11/data/store/locations ]; then
             echo 'Run Refresh website Store with the chunked exporter before promoting this candidate.' >&2
             exit 1
+          fi
+          if [ -f apps/website/scripts/export-changelog.mjs ]; then
+            has_changelog=false
+            if [ -n "$run_id" ]; then
+              has_changelog=$(gh api "repos/$GH_REPO/actions/runs/$run_id/artifacts?name=website-changelog-v1" --jq '.artifacts | any(.expired | not)')
+            fi
+            if [ "$has_changelog" = true ]; then
+              gh run download "$run_id" --name website-changelog-v1 --dir apps/website/public/r11/data
+            else
+              echo "::notice::No current changelog artifact from Refresh website Store on $REFRESH_BRANCH; publishing the committed changelog export."
+            fi
+            test -s apps/website/public/r11/data/changelog.json
+            test -s apps/website/public/r11/data/changelog-latest.json
           fi
       # The build is unconditional: deploy_cloudflare publishes exactly these
       # bytes, so `run_build: false` must not be able to produce a promotion

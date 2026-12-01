@@ -1,6 +1,7 @@
 // Round 6 home, on the round 4 shell. The hero and its logo variants, the downloads and the parts round 5 owned that stay: the diagram, the shelf, the grid. Chapters: chapters.js.
 import { mountNav, mountFooter, armReveals, armCopy, isDark, reduced, onTheme } from '../engines/lab-shim.js';
 import { createStoreData } from '../storeData.js';
+import { selectPromotedRelease } from '../releasePromotion.mjs';
 import { armPage, paintNear, EX_ICON_ATTRS } from '../engines/chapters.js'; // renders the page first, so everything below finds its elements
 import { createField } from '../engines/field.js';
 import { CALM, calmLevel, fieldOptions, skyOptions } from '../engines/calm.js';
@@ -852,11 +853,15 @@ if (shelf) new IntersectionObserver(([e], o) => { // round 9's toolbox shelf; no
 }, { rootMargin: '600px 0px' }).observe(shelf);
 if (shelf) new IntersectionObserver(([e]) => shelf.toggleAttribute('data-paused', !e.isIntersecting)).observe(shelf);
 
-// ── Freshness: the latest stable release ────────────────────────────────────────────────────────────────────────────
-fetch('/r11/data/changelog.json').then((r) => (r.ok ? r.json() : null)).then((d) => {
-  const rel = (d?.releases || []).filter((r) => r.channel === 'stable' && r.date).sort((a, b) => (a.date < b.date ? 1 : -1))[0]; if (!rel) return;
-  const t = $('#freshDate'); t.dateTime = rel.date;
-  t.textContent = new Date(rel.date + 'T12:00:00Z').toLocaleDateString('en', { month: 'short', day: 'numeric', year: 'numeric' });
+// ── Freshness: the latest promoted public release ──────────────────────────────────────────────────────────────────
+fetch('/r11/data/changelog-latest.json').then((r) => (r.ok ? r.json() : null)).then((latest) => {
+  const rel = latest && selectPromotedRelease(latest);
+  if (!rel) return;
+  const t = $('#freshDate');
+  t.dateTime = rel.date;
+  t.textContent = new Date(rel.date).toLocaleDateString('en', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  $('#freshVersion').textContent = `${rel.version} · `;
+  t.hidden = false;
   $('#fresh').title = `${rel.version}: ${rel.title}`;
 }).catch(() => {});
 

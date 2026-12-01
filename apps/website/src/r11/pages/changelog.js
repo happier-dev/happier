@@ -1,7 +1,6 @@
-// Changelog page. Data is baked into data/changelog.json from real sources (data/build-changelog.py).
-// The story is the stable releases: the latest leads with a cover, earlier ones follow on the timeline.
-// Dev and preview builds appear only in the builds strips between releases.
+// The GitHub release export supplies the timeline and the builds between releases.
 import { mountNav, mountFooter, armReveals, scramble, isDark, reduced, onTheme } from '../engines/lab-shim.js';
+import { selectPromotedRelease } from '../releasePromotion.mjs';
 import { createPlanetFrame, shadePlanetDot, planetLightForProgress, createPlanetDots, PLANET_PALETTES } from '../engines/planet.mjs';
 import { createField } from '../engines/field.js';
 import { fieldOptions, skyOptions } from '../engines/calm.js';
@@ -30,7 +29,7 @@ function md(src) {
   const codes = [];
   h = h.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
   h = h.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  h = h.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  h = h.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
   return h.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[i]}</code>`);
 }
 const plain = (src) => src.replace(/\*\*|`/g, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
@@ -42,7 +41,8 @@ const DAY = 86400000;
 const DATA = await (await fetch('/r11/data/changelog.json')).json();
 const COMPS = DATA.components;
 const NEXT = DATA.releases.find((r) => r.kind === 'upcoming');
-const REL = DATA.releases.filter((r) => r.channel === 'stable');
+const showAlpha = selectPromotedRelease(DATA.latest)?.channel === 'alpha';
+const REL = DATA.releases.filter((r) => r.channel === 'stable' || (showAlpha && r.channel === 'alpha'));
 // The story is one day: the first release is first light, the latest is full day.
 const T0 = ts(REL.at(-1).date), T1 = ts(REL[0].date);
 REL.forEach((r) => { r.t = ts(r.date); r.p = 0.1 + 0.72 * ((r.t - T0) / (T1 - T0)); });
@@ -198,7 +198,7 @@ const sourceHTML = (r) => (r.source ? `<p class="e-source"><a href="${r.source.h
 
 function leadHTML(r, re) {
   if (re && !matchesQuery(r, re)) return foldedHTML(r, 0, re);
-  const key = `${r.id}:all`, open = re || state.open.has(key);
+  const key = `${r.id}:all`, open = !r.count || re || state.open.has(key);
   const highlights = r.highlights && !re ? `<ul class="hl" aria-label="Highlights">${r.highlights.map((h, i) =>
     `<li style="--i:${i}" data-reveal><b>${esc(h.title)}</b><span>${md(h.md)}</span></li>`).join('')}</ul>` : '';
   return `<article class="entry entry--lead" id="${r.id}" tabindex="-1" aria-labelledby="t-${r.id}" data-i="0">
@@ -209,7 +209,7 @@ function leadHTML(r, re) {
     ${highlights}
     ${re ? '' : mediaHTML(r, true)}
     <div class="all">
-      ${re ? '' : `<button type="button" class="show show--all" aria-expanded="${!!open}" aria-controls="m-${key}" data-more="${key}" data-label="Read all ${r.count} changes">${CHEV}<span>${open ? 'Show less' : `Read all ${r.count} changes`}</span></button>`}
+      ${re || !r.count ? '' : `<button type="button" class="show show--all" aria-expanded="${!!open}" aria-controls="m-${key}" data-more="${key}" data-label="Read all ${r.count} changes">${CHEV}<span>${open ? 'Show less' : `Read all ${r.count} changes`}</span></button>`}
       <div class="more" id="m-${key}" ${open ? '' : 'hidden'}>
         ${shipsHTML(r)}
         <div class="e-body">${sectionsHTML(r, re)}</div>

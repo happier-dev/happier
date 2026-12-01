@@ -43,10 +43,23 @@ jobs:
           fi
       - name: Export the public catalogue
         run: node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs apps/website/scripts/export-store.mjs
+      - name: Export the public changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node apps/website/scripts/export-changelog.mjs
       - name: Upload static Store data
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: website-store-v1
           path: apps/website/public/r11/data/store
+          retention-days: 30
+          if-no-files-found: error
+      - name: Upload static changelog data
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: website-changelog-v1
+          path: |
+            apps/website/public/r11/data/changelog.json
+            apps/website/public/r11/data/changelog-latest.json
           retention-days: 30
           if-no-files-found: error

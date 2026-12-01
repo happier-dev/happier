@@ -1,0 +1,172 @@
+{
+  "upcoming": {
+    "id": "up-next",
+    "version": "0.3",
+    "kind": "upcoming",
+    "title": "Almost everything is a plugin",
+    "source": {
+      "label": "Read the upgrade notes",
+      "href": "https://docs.happier.dev/releases/whats-new"
+    }
+  },
+  "releases": {
+    "cli-v0.2.17": {
+      "id": "v0-2-17",
+      "version": "0.2.17",
+      "title": "Claude resumes itself after a usage limit",
+      "kind": "release",
+      "cover": {
+        "fact": "Automatic resume",
+        "label": "Claude turns pick up again after a usage limit resets."
+      },
+      "highlights": [
+        {
+          "title": "Antigravity and CodeBuddy Code",
+          "md": "Connect an Antigravity account, or start CodeBuddy Code with read-only mode enforced."
+        },
+        {
+          "title": "Hand off without copying",
+          "md": "Send a session to another computer using the state already there. Happier checks the destination first."
+        },
+        {
+          "title": "Chat and voice",
+          "md": "Wrap long code lines, optional haptics, and local voice packs that download in parallel and resume safely."
+        },
+        {
+          "title": "For self-hosters",
+          "md": "OIDC token exchange, AWS web-identity storage credentials, JSON logs and a stricter proxy-trust setting."
+        }
+      ],
+      "media": {
+        "src": "assets/f-sail-past-limits.webp",
+        "alt": "Happier on a phone showing account usage windows with reset times",
+        "w": 1600,
+        "h": 1000
+      }
+    },
+    "ui-web-v0.2.17": {
+      "id": "oct-9-update",
+      "version": "Oct 9 update",
+      "title": "Reliability fixes",
+      "kind": "patch",
+      "cover": {
+        "fact": "3 fixes",
+        "label": "for setup over SSH and everyday reliability"
+      }
+    },
+    "cli-v0.2.15": {
+      "id": "v0-2-16",
+      "version": "0.2.16",
+      "title": "Work in Herdr, follow along in Happier",
+      "kind": "release",
+      "cover": {
+        "fact": "Herdr",
+        "label": "a new terminal host on macOS and Linux"
+      },
+      "media": {
+        "src": "assets/f-terminal.webp",
+        "alt": "A Claude Code terminal session beside the same session in Happier on a phone",
+        "w": 1600,
+        "h": 1000
+      }
+    },
+    "server-v0.2.15": {
+      "id": "v0-2-15",
+      "version": "0.2.15",
+      "title": "Reminders on older mobile installs",
+      "kind": "patch",
+      "cover": {
+        "fact": "Manual entry",
+        "label": "keeps custom reminders usable on older installs without the native picker"
+      }
+    },
+    "ui-mobile-v0.2.14": {
+      "id": "v0-2-14",
+      "version": "0.2.14",
+      "title": "Refreshed builds for four new Agents",
+      "kind": "patch",
+      "cover": {
+        "fact": "4 Agents",
+        "label": "experimental, in refreshed preview and stable builds"
+      }
+    },
+    "stack-v0.2.13": {
+      "id": "v0-2-13",
+      "version": "0.2.13",
+      "title": "Devin, Antigravity, FX and Factory Droid",
+      "kind": "release",
+      "cover": {
+        "fact": "4",
+        "label": "new experimental Agents, from Devin to Factory Droid"
+      }
+    },
+    "stack-v0.2.12": {
+      "id": "v0-2-12",
+      "version": "0.2.12",
+      "title": "Long-running work that survives interruptions",
+      "kind": "release",
+      "cover": {
+        "fact": "31",
+        "label": "changes, led by recovery across reconnects, provider limits and daemon restarts"
+      },
+      "media": {
+        "src": "assets/f-review.webp",
+        "alt": "A diff review on desktop and phone with review comments",
+        "w": 1600,
+        "h": 1000
+      }
+    },
+    "ui-desktop-v0.2.11": {
+      "id": "v0-2-11",
+      "version": "0.2.11",
+      "title": "Continue a session with another Agent",
+      "kind": "release",
+      "cover": {
+        "fact": "111",
+        "label": "changes since 0.2.1, gathered into one release"
+      },
+      "media": {
+        "src": "assets/f-agent-switching.webp",
+        "alt": "Fork this session sheet: native fork, replay fork or a new session with another Agent",
+        "w": 1600,
+        "h": 1000
+      }
+    },
+    "cli-v0.2.1": {
+      "id": "v0-2-1",
+      "version": "0.2.1",
+      "title": "Browse, follow and take over any session",
+      "kind": "release",
+      "cover": {
+        "fact": "238",
+        "label": "changes listed, the most of any release here"
+      },
+      "media": {
+        "src": "assets/f-existing-sessions.webp",
+        "alt": "Browsing existing provider sessions on desktop and phone",
+        "w": 1600,
+        "h": 1000
+      },
+      "legacy": "0.2.1"
+    }
+  },
+  "first": {
+    "id": "v1",
+    "version": "1",
+    "title": "Happier begins",
+    "source": {
+      "label": "CHANGELOG.md",
+      "href": "https://github.com/happier-dev/happier/blob/dev/apps/ui/CHANGELOG.md"
+    },
+    "cover": {
+      "fact": "Day one",
+      "label": "end-to-end encrypted sessions from the very first release"
+    },
+    "media": {
+      "src": "assets/mobile.webp",
+      "alt": "Happier sessions list on a phone",
+      "w": 1000,
+      "h": 1600
+    }
+  }
+}
