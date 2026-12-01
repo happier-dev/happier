@@ -1,7 +1,7 @@
 import { formatGovernanceApprovalSummary, type ApprovalPresentationContext } from './definition.js';
 import { TEAM_CREDENTIAL_ACTION_INPUT_SCHEMAS_V1, type TeamCredentialHomeActionIdV1 } from '../../teams/credentials/actionsV1.js';
-import { TeamCredentialResourceEntitledPageV1Schema, type TeamCredentialResourceCatalogEntryV1, type TeamCredentialResourceAudienceInputV1 } from '../../teams/credentials/resourceV1.js';
-import { TeamSummaryV1Schema, TeamsPageV1Schema } from '../../teams/projections.js';
+import { TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceEntitledPageV1Schema, type TeamCredentialResourceCatalogEntryV1, type TeamCredentialResourceAudienceInputV1 } from '../../teams/credentials/resourceV1.js';
+import { TeamSummaryV1Schema, type TeamSummaryV1 } from '../../teams/projections.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../executor/types.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -75,61 +75,80 @@ export async function prepareTeamCredentialSources(params: Readonly<{ deps: Pick
   if (!refs.length) return [];
   const serverId = selection?.serverId ?? params.context.serverId;
   const sources: TeamCredentialApprovalSource[] = [];
-  const teamNames = new Map<string, string>();
-  let memberTeamsRead = false;
-  const read = async (actionId: 'teams.get' | 'teams.list' | 'teams.credentials.entitled.list', input: unknown) => {
+  const teams = new Map<string, TeamSummaryV1 | null>();
+  const read = async (actionId: 'teams.get' | 'teams.credentials.entitled.list', input: unknown) => {
     params.context.signal?.throwIfAborted();
     return params.deps.homeDomainAction?.({ actionId, input,
       context: { ...params.context, ...(serverId ? { serverId } : {}) }, signal: params.context.signal });
   };
-  for (const ref of refs) {
-    const captured = resolveCapturedTeamCredentialApprovalSources({ context: params.context,
-      selection: { ...selection, resources: [ref] } })[0];
+  const readTeam = async (teamId: string): Promise<TeamSummaryV1 | null> => {
+    if (!teams.has(teamId)) {
+      const team = TeamSummaryV1Schema.safeParse(await read('teams.get', { teamId }));
+      teams.set(teamId, team.success && team.data.id === teamId ? team.data : null);
+    }
+    return teams.get(teamId) ?? null;
+  };
+  const selections = refs.map(ref => ({ ref, captured: resolveCapturedTeamCredentialApprovalSources({
+    context: params.context, selection: { ...selection, resources: [ref] },
+  })[0] }));
+  const unqualifiedIds = [...new Set(selections.flatMap(({ ref, captured }) =>
+    ref.teamId || captured ? [] : [ref.resourceId]))];
+  const discovered = new Map<string, TeamCredentialResourceCatalogEntryV1>();
+  if (params.deps.homeDomainAction && unqualifiedIds.length > 0) {
+    try {
+      let cursor: string | null = null;
+      do {
+        const page = TeamCredentialResourceDiscoveryPageV1Schema.safeParse(await read('teams.credentials.entitled.list', {
+          teamIds: [], resourceIds: unqualifiedIds, ...(cursor ? { cursor } : {}),
+        }));
+        if (!page.success) break;
+        for (const resource of page.data.resources) {
+          if (unqualifiedIds.includes(resource.id)) discovered.set(resource.id, resource);
+        }
+        cursor = page.data.nextCursor;
+      } while (cursor && discovered.size < unqualifiedIds.length);
+    } catch { params.context.signal?.throwIfAborted(); }
+  }
+  for (const { ref, captured } of selections) {
     if (captured) { sources.push(captured); continue; }
     if (!params.deps.homeDomainAction) continue;
     let selectedResource: TeamCredentialResourceCatalogEntryV1 | undefined;
+    let selectedTeam: TeamSummaryV1 | null = null;
     try {
-      if (ref.teamId && !teamNames.has(ref.teamId)) {
-        const team = TeamSummaryV1Schema.safeParse(await read('teams.get', { teamId: ref.teamId }));
-        if (team.success && team.data.id === ref.teamId) teamNames.set(team.data.id, team.data.name);
-      } else if (!ref.teamId && !memberTeamsRead) {
-        let cursor: string | null = null;
-        do {
-          const page = TeamsPageV1Schema.safeParse(await read('teams.list', { v: 1, scope: 'member', archived: 'active', ...(cursor ? { cursor } : {}) }));
-          if (!page.success) break;
-          for (const team of page.data.items) teamNames.set(team.id, team.name);
-          cursor = page.data.nextCursor;
-        } while (cursor);
-        memberTeamsRead = true;
-      }
-      for (const teamId of ref.teamId ? [ref.teamId] : teamNames.keys()) {
-        const teamName = teamNames.get(teamId);
-        if (!teamName) continue;
+      if (ref.teamId) {
+        const teamId = ref.teamId;
+        selectedTeam = await readTeam(teamId);
+        if (!selectedTeam?.name) continue;
         let cursor: string | null = null;
         do {
           const page = TeamCredentialResourceEntitledPageV1Schema.safeParse(await read('teams.credentials.entitled.list', {
             teamId, resourceId: ref.resourceId, ...(cursor ? { cursor } : {}),
           }));
           if (!page.success) break;
-          const resource = page.data.resources.find(resource => resource.id === ref.resourceId && resource.teamId === teamId);
-          if (resource) { selectedResource = resource; break; }
+          selectedResource = page.data.resources.find(resource => resource.id === ref.resourceId && resource.teamId === teamId);
           cursor = page.data.nextCursor;
-        } while (cursor);
-        if (selectedResource) break;
+        } while (cursor && !selectedResource);
+      } else {
+        const resource = discovered.get(ref.resourceId);
+        if (!resource) continue;
+        selectedTeam = await readTeam(resource.teamId);
+        // Unqualified references historically select from active member Teams.
+        if (!selectedTeam?.name || selectedTeam.viewerRole === null || selectedTeam.archivedAt !== null) continue;
+        selectedResource = resource;
       }
     } catch {
       // Optional display context cannot add a credential authority or another admission failure.
       params.context.signal?.throwIfAborted();
     }
     // Scope retirement from the captured keyholder is not an optional HTTP display failure.
-    if (selectedResource) {
+    if (selectedResource && selectedTeam) {
       const accountName = await params.deps.privateLabelOpen?.({
         binding: { entity: 'team_credential_resource', field: 'displayName', id: selectedResource.id },
         label: selectedResource.displayName, readPolicy: { kind: 'team-resource' },
         ...(params.context.signal ? { signal: params.context.signal } : {}),
       }, { ...params.context, ...(serverId ? { serverId } : {}) });
       if (accountName !== null && accountName !== undefined) sources.push({ teamId: selectedResource.teamId,
-        resourceId: selectedResource.id, teamName: teamNames.get(selectedResource.teamId)!, accountName });
+        resourceId: selectedResource.id, teamName: selectedTeam.name, accountName });
     }
   }
   return sources;

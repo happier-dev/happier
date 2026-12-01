@@ -80,6 +80,28 @@ describe('Team credential source at existing Action admission', () => {
     expect(prepared).toMatchObject({ actionArgs: input });
   });
 
+  it.each(['member', null] as const)('addresses one selected resource without draining member Teams (role %s)', async viewerRole => {
+    const reads: { actionId: string; input: unknown }[] = [];
+    const projectedTeam = { ...team, viewerRole };
+    const deps: ActionExecutorDeps = { privateLabelOpen: async request => openPrivateLabelV1(request), homeDomainAction: async request => {
+      reads.push({ actionId: request.actionId, input: request.input });
+      if (request.actionId === 'teams.get') return projectedTeam;
+      if (request.actionId === 'teams.list') return { items: viewerRole ? [projectedTeam] : [], nextCursor: null };
+      if (request.actionId === 'teams.credentials.entitled.list') {
+        return request.input && typeof request.input === 'object' && 'teamIds' in request.input
+          ? { resources: [resource], nextCursor: null, failures: [] }
+          : { resources: [resource], nextCursor: null };
+      }
+      throw new Error(`Unexpected Action: ${request.actionId}`);
+    } };
+    expect(await prepareTeamCredentialSources({ deps, context, selection: { resources: [{ resourceId: resource.id }] } }))
+      .toEqual(viewerRole ? [{ teamId: team.id, resourceId: resource.id, teamName: team.name, accountName: 'Work account' }] : []);
+    expect(reads).toEqual([
+      { actionId: 'teams.credentials.entitled.list', input: { teamIds: [], resourceIds: [resource.id] } },
+      { actionId: 'teams.get', input: { teamId: team.id } },
+    ]);
+  });
+
   it('does no Team discovery for ordinary spawn or an explicit native clear', async () => {
     const { teamCredentialBindings: _bindings, ...ordinary } = input;
     let reads = 0;
