@@ -3436,7 +3436,8 @@ async function finalizeConversationBindingDelete(input: Readonly<{
   bindingId: string;
   context: ConversationStorageContext;
   observePendingIngress?: (rowId: string) => void;
-}>): Promise<true | void> {
+  reattachExpectedConnection?: number | ConversationConnectionUpdateRow;
+}>): Promise<true | 'stale' | void> {
   const collection = requireChannelsAccountStorage(input.context).collection(CHANNEL_STATE_COLLECTION);
   const bindingStored = await collection.get(input.bindingId, { signal: input.context.signal });
   assertNotAborted(input.context.signal);
@@ -3459,7 +3460,11 @@ async function finalizeConversationBindingDelete(input: Readonly<{
     connectionId: current.binding.connectionId,
   });
   if (connection.lifecycle.deletionState !== 'none') return;
-  if (!await hasCurrentConversationExecutionPlacement(input.context, connection.transportOrigin)) return;
+  if (input.reattachExpectedConnection === undefined) {
+    if (!await hasCurrentConversationExecutionPlacement(input.context, connection.transportOrigin)) return;
+  } else if (!isCurrentConversationConnectionForBinding(connection, input.reattachExpectedConnection)) {
+    return 'stale';
+  }
   const custody = await settleConversationOutwardDeliveriesForBindingDeletion({
     stateCollection: collection,
     deliveriesCollection: requireChannelsAccountStorage(input.context).collection(CHANNEL_DELIVERIES_COLLECTION),
@@ -3737,7 +3742,7 @@ export async function finalizeConversationConnectionDeletesForInvocation(
       if (context.signal.aborted) return false;
       if (placementByConnectionId.get(entry.connectionId) !== true) continue;
       try {
-        if (await finalizeConversationBindingDelete({ bindingId: entry.bindingId, context, observePendingIngress })) continueFinalization = true;
+        if (await finalizeConversationBindingDelete({ bindingId: entry.bindingId, context, observePendingIngress }) === true) continueFinalization = true;
       } catch (error) {
         // Retain the canonical rows untouched; the next existing wake re-reads
         // them rather than treating an unavailable or malformed row as deleted.
@@ -3910,7 +3915,12 @@ async function createConversationBindingWithAudience(
         resolvedTarget = target;
         // Explicit reattachment may finish Account-only cleanup on another
         // Machine. Old custody still decides whether deletion can complete.
-        await finalizeConversationBindingDelete({ bindingId: newBindingId, context });
+        const finalization = await finalizeConversationBindingDelete({
+          bindingId: newBindingId,
+          context,
+          ...(createInput.automaticTriggerId === undefined ? { reattachExpectedConnection: expectedConnection } : {}),
+        });
+        if (finalization === 'stale') return bindingResolutionStale();
         retained = await collection.get(newBindingId, { signal: context.signal });
       }
     }
