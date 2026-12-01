@@ -2,6 +2,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { TELEMETRY_METRICS_READ_ACTION_ID_V1, type TelemetryKeyFlowConfigV1, type TelemetryMetricsReadResultV1 } from '@happier-dev/database-protocol';
 import type { HealthCheckResultV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
+import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture, createUiActionExecutorBoundary } from '@/dev/testkit/fixtures/actionExecutorBoundary';
@@ -51,12 +53,13 @@ const result = (minutesAgo: number, status: 'up' | 'down', latencyMs: number) =>
 function row(kind: 'keyFlow' | 'http', config: TelemetryKeyFlowConfigV1 = keyFlow,
   latest: HealthCheckResultV1 = {
     status: 'down', observedAt: NOW, latencyMs: 1420, evidence,
-  }) {
+  }, presentation?: { scope: { serverId: string; accountId: string }; environmentNames: ReadonlyMap<string, string> }) {
   return {
-    kind: 'configuredCheck', key: `check-${kind}`, scope: { serverId: 'server-1', accountId: 'account-1' },
+    kind: 'configuredCheck', key: `check-${kind}`, scope: presentation?.scope ?? { serverId: 'server-1', accountId: 'account-1' },
     automationId: `automation-${kind}`, triggerId: 'trigger-1',
     native: { name: 'Checkout', templateVersion: 1, enabled: true, triggers: [] },
-    definitionFacts: { kind: 'available', observerMachineId: 'collector-b', checks: [{ checkId: 'c1', name: kind === 'keyFlow' ? 'Key flow' : 'HTTP',
+    definitionFacts: { kind: 'available', observerMachineId: 'collector-b', environmentNames: presentation?.environmentNames,
+      checks: [{ checkId: 'c1', name: kind === 'keyFlow' ? 'Key flow' : 'HTTP',
       targetLabel: kind === 'keyFlow' ? 'POST /checkout, GET /api/cart' : 'shop.example', periodMs: 60_000, domainId: null,
       keyFlow: kind === 'keyFlow' ? config : null }] },
     lastResults: { kind: 'available', checks: [{ checkId: 'c1', result: latest,
@@ -102,6 +105,30 @@ it('reads the newest Key flow window only when the retained check is presented',
   await act(async () => screen.update(view(true, NOW)));
   expect(calls).toEqual([expect.objectContaining({ until: NOW })]);
   expect(screen.findHostByTestId('services.check.keyFlow.latency')).toBeTruthy();
+});
+
+it.each([true, false])('reads the Environment only when the Check inventory lacks its name (known: %s)', async (known) => {
+  const { reader } = recordingReader();
+  const path = '/v1/deployments/environments/env-prod?serverId=srv_check_inventory';
+  const scope = await account.restore({ currentAccount: true, serverIdentityId: 'srv_check_inventory', features: FeaturesResponseSchema.parse({
+    features: { deployments: { enabled: true } }, capabilities: {},
+  }), httpAnswers: { [path]: { status: 404 },
+    [AUTOMATION_ACTION_INDEX_HTTP_PATH_V1]: { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) },
+  } });
+  const check = row('keyFlow', keyFlow, undefined, { scope,
+    environmentNames: new Map(known ? [['env-prod', 'Checkout production']] : []),
+  });
+  const screen = await renderScreen(
+    <ServiceCheckCollectorTrendReaderContext.Provider value={reader}>
+      <ItemList><ServiceCheckDetail row={check} nowMs={NOW} /></ItemList>
+    </ServiceCheckCollectorTrendReaderContext.Provider>,
+  );
+  try {
+    await vi.waitFor(() => {
+      expect(account.home.requestsFor(path)).toHaveLength(known ? 0 : 1);
+      if (known) expect(screen.getTextContent()).toContain('Checkout production');
+    });
+  } finally { await screen.unmount(); }
 });
 
 // J5 / D33: the check page's Key flow section reads the collector that runs it, once, over the 24 hours before its

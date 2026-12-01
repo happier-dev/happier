@@ -152,7 +152,12 @@ export function useServiceCheckMeta(row: ManagedConfiguredCheckRow | null): stri
   const head = row ? serviceCheckShownDefinition(row.definitionFacts, null) : null;
   const definition = head?.kind === 'available' ? head.definition : null;
   const keyFlow = definition?.keyFlow ?? null;
-  const environment = useEnvironmentName(row?.scope.serverId ?? null, keyFlow?.environmentId ?? null).name;
+  const inventoryEnvironment = keyFlow && row?.definitionFacts.kind === 'available'
+    ? row.definitionFacts.environmentNames?.get(keyFlow.environmentId)
+    : undefined;
+  const fallbackEnvironment = useEnvironmentName(row?.scope.serverId ?? null,
+    inventoryEnvironment === undefined ? keyFlow?.environmentId ?? null : null).name;
+  const environment = inventoryEnvironment ?? fallbackEnvironment;
   if (!row || !facts || row.definitionFacts.kind === 'loading') return null;
   const every = facts.every
     ? observer
@@ -344,7 +349,7 @@ export function ServiceCheckDetail(
   // The target comes from the inventory's definition facts; the page never reads a target itself.
   const head = serviceCheckShownDefinition(row.definitionFacts, selectedCheckId);
   const definition = head.kind === 'available' ? head.definition : null;
-  const meta = useServiceCheckMeta(row);
+  const meta = useServiceCheckMeta(props.metaInHeader ? null : row);
   const lastTone = shown ? serviceCheckStatusTone(shown.result.status) : null;
   const recent = shown ? readServiceCheckRecent(shown) : null;
   const shownKeyFlow = definition?.keyFlow ?? null;
