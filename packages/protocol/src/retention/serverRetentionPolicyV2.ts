@@ -1,10 +1,15 @@
 import { z } from 'zod';
 import { lazySchema } from '../lazySchema.js';
 
+export const FiniteSessionRetentionPolicySchema = lazySchema(() => z.strictObject({
+  mode: z.literal(['delete_inactive', 'remove_cloud_copy']),
+  inactivityDays: z.number().int().min(1),
+}));
+
 export const ServerRetentionDomainPolicyV2Schema = lazySchema(() => z.discriminatedUnion('mode', [
   z.strictObject({ mode: z.literal('keep_forever') }),
   z.strictObject({ mode: z.literal('delete_older_than'), days: z.number().int().min(1) }),
-  z.strictObject({ mode: z.literal('delete_inactive'), inactivityDays: z.number().int().min(1) }),
+  FiniteSessionRetentionPolicySchema,
 ]));
 
 export const ServerRetentionDomainV2Schema = lazySchema(() => z.strictObject({

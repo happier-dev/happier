@@ -58,11 +58,11 @@ function readAgePolicy(params: {
 function readSessionPolicy(params: { env: NodeJS.ProcessEnv; modeKey: string; durationKey: string }): SessionRetentionPolicy {
     const mode = String(params.env[params.modeKey] ?? '').trim().toLowerCase();
     if (!mode || mode === 'keep_forever') return KEEP_FOREVER_POLICY;
-    if (mode !== 'delete_inactive') {
-        throw new Error(`${params.modeKey} must be keep_forever or delete_inactive`);
+    if (mode !== 'delete_inactive' && mode !== 'remove_cloud_copy') {
+        throw new Error(`${params.modeKey} must be keep_forever, delete_inactive, or remove_cloud_copy`);
     }
     return Object.freeze({
-        mode: 'delete_inactive',
+        mode,
         inactivityDays: parsePositiveInt({
             env: params.env,
             key: params.durationKey,
@@ -96,7 +96,7 @@ export function readRetentionPolicyFromEnv(env: NodeJS.ProcessEnv): RetentionPol
             key: 'HAPPIER_SERVER_RETENTION__BATCH_SIZE',
             fallback: DEFAULT_BATCH_SIZE,
         }),
-        dryRun: parseBooleanEnv(safeEnv.HAPPIER_SERVER_RETENTION__DRY_RUN, true),
+        dryRun: parseBooleanEnv(safeEnv.HAPPIER_SERVER_RETENTION__DRY_RUN, false),
         startsAt: readRetentionStartsAt(safeEnv),
         noticeDays: parsePositiveInt({
             env: safeEnv,

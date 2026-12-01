@@ -1,5 +1,7 @@
 import { db } from '@/storage/db';
 import { activityCache } from '@/app/presence/sessionCache';
+import type { FiniteSessionRetentionMode } from '@/app/retention/config/retentionPolicyTypes';
+import { deleteOwnedSession } from '@/app/session/delete/deleteOwnedSession';
 import { removeSessionCloudCopyInTx } from '@/app/session/delete/removeSessionCloudCopyInTx';
 import { retentionEligibleSessionWhere, type RetentionSessionWhere } from '@/app/retention/retentionEligibleSessionWhere';
 import { inTx } from '@/storage/inTx';
@@ -7,6 +9,7 @@ import { inTx } from '@/storage/inTx';
 export type SessionRetentionCursor = Readonly<{ id: string; lastActiveAt: Date }>;
 
 export async function pruneInactiveSessionsOnce(params: {
+    mode: FiniteSessionRetentionMode;
     cutoff: Date;
     batchSize: number;
     dryRun: boolean;
@@ -21,7 +24,7 @@ export async function pruneInactiveSessionsOnce(params: {
     nextCursor: SessionRetentionCursor | null;
 }> {
     const limit = Math.max(1, params.batchSize);
-    const eligible = retentionEligibleSessionWhere(params.cutoff, params.tierWhere);
+    const eligible = retentionEligibleSessionWhere(params.cutoff, { mode: params.mode, tierWhere: params.tierWhere });
     const now = params.now ?? new Date();
     const candidates = await db.session.findMany({
         where: {
@@ -56,7 +59,13 @@ export async function pruneInactiveSessionsOnce(params: {
         if (params.shouldContinue && !params.shouldContinue()) break;
         examined += 1;
         if (activityCache.isSessionObservedActive(candidate.id)) continue;
-        const ok = await inTx((tx) => removeSessionCloudCopyInTx(tx, { sessionId: candidate.id, eligible, now }));
+        const ok = params.mode === 'delete_inactive'
+            ? await deleteOwnedSession({
+                sessionId: candidate.id,
+                reason: 'retention_policy',
+                sessionWhereGuard: eligible,
+            })
+            : await inTx((tx) => removeSessionCloudCopyInTx(tx, { sessionId: candidate.id, eligible, now }));
         if (ok) {
             deleted += 1;
         }
@@ -70,6 +79,7 @@ export async function pruneInactiveSessionsOnce(params: {
 }
 
 export async function runSessionRetentionRule(params: {
+    mode: FiniteSessionRetentionMode;
     cutoff: Date;
     batchSize: number;
     dryRun: boolean;
@@ -85,13 +95,5 @@ export async function runSessionRetentionRule(params: {
     nextCursor: SessionRetentionCursor | null;
 }> {
     const limit = Math.max(1, Math.min(params.batchSize, params.maxDeletesPerRulePerRun));
-    return await pruneInactiveSessionsOnce({
-        cutoff: params.cutoff,
-        batchSize: limit,
-        dryRun: params.dryRun,
-        after: params.after,
-        tierWhere: params.tierWhere,
-        now: params.now,
-        shouldContinue: params.shouldContinue,
-    });
+    return await pruneInactiveSessionsOnce({ ...params, batchSize: limit });
 }

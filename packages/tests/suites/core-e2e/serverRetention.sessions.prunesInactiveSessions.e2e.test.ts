@@ -70,17 +70,17 @@ describe('core e2e: server retention session pruning', () => {
         HAPPIER_SERVER_RETENTION__DRY_RUN: 'false',
         HAPPIER_SERVER_RETENTION__STARTS_AT: '2024-01-01T00:00:00.000Z',
         HAPPIER_SERVER_RETENTION__INTERVAL_MS: '200',
-        HAPPIER_SERVER_RETENTION__SESSIONS__MODE: 'delete_inactive',
+        HAPPIER_SERVER_RETENTION__SESSIONS__MODE: 'remove_cloud_copy',
         HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS: '1',
       },
     });
 
-    const features = await fetchJson<any>(`${server.baseUrl}/v1/features`);
+    const features = await fetchJson<any>(`${server.baseUrl}/v1/features?retentionModes=1`);
     expect(features.status).toBe(200);
     expect(features.data?.capabilities?.server?.retention).toMatchObject({
       enabled: true,
       sessions: {
-        mode: 'delete_inactive',
+        mode: 'remove_cloud_copy',
         inactivityDays: 1,
       },
     });
