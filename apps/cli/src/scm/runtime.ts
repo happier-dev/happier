@@ -536,7 +536,7 @@ function runResolvedScmCommand(input: ScmCommandInput, source: ReturnType<typeof
                 outputLimitExceeded = true;
                 stderr += `\nSCM command output limit exceeded (${maxOutputBytes} bytes)`;
                 if (input.stdinInteraction || input.stdoutConsumer || input.stdoutFilePath) abort();
-                else child.kill('SIGKILL');
+                else terminate();
                 return;
             }
 
@@ -551,7 +551,7 @@ function runResolvedScmCommand(input: ScmCommandInput, source: ReturnType<typeof
                 outputLimitExceeded = true;
                 stderr += `\nSCM command output limit exceeded (${maxOutputBytes} bytes)`;
                 if (input.stdinInteraction || input.stdoutConsumer || input.stdoutFilePath) abort();
-                else child.kill('SIGKILL');
+                else terminate();
                 return;
             }
 
@@ -566,7 +566,7 @@ function runResolvedScmCommand(input: ScmCommandInput, source: ReturnType<typeof
         const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
             timedOut = true;
             if (input.stdinInteraction || input.stdoutConsumer || input.stdoutFilePath) abort();
-            else child.kill('SIGKILL');
+            else terminate();
         }, timeoutMs);
 
         const observeInteraction = (chunk: Buffer) => {

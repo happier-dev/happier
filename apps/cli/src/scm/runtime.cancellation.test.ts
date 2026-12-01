@@ -53,6 +53,38 @@ function createFakeChild(pid: number): FakeChild {
 }
 
 describe('runScmCommand cancellation', () => {
+  it.each(['timeout', 'output_limit_exact', 'output_limit_overflow'] as const)(
+    'settles a buffered command after owned process cleanup (%s)', async reason => {
+      const child = createFakeChild(41009);
+      mocks.spawn.mockReset(); mocks.spawn.mockReturnValue(child);
+      let settleCleanup!: () => void;
+      mocks.terminateProcessTree.mockReset();
+      mocks.terminateProcessTree.mockReturnValue(new Promise<void>(resolve => { settleCleanup = resolve; }));
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        let completed = false;
+        const command = runScmCommand({ bin: 'git', cwd: process.cwd(), args: ['diff'], maxOutputBytes: 4,
+          ...(reason === 'timeout' ? { timeoutMs: 1_000 } : {}) })
+          .then(result => { completed = true; return result; });
+        if (reason === 'timeout') {
+          await vi.advanceTimersByTimeAsync(1_000);
+        } else if (reason === 'output_limit_exact') {
+          child.stdout.emit('data', Buffer.from('diff'));
+          child.stdout.emit('data', Buffer.from(' overflow'));
+        } else {
+          child.stdout.emit('data', Buffer.from('diff overflow'));
+        }
+        child.emit('close', null, 'SIGTERM');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(completed).toBe(false);
+        settleCleanup();
+        expect(await command).toMatchObject({ success: false, signal: 'SIGTERM', aborted: false,
+          stdout: reason === 'timeout' ? '' : 'diff',
+          timedOut: reason === 'timeout', outputLimitExceeded: reason !== 'timeout' });
+      } finally { vi.useRealTimers(); }
+    },
+  );
+
   it.each(['abort', 'stderr_limit', 'timeout'] as const)('retains command budgets and closes an owned stdout file after process cleanup (%s)', async reason => {
     await withTempDir('happier-scm-owned-stdout-', async directory => {
       const child = createFakeChild(41008);
@@ -201,7 +233,8 @@ describe('runScmCommand cancellation', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const child = createFakeChild(41010);
     mocks.spawn.mockReset(); mocks.spawn.mockReturnValue(child);
-    Object.assign(child, { kill: () => { child.emit('close', null, 'SIGKILL'); return true; } });
+    mocks.terminateProcessTree.mockReset();
+    mocks.terminateProcessTree.mockImplementation(async () => { child.emit('close', null, 'SIGKILL'); });
     const logged = vi.spyOn(logger, 'warnLocalFile');
     try {
       const command = runScmCommand({ bin: 'git', cwd: process.cwd(), args: ['add', '-A', '--', '.'], timeoutMs: 15_000 });
