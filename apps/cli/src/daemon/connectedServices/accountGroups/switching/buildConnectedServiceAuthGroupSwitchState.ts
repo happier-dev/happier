@@ -5,6 +5,10 @@ import type {
     QualifiedConnectedAccountProfileV4,
     QualifiedConnectedAccountServiceRef,
 } from '@happier-dev/protocol';
+import {
+    isOwnedQualifiedConnectedAccountGroupMemberV4,
+    qualifiedConnectedAccountGroupMemberSelectorKeyV4,
+} from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { parseConnectedServiceAuthGroupPolicy } from '@happier-dev/protocol/connect/connected-service-schemas';
 
 import type { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '../quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
@@ -71,6 +75,7 @@ function memberStateFromApiState(
 export function buildQualifiedConnectedAccountAuthGroupSwitchState(input: Readonly<{
     group: QualifiedConnectedAccountGroupV4;
     profiles: readonly QualifiedConnectedAccountProfileV4[];
+    includeBorrowedForSelectionRead?: boolean;
 }>): ConnectedServiceAuthGroupSwitchState<QualifiedConnectedAccountServiceRef> {
     const profilesByAccountId = new Map(
         input.profiles.flatMap((profile) => (
@@ -84,10 +89,27 @@ export function buildQualifiedConnectedAccountAuthGroupSwitchState(input: Readon
         string,
         ConnectedServiceAuthGroupMemberRuntimeState
     >();
+    const members: ConnectedServiceAuthGroupSwitchState['members'][number][] = [];
+    const usedIds = new Set(input.group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4)
+        .map(member => member.connectedAccountId));
+    let activeBorrowedProfileId: string | null = null;
     for (const member of input.group.members) {
-        const profile = profilesByAccountId.get(member.connectedAccountId);
+        let profileId: string;
+        let profile: QualifiedConnectedAccountProfileV4 | undefined;
+        if (isOwnedQualifiedConnectedAccountGroupMemberV4(member)) {
+            profileId = member.connectedAccountId;
+            profile = profilesByAccountId.get(profileId);
+        } else {
+            if (!input.includeBorrowedForSelectionRead) continue;
+            profileId = qualifiedConnectedAccountGroupMemberSelectorKeyV4(member);
+            // The read uses opaque selector IDs. Reserve owned IDs before assigning a Team member.
+            while (usedIds.has(profileId)) profileId = `${profileId}:`;
+            usedIds.add(profileId);
+            if (member.memberKey === input.group.activeTeamCredentialMemberKey) activeBorrowedProfileId = profileId;
+        }
+        members.push({ profileId, priority: member.priority, enabled: member.enabled, createdAtMs: member.createdAt });
         memberStatesByProfileId.set(
-            member.connectedAccountId,
+            profileId,
             mergePersistedMemberRuntimeState(
                 profile
                     ? { credentialHealthStatus: profile.status }
@@ -99,13 +121,15 @@ export function buildQualifiedConnectedAccountAuthGroupSwitchState(input: Readon
     const activeProfile = input.group.activeConnectedAccountId
         ? profilesByAccountId.get(input.group.activeConnectedAccountId)
         : null;
+    const activeSince = input.group.state.activeSince;
     return {
         serviceId: input.group.ref.service,
         groupId: input.group.ref.groupId,
-        activeProfileId: input.group.activeConnectedAccountId,
+        activeProfileId: activeBorrowedProfileId ?? input.group.activeConnectedAccountId,
+        ...(activeBorrowedProfileId ? { activeBorrowedProfile: true } : {}),
         lastSwitchReason: input.group.state.lastSwitchReason,
         lastSwitchAt: input.group.state.lastSwitchAt,
-        activeSince: input.group.state.activeSince,
+        activeSince: activeSince && 'memberKey' in activeSince ? null : activeSince,
         incarnation: input.group.incarnation,
         generation: input.group.generation,
         runtimeStateRevision: input.group.runtimeStateRevision,
@@ -113,12 +137,7 @@ export function buildQualifiedConnectedAccountAuthGroupSwitchState(input: Readon
         configurationRevision:
             activeProfile?.configurationRevision ?? null,
         policy: input.group.policy,
-        members: input.group.members.map((member) => ({
-            profileId: member.connectedAccountId,
-            priority: member.priority,
-            enabled: member.enabled,
-            createdAtMs: member.createdAt,
-        })),
+        members,
         memberStatesByProfileId,
     };
 }

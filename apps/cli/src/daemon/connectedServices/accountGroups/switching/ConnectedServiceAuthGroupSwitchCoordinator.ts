@@ -114,6 +114,8 @@ export type ConnectedServiceAuthGroupSwitchState<
     groupId: string;
     activeProfileId: string | null;
     activeSince?: ConnectedServiceAuthGroupStateV1['activeSince'];
+    /** A selector-read identity for a Team share, with no recipient-owned account ref. */
+    activeBorrowedProfile?: boolean;
     lastSwitchReason?: string | null;
     lastSwitchAt?: number | null;
     incarnation?: string;
@@ -656,6 +658,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             signal?: AbortSignal;
             serviceId: TServiceIdentity;
             groupId: string;
+            observationOnly?: boolean;
         }>): Promise<ConnectedServiceAuthGroupSwitchState<TServiceIdentity>>;
         commitSwitch(input: Readonly<{
             signal?: AbortSignal;
@@ -749,7 +752,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         activeAccountRef: Readonly<{ service: TServiceIdentity; accountId: string }> | null;
         activeSince: NonNullable<ConnectedServiceAuthGroupStateV1['activeSince']> | null;
     }>> {
-        const loaded = await this.deps.loadState(input);
+        const loaded = await this.deps.loadState({ ...input, observationOnly: true });
         const observedAtMs = this.deps.nowMs();
         const atMs = input.hypothetical?.atMs ?? observedAtMs;
         const policy = input.hypothetical?.strategy === undefined ? loaded.policy
@@ -757,7 +760,8 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         return {
             observedAtMs,
             ...(input.hypothetical ? { hypothetical: { strategy: policy.strategy, atMs } } : {}),
-            activeAccountRef: loaded.activeProfileId ? { service: loaded.serviceId, accountId: loaded.activeProfileId } : null,
+            activeAccountRef: loaded.activeProfileId && !loaded.activeBorrowedProfile
+                ? { service: loaded.serviceId, accountId: loaded.activeProfileId } : null,
             // Only the persisted identity-bound clock describes the current account.
             // Observation time and legacy last-switch timestamps are not selection time.
             activeSince: loaded.activeProfileId && loaded.activeSince?.accountId === loaded.activeProfileId ? loaded.activeSince : null,

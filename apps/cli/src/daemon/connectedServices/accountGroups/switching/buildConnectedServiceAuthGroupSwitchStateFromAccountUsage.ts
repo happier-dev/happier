@@ -6,6 +6,7 @@ import type {
     ConnectedServiceUsageSourceV1,
     ProviderAccountUsageSnapshotV1,
 } from '@happier-dev/protocol';
+import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import type { ProviderAccountUsageStore } from '../../accountUsage/store';
@@ -65,7 +66,7 @@ export function buildQualifiedConnectedAccountAuthGroupAccountUsageView(
         lastSwitchAt: group.state.lastSwitchAt,
         generation: group.generation,
         policy: group.policy,
-        members: group.members.map((member) => ({
+        members: group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map((member) => ({
             profileId: member.connectedAccountId, priority: member.priority, enabled: member.enabled,
             state: member.state, createdAt: member.createdAt,
         })),

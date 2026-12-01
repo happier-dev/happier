@@ -1,3 +1,4 @@
+import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import type { QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol';
 
@@ -188,6 +189,7 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
         signal?: AbortSignal;
         serviceId: QualifiedConnectedAccountServiceRef;
         groupId: string;
+        observationOnly?: boolean;
     }>) => {
         const service =
             QualifiedConnectedAccountServiceRefSchema.parse(
@@ -206,6 +208,14 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
         }
         assertExactGroup(group, service, input.groupId);
         await assertCurrent(input.signal);
+        const ownedMembers = group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4);
+        const includeBorrowedForSelectionRead = input.observationOnly === true;
+        if (!includeBorrowedForSelectionRead && ownedMembers.length !== group.members.length) {
+            throw new Error('qualified_connected_account_group_member_missing');
+        }
+        if (includeBorrowedForSelectionRead && ownedMembers.length === 0) {
+            return buildState({ group, profiles: [], includeBorrowedForSelectionRead });
+        }
         const listed = await api.listAccounts({
             signal: input.signal,
             token: params.token,
@@ -218,7 +228,7 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
             listed.accounts.map((profile) => profile.ref.accountId),
         );
         if (
-            group.members.some(
+            ownedMembers.some(
                 (member) => !accountIds.has(
                     member.connectedAccountId,
                 ),
@@ -234,6 +244,7 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
         return buildState({
             group,
             profiles: listed.accounts,
+            includeBorrowedForSelectionRead,
         });
     };
 
