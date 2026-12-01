@@ -1372,7 +1372,7 @@ type AckedOutboundUserMessageCommitInput = Readonly<{
  */
 type ResumeViaChangesOutcome = Readonly<{
     status: 'ok' | 'fallback' | 'aborted';
-    refreshedByCatchUp: Readonly<{ sessions: boolean; machines: boolean }>;
+    refreshedByCatchUp: Readonly<{ sessions: boolean; machines: boolean; projectAccountRows: boolean }>;
 }>;
 
 export type SessionSystemRecordRuntime = Readonly<{

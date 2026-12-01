@@ -131,15 +131,15 @@ export async function searchConversationsForAccount(input: Readonly<{
             readSources: machineId => input.source ? Promise.resolve([input.source])
                 : readConversationSearchSources({ machineId, accountLifetime: input.accountLifetime, signal: controller.signal }),
             authorize: async rows => {
-                const indexed = rows.filter(row => row.mode === 'indexed' && row.machineId !== null);
+                const daemonHits = rows.flatMap(row => row.mode === 'indexed' && row.machineId !== null ? [row.hit] : []);
                 // Home search enforced visibility in its captured Account snapshot.
                 // Only retained daemon Session hits need a separate visibility read.
-                if (!indexed.some(row => isMemorySessionSearchHitV1(row.hit))) {
+                if (!daemonHits.some(isMemorySessionSearchHitV1)) {
                     controller.signal.throwIfAborted();
                     return input.accountLifetime.isCurrent() ? rows : [];
                 }
                 authority ??= await captureMemorySearchSessionReadAuthority({ serverId, accountId });
-                const authorized = await authorizeMemorySearchResult({ result: { v: 1, ok: true, hits: indexed.map(row => row.hit) },
+                const authorized = await authorizeMemorySearchResult({ result: { v: 1, ok: true, hits: daemonHits },
                     serverId, accountId, authority: authority!, accountLifetime: input.accountLifetime,
                     concurrencyLimit: readMemorySearchSessionHydrationConcurrencyLimit(), signal: controller.signal });
                 controller.signal.throwIfAborted();
