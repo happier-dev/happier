@@ -163,6 +163,19 @@ describe('native setup file safety', () => {
         expect(await readFile(path, 'utf8')).toBe('{broken');
     });
 
+    it('treats an empty JSON merge as keeping the current file, present or absent', async () => {
+        const f = await fixture(), path = join(f.root, 'daemon.json');
+        const step: MachineRecipeStepV1 = { id: 'json', kind: 'file', path, owner: 'root', group: 'root', mode: 0o644,
+            content: { kind: 'jsonMerge', value: {} } };
+        const plan = await checkMachineSetupEffectPlan({ basis, steps: [step], backend: f.backend });
+        expect(plan.nativeFacts[0]).toMatchObject({ status: 'satisfied' });
+        expect((await applyMachineSetupEffectPlan({ plan, backend: f.backend })).status).toBe('applied');
+        await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
+        await writeFile(path, '{"live-restore":true}', { mode: 0o600 });
+        expect(await f.backend.observe(step)).toMatchObject({ status: 'satisfied' });
+        expect(await readFile(path, 'utf8')).toBe('{"live-restore":true}');
+    });
+
     it('refuses removal when exact bytes have foreign ownership metadata', async () => {
         const f = await fixture(), path = join(f.root, 'policy');
         const value = '# owned policy\n';

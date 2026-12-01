@@ -242,6 +242,11 @@ export function createMachineSetupNativeBackend(options: Readonly<{
         const state = await inspectPath(step.path);
         if (state.kind === 'foreign' || state.kind === 'directory') return { stepId: step.id, status: 'unavailable', reason: 'foreign_effect_conflict', facts: facts(state) };
         if (step.state === 'absent' && state.kind === 'absent') return { stepId: step.id, status: 'satisfied', facts: facts(state) };
+        // An empty merge keeps the current file, including the platform default of no file ("Enter {} to keep the current ones").
+        if (step.state !== 'absent' && step.content?.kind === 'jsonMerge' && Object.keys(step.content.value).length === 0) {
+            desiredBytes(step, state);
+            return { stepId: step.id, status: 'satisfied', facts: facts(state) };
+        }
         const owner = await identity(step);
         if ('missingIdentity' in owner) return { stepId: step.id, status: state.kind === 'absent' ? 'drifted' : 'unavailable',
             ...(state.kind === 'absent' ? {} : { reason: 'required_fact_unavailable' }), facts: { ...facts(state), missingIdentity: owner.missingIdentity } };
