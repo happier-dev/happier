@@ -107,6 +107,8 @@ function StatefulRouteBody() {
     const [viewport, setViewport] = React.useState(0);
     return React.createElement('StatefulRouteBodyProbe', { tabId, mount, draft, viewport, setDraft, setViewport, safeArea, bleed, focused, windowEligible });
 }
+// The Session body is the shell's lazily loaded page module, the same loader boundary as the route bodies above.
+vi.mock('@/components/sessions/shell/SessionDestinationBody', () => ({ SessionDestinationBody: () => React.createElement(StatefulRouteBody) }));
 // Recipient-envelope HTTP/process APIs are outside this deterministic workspace owner harness.
 vi.mock('@/sync/api/session/sessionDataKeyEnvelopesApi', () => {
     const unavailable = () => { throw new Error('Unexpected recipient-envelope API in workspace owner test'); };
@@ -378,6 +380,32 @@ describe('WorkspaceShell retained member layer', () => {
         await settle(() => { expect(stateOf(screen).groups['group:1'].activeTabId).toBe('restored-0'); });
         // The visited tab keeps its layer (its retained state); unvisited tabs still mount nothing.
         expect(layers()).toEqual(['restored-0', last].sort());
+    });
+
+    // A hidden Session layer protects its transcript from retention eviction for as long as it is mounted, so
+    // hidden Session layers stay within the transcript retention keep count (3 by default); older ones unmount
+    // and a revisit remounts from the persisted draft and viewport.
+    it('keeps only the most recently presented hidden Session layers mounted', async () => {
+        const sessionTab = (id: string) => ({ id, target: { kind: 'session', params: { id } }, pinned: true, preview: false });
+        let initial = createWorkspaceState(restoredTab('list'));
+        for (let index = 0; index < 6; index++) {
+            initial = reduceWorkspaceState(initial, { type: 'openTab', groupId: 'group:1', tab: sessionTab(`s${index}`) });
+        }
+        initial = reduceWorkspaceState(initial, { type: 'activateTab', groupId: 'group:1', tabId: 'list' });
+        const screen = await renderWorkspace(initial);
+        const { navigation } = screen.root.findByType('WorkspaceStateProbe').props;
+        const mountedSessions = () => screen.root.findAllByType('StatefulRouteBodyProbe')
+            .map(node => String(node.props.tabId)).filter(id => id.startsWith('s')).sort();
+        for (let index = 0; index < 6; index++) {
+            await act(async () => { navigation.activateTab('group:1', `s${index}`); });
+            await settle(() => { expect(stateOf(screen).groups['group:1'].activeTabId).toBe(`s${index}`); });
+        }
+        await settle(() => { expect(mountedSessions()).toEqual(['s2', 's3', 's4', 's5']); });
+        // Non-Session tabs keep their retained layer.
+        expect(screen.root.findAllByType('StatefulRouteBodyProbe').some(node => node.props.tabId === 'list')).toBe(true);
+
+        await act(async () => { navigation.activateTab('group:1', 's0'); });
+        await settle(() => { expect(mountedSessions()).toEqual(['s0', 's3', 's4', 's5']); });
     });
 
     it('renders only the two switched tabs per tab switch, leaving a third parked tab quiet', async () => {

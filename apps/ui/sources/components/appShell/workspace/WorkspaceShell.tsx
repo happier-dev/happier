@@ -34,6 +34,7 @@ import { resolveWorkspaceTopRowGroupIds, WorkspaceBarGeometryContext } from './t
 // The body selector shares Expo's already-loaded context, not a second lazy graph.
 import { WorkspaceDestinationBody as DestinationBody } from './WorkspaceDestinationBody';
 import { getDeviceType } from '@/utils/platform/responsive';
+import { readRetainedSessionLayerKeepCount, selectUnmountedHiddenSessionLayers } from '@/components/sessions/shell/retainedSessionLayers';
 import { HorizontalSafeAreaProvider, ScreenSafeAreaFrame, useHorizontalSafeArea, useHorizontalSafeAreaContentPadding } from '@/components/navigation/safeArea/HorizontalSafeArea';
 
 const SessionBody = retryableLazy(async () => ({
@@ -164,6 +165,11 @@ function WorkspaceCanvas(props: Readonly<{
         </WorkspaceLeafSafeArea>;
     }, [props.catalog, props.presentation, titleBarGroupIds, visibleGroups, workspace]);
     const previousMembers = React.useRef<ReadonlyMap<string, WorkspaceRetainedMember>>(new Map());
+    // When each tab was last presented, for the hidden Session layer bound below.
+    const presentedOrder = React.useRef(new Map<string, number>());
+    const presentationClock = React.useRef(0);
+    const sessionLayerKeepCount = React.useRef<number | null>(null);
+    sessionLayerKeepCount.current ??= readRetainedSessionLayerKeepCount();
     // The heavy reveal (a tab body shown or hidden) follows the selection one deferred render later, so the
     // press commit carries only the strip and paints first; the workspace owner's value is current at once
     // (UI refinements ruling 2026-11-16 00:44Z, W2). Membership stays current: a closed tab leaves at once.
@@ -187,6 +193,7 @@ function WorkspaceCanvas(props: Readonly<{
                     ? tabId === group.activeTabId
                     : presentedActiveTabs.has(`${group.id}\u0000${tabId}`);
                 const previous = previousMembers.current.get(tabId);
+                if (isActive) presentedOrder.current.set(tabId, ++presentationClock.current);
                 // A member keeps its identity while its facts stand, so another tab's write leaves its layer alone.
                 const member: WorkspaceRetainedMember = previous && previous.leafId === group.id && previous.isActive === isActive
                     && previous.target === tab.target && previous.navigation === navigation
@@ -201,7 +208,13 @@ function WorkspaceCanvas(props: Readonly<{
                 return [member];
             }));
         previousMembers.current = nextMembers;
-        return members;
+        for (const tabId of presentedOrder.current.keys()) if (!nextMembers.has(tabId)) presentedOrder.current.delete(tabId);
+        // A mounted Session layer keeps its transcript protected from retention eviction, so only the most
+        // recently presented hidden Session layers stay mounted (`retainedSessionLayers.ts`).
+        const unmounted = selectUnmountedHiddenSessionLayers(
+            members.filter(member => !member.isActive && member.target.kind === 'session').map(member => member.id),
+            presentedOrder.current, sessionLayerKeepCount.current ?? 0);
+        return unmounted.size === 0 ? members : members.filter(member => !unmounted.has(member.id));
     }, [presentation, presentedActiveTabs, props.catalog, props.presentation, workspace]);
     return <SplitCanvasHost
         entityDrop={scope ? {
