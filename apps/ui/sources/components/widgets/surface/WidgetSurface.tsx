@@ -207,7 +207,7 @@ function WidgetSurfaceBody(props: WidgetSurfaceProps): React.ReactElement {
     React.useLayoutEffect(() => {
         if (current && nativeBody) admitted.current = { scope: props.scope, instanceId: props.instance.id, body: nativeBody };
         else if (!builtin || !pending || !retainedBody) admitted.current = null;
-    }, [builtin, current, nativeBody, pending, props.instance.id, props.scope, retainedBody]);
+    });
     if (builtin && !current) {
         if (pending && retainedBody) return retainedBody;
         return <UnavailableInstalledWidget reasonKind="widget"
@@ -227,7 +227,7 @@ function WidgetSurfaceBody(props: WidgetSurfaceProps): React.ReactElement {
 }
 
 /** One measured body box for all renderers. Reflow is presentation and never persists a size. */
-const WidgetSurfaceMemo = React.memo(function WidgetSurfaceInner(props: WidgetSurfaceProps): React.ReactElement {
+export function WidgetSurface(props: WidgetSurfaceProps): React.ReactElement {
     const inherited = useWidgetPresentation();
     const descriptor = useWidgetInstanceDescriptor(props.scope, props.instance, props.descriptor);
     const [width, setWidth] = React.useState<number>();
@@ -264,8 +264,4 @@ const WidgetSurfaceMemo = React.memo(function WidgetSurfaceInner(props: WidgetSu
         </WidgetMachineNoticeBoundary>
     </View>;
     return inherited ? body : <WidgetPresentationProvider value={value}>{body}</WidgetPresentationProvider>;
-});
-
-export function WidgetSurface(props: WidgetSurfaceProps): React.ReactElement {
-    return <WidgetSurfaceMemo {...props} />;
 }
