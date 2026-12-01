@@ -22,6 +22,18 @@ afterEach(() => {
 });
 
 describe('transferFetch', () => {
+    it('reads the successful HTTP response sent as a byte array by the macOS postMessage fallback', async () => {
+        const frame = desktopHttpFrame({
+            status: 200, statusText: 'OK', url: 'https://example.test/v1/features',
+            headers: [['content-type', 'application/json']], streamed: false,
+        }, '{"ok":true}');
+        installDesktopHost(() => Array.from(new Uint8Array(frame)));
+
+        const response = await (await desktopFetch())('https://example.test/v1/features');
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ ok: true });
+    });
+
     it('performs a desktop request with one host invoke carrying status, headers and body', async () => {
         const host = installDesktopHost(({ command }) => {
             if (command !== 'desktop_http_fetch') throw new Error(`Unexpected desktop IPC: ${command}`);

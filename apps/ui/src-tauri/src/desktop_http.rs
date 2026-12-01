@@ -132,6 +132,12 @@ fn build_clients() -> Result<Clients, String> {
     Ok(Clients { follow: build(Policy::default())?, manual: build(Policy::none())? })
 }
 
+fn report_request_error(error: reqwest::Error) -> String {
+    let error = error.without_url();
+    log::warn!("Desktop HTTP request failed: {error:?}");
+    error.to_string()
+}
+
 // Forbidden request headers per https://fetch.spec.whatwg.org/#terminology-headers; the host
 // owns them, as the browser would.
 fn is_forbidden_header(name: &HeaderName) -> bool {
@@ -269,13 +275,13 @@ impl DesktopHttp {
         self.requests().insert(key.clone(), InFlight { _cancel: cancel, pending_body: None });
 
         let exchange = async {
-            let response = request.send().await.map_err(|error| error.to_string())?;
+            let response = request.send().await.map_err(report_request_error)?;
             let streamed = !body_is_inline(&method, response.status().as_u16(), response.content_length());
             let head = response_head(&response, streamed)?;
             if streamed {
                 return Ok(Fetched::Streamed(encode_frame(&head, &[])?, response));
             }
-            let body = response.bytes().await.map_err(|error| error.to_string())?;
+            let body = response.bytes().await.map_err(report_request_error)?;
             Ok::<_, String>(Fetched::Inline(encode_frame(&head, &body)?))
         };
         let outcome = tokio::select! {
@@ -315,7 +321,7 @@ impl DesktopHttp {
             return Err(format!("desktop_http_read_body: no streamed body for request {}", key.1));
         };
         let streamed = async {
-            while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+            while let Some(chunk) = response.chunk().await.map_err(report_request_error)? {
                 let mut message = Vec::with_capacity(chunk.len() + 1);
                 message.extend_from_slice(&chunk);
                 message.push(CHUNK_MORE);

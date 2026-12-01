@@ -73,6 +73,8 @@ function readFrameBytes(value: unknown): Uint8Array {
         return new Uint8Array(value as ArrayBuffer);
     }
     if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    // On macOS, the postMessage IPC fallback serializes raw host responses as a byte array.
+    if (Array.isArray(value)) return Uint8Array.from(value);
     throw new Error('desktop_http_fetch answered without a response frame');
 }
 
