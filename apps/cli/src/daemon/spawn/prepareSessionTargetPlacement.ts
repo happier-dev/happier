@@ -394,10 +394,9 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
         try { await input.target.exec(`if ${q(input.target.helperPath)} file-lock -n -x ${q(`${base}/.live`)} -- true 2>/dev/null; then rm -rf ${q(base)}; fi`, targetLifetime); }
         finally { activeSessionTargetKeys.delete(input.sessionKey); }
     });
-    await measureSessionLaunchPhase('guest_session_directory', correlation, async () => {
-        await run(sweepEndedSessionsCommand(sessions, input.target.helperPath));
-        await run(`umask 077; mkdir -p ${q(`${base}/agent-home`)}`);
-    });
+    // Keep the sweep's cd and early exit local to the subshell so mkdir still runs in the guest shell.
+    await measureSessionLaunchPhase('guest_session_directory', correlation, () =>
+        run(`( ${sweepEndedSessionsCommand(sessions, input.target.helperPath)} ) && { umask 077; mkdir -p ${q(`${base}/agent-home`)}; }`));
 
     const env: Record<string, string> = {};
     if (input.materializedRoot) {

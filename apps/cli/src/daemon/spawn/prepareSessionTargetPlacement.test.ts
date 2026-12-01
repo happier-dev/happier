@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { execFile as execFileCallback, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -542,22 +543,61 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
         await expect(readdirAsync(join(guest, '.happier', 'sessions', 'spawn-2'))).rejects.toMatchObject({ code: 'ENOENT' });
     }, 60_000);
 
-    it('sweeps leftovers of ended Sessions, never a directory a live Agent holds', async () => {
+    it('sets up private Session directories in one guest exec and sweeps only ended Sessions', async () => {
         const { guest, target } = await localGuest();
-        const { mkdir: mkdirAsync, readdir: readdirAsync } = await import('node:fs/promises');
-        const { spawn } = await import('node:child_process');
-        const sessions = join(guest, '.happier', 'sessions');
-        await mkdirAsync(join(sessions, 'crashed-1', 'agent-home'), { recursive: true });
-        await mkdirAsync(join(sessions, 'live-1', 'agent-home'), { recursive: true });
-        const holder = spawn(target.helperPath, ['file-lock', '-s', join(sessions, 'live-1', '.live'), '--', 'sleep', '30'], { stdio: 'ignore' });
+        const home = join(guest, "guest's home");
+        const sessions = join(home, '.happier', 'sessions');
+        const exec = vi.fn(target.exec);
+        const signal = new AbortController().signal;
+        const first = sessionEnd();
+        const second = sessionEnd();
+        const start = (sessionKey: string, onSessionEnd: typeof first.onSessionEnd) => deliverSessionTargetLaunch({
+            target: { ...target, home, platform: { ...target.platform, home }, exec }, sessionKey, onSessionEnd, signal,
+            agent: null, runnerEnvironment: {}, materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null,
+            workspace: { hostRoot: '/h', targetRoot: '/t' },
+        });
         try {
-            await expect.poll(async () => (await readdirAsync(join(sessions, 'live-1'))).includes('.live')).toBe(true);
-            await deliverSessionTargetLaunch({ target, sessionKey: 'spawn-3', onSessionEnd: () => undefined,
-                agent: null, runnerEnvironment: {}, materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null,
-                workspace: { hostRoot: '/h', targetRoot: '/t' } });
-            expect((await readdirAsync(sessions)).sort()).toEqual(['live-1', 'spawn-3']);
-        } finally { holder.kill('SIGKILL'); }
+            expect(existsSync(sessions)).toBe(false);
+            await start('active-1', first.onSessionEnd);
+            const firstSetupCalls = exec.mock.calls.length;
+            const activeHome = join(sessions, 'active-1', 'agent-home');
+            expect((await stat(activeHome)).mode & 0o777).toBe(0o700);
+            await writeFile(join(activeHome, 'kept'), 'active');
+            await mkdir(join(sessions, 'crashed-1', 'agent-home'), { recursive: true });
+            await mkdir(join(sessions, 'live-1', 'agent-home'), { recursive: true });
+            const holder = spawn(target.helperPath, ['file-lock', '-s', join(sessions, 'live-1', '.live'), '--',
+                'sh', '-c', 'printf "ready\\n"; read -r end'], { stdio: ['pipe', 'pipe', 'ignore'] });
+            const closed = once(holder, 'close');
+            try {
+                await Promise.race([once(holder.stdout, 'data'), closed.then(() => { throw new Error('Lock holder exited before ready'); })]);
+                await start('spawn-3', second.onSessionEnd);
+                expect((await readdir(sessions)).sort()).toEqual(['active-1', 'live-1', 'spawn-3']);
+                await expect(readFile(join(activeHome, 'kept'), 'utf8')).resolves.toBe('active');
+                expect((await stat(join(sessions, 'spawn-3', 'agent-home'))).mode & 0o777).toBe(0o700);
+                expect(exec.mock.calls.every(([, operationSignal]) => operationSignal === signal)).toBe(true);
+                expect([firstSetupCalls, exec.mock.calls.length - firstSetupCalls]).toEqual([1, 1]);
+            } finally {
+                holder.stdin.end();
+                await closed;
+            }
+        } finally {
+            await second.end();
+            await first.end();
+        }
     }, 60_000);
+
+    it('refuses launch when the private Session directory cannot be created', async () => {
+        const { guest, target } = await localGuest();
+        const base = join(guest, '.happier', 'sessions', 'blocked-mkdir');
+        await mkdir(base, { recursive: true });
+        await writeFile(join(base, 'agent-home'), 'file blocks mkdir');
+        const ended = sessionEnd();
+        try {
+            await expect(deliverSessionTargetLaunch({ target, sessionKey: 'blocked-mkdir', onSessionEnd: ended.onSessionEnd,
+                agent: null, runnerEnvironment: {}, materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null,
+                workspace: { hostRoot: '/h', targetRoot: '/t' } })).rejects.toMatchObject({ code: 'provider_unavailable' });
+        } finally { await ended.end(); }
+    });
 
     it('a runner crash keeps the Session\'s delivered home while its Agent still holds it (adoption); a later placement sweeps it once released', async () => {
         const { guest, target } = await localGuest();
