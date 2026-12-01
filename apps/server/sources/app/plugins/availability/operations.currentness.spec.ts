@@ -134,7 +134,7 @@ vi.mock("@/storage/db", () => ({
                 }
                 const account = await boundary.transactionSnapshot.account.findUnique();
                 const intent = await boundary.transactionSnapshot.accountPluginIntent.findUnique();
-                return [{ availabilityCursor: account.seq, ...intent,
+                return [{ availabilityCursor: account.seq, ...intent, projectScopeText: null,
                     writableCollectionsText: JSON.stringify(intent.writableCollections), releaseLessDeclarationText: null }];
             },
         })),
