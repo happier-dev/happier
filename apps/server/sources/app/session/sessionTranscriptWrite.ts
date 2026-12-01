@@ -314,6 +314,38 @@ function assertValidSessionTranscriptUsageTiming(usageTiming: UsageTimingBoundsV
     }
 }
 
+async function applyHostedTranscriptAttentionInTx(
+    tx: Tx,
+    session: Readonly<{ tag: string; accountId: string; seq: number }>,
+    message: Pick<SessionTranscriptMessageWriteParams, 'sessionId' | 'content' | 'localId' | 'attentionImpact' | 'activelyFollowingAccountIds'>,
+    createdAt: Date,
+): Promise<void> {
+    const voiceHistory = session.tag === VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG;
+    const impact = resolveMessageAttentionImpact({
+        content: message.content,
+        localId: message.localId,
+        explicitAttentionImpact: message.attentionImpact,
+    });
+    if (voiceHistory || !impact.affectsUnread) {
+        await advanceCaughtUpViewerReadCursorsInTx(tx, {
+            sessionId: message.sessionId,
+            // Voice history is the existing system-Session exception: it never creates unread.
+            previousVisibleSeq: voiceHistory ? 0 : session.seq - 1,
+            nextVisibleSeq: session.seq,
+            ownerAccountId: session.accountId,
+            activelyFollowingAccountIds: message.activelyFollowingAccountIds,
+        });
+    } else {
+        await stampViewerUnreadEntryInTx(tx, {
+            sessionId: message.sessionId,
+            visibleSessionSeq: session.seq,
+            at: createdAt,
+            ownerAccountId: session.accountId,
+            activelyFollowingAccountIds: message.activelyFollowingAccountIds,
+        });
+    }
+}
+
 /**
  * Canonical transaction-local transcript insert.
  *
@@ -370,25 +402,7 @@ export async function writeSessionTranscriptMessageInTx(
     }).then(row => decodeStoredSessionMessage(row));
 
     if (params.writeAuthority === "hosted") {
-        const voiceHistory = next.tag === VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG;
-        const impact = resolveMessageAttentionImpact({
-            content: params.content,
-            localId: params.localId,
-            explicitAttentionImpact: params.attentionImpact,
-        });
-        if (voiceHistory || !impact.affectsUnread) {
-            await advanceCaughtUpViewerReadCursorsInTx(tx, {
-                sessionId: params.sessionId,
-                // Voice history is the existing system-Session exception: it never creates unread.
-                previousVisibleSeq: voiceHistory ? 0 : next.seq - 1,
-                nextVisibleSeq: next.seq,
-                ownerAccountId: next.accountId,
-                activelyFollowingAccountIds: params.activelyFollowingAccountIds,
-            });
-        } else {
-            await stampViewerUnreadEntryInTx(tx, { sessionId: params.sessionId, visibleSessionSeq: next.seq, at: createdAt,
-                ownerAccountId: next.accountId, activelyFollowingAccountIds: params.activelyFollowingAccountIds });
-        }
+        await applyHostedTranscriptAttentionInTx(tx, next, params, createdAt);
     }
 
     notifySessionTranscriptMessageInsertAfterCommit(tx, message);
@@ -434,8 +448,8 @@ function historicalItemMatchesStoredMessage(
 
 /**
  * Canonical stable-history batch core. The caller declares the storage authority
- * it already owns; this batch has no publication, attention, Pending, ready, or
- * hosted-turn behavior of its own.
+ * it already owns. The hosted authority applies ordinary transcript attention
+ * in sequence order. Publication, Pending and hosted-turn effects belong to callers.
  */
 export async function writeHistoricalSessionMessageBatchInTx(
     tx: Tx,
@@ -539,7 +553,7 @@ export async function writeHistoricalSessionMessageBatchInTx(
 
     const messages = [];
     const insertedMessages = [];
-    const externalInserts: typeof orderedItems = [];
+    const inserts: typeof orderedItems = [];
     let didWrite = false;
     for (const candidate of orderedItems) {
         const { item } = candidate;
@@ -561,47 +575,23 @@ export async function writeHistoricalSessionMessageBatchInTx(
                 surfaceItemReference: updated.surfaceItemReference });
             continue;
         }
-        if (writeAuthority === "historical_import") {
-            externalInserts.push(candidate);
-            continue;
-        }
-        // Hosted writes retain their per-message attention semantics.
-        const persisted = await writeSessionTranscriptMessageInTx(tx, {
-            sessionId: params.sessionId,
-            writeAuthority,
-            sessionEncryptionMode,
-            storagePolicy: params.storagePolicy,
-            content: item.content,
-            toolOutputPart: item.toolOutputPart,
-            usageTimingV1: item.usageTimingV1,
-            localId: item.localId,
-            ...(item.surfaceItemReference ? { surfaceItemReference: item.surfaceItemReference } : {}),
-            sidechainId: item.sidechainId,
-            messageRole: item.messageRole,
-            ...(item.sourceCreatedAt ? { sourceCreatedAt: item.sourceCreatedAt } : {}),
-            ...(item.sourceUpdatedAt ? { sourceUpdatedAt: item.sourceUpdatedAt } : {}),
-            ...(item.transcriptObservationProvenance
-                ? { transcriptObservationProvenance: item.transcriptObservationProvenance }
-                : {}),
-        });
-        if (!persisted.ok) return persisted;
-        didWrite = true;
-        insertedMessages.push(persisted.message);
+        inserts.push(candidate);
     }
 
-    if (externalInserts.length > 0) {
+    if (inserts.length > 0) {
         const allocation = await allocateSessionTranscriptSequenceInTx(tx, {
             sessionId: params.sessionId,
             writeAuthority,
-            count: externalInserts.length,
-            select: { seq: true },
+            count: inserts.length,
+            select: { seq: true, tag: true, accountId: true },
         });
         if (!allocation.ok) return allocation;
-        const firstSeq = allocation.session.seq - externalInserts.length + 1;
+        const firstSeq = allocation.session.seq - inserts.length + 1;
         const data: Prisma.SessionMessageCreateManyInput[] = [];
-        for (const [index, { item, toolOutputBytes }] of externalInserts.entries()) {
+        for (const [index, { item, toolOutputBytes }] of inserts.entries()) {
             assertValidSessionTranscriptUsageTiming(item.usageTimingV1);
             const surfaceItemReference = await admitSessionTranscriptSurfaceItemReferenceInTx(tx, {
+                accountId: allocation.session.accountId,
                 sessionId: params.sessionId,
                 sessionEncryptionMode,
                 surfaceItemReference: item.surfaceItemReference,
@@ -609,7 +599,7 @@ export async function writeHistoricalSessionMessageBatchInTx(
             const row = prepareSessionTranscriptMessageInsertData({ ...item, sessionId: params.sessionId }, {
                 seq: firstSeq + index, createdAt: new Date(), toolOutputBytes, surfaceItemReference, authorAccountId: null,
             });
-            // Keep the insert shape stable for mixed nullable fields in the same socket batch.
+            // Keep the insert shape stable for mixed nullable fields in the same batch.
             data.push({
                 ...row,
                 toolOutputBytes: row.toolOutputBytes ?? null,
@@ -624,6 +614,11 @@ export async function writeHistoricalSessionMessageBatchInTx(
             orderBy: { seq: "asc" },
             select: SESSION_TRANSCRIPT_WRITE_SELECT,
         }).then(decodeStoredSessionMessages);
+        if (writeAuthority === "hosted") {
+            for (const message of inserted) {
+                await applyHostedTranscriptAttentionInTx(tx, { ...allocation.session, seq: message.seq }, message, message.createdAt);
+            }
+        }
         notifySessionTranscriptMessageBatchInsertAfterCommit(tx, inserted);
         insertedMessages.push(...inserted);
         didWrite = true;

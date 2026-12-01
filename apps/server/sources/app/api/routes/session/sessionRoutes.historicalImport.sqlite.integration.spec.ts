@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { sessionRoutes } from "./sessionRoutes";
 import { deriveSessionSystemRecordAddressKeys } from '@/app/session/systemRecords/sessionSystemRecordAddressKeys';
@@ -69,6 +70,49 @@ describe("session historical transcript import route (SQLite integration)", () =
         });
         return { account, session };
     }
+
+    it('imports a hosted batch with one message insert request and no duplicate writes on replay', async () => {
+        const { account, session } = await createFixture();
+        await db.accountSessionReadState.create({ data: {
+            accountId: account.id, sessionId: session.id, lastViewedSessionSeq: 0,
+        } });
+        const items = Array.from({ length: 8 }, (_, index) => ({
+            localId: `hosted-import:${index}`,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: `Imported ${index}` } } },
+        }));
+        const inserts: string[] = [];
+        const stopObserving = observeSqliteRequests({ before: ({ model, action }) => {
+            if (model === 'SessionMessage' && (action === 'createOne' || action === 'createMany')) inserts.push(action);
+        } });
+        try {
+            await withAuthenticatedTestApp((app) => sessionRoutes(app), async (app) => {
+                const post = () => app.inject({
+                    method: 'POST',
+                    url: `/v2/sessions/${session.id}/transcript/import`,
+                    headers: { 'content-type': 'application/json', 'x-test-user-id': account.id },
+                    payload: { items },
+                });
+                const first = await post();
+                expect(first.statusCode).toBe(200);
+                expect(first.json()).toEqual({ imported: 8, cursor: 8 });
+                expect(inserts).toEqual(['createMany']);
+                const replay = await post();
+                expect(replay.statusCode).toBe(200);
+                expect(replay.json()).toEqual(first.json());
+                expect(inserts).toEqual(['createMany']);
+            });
+        } finally {
+            stopObserving();
+        }
+        const rows = await db.sessionMessage.findMany({
+            where: { sessionId: session.id }, select: { localId: true, seq: true, createdAt: true }, orderBy: { seq: 'asc' },
+        });
+        expect(rows.map(({ localId, seq }) => ({ localId, seq })))
+            .toEqual(items.map(({ localId }, index) => ({ localId, seq: index + 1 })));
+        expect(await db.accountSessionReadState.findFirstOrThrow({
+            where: { accountId: account.id, sessionId: session.id }, select: { lastViewedSessionSeq: true, unreadSince: true },
+        })).toEqual({ lastViewedSessionSeq: 0, unreadSince: rows[0].createdAt });
+    });
 
     it('binds every fork acknowledgement in one unchanged native row only to current child records', async () => {
         const { account, session } = await createFixture({ encryptionMode: 'e2ee' });
