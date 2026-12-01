@@ -27,6 +27,7 @@ import { emitSourceReloadRefusal, formatSourceReloadRefusal, recordSourceReloadR
 import { preflightSourceRuntimeMigrations } from './preflightSourceRuntimeMigrations.mjs';
 import { resolveRevisionDependencyRoot } from '../../build/source_revision_install.mjs';
 import { recordSourceSelectionRollback } from '../shared/source_selection_rollback.mjs';
+import { admitPathPluginRevisions } from './pathPluginRevisionAdmission.mjs';
 import { emitSourceRuntimeSourceTimes, formatSourceRuntimeSourceTimes } from '../shared/source_bundle_record.mjs';
 import { redactFailureDiagnostic } from '../../utils/proc/proc.mjs';
 
@@ -79,7 +80,7 @@ async function readReloadGreen({ request, repoDir, env }) {
 /** Called by the existing restart owner before any incumbent retirement. */
 export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repoDir, args, env,
   activation = Promise.resolve(true), onPrepared = async () => {}, onHost = false, onPhase, sourceStartRequestId,
-  requestBaseArchive }) {
+  requestBaseArchive }, { readInstalledPathPlugins } = {}) {
   const started = performance.now();
   const request = resolveSourceRuntimeReloadArguments({ args });
   const { flags, kv, sourceCapturedAfter } = request;
@@ -232,6 +233,9 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
       finishPhase('component-preparation');
       if (server) components.server = server;
       if (daemon) components.daemon = daemon;
+      const pathPlugins = daemon ? await admitPathPluginRevisions({ repoDir, stackBaseDir, env,
+        cut: daemon.sourceCapture?.revision ?? null, signal: pending.signal }, readInstalledPathPlugins)
+        : remote?.pathPlugins ?? [];
       // Later revisions reuse only bases a preparation built (after a failed ancestor, the requested revision).
       if (treeRevision) await recordSourceTreeBases({ treesRoot: sourceRevisionTreesRoot(stackBaseDir),
         bases: [...Object.values(remote?.sourceCaptures ?? {}), server?.sourceCapture, daemon?.sourceCapture].map(capture => capture?.base) });
@@ -273,7 +277,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
       const sourceTimes = { ...remote?.sourceTimes, ...Object.fromEntries(Object.entries(sourceCaptures)
         .map(([component, capture]) => [component, capture?.capturedAt ?? null])) };
       await pending.setPhase({ phase: 'prepared' });
-      await onPrepared({ ui, sourceTimes, sourceCaptures });
+      await onPrepared({ ui, sourceTimes, sourceCaptures, pathPlugins });
       const selected = await activation;
       finishPhase('activation-wait');
       if (!selected) throw new Error('[reload] preparation cancelled before selection; incumbent retained');
@@ -286,7 +290,8 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
       finishPhase('selection');
       // Successful selection is already authoritative. A diagnostic write must
       // not mislabel a validated graph as a failed preparation afterwards.
-      await writeJsonAtomic(statusPath, { status: 'ready', logPath, sourceTimes, sourceCaptures }).catch(error => console.error('[reload] diagnostic publication failed:', error));
+      await writeJsonAtomic(statusPath, { status: 'ready', logPath, sourceTimes, sourceCaptures,
+        ...(pathPlugins.length ? { pathPlugins } : {}) }).catch(error => console.error('[reload] diagnostic publication failed:', error));
       await log(`[reload] PREPARED${Object.keys(sourceTimes).length ? ` ${formatSourceRuntimeSourceTimes(sourceTimes, sourceCaptures)}` : ''}; replacement smoke passed; incumbent may now be retired by the restart owner; runtime readiness is still pending`)
         .catch(error => console.error('[reload] log publication failed:', error));
       return { ui, remote: Boolean(remote), remoteDaemon: Boolean(placement?.daemonTarget) };
@@ -334,8 +339,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '-
   try {
     await prepareSourceRuntimeReload({ ...request, env: process.env, onHost: true, activation, requestBaseArchive,
       onPhase: emitSourcePreparationPhase,
-      onPrepared: ({ sourceTimes, sourceCaptures }) => {
-        emitSourceRuntimeSourceTimes(sourceTimes, sourceCaptures);
+      onPrepared: ({ sourceTimes, sourceCaptures, pathPlugins }) => {
+        emitSourceRuntimeSourceTimes(sourceTimes, sourceCaptures, pathPlugins);
         process.stdout.write('HSTACK_SOURCE_RELOAD_PREPARED\n');
       } });
   } catch (error) {

@@ -91,7 +91,9 @@ export function projectStackReloadVerification({ info, beforeManagedCli, start, 
     server: runtime.sourceRuntimeIdentities?.server?.sourceTime ?? null,
     daemon: runtime.sourceRuntimeIdentities?.daemon?.sourceTime ?? null,
   } } : {};
-  return { status: 'READY', ...baseline, ...participants, ...sourceTimes, ...(Object.keys(validity).length ? { validity } : {}), identities: runtime.sourceRuntimeIdentities ?? {
+  return { status: 'READY', ...baseline, ...participants, ...sourceTimes,
+    ...(reload?.fresh && reload.pathPlugins?.length ? { pathPlugins: reload.pathPlugins } : {}),
+    ...(Object.keys(validity).length ? { validity } : {}), identities: runtime.sourceRuntimeIdentities ?? {
     snapshot: { selected: runtime.selectedSnapshotId, loaded: runtime.loadedSnapshotId },
   }, managedCli: afterManagedCli, agent, render: info.urls?.uiUrl ? render : { status: 'disabled' } };
 }

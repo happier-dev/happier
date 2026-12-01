@@ -1,7 +1,7 @@
 import './utils/env/env.mjs';
 import { reportStackCommandFailure } from './stack/command_failure.mjs';
 import { emitSourceReloadRefusal, formatSourceReloadRefusal } from './runtime/shared/source_reload_refusal.mjs';
-import { formatSourceRuntimeSourceTimes } from './runtime/shared/source_bundle_record.mjs';
+import { formatSourceRuntimePathPlugins, formatSourceRuntimeSourceTimes } from './runtime/shared/source_bundle_record.mjs';
 import { chmod, copyFile, mkdir, readFile, readdir, rename } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
@@ -1868,7 +1868,7 @@ async function cmdInfo({ rootDir, argv }) {
   }
   if (out.runtime?.sourceReload) {
     const reload = out.runtime.sourceReload;
-    if (reload.status) console.log(`- source reload: ${reload.status}${reload.sourceTimes ? ` ${formatSourceRuntimeSourceTimes(reload.sourceTimes)}` : ''}${formatSourceReloadRefusal(reload)}${reload.message ? `\n${reload.message}` : ''}`);
+    if (reload.status) console.log(`- source reload: ${reload.status}${reload.sourceTimes ? ` ${formatSourceRuntimeSourceTimes(reload.sourceTimes, reload.sourceCaptures)}` : ''}${formatSourceRuntimePathPlugins(reload.pathPlugins)}${formatSourceReloadRefusal(reload)}${reload.message ? `\n${reload.message}` : ''}`);
     if (reload.logPath) console.log(`- reload log: ${reload.logPath}`);
   }
   const loadedSourceTimes = Object.fromEntries(Object.entries(out.runtime?.sourceRuntimeIdentities ?? {})

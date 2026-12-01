@@ -1880,6 +1880,8 @@ test(`remote source preparation carries ${reportsTimes ? 'separate source times'
   const times = { server: '2026-10-29T12:01:00.000Z', daemon: '2026-10-29T12:03:00.000Z', ui: '2026-10-29T12:02:00.000Z' };
   const captures = Object.fromEntries(Object.entries(times).map(([component, capturedAt], index) =>
     [component, { inputIdentity: String(index + 1).repeat(64), capturedAt }]));
+  const pathPlugins = [{ identity: 'qa-recipient', pluginId: 'happier.telemetry', revision: 'd'.repeat(40), cut: 'c'.repeat(40), pinned: true }];
+  env.HAPPIER_STACK_PATH_PLUGIN_PINS = `${pathPlugins[0].pluginId}=${pathPlugins[0].revision}`;
   const syncReady = { code: 0, out: JSON.stringify(targets.flatMap(target => JSON.parse(readySyncResult(target).out))) };
   const diagnostics = [];
   const requestStartedAt = Date.parse('2026-10-29T12:00:00.000Z');
@@ -1905,9 +1907,11 @@ test(`remote source preparation carries ${reportsTimes ? 'separate source times'
         resolveRemoteStackStatePaths(target, { stackName: 'agent-qa', runtimeMode: 'source-snapshot' }).stackStorageDir);
       assert.ok(input.args.at(-1).includes(`--source-after=${new Date(requestStartedAt).toISOString()}`),
         `${component} host must receive the same controller capture boundary`);
+      assert.equal(input.args.at(-1).includes(env.HAPPIER_STACK_PATH_PLUGIN_PINS), component === 'daemon');
       const sourceTimes = component === 'server' ? { server: times.server, ui: times.ui } : { daemon: times.daemon };
       const sourceCaptures = Object.fromEntries(Object.keys(sourceTimes).map(component => [component, captures[component]]));
-      const lines = reportsTimes ? [`HSTACK_SOURCE_RELOAD_SOURCE_TIMES=${JSON.stringify({ ...sourceTimes, sourceCaptures })}`, 'HSTACK_SOURCE_RELOAD_PREPARED']
+      const lines = reportsTimes ? [`HSTACK_SOURCE_RELOAD_SOURCE_TIMES=${JSON.stringify({ ...sourceTimes, sourceCaptures,
+        ...(component === 'daemon' ? { pathPlugins } : {}) })}`, 'HSTACK_SOURCE_RELOAD_PREPARED']
         : ['HSTACK_SOURCE_RELOAD_PREPARED'];
       return spawnProc(input.label, process.execPath, ['-e',
         `console.error('[source-bundle] phase=esbuild component=${component} elapsedMs=12');
@@ -1919,6 +1923,7 @@ test(`remote source preparation carries ${reportsTimes ? 'separate source times'
   try {
     assert.deepEqual(prepared.sourceTimes, reportsTimes ? times : { server: null, daemon: null });
     assert.deepEqual(prepared.sourceCaptures, reportsTimes ? captures : {});
+    assert.deepEqual(prepared.pathPlugins, reportsTimes ? pathPlugins : []);
     for (const target of targets) {
       assert.ok(diagnostics.includes(`[reload:${target.name}] [source-bundle] phase=esbuild component=${target.name} elapsedMs=12`));
       assert.ok(diagnostics.includes(`[reload:${target.name}] [source-author] phase=package package=fixture-author elapsedMs=4`));

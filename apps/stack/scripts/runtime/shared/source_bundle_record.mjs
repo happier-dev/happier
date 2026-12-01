@@ -132,6 +132,19 @@ export function parseSourceRuntimeSourceCapturesLine(line) {
   catch { return null; }
 }
 
+export function parseSourceRuntimePathPluginsLine(line) {
+  if (!line.startsWith(SOURCE_TIMES_MARKER)) return [];
+  try {
+    const { pathPlugins } = JSON.parse(line.slice(SOURCE_TIMES_MARKER.length));
+    return Array.isArray(pathPlugins) ? pathPlugins : [];
+  }
+  catch { return []; }
+}
+
+export function formatSourceRuntimePathPlugins(pathPlugins = []) {
+  return pathPlugins.length ? ` pathPlugins=${JSON.stringify(pathPlugins)}` : '';
+}
+
 function normalizeSourceCaptures(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   return Object.fromEntries(['server', 'daemon', 'ui'].flatMap(component => {
@@ -140,7 +153,7 @@ function normalizeSourceCaptures(value) {
   }));
 }
 
-export function emitSourceRuntimeSourceTimes(sourceTimes, sourceCaptures = {}) {
+export function emitSourceRuntimeSourceTimes(sourceTimes, sourceCaptures = {}, pathPlugins = []) {
   process.stdout.write(`${SOURCE_TIMES_MARKER}${JSON.stringify({ ...normalizeSourceTimes(sourceTimes),
-    sourceCaptures: normalizeSourceCaptures(sourceCaptures) })}\n`);
+    sourceCaptures: normalizeSourceCaptures(sourceCaptures), ...(pathPlugins.length ? { pathPlugins } : {}) })}\n`);
 }
