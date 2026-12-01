@@ -4,6 +4,7 @@ import test from 'node:test';
 
 import YAML from 'yaml';
 
+import { validateReleaseDispatch } from '../pipeline/release/validate-release-dispatch.mjs';
 import { withoutV03GateSkip } from './testsWorkflowTestkit.mjs';
 
 const root = new URL('../../', import.meta.url);
@@ -97,12 +98,15 @@ test('push runs keep their complete verdict; only superseded pull request runs s
   // Every exact-SHA push verdict consumer names its branch: nightly through
   // --source-branch, release source validation through the dispatch's sourceRef.
   const nightly = await readWorkflow('.github/workflows/nightly-dev.yml');
-  const dispatch = await readWorkflow('scripts/pipeline/release/validate-release-dispatch.mjs');
+  const releaseBranches = [
+    { environment: 'preview', confirm: 'release dev to preview' },
+    { environment: 'production', confirm: 'release preview to main' },
+  ].map((intent) => validateReleaseDispatch({ ...intent, dryRun: true, releaseNotesId: 'contract-test' }).sourceRef);
   const consumed = new Set([
     ...[...nightly.matchAll(/--source-branch (\w[\w.-]*)/gu)].map((match) => match[1]),
-    ...[...dispatch.matchAll(/sourceRef = '([^']+)'/gu)].map((match) => match[1]),
+    ...releaseBranches,
   ]);
-  assert.deepEqual([...consumed].sort(), ['dev', 'preview']);
+  assert.deepEqual([...consumed].sort(), ['dev', 'preview', 'v0.3']);
   for (const branch of consumed) {
     assert.equal(cancels('push', branch), false, `a later ${branch} push must not discard the consumed exact-SHA verdict`);
   }

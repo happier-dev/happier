@@ -18,14 +18,15 @@ async function loadFile(rel) {
   return readFile(join(repoRoot, rel), 'utf8');
 }
 
+const evaluate = (value, inputs) => typeof value === 'string' && value.startsWith('${{')
+  ? Function('inputs', 'format', `return ${value.slice(3, -2)}`)(inputs, (pattern, name) => pattern.replace('{0}', name)) : value;
+
 test('selective desktop recovery composes current workflow inputs with canonical channel status admission', async () => {
   const desktop = parse(await readFile(workflowPath, 'utf8'));
   const reusable = parse(await loadFile('.github/workflows/resolve-release-resume.yml'));
   const channelWorkflow = parse(await loadFile('.github/workflows/release-channel.yml'));
   const releaseWorkflow = parse(await loadFile('.github/workflows/release.yml'));
   const nightly = parse(await loadFile('.github/workflows/nightly-dev.yml'));
-  const evaluate = (value, inputs) => typeof value === 'string' && value.startsWith('${{')
-    ? Function('inputs', 'format', `return ${value.slice(3, -2)}`)(inputs, (pattern, name) => pattern.replace('{0}', name)) : value;
   const resolveExpected = (caller, callerInputs) => {
     const inputs = Object.fromEntries(Object.entries(reusable.on.workflow_call.inputs).map(([name, input]) => [name, input.default]));
     Object.assign(inputs, Object.fromEntries(Object.entries(caller.with)
@@ -178,7 +179,13 @@ test('Tauri workflow passes expression data through env instead of interpolating
   assert.equal(parsed.jobs.resolve_source.permissions?.contents, 'read');
   const sourceCheckout = parsed.jobs.resolve_source.steps.find((step) => step.uses === 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262');
   assert.equal(sourceCheckout.with?.['persist-credentials'], false);
-  assert.equal(resolveStep.env.SOURCE_REF, '${{ inputs.source_ref }}');
+  const sourceRef = resolveStep.env.SOURCE_REF;
+  const { source_ref: defaultSourceRef, environment: { options: environments } } = parsed.on.workflow_dispatch.inputs;
+  assert.equal(evaluate(sourceRef, { source_ref: 'candidate', environment: 'alpha' }), 'candidate');
+  assert.equal(evaluate(sourceRef, { source_ref: defaultSourceRef.default, environment: 'alpha' }), 'v0.3');
+  for (const environment of environments.filter((option) => option !== 'alpha')) {
+    assert.equal(evaluate(sourceRef, { source_ref: defaultSourceRef.default, environment }), 'dev', environment);
+  }
   assert.equal(resolveStep.env.RELEASE_ENVIRONMENT, '${{ inputs.environment }}');
   assert.match(resolveStep.run, /printf '%s=%s\\n'/, 'validated workflow outputs should be written with printf');
   assert.doesNotMatch(resolveStep.run, /echo .*GITHUB_OUTPUT/);
