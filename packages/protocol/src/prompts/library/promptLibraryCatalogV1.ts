@@ -8,7 +8,7 @@ import type { ArtifactFolderActionPortV1 } from './promptFolderActionsV1.js';
 import type { RegistrySourcesMutationV1, RegistrySourcesMutationResultV1 } from '../../registries/registrySourcesMutationV1.js';
 import { readStackSkillIdsV1, convertStackSkillEntriesV1, migrateStackSkillRulesV1, unconsumedStackSkillEntriesV1 } from './skills/convertStackSkillEntriesV1.js';
 import { isPromptStackSystemAppendPlacementV1 } from './promptPlacementV1.js';
-import { PromptLibraryCatalogKeyV1Schema, StoredPromptLibraryRecordV1Schema, openPromptLibraryContentV1,
+import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRecordV1Schema, StoredPromptLibraryRecordV1Schema, openPromptLibraryContentV1,
   type PromptLibraryCatalogKeyV1, type PromptLibraryRecordV1, type PromptLibraryRowsListResponseV1Schema,
   type PromptLibraryRowMutationResponseV1Schema, type PromptLibraryRowsInitializationResponseV1 } from './promptLibraryRowsV1.js';
 
@@ -131,15 +131,25 @@ export async function loadPromptLibraryCatalogV1(input: PromptLibraryLoadInputV1
     attempted.push(key);
     records.push(retained.record);
   }
+  let receipt: PromptLibraryRowsInitializationResponseV1 | null = null;
   if (records.length) {
-    let receipt: PromptLibraryRowsInitializationResponseV1 | null = null;
     try { receipt = await transfer.initializeRecords({ records, sourceSettingsVersion: source.version }); }
     catch { for (const key of attempted) failures.set(key, input.signal?.aborted ? 'cancelled' : 'unreachable'); }
     if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
     if (receipt?.status === 'settings-conflict') for (const key of attempted) failures.set(key, 'source-version-conflict');
   }
-  if (attempted.length) {
-    // A receipt is not readable authority. Admit the actual resulting census, including concurrent winners.
+  let confirmedWrites: PromptLibraryCatalogRowV1[] | undefined;
+  if (input.transferKeys !== undefined && receipt?.status === 'updated' && receipt.rows.length === records.length) {
+    const revisions = new Map(receipt.rows.map(row => [row.key, row.revision]));
+    if (records.every(record => revisions.has(record.key))) {
+      // The exact-row CAS commits these same sealed records and returns their revisions.
+      confirmedWrites = records.map(record => ({ record: PromptLibraryRecordV1Schema.parse(record), revision: revisions.get(record.key)! }));
+    }
+  }
+  if (confirmedWrites) {
+    catalog = { ...catalog, rows: [...catalog.rows, ...confirmedWrites] };
+  } else if (attempted.length) {
+    // A census or an uncertain write still needs the actual rows, including concurrent winners.
     catalog = await readCatalog(input);
     if (catalog.status !== 'ready' && catalog.status !== 'partial') return catalog;
     const confirmed = new Set([...catalog.rows.map(row => row.record.key), ...catalog.tombstones.map(row => row.key),

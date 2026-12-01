@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { digest } from '@/platform/digest';
-import { createRegistryHostV1, listRegistrySourcesV1, RegistryFetchErrorV1,
+import { createAppCatalogIndexReadsV1, createRegistryHostV1, listRegistrySourcesV1, RegistryFetchErrorV1,
     RegistryFetchResponseV1Schema, REGISTRY_ACTION_INPUT_SCHEMAS_V1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_FORMAT_ADAPTERS_V1,
     type RegistrySourceDescriptorV1, type RegistryFetchRequestV1, type RegistryActionIdV1,
     type RegistryFormatAdapterV1, type RegistryListPageV1,
@@ -95,6 +95,7 @@ type RegistryActionInput = ReturnType<(typeof REGISTRY_ACTION_INPUT_SCHEMAS_V1)[
 type RegistryActionOutput = ReturnType<(typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1)[RegistryActionIdV1]['parse']>;
 type RegistrySessionMemo = { values: Map<string, { revision: string; value: RegistryActionOutput }>;
     refreshReads: Set<string>; rateLimitedUntil: Map<string, number>;
+    appCatalogIndexes: ReturnType<typeof createAppCatalogIndexReadsV1>;
     credentials: LazyActionAccountContext['credentials']; endpointUrl: string };
 const sessionMemos = new Map<string, RegistrySessionMemo>();
 let currentScope: string | null = null;
@@ -105,6 +106,7 @@ function memoFor(account: Pick<LazyActionAccountContext, 'serverId' | 'accountId
     let memo = sessionMemos.get(key);
     if (!memo || !areCredentialsEqual(memo.credentials, account.credentials) || memo.endpointUrl !== account.endpointUrl) {
         memo = { values: new Map(), refreshReads: new Set(), rateLimitedUntil: new Map(),
+            appCatalogIndexes: createAppCatalogIndexReadsV1(),
             credentials: account.credentials, endpointUrl: account.endpointUrl };
         sessionMemos.set(key, memo);
     }
@@ -173,6 +175,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
     };
     const host = createRegistryHostV1({ host: Platform.OS === 'web' ? 'web' : 'native', signal: context.signal,
         sha256Bytes: bytes => digest('SHA-256', bytes),
+        withAppCatalog: memo.appCatalogIndexes,
         http: createUiRegistryHttpV1(runtimeFetch, context.signal, Date.now, memo.rateLimitedUntil), readSources,
         readThemeUpdateItems: async () => {
             const { sync } = await import('@/sync/sync');

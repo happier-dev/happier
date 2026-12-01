@@ -17,8 +17,8 @@ export type RegistryFetchContextV1 = Readonly<{ http: RegistryHttpV1; signal?: A
   sha256Bytes?: (bytes: Uint8Array) => Promise<Uint8Array>;
   /** Already resolved by the source owner; normalization consumes authored probes before admission. */
   appTemplateHints?: RegistryAppTemplateHintsV1;
-  /** Node owner retains immutable catalog resources across finite reads; mutable currentness stays with the adapter. */
-  withAppCatalog?: <T>(input: Readonly<{ source: RegistrySourceV1; commit: string; current: boolean; http: RegistryHttpV1 }>,
+  /** Host owner retains immutable catalog resources across finite reads; mutable currentness stays with the adapter. */
+  withAppCatalog?: <T>(input: Readonly<{ source: RegistrySourceV1; commit: string; current: boolean; indexUrl: string; http: RegistryHttpV1 }>,
     consume: (http: RegistryHttpV1) => Promise<T>) => Promise<T>;
   /** Host-owned filesystem transport, admitted against the current installed plugin occurrence. */
   packageContent?: Readonly<{ read(source: RegistryPackagedSourceDescriptorV1): Promise<Readonly<{ text: string; fetchedAt: number }>> }>;

@@ -33,16 +33,38 @@ export async function resolveAppCatalogLocationV1(ctx: RegistryFetchContextV1, s
     repo: undefined, commit: undefined, api: undefined };
 }
 export type AppCatalogLocationV1 = Awaited<ReturnType<typeof resolveAppCatalogLocationV1>>;
+function appCatalogIndexUrlV1(location: AppCatalogLocationV1): string {
+  return new URL(location.indexPath, location.base).toString();
+}
+
+/** Direct hosts retain one successful public index per source. HEAD is resolved
+ * before entering this read scope, including on an unversioned selection. */
+export function createAppCatalogIndexReadsV1(): NonNullable<RegistryFetchContextV1['withAppCatalog']> {
+  const indexes = new Map<string, { url: string; result: Extract<RegistryHttpResultV1<unknown>, { ok: true }> }>();
+  return async ({ source, commit, current, indexUrl, http }, consume) => {
+    if (source.token || !/^[a-f0-9]{40}$/i.test(commit)) return consume(http);
+    return consume({ ...http, async getJson(url, options) {
+      if (url !== indexUrl) return http.getJson(url, options);
+      const retained = indexes.get(source.id);
+      if (retained?.url === url) return retained.result;
+      const result = await http.getJson(url, options);
+      if (result.ok && current) indexes.set(source.id, { url, result });
+      return result;
+    } });
+  };
+}
+
 export async function withAppCatalogReadV1<T>(ctx: RegistryFetchContextV1, source: RegistrySourceV1, defaultIndex: string,
   version: string | undefined, consume: (ctx: RegistryFetchContextV1, location: AppCatalogLocationV1) => Promise<T>): Promise<T> {
   const location = await resolveAppCatalogLocationV1(ctx, source, defaultIndex, version);
   return location.commit && ctx.withAppCatalog
-    ? ctx.withAppCatalog({ source, commit: location.commit, current: version === undefined, http: ctx.http },
+    ? ctx.withAppCatalog({ source, commit: location.commit, current: version === undefined, indexUrl: appCatalogIndexUrlV1(location), http: ctx.http },
       http => consume({ ...ctx, http }, location))
     : consume(ctx, location);
 }
 export async function readAppCatalogIndexV1(ctx: RegistryFetchContextV1, location: AppCatalogLocationV1) {
-  const response = await ctx.http.getJson(new URL(location.indexPath, location.base).toString(), { source: location.source });
+  ctx.signal?.throwIfAborted();
+  const response = await ctx.http.getJson(appCatalogIndexUrlV1(location), { source: location.source });
   return { value: requireCatalogHttpV1(response), fetchedAt: response.ok ? response.fetchedAt : 0 };
 }
 export function appCatalogFileUrlV1(location: AppCatalogLocationV1, path: string): string {

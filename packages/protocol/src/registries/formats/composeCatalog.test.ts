@@ -47,6 +47,31 @@ function harness(body = httpOriginal, entries: unknown = [{ name: 'uptime-kuma',
   return { host, calls };
 }
 describe('Compose catalog through the registered registry owner', () => {
+  it('reuses the index only after the current commit is confirmed', async () => {
+    const currentCommitUrl = 'https://api.github.com/repos/example/catalog/commits/HEAD';
+    const indexUrl = (revision: string) => `https://raw.githubusercontent.com/example/catalog/${revision}/templates/service-templates.json`;
+    const next = 'b'.repeat(40);
+    let head = commit;
+    const jsonReads: string[] = [];
+    const http: RegistryHttpV1 = {
+      getJson: async url => {
+        jsonReads.push(url);
+        return { ok: true, fetchedAt: 1, value: url === currentCommitUrl ? { sha: head }
+          : { 'uptime-kuma': { name: url === indexUrl(commit) ? 'Original' : 'Updated' } } };
+      },
+      getText: async () => ({ ok: true, fetchedAt: 2, value: httpOriginal }),
+      getBytes: async () => { throw new Error('Unexpected bytes acquisition'); },
+    };
+    const host = createRegistryHostV1({ host: 'web', http, readSources: async () => [source()] });
+    const readCurrent = () => host.fetchRequest({ op: 'read', sourceId: 'catalog', kind: 'app', itemId: 'uptime-kuma' });
+    expect(await host.fetchRequest({ op: 'list', sourceId: 'catalog', kind: 'app' }))
+      .toMatchObject({ op: 'list', page: { items: [{ title: 'Original' }] } });
+    expect(await readCurrent()).toMatchObject({ op: 'read', item: { summary: { title: 'Original' } } });
+    expect(jsonReads).toEqual([currentCommitUrl, indexUrl(commit), currentCommitUrl]);
+    head = next;
+    expect(await readCurrent()).toMatchObject({ op: 'read', item: { summary: { title: 'Updated' } } });
+    expect(jsonReads).toEqual([currentCommitUrl, indexUrl(commit), currentCommitUrl, currentCommitUrl, indexUrl(next)]);
+  });
   it.each([
     { itemId: 'status_page-agent', metadata: {}, title: 'Status Page Agent' },
     { itemId: 'uptime-kuma', metadata: { name: 'uPTIME Kuma v2', title: 'Other title' }, title: 'uPTIME Kuma v2' },

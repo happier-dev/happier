@@ -1,4 +1,5 @@
 import { buildPromptLibraryPhysicalKeyV1, parsePromptLibraryPhysicalKeyV1, type PromptLibraryCatalogKeyV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readPromptLibraryCatalogProjection, readPromptLibraryCatalogRowsProjection,
     type PromptLibraryAccountContext } from '@/sync/api/account/apiPromptLibraryCatalog';
@@ -26,7 +27,18 @@ const loader = createScopedSnapshotLoader<Target>({
     load: async ({ key, scope, finite, row }, context) => {
         const guard = publicationGuards.get(key);
         try { guard?.(); } catch { return; }
+        const demand = pendingRows.get(key);
+        pendingRows.delete(key);
         if (row) {
+            const revision = demand?.get(row);
+            const projection = revision === undefined ? null : getPromptLibraryCatalogSnapshot(scope);
+            if (projection && revision !== undefined) {
+                const received = readPromptLibraryCatalogRecordV1({ ...projection, key: row });
+                if (received.status === 'ready' && typeof received.revision === 'number' && received.revision >= revision) {
+                    applyPromptLibraryCatalogSnapshot(scope, projection, context.isCurrent(), [row]);
+                    return;
+                }
+            }
             beginPromptLibraryCatalogRowsLoad(scope, [row]);
             const read = await readPromptLibraryCatalogRowsProjection(scope, [row], { signal: context.signal, activateMissing: true });
             if (read && !context.signal.aborted && read.isAccountCurrent()) {
@@ -34,8 +46,6 @@ const loader = createScopedSnapshotLoader<Target>({
             }
             return;
         }
-        const demand = pendingRows.get(key);
-        pendingRows.delete(key);
         if (demand) {
             const keys = [...demand].filter(([row, revision]) => {
                 const received = getAcknowledgedPromptLibraryCatalogValue(scope, row);
@@ -82,10 +92,12 @@ const loader = createScopedSnapshotLoader<Target>({
         ? !isPromptLibraryCatalogRowHeldCurrent(scope, row)
         : getPromptLibraryCatalogSnapshot(scope)?.catalog.status !== 'ready',
     invalidateServer: invalidatePromptLibraryCatalogsForServer,
-    invalidateTarget: ({ key, scope, row }) => {
+    invalidateTarget: ({ key, scope, row }, reason) => {
         const rows = pendingRows.get(key);
-        if (row) beginPromptLibraryCatalogRowsLoad(scope, [row]);
-        else if (rows) beginPromptLibraryCatalogRowsLoad(scope, [...rows.keys()]);
+        if (row) {
+            if (reason !== 'reload') pendingRows.set(key, null);
+            beginPromptLibraryCatalogRowsLoad(scope, [row]);
+        } else if (rows) beginPromptLibraryCatalogRowsLoad(scope, [...rows.keys()]);
         else beginPromptLibraryCatalogLoad(scope);
     },
     // Reach must follow remote edits while unrelated historical changes are
@@ -96,27 +108,28 @@ const loader = createScopedSnapshotLoader<Target>({
     matchesWake: event => event.entityIds === undefined ? homeAccountChangeAffectsPrivateAccountRows(event)
         : event.entityIds.some(id => id === 'self' || parsePromptLibraryPhysicalKeyV1(id) !== null),
     prepareWake: (event, { key, scope, row }) => {
+        let keys: readonly PromptLibraryCatalogKeyV1[];
         if (row) {
-            if (event.entityIds === undefined) return event.source !== 'catch-up-pending';
-            const id = buildPromptLibraryPhysicalKeyV1(row);
-            if (!event.entityIds.includes(id)) {
-                return event.entityIds.includes('self') && typeof getAcknowledgedPromptLibraryCatalogValue(scope, row).revision !== 'number';
+            if (event.entityIds === undefined || !event.entityIds.includes(buildPromptLibraryPhysicalKeyV1(row))) {
+                const hasUnversionedDemand = event.entityIds === undefined ? event.source !== 'catch-up-pending'
+                    : event.entityIds.includes('self') && typeof getAcknowledgedPromptLibraryCatalogValue(scope, row).revision !== 'number';
+                if (hasUnversionedDemand) pendingRows.set(key, null);
+                return hasUnversionedDemand;
             }
-            const received = getAcknowledgedPromptLibraryCatalogValue(scope, row).revision;
-            const revision = event.entityRevisions?.[id];
-            return revision === undefined || typeof received !== 'number' || received < revision;
+            keys = [row];
+        } else {
+            const catalog = getPromptLibraryCatalogSnapshot(scope)?.catalog;
+            if ((catalog?.status !== 'ready' && catalog?.status !== 'partial') || event.entityIds?.includes('self')
+                || (event.entityIds === undefined && event.source !== 'catch-up-pending')) {
+                pendingRows.set(key, null);
+                return true;
+            }
+            // Only reach needs to bypass held historical materialization. Other rows
+            // consume their exact page, avoiding full maintenance on every socket wake.
+            keys = event.source === 'catch-up-pending' ? ['skill-rules']
+                : (event.entityIds ?? []).flatMap(id => { const parsed = parsePromptLibraryPhysicalKeyV1(id); return parsed ? [parsed] : []; });
+            if (keys.some(key => key !== 'skill-rules')) { pendingRows.set(key, null); return true; }
         }
-        const catalog = getPromptLibraryCatalogSnapshot(scope)?.catalog;
-        if ((catalog?.status !== 'ready' && catalog?.status !== 'partial') || event.entityIds?.includes('self')
-            || (event.entityIds === undefined && event.source !== 'catch-up-pending')) {
-            pendingRows.set(key, null);
-            return true;
-        }
-        // Only reach needs to bypass held historical materialization. Other rows
-        // consume their exact page, avoiding full maintenance on every socket wake.
-        const keys = event.source === 'catch-up-pending' ? ['skill-rules' as const]
-            : (event.entityIds ?? []).flatMap(id => { const parsed = parsePromptLibraryPhysicalKeyV1(id); return parsed ? [parsed] : []; });
-        if (keys.some(row => row !== 'skill-rules')) { pendingRows.set(key, null); return true; }
         const required = keys.filter(row => {
             const revision = event.entityRevisions?.[buildPromptLibraryPhysicalKeyV1(row)];
             const received = getAcknowledgedPromptLibraryCatalogValue(scope, row);

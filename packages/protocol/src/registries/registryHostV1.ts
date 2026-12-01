@@ -27,6 +27,8 @@ import type { ResolvedBotTemplateReleaseV1 } from '../bots/templates/botTemplate
 import type { PluginBotTemplateContributionV1 } from '../plugins/contributions/botTemplates.js';
 import type { RegistryPetAcquisitionV1 } from './registryPetV1.js';
 import { getCanonicalPetSpritesheetMediaTypeV1 } from '../pets/assetFormats.js';
+import { createAppCatalogIndexReadsV1 } from './formats/registryAppCatalogV1.js';
+export { createAppCatalogIndexReadsV1 } from './formats/registryAppCatalogV1.js';
 export type RegistryBotTemplateReaderV1 = (input: Readonly<{
   item: RegistryItemV1; source: RegistrySourceDescriptorV1; context: RegistryFetchContextV1;
   contributionId: string;
@@ -130,7 +132,8 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
     ? (input, consume) => read(input, sharedHttp => consume(wrapHttp(sharedHttp)))
     : undefined;
   const http = wrapHttp(deps.http);
-  const ctx: RegistryFetchContextV1 = { http, signal: deps.signal, sha256Bytes: deps.sha256Bytes, git: deps.git, packageContent: deps.packageContent, withAppCatalog: wrapAppCatalog(deps.withAppCatalog) };
+  const withAppCatalog = wrapAppCatalog(deps.withAppCatalog ?? (deps.host === 'node' ? undefined : createAppCatalogIndexReadsV1()));
+  const ctx: RegistryFetchContextV1 = { http, signal: deps.signal, sha256Bytes: deps.sha256Bytes, git: deps.git, packageContent: deps.packageContent, withAppCatalog };
   const viaDaemon = async (request: RegistryFetchRequestV1): Promise<RegistryFetchResponseV1> => {
     const fetch = deps.daemonFetch;
     return fetch

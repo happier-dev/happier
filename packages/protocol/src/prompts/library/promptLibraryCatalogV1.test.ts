@@ -67,7 +67,7 @@ describe('Prompt library destination authority', () => {
     expect(initializeRecords.mock.calls[0]?.[0]).toMatchObject({
       sourceSettingsVersion: 7, records: [{ key: 'registry-sources' }],
     });
-    expect(readRows).toHaveBeenCalledTimes(2);
+    expect(readRows).toHaveBeenCalledTimes(1);
 
     rows[0] = { key: 'registry-sources', revision: 2, content: null };
     expect(readPromptLibraryCatalogRecordV1({ catalog: await load(), key: 'registry-sources' })).toMatchObject({
@@ -75,7 +75,7 @@ describe('Prompt library destination authority', () => {
     });
     expect(readSourceSnapshot).toHaveBeenCalledTimes(1);
     expect(initializeRecords).toHaveBeenCalledTimes(1);
-    expect(readRows).toHaveBeenCalledTimes(3);
+    expect(readRows).toHaveBeenCalledTimes(2);
   });
 
   it('classifies retained skills before admitting rule authority, then publishes before cleanup', async () => {

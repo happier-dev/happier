@@ -254,11 +254,78 @@ describe('registry item last-known reads through the Account and HTTP owners', (
         await expect(protocol.execute('registries.items.list', { kind: 'plugin' })).resolves.toEqual({ pages: [] });
     });
 
+    it('shares the registry source read while the wizard activates its retained source row', async () => {
+        const { createPlainArtifactHomeFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { PromptLibraryRowsInitializationV1Schema, buildPromptLibraryPhysicalKeyV1 } =
+            await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+        const path = `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/registry-sources`;
+        const physicalKey = buildPromptLibraryPhysicalKeyV1('registry-sources');
+        let stored: { content: ReturnType<typeof PromptLibraryRowsInitializationV1Schema.parse>['rows'][number]['content']; revision: number } | undefined;
+        const fixture = await createPlainArtifactHomeFixture('https://registry-wizard-activation.test', {
+            handleRequest: async (request, init) => {
+                if (request === path && (init?.method ?? 'GET') === 'GET') {
+                    return Response.json(stored ? { status: 'present', ...stored } : { status: 'absent' });
+                }
+                if (request === '/v2/account/settings') return Response.json({ version: 7, content: { t: 'plain', v: {
+                    promptRegistrySourcesV1: { v: 2, sources: [], disabledSourceIds: [] },
+                } } });
+                if (request !== PROMPT_LIBRARY_ROWS_ROUTE_V1 || init?.method !== 'POST') return null;
+                const body = PromptLibraryRowsInitializationV1Schema.parse(JSON.parse(String(init.body)));
+                const row = body.rows.find(row => row.key === 'registry-sources');
+                if (!row) throw new Error('Expected the wizard source row');
+                stored = { content: row.content, revision: 1 };
+                publishHomeAccountChange(fixture.home.id, [physicalKey], {
+                    source: 'socket', changeKinds: ['account'], entityRevisions: { [physicalKey]: 1 },
+                });
+                return Response.json({ status: 'updated', rows: [{ key: row.key, revision: 1, cursor: 1 }] });
+            },
+            handleExternalRequest: async url => url.includes('/commits/') ? Response.json({ sha: 'a'.repeat(40) })
+                : url.includes('/templates/service-templates.json') ? Response.json({ redis: { name: 'Redis' } }) : null,
+        });
+        onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
+        const wizard = await renderHook(() => ({
+            sources: useRegistrySources('app', true),
+            items: useRegistryItems({ kind: 'app', sourceIds: ['builtin:compose-catalog'] }),
+        }));
+        await waitForHomeGovernance(() => expect(wizard.getCurrent().items.items.map(item => item.title)).toEqual(['Redis']));
+        await flushHookEffects();
+        const sourceReads = () => fixture.requests.filter(request => request.method === 'GET' && request.path === path);
+        expect(sourceReads()).toHaveLength(1);
+        // A later wake for data beyond this write still requires an exact read.
+        if (!stored) throw new Error('Expected a committed source row');
+        stored = { ...stored, revision: 2 };
+        await act(async () => publishHomeAccountChange(fixture.home.id, [physicalKey], {
+            source: 'socket', changeKinds: ['account'], entityRevisions: { [physicalKey]: 2 },
+        }));
+        await waitForHomeGovernance(() => expect(sourceReads()).toHaveLength(2));
+    });
+
+    it('uses the browse index for a current Where selection across registry Actions', async () => {
+        const requests: string[] = [];
+        const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://registry-wizard-current.test', {
+            key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] },
+        }, 'updated', { handleExternalRequest: async url => {
+            requests.push(url);
+            if (url.includes('/commits/')) return Response.json({ sha: 'a'.repeat(40) });
+            if (url.includes('/templates/service-templates.json')) return Response.json({ redis: { name: 'Redis' } });
+            if (url.endsWith('redis.yaml')) return new Response('services:\n  redis:\n    image: redis:7\n');
+            return null;
+        } });
+        onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
+        const sourceId = 'builtin:compose-catalog';
+        const browse = await renderHook(() => useRegistryItems({ kind: 'app', sourceIds: [sourceId] }));
+        await waitForHomeGovernance(() => expect(browse.getCurrent().items.map(item => item.title)).toEqual(['Redis']));
+        const where = await renderHook(() => useRegistryItem({ kind: 'app', sourceId, itemId: 'redis' }));
+        await waitForHomeGovernance(() => expect(where.getCurrent().item?.summary.title).toBe('Redis'));
+        expect(requests.filter(url => url.includes('/commits/'))).toHaveLength(2);
+        expect(requests.filter(url => url.includes('/templates/service-templates.json'))).toHaveLength(1);
+    });
+
     it.each(['', 'wordpress'])('spends one compose listing fetch across views and local queries (initial query: %s), and nothing on idle', async initialQuery => {
         vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
         onTestFinished(() => { vi.useRealTimers(); });
         const requests: string[] = [];
-        const commit = 'a'.repeat(40);
         let refreshed = false;
         let rateLimited = false;
         const fixture = await createPlainPromptLibraryCatalogHomeFixture(`https://store-compose-budget-${initialQuery || 'browse'}.test`, {
@@ -266,7 +333,7 @@ describe('registry item last-known reads through the Account and HTTP owners', (
         }, 'updated', { handleExternalRequest: async url => {
             requests.push(url);
             if (url === DEFAULT_CURATED_MARKETPLACE_SOURCE_URL) return new Response(null, { status: 503 });
-            if (url.startsWith('https://api.github.com/repos/coollabsio/coolify/commits/')) return Response.json({ sha: commit });
+            if (url.startsWith('https://api.github.com/repos/coollabsio/coolify/commits/')) return Response.json({ sha: (rateLimited ? 'c' : refreshed ? 'b' : 'a').repeat(40) });
             if (url.includes('/templates/service-templates.json')) return rateLimited ? new Response(null, { status: 429 }) : Response.json({
                 ...(!refreshed ? { redis: { name: 'Redis', slogan: 'A cache', category: 'Databases', logo: 'https://example.test/redis.svg' } } : {}),
                 wordpress: { name: 'WordPress', slogan: 'A website', tags: ['Publishing'] },
