@@ -27,7 +27,7 @@ function textHunks(diff) {
   return [...diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@[^\n]*\n(.*?)(?=^@@ |$(?![\s\S]))/gms)]
     .map(([, oldLine, oldCount, newLine, newCount, body]) => ({
       oldLine: Number(oldLine), oldCount: Number(oldCount ?? 1),
-      newLine: Number(newLine), newCount: Number(newCount ?? 1),
+      newLine: Number(newLine), newCount: Number(newCount ?? 1), body,
       added: body.split('\n').filter((line) => line.startsWith('+')).map((line) => line.slice(1)),
       removed: body.split('\n').filter((line) => line.startsWith('-')).map((line) => line.slice(1)),
     }));
@@ -56,45 +56,124 @@ function missingHunk(landed, checkout) {
   return null;
 }
 
+const nonTextChange = /^(?:new file|deleted file|old|new) mode |^Binary files .* differ$/m;
+
+function oldStart(hunk) {
+  return hunk.oldLine - Number(hunk.oldCount > 0);
+}
+
+// Translate a landed hunk only through disjoint working-tree edits. Then check
+// the actual merge delta against those exact old coordinates and bytes.
+function checkoutHunksMatch(landed, dirty, update) {
+  const expected = [];
+  for (const hunk of landed) {
+    const start = oldStart(hunk);
+    const end = start + hunk.oldCount;
+    let offset = 0;
+    let present = false;
+    for (const edit of dirty) {
+      const editStart = oldStart(edit);
+      if (editStart === start && edit.oldCount === hunk.oldCount) {
+        if (edit.body !== hunk.body) return false;
+        present = true;
+        break;
+      }
+      if (editStart + edit.oldCount <= start) {
+        offset += edit.newCount - edit.oldCount;
+      } else if (editStart >= end && editStart !== start) {
+        break;
+      } else {
+        return false;
+      }
+    }
+    if (!present) expected.push({ oldLine: hunk.oldLine + offset, body: hunk.body });
+  }
+  return update.length === expected.length && update.every((hunk, i) =>
+    hunk.oldLine === expected[i].oldLine && hunk.body === expected[i].body);
+}
+
 function reconcileCheckout(cwd, env, commit) {
   const git = gitAt(cwd, env);
   const parent = git('rev-parse', `${commit}^`).trim();
   const names = git('diff', '--name-only', '--no-renames', '-z', parent, commit).split('\0').filter(Boolean);
   const patch = (from, to, name) => runGit(cwd, env, ['diff', ...diffOptions, '--binary', '--full-index',
     '--src-prefix=a/', '--dst-prefix=b/', from, to, '--', name], { encoding: 'buffer' });
-  const apply = (input, ...flags) => runGit(cwd, env, ['apply', '--whitespace=nowarn', ...flags], { input });
+  const diff = (from, to, name) => runGit(cwd, env, ['diff', ...diffOptions, '--unified=0', '--no-indent-heuristic',
+    '--inter-hunk-context=0', from, to, '--', name], { encoding: 'buffer' }).toString('latin1');
+  const apply = (input, ...flags) => runGit(cwd, env, ['-c', 'apply.ignoreWhitespace=false', 'apply', '--whitespace=nowarn', ...flags], { input });
 
   for (const name of names) {
-    const warn = (reason) => console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ${JSON.stringify(name)} after ${commit}: ${reason}`);
+    let landedHunks = [];
     let missing;
+    const warn = (reason, detail, hunks = landedHunks) => {
+      const ranges = hunks.map(({ oldLine, oldCount, newLine, newCount }) => ({ oldLine, oldCount, newLine, newCount }));
+      console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ${JSON.stringify({ commit, path: name, reason, hunks: ranges, detail })}`);
+    };
     try {
+      const file = path.join(cwd, name);
       const snapshot = () => {
         git('read-tree', '--empty');
-        const stat = fs.lstatSync(path.join(cwd, name), { throwIfNoEntry: false });
+        const stat = fs.lstatSync(file, { throwIfNoEntry: false });
         if (stat && !stat.isDirectory()) git('add', '--force', '--', name);
         return git('write-tree').trim();
       };
-      const landed = hunkDiff(git, name, parent, commit);
+      const landed = diff(parent, commit, name);
       const before = snapshot();
-      missing = missingHunk(landed, hunkDiff(git, name, commit, before));
+      const checkout = diff(commit, before, name);
+      if (!checkout) continue;
+      landedHunks = textHunks(landed);
+      const deletions = landedHunks.filter(hunk => hunk.newCount === 0);
+      const checkoutHunks = deletions.length ? textHunks(checkout) : [];
+      const remainingDeletions = deletions.filter(hunk => checkoutHunks.some(edit =>
+        oldStart(edit) <= hunk.newLine && hunk.newLine <= oldStart(edit) + edit.oldCount));
+      // A reversal can remove text another lane still owns even if a previous
+      // commit inadvertently made those bytes identical to the Git pre-image.
+      if (/^deleted file mode /m.test(landed) || remainingDeletions.length) {
+        warn('unproven-deletion', 'The checkout still has content at a landed deletion', remainingDeletions.length ? remainingDeletions : deletions);
+        continue;
+      }
+      missing = missingHunk(landed, checkout);
       if (!missing) continue;
-      if (hunkDiff(git, name, commit, 'HEAD')) {
-        warn(`${missing}. A later commit changed this path`);
-        continue;
-      }
-      if (/^deleted file mode /m.test(landed) && hunkDiff(git, name, parent, before)) {
-        warn(`${missing}. The checkout still has edits to the deleted file`);
-        continue;
-      }
-      // Resolve the three-way apply in our index. Only the clean result reaches the checkout.
+      const dirty = diff(parent, before, name);
       apply(patch(parent, commit, name), '--cached', '--3way');
       const merged = git('write-tree').trim();
       const update = patch(before, merged, name);
-      if (update.length) apply(update);
-      missing = missingHunk(landed, hunkDiff(git, name, commit, snapshot()));
-      if (missing) warn(missing);
+      if (!update.length) {
+        warn('unproven-preimage', missing);
+        continue;
+      }
+      const updateHunks = textHunks(diff(before, merged, name));
+      if (updateHunks.some(hunk => hunk.newCount === 0)) {
+        warn('unproven-deletion', 'Applying the merged update would remove checkout lines', deletions);
+        continue;
+      }
+      if (nonTextChange.test(landed) || nonTextChange.test(dirty)) {
+        if (dirty) {
+          warn('unproven-preimage', 'File content or mode differs from the committed pre-image');
+          continue;
+        }
+      } else if (!checkoutHunksMatch(landedHunks, textHunks(dirty), updateHunks)) {
+        warn('unproven-preimage', missing);
+        continue;
+      }
+      if (diff(commit, 'HEAD', name) || before !== snapshot()) {
+        warn('checkout-moved', 'HEAD or the checkout changed during reconciliation');
+        continue;
+      }
+      if (fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) {
+        const blob = git('rev-parse', `${before}:${name}`).trim();
+        const raw = git('hash-object', '--no-filters', '--', name).trim();
+        const filtered = runGit(cwd, env, ['cat-file', '--filters', `--path=${name}`, `${merged}:${name}`], { encoding: 'buffer' });
+        const filteredBlob = runGit(cwd, env, ['hash-object', '--stdin'], { input: filtered }).trim();
+        if (raw !== blob || filteredBlob !== git('rev-parse', `${merged}:${name}`).trim()) {
+          warn('unproven-preimage', 'Checkout conversion could change unrelated bytes');
+          continue;
+        }
+      }
+      // --index also checks the live path against our private snapshot at apply.
+      apply(update, '--index');
     } catch (error) {
-      warn([missing, error.stderr?.trim() || error.message].filter(Boolean).join('. '));
+      warn('unproven-preimage', [missing, error.stderr?.trim() || error.message].filter(Boolean).join('. '));
     }
   }
 }

@@ -372,7 +372,7 @@ test('partial patches preserve excluded work and recovery synchronizes without a
   assert.equal(f.git('diff', '--cached', '--name-status', '--', 'changed'), '');
 });
 
-test('lands a patch and applies its changes to a clean shared checkout', async t => {
+test('reconciles clean replacements and additions while leaving unapplied deletions on disk', async t => {
   const f = fixture(t);
   f.write('changed', 'selected\n');
   f.write('added', 'new committed file\n');
@@ -392,8 +392,8 @@ test('lands a patch and applies its changes to a clean shared checkout', async t
   assert.equal(f.git('rev-parse', 'HEAD').trim(), commit);
   assert.equal(fs.readFileSync(path.join(f.cwd, 'changed'), 'utf8'), 'selected\n');
   assert.equal(fs.readFileSync(path.join(f.cwd, 'added'), 'utf8'), 'new committed file\n');
-  assert.equal(fs.existsSync(path.join(f.cwd, 'deleted')), false);
-  assert.equal(f.git('diff', 'HEAD', '--', 'changed', 'added', 'deleted'), '');
+  assert.equal(fs.readFileSync(path.join(f.cwd, 'deleted'), 'utf8'), 'base\n');
+  assert.equal(f.git('diff', 'HEAD', '--', 'changed', 'added'), '');
 });
 
 test('merges landed hunks with foreign disk and staging hunks on the same path', async t => {
@@ -416,6 +416,13 @@ test('merges landed hunks with foreign disk and staging hunks on the same path',
   assert.equal(f.git('ls-files', '--stage', '-z', '--', 'changed'), staged);
 });
 
+function checkoutDrift(stderr) {
+  const prefix = 'WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ';
+  const diagnostic = stderr.split('\n').find(line => line.startsWith(prefix));
+  assert.ok(diagnostic, stderr);
+  return JSON.parse(diagnostic.slice(prefix.length));
+}
+
 test('reports a conflicting checkout hunk without overwriting it or failing the committed packet', async t => {
   const f = fixture(t);
   const patchFile = path.join(f.cwd, 'selected.patch');
@@ -433,8 +440,36 @@ test('reports a conflicting checkout hunk without overwriting it or failing the 
   assert.equal(code, 0, stderr);
   assert.equal(stdout.trim(), f.git('rev-parse', 'HEAD').trim());
   assert.equal(f.git('show', 'HEAD:changed'), 'selected\n');
-  assert.match(stderr, /HSTACK_COMMITTED_CHECKOUT_DRIFT "changed".*1: missing landed hunk selected/);
+  const result = checkoutDrift(stderr);
+  assert.equal(result.path, 'changed');
+  assert.equal(result.reason, 'unproven-preimage');
+  assert.deepEqual(result.hunks, [{ oldLine: 1, oldCount: 1, newLine: 1, newCount: 1 }]);
   assert.equal(fs.readFileSync(path.join(f.cwd, 'changed'), 'utf8'), 'conflicting foreign edit\n');
+});
+
+test('a follow-up removal leaves another lane’s checkout bytes untouched', async t => {
+  const f = fixture(t);
+  const name = 'changed';
+  const onDisk = () => fs.readFileSync(path.join(f.cwd, name));
+  const common = 'a\nb\nc\nd\ne\nf\ng\nh\n';
+  const earlier = 'lane A start\nlane B text accidentally included\nlane A end\n' + common;
+  f.write(name, earlier);
+  const first = await commitFromPrivateIndex({ ...f, paths: [name] });
+  f.write(name, 'lane A start\nlane A end\n' + common);
+  f.write('remove.patch', f.git('diff', '--full-index', '--', name));
+  const foreign = Buffer.from(earlier + 'lane B follow-up\r\nwithout terminal newline');
+  f.write(name, foreign);
+  const child = spawnSync(process.execPath, [fileURLToPath(new URL('./commitFromPrivateIndex.mjs', import.meta.url)),
+    '--message-file', f.messageFile, '--patch-file', path.join(f.cwd, 'remove.patch')], { cwd: f.cwd, encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(f.git('rev-parse', 'HEAD^').trim(), first);
+  assert.equal(f.git('show', 'HEAD:changed'), 'lane A start\nlane A end\n' + common);
+  assert.deepEqual(onDisk(), foreign);
+  const result = checkoutDrift(child.stderr);
+  assert.equal(result.path, name);
+  assert.equal(result.commit, child.stdout.trim());
+  assert.equal(result.reason, 'unproven-deletion');
+  assert.deepEqual(result.hunks, [{ oldLine: 2, oldCount: 1, newLine: 1, newCount: 0 }]);
 });
 
 test('refuses stale paths before staging and names the landed hunk they would remove', async t => {
