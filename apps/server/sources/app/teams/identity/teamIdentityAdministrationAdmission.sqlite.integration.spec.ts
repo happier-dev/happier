@@ -69,7 +69,7 @@ describe("Team identity administration admission", () => {
         } });
         try {
             const { result, readSnapshots, writeTransactions } = await captureSqliteTransactionModes("Team",
-                () => operation === "providers"
+                async () => operation === "providers"
                     ? listHomeManagedIdentityProviders({ actorAccountId: f.owner.id, owner: { kind: "team", teamId: f.team.id } })
                     : preflightTeamIdentityConnectionRemovalForActor({
                         v: 1, teamId: f.team.id, actorAccountId: f.owner.id, connectionId: f.connection.id,

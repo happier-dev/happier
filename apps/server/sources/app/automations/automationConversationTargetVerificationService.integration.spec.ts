@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
 
@@ -10,9 +11,13 @@ import {
 } from "@happier-dev/protocol";
 
 import { AutomationConversationActionHttpPathsV1 } from "@happier-dev/protocol/automations/event";
-import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from "@happier-dev/protocol/plugins/installations/manifests";
+import {
+    createPluginInstallationManifestPublisherSigningInputV1,
+    PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
+    stringifyPluginInstallationManifestCanonicalJsonV1,
+} from "@happier-dev/protocol/plugins/installations/manifests";
 
-import { signPluginInstallationPublisherHeader } from "../../../../cli/src/plugins/installations/publisherProof";
+import type { Fastify } from "@/app/api/types";
 import { registerAutomationConversationRoutes } from "@/app/api/routes/automations/registerAutomationConversationRoutes";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { db } from "@/storage/db";
@@ -506,17 +511,27 @@ describe("Automation conversation target verification database boundary", () => 
             },
             input: { limit: 100 },
         };
-        const publisher = signPluginInstallationPublisherHeader({
-            machineId: MACHINE_ID, path, body,
-            identity: {
-                version: 1,
-                installationId: MACHINE_INSTALLATION_ID,
-                createdAt: Date.now(),
-                publicKey: Buffer.from(keys.publicKey).toString("base64url"),
-                privateKey: Buffer.from(keys.secretKey).toString("base64url"),
-            },
-        });
-        await withAuthenticatedTestApp(registerAutomationConversationRoutes, async app => {
+        const proof = {
+            v: 1 as const,
+            alg: "ed25519-machine-installation-v1" as const,
+            machineId: MACHINE_ID,
+            installationId: MACHINE_INSTALLATION_ID,
+            issuedAt: Date.now(),
+            nonce: randomUUID(),
+            method: "POST" as const,
+            path,
+            bodySha256Base64Url: createHash("sha256")
+                .update(stringifyPluginInstallationManifestCanonicalJsonV1(body))
+                .digest("base64url"),
+        };
+        const signature = tweetnacl.sign.detached(
+            createPluginInstallationManifestPublisherSigningInputV1({ proof }),
+            keys.secretKey,
+        );
+        const publisher = Buffer.from(JSON.stringify({
+            proof: { ...proof, signatureBase64Url: Buffer.from(signature).toString("base64url") },
+        })).toString("base64url");
+        await withAuthenticatedTestApp(registerAutomationConversationRoutes, async (app: Fastify) => {
             const { result: response, readSnapshots, writeTransactions } = await captureSqliteTransactionModes("Automation", () =>
                 app.inject({
                     method: "POST", url: path, payload: body,

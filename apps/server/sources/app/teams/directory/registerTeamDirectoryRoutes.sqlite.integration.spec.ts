@@ -1,6 +1,7 @@
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
+import type { Fastify } from "@/app/api/types";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -10,7 +11,7 @@ import { registerTeamDirectoryRoutes } from "./registerTeamDirectoryRoutes";
 
 describe("Team directory routes", () => {
     let harness: LightSqliteHarness;
-    let app: ReturnType<typeof createAuthenticatedTestApp>;
+    let app: Fastify;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
