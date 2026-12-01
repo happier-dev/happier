@@ -13,6 +13,7 @@ import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
+import { storageSql } from "@/storage/storageSql";
 import { resolvePluginWebhookRetryDelayMsV1 } from "./retryPolicy";
 import {
     resolveCurrentPluginWebhookClaimAuthoritiesTxV1,
@@ -963,31 +964,15 @@ export async function recoverExpiredPluginWebhookClaimsV1(params: Readonly<{
     let deadLettered = 0;
     for (const group of groupWebhookMaintenanceByTarget(candidates)) {
         const [target] = group;
-        // Every started attempt still draws its own jitter. Only rows with
-        // the same transition and exact retry time share an UPDATE.
-        const byDelay = new Map<number | null, typeof candidates>();
-        for (const candidate of group) {
-            const delay = resolveExpiredClaimRetryDelay(candidate);
-            const rows = byDelay.get(delay);
-            if (rows) rows.push(candidate);
-            else byDelay.set(delay, [candidate]);
-        }
+        const rows = group.map(candidate => ({ ...candidate, retryDelayMs: resolveExpiredClaimRetryDelay(candidate) }));
         const result = await inTx(async (tx) => {
-            let requeued = 0;
-            let deadLettered = 0;
-            for (const [retryDelayMs, rows] of byDelay) {
-                for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 2, fixedBindings: 16 })) {
-                    const count = await writeExpiredPluginWebhookClaims(tx, target, chunk, now, retryDelayMs);
-                    if (retryDelayMs === null) deadLettered += count;
-                    else requeued += count;
-                }
-            }
-            if (requeued + deadLettered > 0) {
+            const result = await writeExpiredPluginWebhookClaims(tx, target, rows, now);
+            if (result.requeued + result.deadLettered > 0) {
                 await markPluginWebhookAccountChangedInTxV1(tx, {
                     accountId: target.accountId, pluginId: target.targetPluginId,
                 });
             }
-            return { requeued, deadLettered };
+            return result;
         });
         requeued += result.requeued;
         deadLettered += result.deadLettered;
@@ -1024,30 +1009,56 @@ function groupWebhookMaintenanceByTarget<T extends WebhookMaintenanceTarget>(row
 async function writeExpiredPluginWebhookClaims(
     tx: Tx,
     target: WebhookMaintenanceTarget,
-    rows: readonly WebhookMaintenanceRow[],
+    rows: readonly (WebhookMaintenanceRow & Readonly<{ retryDelayMs: number | null }>)[],
     now: Date,
-    retryDelayMs: number | null,
-): Promise<number> {
-    const updated = await tx.pluginWebhookDelivery.updateMany({
-        where: {
-            accountId: target.accountId,
-            targetPluginId: target.targetPluginId,
-            state: "claimed",
-            leaseExpiresAt: { lte: now },
-            OR: rows.map(({ id, revision }) => ({ id, revision })),
-        },
-        data: retryDelayMs === null
-            ? deadLetterMutation(now, "lease_expired")
-            : {
-                state: "queued",
-                ...clearLeaseFields(),
-                lastErrorCode: retryDelayMs === 0 ? null : "lease_expired",
-                automationAdmissionUnresolved: getActivePrismaRuntime().DbNull,
-                nextAttemptAt: new Date(now.getTime() + retryDelayMs),
-                revision: { increment: 1 },
-            },
-    });
-    return updated.count;
+): Promise<Readonly<{ requeued: number; deadLettered: number }>> {
+    const where = { accountId: target.accountId, targetPluginId: target.targetPluginId,
+        state: "claimed", leaseExpiresAt: { lte: now } };
+    const retryRows: Array<WebhookMaintenanceRow & { nextAttemptAt: Date }> = [];
+    const terminalRows: WebhookMaintenanceRow[] = [];
+    for (const { id, revision, retryDelayMs } of rows) {
+        if (retryDelayMs === null) terminalRows.push({ id, revision });
+        else retryRows.push({ id, revision, nextAttemptAt: new Date(now.getTime() + retryDelayMs) });
+    }
+    let deadLettered = 0;
+    for (const chunk of portableQueryChunks({ values: terminalRows, bindingsPerValue: 2, fixedBindings: 16 })) {
+        const result = await tx.pluginWebhookDelivery.updateMany({
+            where: { ...where, OR: [...chunk] },
+            data: deadLetterMutation(now, "lease_expired"),
+        });
+        deadLettered += result.count;
+    }
+
+    let requeued = 0;
+    if (retryRows.length > 0) {
+        const { sql, identifier } = storageSql();
+        const id = identifier("id");
+        const revision = identifier("revision");
+        const nextAttemptAt = identifier("nextAttemptAt");
+        const clearedLease = sql.join(Object.keys(clearLeaseFields()).map(field => sql.sql`${identifier(field)} = NULL`));
+        const updatedAt = new Date();
+        for (const chunk of portableQueryChunks({ values: retryRows, bindingsPerValue: 4, fixedBindings: 4 })) {
+            const deadlines = sql.join(chunk.map(row => sql.sql`WHEN ${row.id} THEN ${row.nextAttemptAt}`), " ");
+            const leases = sql.join(chunk.map(row => sql.sql`(${id} = ${row.id} AND ${revision} = ${row.revision})`), " OR ");
+            // These predicates keep the stored execution state and its retry decision at the same revision.
+            requeued += await tx.$executeRaw(sql.sql`
+                UPDATE ${identifier("PluginWebhookDelivery")}
+                SET ${identifier("state")} = 'queued',
+                    ${identifier("lastErrorCode")} = CASE WHEN ${identifier("executionStartedAt")} IS NULL THEN NULL ELSE 'lease_expired' END,
+                    ${clearedLease},
+                    ${identifier("automationAdmissionUnresolved")} = NULL,
+                    ${nextAttemptAt} = CASE ${id} ${deadlines} ELSE ${nextAttemptAt} END,
+                    ${revision} = ${revision} + 1,
+                    ${identifier("updatedAt")} = ${updatedAt}
+                WHERE ${identifier("accountId")} = ${target.accountId}
+                    AND ${identifier("targetPluginId")} = ${target.targetPluginId}
+                    AND ${identifier("state")} = 'claimed'
+                    AND ${identifier("leaseExpiresAt")} <= ${now}
+                    AND (${leases})
+            `);
+        }
+    }
+    return { requeued, deadLettered };
 }
 
 async function recoverExpiredPluginWebhookClaimTxV1(
@@ -1057,12 +1068,13 @@ async function recoverExpiredPluginWebhookClaimTxV1(
     now: Date,
 ): Promise<"requeued" | "deadLettered" | "raced"> {
     const retryDelayMs = resolveExpiredClaimRetryDelay(candidate);
-    if (await writeExpiredPluginWebhookClaims(tx, candidate, [candidate], now, retryDelayMs) !== 1) return "raced";
+    const { requeued, deadLettered } = await writeExpiredPluginWebhookClaims(tx, candidate, [{ ...candidate, retryDelayMs }], now);
+    if (requeued + deadLettered !== 1) return "raced";
     await markPluginWebhookAccountChangedInTxV1(tx, {
         accountId: candidate.accountId,
         pluginId: candidate.targetPluginId,
     });
-    return retryDelayMs === null ? "deadLettered" : "requeued";
+    return deadLettered === 1 ? "deadLettered" : "requeued";
 }
 
 /**
