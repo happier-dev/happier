@@ -15,6 +15,11 @@ import { ACCOUNT_SETTINGS_HISTORY_MAX_AGGREGATE_BYTES } from "./accountSettingsH
 import { readAccountSettingsSnapshotDbValue } from "./accountSettingsHistoryContent";
 import { mutateAccountSettingsHistorySnapshotInTx, recordAccountSettingsSnapshotsForWrite } from "./accountSettingsHistoryRepository";
 
+vi.mock("@/storage/prisma", async importOriginal => {
+    const prisma = await importOriginal<typeof import("@/storage/prisma")>();
+    return { ...prisma, getActivePrismaRuntime: () => prisma.prismaRuntime };
+});
+
 type Snapshot = Readonly<{
     id: string;
     accountId: string;
@@ -55,18 +60,6 @@ function createHistoryTransaction(initialSnapshots: readonly Snapshot[]) {
             snapshots.push(created);
             return { count: 1 };
         }),
-        findMany: vi.fn(async (input: Readonly<{
-            where: Readonly<{ accountId: string }>;
-            skip?: number;
-        }>) => snapshots
-            .filter((snapshot) => snapshot.accountId === input.where.accountId)
-            .sort((left, right) => right.version - left.version)
-            .slice(input.skip ?? 0)
-            .map((snapshot) => ({
-                id: snapshot.id,
-                settingsDbValue: snapshot.settingsDbValue,
-                settingsDbValueBytes: snapshot.settingsDbValueBytes,
-            }))),
         deleteMany: vi.fn(async (input: Readonly<{
             where: Readonly<{
                 accountId?: string;
@@ -85,9 +78,22 @@ function createHistoryTransaction(initialSnapshots: readonly Snapshot[]) {
         }),
     };
 
-    // Narrow persistence-boundary fixture; this owner only uses the snapshot delegate.
+    // The real SQLite route suite checks the SQL projection. Here the persistence
+    // boundary provides the ordered metadata rows to exercise retention policy.
+    const querySnapshotLengths = async ({ values }: { values: readonly unknown[] }) => snapshots
+        .filter(snapshot => snapshot.accountId === values[0])
+        .sort((left, right) => right.version - left.version)
+        .map(snapshot => {
+            const ciphertextLength = snapshot.settingsDbValueBytes?.byteLength ?? null;
+            return {
+                id: snapshot.id,
+                settingsDbValue: ciphertextLength === null ? null : snapshot.settingsDbValue,
+                legacyTextLength: ciphertextLength === null ? Buffer.byteLength(snapshot.settingsDbValue ?? "") : null,
+                ciphertextLength,
+            };
+        });
     return {
-        tx: { accountSettingsSnapshot } as unknown as TransactionClient,
+        tx: { accountSettingsSnapshot, $queryRaw: querySnapshotLengths } as unknown as TransactionClient,
         snapshots,
         accountSettingsSnapshot,
     };
