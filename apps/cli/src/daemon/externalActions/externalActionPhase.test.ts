@@ -30,6 +30,25 @@ it('correlates only opaque Session input ids and drops all private admission car
   } finally { log.mockRestore(); }
 });
 
+it('records Steer target resolution and effect currentness only in the opt-in UUID trace', () => {
+  const log = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => {});
+  const requestId = '70cc64d3-0386-4914-b7d8-713b7879e99f';
+  try {
+    vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '0');
+    traceExternalActionStage('session.message.send', requestId, 'target_resolution.begin');
+    expect(log).not.toHaveBeenCalled();
+
+    vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
+    traceExternalActionStage('session.message.send', 'PRIVATE_AUTHORED_INPUT', 'target_resolution.begin');
+    traceExternalActionStage('session.message.send', requestId, 'target_resolution.begin', 'PRIVATE_TRANSPORT_ID');
+    traceExternalActionStage('session.message.send', requestId, 'effect_root_currentness.end');
+    expect(log.mock.calls).toEqual([
+      ['[external-action-stage]', { actionId: 'session.message.send', rootRequestId: requestId, stage: 'target_resolution.begin' }],
+      ['[external-action-stage]', { actionId: 'session.message.send', rootRequestId: requestId, stage: 'effect_root_currentness.end' }],
+    ]);
+  } finally { log.mockRestore(); vi.unstubAllEnvs(); }
+});
+
 it.each(['session_detail_invalid_response', 'session_detail_projection_unavailable', 'not_authenticated', 'client-upgrade-required'])(
   'keeps the known Session diagnostic %s without private exception content', code => {
     const error = Object.assign(new Error('private-response\n    at /PRIVATE_SENTINEL.js:1:2'), {

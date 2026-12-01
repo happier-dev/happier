@@ -86,7 +86,7 @@ function isTracedRequest(actionId: unknown, rootRequestId: unknown): boolean {
       || actionId === 'session.status.get' || actionId === 'plugins.list' || actionId === 'action.invoke'
       || typeof actionId === 'string' && isManagedEnrollmentPolicyChildActionIdV1(actionId)
       || isWebLatencyTraceEnabled()
-        && (actionId === 'approval.request.decide' || actionId === 'projects.script.run' || actionId === 'projects.compute.exec'
+        && (actionId === 'session.message.send' || actionId === 'approval.request.decide' || actionId === 'projects.script.run' || actionId === 'projects.compute.exec'
           || actionId === 'projects.inspect' || actionId === 'localServices.launcher.start'
           || actionId === 'projects.worker.status' || actionId === 'projects.service.relocate'
           || actionId === 'machines.provisioners.list' || actionId === 'machines.provisioners.check' || actionId === 'machines.provisioners.options'))
