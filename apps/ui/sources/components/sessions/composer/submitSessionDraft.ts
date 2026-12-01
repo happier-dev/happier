@@ -114,8 +114,11 @@ export async function submitSessionDraft(input: Readonly<{
         if (!attempt) return { ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable' };
         const meta = buildStructuredInputMetaOverrides({ text: document.text, mentions: document.structuredInputMentions,
             composerAttachments: document.composerAttachments });
-        const authoredStructuredInput = RawIngressStructuredInputV1Schema.parse(meta.happierStructuredInputV1 ?? { v: 1 });
-        const structuredInput = { ...authoredStructuredInput, ...(drafts.length > 0 ? { sessionAttachments: [] } : {}) };
+        const authoredStructuredInput = meta.happierStructuredInputV1 === undefined ? undefined
+            : RawIngressStructuredInputV1Schema.parse(meta.happierStructuredInputV1);
+        const structuredInput = drafts.length > 0
+            ? { ...(authoredStructuredInput ?? { v: 1 as const }), sessionAttachments: [] }
+            : authoredStructuredInput;
         const captured = await captureSessionComposerMessageAttachments({ structuredInput, sourceComposerRef,
             messageLocalId: attempt.localId, signal, isCurrent });
         if (!captured) return { ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable' };
@@ -126,7 +129,8 @@ export async function submitSessionDraft(input: Readonly<{
             await flushSessionDraftLocally({ scope: sessionTarget });
             const result = readSessionDraftSubmitResult(await execute('session.message.send', {
                 sessionId: sessionTarget.sessionId, message: document.text, localId: attempt.localId,
-                requestedAction: { v: 1, kind: 'send_now' }, reply: 'none', structuredInput: captured.structuredInput,
+                requestedAction: { v: 1, kind: 'send_now' }, reply: 'none',
+                ...(captured.structuredInput ? { structuredInput: captured.structuredInput } : {}),
             }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
                 serverId: sessionTarget.serverId, expectedAccountId: sessionTarget.accountId, signal }));
             if (result.ok && account.accountOnlyLifetime.isCurrent()) {

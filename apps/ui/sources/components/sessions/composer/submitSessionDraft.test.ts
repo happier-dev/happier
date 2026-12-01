@@ -278,7 +278,8 @@ describe('submitSessionDraft', () => {
             expect(result).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
         }
         expect(homes.requestsFor('/v1/actions/session.message.send'), JSON.stringify(result)).toHaveLength(1);
-        if (teamModel) expect(homes.requestsFor('/v1/actions/action.spec.get')).toHaveLength(0);
+        if (teamModel || entry === 'draft') expect(homes.requestsFor('/v1/actions/action.spec.get')).toHaveLength(0);
+        if (entry === 'draft') expect(homes.requestsFor('/v1/actions/action.spec.get/execution-authorization')).toHaveLength(0);
         expect(homes.requestsFor(`/v2/sessions/${sessionId}/pending`)).toHaveLength(0);
     });
 
