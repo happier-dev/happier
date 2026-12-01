@@ -184,6 +184,14 @@ before components"; see `references/anatomy.md`)
 - Lists push details; they never stack a detail above or below a list.
 - Check what the floating tab bar, safe areas and keyboard cover.
 
+**Keyboard** (`DESIGN.md` → Interaction and agency)
+
+- Plan keyboard use as first-class, not as extra shortcuts. Every control is reachable through the shared
+  traversal primitives; every verb is an Action or command, so it is in the palette.
+- Add a default shortcut only for a frequent or expected verb, with a reason, no browser or OS conflict, and a
+  context condition. A control running a bound command declares it, so the key shows in its tooltip.
+- Done means a Tab walk and the palette reach everything on the screen.
+
 ## The working loop
 
 0. **Shape the information** ("Information design comes before components" above): inventory,

@@ -509,6 +509,14 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
 - Keep interactive hit areas generous and non-overlapping across touch and pointer layouts. A hit
   area is invisible; it never makes the drawn control, its padding or its margins bigger.
 - Support keyboard focus, activation, dismissal, traversal, and shortcuts where the platform permits.
+- **Keyboard first, shortcuts curated.** Every screen, rail and control is reachable with Tab, arrow
+  keys and region jump through the shared primitives (Tabs, rails, collection, tree and selection
+  hooks, pane regions); navigation never uses a screen-local key handler. Every user verb is an
+  Action or keyboard command, so it appears in the command palette and can be bound. Default
+  shortcuts are few: only for frequent or expected verbs, each with a reason, no browser or OS
+  conflict, and a context condition. A control that runs a bound command declares it, so its tooltip
+  and hold-to-reveal badge show the key. A screen is not done until a Tab walk and the palette reach
+  everything on it.
 - Focus must remain perceptible against every supported background. Editable
   text fields use their native insertion caret and selection as the normal-mode
   focus cue; do not add an outline, border, glow, or shadow around them. In
