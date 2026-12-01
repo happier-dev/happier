@@ -8,6 +8,7 @@ import { decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/
 import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 
 import { bindApiSessionSocketSequenceMock, createApiSessionSocketStub, type ApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { createDeferred } from '@/testkit/async/deferred';
 import { logger } from '@/ui/logger';
 import { ApiMachineClient, type ApiMachineClientLifecycleDependencies } from './apiMachine';
 import type { RpcHandlerManager } from './rpc/RpcHandlerManager';
@@ -205,16 +206,17 @@ describe('ApiMachineClient reconnect race handling', () => {
 
     it.each(['same key', 'changed key', 'second drop', 'caller stop', 'failed reconnect'] as const)(
         'settles admitted membership after a transport loss (%s)', async outcome => {
-        const refresh = Promise.withResolvers<void>();
+        const refresh = createDeferred<void>();
         const pair = await connectPair({ loadMachine: async () => {
             await refresh.promise;
             return { id: 'machine-1', encryptionMode: 'plain', dataEncryptionKey: outcome === 'changed key' ? 'replacement' : null,
                 metadata: null, metadataVersion: 1, daemonState: null, daemonStateVersion: 1 };
         } });
-        const admitted = Promise.withResolvers<AbortSignal>();
-        const nativeFinished = Promise.withResolvers<void>();
-        const settled = Promise.withResolvers<unknown>();
+        const admitted = createDeferred<AbortSignal>();
+        const nativeFinished = createDeferred<void>();
+        const settled = createDeferred<unknown>();
         pair.client.getMachineRoleRpcHandlerManager().registerHandler('neutral.membership', async (_input, context) => {
+            if (!context) throw new Error('Expected an RPC handler context');
             const recovery = pair.client.captureTailnetMembershipReconnect(context);
             admitted.resolve(context.signal);
             await nativeFinished.promise;

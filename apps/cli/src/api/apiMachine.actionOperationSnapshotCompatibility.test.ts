@@ -69,7 +69,9 @@ describe('Action operation snapshot producer compatibility', () => {
         setupTask: { id: 'setup-task', taskKind: 'machine.setup.apply.v1' },
         terminalId: 'setup-output', terminals: { setup: 'setup-output' } } };
     const terminal: ActionOperationSnapshotV1 = { ...running, revision: 3, state: 'succeeded', settledAt: 3,
-      domainRef: { ...running.domainRef!, kind: 'machineSetup', serverId: 'home', machineId: 'machine', exitCode: 0 },
+      domainRef: { kind: 'machineSetup', serverId: 'home', machineId: 'machine',
+        setupTask: { id: 'setup-task', taskKind: 'machine.setup.apply.v1' },
+        terminalId: 'setup-output', terminals: { setup: 'setup-output' }, exitCode: 0 },
       result: { membershipApplied: true } };
     await publisher(running);
     await publisher(terminal);

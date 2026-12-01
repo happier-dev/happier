@@ -10,6 +10,7 @@ import { createHostReviewedChildPortV1, readHostAdmittedReviewedChildV1 } from '
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1, buildSessionProjectFilesSourceOpenInputV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createExternalActionSourceMachineRpcExecution, isReviewedMachineRpcChild, projectExternalActionRequesterHttpAuthorization } from './externalActionExecutionAuthorization';
@@ -62,7 +63,9 @@ it('scopes forwarded session_project_files_source custody to exact source attach
     },
   });
   const sourceOpenInput = buildSessionProjectFilesSourceOpenInputV1(spawnInput.sessionPlacement!)!;
-  const envelope = { v: 1 as const, requestId: 'spawn-request', target: controllerTarget, input: spawnInput };
+  const transportSpawnInput = projectNativeJsonValueForTransport(spawnInput);
+  const transportSourceOpenInput = projectNativeJsonValueForTransport(sourceOpenInput);
+  const envelope = { v: 1 as const, requestId: 'spawn-request', target: controllerTarget, input: transportSpawnInput };
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
     v: 1, token: 'home-root', binding: {
       accountId: 'person', custodianAccountId: 'person', authentication: { kind: 'account', tokenEpoch: 1 },
@@ -101,25 +104,25 @@ it('scopes forwarded session_project_files_source custody to exact source attach
   // Sender signing + receiver operand verification: admits exact reviewed child, refuses tampered operands.
   let admittedContext: Record<string, unknown> | undefined;
   const port = createHostReviewedChildPortV1({
-    actionId: 'session.spawn_new', input: spawnInput, reviewAdmitted: true,
+    actionId: 'session.spawn_new', input: transportSpawnInput, reviewAdmitted: true,
     context: { runtimeAccountId: 'person', externalActionExecutionAuthorization: authorization, externalActionTarget: controllerTarget },
-    plan: { children: [{ ...SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.source, input: sourceOpenInput }] },
+    plan: { children: [{ ...SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.source, input: transportSourceOpenInput }] },
     policies: [{ ...SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.source, surface: 'cli' }],
     execute: async (_input, childContext) => { admittedContext = childContext as Record<string, unknown>; return { ok: true, result: null }; },
   });
-  expect(await port.invoke({ ...SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.source, input: sourceOpenInput })).toEqual({ ok: true, result: null });
+  expect(await port.invoke({ ...SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.source, input: transportSourceOpenInput })).toEqual({ ok: true, result: null });
   expect(readHostAdmittedReviewedChildV1(admittedContext)).toMatchObject(reviewedChild);
 
   const key = tweetnacl.sign.keyPair().secretKey;
   expect(createExternalActionSourceMachineRpcExecution({
     context: admittedContext, authorization, effectActionId: 'projects.open', target: controllerTarget,
     sourceMachineId: 'controller', sourceInstallationId: 'controller-installation',
-    method: `boat:${RPC_METHODS.PROJECTS_OPEN}`, requestId: 'req-1', params: sourceOpenInput, privateKey: key,
+    method: `boat:${RPC_METHODS.PROJECTS_OPEN}`, requestId: 'req-1', params: transportSourceOpenInput, privateKey: key,
   })).not.toBeNull();
   expect(createExternalActionSourceMachineRpcExecution({
     context: { runtimeAccountId: 'person' }, authorization, effectActionId: 'projects.open', target: controllerTarget,
     sourceMachineId: 'controller', sourceInstallationId: 'controller-installation',
-    method: `boat:${RPC_METHODS.PROJECTS_OPEN}`, requestId: 'req-1', params: sourceOpenInput, privateKey: key,
+    method: `boat:${RPC_METHODS.PROJECTS_OPEN}`, requestId: 'req-1', params: transportSourceOpenInput, privateKey: key,
   })).toBeNull();
 
   const currentness = await createRequesterCurrentnessSocketHarness();
@@ -138,17 +141,17 @@ it('scopes forwarded session_project_files_source custody to exact source attach
   if (!admitted) throw new Error('Requester custody was not established');
   onTestFinished(() => admitted.dispose());
   expect(await isReviewedMachineRpcChild('session_project_files_source', {
-    authorization: admitted.authorization, envelope, actionId: 'projects.open', machineId: 'boat', params: sourceOpenInput,
+    authorization: admitted.authorization, envelope, actionId: 'projects.open', machineId: 'boat', params: transportSourceOpenInput,
     method: RPC_METHODS.PROJECTS_OPEN, reviewedChild,
   })).toBe(true);
   expect(await isReviewedMachineRpcChild('session_project_files_source', {
     authorization: admitted.authorization, envelope, actionId: 'projects.open', machineId: 'boat',
-    params: { ...sourceOpenInput, source: { kind: 'folder', path: '/boat/tampered' } },
+    params: projectNativeJsonValueForTransport({ ...sourceOpenInput, source: { kind: 'folder', path: '/boat/tampered' } }),
     method: RPC_METHODS.PROJECTS_OPEN, reviewedChild,
   })).toBe(false);
   expect(await isReviewedMachineRpcChild('session_project_files_source', {
     authorization: admitted.authorization, envelope, actionId: 'projects.open', machineId: 'elsewhere',
-    params: { ...sourceOpenInput, machineId: 'elsewhere' },
+    params: projectNativeJsonValueForTransport({ ...sourceOpenInput, machineId: 'elsewhere' }),
     method: RPC_METHODS.PROJECTS_OPEN, reviewedChild,
   })).toBe(false);
 });

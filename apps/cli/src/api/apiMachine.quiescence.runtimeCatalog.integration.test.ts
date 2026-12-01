@@ -128,7 +128,8 @@ describe('ApiMachineClient daemon quiescence admission', () => {
         const plugin = createClientActionMachineRpcExecutor(() => client);
         const browser = createBrowserAutomationReverseDispatcher({ getMachineClient: () => client });
         const presenter = createClientActionReverseDispatcher(() => client);
-        const contributed = { v: 1 as const, action: { pluginId: 'example.plugin', localId: 'open' }, input: null, surface: 'agent' as const };
+        const contributed = { v: 1 as const, action: { pluginId: 'example.plugin', localId: 'open' }, input: null,
+            surface: 'agent' as const, expectedContributorOccurrenceId: 'example.plugin:1' };
         const context = (accountId: string) => ({ surface: 'agent' as const, authority: 'account_automation' as const, runtimeAccountId: accountId,
             defaultSessionId: 'hosted-session' });
         const view = { browserSessionId: 'browser', viewId: 'app-view', actionKind: 'snapshot' };

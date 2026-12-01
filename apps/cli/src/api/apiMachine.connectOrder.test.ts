@@ -688,7 +688,7 @@ describe('ApiMachineClient connect ordering', () => {
         return client.invokeLocalMachineAction(RPC_METHODS.MACHINE_ADMIN_ACCESS_SET, {
           serverId: 'connect-order-home', machineId: 'machine-1', expectedMetadataVersion: 0,
           expectedAdminAccess: { version: 1, mode: 'none' }, adminAccess: { version: 1, mode: 'ask', administratorUsername: 'alice' }, comparison: 'field',
-        }, { signal, rpcContext: { signal, machineAdmission: admission,
+        }, { signal, rpcContext: { machineAdmission: admission,
           verifyMachineAdmissionCurrent: () => verifyMachineRpcAdmissionCurrent({ context: admission,
             method: `machine-1:${RPC_METHODS.MACHINE_ADMIN_ACCESS_SET}`, privateKey: signing.secretKey,
             daemonToken: 'token', serverHttpBaseUrl: 'https://home.invalid', signal }) } });

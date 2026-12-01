@@ -1,4 +1,4 @@
-import fastify from 'fastify';
+import fastify, { type FastifyInstance } from 'fastify';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -39,7 +39,7 @@ const label = 'Authored private name';
 const date = '2026-11-18T00:00:00Z';
 
 describe.each(['plain', 'e2ee'] as const)('authored labels through the CLI Account host (%s)', mode => {
-  let app: ReturnType<typeof fastify>;
+  let app: FastifyInstance;
   let restore: () => void;
   let expectedOwner: { kind: 'team'; teamId: string } | { kind: 'account'; accountId: string };
   let routeError: Error | undefined;

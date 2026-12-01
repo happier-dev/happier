@@ -39,7 +39,7 @@ import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/hom
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { AccountSettingsV2HistoryListResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectNativeJsonValueForTransport, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -204,9 +204,9 @@ describe('managed continuation through the ordinary public Action transport', ()
         const secret = new Uint8Array(32).fill(61);
         const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`,
             encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret } };
-        const parent = { ...root, binding: { ...root.binding, custodianAccountId: foreign ? 'company' : 'account', accountEncryptionMode: mode,
+        const parent = ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, binding: { ...root.binding, custodianAccountId: foreign ? 'company' : 'account', accountEncryptionMode: mode,
             ...('workflowRoot' in testCase ? { actionId: 'workflow.run.start', requestId: 'workflow-request',
-                target: { kind: 'machine', machineId: 'controller', project: { machineId: 'controller', directory: '/repo' } } } : {}) } };
+                target: { kind: 'machine', machineId: 'controller', project: { machineId: 'controller', directory: '/repo' } } } : {}) } });
         const ownMaterial = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) };
         const contentKeyFingerprint = mode === 'plain' ? null
             : convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
@@ -744,7 +744,8 @@ describe('managed continuation through the ordinary public Action transport', ()
             externalActionExecutionAuthorization: templateRoot,
             verifiedExternalActionRequester: { authorization: templateRoot, isCurrent: async () => true } };
         const result = await invokeHostReviewedChildV1({ parent: { actionId: 'template.instantiate', input: {} }, context,
-            child: { action: 'machines.setup.apply', role: BOT_TEMPLATE_SETUP_APPLY_ROLE_V1, input: setup },
+            child: { action: 'machines.setup.apply', role: BOT_TEMPLATE_SETUP_APPLY_ROLE_V1,
+                input: projectNativeJsonValueForTransport(setup) },
             admittedReview: { action: 'machines.setup.apply', role: BOT_TEMPLATE_SETUP_APPLY_ROLE_V1, surface: 'agent' },
             execute: async (_input, childContext) => {
                 expect(readHostAdmittedReviewedChildV1(childContext)).toMatchObject({ actionId: 'machines.setup.apply', input: setup });

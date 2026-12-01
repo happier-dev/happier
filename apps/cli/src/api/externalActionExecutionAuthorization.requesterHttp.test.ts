@@ -13,7 +13,8 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE
   ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema,
   projectExternalActionPendingResetStartAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1, HandoffFiniteCarrierClaimV1Schema,
+  verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import * as executionAuthorizationOwner from './externalActionExecutionAuthorization';
 import { prepareInstalledWorkflowActionAuthorization } from './installedWorkflowActionAuthorization';
 import { createSessionListActionDeps } from '@/session/actions/sessionListActionDependency';
@@ -31,6 +32,7 @@ import { createDaemonPatVerifier } from '@/daemon/auth/daemonPatVerifier';
 import { registerDaemonExternalActionRoute } from '@/daemon/externalActions/registerDaemonExternalActionRoute';
 import { resolveCliAgentStartContextV1 } from '@/session/actions/resolveCliAgentStartContextV1';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { isJsonObject, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { deriveMachineSetupCombinedRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
@@ -289,9 +291,11 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       serverHttpBaseUrl: 'https://home.test', serverIdentityId: 'srv_bob_home',
       installedWorkflow: { context: admittedContext, machineId: publisherTarget.machineId, installationId: 'alice-installation', privateKey: keys.secretKey },
     });
+    const reviewedParentInput = projectNativeJsonValueForTransport({ ...childInput, machineId: publisherTarget.machineId });
+    if (!isJsonObject(reviewedParentInput)) throw new Error('Expected a JSON object reviewed parent input');
     const result = privateChild || leafInReviewedRun ? await invokeHostReviewedChildV1({
-      parent: { actionId: 'machines.setup.apply', input: { ...childInput, machineId: publisherTarget.machineId } },
-      child: { action: 'machines.setup.apply', role: leaf.role, input: childInput }, context,
+      parent: { actionId: 'machines.setup.apply', input: reviewedParentInput },
+      child: { action: 'machines.setup.apply', role: leaf.role, input: projectNativeJsonValueForTransport(childInput) }, context,
       approvedBy: { accountId: 'bob' }, admittedReview: { action: 'machines.setup.apply', role: leaf.role, surface: 'agent' },
       execute: (_input, admittedContext) => dispatch(admittedContext),
     }) : await dispatch(context);
@@ -1066,7 +1070,8 @@ describe('requester HTTP authority on the existing external Action carrier', () 
           await assertDeploymentContentAuthorityForHost(admitted);
           throw Object.assign(new Error('Fixture catalog has no template'), { code: 'template_unavailable' });
         } });
-        const executor = { async execute(_actionId: string, raw: unknown, admitted: ActionExecutorContext) {
+        const executor: Pick<ReturnType<typeof createActionExecutor>, 'execute'> = { async execute(_actionId, raw, admitted) {
+          if (!admitted) throw new Error('Expected admitted requester Action context');
           const result = await prepareCatalog(DeploymentPublishPrepareInputV1Schema.parse(raw), admitted);
           return 'ok' in result ? result : { ok: true as const, result };
         } };
@@ -1250,7 +1255,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
         installationId: reply === 'installation' ? 'replaced-installation' : 'alice-installation',
         actionId: 'notifications.notify_me', requestId: envelope.requestId, accountEncryptionMode: 'plain',
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(reply === 'envelope'
-          ? { ...request.envelope, input: { message: 'Substituted' } } : request.envelope),
+          ? { ...request.envelope, requestId: 'substituted-request' } : request.envelope),
       } } };
     });
     const current = { value: true };
@@ -1622,7 +1627,8 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     Object.defineProperty(admitted, 'requesterAccountProjection', {
       enumerable: false, value: { accountId: admitted.binding.accountId },
     });
-    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, claim, config) => {
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, rawClaim, config) => {
+      const claim = HandoffFiniteCarrierClaimV1Schema.parse(rawClaim);
       const { machineSignature, ...body } = claim;
       expect(body.authorization).toEqual({ ...admitted });
       expect(body.authorization).not.toHaveProperty('requesterAccountProjection');
@@ -1929,7 +1935,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       currentInstallationId: 'alice-installation', executionAuthorization: authorization,
       externalActionMachineRequestPrivateKey: keys.secretKey,
       signal: controller.signal,
-      isInstallationCurrent: async () => {
+      isInstallationCurrent: () => {
         if (cancelDuringCurrentness) controller.abort();
         return true;
       },

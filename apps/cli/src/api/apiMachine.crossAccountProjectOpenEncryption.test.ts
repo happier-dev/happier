@@ -179,7 +179,7 @@ async function setupCrossAccountProjectOpenFixture(config: ScenarioConfig, run: 
       features: {},
       capabilities: { serverIdentity: { serverIdentityId: homeId } },
     })));
-    onTestFinished(() => vi.unstubAllGlobals());
+    onTestFinished(() => { vi.unstubAllGlobals(); });
 
     const postSpy = vi.spyOn(axios, 'post').mockImplementation(async (url) => {
       if (String(url).endsWith('/admission/verify')) {
@@ -239,7 +239,6 @@ async function setupCrossAccountProjectOpenFixture(config: ScenarioConfig, run: 
       : { kind: 'create_relationship' as const, mode: 'keep_both_in_sync' as const, contentPolicy, flushBeforeCommit: true as const };
 
     const sourceWorkspace: WorkspaceRefV1 = {
-      v: 1,
       id: 'ws-source-1',
       serverId: homeId,
       machineId: sourceMachineId,

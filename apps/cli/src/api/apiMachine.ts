@@ -732,6 +732,12 @@ type ActiveProjectSourceRequesterEncryption = {
     refCount: number;
 };
 
+type DeferredPromise<T> = {
+    promise: Promise<T>;
+    resolve(value: T | PromiseLike<T>): void;
+    reject(reason?: unknown): void;
+};
+
 /** `update-machine` fields the live handler applies to held Machine content. */
 const UPDATE_MACHINE_CONTENT_FIELDS_APPLIED_LIVE: ReadonlySet<string> = new Set([
     't', 'machineId', 'metadata', 'daemonState', 'devcontainerChild', 'keyBasis', 'dataEncryptionKey',
@@ -1172,7 +1178,7 @@ export class ApiMachineClient {
     private agentIsolationMemberOperations: AgentIsolationMemberOperations | null = null;
     private agentIsolationEffects: AgentIsolationEffectDependencies | null = null;
     private startupAgentIsolation: {
-        settlement: ReturnType<typeof Promise.withResolvers<boolean>>;
+        settlement: DeferredPromise<boolean>;
         controller: AbortController;
         started: boolean;
     } | null = null;
@@ -4755,10 +4761,9 @@ export class ApiMachineClient {
         const authorization = input.context.callerInputAuthorization;
         const envelope = ExternalActionRequestEnvelopeSchema.safeParse(input.context.originalActionEnvelope);
         const preparation = input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN;
-        const actionId = authorization?.binding.actionId;
         const serverId = input.sourceWorkspace.serverId;
         if (!authorization || !envelope.success || !input.context.machineAdmission
-            || (preparation ? !isProjectWorkspaceSyncPreparationActionV1(actionId) : !isProjectWorkspaceSyncOpenActionV1(actionId))
+            || (preparation ? !isProjectWorkspaceSyncPreparationActionV1(authorization.binding.actionId) : !isProjectWorkspaceSyncOpenActionV1(authorization.binding.actionId))
             || input.context.machineAdmission.machineId !== this.machine.id
             || !isExternalActionAuthorizationBoundToEnvelope(authorization.binding,
                 { actionId: authorization.binding.actionId, machineId: this.machine.id, envelope: envelope.data })) {
@@ -6170,7 +6175,7 @@ export class ApiMachineClient {
             const result = Promise.withResolvers<MachineMetadataFieldPortV1>();
             recovery = result.promise;
             // Native confirmation can arrive after the connection settles.
-            void recovery.catch(() => {});
+            void result.promise.catch(() => {});
             const finish = (failure?: RpcTransportDisconnect) => {
                 release();
                 if (failure) result.reject(failure);
@@ -7229,7 +7234,7 @@ export class ApiMachineClient {
 
     private async refreshMachineFromServer(signal?: AbortSignal): Promise<ServerEndpointErrorClassification | undefined> {
         const loadMachine = this.lifecycleDependencies.loadMachine;
-        if (!loadMachine) return;
+        if (!loadMachine) return undefined;
         const previousContext = this.machineContentContext;
         const transportGeneration = this.activeTransportGeneration;
         try {
@@ -7243,12 +7248,12 @@ export class ApiMachineClient {
                 })
                 : await request();
             signal?.throwIfAborted();
-            if (previousContext !== this.machineContentContext || transportGeneration !== this.activeTransportGeneration) return;
+            if (previousContext !== this.machineContentContext || transportGeneration !== this.activeTransportGeneration) return undefined;
             if (!next || next.id !== this.machine.id) {
                 this.retireMachineContent();
-                return;
+                return undefined;
             }
-            if (next.metadataVersion < this.machine.metadataVersion || next.daemonStateVersion < this.machine.daemonStateVersion) return;
+            if (next.metadataVersion < this.machine.metadataVersion || next.daemonStateVersion < this.machine.daemonStateVersion) return undefined;
             const retainCodec = this.machineContentReady && sameMachineContentKeyBasis(this.machine, next);
             // A fresh same-key snapshot must not retire admitted publication ACKs.
             // Still replace the snapshot context so older refreshes cannot install it.
@@ -7263,6 +7268,7 @@ export class ApiMachineClient {
                 this.publishEnrollmentRecovery(null);
             }
             this.notifyMachineMetadataChanged({ serviceWatchesChanged: !previousContext.ready || publication.change.serviceWatchesChanged });
+            return undefined;
         } catch (error) {
             // Transient reads provide no contrary key/owner evidence. Preserve
             // the admitted context; an already retired context stays retired.

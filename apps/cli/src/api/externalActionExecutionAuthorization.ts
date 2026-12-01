@@ -1639,7 +1639,8 @@ async function prepareOriginalAccountAction(
       } catch (error) { return parseActionExecuteFailure(error) ?? fail('content_unavailable'); }
     }
   } else if (telemetryRead && input.target.kind === 'machine' || scopedController || machine && access && (foreign || requiresMachineProof)) {
-    if (!input.serverIdentityId) return fail('admission_unavailable', 'dispatch.machine_home_identity');
+    const serverIdentityId = input.serverIdentityId;
+    if (!serverIdentityId) return fail('admission_unavailable', 'dispatch.machine_home_identity');
     const readInstalledMachine = async (observed: CurrentAccountMachineInventoryItem) => {
       const isOriginalTarget = input.target.kind === 'machine' && observed.id === input.target.machineId && requiresMachineProof;
       if (isOriginalTarget && installedRead.status === 'rejected') throw installedRead.reason;
@@ -1717,7 +1718,7 @@ async function prepareOriginalAccountAction(
             const collectorKeyPins = telemetryRead && isTelemetryCollectorKeyPinRequiredV1(authorization.binding)
               ? await readTelemetryCollectorKeyPinsV1(telemetryRead.telemetryCollector.environmentIds,
                 createTelemetryCollectorKeyPinPorts({ homeUrl, headers, credentials: input.credentials,
-                  serverIdentityId: input.serverIdentityId, ...(input.signal ? { signal: input.signal } : {}) })) : undefined;
+                  serverIdentityId, ...(input.signal ? { signal: input.signal } : {}) })) : undefined;
             if (collectorKeyPins && !await isCurrent()) return fail('target_unavailable', 'dispatch.collector_key_pin.currentness');
             authorization = sealManagedControllerActionCodecV1({ authorization, material,
               ...(collectorKeyPins ? { collectorKeyPins } : {}),

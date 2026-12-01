@@ -121,6 +121,7 @@ export type AccountServerActionDeps = Pick<
   | 'accountPasswordRemoveAction'
   | 'accountEmailChangeRequestAction'
   | 'machinePoolAction'
+  | 'machinePresetOpen'
   | 'machinePresetAction'
   | 'machinePresetArchive'
   | 'managedMachineAction'
