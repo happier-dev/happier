@@ -4,6 +4,7 @@ import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugi
 import {
     encodePluginAccountAvailabilityMaterializationsReadV1,
     PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
+    PLUGIN_AVAILABILITY_GROUP_REPORT_TIME_QUERY,
     PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY,
 } from '@happier-dev/protocol/plugins/availability/v1';
 import type { FastifyReply } from "fastify";
@@ -254,7 +255,10 @@ export function registerPluginAvailabilityRoutes(
         }
     });
 
-    app.post<{ Querystring: { [PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY]?: string } }>(materializationsReadPath, {
+    app.post<{ Querystring: {
+        [PLUGIN_AVAILABILITY_GROUP_REPORT_TIME_QUERY]?: string;
+        [PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY]?: string;
+    } }>(materializationsReadPath, {
         preHandler: app.authenticate,
     }, async (request, reply) => {
         try {
@@ -268,6 +272,7 @@ export function registerPluginAvailabilityRoutes(
             const projectionStarted = performance.now();
             let body = encodePluginAccountAvailabilityMaterializationsReadV1(materializations, {
                 compactCensus: request.headers.accept === PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
+                groupReportTime: request.query[PLUGIN_AVAILABILITY_GROUP_REPORT_TIME_QUERY] === '1',
                 sha256Hex: identity => hash('sha256', identity),
             });
             record('projection', performance.now() - projectionStarted);

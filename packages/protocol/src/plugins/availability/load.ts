@@ -81,6 +81,7 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
 }
 
 export const PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE = 'application/vnd.happier.plugin-availability-census-v1+json';
+export const PLUGIN_AVAILABILITY_GROUP_REPORT_TIME_QUERY = 'groupReportTime';
 export const PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY = 'includeIntentCensus';
 
 const artifactSlotIdentityFields = [
@@ -147,21 +148,23 @@ export function expandPluginAccountAvailabilitySnapshotsV1(
       ? { uiArtifacts: emptySlots, uiArtifactSetDigest: set }
       : { uiArtifacts: set }) } : undefined;
   });
-  return { ...fields, snapshots: wire.snapshots.map(snapshot => !isRecord(snapshot) || !Array.isArray(snapshot.materializations) ? snapshot : {
-    ...snapshot,
-    materializations: snapshot.materializations.map((entry: unknown) => {
+  return { ...fields, snapshots: wire.snapshots.map(snapshot => {
+    if (!isRecord(snapshot) || !Array.isArray(snapshot.materializations)) return snapshot;
+    const { reportObservedAt, ...machine } = snapshot;
+    return { ...(templates ? machine : snapshot), materializations: snapshot.materializations.map((entry: unknown) => {
       if (!templates) {
         if (!isRecord(entry)) return entry;
         const inline = PluginMachineUiArtifactSetV1Schema.safeParse(entry.uiArtifacts);
         return inline.success ? { ...entry, uiArtifacts: admitUiArtifactSet(inline.data) } : entry;
       }
-      if (!Array.isArray(entry) || entry.length !== 3) return null;
-      const [index, materializationId, observedAt]: readonly unknown[] = entry;
+      if (!Array.isArray(entry) || (entry.length !== 2 && entry.length !== 3)) return null;
+      const [index, materializationId, rowObservedAt]: readonly unknown[] = entry;
+      const observedAt = entry.length === 2 ? reportObservedAt : rowObservedAt;
       const template = typeof index === 'number' && Number.isSafeInteger(index) ? templates[index] : undefined;
       return template ? {
         ...template, serverIdentityId: snapshot.serverIdentityId, machineId: snapshot.machineId, materializationId, observedAt,
       } : null;
-    }),
+    }) };
   }) };
 }
 
@@ -194,6 +197,7 @@ export function encodePluginAccountAvailabilityMaterializationsReadV1<T extends 
   snapshots: readonly Readonly<{ materializations: readonly PluginMachineMaterializationV1[] }>[];
 }>>(response: T, options?: Readonly<{
   compactCensus: boolean;
+  groupReportTime?: boolean;
   sha256Hex?: (identity: string) => string;
 }>): Record<string, unknown> {
   const uiArtifactSets: (readonly PluginMachineUiArtifactV1[] | PluginUiArtifactDigestV1)[] = [];
@@ -238,12 +242,12 @@ export function encodePluginAccountAvailabilityMaterializationsReadV1<T extends 
   const templateIndexByContent = new Map<string, number>();
   const recentEmptyTemplates = new Map<string, number>();
   const recentTemplatesByArtifactSet: (number | undefined)[] = [];
-  const snapshots = response.snapshots.map(snapshot => ({ ...snapshot, materializations: snapshot.materializations.map(row => {
+  const readTemplateIndex = (row: PluginMachineMaterializationV1): number => {
     const uiArtifactSet = readArtifactSetIndex(row);
     const empty = row.uiArtifacts.length === 0;
     const recent = empty ? recentEmptyTemplates.get(row.pluginId) : recentTemplatesByArtifactSet[uiArtifactSet];
     if (recent !== undefined && sameMaterializationTemplate(row, materializationTemplates[recent]!)) {
-      return [recent, row.materializationId, row.observedAt];
+      return recent;
     }
     // Slot indices identify the slot view. Every remaining fact must agree,
     // including structured declaration values reconstructed in another row.
@@ -257,7 +261,34 @@ export function encodePluginAccountAvailabilityMaterializationsReadV1<T extends 
     }
     if (empty) recentEmptyTemplates.set(row.pluginId, index);
     else recentTemplatesByArtifactSet[uiArtifactSet] = index;
-    return [index, row.materializationId, row.observedAt];
-  }) }));
+    return index;
+  };
+  const snapshots = response.snapshots.map(snapshot => {
+    let reportObservedAt: number | undefined;
+    const first = snapshot.materializations[0];
+    if (options?.compactCensus && options.groupReportTime && first && snapshot.materializations.length >= 3) {
+      // The Daemon normally reports all rows at one registry revision. Only
+      // write the shared field when replacing those tuple entries saves bytes.
+      const candidate = first.observedAt;
+      const tupleBytesSaved = String(candidate).length + 1;
+      const fieldBytes = '"reportObservedAt":'.length + tupleBytesSaved;
+      let savedBytes = 0;
+      for (const row of snapshot.materializations) {
+        if (row.observedAt === candidate) savedBytes += tupleBytesSaved;
+        if (savedBytes > fieldBytes) {
+          reportObservedAt = candidate;
+          break;
+        }
+      }
+    }
+    return {
+      ...snapshot,
+      ...(reportObservedAt === undefined ? {} : { reportObservedAt }),
+      materializations: snapshot.materializations.map(row => {
+        const index = readTemplateIndex(row);
+        return row.observedAt === reportObservedAt ? [index, row.materializationId] : [index, row.materializationId, row.observedAt];
+      }),
+    };
+  });
   return { ...response, snapshots, uiArtifactSets, materializationTemplates };
 }

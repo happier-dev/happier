@@ -2578,7 +2578,11 @@ Every Machine retains its identity, installation IDs, timestamps, row order,
 and empty snapshots. Readers admit the expanded rows through the canonical
 snapshot schema. The complete UI inventory uses
 `application/vnd.happier.plugin-availability-census-v1+json` to request only the
-SHA-256 identity for bundled non-portable artifact sets. Plugin-scoped reads
+SHA-256 identity for bundled non-portable artifact sets. Cold clients can
+also send `groupReportTime=1` to share an equal timestamp once per Machine.
+A row without its own timestamp takes the Machine's `reportObservedAt`.
+Requests without the opt-in still receive three-entry tuples. Older Homes
+ignore the query and newer clients admit either shape. Plugin-scoped reads
 retain the exact artifact lists in the same transport. Machine publications
 and persisted formats are unchanged. The inspected `../0.2` frontier
 `cf6f0ce686b` has no corresponding read route.

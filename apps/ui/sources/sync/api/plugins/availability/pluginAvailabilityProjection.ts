@@ -5,6 +5,7 @@ import {
     PluginAvailabilityMaterializationsReadActionOutputV1Schema,
     PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE,
     PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
+    PLUGIN_AVAILABILITY_GROUP_REPORT_TIME_QUERY,
     PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY,
     type PluginAccountDeclarationBodyV1,
     type PluginAvailabilityMaterializationsReadActionOutputV1,
@@ -410,7 +411,7 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
             if (!materializations) {
                 const path = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'];
                 const censusPath = knownPluginIds.size === 0
-                    ? `${path}?${PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY}=1`
+                    ? `${path}?${PLUGIN_AVAILABILITY_GROUP_REPORT_TIME_QUERY}=1&${PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY}=1`
                     : path;
                 const materializationsBody = await postJson(
                     capturedAuthority,

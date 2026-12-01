@@ -268,7 +268,7 @@ describe("plugin Availability routes", () => {
         }
     });
 
-    it("uses native SHA-256 once for repeated slots in the shared census", async () => {
+    it.each([false, true])("uses native SHA-256 once for the shared census (group report time: %s)", async (groupReportTime) => {
         const app = createFakeRouteApp();
         const operations = createOperations();
         const identity = materializationsReportInput.snapshot;
@@ -282,11 +282,12 @@ describe("plugin Availability routes", () => {
             portableRelease: false,
             enabled: true,
             trustState: "trusted",
-            observedAt: 1,
+            observedAt: 1796000000123,
             uiArtifacts: [uiArtifactSlot],
         } as const;
         const snapshots = [
-            { ...identity, materializations: [row] },
+            { ...identity, materializations: [row, { ...row, materializationId: "also-installed" },
+                { ...row, materializationId: "third-install" }] },
             { ...identity, machineId: "another-machine", materializations: [
                 { ...row, machineId: "another-machine", uiArtifacts: [{ ...uiArtifactSlot }] },
             ] },
@@ -300,7 +301,7 @@ describe("plugin Availability routes", () => {
             userId: "account-present-user",
             method: "POST",
             body: {},
-            query: {},
+            query: groupReportTime ? { groupReportTime: "1" } : {},
             headers: { accept: PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE },
         }, reply);
 
@@ -308,8 +309,10 @@ describe("plugin Availability routes", () => {
         const body = JSON.parse(reply.send.mock.calls[0]![0]);
         expect(body.uiArtifactSets).toEqual([digestPluginMachineUiArtifactSetV1([uiArtifactSlot])]);
         expect(body.materializationTemplates).toEqual([expect.objectContaining({ pluginId: row.pluginId, uiArtifactSet: 0 })]);
-        expect(body.snapshots.map((snapshot: { materializations: unknown }) => snapshot.materializations))
-            .toEqual([[[0, "installed", 1]], [[0, "installed", 1]]]);
+        expect(body.snapshots[0].reportObservedAt).toBe(groupReportTime ? row.observedAt : undefined);
+        expect(body.snapshots[0].materializations).toEqual(["installed", "also-installed", "third-install"].map(id =>
+            groupReportTime ? [0, id] : [0, id, row.observedAt]));
+        expect(body.snapshots[1].materializations).toEqual([[0, "installed", row.observedAt]]);
     });
 
     it("routes intent listing through the authenticated Account owner", async () => {

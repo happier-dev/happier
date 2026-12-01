@@ -30,6 +30,7 @@ export {
   encodePluginAccountAvailabilityMaterializationsReadV1,
   isAdmittedPluginMachineUiArtifactSetV1,
   PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
+  PLUGIN_AVAILABILITY_GROUP_REPORT_TIME_QUERY,
   PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY,
 } from './load.js';
 export {

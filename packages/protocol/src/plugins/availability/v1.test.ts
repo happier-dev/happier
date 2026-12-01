@@ -947,6 +947,27 @@ describe('Plugin Account availability v1', () => {
     }] }).success).toBe(false);
   });
 
+  it('publishes the shared report time once per Machine in the compact census', () => {
+    const identity = { serverIdentityId: 'srv_availability_fixture', machineId: 'machine-1' };
+    const reportedAt = 1796000000123;
+    const materializations = Array.from({ length: 88 }, (_, index) => ({
+      ...identity, materializationId: `installed-${index}`, pluginId: `com.acme.plugin-${index}`, version: '1.2.3',
+      sourceClass: 'bundledFirstParty' as const, portableRelease: false, enabled: true,
+      trustState: 'trusted' as const, uiArtifacts: [], observedAt: index === 11 ? reportedAt - 1000 : reportedAt,
+    }));
+    const response = { availabilityCursor: 12, snapshots: [{ ...identity, materializations }] };
+    const exact = availability.encodePluginAccountAvailabilityMaterializationsReadV1(response, { compactCensus: true });
+    const compact = availability.encodePluginAccountAvailabilityMaterializationsReadV1(response,
+      { compactCensus: true, groupReportTime: true });
+    const schema = availability.PluginAvailabilityMaterializationsReadActionOutputV1Schema;
+    expect(schema.parse(compact)).toEqual(response);
+    expect(schema.parse(exact)).toEqual(response);
+    const wire = JSON.stringify(compact);
+    expect(wire.split(String(reportedAt))).toHaveLength(2);
+    expect(JSON.stringify(exact).length - wire.length).toBe(1185);
+    expect(schema.safeParse(JSON.parse(wire.replace(`,"reportObservedAt":${reportedAt}`, ''))).success).toBe(false);
+  });
+
   it('avoids serializing repeated compact slot sets while preserving distinct slot facts', () => {
     const slot = {
       contributionId: 'panel', artifactId: 'panel-ui', tier: 'hostedWeb', platform: 'web',

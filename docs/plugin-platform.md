@@ -6294,8 +6294,10 @@ projections (intent, release, UI Artifact links, package assets and hosting
 capability), including explicit null intents for removed or machine-only ids.
 The server delegates each projection to the same exact-read owner; bootstrap
 does not issue one HTTP request per plugin or maintain another freshness cache.
-A cold client requests `materializations.read?includeIntentCensus=1`.
-The Home feeds the discovered Machine plugin ids into the same first intent
+A cold client requests `materializations.read?groupReportTime=1&includeIntentCensus=1`.
+In the compact inventory, Machine rows with a shared report timestamp can
+refer to the snapshot's `reportObservedAt`. Rows recorded at a different time
+carry their own timestamp. The Home feeds the discovered Machine plugin ids into the same first intent
 page and returns it as `intentCensus` alongside the compact inventory. The
 reader continues with `intents.list` when another page is needed or when a Home
 returns only the inventory. The compact response remains independently
