@@ -1049,6 +1049,7 @@ const deploymentPlatformLinkTranslations = {
     branchDefaultKept: ({ branch, requestedBranch }) => `A branch de produção continua sendo ${branch}. Não foi possível definir ${requestedBranch}; altere-a no provedor.`,
     branchUnconfirmed: ({ requestedBranch }) => `A atualização para ${requestedBranch} não foi confirmada. O provedor pode continuar usando a branch padrão; confira-a no provedor.`,
     finishLinking: "Concluir vínculo",
+    useNamedResource: ({ name }) => `Usar ${name}`,
     outcomeUnknown: "O provedor não confirmou se a criação terminou",
     outcomeUnknownBody: "Verifique o provedor antes de escolher outro recurso. O Happier não o criará novamente.",
     duplicate: "Este escopo do provedor já está vinculado",

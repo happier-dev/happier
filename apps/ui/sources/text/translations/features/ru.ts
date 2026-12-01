@@ -1042,6 +1042,7 @@ const deploymentPlatformLinkTranslations = {
     branchDefaultKept: ({ branch, requestedBranch }) => `Веткой production остаётся ${branch}. Не удалось установить ${requestedBranch}; измените её у провайдера.`,
     branchUnconfirmed: ({ requestedBranch }) => `Обновление до ${requestedBranch} не подтверждено. Провайдер может по-прежнему использовать ветку по умолчанию; проверьте её у провайдера.`,
     finishLinking: "Завершить привязку",
+    useNamedResource: ({ name }) => `Использовать ${name}`,
     outcomeUnknown: "Провайдер не подтвердил завершение создания",
     outcomeUnknownBody: "Проверьте состояние у провайдера, прежде чем выбирать другой ресурс. Happier не будет создавать его повторно.",
     duplicate: "Эта область провайдера уже привязана",

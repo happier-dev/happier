@@ -81,7 +81,7 @@ import { readDeploymentTargetLinkArtifactV1, readDeploymentReceiptArtifactV1,
 } from '@happier-dev/deployment-protocol';
 import { readDeploymentReceiptActionFactsV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentContentV1, type DeploymentMachineResultV1, type DeploymentReceiptHeaderV1, type DeploymentSourceIntentV1, DeploymentContentV1Schema, DeploymentEnvironmentContentV1Schema, DeploymentDataTeardownContentV1Schema, DeploymentOwnServerContentV1Schema, DeploymentPlatformContentV1Schema, DeploymentProviderTeardownContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
 import { readDeploymentEnvironmentArtifactV1, createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
-import { findExistingNativeComposeTargetLinkV1 } from '@happier-dev/deployments';
+import { findExistingNativeComposeTargetLinkV1, readCreatedPlatformResourceName } from '@happier-dev/deployments';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { createDeploymentMemberVersionProjectionV1, deploymentDomainProbeVantageV1,
     projectDeploymentDomainHealthFactsV1 } from '@happier-dev/deployments';
@@ -2400,8 +2400,11 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                                 error: 'deployment_content_unavailable (target_link.content_associate: storage_refused)' };
                         }
                         const productionBranchOutcome = recovery?.provider.preparedNative?.productionBranchOutcome;
-                        return 'ok' in linked && linked.ok && productionBranchOutcome
-                            ? { ...linked, productionBranchOutcome } : linked;
+                        const createdResourceName = readCreatedPlatformResourceName(recovery?.provider);
+                        return 'ok' in linked && linked.ok
+                            ? { ...linked, ...(productionBranchOutcome ? { productionBranchOutcome } : {}),
+                                ...(createdResourceName ? { createdResourceName } : {}) }
+                            : linked;
                     }
                     return prepared;
                 } catch (error) {

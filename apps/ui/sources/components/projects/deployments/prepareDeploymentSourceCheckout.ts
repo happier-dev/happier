@@ -21,10 +21,12 @@ import { buildProjectOpenDraft, buildProjectOpenInput, suggestProjectOpenDestina
 export type DeploymentCheckoutLocationRequest = Readonly<{
   input: OpenProjectInputV1;
   title: string;
+  createdResourceName?: string;
 }>;
 type CheckoutInteraction = Readonly<{
   confirm: NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>;
   chooseLocation: (request: DeploymentCheckoutLocationRequest) => Promise<OpenProjectInputV1 | null>;
+  createdResourceName?: string;
 }>;
 
 /** The app's Deploy gesture prepares its Source through Open's ordinary destination review, never deploy authority. */
@@ -122,7 +124,8 @@ async function openRepositoryCheckout(lifetime: ServerAccountScopeLifetime, init
       const recovery = readDeploymentRefusalRecoveryV1(error.code, error.details);
       const checkout = recovery?.nextAction.openProject;
       if (!checkout) throw error;
-      const replacement = await interaction.chooseLocation({ input: checkout, title: recovery.nextAction.label });
+      const replacement = await interaction.chooseLocation({ input: checkout, title: recovery.nextAction.label,
+        ...(interaction.createdResourceName ? { createdResourceName: interaction.createdResourceName } : {}) });
       if (!replacement) throw new HappyError('approval_canceled', false, { code: 'approval_canceled', effectAttempted: false });
       input = replacement;
     }

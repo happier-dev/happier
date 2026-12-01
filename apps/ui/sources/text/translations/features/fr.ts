@@ -1049,6 +1049,7 @@ const deploymentPlatformLinkTranslations = {
     branchDefaultKept: ({ branch, requestedBranch }) => `La branche de production reste ${branch}. Impossible de définir ${requestedBranch} ; modifiez-la chez le fournisseur.`,
     branchUnconfirmed: ({ requestedBranch }) => `La mise à jour vers ${requestedBranch} n’est pas confirmée. Le fournisseur utilise peut-être encore la branche par défaut ; vérifiez-la chez le fournisseur.`,
     finishLinking: "Terminer la liaison",
+    useNamedResource: ({ name }) => `Utiliser ${name}`,
     outcomeUnknown: "Le fournisseur n’a pas confirmé la fin de la création",
     outcomeUnknownBody: "Vérifiez le fournisseur avant de choisir une autre ressource. Happier ne la créera pas à nouveau.",
     duplicate: "Ce périmètre du fournisseur est déjà lié",

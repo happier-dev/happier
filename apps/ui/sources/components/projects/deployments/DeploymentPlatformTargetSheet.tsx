@@ -25,6 +25,7 @@ import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { readCreatedPlatformResourceName } from '@happier-dev/deployments';
 import { DeploymentSourceMethodV1Schema, type DeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
 import { useMountedShouldContinue } from '@/hooks/ui/useMountedShouldContinue';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
@@ -73,6 +74,7 @@ import { t } from '@/text';
 
 import { readDeploymentActionError, readDeploymentRefusal } from './deploymentActionOutcome';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { DeploymentTargetLinkProvisionedResultV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { deploymentActionRefusalRemedy, readDeploymentConnectionPermissionRemedy } from './deploymentPresentation';
 import type { createDeploymentActions } from './deploymentActions';
 import { isJsonObject, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -122,6 +124,9 @@ export type DeploymentPlatformTargetSheetInput = Readonly<{
   onApproval: (artifactId: string) => void;
   /** The platform already chosen in the draft, so the person never picks it twice. */
   initialTargetKey?: string | null;
+  /** A wizard can hand the already-acknowledged association to this sheet before its operation arrives. */
+  initialRecovery?: DeploymentTargetLinkProvisionedResultV1['recovery'];
+  onLinked?: () => void;
   /** The page's recovery router, for a refusal's next step (Source details, Settings, …). */
   onOpenRecoveryDestination?: (destination: DeploymentFailureRecoveryDestinationV1) => void;
 }>;
@@ -260,12 +265,14 @@ export function DeploymentPlatformTargetEditor(
   const shouldContinue = useMountedShouldContinue();
   const router = useRouter();
   const controllerLabel = useServerScopedMachineLabel(props.lifetime.scope.serverId, props.environment.controllerMachineId ?? null);
-  const [mode, setMode] = React.useState<'existing' | 'create'>('existing');
+  const [mode, setMode] = React.useState<'existing' | 'create'>(props.initialRecovery ? 'create' : 'existing');
   const [requestKey, setRequestKey] = React.useState<string | null>(null);
-  const [linkSettlement, setLinkSettlement] = React.useState<LinkRefusal | null>(null);
+  const [linkSettlement, setLinkSettlement] = React.useState<LinkRefusal | null>(() => props.initialRecovery
+    ? { ok: false, error: 'deployment_link_incomplete', recovery: props.initialRecovery } : null);
   const [createdBranchOutcome, setCreatedBranchOutcome] = React.useState<ProductionBranchOutcome | null>(null);
   const [recoveryReadRefused, setRecoveryReadRefused] = React.useState<string | null>(null);
   const provisioned = linkSettlement?.error === 'deployment_link_incomplete' ? linkSettlement.recovery : null;
+  const createdResourceName = readCreatedPlatformResourceName(provisioned?.provider);
   const outcomeUnknown = linkSettlement?.error === 'action_outcome_unknown';
   const duplicate = linkSettlement?.error === 'provider_scope_already_linked' ? linkSettlement : null;
   const reviewingCreate = provisioned !== null || outcomeUnknown || createdBranchOutcome !== null;
@@ -674,7 +681,8 @@ export function DeploymentPlatformTargetEditor(
     });
   };
 
-  const { onClose, onApproval, actions } = props;
+  const { onClose, onApproval, onLinked, actions } = props;
+  const finishAssociation = useEventCallback(() => { onClose(); onLinked?.(); });
   const connect = firstConnection.connect;
   const check = async () => {
     if (!target || !draft || !account || busy) return;
@@ -785,7 +793,7 @@ export function DeploymentPlatformTargetEditor(
       if (result.ok) {
         setLinkSettlement(null);
         if (result.productionBranchOutcome) { setCreatedBranchOutcome(result.productionBranchOutcome); return; }
-        onClose(); return;
+        finishAssociation(); return;
       }
       if (result.error === 'deployment_link_incomplete') {
         setLinkSettlement(result);
@@ -936,10 +944,10 @@ export function DeploymentPlatformTargetEditor(
   const doneTitle = showDone ? t('common.done') : null;
   const footer = React.useMemo(() => (
     <ModalCardFooterActions {...(showCancel ? { cancel: { onPress: onClose, testID: 'project-deployments.platform.cancel', disabled: primaryLoading } } : {})}>
-      {doneTitle !== null ? <RoundButton testID="project-deployments.platform.done" size="normal" title={doneTitle} onPress={onClose} />
+      {doneTitle !== null ? <RoundButton testID="project-deployments.platform.done" size="normal" title={doneTitle} onPress={finishAssociation} />
         : primary ? <RoundButton size="normal" {...primary} /> : null}
     </ModalCardFooterActions>
-  ), [showCancel, onClose, primaryLoading, doneTitle, primary]);
+  ), [showCancel, onClose, finishAssociation, primaryLoading, doneTitle, primary]);
   const { setChrome } = props;
   // Inside a page (the new-environment draft) the editor is one of the page's sections: its rows share the page's
   // edge, the platform names the section and its one action sits on the section title (lab d1r `platform`).
@@ -1248,7 +1256,9 @@ export function DeploymentPlatformTargetEditor(
           title={t('common.loading')} /> : null}
         {provisioned ? <SurfaceStateCard testID="project-deployments.platform.provisioned" size="line" kind="error"
           title={t('projects.deployments.platformLink.provisioned')}
-          {...(provisionedSourceRefusal ? {} : { action: { label: t('projects.deployments.platformLink.finishLinking'),
+          {...(provisionedSourceRefusal ? {} : { action: { label: createdResourceName
+            ? t('projects.deployments.platformLink.useNamedResource', { name: createdResourceName })
+            : t('projects.deployments.platformLink.finishLinking'),
             onPress: () => { void createOrFinish(); }, disabled: busy !== null } })} /> : null}
         {providerUrl ? <ItemGroup header="none">
           <Item testID="project-deployments.platform.openProvider" title={t('projects.deployments.platformLink.openProvider')}

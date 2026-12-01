@@ -1029,6 +1029,7 @@ const deploymentPlatformLinkTranslations = {
     branchDefaultKept: ({ branch, requestedBranch }) => `正式環境分支仍為 ${branch}。無法設定 ${requestedBranch}；請在供應商處修改。`,
     branchUnconfirmed: ({ requestedBranch }) => `更新為 ${requestedBranch} 尚未確認。供應商可能仍在使用儲存庫的預設分支；請在供應商處確認。`,
     finishLinking: "完成連結",
+    useNamedResource: ({ name }) => `使用 ${name}`,
     outcomeUnknown: "供應商尚未確認建立是否完成",
     outcomeUnknownBody: "選擇其他資源前，請先檢查供應商。Happier 不會再次建立此資源。",
     duplicate: "此供應商範圍已連結",

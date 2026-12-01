@@ -1049,6 +1049,7 @@ const deploymentPlatformLinkTranslations = {
     branchDefaultKept: ({ branch, requestedBranch }) => `La branca de producció continua sent ${branch}. No s’ha pogut establir ${requestedBranch}; canvia-la al proveïdor.`,
     branchUnconfirmed: ({ requestedBranch }) => `L’actualització a ${requestedBranch} no està confirmada. El proveïdor pot continuar fent servir la branca predeterminada; comprova-la al proveïdor.`,
     finishLinking: "Acaba l’enllaç",
+    useNamedResource: ({ name }) => `Fes servir ${name}`,
     outcomeUnknown: "El proveïdor no ha confirmat si la creació ha acabat",
     outcomeUnknownBody: "Comprova el proveïdor abans de triar un altre recurs. Happier no el tornarà a crear.",
     duplicate: "Aquest àmbit del proveïdor ja està enllaçat",

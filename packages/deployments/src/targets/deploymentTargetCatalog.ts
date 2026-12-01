@@ -29,6 +29,11 @@ export function readPlatformResourceName(content: Partial<DeploymentTargetLinkPr
     ?? providerName ?? null;
 }
 
+/** A name acknowledged by the provider for a resource Happier created. */
+export function readCreatedPlatformResourceName(provider: DeploymentTargetLinkProviderContentV1 | undefined): string | null {
+  return provider?.providerResourceOrigin === 'created' ? readPlatformResourceName(provider) : null;
+}
+
 /** The consumed S0 daemon contribution. Role references use the public Action front door. */
 export const OWN_SERVER_DEPLOYMENT_TARGET_V1: DeploymentTargetV1 = DeploymentTargetV1Schema.parse({
     v: 1, id: 'own-server', ...readOwnServerDeploymentTargetDeclarationV1(),

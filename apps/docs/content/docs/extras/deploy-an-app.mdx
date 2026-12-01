@@ -55,7 +55,8 @@ requires. Review becomes available once those inputs are complete.
 
 In 0.3 development, running Setup again for the same Project, place, Environment
 name, and protection opens the saved Environment. Continue deploying or finish
-linking it there.
+linking it there. If the platform created a resource before linking failed,
+choose **Finish linking**, then **Use `<name>`** to keep that resource.
 
 Setup cards, **Where it runs**, and Review show each platform's declared plans:
 the plan's price, its other facts, and the provider page and date they were
@@ -113,8 +114,9 @@ outcome, check Railway's deployment history before trying again.
 
 If Setup asks to open the project on its controller Machine, review the clone
 destination and choose **Open project**. If the suggested folder is in use, enter
-another checkout location in Setup and review it there. Happier continues
-deploying to the Environment and Railway service it already saved.
+another checkout location in Setup. If Setup already created a Railway service,
+choose **Use `<name>`**, then review and open the project. Happier continues
+deploying to the saved Environment and service.
 
 If a Railway-assigned address stays pending after you add it, copy the assigned
 hostname from the linked service and environment in Railway. Open **Domains**,

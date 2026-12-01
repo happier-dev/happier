@@ -149,7 +149,7 @@ it.each(['upload', 'gitIntegration'] as const)('completes titled native Create (
     try {
         const result = await operations.runActionOperation({ actionId: 'deployments.targets.link', input, context,
             execute: context => executeDeploymentAction('deployments.targets.link', input, context, deps) });
-        expect(result).toMatchObject({ ok: true, result: { ok: true, targetLinkId: 'created-link' } });
+        expect(result).toMatchObject({ ok: true, result: { ok: true, targetLinkId: 'created-link', createdResourceName: 'created-name' } });
         expect(operations.store.get({ accountId: 'owner', machineId: 'controller' }, 'complete-create'))
             .toMatchObject({ state: 'succeeded', result: { ok: true, targetLinkId: 'created-link' } });
         expect(creates).toBe(1);

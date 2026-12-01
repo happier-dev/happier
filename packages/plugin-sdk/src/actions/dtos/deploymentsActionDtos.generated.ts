@@ -1396,6 +1396,7 @@ export type DeploymentsActionResultById = {
         environmentId: string;
         revision: number;
         productionBranchOutcome?: ActionDtoShape_5fd47565fd995c7b;
+        createdResourceName?: string | undefined;
         failureObserver?: undefined | {
             deploymentEnvironment: ActionDtoShape_52986707e6527ffa;
             targetLinkId: string;

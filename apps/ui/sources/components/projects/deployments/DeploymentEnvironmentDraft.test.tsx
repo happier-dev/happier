@@ -1640,9 +1640,10 @@ describe('Environment draft Machine Home', () => {
   async function refusePlatformCreateAfterSave(host: string, failureCause: PlatformRefusalCause,
     check: (screen: PlatformRefusalScreen) => Promise<void>,
     refusal: { code: string; details?: unknown } = { code: 'provider_request_failed' },
-    continuation?: 'approve' | 'decline' | 'occupied' | 'existing' | 'unlinked' | 'otherPlace') {
+    continuation?: 'approve' | 'decline' | 'occupied' | 'existing' | 'unlinked' | 'otherPlace' | 'provisioned') {
     const checkout = continuation === 'approve' || continuation === 'decline' || continuation === 'occupied' ? continuation : undefined;
     const repeat = continuation === 'existing' || continuation === 'unlinked' || continuation === 'otherPlace' ? continuation : undefined;
+    const provisioned = continuation === 'provisioned';
     const serverId = await homes.addHome({ name: 'Project', serverUrl: `https://${host}.test`, accountId: 'alice',
       serverIdentityId: `srv_${'f'.repeat(32)}`, currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
@@ -1664,6 +1665,12 @@ describe('Environment draft Machine Home', () => {
       activate: api => authoredPlugin.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account),
       accountLifetime: account.accountLifetime, publishProjection: true });
     const receiver = await answerDeploymentTargetInspectForHome({ homes, serverId, accountId: 'alice', machineId: 'runtime', plugin: authoredPlugin });
+    const restoreWebGlobals = provisioned ? (await import('@/dev/testkit/harness/popoverHarness')).withPopoverWebGlobals() : undefined;
+    const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    if (provisioned && !previousDocument) {
+      // The web modal listens on the DOM even when rendered inline by the test renderer.
+      Object.defineProperty(globalThis, 'document', { configurable: true, value: new EventTarget() });
+    }
     try {
       homes.answer(serverId, 'GET /v1/projects/sources/source-app', { body: { ok: true, canManage: true, source: {
         id: 'source-app', revision: 3, name: 'App', owner: { kind: 'account', accountId: 'alice' }, audience: [],
@@ -1716,16 +1723,37 @@ describe('Environment draft Machine Home', () => {
         })] : [] } });
       homes.answer(serverId, 'POST /v1/deployments/targets/list', {
         body: { ok: true, items: [], nextCursor: null, coverage: 'complete' } });
-      // The provider refuses to create its resource after the Home has saved the Environment.
+      const { DeploymentTargetLinkCreateIntentInputV1Schema, DeploymentTargetLinkProviderIntentInputV1Schema,
+        projectDeploymentTargetLinkFailureV1 } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+      // These responses distinguish a provider refusal before creation from an acknowledged resource awaiting association.
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
-        actionId: 'deployments.targets.link', tokenEpoch: 0, execute: () => {
+        actionId: 'deployments.targets.link', tokenEpoch: 0, execute: raw => {
           links++;
-          return checkout ? { ok: true, targetLinkId: 'railway-link', targetLinkRevision: 1, environmentId: 'created-environment', revision: 2 }
+          if (provisioned) {
+            if (links === 1) {
+              const { providerCreate, ...intent } = DeploymentTargetLinkCreateIntentInputV1Schema.parse(raw);
+              return { ok: false, error: 'deployment_link_incomplete', recovery: {
+                ...intent, provisioned: true, provider: {
+                  credentialPrincipal: providerCreate.credentialPrincipal,
+                  providerIdentity: { providerAccountId: providerCreate.providerAccountId, providerResourceId: 'acknowledged-id', providerEnvironment: 'production' },
+                  providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+                  providerResourceOrigin: 'created', preparedNative: { projectName: 'acknowledged-project' },
+                },
+              } };
+            }
+            const associated = DeploymentTargetLinkProviderIntentInputV1Schema.parse(raw);
+            expect(associated).toMatchObject({ environmentId: 'created-environment', expectedRevision: 1,
+              provisioned: true, provider: { providerIdentity: { providerResourceId: 'acknowledged-id' } } });
+            return { ok: true, targetLinkId: 'linked', targetLinkRevision: 1, environmentId: 'created-environment', revision: 2 };
+          }
+          return checkout ? { ok: true, targetLinkId: 'railway-link', targetLinkRevision: 1,
+            environmentId: 'created-environment', revision: 2, createdResourceName: 'acknowledged-service' }
             : { refused: true };
         },
-        failure: result => typeof result === 'object' && result !== null && 'refused' in result
-          ? { errorCode: refusal.code, error: refusal.code, effectAttempted: true,
-            details: refusal.details, failureCause } : null });
+        failure: result => projectDeploymentTargetLinkFailureV1('deployments.targets.link', result)
+          ?? (typeof result === 'object' && result !== null && 'refused' in result
+            ? { errorCode: refusal.code, error: refusal.code, effectAttempted: true,
+              details: refusal.details, failureCause } : null) });
       if (checkout) await answerExternalActionAccountForHome(homes, serverId, {
         machineId: 'runtime', installationId: 'runtime-installation', actionId: 'projects.open', tokenEpoch: 0, requesterInvocation: 'optional',
         failure: result => typeof result === 'object' && result !== null && 'reviewRequired' in result
@@ -1772,11 +1800,12 @@ describe('Environment draft Machine Home', () => {
       const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
       // Where's platform cards read their account's plan through the session's auth owner.
       const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
-      const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+      const { ModalProvider } = await import('@/modal');
+      const screen = await renderScreen(<InjectedAuthProvider credentials={null}><ModalProvider>
         <DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app"
           phone={false} platformAvailable actions={actions} steps={steps}
           onApprovalRequested={() => {}} onSaved={(id, next) => saved.push([id, next])} onDiscard={() => {}} />
-      </InjectedAuthProvider>);
+      </ModalProvider></InjectedAuthProvider>);
       const frame = () => frames[frames.length - 1]!;
       const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
       await waitForTestEvent(screen.subscribe,
@@ -1832,7 +1861,8 @@ describe('Environment draft Machine Home', () => {
         if (checkout === 'occupied') {
           const location = 'project-deployments.draft.checkoutLocation';
           await settle(() => expect(screen.findByTestId(location)).not.toBeNull());
-          expect(screen.getTextContent()).toMatch(/Deploys .* to taken-project/);
+          expect(screen.getTextContent()).toMatch(/Deploys .* to acknowledged-service/);
+          expect(frame().primary.title).toBe('Use acknowledged-service');
           expect(frame().primary.disabled).toBe(true);
           expect(frame().waitingFor).toBe(t('projects.open.destinationExists'));
           await act(async () => screen.changeTextByTestId(location, '/work/app-recovery'));
@@ -1859,6 +1889,21 @@ describe('Environment draft Machine Home', () => {
       // The Environment exists now; Setup says what refused it on the hand-off's one state line (R3 D4), or the
       // platform's own Git grant.
       await settle(() => expect(frame().created, screen.getTextContent()).toBe(true));
+      if (provisioned) {
+        expect(screen.getTextContent()).toContain('acknowledged-project');
+        expect(frame().primary.title).toBe(t('projects.deployments.platformLink.finishLinking'));
+        await act(async () => frame().press());
+        const recoveryCard = () => screen.findAllByType(SurfaceStateCard)
+          .find(node => node.props.testID === 'project-deployments.platform.provisioned');
+        await settle(() => expect(recoveryCard()?.props.action?.label).toBe('Use acknowledged-project'));
+        await act(async () => recoveryCard()?.props.action?.onPress());
+        await settle(() => expect(saved).toHaveLength(1));
+        expect(saved[0]![0]).toBe('created-environment');
+        expect(creates).toBe(1);
+        expect(links).toBe(2);
+        await screen.unmount();
+        return;
+      }
       await check({ text: () => screen.getTextContent(), banner: () => {
         const line = screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'project-deployments.draft.refused')?.props;
         return line ? { title: line.title, description: line.reason, details: line.diagnosticDetail?.split('\n') } : undefined;
@@ -1872,8 +1917,21 @@ describe('Environment draft Machine Home', () => {
       await settle(() => expect(saved).toHaveLength(1));
       expect(saved[0]![0]).toBe('created-environment');
       await screen.unmount();
-    } finally { standardCleanup(); await receiver.dispose(); await installed.dispose(); account.dispose(); storage.setState(previous); }
+    } finally {
+      standardCleanup();
+      if (provisioned && !previousDocument) Reflect.deleteProperty(globalThis, 'document');
+      restoreWebGlobals?.();
+      await receiver.dispose();
+      await installed.dispose();
+      account.dispose();
+      storage.setState(previous);
+    }
   }
+
+  it('hands off the provider-acknowledged project for association without creating it again', async () => {
+    await refusePlatformCreateAfterSave('draft-platform-provisioned',
+      { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, 'provisioned');
+  });
 
   it.each(['approve', 'decline', 'occupied'] as const)('handles the %s checkout inline after creating the platform service', async checkout => {
     await refusePlatformCreateAfterSave('draft-platform-checkout-' + checkout,

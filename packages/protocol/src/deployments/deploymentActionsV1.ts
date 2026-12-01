@@ -548,6 +548,7 @@ export function projectDeploymentTargetLinkFailureV1(actionId: string, value: un
 export const DeploymentTargetLinkResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...result, targetLinkId: DeploymentIdentifierV1Schema, targetLinkRevision: DeploymentRevisionV1Schema,
     productionBranchOutcome: z.optional(DeploymentTargetProductionBranchOutcomeV1Schema),
+    createdResourceName: z.optional(DeploymentTextV1Schema),
     failureObserver: z.optional(z.union([
       z.strictObject({ status: z.literal('unavailable'),
         errorCode: z.optional(ActionExecuteFailureSchema.shape.errorCode), failureCause: ActionFailureCauseV1Schema,

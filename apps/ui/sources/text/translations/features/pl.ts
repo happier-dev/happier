@@ -1041,6 +1041,7 @@ const deploymentPlatformLinkTranslations = {
     branchDefaultKept: ({ branch, requestedBranch }) => `Gałąź produkcyjna pozostaje ${branch}. Nie udało się ustawić ${requestedBranch}; zmień ją u dostawcy.`,
     branchUnconfirmed: ({ requestedBranch }) => `Aktualizacja do ${requestedBranch} jest niepotwierdzona. Dostawca może nadal używać domyślnej gałęzi; sprawdź ją u dostawcy.`,
     finishLinking: "Dokończ łączenie",
+    useNamedResource: ({ name }) => `Użyj ${name}`,
     outcomeUnknown: "Dostawca nie potwierdził zakończenia tworzenia",
     outcomeUnknownBody: "Sprawdź dostawcę przed wybraniem innego zasobu. Happier nie utworzy go ponownie.",
     duplicate: "Ten zakres dostawcy jest już połączony",

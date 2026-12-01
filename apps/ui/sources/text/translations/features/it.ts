@@ -1046,6 +1046,7 @@ const deploymentPlatformLinkTranslations = {
     branchDefaultKept: ({ branch, requestedBranch }) => `Il branch di produzione resta ${branch}. Impossibile impostare ${requestedBranch}; modificalo sul provider.`,
     branchUnconfirmed: ({ requestedBranch }) => `L’aggiornamento a ${requestedBranch} non è confermato. Il provider potrebbe usare ancora il branch predefinito; controllalo sul provider.`,
     finishLinking: "Completa collegamento",
+    useNamedResource: ({ name }) => `Usa ${name}`,
     outcomeUnknown: "Il provider non ha confermato il completamento della creazione",
     outcomeUnknownBody: "Controlla il provider prima di scegliere un’altra risorsa. Happier non la creerà di nuovo.",
     duplicate: "Questo ambito del provider è già collegato",

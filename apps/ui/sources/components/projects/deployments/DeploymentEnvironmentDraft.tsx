@@ -1,5 +1,7 @@
+import { DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import type { DeploymentTargetLinkProvisionedResultV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION } from '@happier-dev/protocol/deployments/resolvePublishTargetRecommendation';
-import { OWN_SERVER_DEPLOYMENT_TARGET_V1, resolvePublishTargetRecommendation, type PublishTargetRecommendationInput } from '@happier-dev/deployments';
+import { OWN_SERVER_DEPLOYMENT_TARGET_V1, readCreatedPlatformResourceName, resolvePublishTargetRecommendation, type PublishTargetRecommendationInput } from '@happier-dev/deployments';
 import { isMachineRoleActiveV1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
 import { deploymentRecommendationDescription } from './deploymentRecommendationDescription';
 import { projectDeploymentConfigurePreflightV1 } from './deploymentPreflightWarnings';
@@ -103,7 +105,7 @@ import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
-import { DeploymentPlatformTargetEditor, useDeploymentPlatformTargets } from './DeploymentPlatformTargetSheet';
+import { DeploymentPlatformTargetEditor, showDeploymentPlatformTargetSheet, useDeploymentPlatformTargets } from './DeploymentPlatformTargetSheet';
 import { DeploymentAccountPlanCost, DeploymentComparePlansLine, DeploymentOwnMachineCost, DeploymentTargetPlans, DeploymentTargetPlansForAccount, showDeploymentComparePlans } from './DeploymentTargetPlans';
 import { FieldCardRowsContext } from '@/components/ui/lists/listPresentation';
 import { deployersLabel } from './DeploymentDeployerFields';
@@ -130,10 +132,12 @@ type CreatePreparation = Awaited<ReturnType<Actions['prepareCreate']>>;
 type PreparedCreate = Pick<CreatePreparation, 'run'> & { review: NonNullable<CreatePreparation['review']> };
 type SavedEnvironment = Readonly<{ environmentId: string; projectSourceId?: string; revision: number }>;
 
-function refusedPlatformLink(outcome: Extract<DeploymentActionOutcome, { kind: 'refused' }>, saved: SavedEnvironment): DeploymentActionOutcome {
+function refusedPlatformLink(outcome: Extract<DeploymentActionOutcome, { kind: 'refused' }>, saved: SavedEnvironment,
+  recovery?: DeploymentTargetLinkProvisionedResultV1['recovery']): DeploymentActionOutcome {
   return { ...outcome, progress: {
     kind: 'partial', ...saved,
     phase: 'target', savedSecrets: [], errorCode: outcome.code,
+    ...(recovery ? { continuation: { actionId: DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, input: recovery } } : {}),
   } };
 }
 
@@ -381,6 +385,9 @@ export const DeploymentEnvironmentDraft = React.memo(
     }, [presentationSuspended, createOutcomeUnknown]);
     const recoveryEnvironmentId = partial?.environmentId;
     const recoveryProjectSourceId = partial?.projectSourceId ?? sourceId;
+    const linkRecovery = partial?.continuation?.actionId === DEPLOYMENT_TARGET_LINK_ACTION_ID_V1
+      ? partial.continuation.input : undefined;
+    const createdResourceName = readCreatedPlatformResourceName(linkRecovery?.provider);
     const recoveryReceipt = partial?.deployment;
     const recoveryDeploymentId = recoveryReceipt && 'deploymentId' in recoveryReceipt ? recoveryReceipt.deploymentId : undefined;
     const checkCreatedEnvironment = () => {
@@ -514,6 +521,18 @@ export const DeploymentEnvironmentDraft = React.memo(
       if (projectSourceId) onSaved(environmentId, { projectSourceId, ...(tab ? { tab } : {}) });
       else checkCreatedEnvironment();
     };
+    const recoveryRevision = partial?.revision;
+    const recoveryLifetime = props.lifetime;
+    const openPlatformRecovery = linkRecovery && recoveryEnvironmentId && recoveryProjectSourceId
+      && recoveryRevision !== undefined && recoveryLifetime && actions ? () => {
+        showDeploymentPlatformTargetSheet({
+          name: name.trim(), initialRecovery: linkRecovery,
+          environment: { id: recoveryEnvironmentId, revision: recoveryRevision, projectSourceId: recoveryProjectSourceId,
+            definition, controllerMachineId: chosen?.id },
+          ownerAccountId: recoveryLifetime.scope.accountId, lifetime: recoveryLifetime, actions, onApproval: onApprovalRequested,
+          onLinked: () => openSavedEnvironment(recoveryEnvironmentId, recoveryProjectSourceId),
+        });
+      } : null;
     // A retention choice belongs to the Machine it was made for.
     React.useEffect(() => {
       setRetention('alwaysOn');
@@ -556,7 +575,8 @@ export const DeploymentEnvironmentDraft = React.memo(
         return;
       }
       if (partial) {
-        if (recoveryEnvironmentId) openSavedEnvironment(recoveryEnvironmentId, recoveryProjectSourceId, deploymentPartialRecoveryTab(partial));
+        if (openPlatformRecovery) openPlatformRecovery();
+        else if (recoveryEnvironmentId) openSavedEnvironment(recoveryEnvironmentId, recoveryProjectSourceId, deploymentPartialRecoveryTab(partial));
         return;
       }
       if (!valid || !actions || !chosen?.installationId || saving || !props.lifetime) return;
@@ -630,6 +650,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         }
         createdEnvironment = { environmentId: created.environmentId, revision: created.revision, projectSourceId: created.projectSourceId ?? sourceId ?? undefined };
         let runtimeTargetLinkId = created.runtimeTargetLinkId ?? null;
+        let createdPlatformResourceName: string | undefined;
         if (platformTarget && platformProvider) {
           // An existing resource links as reviewed; Create new makes it now, through the editor's own create intent.
           const environment = { id: created.environmentId, revision: created.revision };
@@ -643,11 +664,14 @@ export const DeploymentEnvironmentDraft = React.memo(
           }
           const linked = await actions.link(linkInput, { confirmed: true });
           if (!linked.ok) {
-            const outcome = readDeploymentActionResult(linked);
-            if (outcome.kind === 'refused') setRefusal(refusedPlatformLink(outcome, createdEnvironment));
+            const incomplete = linked.error === 'deployment_link_incomplete' ? linked : null;
+            const outcome = readDeploymentActionResult(incomplete?.failure
+              ? { ...incomplete.failure, error: incomplete.error } : linked);
+            if (outcome.kind === 'refused') setRefusal(refusedPlatformLink(outcome, createdEnvironment, incomplete?.recovery));
             return;
           }
           runtimeTargetLinkId = linked.targetLinkId;
+          createdPlatformResourceName = 'createdResourceName' in linked ? linked.createdResourceName : undefined;
         }
         // Stepped, the same press deploys what it created, through the Deploy Action and its admission, as the
         // Environment's own Deploy does (one press, the existing Actions in sequence; no second confirmation step).
@@ -657,7 +681,8 @@ export const DeploymentEnvironmentDraft = React.memo(
             environmentId: createdEnvironment.environmentId, targetLinkId: runtimeTargetLinkId,
             ref: !storedDefinition && !props.catalogApp && !props.copyFrom ? branch : null,
             controllerMachineId: chosen.id, platform: onPlatform, sourceMethod,
-            checkoutInteraction: { confirm: stepConfirm, chooseLocation: checkoutLocation.chooseLocation } });
+            checkoutInteraction: { confirm: stepConfirm, chooseLocation: checkoutLocation.chooseLocation,
+              ...(createdPlatformResourceName ? { createdResourceName: createdPlatformResourceName } : {}) } });
           if (deployed.kind === 'approval') { onApprovalRequested(deployed.artifactId); return; }
           if (deployed.kind === 'refused') { setRefusal(refusedDeploy(deployed, createdEnvironment)); return; }
         }
@@ -762,7 +787,8 @@ export const DeploymentEnvironmentDraft = React.memo(
       setTargetKey(next);
     };
 
-    const saveTitle = createOutcomeUnknown || recoveryEnvironmentId
+    const saveTitle = openPlatformRecovery ? t('projects.deployments.platformLink.finishLinking')
+        : createOutcomeUnknown || recoveryEnvironmentId
         ? recoveryProjectSourceId && recoveryEnvironmentId ? t('projects.deployments.openEnvironment') : t('projects.deployments.createOutcomeCheck')
         : partial
         ? t('projects.deployments.openEnvironment')
@@ -847,11 +873,14 @@ export const DeploymentEnvironmentDraft = React.memo(
       ? describePreparedPlatformSetup(platformProvider, { platform: platformTarget.title, what: resultWhat }) : null;
     // A Machine target that is not set up to host deploys cannot take this one yet: Deploy waits for its setup (R3 D9).
     const hostWaitsForSetup = stepped && !onPlatform && chosen !== null && Boolean(host.setup) && host.readiness !== 'ready';
+    const checkoutResourceName = checkoutLocation.request?.createdResourceName;
+    const checkoutTitle = !reviewingCheckout && checkoutResourceName
+      ? t('projects.deployments.platformLink.useNamedResource', { name: checkoutResourceName }) : t('projects.open.submit');
     const primary = draftStep === 'where'
       ? { title: t('common.continue'), disabled: !whereReady, loading: false, testID: 'project-deployments.draft.continue' }
       : draftStep === 'configure'
         // Named by what it does: it creates what is new, then deploys (dt8 "Create Worker and deploy" / "Deploy").
-        ? { title: reviewingCheckout || checkoutLocation.request ? t('projects.open.submit') : createOutcomeUnknown || partial ? saveAction.title
+        ? { title: reviewingCheckout || checkoutLocation.request ? checkoutTitle : createOutcomeUnknown || partial ? saveAction.title
             : platformSetup?.primary ?? t('newApp.deploy.deploy'),
           disabled: checkoutLocation.request ? !checkoutLocation.input
             : saveAction.disabled || ((setupWaitsForMachine || hostWaitsForSetup) && !partial && !createOutcomeUnknown && !stepReview),
@@ -982,8 +1011,10 @@ export const DeploymentEnvironmentDraft = React.memo(
               testID="project-deployments.draft.refused"
               size="line"
               kind="error"
-              title={platformRefusalCopy.title}
-              reason={platformRefusalCopy.specific ? platformRefusalCopy.description
+              title={createdResourceName && platformTarget
+                ? t('newApp.deploy.setupTitle', { name: createdResourceName, target: platformTarget.title }) : platformRefusalCopy.title}
+              reason={linkRecovery ? platformOutcome?.reason ?? t('projects.deployments.platformLink.provisioned')
+                : platformRefusalCopy.specific ? platformRefusalCopy.description
                 : platformOutcome?.reason ?? platformRefusalCopy.description}
               diagnosticCode={platformRefusal.code}
               diagnosticDetail={platformOutcome ? platformOutcome.technicalDetails.map(line => `${line.label}: ${line.value}`).join('\n') || null : null}
@@ -1503,6 +1534,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     // Setup's result (lab dt11): one line saying what the press makes and then deploys, with Details beside it: the
     // facts that only Confirm used to carry (the build runtime, which Machine builds or reaches the platform).
     const resultResource = onPlatform && platformTarget ? readPreparedPlatformResourceName(platformProvider, platformTarget.title) ?? platformTarget.title : null;
+    const checkoutContinuationResource = checkoutResourceName ?? resultResource;
     const resultLine = !onPlatform ? chosen ? t('newApp.deploy.resultMachine', { machine: machineName(chosen.id), what: resultWhat }) : null
       : platformSetup?.result ?? null;
     // Details (lab dt12 cf-details): the facts behind the line, one label column, values on one edge. The Machine a platform
@@ -1637,7 +1669,8 @@ export const DeploymentEnvironmentDraft = React.memo(
       <View style={draftStep === 'configure' ? null : styles.hiddenStep}>
         {checkoutLocation.request ? <DeploymentCheckoutLocation request={checkoutLocation.request}
           destination={checkoutLocation.destination} onChange={checkoutLocation.setDestination}
-          continuation={resultResource ? t('newApp.deploy.resultExisting', { resource: resultResource, what: resultWhat }) : undefined} /> : null}
+          continuation={checkoutContinuationResource
+            ? t('newApp.deploy.resultExisting', { resource: checkoutContinuationResource, what: resultWhat }) : undefined} /> : null}
         {/* What the press ran into says itself once, at the top of Setup: what already exists and its way on, or
             the refusal; a Machine that stopped answering is said by its own notice. */}
         {partialProgress ?? (machineCausedRefusal ? machineAwayNotice : <>{machineAwayNotice}{refusalBanner}</>)}

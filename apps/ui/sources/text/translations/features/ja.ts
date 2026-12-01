@@ -1038,6 +1038,7 @@ const deploymentPlatformLinkTranslations = {
     branchDefaultKept: ({ branch, requestedBranch }) => `本番ブランチは ${branch} のままです。${requestedBranch} を設定できませんでした。プロバイダーで変更してください。`,
     branchUnconfirmed: ({ requestedBranch }) => `${requestedBranch} への更新は未確認です。既定のブランチが引き続き使われている可能性があります。プロバイダーで確認してください。`,
     finishLinking: "リンクを完了",
+    useNamedResource: ({ name }) => `${name} を使う`,
     outcomeUnknown: "作成が完了したかどうかをプロバイダーが確認していません",
     outcomeUnknownBody: "別のリソースを選ぶ前にプロバイダーを確認してください。Happier は再作成しません。",
     duplicate: "このプロバイダースコープは既にリンクされています",

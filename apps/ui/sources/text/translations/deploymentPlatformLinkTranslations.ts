@@ -39,6 +39,7 @@ export type DeploymentPlatformLinkCopy = Readonly<{
   branchDefaultKept: (params: { branch: string; requestedBranch: string }) => string;
   branchUnconfirmed: (params: { requestedBranch: string }) => string;
   finishLinking: string;
+  useNamedResource: (params: { name: string }) => string;
   outcomeUnknown: string;
   outcomeUnknownBody: string;
   duplicate: string;
@@ -150,6 +151,7 @@ export const deploymentPlatformLinkTranslations = {
     branchDefaultKept: ({ branch, requestedBranch }) => `Production branch remains ${branch}. Could not set ${requestedBranch}; change it in the provider.`,
     branchUnconfirmed: ({ requestedBranch }) => `Update to ${requestedBranch} is unconfirmed. The provider may still use the repository’s default branch; check it in the provider.`,
     finishLinking: "Finish linking",
+    useNamedResource: ({ name }) => `Use ${name}`,
     outcomeUnknown: "The provider has not confirmed whether creation finished",
     outcomeUnknownBody: "Check the provider before choosing another resource. Happier will not create it again.",
     duplicate: "This provider scope is already linked",
