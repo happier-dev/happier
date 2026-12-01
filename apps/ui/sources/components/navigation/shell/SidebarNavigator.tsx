@@ -282,7 +282,7 @@ const FullSidebarNavigator = React.memo(() => {
     // Responsive chrome changes geometry, never the ordinary route navigator or its ancestry.
     return (
         <AppShellColumnContext.Provider value={appShellState}>
-        <ProjectsColumnModelProvider columnActive={columnShown && column.kind === 'projects'}>
+        <ProjectsColumnModelProvider columnActive={columnShown && column.kind === 'builtin' && column.id === 'projects'}>
         <WorkspaceBarGeometryContext.Provider value={workspaceBarGeometry}>
         <AppShellPeekProvider enabled={showSidebar} currentId={column.kind === 'none' ? null : location.railEntryId} columnShown={columnShown}>
         <InboxSummaryProvider>

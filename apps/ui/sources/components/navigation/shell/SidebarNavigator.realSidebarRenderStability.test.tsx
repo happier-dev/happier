@@ -8,6 +8,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { installReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
 import type { DesktopWindowState } from '@/utils/platform/desktopWindowBridge';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useSharedProjectsColumnModel } from '@/components/projects/projectsColumnModelContext';
 
 import { installNavigationShellCommonModuleMocks } from './navigationShellTestHelpers';
 
@@ -140,8 +141,10 @@ installNavigationShellCommonModuleMocks({
 
 function RoutePresentationProbe() {
     const presented = useLayoutPresentationActive();
+    // The Projects page reads this slot to leave its list model to the column beside it.
+    const projectsColumnActive = useSharedProjectsColumnModel().columnActive;
     const identity = React.useMemo(() => ({}), []);
-    return React.createElement('RoutePresentationProbe', { testID: 'route-presentation', presented, identity });
+    return React.createElement('RoutePresentationProbe', { testID: 'route-presentation', presented, projectsColumnActive, identity });
 }
 
 vi.mock('@/auth/context/AuthContext', () => ({
@@ -343,6 +346,25 @@ describe('SidebarNavigator real sidebar render stability', () => {
         // The column follows the pointer; the pages beside it only reflow, React does not re-render them.
         expect(screen.findByType(AppShellMaterialFrame)?.props.sidebarWidth).toBe(370);
         expect(hoistedState.routeStackRenders - rendersBeforeDrag).toBe(0);
+    });
+
+    // R9 UN P1-3: while the Projects column stands beside the Projects page, the page must not build its own
+    // Projects list model as well (`ProjectsIndexView` defers to the column only when the slot says it is active).
+    it('tells the Projects page that the Projects column beside it owns the list model', async () => {
+        const noop = () => {};
+        const inactive: import('@/components/appShell/workspace/WorkspaceNavigationContext').WorkspaceNavigationContextValue = {
+            active: false, state: createWorkspaceState({ id: 'tab', target: { kind: 'newTab', params: {} }, pinned: false, preview: true }),
+            canGoBack: false, canGoForward: false, openHref: () => false, activateTab: noop, closeTab: noop, closeTabs: noop,
+            dispatch: noop, navigationForTab: () => ({ push: noop, replace: noop, back: noop }), registerBackStep: () => noop,
+            back: noop, forward: noop,
+        };
+        const render = (pathname: string) => <AppPaneProvider><MainAppTabStateProvider>
+            <WorkspaceNavigationProvider value={inactive} routePathname={pathname}><SidebarNavigator /></WorkspaceNavigationProvider>
+        </MainAppTabStateProvider></AppPaneProvider>;
+        const screen = await renderScreen(render('/projects'));
+        expect(screen.findHostByTestId('route-presentation')?.props.projectsColumnActive).toBe(true);
+        await screen.update(render('/'));
+        expect(screen.findHostByTestId('route-presentation')?.props.projectsColumnActive).toBe(false);
     });
 
     it('keeps the Sessions column mounted, hidden, across rail switches and returns to the same instance', async () => {
