@@ -81,7 +81,7 @@ import { syncPerformanceTelemetry } from "@/sync/runtime/syncPerformanceTelemetr
 import { openNewSessionSourceContextNavigation } from "@/components/sessions/new/navigation/newSessionSourceContextNavigation";
 import { requireActionSuccess } from "@/sync/ops/actions/frontDoorRuntimeActionExecutor";
 import { useDestinationParams, useDestinationPathname, useDestinationInstanceKey } from "@/components/appShell/workspace/DestinationInstanceHost";
-import { useNewSessionDockHoldsComposerSeat, useNewSessionEntryRouter } from '@/components/sessions/new/navigation/newSessionEntry';
+import { useNewSessionEntryRouter } from '@/components/sessions/new/navigation/newSessionEntry';
 import * as React from "react";
 import { AtmosphereSurfaceFrame } from "@/components/atmosphere/AtmosphereSurfaceFrame";
 import { useWorkspaceFileOriginReturn } from "@/components/workspaces/files/useWorkspaceFileOriginReturn";
@@ -2219,6 +2219,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     inactiveUi,
     isLocallyAttached,
     shouldShowInput,
+    composerVisible,
     bottomNotice,
     followBottomIntentSeq,
     handleEditPendingMessage,
@@ -2295,9 +2296,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     openWorkStateRequestKey: number | null;
 } & SessionComposerView) {
     const { theme } = useUnistyles();
-    // A phone's open New card holds this seat: the Session composer yields until it closes (one composer, L11).
-    const dockHoldsComposerSeat = useNewSessionDockHoldsComposerSeat();
-    const input = shouldShowInput && !dockHoldsComposerSeat ? <SessionComposerSlot renderComposer={renderComposer} /> : null;
+    const input = composerVisible ? <SessionComposerSlot renderComposer={renderComposer} /> : null;
 
     const mountedBoard = useMountedSessionBoardController(companionAddress);
     const presentationPaneRef = React.useRef(pane);

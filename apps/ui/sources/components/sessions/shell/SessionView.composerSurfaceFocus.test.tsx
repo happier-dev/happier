@@ -50,7 +50,7 @@ vi.mock('react-native', async () => {
       Dimensions: {
         get: () => ({ width: 800, height: 600, scale: 2, fontScale: 1 }),
       },
-      useWindowDimensions: () => ({ width: 1200, height: 800 }),
+      useWindowDimensions: () => ({ width: 1440, height: 900 }),
       Platform: {
         OS: 'ios',
         select: (spec: Record<string, unknown>) =>
@@ -90,13 +90,9 @@ vi.mock('expo-linear-gradient', () => ({
 vi.mock('@expo/vector-icons', () => ({
   Ionicons: 'Ionicons',
 }));
-vi.mock('react-native-safe-area-context', () => ({
-  initialWindowMetrics: {
-    frame: { x: 0, y: 0, width: 0, height: 0 },
-    insets: { top: 0, bottom: 0, left: 0, right: 0 },
-  },
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
-}));
+vi.mock('react-native-safe-area-context', async () =>
+  (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock(),
+);
 
 vi.mock('@react-navigation/native', () => ({
     ...createReactNavigationNativeMock(),
@@ -229,6 +225,8 @@ const { storage: shellStorage } = await import('@/sync/domains/state/storage');
 const { installSessionPaneRuntimeTestHarness } = await import('../panes/sessionPaneRuntimeTestHarness');
 const accountRuntime = installSessionPaneRuntimeTestHarness();
 const { SessionView } = await import('./SessionView');
+const { NewSessionShellHostProvider, useNewSessionShellHost } = await import('../new/navigation/newSessionEntry');
+const { Pressable } = await import('react-native');
 const {
   createComposerPresentationHostHandlers,
   readComposerPresentationSnapshot,
@@ -446,6 +444,50 @@ describe('SessionView composer surface focus', () => {
     expect(handlers.activeComposer!(hostRequest('activeComposer'))).toEqual(sessionRef);
     handlers.dispose();
     await screen.unmount();
+  });
+
+  it('releases visual focus to the dock and restores the Session draft and attachments on fold', async () => {
+    function DockControls() {
+      const host = useNewSessionShellHost()!;
+      return <>
+        <Pressable testID="open-dock" onPress={() => host.open()} />
+        <Pressable testID="fold-dock" onPress={host.collapse} />
+      </>;
+    }
+    shellStorage.getState().applySettingsLocal({ newSessionPresentationModeV1: 'docked' });
+    const oldUploads = featureEnabledState['attachments.uploads'];
+    featureEnabledState['attachments.uploads'] = true;
+    const screen = await renderScreen(<NewSessionShellHostProvider>
+      <DockControls />
+      {surfaceElement({ surfaceFocused: true })}
+    </NewSessionShellHostProvider>);
+    const handlers = createForeignSurfaceHandlers();
+    const composer = () => screen.tree.findByType('AgentInput' as never);
+    try {
+      await renderer.act(async () => {
+        composer().props.onChangeText('Keep this Session draft');
+        composer().props.onAttachmentsAdded([
+          { name: 'notes.txt', size: 1, type: 'text/plain', slice: () => new Blob(['a']) },
+        ]);
+        composer().props.onComposerFocusChange(true);
+      });
+      const attachments = () => composer().props.attachmentRowItems.map((item: { label: string }) => item.label);
+      expect(attachments()).toContain('notes.txt');
+      expect(handlers.activeComposer!(hostRequest('activeComposer'))).toEqual(sessionRef);
+
+      await screen.pressByTestIdAsync('open-dock');
+      expect(screen.tree.findAllByType('AgentInput' as never)).toHaveLength(0);
+      expect(handlers.activeComposer!(hostRequest('activeComposer'))).toBeNull();
+
+      await screen.pressByTestIdAsync('fold-dock');
+      expect(composer().props.value.getPrompt()).toBe('Keep this Session draft');
+      expect(attachments()).toContain('notes.txt');
+      expect(readComposerPresentationSnapshot(sessionRef)?.state.focused).toBe(false);
+    } finally {
+      handlers.dispose();
+      await screen.unmount();
+      featureEnabledState['attachments.uploads'] = oldUploads;
+    }
   });
 
   it('refuses semantic focus while the mounted surface is not focused', async () => {

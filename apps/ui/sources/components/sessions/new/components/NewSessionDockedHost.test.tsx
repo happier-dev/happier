@@ -616,7 +616,7 @@ describe('web shell Docked composer', () => {
     await act(async () => screen.unmount());
   });
 
-  it('takes the Session composer seat on a phone while shown, so one composer is on screen (L11)', async () => {
+  it('takes the Session composer seat on phone and desktop and returns it when folded or closed', async () => {
     const { useNewSessionDockHoldsComposerSeat } = await import('../navigation/newSessionEntry');
     function SessionComposerSeat() {
       return useNewSessionDockHoldsComposerSeat() ? null : React.createElement('SessionComposer');
@@ -636,13 +636,14 @@ describe('web shell Docked composer', () => {
     await act(async () => {});
     expect(sessionComposers(page)).toBe(1);
     await act(async () => page.unmount());
-    // A desktop dock stands in its own seat under the Session composer, which stays.
     boundary.width = 1440;
     const desk = await renderScreen(<NavigationContext.Provider value={createNavigationPropMock()}><HeaderHeightContext.Provider value={0}>
       <NewSessionShellHostProvider><Entry /><NewSessionDockedHost><SessionComposerSeat /></NewSessionDockedHost></NewSessionShellHostProvider>
     </HeaderHeightContext.Provider></NavigationContext.Provider>);
     await desk.pressByTestIdAsync('open-dock');
     await act(async () => {});
+    expect(sessionComposers(desk)).toBe(0);
+    await desk.pressByTestIdAsync('new-session-docked-collapse');
     expect(sessionComposers(desk)).toBe(1);
     await act(async () => desk.unmount());
   });

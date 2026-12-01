@@ -231,7 +231,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
     isPresented?: boolean;
     documentActive?: boolean;
 }>): NewSessionComposerDocument {
-    const layoutPresented = useLayoutPresentationActive();
+    const layoutPresented = useLayoutPresentationActive() && params.isPresented !== false;
     const [legacyHarnessDraftId] = React.useState(randomUUID);
     const draftId = params.draftId ?? legacyHarnessDraftId;
     const draftScope = params.draftScope ?? null;
@@ -572,7 +572,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
                 submit: true,
             },
             state: {
-                focused: composerInputFocusedRef.current,
+                focused: layoutPresented && composerInputFocusedRef.current,
                 editable,
                 submittable,
                 submitting: isSubmittingRef.current,
@@ -580,7 +580,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
                 ...(inputLock ? { inputLock } : {}),
             },
         };
-    }, [composerInputEffects.readComposerInputLock, documentOwner, params.composerAttachmentEntriesById, params.promptStore, pendingAttachmentSeeds, readSelection, ref]);
+    }, [composerInputEffects.readComposerInputLock, documentOwner, layoutPresented, params.composerAttachmentEntriesById, params.promptStore, pendingAttachmentSeeds, readSelection, ref]);
 
     const commitDocument = React.useCallback((input: Readonly<{
         expectedRevision: number;
@@ -641,7 +641,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
         readReferenceWorkspace: () => params.referenceWorkspace ?? null,
         readAttachmentComposition: () => !composerPluginPresentation.scopeSignal.aborted && composerPluginPresentation.attachmentEntriesById
             ? { composerAttachmentsById: composerPluginPresentation.attachmentEntriesById, localize: composerPluginPresentation.localizePluginText } : null,
-        isPresented: () => layoutPresented && params.isPresented !== false,
+        isPresented: () => layoutPresented,
         applyNewSessionDirectoryIntent: (intent, expectedScope) => {
             if (!params.setDirectoryIntent || !readSnapshot().state.editable) return false;
             const ownerScope = readScope();
@@ -675,7 +675,8 @@ export function useNewSessionComposerDocument(params: Readonly<{
         ),
         focusComposer: () => {
             if (
-                !mountedRef.current
+                !layoutPresented
+                || !mountedRef.current
                 || !composerRefsV1Equal(refRef.current, ref)
                 || (composerAccountLifetime !== null && !composerAccountLifetime.isCurrent())
             ) {
@@ -781,7 +782,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
 
     React.useEffect(() => {
         notifyComposerPresentationTargetChanged(ref);
-    }, [params.composerAttachmentEntriesById, ref]);
+    }, [layoutPresented, params.composerAttachmentEntriesById, ref]);
 
     React.useEffect(() => params.promptStore.subscribe(() => {
         if (suppressPromptNotificationRef.current) return;

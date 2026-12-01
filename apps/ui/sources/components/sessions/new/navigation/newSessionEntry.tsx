@@ -5,6 +5,7 @@ import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountS
 
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useSetting, useActiveServerAccountScope } from '@/sync/store/hooks';
+import { useIsInsideModalBoundary } from '@/modal/context/ModalBoundaryContext';
 import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { useResolveNewSessionOrdinaryEntryRoute } from './newSessionOrdinaryEntryRoute';
 import { newSessionBackgroundLaunches } from '@/components/sessions/new/modules/newSessionBackgroundLaunches';
@@ -32,6 +33,9 @@ export type NewSessionShellHost = Readonly<{
      * long as the shell, survives page navigation, and every New entry (`open`) unfolds it.
      */
     collapsed: boolean;
+    /** The exit is still painted, but its composer seat has been released. */
+    holdsComposerSeat: boolean;
+    beginLeaving: () => void;
     focusRequest: number;
     /**
      * The control that opened the dock, for this open only: the dock seats in the page pane that holds it. Entries
@@ -74,6 +78,8 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
     const resolveOrdinaryEntry = useResolveNewSessionOrdinaryEntryRoute();
     const [visible, setVisible] = React.useState(false);
     const [collapsed, setCollapsed] = React.useState(false);
+    const [leaving, setLeaving] = React.useState(false);
+    const beginLeaving = React.useCallback(() => setLeaving(true), []);
     const [focusRequest, setFocusRequest] = React.useState(0);
     const [origin, setOrigin] = React.useState<unknown>(null);
     const pathname = usePathname();
@@ -84,9 +90,13 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
     const close = React.useCallback(() => {
         setVisible(false);
         setCollapsed(false);
+        setLeaving(false);
         newSessionBackgroundLaunches.dismiss();
     }, []);
-    const collapse = React.useCallback(() => setCollapsed(true), []);
+    const collapse = React.useCallback(() => {
+        setCollapsed(true);
+        setLeaving(false);
+    }, []);
     const open = React.useCallback((params?: NewSessionHostParams, forceFresh = false, opener?: unknown) => {
         const seededParams = params && Object.keys(params).length > 0 ? params : undefined;
         if (enabled) {
@@ -103,6 +113,7 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
             setScreen(pathnameRef.current);
             setVisible(true);
             setCollapsed(false);
+            setLeaving(false);
             setFocusRequest((request) => request + 1);
             return;
         }
@@ -117,9 +128,9 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
     }, []);
     const onHandedOff = React.useCallback((destination: Href, outcome?: Readonly<{ opened: boolean }>) => {
         embeddedHost.onHandedOff(destination);
-        if (outcome?.opened) setCollapsed(true);
+        if (outcome?.opened) collapse();
         else if (typeof destination === 'string') newSessionBackgroundLaunches.presented(destination);
-    }, [embeddedHost.onHandedOff]);
+    }, [collapse, embeddedHost.onHandedOff]);
     const host = React.useMemo<NewSessionEmbeddedHost>(() => ({ ...embeddedHost,
         kind: 'docked', createdSessionPresentation: 'inPlace', onHandedOff,
     }), [embeddedHost, onHandedOff]);
@@ -131,8 +142,10 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
     React.useLayoutEffect(() => {
         if (enteringFromRoute && pathname !== '/new') setScreen(pathname);
     }, [enteringFromRoute, pathname]);
-    const value = React.useMemo<NewSessionShellHost>(() => ({ enabled, host, visible: shown, retained, composerMounted, collapsed, focusRequest, origin, open, close, collapse, returnToHost }),
-        [host, enabled, shown, retained, composerMounted, collapsed, focusRequest, origin, open, close, collapse, returnToHost] as const);
+    const holdsComposerSeat = shown && !collapsed && !leaving;
+    const value = React.useMemo<NewSessionShellHost>(() => ({ enabled, host, visible: shown, retained, composerMounted, collapsed,
+        holdsComposerSeat, beginLeaving, focusRequest, origin, open, close, collapse, returnToHost }),
+        [host, enabled, shown, retained, composerMounted, collapsed, holdsComposerSeat, beginLeaving, focusRequest, origin, open, close, collapse, returnToHost] as const);
     React.useLayoutEffect(() => {
         setOpenedScopeKey(null);
         close();
@@ -154,15 +167,18 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
 
 export function useNewSessionShellHost(): NewSessionShellHost | null { return React.useContext(ShellHostContext); }
 
-/**
- * Whether the shown dock holds this screen's composer seat (L11). A phone seats the open card where the page's
- * Session composer stands, so that composer yields while the card is shown and returns when it closes or folds:
- * one composer on screen. A desktop card stands in its own seat under the Session composer, which stays.
- */
+/** An expanded dock takes the page's composer seat. Modal content sits above the page and the dock. */
 export function useNewSessionDockHoldsComposerSeat(): boolean {
-    const shell = React.useContext(ShellHostContext);
+    const shell = useNewSessionShellHost();
+    const inModal = useIsInsideModalBoundary();
+    return shell?.holdsComposerSeat === true && !inModal;
+}
+
+/** The phone dock covers the page's faces. The desktop dock leaves them in view. */
+export function useNewSessionDockCoversHomeFaces(): boolean {
+    const holdsComposerSeat = useNewSessionDockHoldsComposerSeat();
     const { width } = useWindowDimensions();
-    return shell?.visible === true && !shell.collapsed && isMobileLayoutWidth(width);
+    return holdsComposerSeat && isMobileLayoutWidth(width);
 }
 
 export function useNewSessionPickerReturnHost(): NewSessionShellHost['returnToHost'] | null {

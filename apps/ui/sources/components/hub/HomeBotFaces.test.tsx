@@ -25,10 +25,10 @@ const router = vi.hoisted(() => ({ routes: [] as unknown[] }));
 // Skia is the native paint boundary: each image made is one raster handed to the GPU.
 const skia = vi.hoisted(() => ({ images: 0 }));
 
-// A phone window: the row of faces is the phone's, and a shown New Session dock holds its composer seat.
 const PHONE_WINDOW = { width: 390, height: 844, scale: 3, fontScale: 1 };
+const windowBoundary = vi.hoisted(() => ({ width: 390 }));
 vi.mock('react-native', async () =>
-  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({ useWindowDimensions: () => PHONE_WINDOW }),
+  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({ useWindowDimensions: () => ({ ...PHONE_WINDOW, width: windowBoundary.width }) }),
 );
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
@@ -240,13 +240,17 @@ it('moves only the faces inside the strip, and nothing moves or paints while the
   }
 });
 
-it('holds every face still while the phone New Session dock holds the composer seat, and moves them again when it closes', async () => {
+it.each([
+  { width: 390, covered: true },
+  { width: 1440, covered: false },
+])('pauses Home faces when the dock covers them at width $width', async ({ width, covered }) => {
   await seedBots(103);
   const before = storage.getState();
   storage.setState({ settings: { ...before.settings, newSessionPresentationModeV1: 'docked' } });
   const { NewSessionShellHostProvider, useNewSessionShellHost } = await import('@/components/sessions/new/navigation/newSessionEntry');
   const shell: { current: ReturnType<typeof useNewSessionShellHost> } = { current: null };
   function ShellProbe() { shell.current = useNewSessionShellHost(); return null; }
+  windowBoundary.width = width;
   const screen = await renderScreen(
     <InjectedAuthProvider credentials={null}>
       <NewSessionShellHostProvider>
@@ -261,15 +265,14 @@ it('holds every face still while the phone New Session dock holds the composer s
     expect(moving()).toBeGreaterThan(0);
     await act(async () => { shell.current!.open(); });
     expect(shell.current?.visible).toBe(true);
-    console.info('BOTFACE_DOCK_MOVING_FACES', JSON.stringify({ moving: moving(), mounted: screen.findAllByType(BotFaceMarker).length }));
-    // The page stays painted under the dock; nothing on it moves while the composer holds its seat.
-    expect(moving()).toBe(0);
+    expect(moving() > 0).toBe(!covered);
     expect(screen.findAllByType(BotFaceMarker).length).toBeGreaterThan(0);
     await act(async () => { shell.current!.close(); });
     expect(moving()).toBeGreaterThan(0);
   } finally {
     await screen.unmount();
     storage.setState(before, true);
+    windowBoundary.width = PHONE_WINDOW.width;
   }
 });
 

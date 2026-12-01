@@ -25,7 +25,7 @@ import {
   useOrderedBots,
 } from '@/components/sessions/bots/botsSummary';
 import { BotFaceMarker } from '@/components/sessions/bots/BotFaceMarker';
-import { useNewSessionDockHoldsComposerSeat } from '@/components/sessions/new/navigation/newSessionEntry';
+import { useNewSessionDockCoversHomeFaces } from '@/components/sessions/new/navigation/newSessionEntry';
 import { useOptionalBotsRosterRuntime } from '@/components/sessions/bots/BotsRosterRuntime';
 import { BOTS_GLYPH } from '@/components/sessions/bots/botsGlyph';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -92,12 +92,10 @@ export const HomeBotFaces = React.memo(function HomeBotFaces(
   // A surface that is not presented (a background tab, a hidden pane) reads no Bots; presented again, the
   // ordered projection is already in the store, so the faces come back in the same frame.
   const bots = useOrderedBots(enabled && visible);
-  // On a phone the open New Session dock holds the page's composer seat: the page stays painted and readable above
-  // it, but the person is writing, so its faces hold still until the dock closes or folds.
-  const dockHoldsSeat = useNewSessionDockHoldsComposerSeat();
+  const dockCoversFaces = useNewSessionDockCoversHomeFaces();
   if (!enabled || bots.length === 0) return null;
   const presentation = props.presentation ?? 'home';
-  const moving = visible && props.animate !== false && !dockHoldsSeat;
+  const moving = visible && props.animate !== false && !dockCoversFaces;
   const row = <HomeBotFacesRow bots={bots} visible={moving} presentation={presentation} layout={layout === 'grid' ? 'grid' : 'row'} />;
   if (presentation !== 'home') return row;
   return (
