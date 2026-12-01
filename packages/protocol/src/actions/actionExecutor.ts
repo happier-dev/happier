@@ -8244,6 +8244,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
         }
 
+        // These parses cover only the first exact read. CAS and replay still validate their own reads.
+        let initialBuiltIn: ReturnType<typeof StoredApprovalRequestSchema.safeParse> | undefined;
+        let initialTarget: ReturnType<typeof TargetActionApprovalRequestV1Schema.safeParse> | undefined;
         // Consent authoring is a person's Account decision, checked before any replay forwarding.
         let consentGuardRead: unknown;
         if (triggerConsent?.decision === 'allow') {
@@ -8252,9 +8255,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           }
           try { consentGuardRead = await deps.approvalsGet({ artifactId, serverId: null }); }
           catch (error) { return approvalContextUnavailable(error); }
-          const target = TargetActionApprovalRequestV1Schema.safeParse(consentGuardRead);
-          const builtIn = target.success ? null : StoredApprovalRequestSchema.safeParse(consentGuardRead);
-          const guarded = target.success ? target.data : builtIn?.success && builtIn.data.v === 2 ? builtIn.data : null;
+          initialTarget = TargetActionApprovalRequestV1Schema.safeParse(consentGuardRead);
+          if (!initialTarget.success) initialBuiltIn = StoredApprovalRequestSchema.safeParse(consentGuardRead);
+          const guarded = initialTarget.success ? initialTarget.data
+            : initialBuiltIn?.success && initialBuiltIn.data.v === 2 ? initialBuiltIn.data : null;
           if (!canAuthorApprovalAutomaticConsentV1(guarded, ctx, 'approval.request.decide')) {
             return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
           }
@@ -8271,11 +8275,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             requesterPreviewRead = requesterPreviewWasRead ? requesterPreviewRead : await deps.approvalsGet({ artifactId, serverId: null });
             requesterPreviewWasRead = true;
           } catch (error) { return approvalContextUnavailable(error); }
-          const builtInPreview = StoredApprovalRequestSchema.safeParse(requesterPreviewRead);
-          const targetPreview = TargetActionApprovalRequestV1Schema.safeParse(requesterPreviewRead);
+          const builtInPreview = initialBuiltIn ??= StoredApprovalRequestSchema.safeParse(requesterPreviewRead);
           const preview = builtInPreview.success && builtInPreview.data.v === 2
             && !isHistoricalPublishApprovalRequestV2(builtInPreview.data) ? builtInPreview.data
-            : targetPreview.success ? targetPreview.data : null;
+            : (initialTarget ??= TargetActionApprovalRequestV1Schema.safeParse(requesterPreviewRead)).data ?? null;
           const requesterDecision = preview ? readApprovalRequesterDecisionV1(preview, decision) : null;
           const discussionPost = decision === 'approve' && builtInPreview.success && builtInPreview.data.v === 2
             && (builtInPreview.data.status === 'open' || builtInPreview.data.status === 'approved')
@@ -8326,9 +8329,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
         if (!existingRaw) return { ok: false, errorCode: 'approval_not_found', error: 'approval_not_found' };
 
-        const existingParsed = StoredApprovalRequestSchema.safeParse(existingRaw);
+        const existingParsed = initialBuiltIn ?? StoredApprovalRequestSchema.safeParse(existingRaw);
         const targetParsed = !existingParsed.success && delegatedHostDecision && data.narrowedInput === undefined
-          && deps.targetActionApprovalReplay ? TargetActionApprovalRequestV1Schema.safeParse(existingRaw) : null;
+          && deps.targetActionApprovalReplay ? initialTarget ?? TargetActionApprovalRequestV1Schema.safeParse(existingRaw) : null;
         const family = existingParsed.success ? { kind: 'builtin' as const, request: existingParsed.data }
           : targetParsed?.success ? { kind: 'target' as const, request: targetParsed.data } : null;
         if (!family) return { ok: false, errorCode: 'approval_invalid', error: 'approval_invalid' };

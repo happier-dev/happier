@@ -5280,6 +5280,23 @@ describe('createActionExecutor (approvals)', () => {
     expect(approvalRequestApprovedReplay).not.toHaveBeenCalled();
   });
 
+  it('parses the exact Approval body once when requester preview falls through to a local decision', async () => {
+    const request = createApprovalRequest('open');
+    const approvalsGet = vi.fn(async () => request);
+    const approvalsUpdate = vi.fn(async () => ({ ok: true as const }));
+    const executor = createExecutor({ approvalsGet, approvalsUpdate, approvalRequestApprovedReplay: async () => null });
+    const parse = vi.spyOn(StoredApprovalRequestSchema, 'safeParse');
+    try {
+      await expect(executor.execute('approval.request.decide', { artifactId: 'a1', decision: 'reject' }))
+        .resolves.toEqual({ ok: true, result: { ok: true, status: 'rejected' } });
+      expect(approvalsGet).toHaveBeenCalledTimes(1);
+      expect(approvalsUpdate).toHaveBeenCalledTimes(1);
+      expect(parse.mock.calls.filter(([raw]) => raw === request)).toHaveLength(1);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
   it.each(['api', 'ui'] as const)('keeps Session-caller egress redacted when replaying a stored %s origin', async surface => {
     const base = createApprovalRequest('approved', {
       actionId: 'session.title.set', actionArgs: { sessionId: 's1', title: 'Title' },
