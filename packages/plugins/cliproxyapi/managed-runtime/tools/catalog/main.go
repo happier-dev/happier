@@ -267,13 +267,11 @@ func generateRows(moduleDir string, families []familyRow) (map[string][]model, e
 	}
 	// Build-time projection keeps Meta identity and capabilities owned by Muse. The public
 	// SDK registry still supplies membership, limits and offered options.
-	_, sourceFile, _, _ := runtime.Caller(0)
-	projector := filepath.Join(filepath.Dir(sourceFile), "../../../tools/catalog/generate.mjs")
 	input, err := json.Marshal(rows)
 	if err != nil {
 		return nil, err
 	}
-	command := exec.Command("node", "--experimental-strip-types", projector, "--project-model-facts")
+	command := catalogProjectorCommand("--project-model-facts")
 	command.Stdin = bytes.NewReader(input)
 	output, err := command.Output()
 	if err != nil {
@@ -283,6 +281,14 @@ func generateRows(moduleDir string, families []familyRow) (map[string][]model, e
 		return nil, err
 	}
 	return rows, nil
+}
+
+func catalogProjectorCommand(mode string) *exec.Cmd {
+	_, sourceFile, _, _ := runtime.Caller(0)
+	toolDir := filepath.Dir(sourceFile)
+	loader := filepath.Join(toolDir, "../../../../../../packages/cli-common/registerSourceRuntime.mjs")
+	projector := filepath.Join(toolDir, "../../../tools/catalog/generate.mjs")
+	return exec.Command("node", "--conditions=happier-source", "--import", loader, projector, mode)
 }
 
 func renderCatalog(version string, rows map[string][]model) ([]byte, error) {

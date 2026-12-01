@@ -23,7 +23,7 @@ func TestGeneratedCatalogMatchesPinnedSDKSource(t *testing.T) {
 	if err := json.Unmarshal(data, &module); err != nil {
 		t.Fatal(err)
 	}
-	familyJSON, err := exec.Command("node", "--conditions=happier-source", "--experimental-strip-types", "../../../tools/catalog/generate.mjs", "--print-families").Output()
+	familyJSON, err := catalogProjectorCommand("--print-families").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
