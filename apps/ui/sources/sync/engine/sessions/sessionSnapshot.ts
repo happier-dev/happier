@@ -96,7 +96,7 @@ import { validateSessionDisplayProjectionV1 } from '@happier-dev/protocol/sessio
 import { createCurrentAccountMaterialReader, createSessionDisplayCrypto } from '@/sync/encryption/sessionDisplayCrypto';
 import { isSessionListRowVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { resolveSessionLiveConsumption } from '@/sync/runtime/sessionLiveConsumption';
-import { admitOpenedSessionListDisplayProjection } from '@/sync/domains/session/sessionDocumentAdmission';
+import { admitOpenedSessionListDisplayProjection, SESSION_LIST_OPENED_OWNER_DISPLAY } from '@/sync/domains/session/sessionDocumentAdmission';
 import {
     buildSessionOwnerMetadataUnavailableShell,
     projectSessionLayout1LockedOwnerVisibility,
@@ -2125,21 +2125,34 @@ export async function fetchAndApplySessions(params: {
     for (const { row, projection } of displayCandidates) {
         if (!isDataKeyHydrationCurrent()) return buildFetchResult();
         if (!isSessionCurrent(row.id)) continue;
+        const descriptor = documentAdmission(row, admissionScope);
+        const readPrevious = () => {
+            const incumbent = readInlineDisplayBase(row);
+            return sameDocumentAdmission(incumbent?.[SESSION_LIST_DOCUMENT_ADMISSION], descriptor) ? incumbent : undefined;
+        };
+        let previous = readPrevious();
+        if (previous && !classifySessionTupleApplyCurrentness(previous, row).metadataCurrent) continue;
+        const previousOwner = previous?.[SESSION_LIST_DOCUMENT_ADMISSION]?.[SESSION_LIST_OPENED_OWNER_DISPLAY];
+        const ownerCiphertext = projection.owner?.t === 'encrypted' ? projection.owner.c : undefined;
         const crypto = createSessionDisplayCrypto({ sessionMode: row.encryptionMode === 'plain' ? 'plain' : 'e2ee',
             accountMode: accountCurrentness?.mode, credentials, sessionEncryption: encryption?.getSessionEncryption(row.id) });
+        // The admission scope binds the exact Home, credentials, Account identity and Session audience.
+        // Compare ciphertext bytes across decoded wire objects; a visible row's shared leaf is admitted separately.
         const owner = row.metadataAudience === 'owner'
-            ? accountCurrentness ? crypto.openOwnerDisplay(projection.owner, accountCurrentness, readOwnerMaterial)
-                : { ok: false as const, reason: 'crypto_unavailable' as const }
+            ? previousOwner && previousOwner.ciphertext === ownerCiphertext
+                ? { ok: true as const, display: previousOwner.display }
+                : accountCurrentness ? crypto.openOwnerDisplay(projection.owner, accountCurrentness, readOwnerMaterial)
+                    : { ok: false as const, reason: 'crypto_unavailable' as const }
+            : undefined;
+        const openedOwner = owner?.ok && ownerCiphertext !== undefined
+            ? previousOwner?.ciphertext === ownerCiphertext ? previousOwner : { ciphertext: ownerCiphertext, display: owner.display }
             : undefined;
         const displayDemanded = row.encryptionMode === 'plain' || hasDisplayDemand(row.id);
         // Account-owned names/visibility do not demand the independent Session cipher.
         // An owner-only semantic projection carries no opened shared-document witness.
         if (!displayDemanded) {
             if (!owner?.ok) continue;
-            const descriptor = documentAdmission(row, admissionScope);
-            const incumbent = readInlineDisplayBase(row);
-            const previous = sameDocumentAdmission(incumbent?.[SESSION_LIST_DOCUMENT_ADMISSION], descriptor) ? incumbent : undefined;
-            if (previous && !classifySessionTupleApplyCurrentness(previous, row).metadataCurrent) continue;
+            if (openedOwner === previousOwner && openedOwner !== undefined) continue;
             const access = normalizeSessionAccessProjection(row, { allowLegacy: true });
             const source = { ...row, serverId: params.serverId ?? previous?.serverId,
                 metadata: null, ownerMetadataView: null, agentState: null, metadataUndecided: true,
@@ -2148,7 +2161,8 @@ export async function fetchAndApplySessions(params: {
                 thinking: row.thinking === true, thinkingAt: row.thinkingAt ?? 0,
                 presence: previous?.presence, optimisticThinkingAt: previous?.optimisticThinkingAt ?? null,
                 encryptedContentAvailability: previous?.encryptedContentAvailability,
-                [SESSION_OWNER_METADATA_PROJECTION]: null, [SESSION_LIST_DOCUMENT_ADMISSION]: descriptor,
+                [SESSION_OWNER_METADATA_PROJECTION]: null,
+                [SESSION_LIST_DOCUMENT_ADMISSION]: openedOwner ? { ...descriptor, [SESSION_LIST_OPENED_OWNER_DISPLAY]: openedOwner } : descriptor,
             } as SessionListRenderableSource;
             openedDisplayRows.set(row.id, buildSessionListRenderableFromSession(source, previous ?? undefined, undefined, undefined,
                 { shared: { v: 1 }, owner: { v: 1, name: owner.display.name, hiddenSystemSession: owner.display.hiddenSystemSession,
@@ -2162,13 +2176,11 @@ export async function fetchAndApplySessions(params: {
             console.info(`[sessionsSnapshot] Display projection unavailable for ${row.id}: ${!shared.ok ? shared.reason : owner && !owner.ok ? owner.reason : 'invalid_envelope'}`);
             continue;
         }
-        const descriptor = documentAdmission(row, admissionScope);
-        const incumbent = readInlineDisplayBase(row);
-        const previous = sameDocumentAdmission(incumbent?.[SESSION_LIST_DOCUMENT_ADMISSION], descriptor) ? incumbent : undefined;
+        previous = readPrevious();
         if (previous && !classifySessionTupleApplyCurrentness(previous, row).metadataCurrent) continue;
-        const previousAdmission = previous?.[SESSION_LIST_DOCUMENT_ADMISSION];
-        const admission = admitOpenedSessionListDisplayProjection(
-            mergeSessionListDocumentObservations(previousAdmission ?? descriptor, descriptor), row.metadataVersion);
+        const observed = mergeSessionListDocumentObservations(previous?.[SESSION_LIST_DOCUMENT_ADMISSION] ?? descriptor, descriptor);
+        const admission = admitOpenedSessionListDisplayProjection(openedOwner === observed[SESSION_LIST_OPENED_OWNER_DISPLAY] ? observed
+            : { ...observed, [SESSION_LIST_OPENED_OWNER_DISPLAY]: openedOwner }, row.metadataVersion);
         const access = normalizeSessionAccessProjection(row, { allowLegacy: true });
         const source = { ...row, serverId: params.serverId ?? previous?.serverId,
             metadata: null, ownerMetadataView: null, agentState: null, metadataUndecided: true,

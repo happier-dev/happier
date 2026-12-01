@@ -1,4 +1,5 @@
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
+import type { SessionOwnerDisplayV1 } from '@happier-dev/protocol/sessions';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { sha256 } from '@noble/hashes/sha2';
@@ -9,6 +10,7 @@ import { compareSessionMetadataRevisions, readSessionMetadataLayoutVersion } fro
 
 /** Memory-only custody of decrypted Session/display documents. Never serialized as authority. */
 export const SESSION_LIST_DOCUMENT_ADMISSION = Symbol('sessionListDocumentAdmission');
+export const SESSION_LIST_OPENED_OWNER_DISPLAY = Symbol('sessionListOpenedOwnerDisplay');
 
 export type SessionListDocumentAdmission = Readonly<{
     scope: string;
@@ -22,6 +24,8 @@ export type SessionListDocumentAdmission = Readonly<{
     observedMetadataVersion?: number;
     observedMetadataLayoutVersion?: number;
     observedAgentStateVersion?: number;
+    /** A validated Account-scoped sidecar can survive a read that has no demand for the shared leaf. */
+    [SESSION_LIST_OPENED_OWNER_DISPLAY]?: Readonly<{ ciphertext: string; display: SessionOwnerDisplayV1 }>;
 }>;
 
 const DISPLAY_ADMISSION_FINGERPRINT = Symbol('displayAdmissionFingerprint');
@@ -55,6 +59,8 @@ export function hasCurrentSessionListDisplayMetadata(value: DisplayMetadata): bo
 function withOpenedSessionListDisplayVersion(
     admission: SessionListDocumentAdmission, openedMetadataVersion: number,
 ): SessionListDocumentAdmission {
+    if (admission.openedMetadataVersion === openedMetadataVersion
+        && (admission as FingerprintedAdmission)[DISPLAY_ADMISSION_FINGERPRINT]) return admission;
     const opened: FingerprintedAdmission = { ...admission, openedMetadataVersion };
     // The fingerprint is derived once per admitted document, not per unchanged cache save.
     // Non-enumerability prevents copying it onto a changed scope/key/audience by object spread.

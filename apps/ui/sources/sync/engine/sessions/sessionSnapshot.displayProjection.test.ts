@@ -494,6 +494,7 @@ it.each([
     let scalarRevision = 1;
     let offeredRecord = record;
     let offeredProjection = projection;
+    let firstProjection: typeof projection | undefined;
     const inventorySize = sessionMode === 'e2ee' && accountMode === 'e2ee' ? 1_000 : 1;
     const sessionDataKeys = new Map<string, Uint8Array>();
     const readRow = (sessionId: string) => storage.getState().sessionListRowsByServerId[serverId]?.[sessionId];
@@ -507,7 +508,8 @@ it.each([
             }
             return Response.json({ sessions: Array.from({ length: inventorySize }, (_, index) => ({
                 ...createCompactSessionListRowFixture({ ...offeredRecord, id: index === 0 ? id : `${id}-${index}` }),
-                seq: scalarRevision, updatedAt: scalarRevision, displayProjectionV1: offeredProjection,
+                seq: scalarRevision, updatedAt: scalarRevision, displayProjectionV1: index === 0 && firstProjection
+                    ? firstProjection : offeredProjection,
             })) });
         },
         getCurrentSessionListRenderable: readRow,
@@ -526,8 +528,26 @@ it.each([
             expect(readRow(id)?.[SESSION_LIST_DOCUMENT_ADMISSION]?.openedMetadataVersion).toBeUndefined();
             const coldRow = readRow(id);
             const releaseOtherHome = retainVisibleSessionListSurfaces([{ serverId: 'other-display-home', sessionId: id }]);
-            try { await acquire(false); } finally { releaseOtherHome(); }
-            expect(readRow(id)).toBe(coldRow);
+            const ownerOpens = vi.spyOn(tweetnacl.secretbox, 'open');
+            try {
+                await acquire(false);
+                if (accountMode === 'e2ee') {
+                    expect(ownerOpens).toHaveBeenCalledTimes(0);
+                    firstProjection = { ...projection,
+                        owner: crypto.encodeOwnerDisplay({ ...display.owner!, name: 'Updated private title' }) };
+                    await acquire(false);
+                    expect(ownerOpens).toHaveBeenCalledTimes(1);
+                    expect(readRow(id)?.metadata?.name).toBe('Updated private title');
+                    firstProjection = undefined;
+                    await acquire(false);
+                } else {
+                    expect(readRow(id)).toBe(coldRow);
+                }
+            } finally {
+                ownerOpens.mockRestore();
+                releaseOtherHome();
+            }
+            expect(readRow(id)?.metadata?.name).toBe('Independent private title');
             expect(coldKeyOpens.mock.calls.flatMap(([values]) => values).length).toBe(0);
         }
         const releaseVisible = retainVisibleSessionListSurfaces([{ serverId, sessionId: id }]);
