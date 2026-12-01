@@ -1607,6 +1607,41 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       input: { ...resetInput, reset: { ...reset, witness: { id: 'accepted', observedAtMs: -1 } } } })).toBeNull();
   });
 
+  it('signs the admitted handoff carrier when authorization has a local requester projection', async () => {
+    const admitted = ExternalActionExecutionAuthorizationV1Schema.parse({
+      ...authorization,
+      binding: {
+        ...authorization.binding,
+        actionId: 'session.handoff.prepare_target',
+        handoffAdmission: { sessionId: 'same-session', sourceMachineId: 'source', targetMachineId: target.machineId,
+          sourceInstallationId: 'source-installation', targetInstallationId: 'alice-installation' },
+        handoffContinuation: { handoffId: 'handoff', rootRequestId: authorization.binding.requestId,
+          rootRequestEnvelopeDigest: 'a'.repeat(43) },
+      },
+    });
+    Object.defineProperty(admitted, 'requesterAccountProjection', {
+      enumerable: false, value: { accountId: admitted.binding.accountId },
+    });
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, claim, config) => {
+      const { machineSignature, ...body } = claim;
+      expect(body.authorization).toEqual({ ...admitted });
+      expect(body.authorization).not.toHaveProperty('requesterAccountProjection');
+      expect(config?.headers?.authorization).toBe(`Bearer ${accountToken}`);
+      expect(verifyExternalActionMachineRequestV1({ authorizationToken: admitted.token,
+        effectActionId: admitted.binding.actionId, target, installationId: 'alice-installation',
+        requestId: admitted.binding.requestId, method: 'POST', path: new URL(String(url)).pathname,
+        body, publicKey: keys.publicKey, signature: machineSignature })).toBe(true);
+      return { status: 503, data: { error: 'transport_unavailable', allowServerRelay: true } };
+    });
+
+    await expect(executionAuthorizationOwner.prepareAdmittedExternalActionHandoffCarrier({
+      authorization: admitted, carrierPublicKey: Buffer.from(keys.publicKey).toString('base64url'),
+      installation: { machineId: target.machineId, installationId: 'alice-installation', privateKey: keys.secretKey },
+      installedAccountToken: accountToken, serverHttpBaseUrl: 'https://bob-home.test',
+    })).resolves.toEqual({ kind: 'unavailable', allowServerRelay: true });
+    expect(post).toHaveBeenCalled();
+  });
+
   it('derives read-only handoff preflight without custody and rejects a changed root digest', async () => {
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-root', binding: {
       accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 }, serverIdentityId: 'srv_bob_home',

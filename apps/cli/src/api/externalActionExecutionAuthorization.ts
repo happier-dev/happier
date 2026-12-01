@@ -3213,7 +3213,7 @@ export async function prepareAdmittedExternalActionHandoffCarrier(input: Readonl
   const body = input.owned ? { v: 1, kind: 'owned_handoff_finite_carrier', ...input.owned,
     targetMachineId: installation.machineId, targetInstallationId: installation.installationId,
     carrierPublicKey: input.carrierPublicKey }
-    : { v: 1, kind: 'handoff_finite_carrier', authorization, carrierPublicKey: input.carrierPublicKey };
+    : { v: 1, kind: 'handoff_finite_carrier', authorization: ExternalActionExecutionAuthorizationV1Schema.parse(input.authorization), carrierPublicKey: input.carrierPublicKey };
   const claim = (input.owned ? OwnedHandoffFiniteCarrierClaimV1Schema : HandoffFiniteCarrierClaimV1Schema).parse({ ...body,
     machineSignature: signExternalActionMachineRequestV1({ authorizationToken: authorization?.token ?? input.installedAccountToken, effectActionId,
       target: binding?.target ?? { kind: 'machine', machineId: installation.machineId },
