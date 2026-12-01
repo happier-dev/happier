@@ -6866,6 +6866,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `serverId` (text, required): Home
 - `environmentId` (text, required): Environment
+- `machines` (json): Own Server runtime Machines — Resolve choices to get an installed Machine reference. Use the returned array for one Machine or combine its entries for several. Use an empty array for provider targets.
 - `contentArtifactId` (text): Prepared content
 - `contentHeaderVersion` (number): Content header revision
 - `contentBodyVersion` (number): Content body revision
@@ -6882,7 +6883,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `replacesLinkId` (text): Replaces link id
 - `drainedDeploymentId` (text): Drained deployment id
 - `expectedTargetLinkRevision` (integer): Expected target link revision
-- `machines` (json, required): Machines
 
 ## `deployments.targets.unlink`
 
