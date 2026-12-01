@@ -17,7 +17,6 @@ import { qualifyTeamCredentialOperationInTx } from "./resourceRead";
 import {
     parsePublishedTeamCredentialSourceVersions,
     projectTeamCredentialDirectSourceCurrentnesses,
-    listTeamCredentialDirectSourceMembersInTx,
     resolveTeamCredentialSourceMemberCurrentnessInTx,
     resolveTeamCredentialResourceSourceInTx,
 } from "./resourceSourceResolver";
@@ -87,20 +86,14 @@ async function qualifyCurrentTeamCredentialSourceCustodianInTx(
         : { ok: false as const, reason: qualification.error };
 }
 
-/**
- * Enumerates source members internally and merges their per-recipient state
- * without disclosing source keys or material to the Access surface.
- */
-export async function readTeamCredentialDirectMaterialCensusInTx(
-    tx: Tx,
-    input: Readonly<{
-        actorAccountId: string;
-        teamId: string;
-        resourceId: string;
-        cursor: string | null;
-        authentication?: TeamOperationAuthenticationContext;
-    }>,
-) {
+type TeamCredentialCensusInput = Readonly<{
+    actorAccountId: string;
+    teamId: string;
+    resourceId: string;
+    authentication?: TeamOperationAuthenticationContext;
+}>;
+
+async function readTeamCredentialCensusBasisInTx(tx: Tx, input: TeamCredentialCensusInput) {
     const resource = await tx.teamCredentialResource.findUnique({
         where: { id: input.resourceId },
         select: {
@@ -121,16 +114,27 @@ export async function readTeamCredentialDirectMaterialCensusInTx(
     const source = parseResourceSource(resource.sourceBindingJson);
     const published = parsePublishedTeamCredentialSourceVersions(resource.directSourceVersionsJson);
     if (!source || !published) return { ok: false as const, reason: "resource_corrupt" as const };
-    const members = await listTeamCredentialDirectSourceMembersInTx(tx, {
+    const resolution = await resolveTeamCredentialResourceSourceInTx(tx, {
         custodianAccountId: resource.custodianAccountId,
         source,
     });
-    if (!members) return { ok: false as const, reason: "source_changed" as const };
+    if (resolution.status !== "current") return { ok: false as const, reason: "source_changed" as const };
+    const sourceVersions = new Map(projectTeamCredentialDirectSourceCurrentnesses(source, resolution)
+        .map(member => [computeTeamCredentialSourceMemberKeyV1(member.sourceMember), member.sourceVersion] as const));
+    return { ok: true as const, resource, published, sourceVersions };
+}
+
+async function readTeamCredentialCensusPageInTx(
+    tx: Tx,
+    basis: Extract<Awaited<ReturnType<typeof readTeamCredentialCensusBasisInTx>>, { ok: true }>,
+    cursor: string | null,
+) {
+    const { resource, published, sourceVersions } = basis;
     const membershipRows = await tx.teamMembership.findMany({
         where: { teamId: resource.teamId },
         orderBy: { id: "asc" },
         take: 101,
-        ...(input.cursor ? { cursor: { id: input.cursor }, skip: 1 } : {}),
+        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
         select: {
             id: true,
             accountId: true,
@@ -138,18 +142,7 @@ export async function readTeamCredentialDirectMaterialCensusInTx(
         },
     });
     const page = membershipRows.slice(0, 100);
-    const memberKeys = members.map(computeTeamCredentialSourceMemberKeyV1);
-    const currentSourceVersions = new Map<string, string | null>();
-    for (const memberKey of memberKeys) {
-        const currentness = await resolveTeamCredentialSourceMemberCurrentnessInTx(tx, {
-            deliveryMode: 'direct',
-            custodianAccountId: resource.custodianAccountId,
-            source,
-            sourceMemberKey: memberKey,
-        });
-        if (currentness.status !== "current") continue;
-        currentSourceVersions.set(memberKey, currentness.sourceVersion);
-    }
+    const memberKeys = Array.from(sourceVersions.keys());
     const rows = memberKeys.length === 0 ? [] : await tx.teamCredentialRecipientMaterial.findMany({
         where: {
             resourceId: resource.id,
@@ -181,7 +174,7 @@ export async function readTeamCredentialDirectMaterialCensusInTx(
             && row.sourceMemberKey === memberKey
             && isStoredTeamCredentialRecipientTupleCurrent(row, {
                 publishedSourceVersion: published[memberKey],
-                homeSourceVersion: currentSourceVersions.get(memberKey),
+                homeSourceVersion: sourceVersions.get(memberKey),
                 recipient: encryption.currentness,
             })
         )));
@@ -199,16 +192,29 @@ export async function readTeamCredentialDirectMaterialCensusInTx(
     };
 }
 
+/**
+ * Enumerates source members internally and merges their per-recipient state
+ * without disclosing source keys or material to the Access surface.
+ */
+export async function readTeamCredentialDirectMaterialCensusInTx(
+    tx: Tx,
+    input: TeamCredentialCensusInput & Readonly<{ cursor: string | null }>,
+) {
+    const basis = await readTeamCredentialCensusBasisInTx(tx, input);
+    return basis.ok ? readTeamCredentialCensusPageInTx(tx, basis, input.cursor) : basis;
+}
+
 /** Aggregate the existing census decisions without exporting recipient bindings. */
 export async function readTeamCredentialPreparationInTx(
     tx: Tx,
-    input: Omit<Parameters<typeof readTeamCredentialDirectMaterialCensusInTx>[1], 'cursor'>,
+    input: TeamCredentialCensusInput,
 ) {
+    const basis = await readTeamCredentialCensusBasisInTx(tx, input);
+    if (!basis.ok) return basis;
     let cursor: string | null = null;
     let pending = 0;
     do {
-        const census = await readTeamCredentialDirectMaterialCensusInTx(tx, { ...input, cursor });
-        if (!census.ok) return census;
+        const census = await readTeamCredentialCensusPageInTx(tx, basis, cursor);
         for (const recipient of census.recipients) {
             if (recipient.readiness !== 'ready') pending += 1;
         }

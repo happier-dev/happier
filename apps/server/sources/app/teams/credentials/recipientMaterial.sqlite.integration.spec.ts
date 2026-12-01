@@ -37,7 +37,8 @@ function directCredentialMetadata(credentialRevision: string) {
 }
 
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { observePrismaReads } from "@/testkit/observePrismaReads";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import {
     createQualifiedConnectedAccountGroupDigest,
@@ -48,6 +49,7 @@ import {
 import {
     prepareTeamCredentialRecipientMaterialInTx,
     readTeamCredentialDirectMaterialCensusInTx,
+    readTeamCredentialPreparationInTx,
     readCurrentTeamCredentialRecipientMaterialInTx,
     upsertTeamCredentialRecipientMaterialInTx,
     withdrawTeamCredentialRecipientMaterialInTx,
@@ -981,6 +983,20 @@ describe("Team credential recipient material", () => {
         }))).resolves.toMatchObject({
             ok: true,
             recipients: [{ recipientAccountId: recipient.id, readiness: "ready" }],
+        });
+        const otherAccounts = Array.from({ length: 100 }, () => ({ id: crypto.randomUUID(), encryptionMode: "plain" }));
+        await db.account.createMany({ data: otherAccounts });
+        await db.teamMembership.createMany({ data: otherAccounts.map(({ id }) => ({ teamId: team.id, accountId: id, role: "member" })) });
+        await inReadSnapshot(async tx => {
+            const measured = observePrismaReads(tx, ["connectedServiceAuthGroup", "serviceAccountToken", "teamCredentialResource"]);
+            expect(await readTeamCredentialPreparationInTx(measured.tx, {
+                actorAccountId: custodian.id,
+                teamId: team.id,
+                resourceId: resource.id,
+            })).toMatchObject({ ok: true, status: "ready", counts: { pending: 0 } });
+            const sourceReads = measured.reads.filter(read => /^(connectedServiceAuthGroup|serviceAccountToken)\./.test(read));
+            expect(sourceReads).toEqual(["connectedServiceAuthGroup.findUnique"]);
+            expect(measured.reads.filter(read => read === "teamCredentialResource.findUnique")).toHaveLength(3);
         });
         await db.connectedServiceAuthGroupMember.updateMany({
             where: { groupDbId: pool.id, credentialId: credential.id },
