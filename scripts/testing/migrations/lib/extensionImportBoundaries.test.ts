@@ -304,6 +304,54 @@ test('extension import boundary validator rejects Protocol runtime dependencies 
   );
 });
 
+test('published database library exports remain public without opening host-private packages or subpaths', (t) => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'happier-extension-import-boundary-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const databaseExports = { '.': './dist/index.js', './postgresql': './dist/postgresql/index.js',
+    './mysql': './dist/mysql/index.js', './sqlite': './dist/sqlite/index.js' };
+  const databaseSpecifiers = Object.keys(databaseExports)
+    .map(key => key === '.' ? '@happier-dev/databases' : `@happier-dev/databases/${key.slice(2)}`)
+    .sort();
+  const librarySourcePath = 'packages/databases/src/index.ts';
+  const libraryManifestPath = join(rootDir, 'packages/databases/package.json');
+  const libraryManifest = { name: '@happier-dev/databases', private: false, exports: databaseExports };
+  const files = {
+    'packages/database-protocol/package.json': JSON.stringify({ name: '@happier-dev/database-protocol', private: false,
+      exports: { '.': './dist/index.js', './v1': './dist/v1/index.js', './testing/v1': './dist/testing/v1/index.js' } }),
+    'packages/databases/package.json': JSON.stringify(libraryManifest),
+    [librarySourcePath]: "import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata'; export type Access = ActionRequiredAuthority;",
+    'packages/host-dependent/package.json': JSON.stringify({ name: '@happier-dev/host-dependent', private: false,
+      exports: { '.': './dist/index.js' } }),
+    'packages/host-dependent/src/index.ts': "export * from '@happier-dev/protocol/actions/metadata';",
+    'packages/plugins/acme/package.json': JSON.stringify({ dependencies: { '@happier-dev/database-protocol': '0.0.0',
+      '@happier-dev/databases': '0.0.0', '@happier-dev/host-dependent': '0.0.0' } }),
+    'packages/plugins/acme/src/index.ts': [
+      "import '@happier-dev/database-protocol';", "import '@happier-dev/database-protocol/v1';",
+      ...databaseSpecifiers.map(specifier => `import '${specifier}';`),
+    ].join('\n'),
+  };
+  for (const [filePath, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(rootDir, filePath)), { recursive: true });
+    writeFileSync(join(rootDir, filePath), content);
+  }
+  assert.deepEqual(validateExtensionImportBoundaries({ rootDir }).violations.map(({ specifier, kind }) => ({ specifier, kind })),
+    databaseSpecifiers.map(specifier => ({ specifier, kind: 'forbidden-private-happier-import' })));
+  writeFileSync(join(rootDir, librarySourcePath),
+    "import type { PluginInvocationContext } from '@happier-dev/plugin-sdk'; export type Access = PluginInvocationContext;");
+  assert.deepEqual(validateExtensionImportBoundaries({ rootDir }).violations, []);
+  writeFileSync(join(rootDir, 'packages/plugins/acme/src/private.ts'),
+    "import '@happier-dev/databases/internal'; import '@happier-dev/host-dependent';");
+  assert.deepEqual(validateExtensionImportBoundaries({ rootDir }).violations.map(({ specifier, kind }) => ({ specifier, kind })), [
+    { specifier: '@happier-dev/databases/internal', kind: 'forbidden-private-happier-import' },
+    { specifier: '@happier-dev/host-dependent', kind: 'forbidden-private-happier-import' },
+  ]);
+  writeFileSync(libraryManifestPath, JSON.stringify({ ...libraryManifest, private: true }));
+  const privateLibrary = validateExtensionImportBoundaries({ rootDir });
+  for (const specifier of databaseSpecifiers) {
+    assert.ok(privateLibrary.violations.some(violation => violation.specifier === specifier && violation.kind === 'forbidden-private-happier-import'));
+  }
+});
+
 test('extension import boundary validator admits published feature-protocol exports while rejecting private Protocol and Agents packages', () => {
   const rootDir = mkdtempSync(join(tmpdir(), 'happier-extension-import-boundary-'));
   mkdirSync(join(rootDir, 'packages/plugins/acme/src'), { recursive: true });
