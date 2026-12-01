@@ -69,26 +69,12 @@ export function telemetryMetricLabel(
   }
 }
 
-/** One page of routes per step while looking for the service that serves the chosen route. */
-const ROUTE_PAGE_LIMIT = 100;
-
-/**
- * The service the read is for: the one serving the chosen route, or the busiest one for the whole-service read.
- * Null when the collector saw none of it in the window.
- */
+/** Use the collector's first matching service in its established endpoint order. */
 async function readMetricService(
   reader: TelemetryWidgetReader,
   route: TelemetryWidgetRouteV1 | null,
 ): Promise<string | null> {
-  if (!route) return (await reader.endpoints(1)).items[0]?.serviceName ?? null;
-  let before: Parameters<TelemetryWidgetReader['endpoints']>[1];
-  do {
-    const page = await reader.endpoints(ROUTE_PAGE_LIMIT, before);
-    const served = page.items.find((item) => item.method === route.method && item.route === route.route);
-    if (served) return served.serviceName;
-    before = page.nextCursor ?? undefined;
-  } while (before);
-  return null;
+  return (await reader.endpoints(1, route ? { route } : undefined))[0]?.serviceName ?? null;
 }
 
 function rangeLabel(range: TelemetryWidgetRangeV1, text: Translate): string {

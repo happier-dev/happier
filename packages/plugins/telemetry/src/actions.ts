@@ -1,6 +1,7 @@
 import { databaseActionLocalIdV1, databaseActionMetadata } from '@happier-dev/plugin-sdk/actions';
 import type { DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
 import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import * as database from '@happier-dev/database-protocol';
@@ -279,15 +280,17 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
         },
         async listCapturedEndpoints(input: database.DatabaseCaptureEndpointsListInputV1) {
             const { source, runtime, partition } = selected;
+            if (input.orderBy && input.page.before) throw new PluginError({ code: 'invalid_parameters', message: 'A ranked endpoint read has no continuation.' });
             const items = await createCaptureReader(runtime.store).endpoints({ ...input.page, since: input.since,
-                until: input.until, worktree: partition, pageSize: input.page.limit, endpoint: input.endpoint });
+                until: input.until, worktree: partition, pageSize: input.page.limit, endpoint: input.endpoint,
+                route: input.route, orderBy: input.orderBy });
             const last = items.at(-1);
             const finding = input.endpoint && last && machineId ? projectCaptureEndpointFinding({
                 source, sourceScope: { serverId: source.serverId, machineId }, pageSize: input.page.limit,
                 coverage: runtime.ingest.coverage(partition),
             }, input, last) : undefined;
             return { ok: true as const, source, items: [...items], ...(finding && { finding }),
-                ...(!input.endpoint && last && items.length === input.page.limit
+                ...(!input.endpoint && !input.orderBy && last && items.length === input.page.limit
                     ? { nextCursor: { serviceName: last.serviceName, method: last.method, route: last.route } } : {}) };
         },
         async clearCapture(input: database.DatabaseCaptureClearInputV1) {

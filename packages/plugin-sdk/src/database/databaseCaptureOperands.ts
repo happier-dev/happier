@@ -39,6 +39,9 @@ export const DatabaseCaptureEndpointsListInputV1Schema = z.strictObject({
     page: z.strictObject({ limit: DatabaseCapturePageV1Schema.shape.limit, before: z.optional(DatabaseCaptureEndpointCursorV1Schema) }),
     since: z.optional(time), until: z.optional(time),
     endpoint: z.optional(DatabaseCaptureEndpointCursorV1Schema),
+    route: z.optional(z.strictObject({ method: id, route: id })),
+    /** A finite ranked selection. The lexical continuation cursor applies to the default order. */
+    orderBy: z.optional(z.literal('meanDurationDesc')),
 });
 const captureTraceFindingVerification = z.strictObject({
     observationKey: id,

@@ -15,10 +15,6 @@ import {
   useWidgetPresentation,
   widgetFootprintBodyRows,
 } from '@happier-dev/plugin-ui';
-import type {
-  DatabaseCaptureEndpointCursorV1,
-  DatabaseCaptureEndpointV1,
-} from '@happier-dev/database-protocol';
 
 import {
   TELEMETRY_WIDGET_RANGE_MS,
@@ -36,29 +32,6 @@ import {
 } from './telemetryWidgetParts.js';
 
 const TEST_ID = 'telemetry.slowest-routes';
-/** Routes per collector page while ranking the whole window. */
-const PAGE_LIMIT = 100;
-
-type RankedRoute = Readonly<{
-  key: string;
-  route: string;
-  meanMs: number | null;
-  errorRate: number | null;
-}>;
-
-/** Every route the window saw, slowest mean first; a route with no timed request sorts last. */
-export function rankSlowestRoutes(
-  endpoints: readonly DatabaseCaptureEndpointV1[],
-): readonly RankedRoute[] {
-  return endpoints
-    .map((endpoint) => ({
-      key: `${endpoint.serviceName} ${endpoint.method} ${endpoint.route}`,
-      route: `${endpoint.method} ${endpoint.route}`,
-      meanMs: readEndpointMeanMs(endpoint),
-      errorRate: endpoint.errorRate,
-    }))
-    .sort((left, right) => (right.meanMs ?? -1) - (left.meanMs ?? -1));
-}
 
 export function TelemetrySlowestRoutesWidget(
   props: Readonly<{ launchInput: unknown }>,
@@ -72,27 +45,18 @@ export function TelemetrySlowestRoutesWidget(
     () => readTelemetryWidgetInputs(props.launchInput),
     [launchKey],
   );
+  // A glance shows the whole rows its card has room for, never one cut at the foot.
+  const shownRows = footprint ? Math.max(1, widgetFootprintBodyRows(footprint)) : 5;
   const { state, caption, retry } = useTelemetryWidgetRead({
     environment: inputs.environment,
     windowMs: TELEMETRY_WIDGET_RANGE_MS['24h'],
-    readKey: 'routes',
+    readKey: `routes:${shownRows}`,
     read: async (reader) => {
-      const endpoints: DatabaseCaptureEndpointV1[] = [];
-      let before: DatabaseCaptureEndpointCursorV1 | undefined;
-      // Ranking needs every route in the window; the collector pages them in its own order.
-      do {
-        const page = await reader.endpoints(PAGE_LIMIT, before);
-        endpoints.push(...page.items);
-        before = page.nextCursor ?? undefined;
-      } while (before !== undefined);
+      const endpoints = await reader.endpoints(shownRows, { orderBy: 'meanDurationDesc' });
       if (endpoints.length === 0) throw new TelemetryWidgetQuiet();
-      return rankSlowestRoutes(endpoints);
+      return endpoints;
     },
   });
-  // A glance shows the whole rows its card has room for, never one cut at the foot.
-  const shownRows = footprint
-    ? Math.max(1, widgetFootprintBodyRows(footprint))
-    : 5;
   const rows = React.useMemo(
     () =>
       state.kind !== 'ready'
@@ -100,8 +64,8 @@ export function TelemetrySlowestRoutesWidget(
         : state.data
             .slice(0, shownRows)
             .map((route) => [
-              route.route,
-              formatTelemetryMetric('p95', route.meanMs, locale),
+              `${route.method} ${route.route}`,
+              formatTelemetryMetric('p95', readEndpointMeanMs(route), locale),
               route.errorRate === null
                 ? ''
                 : text('plugins.telemetry.widgets.errorsShare', '{share} errors', {

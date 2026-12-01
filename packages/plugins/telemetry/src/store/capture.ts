@@ -2,7 +2,7 @@ import { DatabaseCaptureCoverageV1Schema } from '@happier-dev/database-protocol'
 import type { DaemonDatabase, DaemonDatabaseMigration, DaemonDatabaseRow, DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import { createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
 import type { DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
-import type { DatabaseCaptureQueryGetResultV1, DatabaseCaptureTracesListInputV1 } from '@happier-dev/database-protocol';
+import type { DatabaseCaptureEndpointsListInputV1, DatabaseCaptureQueryGetResultV1, DatabaseCaptureTracesListInputV1 } from '@happier-dev/database-protocol';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits } from '@happier-dev/plugin-sdk/storage';
 import { compactDatabaseFindingsMigration, createProductionFindingStore, databaseFindingMigration, databaseFindingRetention, productionFindingMigration, productionFindingRetention } from './productionFindingStore.js';
 import { createMetricStore, metricMigration, metricRetention, writeMetricPoints } from './metrics.js';
@@ -429,10 +429,13 @@ FROM selected ORDER BY at DESC,id DESC`;
     if (input.since !== undefined) { predicates.push('at >= ?'); params.push(input.since); }
     if (input.until !== undefined) { predicates.push('at < ?'); params.push(input.until); }
     const endpoint = input.endpoint;
-    const selectedKey = endpoint ? 'WHERE serviceName = ? AND method = ? AND route = ?' : '';
-    if (endpoint) params.push(endpoint.serviceName, endpoint.method, endpoint.route);
+    const keys: string[] = [];
+    if (endpoint) { keys.push('serviceName = ?', 'method = ?', 'route = ?'); params.push(endpoint.serviceName, endpoint.method, endpoint.route); }
+    if (input.route) { keys.push('method = ?', 'route = ?'); params.push(input.route.method, input.route.route); }
+    const selectedKey = keys.length ? `WHERE ${keys.join(' AND ')}` : '';
     const after = cursor ? 'WHERE (serviceName,method,route) > (?,?,?)' : '';
     if (cursor) params.push(cursor.serviceName, cursor.method, cursor.route);
+    const order = input.orderBy ? '1.0 * totalDurationMs / requestCount DESC, serviceName,method,route' : 'serviceName,method,route';
     // Select endpoint keys before attribution. Only traces belonging to this
     // page enter the analysis projection; all history stays at the SQL owner.
     const statement = `WITH RECURSIVE
@@ -443,7 +446,7 @@ endpointGroups AS (
  SUM(CASE WHEN outcome = 'error' OR httpStatusCode >= 500 THEN 1 ELSE 0 END) AS errorCount,
  SUM(COALESCE(durationMs,0)) AS totalDurationMs FROM endpointCandidates ${selectedKey} GROUP BY serviceName,method,route
 ),
-selectedEndpoints AS (SELECT * FROM endpointGroups ${after} ORDER BY serviceName,method,route LIMIT ?),
+selectedEndpoints AS (SELECT * FROM endpointGroups ${after} ORDER BY ${order} LIMIT ?),
 endpointRequestVersions AS (
  SELECT request.*,ROW_NUMBER() OVER (PARTITION BY traceId,spanId ORDER BY at,id) AS version
  FROM endpointCandidates request
@@ -460,11 +463,11 @@ endpointDatabaseTimes AS (
  FROM endpointRequests request JOIN requestDatabaseTimes timing USING(traceId,spanId) GROUP BY request.serviceName,request.method,request.route
 )
 SELECT selected.*,COALESCE(timing.databaseTimeMs,0) AS databaseTimeMs FROM selectedEndpoints selected
-LEFT JOIN endpointDatabaseTimes timing USING(serviceName,method,route) ORDER BY serviceName,method,route`;
+LEFT JOIN endpointDatabaseTimes timing USING(serviceName,method,route) ORDER BY ${order}`;
     const requested = Math.min(input.limit - result.length, limits.maximumResultRows);
     const { rows, pageSize } = await queryPage<CaptureEndpointSummary>(statement, params, requested);
     result.push(...rows);
-    if (rows.length < pageSize) break;
+    if (input.orderBy || rows.length < pageSize) break;
     cursor = rows.at(-1);
    }
    return result;
@@ -726,7 +729,8 @@ export type CaptureListInput = Readonly<{worktree: string; databaseMember?: Data
  severityNumber?: number; since?: number; until?: number; limit: number; before?: Readonly<{at:number; id:string}>}>;
 export type CaptureEndpointCursor = Readonly<{ serviceName: string; method: string; route: string }>;
 export type CaptureEndpointSummary = CaptureEndpointCursor & Readonly<{ requestCount: number; errorCount: number; totalDurationMs: number; databaseTimeMs: number }>;
-export type CaptureEndpointListInput = Readonly<{ worktree: string; limit: number; before?: CaptureEndpointCursor; since?: number; until?: number; endpoint?: CaptureEndpointCursor }>;
+export type CaptureEndpointListInput = Readonly<{ worktree: string; limit: number; before?: CaptureEndpointCursor; since?: number; until?: number; endpoint?: CaptureEndpointCursor }>
+ & Pick<DatabaseCaptureEndpointsListInputV1, 'route' | 'orderBy'>;
 
 export const captureDatabaseDefinition = {
  migrations: captureMigrations,

@@ -19,7 +19,7 @@ import {
   TELEMETRY_METRICS_READ_ACTION_ID_V1,
   TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
   type TelemetryMetricsReadInputV1,
-  type DatabaseCaptureEndpointCursorV1,
+  type DatabaseCaptureEndpointsListInputV1,
   type DatabaseCaptureEndpointV1,
   type TelemetryMetricsReadResultV1,
 } from '@happier-dev/database-protocol';
@@ -55,11 +55,9 @@ export type TelemetryWidgetFailureV1 = Readonly<{
 export type TelemetryWidgetReader = Readonly<{
   /** The window this read covers, authored once at demand. */
   window: Readonly<{ since: number; until: number }>;
-  /** One page of the Environment's routes for the window, in the collector's order; `before` continues it. */
-  endpoints: (limit: number, before?: DatabaseCaptureEndpointCursorV1) => Promise<Readonly<{
-    items: readonly DatabaseCaptureEndpointV1[];
-    nextCursor: DatabaseCaptureEndpointCursorV1 | null;
-  }>>;
+  /** One bounded selection of the Environment's routes for the window. */
+  endpoints: (limit: number, selection?: Pick<DatabaseCaptureEndpointsListInputV1, 'route' | 'orderBy'>)
+    => Promise<readonly DatabaseCaptureEndpointV1[]>;
   /** One measure for the window: the whole service's, a route's, or a runtime metric. */
   metrics: (
     serviceName: string,
@@ -198,10 +196,10 @@ export function useTelemetryWidgetRead<T>(
     const window = { since: Math.max(0, until - input.windowMs), until };
     const reader: TelemetryWidgetReader = {
       window,
-      endpoints: async (limit, before) => {
-        const page = settle<Readonly<{ items: readonly DatabaseCaptureEndpointV1[]; nextCursor?: DatabaseCaptureEndpointCursorV1 }>>(
-          await executeEndpoints({ source, page: { limit, ...(before ? { before } : {}) }, ...window }, { signal }));
-        return { items: page.items, nextCursor: page.nextCursor ?? null };
+      endpoints: async (limit, selection) => {
+        const page = settle<Readonly<{ items: readonly DatabaseCaptureEndpointV1[] }>>(
+          await executeEndpoints({ source, page: { limit }, ...selection, ...window }, { signal }));
+        return page.items;
       },
       metrics: async (serviceName, measure) =>
         settle<TelemetryMetricsReadResultV1>(

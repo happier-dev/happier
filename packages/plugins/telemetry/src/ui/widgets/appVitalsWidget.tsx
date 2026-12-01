@@ -100,7 +100,7 @@ export function TelemetryAppVitalsWidget(
     readKey: 'vitals',
     read: async (reader) => {
       // The Environment's service, as its app names itself to the collector.
-      const service = (await reader.endpoints(1)).items[0]?.serviceName;
+      const service = (await reader.endpoints(1))[0]?.serviceName;
       if (!service) throw new TelemetryWidgetQuiet();
       return await reader.metrics(service, telemetryWidgetMeasure('p95'));
     },

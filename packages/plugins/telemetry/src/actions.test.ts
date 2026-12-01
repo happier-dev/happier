@@ -117,6 +117,16 @@ describe('capture Action producer bindings', () => {
                 });
                 await runtime.store.write([{ id: 'other', worktree: 'selected', kind: 'span', source: 'otlp', at: 2,
                     traceId: 'other', spanId: 'root', spanKind: 2, durationMs: 900, endpointMethod: 'POST', endpointRoute: '/items' }]);
+                const endpointAction = database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1);
+                const beforeRanked = fixture.statements.length;
+                const ranked = await host.invokeAction(endpointAction, { source, page: { limit: 1 }, orderBy: 'meanDurationDesc' });
+                expect(ranked).toMatchObject({ ok: true, items: [{ method: 'POST', route: '/items', totalDurationMs: 900 }] });
+                expect(ranked).not.toHaveProperty('nextCursor');
+                expect(fixture.statements.length - beforeRanked).toBe(1);
+                const beforeRoute = fixture.statements.length;
+                expect(await host.invokeAction(endpointAction, { source, page: { limit: 1 }, route: { method: 'POST', route: '/items' } }))
+                    .toMatchObject({ ok: true, items: [{ method: 'POST', route: '/items' }] });
+                expect(fixture.statements.length - beforeRoute).toBe(1);
                 const endpoint = { serviceName: '', method: 'GET', route: '/items' };
                 const selection = { source, endpoint, page: { limit: 1 }, since: 1, until: 5 };
                 const selected = database.DatabaseCaptureEndpointsListResultV1Schema.parse(await host.invokeAction(

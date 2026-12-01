@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderSurface as renderAppVitals } from './appVitalsWidget.js';
 import { renderSurface as renderMetric } from './metricWidget.js';
-import { rankSlowestRoutes, renderSurface as renderSlowestRoutes } from './slowestRoutesWidget.js';
+import { renderSurface as renderSlowestRoutes } from './slowestRoutesWidget.js';
 
 /**
  * The Telemetry widgets mounted the way Home mounts an installed widget: the bindings arrive as the
@@ -294,6 +294,8 @@ describe('Metric widget: route, comparison and Show', () => {
     expect(calls.find((call) => call.localId === 'capture/regressions/compare')!.input).toMatchObject({
       ...ENVIRONMENT, serviceName: 'billing-api/Production', measure: routeMeasure, windowMs: 24 * HOUR,
     });
+    expect(calls.filter(call => call.localId === 'capture/endpoints/list').map(call => call.input))
+      .toEqual([expect.objectContaining({ route: CHECKOUT, page: { limit: 1 } })]);
   });
 
   it('keeps the number alone when the comparison is inconclusive or fails', async () => {
@@ -333,30 +335,23 @@ describe('Metric widget: route, comparison and Show', () => {
 });
 
 describe('Slowest routes widget', () => {
-  it('ranks routes by mean time per request, slowest first, untimed last', () => {
-    const ranked = rankSlowestRoutes([
-      ENDPOINT('/cart', 200, 20_000, 0),
-      ENDPOINT('/health', 0, 0, null),
-      ENDPOINT('/checkout', 100, 141_000, 0.05),
-    ]);
-    expect(ranked.map(route => [route.route, route.meanMs, route.errorRate])).toEqual([
-      ['POST /checkout', 1410, 0.05], ['POST /cart', 100, 0], ['POST /health', null, null],
-    ]);
-  });
-
-  it('reads every page of the window\'s routes before it ranks them, and nothing else from the collector', async () => {
+  it('requests the ranked visible routes in one collector read', async () => {
     const cursor = { serviceName: 'billing-api/Production', method: 'POST', route: '/cart' };
-    const { calls } = await mount(renderSlowestRoutes, { environment: ENVIRONMENT }, (localId, input): JsonValue => {
+    const { page, calls } = await mount(renderSlowestRoutes, { environment: ENVIRONMENT }, (localId, input): JsonValue => {
       if (localId !== 'capture/endpoints/list') return okAnswer({})(localId, input);
+      if (input.orderBy === 'meanDurationDesc') {
+        return { ok: true, source: input.source as JsonValue, items: [ENDPOINT('/checkout', 100, 141_000, 0.05)] };
+      }
       const page = input.page as { before?: unknown };
       return page.before === undefined
         ? { ok: true, source: input.source as JsonValue, items: [ENDPOINT('/cart', 200, 20_000, 0)], nextCursor: cursor }
         : { ok: true, source: input.source as JsonValue, items: [ENDPOINT('/checkout', 100, 141_000, 0.05)] };
     });
-    await vi.waitFor(() => {
-      expect(calls.filter(call => call.localId === 'capture/endpoints/list')).toHaveLength(2);
+    await vi.waitFor(async () => {
+      await expect(page.getByText('POST /checkout')).resolves.toBeDefined();
     });
-    expect((calls.filter(call => call.localId === 'capture/endpoints/list')[1]!.input.page as { before?: unknown }).before).toEqual(cursor);
+    expect(calls.filter(call => call.localId === 'capture/endpoints/list').map(call => call.input))
+      .toEqual([expect.objectContaining({ orderBy: 'meanDurationDesc', page: { limit: 5 } })]);
     expect(calls.some(call => call.localId === 'capture/metrics/read')).toBe(false);
   });
 
