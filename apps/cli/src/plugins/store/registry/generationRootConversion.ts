@@ -14,11 +14,13 @@ import {
 /** Startup adopts the selected code root; private registry authority stays put. */
 export async function restagePrivatePluginGenerationsForExternalRoot(input: Readonly<{
   paths: PluginStorePaths;
-  commit: PluginRegistryCommitRecord;
+  readCurrentCommit: () => Promise<PluginRegistryCommitRecord | null>;
 }>): Promise<readonly string[]> {
-  const { paths, commit } = input;
+  const { paths } = input;
   const generationsDir = resolveLegacyPluginGenerationRoot(paths.happyHomeDir);
   if (paths.generationsDir === generationsDir) return [];
+  const commit = await input.readCurrentCommit();
+  if (!commit) return [];
 
   const state = await readPluginRegistryCommitInstallationAuthority(paths, commit);
   const references = [

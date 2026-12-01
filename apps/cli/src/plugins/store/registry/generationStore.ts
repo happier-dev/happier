@@ -1061,43 +1061,48 @@ export async function readCurrentCommittedPluginGenerations(
 
   const generations = new Map<string, CurrentCommittedPluginGeneration>();
   const rejectedGenerations = new Map<string, RejectedCommittedPluginGeneration>();
-  const installationState = commit
-    ? await readPluginRegistryCommitInstallationAuthority(paths, commit)
-    : null;
-  const executionAuthority = commit && installationState
+  const installationState = await readPluginRegistryCommitInstallationAuthority(paths, commit);
+  const executionAuthority = installationState
     ? pluginExecutionAuthority(commit, installationState)
     : null;
-  for (const [pluginId, reference] of Object.entries(commit?.pluginOccurrenceIds ?? {})) {
-    try {
-      await assertGenerationNotRetired(paths, reference.immutableGenerationId);
-      const generationRootPath = join(paths.generationsDir, reference.immutableGenerationId);
-      const record = await readGenerationRecord(
-        join(generationRootPath, 'plugin-generation.v1.json'),
-      );
-      if (record.pluginId !== pluginId || record.immutableGenerationId !== reference.immutableGenerationId) {
-        throw new Error(`Committed plugin generation identity mismatch for '${pluginId}'`);
-      }
-      const installation = installationState?.plugins[pluginId];
-      if (!installation) throw new Error(`Committed plugin generation is missing installation authority for '${pluginId}'`);
-      await verifyPersistedGeneration(generationRootPath, record);
-      const rootPath = await realpath(generationRootPath);
-      const catalogRecord = installationState?.runtimeCatalog?.plugins[pluginId];
-      const catalogTrust = catalogRecord?.install.trust;
-      if (!installation.trust || (catalogRecord && !catalogTrust)) {
-        continue;
-      }
-      if (catalogTrust && JSON.stringify(installation.trust) !== JSON.stringify(catalogTrust)) {
-        throw new Error(`Committed plugin generation catalog trust identity mismatch for '${pluginId}'`);
-      }
-      const admitted = Object.freeze({
-        pluginId,
-        immutableGenerationId: record.immutableGenerationId,
-        rootPath,
-        record,
-        installation,
-      });
-      generations.set(pluginId, admitted);
-    } catch (error) {
+  const references = Object.entries(commit.pluginOccurrenceIds);
+  // Each generation has its own custody and structural checks. Start them
+  // together, then consume the results in commit order before checking currentness.
+  const verified = await Promise.allSettled(references.map(async ([pluginId, reference]) => {
+    await assertGenerationNotRetired(paths, reference.immutableGenerationId);
+    const generationRootPath = join(paths.generationsDir, reference.immutableGenerationId);
+    const record = await readGenerationRecord(
+      join(generationRootPath, 'plugin-generation.v1.json'),
+    );
+    if (record.pluginId !== pluginId || record.immutableGenerationId !== reference.immutableGenerationId) {
+      throw new Error(`Committed plugin generation identity mismatch for '${pluginId}'`);
+    }
+    const installation = installationState?.plugins[pluginId];
+    if (!installation) throw new Error(`Committed plugin generation is missing installation authority for '${pluginId}'`);
+    await verifyPersistedGeneration(generationRootPath, record);
+    const rootPath = await realpath(generationRootPath);
+    const catalogRecord = installationState?.runtimeCatalog?.plugins[pluginId];
+    const catalogTrust = catalogRecord?.install.trust;
+    if (!installation.trust || (catalogRecord && !catalogTrust)) {
+      return null;
+    }
+    if (catalogTrust && JSON.stringify(installation.trust) !== JSON.stringify(catalogTrust)) {
+      throw new Error(`Committed plugin generation catalog trust identity mismatch for '${pluginId}'`);
+    }
+    return Object.freeze({
+      pluginId,
+      immutableGenerationId: record.immutableGenerationId,
+      rootPath,
+      record,
+      installation,
+    });
+  }));
+  for (const [index, [pluginId, reference]] of references.entries()) {
+    const result = verified[index]!;
+    if (result.status === 'fulfilled') {
+      if (result.value) generations.set(pluginId, result.value);
+    } else {
+      const error: unknown = result.reason;
       if (!options?.isolateInvalidInstalledGenerations) throw error;
       rejectedGenerations.set(pluginId, Object.freeze({
         pluginId,

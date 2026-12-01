@@ -330,9 +330,10 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
       ? { resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot }
       : {}),
     reloadController: params.reloadController,
-    ...(params.onRuntimeProjectionInvalidated
-      ? { onRuntimeProjectionInvalidated: params.onRuntimeProjectionInvalidated }
-      : {}),
+    onRuntimeProjectionInvalidated: () => {
+      void reportCurrentAvailability();
+      params.onRuntimeProjectionInvalidated?.();
+    },
     resolveDevelopmentSourceAuthority,
     isDevelopmentSourceRegistered: (registeredRootId) => (
       developmentRoots?.isDevelopmentSourceRegistered(registeredRootId) === true
@@ -1185,10 +1186,6 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
         await initialLease.release();
       }
       params.onDurableRegistryApplied?.();
-      // A process-local development reload replaces the serving registry
-      // without a registry commit; its runtime-only materializations follow
-      // it. Identical bodies are deduplicated by the reporter.
-      params.reloadController.subscribe(() => reportCurrentAvailability());
       unsubscribeAccountAvailability = subscribePluginAccountAvailabilityChanges((accountScopeKey, pluginIds) => {
         const currentScopeKey = params.accountStorageDependencies?.resolveAccountScopeKey
           ? params.accountStorageDependencies.resolveAccountScopeKey()

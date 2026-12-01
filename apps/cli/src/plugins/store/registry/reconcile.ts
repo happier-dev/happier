@@ -24,11 +24,16 @@ export type PluginRegistryReconcileResult = Readonly<{
   }>>>;
 }>;
 
+type CurrentRegistrySnapshot = Readonly<{
+  commit: PluginRegistryCommitRecord;
+  installationState: unknown;
+}>;
+
 export function createPluginRegistryReconciler(input: Readonly<{
   paths: PluginStorePaths;
   readState: (commit: PluginRegistryCommitRecord) => Promise<unknown>;
   surfaces: readonly PluginRegistryReconcileSurface[];
-}>): Readonly<{ reconcile: () => Promise<PluginRegistryReconcileResult> }> {
+}>): Readonly<{ reconcile: (current?: CurrentRegistrySnapshot) => Promise<PluginRegistryReconcileResult> }> {
   const surfaceNames = new Set<string>();
   for (const surface of input.surfaces) {
     if (!surface.name || surfaceNames.has(surface.name)) throw new Error(`Duplicate plugin registry reconciliation surface '${surface.name}'`);
@@ -37,10 +42,10 @@ export function createPluginRegistryReconciler(input: Readonly<{
   const appliedCommit = new Map<string, PluginRegistryCommitRecord>();
   let inFlight: Promise<PluginRegistryReconcileResult> | null = null;
 
-  async function run(): Promise<PluginRegistryReconcileResult> {
-    const commit = await readPluginRegistryCommitRecord(input.paths);
+  async function run(current?: CurrentRegistrySnapshot): Promise<PluginRegistryReconcileResult> {
+    const commit = current ? current.commit : await readPluginRegistryCommitRecord(input.paths);
     if (!commit) return { status: 'no_commit', commit: null, revision: null, surfaces: {} };
-    const installationState = await input.readState(commit);
+    const installationState = current ? current.installationState : await input.readState(commit);
     const results: Record<string, { status: 'applied' | 'failed' | 'stale'; message?: string }> = {};
     const isCurrent = async (): Promise<boolean> => pluginRegistryCommitRecordsEqual(
       await readPluginRegistryCommitRecord(input.paths),
@@ -80,9 +85,9 @@ export function createPluginRegistryReconciler(input: Readonly<{
     });
   }
 
-  function reconcile(): Promise<PluginRegistryReconcileResult> {
+  function reconcile(current?: CurrentRegistrySnapshot): Promise<PluginRegistryReconcileResult> {
     if (inFlight) return inFlight;
-    const operation = run();
+    const operation = run(current);
     inFlight = operation;
     const release = (): void => {
       if (inFlight === operation) inFlight = null;

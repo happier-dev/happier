@@ -493,12 +493,15 @@ export function createPluginRegistryStateStore(params?: Readonly<{
   });
   const transactionService = createPluginRegistryTransactionService({ coordinator });
 
-  async function reconcileRecord(record: PluginRegistryCommitRecord): Promise<Readonly<{
+  async function reconcileRecord(
+    record: PluginRegistryCommitRecord,
+    installationState?: PluginInstallationStateRevision,
+  ): Promise<Readonly<{
     status: 'reconciled' | 'retryable';
     message?: string;
   }>> {
     try {
-      const reconciliation = await reconciler.reconcile();
+      const reconciliation = await reconciler.reconcile(installationState ? { commit: record, installationState } : undefined);
       if (
         reconciliation.status === 'reconciled'
         && pluginRegistryCommitRecordsEqual(reconciliation.commit, record)
@@ -615,7 +618,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
     // Derived surfaces never decide currentness. A retryable reconciliation
     // leaves the durable commit authoritative and is retried by the next
     // startup/current-state read.
-    const reconciliation = await reconcileRecord(commit);
+    const reconciliation = await reconcileRecord(commit, current.revision);
     if (reconciliation.status === 'retryable') {
       reportPendingReconciliation('startup', Object.freeze(['reconciliation']), reconciliation.message);
     }
@@ -854,16 +857,13 @@ export function createPluginRegistryStateStore(params?: Readonly<{
   }
 
   async function initialize(): Promise<PluginStateFileV1> {
-    const commit = await readCurrentCommit();
-    if (commit) {
-      const failures = await restagePrivatePluginGenerationsForExternalRoot({ paths, commit });
-      if (failures.length > 0) {
-        onReconciliationPending?.({
-          operation: 'startup',
-          pendingSurfaces: Object.freeze(['generationRootConversion']),
-          message: projectPluginFailureText(new Error(`Plugin generation code-root conversion: ${failures.join('; ')}`)),
-        });
-      }
+    const failures = await restagePrivatePluginGenerationsForExternalRoot({ paths, readCurrentCommit });
+    if (failures.length > 0) {
+      onReconciliationPending?.({
+        operation: 'startup',
+        pendingSurfaces: Object.freeze(['generationRootConversion']),
+        message: projectPluginFailureText(new Error(`Plugin generation code-root conversion: ${failures.join('; ')}`)),
+      });
     }
     while (true) {
       const current = await readCurrent();

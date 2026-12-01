@@ -1292,12 +1292,27 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
       | undefined;
     expect(onApplied).toEqual(expect.any(Function));
     servingRevision = committedRecord.revision;
+    expect(servingRegistry).not.toBeNull();
+    vi.mocked(reloadController.subscribe).mock.calls[0]?.[0]({
+      ok: true, registry: servingRegistry!, generation: 1, attemptedGeneration: 1,
+      requestedPluginIds: [], changedPluginIds: [], affectedPluginIds: [], runningSessionDisposition: null,
+      activeGenerationId: 'generation-1', registryStatus: 'active', diagnostics: [], diagnosticsByPluginId: {},
+    });
     onApplied?.(committedRecord);
 
     await vi.waitFor(() => {
       expect(ownerMocks.readAvailabilityInventoryForCommit).toHaveBeenCalledWith(committedRecord);
       expect(reporter.report).toHaveBeenCalledWith(committedInventory);
     });
+    expect(ownerMocks.readAvailabilityInventory).toHaveBeenCalledTimes(1);
+    expect(reporter.report).toHaveBeenCalledTimes(2);
+
+    // Runtime-only publication has no durable commit callback.
+    ownerMocks.readAvailabilityInventory.mockResolvedValue(committedInventory);
+    const onRuntimeProjectionInvalidated = ownerMocks.runtimeLifecycleParams?.onRuntimeProjectionInvalidated;
+    expect(typeof onRuntimeProjectionInvalidated).toBe('function');
+    if (typeof onRuntimeProjectionInvalidated === 'function') onRuntimeProjectionInvalidated();
+    await vi.waitFor(() => expect(reporter.report).toHaveBeenCalledTimes(3));
   });
 
   it('retries the full current Availability snapshot after reconnect without a plugin mutation', async () => {

@@ -41,6 +41,11 @@ import {
 } from './generationStore';
 import { derivePluginInstallReviewPrincipalDigest } from '../../daemon/installReviewPrincipal';
 
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, readFile: vi.fn(fs.readFile) };
+});
+
 const TEST_RUNTIME_LIFECYCLE: PluginRegistryRuntimeLifecycle = Object.freeze({
   prepare: async () => Object.freeze({
     abort: async () => undefined,
@@ -170,6 +175,14 @@ describe('PluginRegistryStateStore', () => {
     }), 'utf8');
 
     await expect(store.initialize()).resolves.toEqual(predecessorRevision.runtimeCatalog);
+
+    // Once startup surfaces have reconciled, initialization needs only the
+    // current snapshot. Reconciliation must follow a newly observed commit.
+    const pointerReads = () => vi.mocked(readFile).mock.calls
+      .filter(([path]) => path === store.paths.registryCurrentFilePath).length;
+    const previousReads = pointerReads();
+    await expect(store.initialize()).resolves.toEqual(predecessorRevision.runtimeCatalog);
+    expect(pointerReads() - previousReads).toBe(1);
 
     const current = await readPluginRegistryCommitRecord(store.paths);
     expect(current).toMatchObject({
