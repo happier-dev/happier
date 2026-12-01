@@ -759,6 +759,7 @@ export type TriageEditTaskPlacementV1 = Readonly<{
   complete?: Readonly<{ label: string; action: string; controller: PluginUiActionControlController; disabled: boolean }> | null;
 }>;
 
+const NO_RELATION_CANDIDATES: ReturnType<typeof triageTaskRelationCandidatesV1> = new Map();
 const NO_TASK_RELATIONS: TriageEditTaskPlacementV1['relations'] = Object.freeze({ blockedBy: null, subTasks: null });
 
 /**
@@ -860,6 +861,7 @@ export function TriageEditTaskScope(props: Readonly<{
   const selected = readTriageSelectedObservationV1(props.row);
   const descriptor = resolveTriageSourceDescriptorV1(context.targetedContributions, props.row.entryRef.source);
   const kind = descriptor?.kinds.find((kind) => kind.id === props.row.entryRef.kindId);
+  const isTask = kind?.task === true;
   const snapshot = selected?.observation.snapshot;
   const [editingDraft, setEditingDraft] = React.useState<Record<string, unknown> | null>(null);
   const editing = editingDraft !== null;
@@ -881,7 +883,11 @@ export function TriageEditTaskScope(props: Readonly<{
   const workflow = useTaskTransitionFields(write, selected === null ? null : { entryRef: props.row.entryRef,
     sourceInstanceId: selected.sourceInstanceId, lastKnownLocator: selected.observation.locator },
     props.disabled || executionUnavailable || props.instance === undefined || write.busy || write.checking || write.result?.kind === 'uncertain', descriptor?.displayName);
-  const candidates = React.useMemo(() => triageTaskRelationCandidatesV1(props.relationRows ?? []), [props.relationRows]);
+  const relationRows = isTask ? props.relationRows : undefined;
+  const candidates = React.useMemo(
+    () => relationRows === undefined ? NO_RELATION_CANDIDATES : triageTaskRelationCandidatesV1(relationRows),
+    [relationRows],
+  );
   const labelTones = useTriageTaskLabelTones(snapshot?.labelColors, props.onApplied);
   // A source that declares a directory but whose read carried none says so and reads the entry again on request.
   const assigneeDirectory = useTriageTaskAssigneeDirectory({ scope: context.accountScope,
@@ -889,25 +895,25 @@ export function TriageEditTaskScope(props: Readonly<{
     ...(capabilities?.fieldChoices === true && props.taskFieldChoices?.assigneeIds === undefined ? { otherwise: { status: 'unavailable' as const,
       unavailableLabel: text('plugins.triage.tasks.assignees.readFailed', 'The people list couldn\u2019t be read'),
       retry: () => { void props.onApplied().catch(() => undefined); } } } : {}) });
-  const canEdit = kind?.task === true && fields.length > 0
+  const canEdit = isTask && fields.length > 0
     && resolveTriageSourceTaskOperationV1(context.targetedContributions, props.row.entryRef.source, 'edit') !== undefined;
   // The same provider tree on every path, so a read that lands never remounts the detail under it.
   const place = (placement: TriageEditTaskPlacementV1, facts: TriageStoryFactsV1 | null) => (
     <TriageStoryFactsProvider value={facts}>{props.children(placement)}</TriageStoryFactsProvider>
   );
-  if (kind?.task !== true || selected === null || snapshot === undefined) {
+  if (!isTask || selected === null || snapshot === undefined) {
     // An entry that is not a task (a pull request) still leads its action row with what it is: its state, then the
     // assignee and labels its source read, in the same pills, read-only (lab polish-1130 §2, delta check 30 R2a).
     // The state leads with its lifecycle glyph from the one glyph owner the row and header marks use (open, merged…).
     const stateGlyph = snapshot === undefined || kind === undefined ? null
       : readTriageEntryGlyphV1(snapshot.state.presentation, kind.workflowSubject, kind.glyph ?? null);
-    const known = kind === undefined || kind.task === true || snapshot === undefined ? [] : [
+    const known = kind === undefined || isTask || snapshot === undefined ? [] : [
       ...(snapshot.state.nativeLabel === undefined ? [] : [{ id: 'state', label: text('plugins.triage.tasks.column.status', 'Status'),
         value: snapshot.state.nativeLabel,
         ...(stateGlyph === null ? {} : { valueLeading: <Icon name={stateGlyph} size="small" tone="secondary"
           testID={`triage-entry-state-glyph:${stateGlyph}`} /> }) }]),
       ...projectTriageTaskPropertiesV1({ fields: [], values: props.taskFields ?? {}, candidates, text, locale: context.locale,
-        assigneeLabels: withAssigneeNames(assigneeLabels, assigneeDirectory), assigneeFace: renderTriageTaskAssigneeFace,
+        assigneeFace: renderTriageTaskAssigneeFace,
         ...(snapshot.assigneeLabel === undefined ? {} : { assigneeLabel: snapshot.assigneeLabel }),
         // No field is editable here, so nothing commits.
         commit: () => undefined }),

@@ -39,19 +39,45 @@ vi.mock('@/components/ui/icons/Icon', () => ({
 await import('./CompactSearchField');
 
 describe('CompactSearchField', () => {
-    it('focuses the shared collection field through find.open', async () => {
+    it('offers Find only while the shared collection field is unfolded', async () => {
         const { CompactSearchField } = await import('./CompactSearchField');
-        const { KeyboardShortcutProvider, useKeyboardCommand } = await import('@/keyboard/KeyboardShortcutProvider');
+        const { CollectionFoldedSearchContext } = await import('@happier-dev/plugin-ui/presentation');
+        const { KeyboardShortcutProvider, useKeyboardCommand, useKeyboardShortcutContextSnapshot } = await import('@/keyboard/KeyboardShortcutProvider');
         let execute: ReturnType<typeof useKeyboardCommand> | undefined;
-        function Commands() { execute = useKeyboardCommand(); return null; }
-        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}>
-            <CompactSearchField value="" onChangeText={() => {}} placeholder="Search projects" />
+        let snapshot: ReturnType<typeof useKeyboardShortcutContextSnapshot> | undefined;
+        function Commands() {
+            execute = useKeyboardCommand();
+            snapshot = useKeyboardShortcutContextSnapshot();
+            return null;
+        }
+        const foldedSearch = { listRef: { current: null } };
+        const renderField = (folded: boolean) => <KeyboardShortcutProvider handlers={{}}>
+            <CollectionFoldedSearchContext.Provider value={folded ? foldedSearch : null}>
+                <CompactSearchField value="" onChangeText={() => {}} placeholder="Search projects" />
+            </CollectionFoldedSearchContext.Provider>
             <Commands />
-        </KeyboardShortcutProvider>);
+        </KeyboardShortcutProvider>;
+
+        const screen = await renderScreen(renderField(true));
+        const hasFallback = () => snapshot?.registration?.find.hasOpenFallback();
         const before = inputFocus.calls;
-        await act(async () => { expect(execute?.('find.open')).toBe(true); });
-        expect(inputFocus.calls).toBe(before + 1);
-        await act(async () => screen.tree.unmount());
+        try {
+            expect(hasFallback()).toBe(false);
+            expect(execute?.('find.open')).toBe(false);
+            expect(inputFocus.calls).toBe(before);
+
+            await screen.update(renderField(false));
+            expect(hasFallback()).toBe(true);
+            await act(async () => { expect(execute?.('find.open')).toBe(true); });
+            expect(inputFocus.calls).toBe(before + 1);
+
+            await screen.update(renderField(true));
+            expect(hasFallback()).toBe(false);
+            expect(execute?.('find.open')).toBe(false);
+            expect(inputFocus.calls).toBe(before + 1);
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('applies caller geometry through a native layout wrapper without restyling the shared field', async () => {

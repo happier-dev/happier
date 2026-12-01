@@ -4,7 +4,7 @@ import { act } from 'react';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
-import { defineUiSurface, Text } from '@happier-dev/plugin-ui';
+import { Button, defineUiSurface, Text } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import type { HostPeopleDirectory, HostPeopleDirectoryRequest } from '@happier-dev/plugin-ui/hostApi';
 import type { PluginUiTargetedContributionsV1 } from '@happier-dev/plugin-sdk/ui';
@@ -1074,11 +1074,11 @@ it('supports body-only sources and does not offer a field whose current value is
   expect(saved).toEqual([]);
 });
 
-function otherTaskRow(entryId: string, title: string) {
+function otherTaskRow(entryId: string, title: string, sourceUpdatedAtMs?: number) {
   const base = testkitObservation();
   if (base.outcome.kind !== 'present') throw new Error('Expected a present fixture');
   const entryRef = testkitEntryRef({ entryId });
-  return foldTriageListWindow({ observations: [{ ...base, entryRef, outcome: { ...base.outcome,
+  return foldTriageListWindow({ observations: [{ ...base, entryRef, outcome: { ...base.outcome, sourceUpdatedAtMs,
     localRef: { kindId: entryRef.kindId, collisionScope: entryRef.collisionScope, entryId },
     snapshot: { ...base.outcome.snapshot, title, designation: `#${entryId}` } } }], lanes: [], configuredSourcesStatus: 'complete',
     activeSourceInstanceIds: [base.sourceInstanceId], lens: TRIAGE_LIST_DEFAULT_LENS_V1, assembledAtMs: 1_000 }).rows[0]!;
@@ -1099,8 +1099,8 @@ async function typeAndSave(fixture: PluginUiTestkit, control: string, value: str
 }
 
 it('shows each declared field as its own typed property and commits only that field per change', async () => {
-  const blocker = otherTaskRow('41', 'Add the webhook replay tool');
-  const parentRow = otherTaskRow('42', 'Server-side rounding');
+  const blocker = otherTaskRow('41', 'Add the webhook replay tool', 100);
+  const parentRow = otherTaskRow('42', 'Server-side rounding', 200);
   const oldParent = otherTaskRow('40', 'Old parent');
   const values: TriageTaskFieldsV1 = { title: 'Exact title', body: 'Exact notes\n', labelIds: ['docs'], assigneeIds: [],
     dueDate: null, estimate: 2, parent: oldParent.entryRef, blockedBy: [] };
@@ -1132,8 +1132,12 @@ it('shows each declared field as its own typed property and commits only that fi
 
   // The parent is chosen from the entries the window holds and written as their complete reference.
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Parent, #40 Old parent' })); });
-  const parentChoice = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitem"]')]
-    .find(node => node.textContent?.includes('Server-side rounding'));
+  const parentChoices = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitem"]')];
+  expect(parentChoices.filter(node => /Server-side rounding|Add the webhook replay tool/.test(node.textContent ?? ''))
+    .map(node => node.textContent)).toEqual([
+      expect.stringContaining('Server-side rounding'), expect.stringContaining('Add the webhook replay tool'),
+    ]);
+  const parentChoice = parentChoices.find(node => node.textContent?.includes('Server-side rounding'));
   await act(async () => { parentChoice!.click(); });
   expect(saved.at(-1)?.fields).toEqual({ parent: parentRow.entryRef });
 
@@ -1354,6 +1358,46 @@ it('leads a pull request\'s action row with its state, assignee and labels from 
   expect(properties.querySelector('[role="button"], button, [role="combobox"]')).toBeNull();
   await expect(fixture.queryByRole('button', { name: 'Change status, Open' })).resolves.toBeUndefined();
   expect(saved).toEqual([]);
+});
+
+it('does no relationship-candidate work on opening or switching between read-only pull requests', async () => {
+  const rows = Array.from({ length: 20 }, (_, index) => otherTaskRow(String(30 + index), `Pull request ${index}`));
+  let candidatePasses = 0;
+  const relationRows = new Proxy(rows, {
+    get(target, key, receiver) {
+      if (key === Symbol.iterator) candidatePasses += 1;
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  const first = rows[0]!;
+  const second = rows[1]!;
+  const source = createTriageSourceV1Fixture();
+  const scope = createTriageEphemeralSharedScopeFixture();
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'pr-relationship-cost', mountNonce: 'one' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(() => {
+      const [row, setRow] = React.useState(first);
+      return <>
+        <Button title="Switch pull request" onPress={() => setRow(second)} />
+        <TriageEditTaskScope key={row.entryRef.entryId} row={row} instance={source.configuredInstance} disabled={false}
+          relationRows={relationRows} onApplied={async () => {}}>
+          {({ properties }) => <>{properties}<Text value={row.entryRef.entryId} /></>}
+        </TriageEditTaskScope>
+      </>;
+    }),
+    surfaceContext: createSurfaceContextFixture({
+      targetedContributions: targetedTaskSource(first.entryRef.source, first.entryRef.kindId, 'edit', true,
+        [], [], undefined, undefined, undefined, true),
+    }),
+    adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit }, overlays: true, ephemeralSharedScope: scope }),
+  });
+  mounted.push(fixture);
+  await expect(fixture.getByText(first.entryRef.entryId)).resolves.toBeDefined();
+  const passesOnOpen = candidatePasses;
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Switch pull request' })); });
+  await expect(fixture.getByText(second.entryRef.entryId)).resolves.toBeDefined();
+  expect({ open: passesOnOpen, switch: candidatePasses - passesOnOpen }).toEqual({ open: 0, switch: 0 });
 });
 
 it('names the status control by the task\'s current status in the source\'s own word', async () => {

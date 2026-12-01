@@ -3,6 +3,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { installReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
 import type { DesktopWindowState } from '@/utils/platform/desktopWindowBridge';
@@ -18,6 +19,8 @@ const hoistedState = vi.hoisted(() => ({
     mockWindowDimensions: { width: 1200, height: 900 },
     routeStackRenders: 0,
     mainViewMounts: 0,
+    activeListMounts: new Set<number>(),
+    arrivalProjections: 0,
     isDesktopHost: false,
     startDesktopWindowDragging: vi.fn(),
     getDesktopWindowChromePolicy: vi.fn(async () => ({ strategy: 'none' })),
@@ -180,9 +183,24 @@ vi.mock('expo-image', () => ({
 
 vi.mock('./MainView', () => ({
     MainView: () => {
-        // Its state survives a hidden Activity, so the id names one mount of the Sessions list.
+        // Observe the shell's list lifecycle with a pushed roster and local scroll state at its child boundary.
         const [mount] = React.useState(() => ++hoistedState.mainViewMounts);
-        return React.createElement('MainView', { testID: 'main-view', mount });
+        const [scrollTop, setScrollTop] = React.useState(0);
+        const [rows, setRows] = React.useState(() => Object.keys(storage.getState().sessions));
+        React.useEffect(() => {
+            hoistedState.activeListMounts.add(mount);
+            setRows(Object.keys(storage.getState().sessions));
+            const stop = storage.subscribe((next, previous) => {
+                if (next.sessions === previous.sessions) return;
+                hoistedState.arrivalProjections += 1;
+                setRows(Object.keys(next.sessions));
+            });
+            return () => {
+                stop();
+                hoistedState.activeListMounts.delete(mount);
+            };
+        }, [mount]);
+        return React.createElement('MainView', { testID: 'main-view', mount, rows, scrollTop, onScroll: setScrollTop });
     },
 }));
 
@@ -360,6 +378,50 @@ describe('SidebarNavigator real sidebar render stability', () => {
         await screen.update(render('/'));
         expect(sessions()).toEqual(mounted);
         expect(screen.findHostByTestId('app-shell-column:settings')).toBeNull();
+
+        await act(async () => { storage.getState().applySessions([createSessionFixture({ id: 'existing' })]); });
+        const list = () => screen.findByTestId('main-view')!;
+        expect(list().props.rows).toContain('existing');
+        await act(async () => { list().props.onScroll(240); });
+
+        const setCollapsed = async (collapsed: boolean) => {
+            await act(async () => storage.setState(state => ({
+                localSettings: { ...state.localSettings, sidebarCollapsed: collapsed },
+            })));
+        };
+        await setCollapsed(true);
+        expect(columnHidden()).toBe(true);
+        const beforeArrival = hoistedState.arrivalProjections;
+        await act(async () => { storage.getState().applySessions([createSessionFixture({ id: 'arrived' })]); });
+        expect({
+            mounts: sessions(),
+            activeLists: hoistedState.activeListMounts.size,
+            arrivalProjections: hoistedState.arrivalProjections - beforeArrival,
+        }).toEqual({ mounts: mounted, activeLists: 0, arrivalProjections: 0 });
+
+        await setCollapsed(false);
+        expect(list().props).toMatchObject({ mount: mounted[0], scrollTop: 240, rows: expect.arrayContaining(['existing', 'arrived']) });
+
+        await setCollapsed(true);
+        await screen.update(render('/settings/appearance'));
+        expect(columnHidden()).toBe(true);
+        expect(screen.findHostByTestId('app-shell-column:settings')).toBeNull();
+        expect(sessions()).toEqual(mounted);
+        expect(hoistedState.activeListMounts.size).toBe(0);
+
+        const trigger = screen.findHostByTestId('app-rail-peek:sessions')!;
+        await act(async () => { trigger.props.onKeyDown({ key: 'ArrowRight' }); });
+        const peek = screen.findHostByTestId('app-shell-peek:sessions');
+        expect(peek).toBeTruthy();
+        expect(peek?.findByType('MainView').props.rows).toEqual(expect.arrayContaining(['existing', 'arrived']));
+        expect(columnHidden()).toBe(true);
+        expect(sessions()).toHaveLength(2);
+        expect(hoistedState.activeListMounts.size).toBe(1);
+
+        await screen.update(render('/'));
+        await setCollapsed(false);
+        expect(sessions()).toEqual(mounted);
+        expect(list().props).toMatchObject({ mount: mounted[0], scrollTop: 240 });
     });
 
     it('starts Tauri dragging from the main content titlebar strip without blocking interactive targets', async () => {

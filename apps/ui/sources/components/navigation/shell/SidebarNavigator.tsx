@@ -251,7 +251,7 @@ const FullSidebarNavigator = React.memo(() => {
                     {sessionsMounted ? <React.Activity mode={sessionsShown ? 'visible' : 'hidden'}>
                         <AppShellColumn column={SESSIONS_COLUMN} />
                     </React.Activity> : null}
-                    {sessionsShown ? null : <AppShellColumn column={column} />}
+                    {columnShown && !sessionsShown ? <AppShellColumn column={column} /> : null}
                 </AppShellPeekCovered>
             </View>
         </ResizableDockedPane>

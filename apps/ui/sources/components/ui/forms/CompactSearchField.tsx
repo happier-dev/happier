@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
-import { HAPPIER_SEARCH_FIELD_METRICS, HappierPressable, HappierSearchFieldBox, resolveHappierFieldTextInputMetrics } from '@happier-dev/plugin-ui/presentation';
+import { CollectionFoldedSearchContext, HAPPIER_SEARCH_FIELD_METRICS, HappierPressable, HappierSearchFieldBox, resolveHappierFieldTextInputMetrics } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Icon } from '@/components/ui/icons/Icon';
@@ -144,7 +144,8 @@ const CompactSearchFieldFrame = React.memo(function CompactSearchFieldFrame(prop
         input.focus();
         return true;
     }, []);
-    const pageFindEnabled = !props.menuSearch && props.editable !== false;
+    const foldedSearch = React.useContext(CollectionFoldedSearchContext);
+    const pageFindEnabled = foldedSearch === null && !props.menuSearch && props.editable !== false;
     useCollectionFindFocus(pageFindEnabled ? openFind : null, destinationFocus);
     const ownerRef = props.inputRef;
     const setInput = React.useCallback((node: React.ElementRef<typeof TextInput> | null) => {
