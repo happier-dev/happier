@@ -31,6 +31,7 @@ import {
 import { useHappierCollectionRowFocus as useRowFocusRequest } from '../presentation/collection/rowFocus.js';
 export { useHappierCollectionRowFocus as useRowFocusRequest } from '../presentation/collection/rowFocus.js';
 import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
+import { HappierPageBarFrameProvider } from '../presentation/layout/pageBarFrame.js';
 import { HappierBodyEdgeContext, useHappierColumnEdgeRemainder } from '../presentation/layout/columnEdge.js';
 import {
   HappierPageSectionHeader,
@@ -2288,6 +2289,9 @@ function VirtualizedList<Item>(
         onLayout={props.pageLayout === undefined ? undefined : onPageLayout}
         style={[pageScroll ? pageScrollListBoxStyle : virtualizedListBoxStyle, tableSheetStyle, tableSheetStyle && { overflow: 'hidden' }]}
       >
+        {/* A list that scrolls its own rows keeps its footer outside the scroller, so a bar seated there already stands at
+            the list's bottom; in a page's scroll content the bar floats over the enclosing page frame instead. */}
+        <HappierPageBarFrameProvider scope={pageScroll ? 'inherit' : 'none'}>
         {headerContent}
         {collection}
         {emptyFillsRegion ? (
@@ -2299,6 +2303,7 @@ function VirtualizedList<Item>(
         {flatPageSheet ? null : props.footer}
         {/* A live selection's count and way out, when the author mounted no bar of their own. */}
         <ListDefaultSelectionBar store={multiStore} />
+        </HappierPageBarFrameProvider>
       </View>
       </PreserveListPrepend>
     </ListMultiSelectionProvider>

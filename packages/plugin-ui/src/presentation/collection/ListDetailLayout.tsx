@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { Platform, View, type ViewStyle } from 'react-native';
 import { HappierResizeHandle } from '../layout/resize/HappierResizeHandle.js';
+import { HappierPageBarFrameProvider } from '../layout/pageBarFrame.js';
 import { useResizableListDetailGeometry, type HappierCollectionRailSizingProps } from './useResizableListDetailGeometry.js';
 
 import type { HappierLayoutChangeEvent, HappierStyleProp } from '../portableTypes.js';
@@ -108,9 +109,10 @@ export function HappierListDetailLayout({
           importantForAccessibility={listVisible ? 'auto' : 'no-hide-descendants'}
           style={[fillStyle, listStyle, { flex: split?.listRatio ?? 1 }, !listVisible && hiddenStyle]}
         >
-          <HappierListPanePushesContext.Provider value={layout?.mode === 'stacked'}>
+          {/* Each pane is the frame its own bottom bar floats over (a rail's selection bar stands under the rail). */}
+          <HappierListPanePushesContext.Provider value={layout?.mode === 'stacked'}><HappierPageBarFrameProvider>
             {typeof list === 'function' ? list(layout) : list}
-          </HappierListPanePushesContext.Provider>
+          </HappierPageBarFrameProvider></HappierListPanePushesContext.Provider>
         </View>
         {split && resize.canResize && labels && availableWidth !== null ? <HappierResizeHandle
           // It resizes the list's trailing edge and its target reaches past that seam over the detail, so it sits in this
@@ -133,9 +135,9 @@ export function HappierListDetailLayout({
           importantForAccessibility={detailVisible ? 'auto' : 'no-hide-descendants'}
           style={[fillStyle, detailStyle, { flex: split ? 1 - split.listRatio : 1 }, !detailVisible && hiddenStyle]}
         >
-          <HappierCollectionDetailWidthContext.Provider value={layout?.mode === 'split' ? layout.detailWidthPx : null}>
+          <HappierCollectionDetailWidthContext.Provider value={layout?.mode === 'split' ? layout.detailWidthPx : null}><HappierPageBarFrameProvider>
             {idle ? idleDetail : detail}
-          </HappierCollectionDetailWidthContext.Provider>
+          </HappierPageBarFrameProvider></HappierCollectionDetailWidthContext.Provider>
         </View>
       </View>
     </HappierCollectionLayoutContext.Provider>

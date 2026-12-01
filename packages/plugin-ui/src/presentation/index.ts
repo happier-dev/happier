@@ -57,6 +57,8 @@ export { resolveHappierRovingTabStop } from './collection/semantics.js';
 // Host-only: selection verbs and phone tabs share the half-item edge-peek rule.
 export { resolveHappierBarEdgeMaskOptions } from './navigation/barFit.js';
 export { DEFAULT_SCROLL_EDGE_MASK_SIZE } from './layout/scrollEdgeMask.js';
+// Host-only: the frame a page's bottom bar floats over; the app's pages and every list/detail pane provide one.
+export { HappierPageBarFrameProvider, useHappierPageBarFrame, type HappierPageBarFrame } from './layout/pageBarFrame.js';
 // Host-only: the one clipped-preview owner, for core content excerpts (a quoted source message). Plugins use
 // `ContentPreview` from the components barrel.
 export { HappierCollapsibleBody, type HappierCollapsibleBodyActionProps } from './content/CollapsibleBody.js';

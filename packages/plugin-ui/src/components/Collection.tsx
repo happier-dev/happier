@@ -105,6 +105,7 @@ import { ListCollectionControlContext, type ListCollectionControl } from './list
 import { CollectionKeyCap, ListCollectionHeader, useListCollectionSearch, useListSelectionModeControl } from './listCollectionHeader.js';
 import type { CollectionFilter } from './CollectionConditionEditor.js';
 import { CollectionDrawsSelectionBarContext, ListDefaultSelectionBar, ListMultiSelectionProvider, useListMultiSelectionStoreSnapshot } from './ListMultiSelection.js';
+import { HappierPageBarFrameProvider } from '../presentation/layout/pageBarFrame.js';
 import { renderCollectionItemDestination } from './collectionItemDestination.js';
 import { DetailsPane, DetailsPaneBody, PushedDetailHeader, PushedDetailLeadContextInternal, useDetailsPanePlacement, useDetailsPaneHostInstalled, usePushedDetailPageInternal, type PushedDetailHeaderPlacementInternal } from './DetailsPane.js';
 import { CollectionRowNeedsYouHighlightInViewport } from './CollectionRowNeedsYouHighlight.js';
@@ -3809,6 +3810,9 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         {/* A page-sized collection scrolls the page's own header and footer with its items. */}
         {pageScroll || pushedPage || panePushed || headerOverList ? null : toolbarHeader}
         <PageScroller enabled={pageScroll && !pageVirtualized && !onBodyEdge} viewport={viewport} request={viewportScrollRequest}>
+        {/* Page-sized content scrolls, so its selection bar floats over the enclosing page frame; otherwise the footer and
+            the default bar stand fixed at the collection's bottom and keep their seat. */}
+        <HappierPageBarFrameProvider scope={pageScroll ? 'inherit' : 'none'}>
         {pageScroll && !pushedPage && !panePushed ? toolbarHeader : null}
         {/* Page sections sit in the page's content column, on the edge of the page header and sections around them. */}
         <PageColumn maxWidthPx={pageColumnMaxWidthPx} fill={!pageScroll}>
@@ -3978,6 +3982,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         {pageSections && loadingNotice === null ? props.footer : null}
         {/* A live selection's count and way out, when the author mounted no bar of their own. */}
         <ListDefaultSelectionBar store={multipleStore} drawnByCollection />
+        </HappierPageBarFrameProvider>
         </PageScroller>
         {pane ? (
           // The page's app details pane: the same detail, beside the page with the pane's own motion, width and

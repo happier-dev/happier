@@ -450,7 +450,12 @@ Selection verbs and phone tabs share the half-item edge-peek rule in `barFit.ts`
 are masked completely, and the count divider and its gap stay outside the selection strip's mask.
 Core and plugin selection capsules claim the existing phone bottom slot and fold its tabs;
 the existing floating-chrome clearance reserves the full plugin page, including its footer.
-The overflow menu opens the existing placement customizer.
+On a wide layout a plugin `List.SelectionActionBar` seated in page-scrolled content floats pinned over the
+nearest page bar frame (`HappierPageBarFrameProvider`: every destination page and each list/detail pane), as a
+core page bar does, and its seat keeps `SELECTION_ACTION_BAR_RESERVE_PX` clear under the list. A bar in the footer
+of a list or collection that scrolls its own rows keeps its seat: that footer never scrolls. Dialogs keep it inline.
+The overflow menu opens the existing placement customizer. Transcript selection opens the
+existing ExportSheet with persistent message sequence numbers and the source Home.
 
 The right-sidebar catalog supplies each tab's default placement. Session essentials lead the rail:
 Info, Work and People, followed by Changes, Files and Terminal. Project and Discussion rails consume

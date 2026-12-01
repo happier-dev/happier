@@ -1,13 +1,15 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX, type HappierListMultiSelectionStore } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX, useHappierPageBarFrame, type HappierListMultiSelectionStore } from '@happier-dev/plugin-ui/presentation';
 
 import { useOptionalSafeAreaInsets } from '@/hooks/ui/useOptionalSafeAreaInsets';
 import { useSessionCockpitPageBottomClearance, useReportSessionCockpitFloatingBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { resolveFloatingTabBarBottomPadding } from '@/components/ui/navigation/floatingTabBarBottomInset';
 import { useLayerOverlayPortal } from '@/components/ui/popover/OverlayPortal';
 import { useNativeOverlayPortalNode } from '@/components/ui/popover/portal';
+import { useIsInsideModalBoundary } from '@/modal/context/ModalBoundaryContext';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 /** The gap a pinned selection bar keeps above its page's last content. */
 const PINNED_GAP_PX = 12;
@@ -32,7 +34,7 @@ export function SelectionActionBarPinnedFrame(props: React.PropsWithChildren<Rea
     return <View testID={props.testID} pointerEvents="box-none" style={[styles.pinned, { bottom: props.bottom }]}>{props.children}</View>;
 }
 
-/** A plugin's authored footer remains in its page; its phone capsule occupies the enclosing screen's slot. */
+/** A bar seated in its page's flow stays there; while it claims the phone's bottom, its capsule takes the screen's slot. */
 export function PhoneSelectionActionBarFrame(props: React.PropsWithChildren<Readonly<{ active: boolean; testID?: string }>>) {
     const portal = useLayerOverlayPortal();
     const portalId = React.useId();
@@ -46,6 +48,36 @@ export function PhoneSelectionActionBarFrame(props: React.PropsWithChildren<Read
         testID={props.testID === undefined ? undefined : `${props.testID}:phone-slot`}>{props.children}</SelectionActionBarPinnedFrame> : null;
     useNativeOverlayPortalNode({ overlayPortal: portal, portalId, enabled: props.active, content });
     return props.active ? (portal ? null : content) : props.children;
+}
+
+/**
+ * A plugin List's bar (`List.SelectionActionBar`, authored in its list's footer), placed like a core page bar (owner
+ * 12-01): on a phone it takes the screen's bottom slot while it claims it; on a wide layout it floats pinned over the
+ * enclosing page or pane frame, and its authored seat keeps the reserve clear under the list's last content while it
+ * shows. Outside a frame (a dialog, a side panel, the fixed footer of a list that scrolls its own rows) it stays in its
+ * seat.
+ */
+export function HostedSelectionActionBarFrame(props: React.PropsWithChildren<Readonly<{ active: boolean; shown: boolean; testID?: string }>>) {
+    const frame = useHappierPageBarFrame();
+    const phone = useDeviceType() === 'phone';
+    const inModal = useIsInsideModalBoundary();
+    const pinned = frame !== null && !phone && !inModal;
+    return pinned
+        ? <FramePinnedSelectionActionBar frame={frame} shown={props.shown} testID={props.testID}>{props.children}</FramePinnedSelectionActionBar>
+        : <PhoneSelectionActionBarFrame active={props.active} testID={props.testID}>{props.children}</PhoneSelectionActionBarFrame>;
+}
+
+function FramePinnedSelectionActionBar(props: React.PropsWithChildren<Readonly<{
+    frame: NonNullable<ReturnType<typeof useHappierPageBarFrame>>; shown: boolean; testID?: string;
+}>>) {
+    const portalId = React.useId();
+    const bottom = useSelectionActionBarPinnedBottom(false);
+    // Mounted while hidden too, so the bar's own exit plays in the frame.
+    const content = <SelectionActionBarPinnedFrame bottom={bottom}
+        testID={props.testID === undefined ? undefined : `${props.testID}:pinned`}>{props.children}</SelectionActionBarPinnedFrame>;
+    useNativeOverlayPortalNode({ overlayPortal: props.frame, portalId, enabled: true, content });
+    return props.shown ? <View testID={props.testID === undefined ? undefined : `${props.testID}:reserve`}
+        style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null;
 }
 
 const styles = StyleSheet.create((theme) => ({

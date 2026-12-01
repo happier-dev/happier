@@ -50,6 +50,7 @@ import { List } from './List.js';
 import { useListMultiSelectionController, type ListBulkAction, type ListMultiSelectionStore } from './ListMultiSelection.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
 import { PluginUiPresentationHostProviderInternal, type PluginUiPresentationHost } from '../presentationHost/context.js';
+import { HappierPageBarFrameProvider, useHappierPageBarFrame } from '../presentation/layout/pageBarFrame.js';
 
 // The native overlay host is the boundary; Menu content and selection logic stay real.
 const presentationHost: PluginUiPresentationHost = {
@@ -560,6 +561,22 @@ describe('List multi-selection capability', () => {
     const flattened = Object.assign({}, ...[materialStyles.at(-1)].flat(Infinity).filter(Boolean)) as Record<string, unknown>;
     expect(flattened.backgroundColor).toBeUndefined();
     mounted.unmount();
+  });
+
+  // A list that scrolls its own rows keeps its footer outside the scroller: the bar seated there already stands at the
+  // list's bottom, so it keeps its seat (and the footer content after it) even inside a page bar frame.
+  it('keeps the bar in a self-scrolling list footer seat inside a page bar frame', async () => {
+    function HostBarFrame(props: Readonly<{ active: boolean; shown: boolean; testID?: string; children: React.ReactNode }>) {
+      return <div data-testid="host-bar-frame" data-placement={useHappierPageBarFrame() === null ? 'seat' : 'frame'}>{props.children}</div>;
+    }
+    const mounted = mount(<HappierPageBarFrameProvider><Harness withActionBar /></HappierPageBarFrameProvider>, {
+      ...presentationHost,
+      selectionBarHost: { BarFrame: HostBarFrame },
+    });
+    try {
+      await chooseRow(mounted.container, 'Bravo');
+      expect(mounted.container.querySelector('[data-testid="host-bar-frame"]')?.getAttribute('data-placement')).toBe('seat');
+    } finally { mounted.unmount(); }
   });
 
   it('uses the app host overflow rows and hints with glyphs and shortcuts', async () => {

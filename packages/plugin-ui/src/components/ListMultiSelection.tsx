@@ -457,6 +457,6 @@ function ListSelectionActionBarView(props: ListSelectionActionBarProps): ReactEl
         }}
     />
   );
-  const PhoneBottomFrame = selectionHost?.PhoneBottomFrame;
-  return PhoneBottomFrame === undefined ? bar : <PhoneBottomFrame active={claimsPhoneBottom} testID={props.testID}>{bar}</PhoneBottomFrame>;
+  const BarFrame = selectionHost?.BarFrame;
+  return BarFrame === undefined ? bar : <BarFrame active={claimsPhoneBottom} shown={visible} testID={props.testID}>{bar}</BarFrame>;
 }

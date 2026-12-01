@@ -107,7 +107,7 @@ import { withShortcut } from '@/keyboard/withShortcut';
 import { renderThemeMaterialSurface } from '@/components/ui/glass/GlassSurface';
 import { CoreSelectionBarOverflowMenu, CoreSelectionBarActionHint } from '@/components/ui/selection/selectionBarPresentation';
 import { renderSelectionBarMaterialSurface } from '@/components/ui/selection/selectionBarMaterialSurface';
-import { PhoneSelectionActionBarFrame } from '@/components/ui/selection/SelectionActionBarPinnedFrame';
+import { HostedSelectionActionBarFrame } from '@/components/ui/selection/SelectionActionBarPinnedFrame';
 import { useClaimPhoneBottomForPageBar } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
 import { MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS } from '@/components/ui/popover/modalAwareFloatingPopoverPortalOptions';
 import { POPOVER_PREFERRED_ROOM_PX } from '@/components/ui/popover/popoverPreferredRoom';
@@ -601,7 +601,7 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
     renderMaterialSurface: renderThemeMaterialSurface,
     selectionBarHost: {
         VerbStrip: SelectionBarVerbStrip, OverflowMenu: CoreSelectionBarOverflowMenu, ActionHint: CoreSelectionBarActionHint,
-        useClaimsPhoneBottom: useClaimPhoneBottomForPageBar, PhoneBottomFrame: PhoneSelectionActionBarFrame },
+        useClaimsPhoneBottom: useClaimPhoneBottomForPageBar, BarFrame: HostedSelectionActionBarFrame },
     // A plugin's selection bar floats on core's own bar material: one surface, not a second edgeless one.
     renderSelectionBarMaterialSurface,
     renderMarkdown(input: HappierMarkdownRenderInput) {

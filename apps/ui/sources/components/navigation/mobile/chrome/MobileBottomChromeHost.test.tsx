@@ -77,6 +77,7 @@ const { createHostApiStub, createSurfaceContext } = await import('../../../../..
 const { createPluginUiPrivatePresentationHost } = await import('@/components/plugins/surfaces/pluginUiPrivatePresentationHost');
 const { OverlayPortalProvider, OverlayPortalHost } = await import('@/components/ui/popover/OverlayPortal');
 const { FloatingChromeClearedFrame } = await import('@/components/ui/layout/FloatingChromeClearedFrame');
+const { DestinationContentRegion } = await import('@/components/appShell/panes/DestinationContentRegion');
 const { useSessionCockpitPageBottomClearance } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
 const { SessionCockpitTabBar } = await import('./bars/SessionCockpitTabBar');
 const { SessionCockpitChromeRegistryProvider, useSessionCockpitChromeRegister, useSessionCockpitBottomChromeHeight } = await import(
@@ -132,10 +133,10 @@ function PluginSelectionFixture({ store }: Readonly<{ store: ReturnType<typeof c
     const api = React.useMemo(() => createHostApiStub(context), [context]);
     const host = React.useMemo(() => createPluginUiPrivatePresentationHost(undefined), []);
     return <PluginUiProvider hostApi={api} context={context}><PluginUiPresentationHostProviderInternal host={host}>
-        <FloatingChromeClearedFrame testID="plugin-page"><ListMultiSelectionProvider store={store}>
+        <DestinationContentRegion><FloatingChromeClearedFrame testID="plugin-page"><ListMultiSelectionProvider store={store}>
             <List.SelectionActionBar actions={[]} onAction={noop} testID="plugin-selection-bar" />
             <Text testID="plugin-footer">Footer remains above the selection bar</Text>
-        </ListMultiSelectionProvider></FloatingChromeClearedFrame>
+        </ListMultiSelectionProvider></FloatingChromeClearedFrame></DestinationContentRegion>
     </PluginUiPresentationHostProviderInternal></PluginUiProvider>;
 }
 function SiteMarker(props: React.PropsWithChildren<{ site: string }>) { return <>{props.children}</>; }
@@ -193,6 +194,23 @@ describe('MobileBottomChromeHost mounted chrome', () => {
         await act(async () => store.exit());
         await finishAnimations();
         expect(screen.findAllByType(MainAppTabBar)).toHaveLength(1);
+        await screen.unmount();
+    });
+    it('pins a plugin selection over its page on a wide layout, its footer seat keeping the room clear (owner 12-01)', async () => {
+        native.width = 1440;
+        const store = createListMultiSelectionStore({ scopeKey: 'plugin-wide', visibleOrderedKeys: ['one'] });
+        const screen = await renderScreen(<Harness pluginSelection={store} host={false} />);
+        await act(async () => { store.enter(); store.toggle('one'); });
+        await finishAnimations();
+        const page = screen.findByTestId('plugin-page');
+        // The bar floats in the page's frame, outside the authored footer that scrolls with the rows.
+        expect(screen.findByTestId('plugin-selection-bar:pinned')).not.toBeNull();
+        expect(page?.findAllByProps({ testID: 'plugin-selection-bar:pinned' })).toHaveLength(0);
+        expect(page?.findAllByProps({ testID: 'plugin-selection-bar:reserve' }).length).toBeGreaterThan(0);
+        expect(screen.findByTestId('plugin-selection-bar:phone-slot')).toBeNull();
+        await act(async () => store.exit());
+        await finishAnimations();
+        expect(page?.findAllByProps({ testID: 'plugin-selection-bar:reserve' })).toHaveLength(0);
         await screen.unmount();
     });
     it('reserves the Session inset while launch data is pending and keeps it when the portal bar arrives', async () => {

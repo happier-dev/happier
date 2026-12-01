@@ -374,7 +374,11 @@ export type PluginUiPresentationHost = Readonly<{
   selectionBarHost?: Pick<import('../presentation/interaction/SelectionActionBar.js').HappierSelectionActionBarHost, 'OverflowMenu' | 'ActionHint' | 'VerbStrip'> & Readonly<{
     /** The shell's existing page-bar claim; its result also selects the phone capsule. */
     useClaimsPhoneBottom?(shown: boolean): boolean;
-    PhoneBottomFrame?: ComponentType<Readonly<{ active: boolean; testID?: string; children: ReactNode }>>;
+    /**
+     * Where the bar stands, as a core page bar does: the phone's bottom slot while `active` (claimed), else pinned over
+     * the enclosing page bar frame on a wide layout, its seat keeping room under the list while `shown`.
+     */
+    BarFrame?: ComponentType<Readonly<{ active: boolean; shown: boolean; testID?: string; children: ReactNode }>>;
   }>;
   /**
    * The material the one selection bar floats on over its page (the floating edge and lift), the same the host hands
