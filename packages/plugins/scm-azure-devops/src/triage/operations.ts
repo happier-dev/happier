@@ -487,12 +487,13 @@ async function walkAzureScan(input: Readonly<{
       ? [laneIndex, otherIndex]
       : [laneIndex];
 
+    const currentRepository = repository;
     const lanePages = await Promise.all(batchIndices.map((idx) => {
       const targetLane = frontier.lanes[idx]!;
       return readAzurePullRequestLanePage({
         client,
-        projectId: repository.projectId,
-        repositoryId: repository.id,
+        projectId: currentRepository.projectId,
+        repositoryId: currentRepository.id,
         lane: targetLane.laneId,
         viewerId,
         top: frontier.nativePageSize,

@@ -42,7 +42,7 @@ function attention(facts: Facts, review: Pick<Review, 'subjectKind' | 'state' | 
     const notice = { localRef: reviewTriageLocalRefV1(facts.reviewId), reason: facts.reason, type: 'decision' as const,
         title, resolved: !facts.needsYou };
     const { findingsBySeverity, blockingCount } = review.counts;
-    const result = facts.canSubmitVerdict && !facts.requestedVerdict ? 'settled'
+    const result: 'settled' | 'reported' | undefined = facts.canSubmitVerdict && !facts.requestedVerdict ? 'settled'
         : review.state === 'completed' || review.state === 'partial' ? 'reported' : undefined;
     const noticeActivity = { kind: 'review' as const, verdictOwed: facts.requestedVerdict,
         ...(result !== undefined && { result }),

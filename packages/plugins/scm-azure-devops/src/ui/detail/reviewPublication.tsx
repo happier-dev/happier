@@ -382,7 +382,7 @@ export function AzureReviewPublicationControls({ input }: Readonly<{
       {proposals.status === 'loading' ? <Status tone="muted" label={text('plugins.azureDevops.ui.publication.loading', 'Reading proposed review comments…')} /> : null}
       {proposals.status === 'failed' ? <Banner tone="danger" title={text('plugins.azureDevops.ui.publication.proposalsFailed', 'Proposed review comments are unavailable')} /> : null}
       {proposals.status === 'ready' && proposals.proposals.length === 0 ? <Status tone="muted" label={text('plugins.azureDevops.ui.publication.empty', 'No proposed review comment is linked to this pull request yet.')} /> : null}
-      {proposals.loadMore === undefined ? null : (
+      {proposals.loadMore === undefined || draft.loadMore === undefined ? null : (
         <Button title={text('plugins.triage.detailStory.showMore', 'Read more')}
           variant="secondary" busy={proposals.status === 'loading'} onPress={draft.loadMore} />
       )}

@@ -337,7 +337,7 @@ function ProposalReadState({ read, onLoadMore = read.loadMore }: Readonly<{
       ) : read.proposals.length === 0
       ? <Status tone="muted" label={text('plugins.gitlab.ui.publication.empty', 'No proposed review comment is linked to this entry yet.')} />
       : null}
-    {read.loadMore === undefined ? null : <Button title={text('plugins.triage.detailStory.showMore', 'Read more')}
+    {read.loadMore === undefined || onLoadMore === undefined ? null : <Button title={text('plugins.triage.detailStory.showMore', 'Read more')}
       variant="secondary" busy={read.status === 'loading'} onPress={onLoadMore} />}
   </Stack>;
 }

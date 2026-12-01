@@ -48,7 +48,7 @@ function parseReviewPublicationResult(value: unknown): GithubMutationResultV1 | 
 }
 
 function ReviewProposalContinuation({ read, onLoadMore = read.loadMore }: Readonly<{ read: ReviewCommentProposalReadV1; onLoadMore?: () => void }>): React.ReactElement | null {
-  return read.loadMore === undefined ? null : <Button title="Load more comments"
+  return read.loadMore === undefined || onLoadMore === undefined ? null : <Button title="Load more comments"
     titleKey="plugins.github.ui.loadMoreComments" variant="secondary"
     busy={read.status === 'loading'} onPress={onLoadMore} />;
 }

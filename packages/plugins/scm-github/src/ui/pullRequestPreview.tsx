@@ -59,8 +59,9 @@ const previewCollectionProjection: PluginUiResourceProjection<PreviewCollectionS
         && (parsed.nextCursor === null || parsed.nextCursor === undefined)
         && Array.isArray(parsed.items)
       ) {
+        type PreviewEnvironmentItem = Parameters<typeof selectCurrentPreviewEnvironmentsV1>[0][number] & Readonly<{ id: string }>;
         const current = selectCurrentPreviewEnvironmentsV1(
-          parsed.items as Parameters<typeof selectCurrentPreviewEnvironmentsV1>[0],
+          parsed.items as readonly PreviewEnvironmentItem[],
         );
         return Object.freeze({
           digest: content.digest,

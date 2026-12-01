@@ -41,7 +41,7 @@ type NativeDemand = {
 };
 type State = {
     metadata?: WatchResult;
-    relations?: TriageReadSourceSessionLinksResultV1;
+    relations?: ReturnType<typeof decodeTriageSessionLinksResource>;
     relationFailure?: TriageSourceFailureV1;
     metadataDirty: boolean;
     relationsDirty: boolean;

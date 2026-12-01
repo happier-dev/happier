@@ -476,7 +476,7 @@ function BitbucketReviewPublicationControls({
       {status === 'loading' ? <Text variant="micro" tone="neutral" valueKey="plugins.bitbucket.ui.mutations.review.loadingProposals" fallback="Reading linked review proposals…" /> : null}
       {status === 'failed' ? <Banner tone="danger" title="Review proposals are unavailable" titleKey="plugins.bitbucket.ui.mutations.review.proposalsUnavailable" /> : null}
       {status === 'ready' && proposals.length === 0 ? <Text variant="micro" tone="neutral" valueKey="plugins.bitbucket.ui.mutations.review.noProposals" fallback="No proposed review comments are linked to this pull request." /> : null}
-      {loadMore === undefined ? null : (
+      {loadMore === undefined || draft.loadMore === undefined ? null : (
         <Button title={text('plugins.triage.detailStory.showMore', 'Read more')}
           variant="secondary" busy={status === 'loading'} onPress={draft.loadMore} />
       )}

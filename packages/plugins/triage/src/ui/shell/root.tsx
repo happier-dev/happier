@@ -411,7 +411,7 @@ export function resolveEffectiveConfiguredSourcesV1(input: Readonly<{
     displayLabel: string;
   }>[];
   targetedContributions: ReturnType<typeof useSurfaceContext>['targetedContributions'];
-  readSourceDescriptor: (source: PluginContributionIdentity) => Readonly<{ kinds: readonly unknown[] }> | undefined;
+  readSourceDescriptor: (source: PluginContributionIdentity) => Readonly<{ kinds: readonly unknown[] }> | null | undefined;
 }>): TriageListWindowSnapshotV1['configuredSources'] {
   if (input.configuredSourcesReady) return input.snapshotConfiguredSources;
   if (!input.loaded) return input.snapshotConfiguredSources;

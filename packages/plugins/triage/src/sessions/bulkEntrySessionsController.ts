@@ -834,6 +834,9 @@ export function createTriageBulkEntrySessionsController(
                 if (plan.status === 'seedNewSession') {
                     const placement = placementFor(plan.entries);
                     const preparationAction = checkoutIntent === 'preparedReviewWorkspace' ? plan.entries[0]?.reviewWorkspace?.operation.action : undefined;
+                    const projectQuery = checkoutIntent === 'preparedReviewWorkspace'
+                        ? plan.entries[0]?.repository === undefined ? undefined : { kind: 'repository' as const, repository: plan.entries[0].repository }
+                        : { kind: 'saved' as const };
                     const seeded = await seedNewSession({
                         host,
                         entries: plan.entries,
@@ -843,9 +846,10 @@ export function createTriageBulkEntrySessionsController(
                         checkoutIntent,
                         placement,
                         // A prepared PR checkout needs a clone of this repository: only the matched projects can host it.
-                        candidates: checkoutIntent === 'preparedReviewWorkspace'
+                        matchedCandidates: checkoutIntent === 'preparedReviewWorkspace'
                             ? (placement.kind === 'none' ? [] : placement.candidates).map(projectTriageSessionPlacementCandidateV1)
-                            : registry.status === 'read' ? registry.projects.map(projectTriageSessionPlacementCandidateV1) : [],
+                            : undefined,
+                        projectQuery,
                         signal: controller.signal,
                         isCurrent: () => !stopped && !controller.signal.aborted,
                         ...(preparationAction === undefined ? {} : { requestId: mintTriageOpaqueIdV1(),
@@ -888,6 +892,9 @@ export function createTriageBulkEntrySessionsController(
                 for (const unit of plan.units) {
                     const placement = placementFor(unit.entries);
                     const placementCandidates = placement.kind === 'none' ? [] : placement.candidates.map(projectTriageSessionPlacementCandidateV1);
+                    const projectQuery = checkoutIntent === 'preparedReviewWorkspace'
+                        ? unit.entries[0]?.repository === undefined ? undefined : { kind: 'repository' as const, repository: unit.entries[0].repository }
+                        : { kind: 'saved' as const };
                     setPhase(CHOOSING);
                     const explicitSettlement = request.settlementForEntries?.(unit.entries);
                     const draft = explicitSettlement === undefined ? await requestTriageNewSessionDraft(
@@ -899,7 +906,8 @@ export function createTriageBulkEntrySessionsController(
                                 ...(action.profileId === null ? {} : { profileId: action.profileId }),
                                 checkoutIntent,
                             },
-                            candidates: placementCandidates,
+                            projectQuery: placementCandidates.length > 0 && (placement.kind !== 'exact' || placementCandidates.length > 1)
+                                ? projectQuery : undefined,
                         },
                         { signal: controller.signal },
                     ) : { status: 'settled' as const, settlement: explicitSettlement };
@@ -1242,7 +1250,8 @@ async function seedNewSession(input: Readonly<{
      * candidates instead of becoming the first path in the array.
      */
     placement: TriageBulkSeedPlacementV1;
-    candidates: Parameters<typeof requestTriageNewSessionAuthoringV1>[1]['candidates'];
+    matchedCandidates?: Parameters<typeof requestTriageNewSessionAuthoringV1>[1]['matchedCandidates'];
+    projectQuery?: Parameters<typeof requestTriageNewSessionAuthoringV1>[1]['projectQuery'];
     signal: AbortSignal;
     requestId?: string;
     onRequest?: Parameters<typeof requestTriageNewSessionAuthoringV1>[1]['onRequest'];
@@ -1251,7 +1260,7 @@ async function seedNewSession(input: Readonly<{
     return await requestTriageNewSessionAuthoringV1(input.host, {
         entries: input.entries, promptText: input.promptText, profileId: input.profileId,
         actionDefault: input.actionDefault,
-        checkoutIntent: input.checkoutIntent, candidates: input.candidates,
+        checkoutIntent: input.checkoutIntent, matchedCandidates: input.matchedCandidates, projectQuery: input.projectQuery,
         placement: input.placement.kind === 'exact' ? input.placement.placement : null,
         signal: input.signal,
         isCurrent: input.isCurrent,
