@@ -221,7 +221,6 @@ describe('Usage chart models', () => {
         coverage: { status: 'partial', method: 'runtime' },
       },
     ]);
-    expect(models.machines.kinds).toBeNull();
     expect(models.projects.links).toBeNull();
     expect(models.galaxy).toBeNull();
   });

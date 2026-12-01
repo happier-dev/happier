@@ -1626,6 +1626,11 @@ describe('Usage page batch', () => {
           .toEqual([{ ...Object.fromEntries(outputs.map(output => [output, entry.reads.includes(output)])), includeAccounting: !allowanceOnly.has(entry.id) }]);
         expect.soft(slices[0]?.requestedQuery, `${entry.id}/${entry.size ?? 'default'} must demand exact earlier curves only when drawn`)
           .toMatchObject({ includeQuotaExactHistory: entry.exactHistory ?? false });
+        if (entry.id === 'usage_machines') {
+          await expect.poll(() => screen.findByTestId('output-demand.machines-unavailable') !== null).toBe(true);
+          expect(screen.findByTestId('output-demand.unavailable')).toBeNull();
+          expect(screen.findByTestId('output-demand.machines-values-toggle')).toBeNull();
+        }
         if (entry.id === 'usage_period_summary') expect(slices[0]?.requestedQuery).toMatchObject({
           workProjection: 'summary', includeWorkEvidence: true, includeSessionEvidence: true, includeTranscriptEvidence: false,
         });

@@ -190,13 +190,11 @@ export function UsageMoonsBody(props: UsageBodyProps) {
 export function UsageMachinesBody(props: UsageBodyProps) {
   const host = useUsageChartHost(props.serverId);
   usePeriodCaption(props);
-  const models = usePlanetFamilyModels(props);
-  if (!models) return <Pending {...props} />;
   return (
     <UsageMachines
       theme={host.theme}
       paint={host.paint}
-      model={models.machines}
+      model={{ kinds: null, coverage: { status: 'unavailable', method: 'unknown' } }}
       renderPlanet={host.renderPlanet}
       labels={usageMachinesLabels()}
       label={t('usage.widgets.usage_machines')}

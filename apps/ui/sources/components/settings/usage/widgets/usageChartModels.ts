@@ -13,7 +13,7 @@ import type { UsageChartMetric } from './usageChartHost';
 import type { UsageCalendarRange } from '@/sync/domains/usage/usageCalendarPresentation';
 import { countUsageChartCalendarDates, projectUsageRiverWeekRange } from '@happier-dev/plugin-ui/components';
 import { projectUsageCalendarArtModel } from '@happier-dev/plugin-ui/components';
-import { type UsageCalendarArtModel, type UsageMoonsModel, type UsageMachinesModel, type UsageProjectsModel, type UsageAtmosphereModel, type UsageGalaxyModel } from '@happier-dev/plugin-ui/presentation';
+import { type UsageCalendarArtModel, type UsageMoonsModel, type UsageProjectsModel, type UsageAtmosphereModel, type UsageGalaxyModel } from '@happier-dev/plugin-ui/presentation';
 
 /**
  * Private Usage → chart body models. Every figure comes from its canonical owner in the admitted slice
@@ -26,7 +26,6 @@ export type UsageAgentCalendar = NonNullable<UsageHowYouWork['agentCalendar']>;
 export type UsagePlanetFamilyModels = Readonly<{
   calendarArt: UsageCalendarArtModel;
   moons: UsageMoonsModel;
-  machines: UsageMachinesModel;
   projects: UsageProjectsModel;
   atmosphere: UsageAtmosphereModel | null;
   galaxy: UsageGalaxyModel | null;
@@ -50,8 +49,6 @@ export function projectUsagePlanetFamilyModels(calendar: UsageAgentCalendar, sli
   });
   return { calendarArt,
     moons: { agents: projectUsageAgentShares(calendar, 'tokens'), periodDays: calendarArt.days.length },
-    // The canonical owner currently has no witnessed kind taxonomy. Never infer one from machine ids or paths.
-    machines: { kinds: null, coverage: { status: calendar.machineKinds.status, method: 'unknown' } },
     // A private Project label or allocation is not an SCM-admitted public link.
     projects: { links: projects ?? null },
     atmosphere: calendar.coverage.busy === 'unavailable' ? null : { weeks: calendar.weeklyPeakParallel.map(week => ({
