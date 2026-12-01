@@ -343,13 +343,16 @@ function buildRevisionView(repo, git, rev, trackedOnly) {
     prefetch(roots);
     const planned = roots.filter(file => blobs.has(file)).map(file => {
       const { source, imports } = importsOf(file);
-      return [source, imports.filter(({ specifier }) => !localOnly || specifier.startsWith('.') || specifier.startsWith('@/'))
-        .map(entry => ({ ...entry, target: resolveImport(file, entry.specifier) }))];
+      const resolved = imports.filter(({ specifier }) => !localOnly || specifier.startsWith('.') || specifier.startsWith('@/'))
+        .map(entry => ({ ...entry, target: resolveImport(file, entry.specifier) }));
+      if (localOnly) findMissingBindings(source, resolved, changed, found);
+      // The broad scope may visit most of the tree. Retain the import edges,
+      // but release each parent-linked AST as soon as its edges are extracted.
+      return [file, resolved];
     });
     prefetchExportClosure([...new Set(planned.flatMap(([, imports]) => imports
       .filter(({ target, names }) => target.kind === 'file' && names.length).map(({ target }) => target.path)))]);
-    for (const [source, imports] of planned) {
-      const file = source.fileName;
+    for (const [file, imports] of planned) {
       for (const { specifier, names, target } of imports) {
         if (target.kind === 'missing') {
           found.set(`${file}\0${specifier}\0`, `missing module: ${label(`${file} -> ${specifier}`)}`);
@@ -359,7 +362,6 @@ function buildRevisionView(repo, git, rev, trackedOnly) {
         for (const name of names) if (exportsName(target.path, name) === false)
           found.set(`${file}\0${specifier}\0${name}`, `missing export: ${label(`${file} imports { ${name} } from ${specifier}`)}`);
       }
-      if (localOnly) findMissingBindings(source, imports, changed, found);
     }
     return found;
   };
