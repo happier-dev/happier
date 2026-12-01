@@ -1863,10 +1863,13 @@ type VoiceActionExecutorBinding = Readonly<{
           && refs.some(ref => ref.serverId && !areServerProfileIdentifiersEquivalent(ref.serverId, accountContext.serverId))) {
           throw Object.assign(new Error('server_target_mismatch'), { code: 'server_target_mismatch' });
         }
-        return withUiPromptLibraryArtifactReader(reader => Promise.all(refs.map(async ref =>
-          (await reader.readArtifactHeader(ref))?.header ?? null)), {
-          serverId: accountContext.serverId, accountContext, signal: context.signal,
-        });
+        return withUiPromptLibraryArtifactReader(async reader => {
+          const results = await reader.readArtifactHeaders(refs);
+          return results.map(result => {
+            if (result.status === 'rejected') throw result.reason;
+            return result.value?.header ?? null;
+          });
+        }, { serverId: accountContext.serverId, accountContext, signal: context.signal });
       },
     } } : {}),
     filesystemActionExecute: createUiFilesystemAction(accountContext ?? undefined, opts?.filesystemActionDelivery),

@@ -67,6 +67,11 @@ export async function withUiPromptLibraryArtifactStore<T>(
   }
 }
 
+type QualifiedArtifactHeader = Readonly<{
+  header: Readonly<Record<string, unknown>>;
+  access: PromptLibraryStoredArtifact['access'];
+}> | null;
+
 /** A preparation owns these qualified reads and discards them when it finishes. */
 export async function withUiPromptLibraryArtifactReader<T>(
   run: (
@@ -76,10 +81,8 @@ export async function withUiPromptLibraryArtifactReader<T>(
       ): Promise<PromptLibraryStoredArtifact | null>;
       readArtifactHeader(
         ref: PromptArtifactRefV1,
-      ): Promise<Readonly<{
-        header: Readonly<Record<string, unknown>> | null;
-        access: PromptLibraryStoredArtifact['access'];
-      }> | null>;
+      ): Promise<QualifiedArtifactHeader>;
+      readArtifactHeaders(refs: readonly PromptArtifactRefV1[]): Promise<PromiseSettledResult<QualifiedArtifactHeader>[]>;
     }>,
   ) => Promise<T>,
   options?: Readonly<{ serverId?: string | null; signal?: AbortSignal; accountContext?: LazyActionAccountContext }>,
@@ -87,9 +90,7 @@ export async function withUiPromptLibraryArtifactReader<T>(
   const defaultServerId =
     options?.serverId?.trim() || options?.accountContext?.serverId || getActiveServerAccountScope()?.serverId;
   const accounts = new Map<string, Promise<LazyActionAccountContext>>();
-  const headers = new Map<string, Promise<Readonly<{
-    header: Readonly<Record<string, unknown>>; access: PromptLibraryStoredArtifact['access'];
-  }> | null>>();
+  const headers = new Map<string, Map<string, Promise<QualifiedArtifactHeader>>>();
   const accountFor = (ref: PromptArtifactRefV1) => {
     throwIfAborted(options?.signal);
     const serverId = ref.serverId?.trim() || defaultServerId;
@@ -112,8 +113,50 @@ export async function withUiPromptLibraryArtifactReader<T>(
     }
     return { serverId, pending };
   };
+  const readArtifactHeaders = (refs: readonly PromptArtifactRefV1[]) => {
+    const groups = new Map<string, { pending: Promise<LazyActionAccountContext>; ids: Set<string> }>();
+    const locations = refs.map(ref => {
+      try {
+        const { serverId, pending } = accountFor(ref);
+        let group = groups.get(serverId);
+        if (!group) {
+          group = { pending, ids: new Set() };
+          groups.set(serverId, group);
+        }
+        if (!headers.get(serverId)?.has(ref.artifactId)) group.ids.add(ref.artifactId);
+        return { serverId, id: ref.artifactId } as const;
+      } catch (reason) {
+        return { reason } as const;
+      }
+    });
+    for (const [serverId, group] of groups) {
+      if (group.ids.size === 0) continue;
+      const ids = [...group.ids];
+      const batch = group.pending.then(account => account.readArtifactHeaders(ids, { signal: options?.signal }));
+      const homeHeaders = headers.get(serverId) ?? new Map<string, Promise<QualifiedArtifactHeader>>();
+      headers.set(serverId, homeHeaders);
+      ids.forEach((id, index) => homeHeaders.set(id, batch.then(results => {
+        const result = results[index];
+        if (result?.status === 'rejected') throw result.reason;
+        if (result?.value === null) return null;
+        const artifact = result?.value;
+        if (!artifact?.isDecrypted || !artifact.rawHeader || artifact.access === undefined)
+          throw Object.assign(new Error('Artifact header is unavailable'), { code: 'content_unavailable' });
+        return { header: artifact.rawHeader, access: artifact.access };
+      })));
+    }
+    return Promise.allSettled(locations.map(async location => {
+      if ('reason' in location) throw location.reason;
+      const { serverId, id } = location;
+      const pending = groups.get(serverId)!.pending;
+      const artifact = await headers.get(serverId)!.get(id)!;
+      (await pending).assertCurrent();
+      return artifact;
+    }));
+  };
   try {
     return await run({
+      readArtifactHeaders,
       readArtifact: async (ref) => {
         const { pending } = accountFor(ref);
         const account = await pending;
@@ -122,27 +165,9 @@ export async function withUiPromptLibraryArtifactReader<T>(
         ).read(ref.artifactId, { signal: options?.signal });
       },
       readArtifactHeader: async (ref) => {
-        const { serverId, pending } = accountFor(ref);
-        const key = JSON.stringify([serverId, ref.artifactId]);
-        let header = headers.get(key);
-        if (!header) {
-          header = pending.then(async (account) => {
-            // The existing exact-read owner joins concurrent ids into its one
-            // headers batch, preserving transport limits and per-id refusals.
-            // The captured transport's Home-change revision excludes pre-wake
-            // joins while allowing this read's concurrent requested ids to batch.
-            const artifact = await account.readArtifactHeader(ref.artifactId, { signal: options?.signal });
-            account.assertCurrent();
-            if (!artifact) return null;
-            if (!artifact.isDecrypted || !artifact.rawHeader || artifact.access === undefined)
-              throw Object.assign(new Error('Artifact header is unavailable'), { code: 'content_unavailable' });
-            return { header: artifact.rawHeader, access: artifact.access };
-          });
-          headers.set(key, header);
-        }
-        const artifact = await header;
-        (await pending).assertCurrent();
-        return artifact;
+        const [result] = await readArtifactHeaders([ref]);
+        if (result.status === 'rejected') throw result.reason;
+        return result.value;
       },
     });
   } finally {
@@ -205,8 +230,13 @@ export function createUiPromptLibraryArtifactStore(
         : { status: 'fulfilled' as const, value: storedArtifact(result.value) });
     }, readHeadersByIds: async (ids: readonly string[], options?: Readonly<{ signal?: AbortSignal }>) => {
       throwIfAborted(options?.signal);
-      return Promise.allSettled(ids.map(async id => {
-        const artifact = await account.readArtifactHeader(id, options);
+      if (ids.length === 0) return [];
+      const batch = account.readArtifactHeaders(ids, options);
+      return Promise.allSettled(ids.map(async (_id, index) => {
+        const result = (await batch)[index];
+        if (result?.status === 'rejected') throw result.reason;
+        if (!result) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
+        const artifact = result.value;
         account.assertCurrent(); throwIfAborted(options?.signal);
         if (!artifact) return null;
         if (!artifact.isDecrypted || !artifact.rawHeader || artifact.bodyVersion === undefined || artifact.access === undefined)

@@ -141,6 +141,32 @@ describe('UI qualified prompt-library Artifact authority', () => {
     }, { serverId: f.home.id });
   });
 
+  it('uses one header-only Home request for a finite set of prompt references', async () => {
+    const f = await home();
+    await withUiPromptLibraryArtifactStore(async (_store, account) => {
+      const singleton = vi.spyOn(account, 'readArtifactHeader');
+      const vector = vi.spyOn(account, 'readArtifactHeaders');
+      const refs = [
+        { kind: 'doc', artifactId: 'current' },
+        { kind: 'doc', artifactId: 'missing' },
+        { kind: 'doc', artifactId: 'another-missing' },
+      ] as const;
+      const before = f.requests.length;
+      const result = await withUiPromptLibraryArtifactReader(reader => reader.readArtifactHeaders(refs),
+        { serverId: f.home.id, accountContext: account });
+      expect(result).toEqual([
+        { status: 'fulfilled', value: expect.objectContaining({ header: expect.any(Object) }) },
+        { status: 'fulfilled', value: null },
+        { status: 'fulfilled', value: null },
+      ]);
+      expect(singleton).not.toHaveBeenCalled();
+      expect(vector).toHaveBeenCalledExactlyOnceWith(['current', 'missing', 'another-missing'], expect.any(Object));
+      expect(f.requests.slice(before).filter(request => request.path.startsWith('/v1/artifacts'))).toEqual([
+        { path: '/v1/artifacts/read', method: 'POST', projection: 'headers' },
+      ]);
+    }, { serverId: f.home.id });
+  });
+
   it.each(['scoped', 'full'] as const)('reuses %s admitted Prompt membership despite a locked row of a different known kind', async mode => {
     const f = await home();
     await withUiPromptLibraryArtifactStore(async (store, account) => {

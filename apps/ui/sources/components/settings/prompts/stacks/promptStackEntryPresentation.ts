@@ -101,12 +101,16 @@ export function usePromptStackEntryPresentations(entries: readonly PromptStackEn
                     pending = request;
                     requests.add(request);
                     try {
-                        const facts = await withUiPromptLibraryArtifactReader(reader => Promise.all(group.map(async ref => {
+                        const headers = await withUiPromptLibraryArtifactReader(reader => reader.readArtifactHeaders(group),
+                            { serverId: target, signal: request.signal, accountContext: account });
+                        const facts = group.map((ref, index) => {
                             let value = UNKNOWN;
                             let status: Fact['status'] = 'ready';
                             let retainExisting = false;
                             try {
-                                const artifact = await reader.readArtifactHeader(ref);
+                                const header = headers[index];
+                                if (header.status === 'rejected') throw header.reason;
+                                const artifact = header.value;
                                 value = promptStackArtifactPresentation(artifact?.header, artifact?.access);
                             } catch (error) {
                                 // A retryable transport failure establishes no
@@ -118,7 +122,7 @@ export function usePromptStackEntryPresentations(entries: readonly PromptStackEn
                             if (value.kind === 'unknown') status = 'unavailable';
                             return [JSON.stringify([target, ref.artifactId]), { value, status, retainExisting,
                                 isCurrent: binding.isCurrent }] as const;
-                        })), { serverId: target, signal: request.signal, accountContext: account });
+                        });
                         account.assertCurrent();
                         if (!request.signal.aborted && !controller.signal.aborted && binding.isCurrent() && (!lifetime || lifetime.isCurrent()))
                             setRead(previous => {

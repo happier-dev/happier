@@ -147,11 +147,17 @@ export async function readMemoryDecisionTargets(serverId: string, signal?: Abort
     const context = { serverId: account.serverId, surface: 'ui' as const, authority: 'present_user' as const, signal };
     const scopes = await readUiMemoryDecisionTargetContexts(account, context);
     let coverage = scopes.coverage;
-    const projected = await withUiPromptLibraryArtifactReader(async reader => Promise.all(scopes.targets.map(async row => {
-      const docs = row.context.entries.filter(entry => entry.ref.kind === 'doc');
-      const headers = await Promise.all(docs.map(entry => reader.readArtifactHeader(entry.ref).catch(() => {
-        account.assertCurrent(); signal?.throwIfAborted(); return null;
-      })));
+    const rows = scopes.targets.map(row => ({ row, docs: row.context.entries.filter(entry => entry.ref.kind === 'doc') }));
+    const headerResults = await withUiPromptLibraryArtifactReader(reader =>
+      reader.readArtifactHeaders(rows.flatMap(({ docs }) => docs.map(entry => entry.ref))),
+    { serverId: account.serverId, signal, accountContext: account });
+    account.assertCurrent(); signal?.throwIfAborted();
+    let nextHeader = 0;
+    const projected = rows.map(({ row, docs }) => {
+      const headers = docs.map(() => {
+        const result = headerResults[nextHeader++];
+        return result?.status === 'fulfilled' ? result.value : null;
+      });
       const index = headers.findIndex(header => header?.header?.kind === 'memory_doc.v1');
       if (index < 0 && headers.some(header => !header?.header)) { coverage = 'partial'; return null; }
       if (index >= 0 && (headers[index]?.access === 'view' || !headers[index]?.access)) return null;
@@ -161,8 +167,7 @@ export async function readMemoryDecisionTargets(serverId: string, signal?: Abort
         project: { status: 'ready', ref: row.target.scope === 'project' ? ref : null },
         account: { status: 'ready', ref: row.target.scope === 'account' ? ref : null } });
       return { target: row.target, ref: selection.ref, workspaceRef: row.workspaceRef, label: row.label } satisfies MemoryDecisionTarget;
-    })), { serverId: account.serverId, signal, accountContext: account });
-    account.assertCurrent(); signal?.throwIfAborted();
+    });
     return { targets: projected.filter((row): row is MemoryDecisionTarget => row !== null),
       coverage };
   } finally { account.dispose(); }
