@@ -185,28 +185,26 @@ export function resolveGlassRimStyle(theme: Readonly<{ dark: boolean; colors: Re
 /**
  * The seam between the lifted page sheet and the navigation plane beside it (calm-shell `csedge.S1`).
  *
- * Two layers: a crisp 1 px hairline that draws the edge, and a short, very soft blur that only hints at
- * the lift. X-offset only, no spread: the cast travels sideways onto the neighbouring plane rather than
- * pooling under the sheet. The edge is carried by the line, not by ink: a long dark cast is invisible on
- * the near-black dark canvas but reads as a dark band over glass, a picture or a coloured canvas
- * (owner, 2026-11-11 #06/#10), so the blur stays short and faint in both themes.
+ * Two layers: a crisp 1 px hairline on each casting edge that draws the edge, and a tight centred ground with
+ * no sideways offset. The sheet's own lighter paint does the separation; the ground only settles it (owner,
+ * 2026-12-01: the 16 px sideways cast read as a dark band down the sheet's edge in dark; Capy draws a 0.5 px ring,
+ * Linear nearly flat). Light keeps an ink hairline over a 2 px, 3% ground; dark a faint light rim (a black line read
+ * as a hard cut beside a lighter glass column, owner 2026-11-11 desktop #25) over a soft 8 px, 6% ground.
  *
- * `side` says which page edge casts: `leading` falls on the column left of the page; `trailing` is
- * its mirror, for a side panel standing on the canvas right of the page. Same blur and alpha.
+ * `sides`: `leading` casts on the column left of the page; `both` also on a side panel standing on the canvas right
+ * of it. The ground is centred, so it is drawn once either way.
  *
- * Web-only by contract. Native has no sideways-only box-shadow equivalent, and the RN
+ * Web-only by contract. Native has no edge-only box-shadow equivalent, and the RN
  * `shadow*`/`elevation` approximation would paint on all four edges; native separates the
  * two planes by their paint (canvas beside the page) and the sheet's corners.
  *
  * One owner on purpose: every page seam reads this recipe through its theme tokens.
  */
-export function buildSeamCastShadow(dark: boolean, side: 'leading' | 'trailing' = 'leading'): string {
-    const sign = side === 'leading' ? '-' : '';
-    return dark
-        // Dark draws its hairline as a faint light rim: a black line read as a hard cut beside a lighter glass column
-        // (owner 2026-11-11 desktop #25).
-        ? `${sign}3px 0 16px rgba(0, 0, 0, 0.14), ${sign}1px 0 0 rgba(255, 255, 255, 0.06)`
-        : `${sign}3px 0 16px rgba(0, 0, 0, 0.035), ${sign}1px 0 0 rgba(0, 0, 0, 0.05)`;
+export function buildSeamCastShadow(dark: boolean, sides: 'leading' | 'both' = 'leading'): string {
+    const ground = dark ? '0 0 8px rgba(0, 0, 0, 0.06)' : '0 0 2px rgba(0, 0, 0, 0.03)';
+    const line = dark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.05)';
+    const edges = sides === 'both' ? [`-1px 0 0 ${line}`, `1px 0 0 ${line}`] : [`-1px 0 0 ${line}`];
+    return [ground, ...edges].join(', ');
 }
 
 /**

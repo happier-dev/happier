@@ -226,7 +226,7 @@ const lightThemeBase = {
         shadowSeamCastBoxShadow: buildSeamCastShadow(false),
         shadowPaneHeaderShade: buildPaneHeaderShade(false),
         shadowJoinedPanelShade: buildJoinedPanelShade(false),
-        shadowSeamCastBothBoxShadow: `${buildSeamCastShadow(false)}, ${buildSeamCastShadow(false, 'trailing')}`,
+        shadowSeamCastBothBoxShadow: buildSeamCastShadow(false, 'both'),
         glass: {
             border: buildGlassBorderColor(false),
             innerShadow: buildGlassInnerShadow(false),
@@ -599,7 +599,7 @@ const darkThemeBase = {
         shadowSeamCastBoxShadow: buildSeamCastShadow(true),
         shadowPaneHeaderShade: buildPaneHeaderShade(true),
         shadowJoinedPanelShade: buildJoinedPanelShade(true),
-        shadowSeamCastBothBoxShadow: `${buildSeamCastShadow(true)}, ${buildSeamCastShadow(true, 'trailing')}`,
+        shadowSeamCastBothBoxShadow: buildSeamCastShadow(true, 'both'),
         glass: {
             border: buildGlassBorderColor(true),
             innerShadow: buildGlassInnerShadow(true),
