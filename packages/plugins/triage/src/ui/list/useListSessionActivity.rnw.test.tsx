@@ -513,4 +513,120 @@ describe('the list relationship join', () => {
         await act(async () => { releaseFirst(); await Promise.resolve(); });
         await expect(fixture.getByText('pr1:sess-pr-1|issue3:sess-issue-3')).resolves.toBeDefined();
     });
+
+    it('does not re-read unchanged source session links when an unrelated source advances global passes (Cut 71 Wave 2)', async () => {
+        const pr1 = testkitEntryRef({ entryId: 'pr-1' });
+        const pr2 = testkitEntryRef({ entryId: 'pr-2' });
+        const err3 = testkitEntryRef({ entryId: 'err-3' });
+        const requestedEntryIds: string[][] = [];
+        let releaseWave1!: () => void;
+        const wave1Gate = new Promise<void>((resolve) => { releaseWave1 = resolve; });
+        let updateState!: (next: Readonly<{
+            entries: readonly TriageEntryRefV1[];
+            acquisition: number;
+            sourceAcquisitions: Readonly<Partial<Record<string, number>>>;
+        }>) => void;
+
+        const sourceInstanceIds = new Map<string, string>([
+            [triageEntryRowKey(pr1), 'github-conn-1'],
+            [triageEntryRowKey(pr2), 'github-conn-1'],
+            [triageEntryRowKey(err3), 'telemetry-conn-1'],
+        ]);
+
+        const surface = defineUiSurface(() => {
+            const [state, setState] = React.useState<Readonly<{
+                entries: readonly TriageEntryRefV1[];
+                acquisition: number;
+                sourceAcquisitions: Readonly<Partial<Record<string, number>>>;
+            }>>({
+                entries: [pr1, pr2],
+                acquisition: 1,
+                sourceAcquisitions: { 'github-conn-1': 1 },
+            });
+            updateState = setState;
+            const activity = useTriageListSessionActivityV1({
+                entryRefs: state.entries,
+                sourceInstanceIds,
+                acquisition: state.acquisition,
+                sourceAcquisitions: state.sourceAcquisitions,
+                active: true,
+            });
+            return <Text value={`pr1:${(activity.linkedSessions.get(triageEntryRowKey(pr1)) ?? []).join(',')}|err3:${(activity.linkedSessions.get(triageEntryRowKey(err3)) ?? []).join(',')}`} />;
+        });
+
+        let fixture!: PluginUiTestkit;
+        await act(async () => {
+            fixture = await createPluginUiTestkit({
+                identity: { instanceId: 'per-source-pass-reuse', mountNonce: 'per-source-pass-reuse-1' },
+                authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+                surface,
+                surfaceContext: createSurfaceContextFixture(),
+                adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+                handlers: {
+                    executeAction: async (request) => {
+                        const input = request.input as { entries: readonly { entryRef: TriageEntryRefV1 }[] };
+                        const ids = input.entries.map((entry) => entry.entryRef.entryId);
+                        requestedEntryIds.push(ids);
+                        if (requestedEntryIds.length === 1) await wave1Gate;
+                        return {
+                            kind: 'entries',
+                            entries: input.entries.map(({ entryRef }) => ({
+                                entryRef,
+                                result: {
+                                    kind: 'complete',
+                                    links: [{ entryRef, sessionId: `sess-${entryRef.entryId}`, linkedAtMs: 1, displayPath: entryRef.entryId }],
+                                    lanes: completeCoverage(entryRef),
+                                },
+                            })),
+                        };
+                    },
+                },
+            });
+        });
+        mounted.push(fixture);
+
+        // Pass 1: GitHub settles, starting Wave 1 for [pr-1, pr-2] (still in flight).
+        await act(async () => { await Promise.resolve(); });
+        expect(requestedEntryIds).toEqual([['pr-1', 'pr-2']]);
+
+        // Pass 2 (deferred machine recovery): telemetry settles, advancing global acquisition 1 -> 2
+        // while github-conn-1 stays on pass 1. Must join in-flight pr-1/pr-2 and ONLY fetch err-3!
+        await act(async () => {
+            updateState({
+                entries: [pr1, pr2, err3],
+                acquisition: 2,
+                sourceAcquisitions: { 'github-conn-1': 1, 'telemetry-conn-1': 2 },
+            });
+        });
+        await act(async () => { await Promise.resolve(); });
+        expect(requestedEntryIds).toEqual([['pr-1', 'pr-2'], ['err-3']]);
+
+        // Finish Wave 1; all links are now populated.
+        await act(async () => { releaseWave1(); await Promise.resolve(); });
+        await expect(fixture.getByText('pr1:sess-pr-1|err3:sess-err-3')).resolves.toBeDefined();
+
+        // Pass 3: telemetry refreshes again (2 -> 3) while github-conn-1 stays on pass 1.
+        // pr-1 and pr-2 must be served from completed cache; ONLY err-3 re-reads.
+        await act(async () => {
+            updateState({
+                entries: [pr1, pr2, err3],
+                acquisition: 3,
+                sourceAcquisitions: { 'github-conn-1': 1, 'telemetry-conn-1': 3 },
+            });
+        });
+        await act(async () => { await Promise.resolve(); });
+        expect(requestedEntryIds).toEqual([['pr-1', 'pr-2'], ['err-3'], ['err-3']]);
+
+        // Pass 4: explicit manual refresh rescans github-conn-1 (1 -> 4).
+        // Now pr-1 and pr-2 MUST re-read once while err-3 stays cached on pass 3.
+        await act(async () => {
+            updateState({
+                entries: [pr1, pr2, err3],
+                acquisition: 4,
+                sourceAcquisitions: { 'github-conn-1': 4, 'telemetry-conn-1': 3 },
+            });
+        });
+        await act(async () => { await Promise.resolve(); });
+        expect(requestedEntryIds).toEqual([['pr-1', 'pr-2'], ['err-3'], ['err-3'], ['pr-1', 'pr-2']]);
+    });
 });

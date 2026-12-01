@@ -28,6 +28,7 @@ export function useTriageListWindowViewDemand(
     active: boolean;
     readOwner: object | null;
     readiness: PluginUiHostReadiness;
+    observedReady: boolean;
   }> | null>(null);
 
   useEffect(() => {
@@ -35,40 +36,52 @@ export function useTriageListWindowViewDemand(
     // shared window. Absence is not a new owner/admission observation.
     if (readOwner === null) return;
     const preceding = previous.current;
-    previous.current = Object.freeze({ active, readOwner, readiness });
+    const sameOwner = preceding !== null && preceding.readOwner === readOwner;
+    const isReadyNow = !readiness.pending && readiness.ready !== false;
+    const hadObservedReady = sameOwner && preceding.observedReady;
+    previous.current = Object.freeze({
+      active,
+      readOwner,
+      readiness,
+      observedReady: hadObservedReady || isReadyNow,
+    });
 
     // Host facades/callbacks may change without replacing the shared window.
     // Only its actual owner, activity, or admission facts produce new demand.
-    const mountOrScopeChanged = preceding === null || preceding.readOwner !== readOwner;
-    const regainedActivity = preceding !== null && !preceding.active && active;
-    const recoveredFromUnready = preceding !== null && (
-      preceding.readiness.pending || preceding.readiness.ready === false
-    );
-    const revisionAdvanced = preceding !== null && readiness.revision > preceding.readiness.revision;
+    const mountOrScopeChanged = !sameOwner;
+    const regainedActivity = sameOwner && !preceding.active && active;
+    const recoveredFromSettledOutage = sameOwner && !preceding.readiness.pending && preceding.readiness.ready === false;
+    const recoveredFromPending = sameOwner && preceding.readiness.pending;
+    const recoveredFromUnready = recoveredFromSettledOutage || recoveredFromPending;
+    const revisionAdvanced = sameOwner && readiness.revision > preceding.readiness.revision;
     const reacquire = recoveredFromUnready || revisionAdvanced;
     // A retained inactive surface must stay demand-silent. The host's active
     // fact gates both view demand and the shared owner's re-acquisition.
     // Readiness is supplied by the host, independently from public activity.
     // Hand the declared read's readiness edge to the same window/coalescing owner.
-    if (!active || readiness.pending || readiness.ready === false || (!mountOrScopeChanged && !regainedActivity && !reacquire)) return;
+    if (!active || !isReadyNow || (!mountOrScopeChanged && !regainedActivity && !reacquire)) return;
 
     const ownerSnapshot = (readOwner as Readonly<{ getSnapshot?: () => Readonly<{ pending?: string; freshness?: string; window?: unknown; sourceAdmissionPending?: true }> }> | null)
       ?.getSnapshot?.();
     // Confirming ready: true after an initial pass already ran under unspecified readiness
     // (undefined -> true, never pending or ready: false) is not an outage recovery.
-    const confirmedFromUnspecified = preceding !== null
+    const confirmedFromUnspecified = sameOwner
       && !preceding.readiness.pending
       && preceding.readiness.ready === undefined
       && readiness.ready === true;
     if (confirmedFromUnspecified && !mountOrScopeChanged && !regainedActivity && !recoveredFromUnready && ownerSnapshot !== undefined) {
       return;
     }
-    // Returning to a warm, already-populated fresh shared window on mount does not
-    // require an immediate duplicate provider rescan; explicit Refresh and host
+    const warmFreshWindow = ownerSnapshot?.window !== undefined
+      && ownerSnapshot.freshness === 'fresh'
+      && ownerSnapshot.sourceAdmissionPending !== true;
+    // Returning to a warm, already-populated fresh shared window on mount — whether
+    // readiness is already settled or finishes its initial pending -> ready transition
+    // right after mount — does not require an immediate duplicate provider rescan.
+    // Settled outage recovery (`ready: false -> true`), explicit Refresh, and host
     // activity regain still refresh normally.
-    if (mountOrScopeChanged && !regainedActivity && !reacquire
-      && ownerSnapshot?.window !== undefined && ownerSnapshot.freshness === 'fresh'
-      && ownerSnapshot.sourceAdmissionPending !== true) {
+    if (warmFreshWindow && !regainedActivity && !recoveredFromSettledOutage
+      && (mountOrScopeChanged || !hadObservedReady || recoveredFromPending)) {
       return;
     }
 

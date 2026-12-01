@@ -263,4 +263,63 @@ describe('the mounted Triage list view-demand producer', () => {
     await act(async () => { await Promise.resolve(); });
     expect(demand).not.toHaveBeenCalled();
   });
+
+  it('does not trigger a redundant scan when initial pending readiness settles onto an already-populated fresh shared window (Cut 71 7a/7b)', async () => {
+    const freshOwner = {
+      getSnapshot: () => ({
+        pending: 'idle',
+        freshness: 'fresh',
+        passes: 1,
+        window: { rows: [], lanes: [], coverage: 'complete', assembledAtMs: 1 },
+      }),
+    };
+    const demand = vi.fn(async () => {});
+    const harness = render({
+      active: true,
+      demand,
+      readiness: { pending: true, ready: false, revision: 0 },
+      readOwner: freshOwner,
+    });
+    expect(demand).not.toHaveBeenCalled();
+
+    // Initial mount readiness settles pending: true -> pending: false, ready: true (revision 0 -> 1).
+    await harness.update({
+      active: true,
+      demand,
+      readiness: { pending: false, ready: true, revision: 1 },
+      readOwner: freshOwner,
+    });
+    expect(demand).not.toHaveBeenCalled();
+
+    // Transient pending reconnect flicker on the still-fresh window must also not rescan.
+    await harness.update({
+      active: true,
+      demand,
+      readiness: { pending: true, ready: true, revision: 1 },
+      readOwner: freshOwner,
+    });
+    await harness.update({
+      active: true,
+      demand,
+      readiness: { pending: false, ready: true, revision: 2 },
+      readOwner: freshOwner,
+    });
+    expect(demand).not.toHaveBeenCalled();
+
+    // A genuine settled outage (pending: false, ready: false) recovering to ready: true MUST still reacquire.
+    await harness.update({
+      active: true,
+      demand,
+      readiness: { pending: false, ready: false, revision: 2 },
+      readOwner: freshOwner,
+    });
+    await harness.update({
+      active: true,
+      demand,
+      readiness: { pending: false, ready: true, revision: 3 },
+      readOwner: freshOwner,
+    });
+    expect(demand).toHaveBeenCalledTimes(1);
+    expect(demand).toHaveBeenCalledWith('manual');
+  });
 });

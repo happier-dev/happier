@@ -109,6 +109,8 @@ export type TriageListWindowSnapshotV1 = Readonly<{
     completedAtMs?: number;
     /** Last successful read of each configured connection that has answered. */
     sourceCompletedAtMs?: Readonly<Partial<Record<string, number>>>;
+    /** Last admitted pass number that read each configured connection, so unchanged sources do not re-read relations when another source settles. */
+    sourcePasses?: Readonly<Partial<Record<string, number>>>;
     pending: 'idle' | 'initial' | 'refresh';
     /** Missing contributions in the roster are provisional while Machine admission is being established. */
     sourceAdmissionPending?: true;
@@ -350,6 +352,7 @@ export function createTriageListWindowStore(deps: Readonly<{
     const changedRowKeys = new Set<string>();
     const rowSubscriptions = new Map<string, { row: TriageListRowV1 | null; listeners: Set<() => void> }>();
     const lanes = new Map<string, LaneState>();
+    const sourcePasses = new Map<string, number>();
     const foldBaseline = createTriageListFoldBaselineV1();
     /** Provider frontiers retained only for this mounted store's lifetime. */
     const continuations = new Map<string, LaneContinuation>();
@@ -605,6 +608,12 @@ export function createTriageListWindowStore(deps: Readonly<{
         });
         const sourceCompletedAtMs = sourceCompletions.length === 0 ? undefined
             : retainTriageProjectionValue(snapshot.sourceCompletedAtMs, Object.freeze(Object.fromEntries(sourceCompletions)));
+        const sourcePassEntries = configuredSources.flatMap(({ sourceInstanceId }) => {
+            const pass = sourcePasses.get(sourceInstanceId);
+            return pass === undefined ? [] : [[sourceInstanceId, pass] as const];
+        });
+        const publishedSourcePasses = sourcePassEntries.length === 0 ? undefined
+            : retainTriageProjectionValue(snapshot.sourcePasses, Object.freeze(Object.fromEntries(sourcePassEntries)));
         const taskState = [...lanes.values()].find(state => state.taskProjection !== undefined);
         const taskFailure = taskState?.lane.health.kind === 'failed' ? taskState.lane.health.failure
             : taskState?.error === null || taskState?.error === undefined ? undefined
@@ -620,6 +629,7 @@ export function createTriageListWindowStore(deps: Readonly<{
             freshness: freshness(completed),
             ...(completed === undefined ? {} : { completedAtMs: completed }),
             ...(sourceCompletedAtMs === undefined ? {} : { sourceCompletedAtMs }),
+            ...(publishedSourcePasses === undefined ? {} : { sourcePasses: publishedSourcePasses }),
             pending,
             ...((sourceMachineReadiness?.pending === true
                 || (rosterReadWhileResolving && sourceMachineReadiness?.ready !== false))
@@ -878,6 +888,7 @@ export function createTriageListWindowStore(deps: Readonly<{
             // still owns. A retired instance's late result must not reach the
             // window it no longer belongs in.
             lanes.delete(sourceInstanceId);
+            sourcePasses.delete(sourceInstanceId);
             continuations.delete(sourceInstanceId);
             coordinator.retire(sourceInstanceId);
         }
@@ -893,6 +904,7 @@ export function createTriageListWindowStore(deps: Readonly<{
                 // identity. Rows, frontier, pacing, retry and coverage all
                 // belonged to the old configuration and cannot survive it.
                 lanes.delete(summary.sourceInstanceId);
+                sourcePasses.delete(summary.sourceInstanceId);
                 continuations.delete(summary.sourceInstanceId);
                 coordinator.retire(summary.sourceInstanceId);
                 continue;
@@ -1021,6 +1033,7 @@ export function createTriageListWindowStore(deps: Readonly<{
                 activeCycleAggregateFailed = true;
                 for (const sourceInstanceId of sourceInstanceIds) {
                     if (!input.signal.aborted) recordLaneError(sourceInstanceId, errorFrom(cause));
+                    sourcePasses.set(sourceInstanceId, nextPass);
                     outcomes.set(sourceInstanceId, { kind: 'interrupted' });
                 }
                 publishRead();
@@ -1075,6 +1088,7 @@ export function createTriageListWindowStore(deps: Readonly<{
                     : emittedKeys;
             }
             for (const sourceInstanceId of sourceInstanceIds) {
+                sourcePasses.set(sourceInstanceId, nextPass);
                 continuations.delete(sourceInstanceId);
                 const next = nextContinuations.get(sourceInstanceId);
                 if (next !== undefined) continuations.set(sourceInstanceId, next);
@@ -1724,6 +1738,7 @@ function sameTriageListWindowSnapshot(left: TriageListWindowSnapshotV1, right: T
     return left.window === right.window && left.error === right.error && left.taskProjection === right.taskProjection
         && left.freshness === right.freshness && left.completedAtMs === right.completedAtMs
         && left.sourceCompletedAtMs === right.sourceCompletedAtMs
+        && left.sourcePasses === right.sourcePasses
         && left.pending === right.pending && left.passes === right.passes
         && left.loadMore === right.loadMore && left.refreshBlocked === right.refreshBlocked
         && left.unreadableSources === right.unreadableSources && left.configuredSources === right.configuredSources

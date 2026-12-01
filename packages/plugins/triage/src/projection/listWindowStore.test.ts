@@ -684,6 +684,12 @@ describe('the mounted PRs & Issues window store', () => {
             // Already-available SOURCE_B must NOT be rescanned a second time when SOURCE_A becomes available
             // (1 scan for SOURCE_B in pass 1 + 1 scan for newly-available SOURCE_A in pass 2 = 2 total, not 3).
             expect(harness.scanCalls.count).toBe(2);
+            // Per-source pass numbers advance ONLY for sources actually read in that pass.
+            const sourceAId = store.getSnapshot().configuredSources.find(s => s.source.pluginId === SOURCE_A.pluginId)!.sourceInstanceId;
+            const sourceBId = store.getSnapshot().configuredSources.find(s => s.source.pluginId === SOURCE_B.pluginId)!.sourceInstanceId;
+            expect(store.getSnapshot().passes).toBe(2);
+            expect(store.getSnapshot().sourcePasses?.[sourceBId]).toBe(1);
+            expect(store.getSnapshot().sourcePasses?.[sourceAId]).toBe(2);
         } finally { store.dispose(); }
     });
 

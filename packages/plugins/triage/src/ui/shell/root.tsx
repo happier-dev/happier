@@ -632,8 +632,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     sourceInstanceIds,
     taskProjection: window.snapshot.taskProjection,
     refreshList: refresh,
-    // One link read per pass that read, and only then: a paced-away demand and an unchanged window read nothing.
+    // One link read per pass that actually read each source: an unrelated source settling does not re-read unchanged sources.
     acquisition: window.snapshot.passes,
+    sourceAcquisitions: window.snapshot.sourcePasses,
     active: listActive,
     // Pause new list-level session-link reads while an entry detail is open so detail open
     // does not compete against 60 list rows; already-loaded links stay displayed.
