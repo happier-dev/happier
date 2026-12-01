@@ -1,8 +1,8 @@
 import { USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID, USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_ROOT_SET_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID, USAGE_SOURCE_HISTORY_DELETE_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
 import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCreatedResult,
     type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { buildUsageSourceDismissalsKvKey, isDismissibleUsageSource, parseUsageSourceActionResult, USAGE_SOURCE_ACTION_INPUT_SCHEMAS, USAGE_SOURCE_CONSENT_DISCLOSURE,
-    type UsageSourceActionId, type UsageSourceActionInputById, type UsageSourceDateRangeV1,
+import { buildUsageSourceDismissalsKvKey, isDismissibleUsageSource, USAGE_SOURCE_ACTION_INPUT_SCHEMAS, USAGE_SOURCE_CONSENT_DISCLOSURE,
+    type UsageSourceActionId, type UsageSourceActionInputById, type UsageSourceActionOutputById, type UsageSourceDateRangeV1,
     type UsageSourcesActionListV1, type UsageSourceV1 } from '@happier-dev/protocol/usage/usageSources';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { canRetainUsageReadFailure } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
@@ -179,16 +179,18 @@ export function createUsageSourcesController(options: Readonly<{
                 return result;
             }
             const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
-            if (approval.success && approval.data.actionId === actionId) {
+            if (approval.success) {
+                if (approval.data.actionId !== actionId) {
+                    const invalid = failure(isRead(actionId) ? 'usage_source_response_invalid' : 'usage_source_mutation_outcome_unknown');
+                    publishFailure(actionId, sourceId, invalid);
+                    return invalid;
+                }
                 publish({ ...snapshot, approval: approval.data });
                 return result;
             }
-            const data = parseUsageSourceActionResult(actionId, input, discovered ?? result.result, 'action');
-            if (!data) {
-                const invalid = failure(isRead(actionId) ? 'usage_source_response_invalid' : 'usage_source_mutation_outcome_unknown');
-                publishFailure(actionId, sourceId, invalid);
-                return invalid;
-            }
+            // The generic front door erases the result type. The Usage Source Action
+            // supplies these outputs after checking the Machine response and target.
+            const data = discovered ?? (result.result as UsageSourceActionOutputById[UsageSourceActionId]);
             if ('sources' in data) {
                 const sources = sourceId === undefined ? keepFailedThroughRecheck(data.sources) : snapshot.sources.filter(source => source.sourceId !== sourceId);
                 if (sourceId !== undefined) {
@@ -221,7 +223,7 @@ export function createUsageSourcesController(options: Readonly<{
                         dismissedSources: snapshot.dismissedSources.filter(row => row !== source) });
                 }
             }
-            return discovered ? result : { ...result, result: data };
+            return result;
         } catch {
             if (!current()) return failure('action_account_scope_changed');
             const error = failure(controller.signal.aborted ? 'cancelled'

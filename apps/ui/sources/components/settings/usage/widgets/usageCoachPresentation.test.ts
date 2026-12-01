@@ -31,10 +31,16 @@ it('lets canonical snooze expiry and external restore govern mounted finding row
     state: { dismissed: false, snoozedUntilMs: 5000, applied: null } };
   const mounted: UsageCoachSnapshot = { pending: [], applied: [], digest: null,
     error: null, approval: null, retired: false };
-  expect(projectUsageCoachFindings([finding], mounted, 4999).visible).toEqual([]);
-  expect(projectUsageCoachFindings([finding], mounted, 5000).visible.map(row => row.evidenceKey)).toEqual([evidenceKey]);
+  const beforeExpiry = projectUsageCoachFindings([finding], mounted, 4999);
+  expect(beforeExpiry.visible).toEqual([]);
+  expect.soft(beforeExpiry.suppressed).toEqual([{ finding, snoozedUntilMs: 5000 }]);
+  const atExpiry = projectUsageCoachFindings([finding], mounted, 5000);
+  expect(atExpiry.visible.map(row => row.evidenceKey)).toEqual([evidenceKey]);
+  expect(atExpiry.suppressed).toEqual([]);
   const dismissed = { ...finding, state: { ...finding.state, dismissed: true, snoozedUntilMs: null } };
-  expect(projectUsageCoachFindings([dismissed], mounted, 10000).visible).toEqual([]);
+  const afterDismissal = projectUsageCoachFindings([dismissed], mounted, 10000);
+  expect(afterDismissal.visible).toEqual([]);
+  expect(afterDismissal.suppressed).toEqual([{ finding: dismissed, snoozedUntilMs: null }]);
   const restored = { ...dismissed, state: { ...dismissed.state, dismissed: false } };
   expect(projectUsageCoachFindings([restored], mounted, 10001).visible.map(row => row.evidenceKey)).toEqual([evidenceKey]);
 });

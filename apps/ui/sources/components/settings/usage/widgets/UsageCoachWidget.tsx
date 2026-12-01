@@ -58,7 +58,7 @@ import {
   type UsageCoachController,
   type UsageCoachSnapshot,
 } from './usageCoachController';
-import { projectUsageCoachFindings, projectUsageCoachTrend, readUsageCoachFailureMessage, readUsageCoachState, USAGE_COACH_COVERAGE_SOURCES } from './usageCoachPresentation';
+import { projectUsageCoachFindings, projectUsageCoachTrend, readUsageCoachFailureMessage, readUsageCoachState, restoreUsageCoachFinding, USAGE_COACH_COVERAGE_SOURCES } from './usageCoachPresentation';
 import { isUsageCoachGlance } from './usageWidgetBatch';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useUsageDisclosureCommand } from './usageMountedControls';
@@ -429,27 +429,26 @@ export function UsageCoachWidget(props: UsageBodyProps) {
           {t('usage.board.coach.moreFindings', { count: visible.length - shown.length })}</Text> : null}
         {!glance && suppressed.length ? <UsagePlanDisclosure testID={`${props.testID}.hidden`}
           title={t('usage.board.coach.hiddenFindings', { count: suppressed.length })}>
-          {suppressed.map(finding => <View key={finding.evidenceKey} style={styles.hiddenRow}>
-            <Icon name={DETECTOR_GLYPHS[finding.detectorId]} size={ICON_SIZE.sm} color={theme.colors.text.tertiary} />
-            <View style={styles.hiddenText}>
-              <Text style={styles.checkName} numberOfLines={2}>{t(`usage.board.coach.summary_${finding.summaryCode}`)}</Text>
-              <Text style={styles.quiet}>{finding.state.snoozedUntilMs !== null && finding.state.snoozedUntilMs > nowMs
-                ? t('usage.board.coach.hiddenSnoozed', { time: formatAsOfTime(finding.state.snoozedUntilMs) })
-                : t('usage.board.coach.hiddenDismissed')}</Text>
-            </View>
-            <RoundButton size="small" display="secondary" testID={`${props.testID}.hidden.${finding.detectorId}.restore`}
-              title={t('common.restore')} disabled={!controller || snapshot.retired || snapshot.pending.some(row => row.evidenceKey === finding.evidenceKey)}
-              action={async () => {
-                if (!controller) return;
-                if (finding.state.snoozedUntilMs !== null && finding.state.snoozedUntilMs > nowMs) {
-                  await controller.snooze(props.query, finding.evidenceKey, null);
-                } else {
-                  await controller.dismiss(props.query, finding.evidenceKey, false);
-                }
-              }} />
-            {snapshot.error?.evidenceKey === finding.evidenceKey ? <CoachNotice kind="error" message={t('usage.board.coach.actionFailed')} /> : null}
-            {snapshot.approval?.evidenceKey === finding.evidenceKey ? <CoachNotice kind="pending" message={t('usage.board.coach.approvalPending')} /> : null}
-          </View>)}
+          {suppressed.map(hidden => {
+            const { finding, snoozedUntilMs } = hidden;
+            return <View key={finding.evidenceKey} style={styles.hiddenRow}>
+              <Icon name={DETECTOR_GLYPHS[finding.detectorId]} size={ICON_SIZE.sm} color={theme.colors.text.tertiary} />
+              <View style={styles.hiddenText}>
+                <Text style={styles.checkName} numberOfLines={2}>{t(`usage.board.coach.summary_${finding.summaryCode}`)}</Text>
+                <Text style={styles.quiet}>{snoozedUntilMs !== null
+                  ? t('usage.board.coach.hiddenSnoozed', { time: formatAsOfTime(snoozedUntilMs) })
+                  : t('usage.board.coach.hiddenDismissed')}</Text>
+              </View>
+              <RoundButton size="small" display="secondary" testID={`${props.testID}.hidden.${finding.detectorId}.restore`}
+                title={t('common.restore')} disabled={!controller || snapshot.retired || snapshot.pending.some(row => row.evidenceKey === finding.evidenceKey)}
+                action={async () => {
+                  if (!controller) return;
+                  await restoreUsageCoachFinding(controller, props.query, hidden);
+                }} />
+              {snapshot.error?.evidenceKey === finding.evidenceKey ? <CoachNotice kind="error" message={t('usage.board.coach.actionFailed')} /> : null}
+              {snapshot.approval?.evidenceKey === finding.evidenceKey ? <CoachNotice kind="pending" message={t('usage.board.coach.approvalPending')} /> : null}
+            </View>;
+          })}
         </UsagePlanDisclosure> : null}
         {!glance && insufficient.length + clear.length > 0 ? (
           <UsageCoachChecks

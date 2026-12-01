@@ -27,6 +27,43 @@ describe('Coach suppression Account KV owner', () => {
         expect((await owner().read()).suppressions).toEqual([]);
     });
 
+    it('writes and publishes only when the requested disposition changes', async () => {
+        const initial = { v: 1, suppressions: [
+            { kind: 'dismissed', evidenceKey: 'dismissed' },
+            { kind: 'snoozed', evidenceKey: 'snoozed', untilMs: 123 },
+        ] };
+        let value: unknown = initial;
+        let writes = 0;
+        const published: unknown[] = [];
+        const owner = createUsageCoachSuppressionPort({
+            transport: {
+                read: async () => ({ value, version: writes }),
+                compareAndSet: async (next, version) => {
+                    expect(version).toBe(writes);
+                    value = next;
+                    return { success: true, version: ++writes };
+                },
+            },
+            onEdited: state => published.push(state),
+        });
+
+        await owner.edit({ evidenceKey: 'dismissed', dismissed: true });
+        await owner.edit({ evidenceKey: 'snoozed', untilMs: 123 });
+        await owner.edit({ evidenceKey: 'absent', dismissed: false });
+        await owner.edit({ evidenceKey: 'absent', untilMs: null });
+        expect.soft(writes).toBe(0);
+        expect.soft(published).toEqual([]);
+        expect.soft(await owner.read()).toEqual(initial);
+
+        await owner.edit({ evidenceKey: 'snoozed', untilMs: 456 });
+        const changed = { ...initial, suppressions: [
+            initial.suppressions[0], { kind: 'snoozed', evidenceKey: 'snoozed', untilMs: 456 },
+        ] };
+        expect(writes).toBe(1);
+        expect(await owner.read()).toEqual(changed);
+        expect(published).toEqual([changed]);
+    });
+
     it('exposes CAS conflicts', async () => {
         const value = { v: 1, suppressions: [{ kind: 'dismissed', evidenceKey: 'winner' }] };
         const owner = createUsageCoachSuppressionPort({

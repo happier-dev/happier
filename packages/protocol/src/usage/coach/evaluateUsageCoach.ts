@@ -14,7 +14,7 @@ import { summarizeUsageExecutionSources } from '../usageSourceSummary.js';
 import { resolveUsageMeasuredTokens } from '../usageAggregation.js';
 import { hasMeasuredUsageTokenCategories, type MeasuredUsageTokenCategories } from '../usageTokenCategories.js';
 import { UsageCoachPreferencesV1Schema, type UsageCoachPreferencesV1 } from '../../account/settings/usageCoachPreferencesV1.js';
-import { USAGE_COACH_DETECTOR_IDS, USAGE_COACH_REQUIRED_EVIDENCE, type UsageCoachCapability, type UsageCoachEvaluation,
+import { readEffectiveUsageCoachSnooze, USAGE_COACH_DETECTOR_IDS, USAGE_COACH_REQUIRED_EVIDENCE, type UsageCoachCapability, type UsageCoachEvaluation,
     type UsageCoachEvaluationInput, type UsageCoachConceptEvaluation, type UsageCoachDetectorId, type UsageCoachFinding,
     type UsageCoachAdmittedRemedy, type UsageCoachNativeCacheFact } from './coachFinding.js';
 
@@ -92,7 +92,7 @@ export function applyUsageCoachPreferences(evaluation: UsageCoachEvaluation, pre
         if (row.status !== 'finding') return row;
         const suppression = suppressions.get(row.finding.evidenceKey);
         const dismissed = suppression?.kind === 'dismissed';
-        const snoozedUntilMs = suppression?.kind === 'snoozed' && suppression.untilMs > nowMs ? suppression.untilMs : null;
+        const snoozedUntilMs = readEffectiveUsageCoachSnooze(suppression?.kind === 'snoozed' ? suppression.untilMs : null, nowMs);
         if (row.finding.state.dismissed === dismissed && row.finding.state.snoozedUntilMs === snoozedUntilMs) return row;
         return { ...row, finding: { ...row.finding, state: { ...row.finding.state,
             dismissed, snoozedUntilMs,

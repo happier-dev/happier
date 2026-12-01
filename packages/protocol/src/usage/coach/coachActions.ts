@@ -5,6 +5,7 @@ import { SettingsDeclarationMutationReversalV1Schema, SettingsDeclarationValueV1
 import { SessionModelMutationReversalV1Schema } from '../../sessions/control/modelTransitionV1.js';
 import { McpRulesSetItemResultV1Schema } from '../../actions/specs/capabilityRules.js';
 import { UsageCoachRemedySchema } from './coachRemedy.js';
+import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 
 const evidenceKey = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 /** Evidence-scoped interaction state owned by the Coach KV record. */
@@ -58,10 +59,15 @@ export function createUsageCoachSuppressionPort(input: Readonly<{
         },
         async edit(request) {
             const row = await read();
-            const suppressions = row.state.suppressions.filter(item => item.evidenceKey !== request.evidenceKey);
-            if ('dismissed' in request && request.dismissed) suppressions.push({ kind: 'dismissed', evidenceKey: request.evidenceKey });
-            if ('untilMs' in request && request.untilMs !== null)
-                suppressions.push({ kind: 'snoozed', evidenceKey: request.evidenceKey, untilMs: request.untilMs });
+            const { evidenceKey } = request;
+            const disposition: UsageCoachSuppressionStateV1['suppressions'][number] | undefined = 'dismissed' in request
+                ? request.dismissed ? { kind: 'dismissed', evidenceKey } : undefined
+                : request.untilMs === null ? undefined : { kind: 'snoozed', evidenceKey, untilMs: request.untilMs };
+            const existing = row.state.suppressions.filter(item => item.evidenceKey === evidenceKey);
+            if (existing.length <= 1 && sameStrictJsonValue(existing[0], disposition)) return;
+
+            const suppressions = row.state.suppressions.filter(item => item.evidenceKey !== evidenceKey);
+            if (disposition) suppressions.push(disposition);
             const state: UsageCoachSuppressionStateV1 = { v: 1, suppressions };
             await write(state, row.version);
             input.onEdited?.(state);

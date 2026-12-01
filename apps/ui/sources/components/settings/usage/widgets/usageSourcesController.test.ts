@@ -356,6 +356,14 @@ describe('Usage Sources consent controller', () => {
         controller.dispose();
     });
 
+    it('refuses malformed Machine data before updating mounted Sources', async () => {
+        const { controller } = harness(async () => ({ sources: [{ ...source, pendingCount: 'not a count' }] }));
+        try {
+            expect(await controller.discover()).toMatchObject({ ok: false, errorCode: 'usage_source_response_invalid' });
+            expect(controller.getSnapshot()).toMatchObject({ loaded: false, sources: [] });
+        } finally { controller.dispose(); }
+    });
+
     it.each(['serverId', 'machineId', 'sourceId'] as const)('rejects a foreign %s source response', async field => {
         let foreign = false;
         const { controller } = harness(async () => ({ sources: [foreign ? { ...source, [field]: 'other' } : source] }));
@@ -381,16 +389,28 @@ describe('Usage Sources consent controller', () => {
         const held = createDeferred<unknown>();
         const entered = createDeferred<void>();
         const replacement: UsageSourceV1 = { ...source, sourceId: 'replacement', root: { kind: 'override', path: '/new/root' } };
-        const { controller } = harness(async request => {
+        const { controller: unused, executor, lifetime } = harness(async request => {
             if (request.actionId === 'usage.sources.get') { entered.resolve(); return held.promise; }
             if (request.actionId === 'usage.sources.root.set') return { source: replacement };
             return { sources: [source] };
+        });
+        unused.dispose();
+        let admittedRootChange: unknown;
+        const controller = createUsageSourcesController({
+            machineId: 'machine', lifetime,
+            executor: { execute: async (id, input, context) => {
+                const result = await executor.execute(id, input, context);
+                if (id === 'usage.sources.root.set' && result.ok) admittedRootChange = result.result;
+                return result;
+            } },
         });
         await controller.discover();
         expect(controller.getSnapshot().sources).toEqual([source]);
         const oldRead = controller.refresh('source');
         await entered.promise;
-        await controller.setRoot('source', '/new/root');
+        const changed = await controller.setRoot('source', '/new/root');
+        expect(changed).toMatchObject({ ok: true, result: { source: replacement } });
+        if (changed.ok) expect.soft(changed.result).toBe(admittedRootChange);
         expect(controller.getSnapshot()).toMatchObject({ sources: [replacement], pending: [] });
         held.resolve({ sources: [source] });
         await oldRead;

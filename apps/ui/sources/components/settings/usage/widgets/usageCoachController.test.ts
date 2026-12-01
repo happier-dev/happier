@@ -13,7 +13,7 @@ import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolve
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createUsageCoachController } from './usageCoachController';
-import { projectUsageCoachFindings } from './usageCoachPresentation';
+import { projectUsageCoachFindings, restoreUsageCoachFinding } from './usageCoachPresentation';
 import { createUsageCoachSuppressionPort, UsageCoachSuppressionStateV1Schema } from '@happier-dev/protocol/usage/coach/coachActions';
 
 const ANCHOR = 'usage.exampleCoachSetting';
@@ -194,15 +194,20 @@ function harness(options: Readonly<{ approve?: boolean; agentDigestDisabled?: bo
 }
 
 describe('Usage Coach widget controller', () => {
-  it('shows refreshed canonical findings after snooze expiry or an external restore in the same mount', async () => {
+  it('shows expiry and restores the exact projected snooze through the Coach Action', async () => {
     const { controller, store } = harness();
     const untilMs = Date.now() + 60_000;
     const rows = (nowMs: number) => projectUsageCoachFindings(applyUsageCoachPreferences(evaluation,
       UsageCoachSuppressionStateV1Schema.parse(store.get(COACH_STATE)), nowMs).findings, controller.getSnapshot(), nowMs);
     try {
       expect((await controller.snooze(query, finding.evidenceKey, untilMs)).ok).toBe(true);
-      expect(rows(untilMs - 1).visible).toEqual([]);
+      const beforeExpiry = rows(untilMs - 1);
+      expect(beforeExpiry.visible).toEqual([]);
       expect(rows(untilMs).visible.map(row => row.evidenceKey)).toEqual([finding.evidenceKey]);
+      expect(rows(untilMs).suppressed).toEqual([]);
+      expect(await restoreUsageCoachFinding(controller, query, beforeExpiry.suppressed[0]!))
+        .toMatchObject({ ok: true, result: { kind: 'preference_updated', untilMs: null } });
+      expect(rows(untilMs - 1).visible.map(row => row.evidenceKey)).toEqual([finding.evidenceKey]);
       await controller.snooze(query, finding.evidenceKey, untilMs + 4000);
       store.set(COACH_STATE, { v: 1, suppressions: [] });
       expect(rows(untilMs + 1).visible.map(row => row.evidenceKey)).toEqual([finding.evidenceKey]);

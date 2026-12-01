@@ -152,19 +152,14 @@ export type UsageSourceActionOutputById = { readonly [K in UsageSourceActionId]:
 export function parseUsageSourceActionResult(actionId: UsageSourceActionId,
   target: Readonly<{ serverId: string; machineId: string; sourceId?: string }>,
   raw: unknown,
-  delivery: 'machine' | 'action' = 'machine',
 ): UsageSourceActionOutputById[UsageSourceActionId] | null {
-  // Machine inventory is always complete. Only the Action delivery owner may
-  // replace it with a summary after target identity has been validated here.
-  const schemas = delivery === 'machine' ? nativeSourceOutputSchemas : USAGE_SOURCE_ACTION_OUTPUT_SCHEMAS;
-  const parsed = schemas[actionId].safeParse(raw);
+  const parsed = nativeSourceOutputSchemas[actionId].safeParse(raw);
   if (!parsed.success) return null;
   const result = parsed.data;
   const sources = 'sources' in result ? result.sources : 'source' in result ? [result.source] : [];
   const wrongTarget = (source: UsageSourceV1) => source.serverId !== target.serverId || source.machineId !== target.machineId
     || actionId !== USAGE_SOURCE_ROOT_SET_ACTION_ID && target.sourceId !== undefined && source.sourceId !== target.sourceId;
-  if (sources.some(wrongTarget) || ('dismissedSources' in result && Array.isArray(result.dismissedSources) && result.dismissedSources.some(wrongTarget))) return null;
-  return result;
+  return sources.some(wrongTarget) ? null : result;
 }
 
 export const USAGE_SOURCE_CONSENT_DISCLOSURE = 'Usage numbers, models, Agents and times are stored on the Happier server like Happier-session usage. Prompts, replies, file paths and file contents are never sent. Stop retains captured history. Delete history removes this source’s selected captured rows and stops collection until consent is enabled again.';

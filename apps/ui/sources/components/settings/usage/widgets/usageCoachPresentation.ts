@@ -1,7 +1,8 @@
 import { isUsageCoachUndoActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
-import type { UsageCoachFinding } from '@happier-dev/protocol/usage/coach/coachFinding';
+import { readEffectiveUsageCoachSnooze, type UsageCoachFinding } from '@happier-dev/protocol/usage/coach/coachFinding';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { UsageCoachSnapshot } from './usageCoachController';
+import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import type { UsageCoachController, UsageCoachSnapshot } from './usageCoachController';
 import { USAGE_COACH_PREFERENCES_READ_SOURCE, type UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { readUsageCoverageGaps } from './usageBodyKit';
 
@@ -25,11 +26,26 @@ export function readUsageCoachState(slice: UsageQueryResultSlice): 'reading' | '
   return reading ? 'reading' : slice.coach ? 'ready' : 'unavailable';
 }
 
+type HiddenUsageCoachFinding = Readonly<{ finding: UsageCoachFinding; snoozedUntilMs: number | null }>;
+
+export function restoreUsageCoachFinding(
+  controller: UsageCoachController, query: UsageQuery, { finding, snoozedUntilMs }: HiddenUsageCoachFinding,
+) {
+  return snoozedUntilMs !== null
+    ? controller.snooze(query, finding.evidenceKey, null)
+    : controller.dismiss(query, finding.evidenceKey, false);
+}
+
 /** Project the mounted rows from finding state and acknowledged Action receipts. */
 export function projectUsageCoachFindings(findings: readonly UsageCoachFinding[], snapshot: UsageCoachSnapshot, nowMs: number) {
-  const visible = findings.filter(finding => !finding.state.dismissed
-    && !(finding.state.snoozedUntilMs !== null && finding.state.snoozedUntilMs > nowMs));
-  return { visible, suppressed: findings.filter(finding => !visible.includes(finding)),
+  const visible: UsageCoachFinding[] = [];
+  const suppressed: HiddenUsageCoachFinding[] = [];
+  for (const finding of findings) {
+    const snoozedUntilMs = readEffectiveUsageCoachSnooze(finding.state.snoozedUntilMs, nowMs);
+    if (finding.state.dismissed || snoozedUntilMs !== null) suppressed.push({ finding, snoozedUntilMs });
+    else visible.push(finding);
+  }
+  return { visible, suppressed,
     appliedOnly: snapshot.applied.filter(entry => !visible.some(finding => finding.evidenceKey === entry.evidenceKey)) };
 }
 

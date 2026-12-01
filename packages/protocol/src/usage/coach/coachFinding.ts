@@ -76,6 +76,11 @@ export const UsageCoachModelComparisonDetailSchema = lazyZodSchema(() => z.stric
     candidateResponseSource: z.optional(UsageRequestAttributionSchema.shape.source),
 }).check(z.refine(value => value.modelId !== value.candidateModelId && value.modelTurnId !== value.candidateTurnId
     && value.modelCost > value.candidateCost)));
+/** The snooze ceases to suppress the finding at its deadline. */
+export function readEffectiveUsageCoachSnooze(untilMs: number | null, nowMs: number): number | null {
+    return untilMs !== null && untilMs > nowMs ? untilMs : null;
+}
+
 export const UsageCoachFindingStateSchema = lazyZodSchema(() => z.strictObject({
     dismissed: z.boolean(), snoozedUntilMs: z.nullable(Time),
     applied: z.nullable(z.strictObject({ asOfMs: Time, remedy: UsageCoachRemedySchema })),
