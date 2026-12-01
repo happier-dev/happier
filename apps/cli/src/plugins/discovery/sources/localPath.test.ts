@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createMcpServerActionExecuteV1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
 import { projectMcpPluginItemMetadataV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 
 import { resolveLocalPathPluginSource } from './localPath';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
@@ -132,7 +133,11 @@ describe('resolveLocalPathPluginSource', () => {
       expect(result.manifest.entrypoints).toBeUndefined();
       const servers = result.manifest.contributes?.mcp?.servers ?? [];
       expect(servers.map(server => server.id)).toEqual(['review', 'docs']);
-      const remote = servers.map(server => projectMcpPluginItemMetadataV1({ pluginId: result.manifest.id, pluginName: result.manifest.displayName, server }).remote);
+      const remote = servers.map(server => projectMcpPluginItemMetadataV1({
+        pluginId: result.manifest.id,
+        pluginName: resolvePluginLocalizedStringV2Text(result.manifest.displayName),
+        server,
+      }).remote);
       expect(remote).toEqual([{ url: endpoint, auth: oauth }, undefined]);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
@@ -151,7 +156,9 @@ describe('resolveLocalPathPluginSource', () => {
       expect(result.ok).toBe(true);
       if (!result.ok) return;
       const metadata = (result.manifest.contributes?.mcp?.servers ?? []).map(server => projectMcpPluginItemMetadataV1({
-        pluginId: result.manifest.id, pluginName: result.manifest.displayName, server,
+        pluginId: result.manifest.id,
+        pluginName: resolvePluginLocalizedStringV2Text(result.manifest.displayName),
+        server,
       }));
       const [protectedServer, anonymousServer] = metadata;
       expect(metadata.map(({ remote }) => remote)).toEqual([{ url: protectedUrl, auth: { kind: 'oauth' } }, undefined]);

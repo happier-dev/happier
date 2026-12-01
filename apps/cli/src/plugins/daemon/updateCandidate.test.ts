@@ -64,7 +64,11 @@ it('reads an archive manifest without invoking its package scripts or preparing 
     { name: 'package/package.json', body: JSON.stringify({ name: '@acme/example', version: '1.3.0', keywords: ['happier-plugin'], files: ['.happier-plugin'], happier: { manifest: '.happier-plugin/plugin.json' }, scripts: { preinstall: 'exit 1' } }) },
     { name: 'package/.happier-plugin/plugin.json', body: JSON.stringify({ schemaVersion: 2, id: 'acme.example', version: '1.3.0', displayName: 'Example', engines: { happier: '>=0.0.0' }, runtime: { apiVersion: 1 }, contributes: {} }) },
   ]));
-  const installed = record('acme.example', { kind: 'archive', source: { kind: 'localFile', canonicalPath: archivePath } });
+  const installed = record('acme.example', {
+    kind: 'archive',
+    source: { kind: 'localFile', canonicalPath: archivePath },
+    integrity: `sha512-${Buffer.alloc(64).toString('base64')}`,
+  });
   expect(await readInstalledPluginUpdateCandidate({ pluginId: 'acme.example', installed, happyHomeDir })).toEqual({ pluginId: 'acme.example', installedVersion: '1.0.0', state: 'resolved', candidateVersion: '1.3.0' });
   expect(await readdir(happyHomeDir)).toEqual(['source.tgz']);
 });

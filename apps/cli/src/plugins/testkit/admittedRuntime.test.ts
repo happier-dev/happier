@@ -5,6 +5,7 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import * as contributionResolution from '@/plugins/projection/registry/resolvePluginContributions';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
+import { createDeferred } from '@/testkit/async/deferred';
 import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture, retireAdmittedPluginRuntimeRegistry } from './admittedRuntime';
 import { createPluginManifestV2Fixture } from './manifestV2Fixture';
 import { definePlugin, type PluginDaemonDatabaseDefinition } from '@happier-dev/plugin-sdk';
@@ -27,7 +28,7 @@ async function resolveIsolatedContributes(happyHomeDir: string) {
 
 describe('admitted runtime fixture controller lifetime', () => {
     it('prepares authored daemon databases and preserves records across background service replacement', async () => {
-        const starts = [0, 1].map(() => Promise.withResolvers<readonly Readonly<Record<string, unknown>>[]>());
+        const starts = [0, 1].map(() => createDeferred<readonly Readonly<Record<string, unknown>>[]>());
         let activation = 0;
         // The real background owner reports startup failures asynchronously.
         for (const started of starts) void started.promise.catch(() => undefined);
@@ -62,7 +63,7 @@ describe('admitted runtime fixture controller lifetime', () => {
         try {
             fixture = await createAuthoredAdmittedPluginRuntimeFixture({
                 plugins: [{ manifest: plugin.manifest, files: { 'daemon.mjs': 'export function activate() {}' },
-                    instantiateCommittedModule: () => plugin }],
+                    instantiateCommittedModule: (module) => ({ ...module, ...plugin }) }],
                 resolveContributes: resolveIsolatedContributes,
                 runtimeOptions: { daemonDatabaseLimits: DEFAULT_PLUGIN_DAEMON_DATABASE_LIMITS_POLICY },
             });

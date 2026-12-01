@@ -231,7 +231,7 @@ describe('Plugin Settings administration daemon transport', () => {
     const reason = new Error('Identity observation withdrawn');
     const failures: unknown[] = [];
     let release!: (response: Response) => void;
-    let transportSignal: AbortSignal | undefined;
+    let transportSignal: NonNullable<RequestInit['signal']> | undefined;
     const fetch = vi.fn((_url: unknown, options: RequestInit) => new Promise<Response>((resolve) => {
       release = resolve;
       transportSignal = options.signal ?? undefined;

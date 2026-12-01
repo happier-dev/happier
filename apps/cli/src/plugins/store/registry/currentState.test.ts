@@ -332,7 +332,7 @@ describe('PluginRegistryStateStore', () => {
           resources: [],
         },
       }),
-    };
+    } satisfies NonNullable<TestPluginRegistryInstallationInput['availability']>;
 
     await expect(installPreparedCandidate(store, {
       pluginId,

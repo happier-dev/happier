@@ -5,7 +5,6 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { digestBuildInputRecordManifest, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD } from '@happier-dev/cli-common/packageBuildOutputTargets';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { PluginProjectedResourceV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { buildResourcesById } from '@/plugins/projection/registry/projection/v2';
@@ -63,8 +62,13 @@ it('projects the adopted compiled Resource declaration instead of borrowing it f
         const registry = createResolvedContributionRegistry({ pluginDeclarations: [{ pluginId, pluginRootPath: root, manifestPath: '',
             daemonEntryPath: null, devDaemonEntryPath: null, sourceSpec: { kind: 'bundled', locator: '@acme/relay', trustPolicy: 'local_trusted', installPolicy: 'link' },
             manifest: normalizePluginManifestV2(source), ...(compiledAccountResourceIds ? { compiledAccountResourceIds } : {}),
-        }], resources: [{ pluginId, pluginVersion: '1.0.0', identity: createPluginContributionIdentity({ pluginId, localId: resource.id }),
-            definition: resource, provenance: 'first_party', sourceKind: 'bundled' }] });
+        }], resources: [{
+            pluginId,
+            pluginVersion: '1.0.0',
+            definition: resource,
+            provenance: 'first_party',
+            source: { kind: 'bundled' },
+        }] });
         const projected = buildResourcesById(registry, [])[`${pluginId}/${resource.id}`];
         expect(PluginProjectedResourceV2Schema.parse(projected).accountRuntimeDeclared).toBe(compiledResources.length > 0);
     }
