@@ -816,7 +816,7 @@ export async function finalizePluginCollectionDerivedStateForPromotionInTx(input
 
 function conflictFor(input: Readonly<{
     operation: PluginCollectionMutationOperationV1;
-    existing: ExistingRow | undefined;
+    existing: Pick<ExistingRow, 'revision' | 'deletedAt'> | undefined;
     absenceEpoch: number;
 }>): Readonly<{ rowId: string; revision: number | null; deleted: boolean }> | null {
     const existing = input.existing;
@@ -1715,7 +1715,18 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
 }>): Promise<PluginCollectionMutationInTxResult> {
     const resolved = input.resolved;
     const operations = input.request.operations;
-    const rowIds = operations.map((operation) => operation.rowId);
+    const rowIds: string[] = [];
+    const siblingRowsByCollection = new Map<string, string[]>();
+    for (const operation of operations) {
+        if (operation.kind === 'assert' && operation.collectionId !== undefined
+            && operation.collectionId !== resolved.contract.collectionId) {
+            const rowIds = siblingRowsByCollection.get(operation.collectionId);
+            if (rowIds === undefined) siblingRowsByCollection.set(operation.collectionId, [operation.rowId]);
+            else rowIds.push(operation.rowId);
+        } else {
+            rowIds.push(operation.rowId);
+        }
+    }
     const existingRows = await input.tx.pluginCollectionRow.findMany({
         where: {
             accountId: input.accountId,
@@ -1726,6 +1737,20 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
         select: { id: true, rowId: true, revision: true, deletedAt: true, contentEnvelope: true },
     });
     const existingByRowId = new Map(existingRows.map((row) => [row.rowId, row]));
+    // Sibling assertions use the same Account mutation fence as the write.
+    // Read only their revision metadata in one set lookup under that fence.
+    const siblingRows = siblingRowsByCollection.size === 0 ? [] : await input.tx.pluginCollectionRow.findMany({
+        where: {
+            accountId: input.accountId,
+            pluginId: resolved.contract.pluginId,
+            OR: Array.from(siblingRowsByCollection, ([collectionId, rowIds]) => ({
+                collectionId,
+                rowId: { in: rowIds },
+            })),
+        },
+        select: { collectionId: true, rowId: true, revision: true, deletedAt: true },
+    });
+    const siblingByRow = new Map(siblingRows.map(row => [JSON.stringify([row.collectionId, row.rowId]), row]));
     const absenceEpoch = await input.tx.pluginCollectionAbsenceEpoch.findUnique({
         where: { accountId_pluginId_collectionId: {
             accountId: input.accountId,
@@ -1736,11 +1761,18 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
     });
     const currentAbsenceEpoch = absenceEpoch?.epoch ?? 0;
     const conflicts = operations
-        .map((operation) => conflictFor({
-            operation,
-            existing: existingByRowId.get(operation.rowId),
-            absenceEpoch: currentAbsenceEpoch,
-        }))
+        .map((operation) => {
+            const collectionId = operation.kind === 'assert' ? operation.collectionId : undefined;
+            const sibling = collectionId !== undefined && collectionId !== resolved.contract.collectionId;
+            const conflict = conflictFor({
+                operation,
+                existing: sibling
+                    ? siblingByRow.get(JSON.stringify([collectionId, operation.rowId]))
+                    : existingByRowId.get(operation.rowId),
+                absenceEpoch: currentAbsenceEpoch,
+            });
+            return conflict !== null && sibling ? { ...conflict, collectionId } : conflict;
+        })
         .filter((conflict): conflict is NonNullable<typeof conflict> => conflict !== null);
     if (conflicts.length > 0) {
         const result = { status: "conflict" as const, conflicts };

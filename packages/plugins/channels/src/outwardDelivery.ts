@@ -240,6 +240,7 @@ export interface ConversationOutwardDeliveryStore {
     custodyId: string;
     expectedRevision: number;
     custody: ConversationDeliveryCustody;
+    connectionRevision?: number;
   }>): Promise<
     | Readonly<{ kind: 'updated'; record: ConversationOutwardDeliveryRecord }>
     | Readonly<{ kind: 'conflict' }>
@@ -379,7 +380,7 @@ export type ChannelStateCollection = Pick<
 >;
 type ChannelDeliveriesCollection = Pick<
   PluginAccountCollectionForDefinition<ConversationCollectionsModule['CHANNEL_DELIVERIES_COLLECTION']>,
-  'forget' | 'get' | 'put' | 'query'
+  'batch' | 'forget' | 'get' | 'put' | 'query'
 >;
 
 /**
@@ -1522,9 +1523,26 @@ export function createConversationOutwardDeliveryCollectionStore(
           : now(),
       });
       try {
-        const row = await input.deliveriesCollection.put(value as never, {
-          expectedRevision: cas.expectedRevision,
-        });
+        let row: StoredCollectionRow;
+        if (cas.connectionRevision === undefined) {
+          row = await input.deliveriesCollection.put(value as never, {
+            expectedRevision: cas.expectedRevision,
+          });
+        } else {
+          const result = await input.deliveriesCollection.batch([
+            {
+              kind: 'assert',
+              collectionId: collections.CHANNEL_STATE_COLLECTION.id,
+              rowId: obligation.connectionId,
+              expectedRevision: cas.connectionRevision,
+            },
+            { kind: 'put', value: value as never, expectedRevision: cas.expectedRevision },
+          ]);
+          if (result.status === 'conflict') return { kind: 'conflict' };
+          const saved = result.results.find(entry => entry.rowId === cas.custodyId && !entry.deleted);
+          if (saved === undefined) return { kind: 'invalid', reason: 'invalidRow' };
+          row = { rowId: saved.rowId, revision: saved.revision, value };
+        }
         const record = readConversationOutwardDeliveryRecord({
           collections,
           row: row as unknown as StoredCollectionRow,
@@ -1706,6 +1724,7 @@ async function settleConversationOutwardDeliveriesForDeletion(input: Readonly<{
   stateCollection: ChannelStateCollection;
   deliveriesCollection: ChannelDeliveriesCollection;
   connectionId: string;
+  connectionRevision: number;
   bindingId?: string;
   signal: AbortSignal;
   now: () => number;
@@ -1805,6 +1824,7 @@ async function settleConversationOutwardDeliveriesForDeletion(input: Readonly<{
         custodyId: record.custodyId,
         expectedRevision: record.revision,
         custody: settled.custody,
+        connectionRevision: input.connectionRevision,
       });
       if (persisted.kind !== 'updated') return { kind: 'pending' };
     }
@@ -1824,6 +1844,7 @@ export async function settleConversationOutwardDeliveriesForConnectionDeletion(i
   stateCollection: ChannelStateCollection;
   deliveriesCollection: ChannelDeliveriesCollection;
   connectionId: string;
+  connectionRevision: number;
   signal: AbortSignal;
   now: () => number;
 }>): Promise<ConversationOutwardDeliveryConnectionDeletionSettlement> {
@@ -1850,6 +1871,7 @@ export async function settleConversationOutwardDeliveriesForBindingDeletion(inpu
   deliveriesCollection: ChannelDeliveriesCollection;
   connectionId: string;
   bindingId: string;
+  connectionRevision: number;
   signal: AbortSignal;
   now: () => number;
 }>): Promise<ConversationOutwardDeliveryBindingDeletionSettlement> {

@@ -11436,6 +11436,13 @@ schema. No predecessor data or published SDK epoch changes.
 
 ## SDK protocol evolution
 
+In 0.3 development, an Account Collection batch assertion can name a sibling
+`collectionId` within the same Account and plugin. Home checks that live row's
+exact revision in the same transaction as the write. A sibling conflict carries
+its `collectionId`. Assertions without the field still address the Collection
+being written. Use matching daemon and Home builds for Channels deletion
+settlement on this cut.
+
 Unreleased 0.3 E2EE quota routes carry an opaque Home admission witness in the
 closed provider broker V4 grant. Use matching Home and daemon builds on this
 cut. The broker calls Home for each read and receives the admitted source

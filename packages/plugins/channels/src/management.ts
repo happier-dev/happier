@@ -3317,6 +3317,7 @@ async function finalizeConversationConnectionDelete(input: Readonly<{
     stateCollection: collection,
     deliveriesCollection: requireChannelsAccountStorage(input.context).collection(CHANNEL_DELIVERIES_COLLECTION),
     connectionId: input.connectionId,
+    connectionRevision: connectionRow.revision,
     signal: input.context.signal,
     now: Date.now,
   });
@@ -3470,6 +3471,7 @@ async function finalizeConversationBindingDelete(input: Readonly<{
     deliveriesCollection: requireChannelsAccountStorage(input.context).collection(CHANNEL_DELIVERIES_COLLECTION),
     connectionId: current.binding.connectionId,
     bindingId: input.bindingId,
+    connectionRevision: connectionRow.revision,
     signal: input.context.signal,
     now: Date.now,
   });
