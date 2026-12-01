@@ -259,6 +259,8 @@ export type PluginEventAutomationSetupSeed = PluginUiOpenAutomationEventRequestV
     heading?: SetupSurfaceHeading;
     /** Host-provided service when setup chooses from the requesting Account's connections. */
     requesterConnectedAccountService?: ConnectedAccountRef['service'];
+    /** Host-constrained observation transports when the host manages delivery (e.g. Deploy on push). */
+    allowedObservationTransports?: readonly PluginEventAutomationObservationDraft['kind'][];
 }>;
 
 export async function configurePluginEventAutomationSetup(params: Readonly<{

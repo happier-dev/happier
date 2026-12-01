@@ -512,6 +512,120 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         expect(writes).toEqual(["POST", "POST", "PATCH add", "PATCH remove", "DELETE"]);
     });
 
+    it("refuses to report webhook for un-registered manual durablePush endpoints and reports pendingVerification for unconfirmed managed endpoints", async () => {
+        const accountId = await seedAccount();
+        const repositoryId = ROUTING_SOURCE_INSTANCE_ID.split(":").at(-1)!;
+        const eventRef = { pluginId: MANIFEST.pluginId, localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 };
+        const forward: ForwardManagedPluginWebhookOperation = async () => {
+            throw new Error("forward should not be called for existing durablePush triggers");
+        };
+
+        // 1. Manual un-registered durablePush endpoint (non-managed key, no provider hook id)
+        const manualEndpoint = await ensureGithubEndpoint(accountId, "manual-github-webhook-endpoint");
+        const manualAutomationId = "manual-durable-push";
+        const manualTriggerId = AutomationTriggerIdSchema.parse("manual-durable-push-trigger");
+        await db.automation.create({
+            data: {
+                id: manualAutomationId,
+                accountId,
+                name: "Manual push",
+                enabled: true,
+                templateCiphertext: "{}",
+                triggers: {
+                    create: {
+                        id: manualTriggerId,
+                        kind: "pluginEvent",
+                        enabled: true,
+                        revision: 0,
+                        eventPluginId: eventRef.pluginId,
+                        eventLocalId: eventRef.localId,
+                        sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(randomUUID()),
+                        sourceContractVersion: 1,
+                        observationTransport: "durablePush",
+                        webhookEndpointId: manualEndpoint.webhookEndpointId,
+                        observationStartsAt: new Date(),
+                        definitionEnvelope: "{}",
+                    },
+                },
+            },
+        });
+        await expect(registerManagedPluginWebhookForEndpoint({
+            accountId,
+            automationId: manualAutomationId,
+            triggerId: manualTriggerId,
+            triggerRevision: 0,
+            repositoryId,
+            publicBaseUrl: PUBLIC_SERVER_URL,
+            forward,
+        })).resolves.toEqual({ kind: "polling", code: "endpoint_unavailable" });
+
+        // Clean up the manual endpoint so we can register a managed endpoint for the same sourceInstanceId
+        await db.automationTrigger.delete({ where: { id: manualTriggerId } });
+        await db.pluginWebhookEndpoint.delete({ where: { id: manualEndpoint.webhookEndpointId } });
+
+        // 2. Managed endpoint with providerRepositoryHookId but providerConfirmedAt === null
+        const managedEndpoint = await ensureGithubEndpoint(accountId, "managed-endpoint-fixture");
+        await db.pluginWebhookEndpoint.update({
+            where: { id: managedEndpoint.webhookEndpointId },
+            data: {
+                ensureIdempotencyKey: `managed-github-repository:${repositoryId}`,
+                providerRepositoryHookId: "hook-999",
+                providerConfirmedAt: null,
+            },
+        });
+        const pendingAutomationId = "pending-managed-push";
+        const pendingTriggerId = AutomationTriggerIdSchema.parse("pending-managed-push-trigger");
+        await db.automation.create({
+            data: {
+                id: pendingAutomationId,
+                accountId,
+                name: "Pending managed push",
+                enabled: true,
+                templateCiphertext: "{}",
+                triggers: {
+                    create: {
+                        id: pendingTriggerId,
+                        kind: "pluginEvent",
+                        enabled: true,
+                        revision: 0,
+                        eventPluginId: eventRef.pluginId,
+                        eventLocalId: eventRef.localId,
+                        sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(randomUUID()),
+                        sourceContractVersion: 1,
+                        observationTransport: "durablePush",
+                        webhookEndpointId: managedEndpoint.webhookEndpointId,
+                        observationStartsAt: new Date(),
+                        definitionEnvelope: "{}",
+                    },
+                },
+            },
+        });
+        await expect(registerManagedPluginWebhookForEndpoint({
+            accountId,
+            automationId: pendingAutomationId,
+            triggerId: pendingTriggerId,
+            triggerRevision: 0,
+            repositoryId,
+            publicBaseUrl: PUBLIC_SERVER_URL,
+            forward,
+        })).resolves.toEqual({ kind: "pendingVerification" });
+
+        // 3. Once providerConfirmedAt is set on that active managed endpoint, it reports webhook
+        await db.pluginWebhookEndpoint.update({
+            where: { id: managedEndpoint.webhookEndpointId },
+            data: { providerConfirmedAt: new Date() },
+        });
+        await expect(registerManagedPluginWebhookForEndpoint({
+            accountId,
+            automationId: pendingAutomationId,
+            triggerId: pendingTriggerId,
+            triggerRevision: 0,
+            repositoryId,
+            publicBaseUrl: PUBLIC_SERVER_URL,
+            forward,
+        })).resolves.toEqual({ kind: "webhook" });
+    });
+
     it("keeps every readiness projection unconfirmed until a verified delivery proves the provider was configured", async () => {
         const accountId = await seedAccount();
         const keyPair = tweetnacl.sign.keyPair();

@@ -67,6 +67,7 @@ describe('Environment push setup', () => {
         eventRef: { pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId, localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 },
         setupInput,
         heading: { title: t('workflows.examples.deployOnPush.title'), description: t('projects.deployments.pushSetupDescription') },
+        allowedObservationTransports: ['checkpointedPull'],
       });
     });
 });
@@ -93,6 +94,33 @@ describe('Deploy on push consent', () => {
         expect(screen.getTextContent()).toContain(t('settingsApiTokens.grant.deployApproval.ask'));
         await screen.pressByTestIdAsync('deployment-push-approval:ask');
         expect(changeApproval).toHaveBeenCalledWith('ask');
+    });
+
+    it('does not claim direct GitHub webhook delivery for an unconfirmed durablePush draft', async () => {
+        const unconfirmedPushSource = {
+            ...managedPushSource,
+            observationTransport: { kind: 'durablePush' as const, webhookEndpointId: 'wh_ep_unconfirmed' },
+        };
+        const unconfirmed = await renderScreen(React.createElement(DeploymentPushTriggerFields, {
+            branch: 'main',
+            onBranchChange: vi.fn(),
+            approval: 'automatic',
+            onApprovalChange: vi.fn(),
+            source: unconfirmedPushSource,
+        }));
+        expect(unconfirmed.getTextContent()).not.toContain(t('projects.deployments.pushDelivery.webhook'));
+        expect(unconfirmed.getTextContent()).toContain(t('projects.deployments.pushDelivery.pending'));
+        await unconfirmed.unmount();
+
+        const confirmed = await renderScreen(React.createElement(DeploymentPushTriggerFields, {
+            branch: 'main',
+            onBranchChange: vi.fn(),
+            approval: 'automatic',
+            onApprovalChange: vi.fn(),
+            source: unconfirmedPushSource,
+            confirmedWebhookEndpointId: 'wh_ep_unconfirmed',
+        }));
+        expect(confirmed.getTextContent()).toContain(t('projects.deployments.pushDelivery.webhook'));
     });
 
     it('shows why a private Home keeps checking GitHub Events', () => {

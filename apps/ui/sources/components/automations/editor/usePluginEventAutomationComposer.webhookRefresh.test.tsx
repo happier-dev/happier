@@ -348,6 +348,62 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         expect(hook.getCurrent().filterClauses).toEqual([]);
     });
 
+    it('constrains availableObservationTransports for deploy-on-push seeds while keeping unconstrained seeds unchanged', async () => {
+        const { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 } =
+            await import('@happier-dev/protocol/automations/event-setup-result');
+        const { buildDeploymentPushEventSeed } =
+            await import('@/components/workflows/triggers/deploymentPushSetup');
+        const base = eligibleEvent();
+        const githubEvent = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+            ...base,
+            event: {
+                ...base.event,
+                id: `${GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId}/${GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1}`,
+                identity: {
+                    pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId,
+                    localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1,
+                },
+            },
+            setupAction: {
+                ...base.setupAction,
+                id: `${GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId}/${SETUP_ACTION_LOCAL_ID}`,
+                identity: {
+                    pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId,
+                    localId: SETUP_ACTION_LOCAL_ID,
+                },
+            },
+        });
+        const inputs = projectionInputs(githubEvent);
+        const deploySeed = buildDeploymentPushEventSeed({
+            environment: { serverId, environmentId: 'staging', projectSourceId: 'source' },
+            targetLinkId: 'runtime',
+            project: { machineId: WATCHER_MACHINE_ID, directory: '~' },
+            protection: 'nonProduction',
+            repository: 'acme/widgets',
+        });
+
+        const constrainedHook = await renderHook(() => usePluginEventAutomationComposer({
+            machineId: WATCHER_MACHINE_ID,
+            serverId,
+            projectionPhase: 'ready',
+            projectionInputs: inputs,
+            initialSetupSeed: deploySeed,
+        }));
+        await flushHookEffects();
+        expect(constrainedHook.getCurrent().availableObservationTransports).toEqual(['checkpointedPull']);
+        expect(constrainedHook.getCurrent().observationTransport).toBe('checkpointedPull');
+
+        const unconstrainedHook = await renderHook(() => usePluginEventAutomationComposer({
+            machineId: WATCHER_MACHINE_ID,
+            serverId,
+            projectionPhase: 'ready',
+            projectionInputs: inputs,
+            initialSetupSeed: { eventRef: githubEvent.event.identity, setupInput: {} },
+        }));
+        await flushHookEffects();
+        expect(unconstrainedHook.getCurrent().availableObservationTransports).toEqual(['checkpointedPull', 'durablePush']);
+    });
+
     it('keeps the completed source and disclosed webhook when reconfiguration is cancelled', async () => {
         const fixture = eligibleEvent();
         const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({

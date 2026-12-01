@@ -14,7 +14,17 @@ export function DeploymentPushTriggerFields(props: Readonly<{
   approval: 'automatic' | 'ask'; inherited?: boolean;
   onApprovalChange: (value: 'automatic' | 'ask') => void;
   source?: Omit<AutomationPluginEventDefinitionTrigger, 'enabled'> | null;
+  confirmedWebhookEndpointId?: string | null;
 }>) {
+  const deliverySubtitle = props.source
+    ? props.source.observationTransport.kind === 'durablePush'
+      ? (props.confirmedWebhookEndpointId && props.source.observationTransport.webhookEndpointId === props.confirmedWebhookEndpointId
+        ? t('projects.deployments.pushDelivery.webhook')
+        : t('projects.deployments.pushDelivery.pending'))
+      : readDeploymentPushManagedRepositoryId(props.source) !== undefined
+        ? t('projects.deployments.pushDelivery.managedOnSave')
+        : t('projects.deployments.pushDelivery.polling')
+    : null;
   return <>
     <Item title={t('projects.open.branch')} showChevron={false} rightElement={<FieldTextInput
       testID="deployment-push-branch" value={props.branch} onChangeText={props.onBranchChange}
@@ -26,11 +36,9 @@ export function DeploymentPushTriggerFields(props: Readonly<{
         { id: 'automatic', label: t('settingsApiTokens.grant.deployApproval.automatic') },
         { id: 'ask', label: t('settingsApiTokens.grant.deployApproval.ask') },
       ]} />
-    {props.source ? <Item mode="info" testID="deployment-push-trigger-setup.delivery"
+    {deliverySubtitle ? <Item mode="info" testID="deployment-push-trigger-setup.delivery"
       title={t('projects.deployments.pushDelivery.title')}
-      subtitle={props.source.observationTransport.kind === 'durablePush' ? t('projects.deployments.pushDelivery.webhook')
-        : readDeploymentPushManagedRepositoryId(props.source) !== undefined ? t('projects.deployments.pushDelivery.managedOnSave')
-        : t('projects.deployments.pushDelivery.polling')} /> : null}
+      subtitle={deliverySubtitle} /> : null}
   </>;
 }
 

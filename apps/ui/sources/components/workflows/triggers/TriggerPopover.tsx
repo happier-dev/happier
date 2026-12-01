@@ -151,6 +151,8 @@ type TriggerPopoverBaseProps = Readonly<{
     /** A new trigger's starting Then ("Add to a workflow…" starts on Run a workflow); defaults to Send a prompt. */
     initialThenKind?: TriggerThenKind;
     initialEventSeed?: PluginEventAutomationSetupSeed;
+    /** Whether opening with `initialEventSeed` jumps straight into the pushed Event editor. Defaults to `Boolean(initialEventSeed)`. */
+    autoOpenEventEditor?: boolean;
     initialEventEditSeed?: PluginEventAutomationEditSeed;
     onEditSeedApplied?: React.ComponentProps<typeof TriggerPluginEventRows>['onEditSeedApplied'];
     /**
@@ -426,7 +428,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
     const [failure, setFailure] = React.useState<WorkflowProblemPresentation | null>(null);
     const [rawInputText, setRawInputText] = React.useState<Readonly<Record<string, string>>>({});
     const [examplesOpen, setExamplesOpen] = React.useState(false);
-    const [eventEditing, setEventEditing] = React.useState(Boolean(props.initialEventSeed));
+    const [eventEditing, setEventEditing] = React.useState(props.autoOpenEventEditor ?? Boolean(props.initialEventSeed));
     const workflow = useTriggerWorkflowDefinition(!observationOnly && then.kind === 'runWorkflow' ? then.ref : null,
         props.libraryWorkflowsAvailable !== false, props.accountLifetime);
     const inlineDefinition = props.showThen !== false && !observationOnly && then.kind === 'kept' && then.target.kind === 'inline' ? then.target.definition : null;

@@ -612,9 +612,17 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         readonly PluginEventAutomationObservationDraft['kind'][]
     >(() => {
         if (!selectedEvent) return Object.freeze(['checkpointedPull' as const]);
-        return Object.freeze((['checkpointedPull', 'socket', 'durablePush'] as const)
-            .filter((kind) => supportsPluginEventAutomationObservationTransport(selectedEvent, kind)));
-    }, [selectedEvent]);
+        const supported = (['checkpointedPull', 'socket', 'durablePush'] as const)
+            .filter((kind) => supportsPluginEventAutomationObservationTransport(selectedEvent, kind));
+        if (
+            initialSetupSeed?.allowedObservationTransports !== undefined
+            && arePluginContributionIdentitiesEqual(initialSetupSeed.eventRef, selectedEvent.event.identity)
+        ) {
+            const allowed = initialSetupSeed.allowedObservationTransports;
+            return Object.freeze(supported.filter((kind) => allowed.includes(kind)));
+        }
+        return Object.freeze(supported);
+    }, [initialSetupSeed, selectedEvent]);
     // A retired or replaced Event declaration must never leave the composer
     // holding a transport its source contract no longer serves; the first
     // declared transport is the typed fallback.

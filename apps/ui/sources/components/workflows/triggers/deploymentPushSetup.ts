@@ -27,6 +27,7 @@ export function buildDeploymentPushEventSeed(config: DeploymentPushSetupConfig):
     setupInput: config.repository ? { repository: config.repository } : {},
     heading: { title: t('workflows.examples.deployOnPush.title'), description: t('projects.deployments.pushSetupDescription') },
     requesterConnectedAccountService: GITHUB_CONNECTED_ACCOUNT_SERVICE,
+    allowedObservationTransports: ['checkpointedPull'],
   };
 }
 

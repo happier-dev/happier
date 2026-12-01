@@ -8,6 +8,7 @@ import { AutomationTriggerReferenceV1Schema, type AutomationTriggerReferenceV1 }
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol/plugins/ui';
+import type { PluginEventAutomationSetupSeed } from '@/components/automations/editor/pluginEventAutomationSetup';
 import type { PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { readManagedMachineTriggerAction } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
 import { buildManagedCreationScopeTriggerTarget } from '@/sync/domains/machines/managedCreationScopeTrigger';
@@ -331,6 +332,18 @@ function AccountTriggerPopover(props: Readonly<{
         supportedIntents: [managed.input.intent],
         ...('afterMs' in managed.input ? { afterMs: managed.input.afterMs } : {}),
     })) : undefined;
+    const effectiveInitialEventSeed = React.useMemo<PluginEventAutomationSetupSeed | undefined>(() => {
+        if (deploymentTrigger === undefined || savedTrigger?.kind !== 'pluginEvent' || savedTrigger.observation.kind === 'durablePush') {
+            return props.initialEventSeed;
+        }
+        return {
+            ...(props.initialEventSeed ?? { eventRef: savedTrigger.eventRef, setupInput: {} }),
+            allowedObservationTransports: ['checkpointedPull'],
+        };
+    }, [deploymentTrigger, props.initialEventSeed, savedTrigger]);
+    const confirmedWebhookEndpointId = savedTrigger?.kind === 'pluginEvent' && savedTrigger.observation.kind === 'durablePush'
+        ? savedTrigger.observation.webhookEndpointId
+        : null;
     return (
         <TriggerPopover
             testID="workflows-column-trigger-popover"
@@ -346,7 +359,8 @@ function AccountTriggerPopover(props: Readonly<{
             submitRefusal={props.refusal ?? (form === null ? t('workflows.triggers.legacy.changeUnavailable') : undefined)}
             savedNextRunAt={savedTrigger?.kind === 'schedule' ? savedTrigger.nextRunAt : null}
             savedScheduleHold={readTriggerScheduleHold(set, savedTrigger?.id)}
-            initialEventSeed={props.initialEventSeed}
+            initialEventSeed={effectiveInitialEventSeed}
+            autoOpenEventEditor={Boolean(props.initialEventSeed)}
             initialEventEditSeed={props.initialEventEditSeed}
             initialActionTargets={actionTargets}
             manual={triggerId === null}
@@ -369,7 +383,8 @@ function AccountTriggerPopover(props: Readonly<{
             showThen={deploymentTrigger ? false : undefined}
             afterRows={deploymentTrigger ? when => <DeploymentPushTriggerFields branch={branch} onBranchChange={setBranch}
                 approval={actionApproval ?? savedActionApproval} onApprovalChange={setActionApproval}
-                source={when.kind === 'pluginEvent' ? when.value : undefined} /> : undefined}
+                source={when.kind === 'pluginEvent' ? when.value : undefined}
+                confirmedWebhookEndpointId={confirmedWebhookEndpointId} /> : undefined}
             onRunNow={!needsReview && triggerId === null ? async () => { await runNow.runNow(set.automationId, 'newSession'); } : undefined}
             onToggleEnabled={props.onToggleEnabled}
             subtitle={props.subtitle}

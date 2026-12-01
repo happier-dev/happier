@@ -15,7 +15,7 @@ import { inTx } from '@/storage/inTx';
 import { resolveCurrentPluginWebhookContributionTxV1 } from './currentContribution';
 import { resolveCurrentPluginWebhookTargetTxV1 } from './currentTarget';
 import { readPluginWebhookVerificationCredentialsV1 } from './credentialStore';
-import { ensurePluginWebhookEndpointV1, managedGithubEndpointKey, PluginWebhookEndpointStoreError } from './endpointStore';
+import { ensurePluginWebhookEndpointV1, isManagedGithubEndpointKey, managedGithubEndpointKey, PluginWebhookEndpointStoreError } from './endpointStore';
 
 type Registration = Extract<ManagedPluginWebhookRequestV1, { kind: 'register' }>;
 type RegistrationResult = ManagedGithubRepositoryHookSaveResultV1;
@@ -60,7 +60,39 @@ export async function registerManagedPluginWebhookForEndpoint(
                 return { kind: 'result', result: polling('endpoint_unavailable') } as const;
             }
             if (trigger.observationTransport === 'durablePush') {
-                return { kind: 'result', result: { kind: 'webhook' } } as const;
+                if (!trigger.webhookEndpointId) {
+                    return { kind: 'result', result: polling('endpoint_unavailable') } as const;
+                }
+                const endpoint = await tx.pluginWebhookEndpoint.findFirst({
+                    where: { id: trigger.webhookEndpointId, accountId: input.accountId },
+                    select: {
+                        ensureIdempotencyKey: true,
+                        sourceInstanceId: true,
+                        enabled: true,
+                        revokedAt: true,
+                        releasedAt: true,
+                        providerRepositoryHookId: true,
+                        providerConfirmedAt: true,
+                        route: { select: { enabled: true, revokedAt: true } },
+                    },
+                });
+                const isActiveManagedEndpoint = endpoint !== null
+                    && isManagedGithubEndpointKey(endpoint.ensureIdempotencyKey)
+                    && endpoint.sourceInstanceId === `github:repository:${input.repositoryId}`
+                    && endpoint.enabled
+                    && endpoint.revokedAt === null
+                    && endpoint.releasedAt === null
+                    && endpoint.route.enabled
+                    && endpoint.route.revokedAt === null;
+                if (!isActiveManagedEndpoint || endpoint.providerRepositoryHookId === null) {
+                    return { kind: 'result', result: polling('endpoint_unavailable') } as const;
+                }
+                return {
+                    kind: 'result',
+                    result: endpoint.providerConfirmedAt !== null
+                        ? { kind: 'webhook' }
+                        : { kind: 'pendingVerification' },
+                } as const;
             }
             if (trigger.observationTransport !== 'checkpointedPull'
                 || !trigger.watcherMachineId || !trigger.watcherMaterializationId
