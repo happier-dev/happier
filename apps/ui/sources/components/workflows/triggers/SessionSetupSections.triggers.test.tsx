@@ -150,6 +150,7 @@ let failRunReads = false;
 let holdAutomationRead: (() => Promise<void>) | undefined;
 let finishRunRead: (() => Promise<void>) | undefined;
 let workflowInventoryReads = 0;
+let runListInputs: unknown[] = [];
 let subjectQueries: unknown[] = [];
 const contextAttachmentsBySession = new Map<string, WorkflowAttachedTriggerV1[]>();
 
@@ -267,6 +268,7 @@ beforeEach(async () => {
   holdAutomationRead = undefined;
   finishRunRead = undefined;
   automationHttp.mockClear();
+  runListInputs = [];
   subjectQueries = [];
   contextAttachmentsBySession.clear();
   machineRow = createPlainMachineRowFixture({ id: 'machine-a', accountId: 'account-a' });
@@ -278,6 +280,7 @@ beforeEach(async () => {
         return { ok: true, result: { definitions: [], nextCursor: null } };
       }
       if (actionId === 'workflow.run.list') {
+        runListInputs.push(input);
         await finishRunRead?.();
         if (failRunReads) return { ok: false, error: 'temporarily_unavailable', errorCode: 'target_unavailable' };
         return { ok: true, result: { runs: [], metadataByRunId: {} } };
@@ -301,6 +304,7 @@ afterEach(async () => {
   resetTriggerSets();
   await workflowHttp?.dispose();
   await home.dispose();
+  (await import('@/sync/domains/state/disclosureUiState')).sessionInfoDisclosuresState.remove('writesHere');
   getStorage().setState(previousState, true);
   routeParams.current = {};
 });
@@ -559,6 +563,12 @@ describe('the Session Info page Automations section', () => {
       const admitted = known!.map(id => getStorage().getState().workflowTriggerSetsById[id]!);
       // HTTP decodes new objects, even when the admitted facts did not change.
       const repeatedAnswers = Array.from({ length: 10 }, () => admitted.map(set => WorkflowTriggerSetV1Schema.parse(set)));
+      // Prime destination window once before measuring unchanged restatements (W8-FIN-01 defers initial read while collapsed).
+      act(() => {
+        getStorage().getState().applyWorkflowRunListPage({ windowId: workflowRunListWindowStoreKey('destination:session-1', {
+          serverId: home.serverId, accountId: 'account-a',
+        }), runs: [], metadataByRunId: {}, nextCursor: null, mode: 'replace' });
+      });
       publications.reset();
       commits.length = 0;
       for (const sets of repeatedAnswers) {
@@ -586,11 +596,15 @@ describe('the Session Info page Automations section', () => {
 
   it.each(['triggers', 'destination'] as const)('keeps the editor loading through a slow empty %s read, then shows its empty state', async (slowRead) => {
     const { resetWorkflowLibraryReadsForTests } = await import('@/components/workflows/library/workflowLibraryReads');
+    const { sessionInfoDisclosuresState } = await import('@/sync/domains/state/disclosureUiState');
     resetWorkflowLibraryReadsForTests();
     answer([]);
     const held = createDeferred<void>();
     if (slowRead === 'triggers') holdAutomationRead = () => held.promise;
-    else finishRunRead = () => held.promise;
+    else {
+      sessionInfoDisclosuresState.set('writesHere', true);
+      finishRunRead = () => held.promise;
+    }
     const screen = await renderScreen(<SessionAutomationsTestPane />);
     try {
       await settle();
@@ -938,7 +952,9 @@ describe('the Session Info page Automations section', () => {
 
   it('draws no "Writes here" heading while nothing writes into this session, loading or loaded', async () => {
     const { resetWorkflowLibraryReadsForTests } = await import('@/components/workflows/library/workflowLibraryReads');
+    const { sessionInfoDisclosuresState } = await import('@/sync/domains/state/disclosureUiState');
     resetWorkflowLibraryReadsForTests();
+    sessionInfoDisclosuresState.set('writesHere', true);
     const runList: { finish: (() => void) | null } = { finish: null };
     answer([]);
     finishRunRead = () => new Promise<void>((resolve) => { runList.finish = resolve; });
@@ -1062,6 +1078,65 @@ describe('the Session Info page Automations section', () => {
     // Closed Link sheet defers the 9 Link/Sharing/Deployment hooks to DeferredResourceLinkWorkflowSheet.
     expect(contentProps.automations.link).toBeUndefined();
     expect(contentProps.automations.deferredLink).toBeDefined();
+  });
+
+  it('W8-FIN-01: makes 0 destination workflow-storage reads while "Writes here" is collapsed, then loads on expand', async () => {
+    const { resetWorkflowLibraryReadsForTests } = await import('@/components/workflows/library/workflowLibraryReads');
+    const { sessionInfoDisclosuresState } = await import('@/sync/domains/state/disclosureUiState');
+    resetWorkflowLibraryReadsForTests();
+    sessionInfoDisclosuresState.remove('writesHere');
+    answer([]);
+
+    const screen = await renderScreen(<SessionInfoSetup sessionId="session-1" />);
+    await settle();
+    await vi.waitFor(() => expect(screen.findByTestId('subject-triggers-empty')).not.toBeNull());
+
+    // Collapsed by default: 0 destination workflow.run.list reads on Session open.
+    expect(runListInputs).toHaveLength(0);
+    expect(screen.findByTestId('session-work-writes-here-toggle')).not.toBeNull();
+
+    // Expanding "Writes here" issues the destination read on demand.
+    await screen.pressByTestIdAsync('session-work-writes-here-toggle');
+    await settle();
+    await vi.waitFor(() => expect(runListInputs).toHaveLength(1));
+    expect(runListInputs[0]).toMatchObject({ targetSessionId: 'session-1' });
+
+    // Clean up disclosure state.
+    sessionInfoDisclosuresState.remove('writesHere');
+  });
+
+  it('W8-FIN-02: retains focused account_all census settlement after a component-local binding retires', async () => {
+    const { listWorkflowTriggerPage } = await import('@/sync/domains/workflows/workflowTriggerActions');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const activeLifetime = captureActiveServerAccountScopeLifetime();
+    if (!activeLifetime) throw new Error('Expected active lifetime');
+
+    // Simulate a component-local useServerCredentialAccountScopeBinding lifetime that retires on unmount.
+    let bindingCurrent = true;
+    const retireListeners = new Set<() => void>();
+    const localBinding = {
+      scope: activeLifetime.scope,
+      isCurrent: () => bindingCurrent && activeLifetime.isCurrent(),
+      onRetire: (listener: () => void) => {
+        retireListeners.add(listener);
+        return { dispose: () => { retireListeners.delete(listener); } };
+      },
+    };
+
+    answer([]);
+    await listWorkflowTriggerPage({ scope: 'account_all' }, {
+      accountLifetime: localBinding,
+      retainFocusedSettlement: true,
+    });
+    expect(getStorage().getState().hasSettledFocusedAccountTriggerRead(activeLifetime)).toBe(true);
+
+    // Component unmounts -> its local binding retires, while the focused Account scope remains current.
+    bindingCurrent = false;
+    for (const listener of retireListeners) listener();
+    retireListeners.clear();
+
+    // Focused Account census must remain settled for other surfaces on the same Account!
+    expect(getStorage().getState().hasSettledFocusedAccountTriggerRead(activeLifetime)).toBe(true);
   });
 
 });

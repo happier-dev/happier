@@ -224,4 +224,37 @@ describe('useWorkflowTriggerSets perf contracts (W2-10)', () => {
         await first.unmount();
         await second.unmount();
     });
+
+    it('shares in-flight account_all walk across distinct ServerAccountScopeLifetime wrappers for the same Account scope (W8-FIN-02)', async () => {
+        const activeLifetime = createLifetime('home-1', 'acc-1');
+        const addressedBinding = createLifetime('home-1', 'acc-1');
+        mocks.activeLifetime = activeLifetime;
+        mocks.settledFocusedRead = false;
+        let resolveFetch!: (value: unknown) => void;
+        mocks.listWorkflowTriggerPage.mockImplementation(() => new Promise(resolve => { resolveFetch = resolve; }));
+
+        const first = await renderHook(() => useWorkflowTriggerSets({ scope: 'account_all' }, undefined, { demanded: true }));
+        await flushHookEffects({ cycles: 2 });
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
+
+        // Second caller uses a separate ServerAccountScopeLifetime wrapper (e.g. useServerCredentialAccountScopeBinding)
+        // for the exact same Account scope while Walk 1 is still in flight.
+        const second = await renderHook(() => useWorkflowTriggerSets({ scope: 'account_all' }, addressedBinding, { demanded: true }));
+        await flushHookEffects({ cycles: 2 });
+
+        // Must join the existing in-flight walk rather than launching a second concurrent 4-page walk.
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
+
+        resolveFetch({ sets: [] });
+        await flushHookEffects({ cycles: 4 });
+        expect(first.getCurrent().status).toBe('ready');
+        expect(second.getCurrent().status).toBe('ready');
+        await first.unmount();
+        await second.unmount();
+
+        // Retiring both lifetimes cleans up the scope-level Account change subscription.
+        activeLifetime.retire();
+        addressedBinding.retire();
+        expect(mocks.homeAccountChangeListeners.size).toBe(0);
+    });
 });

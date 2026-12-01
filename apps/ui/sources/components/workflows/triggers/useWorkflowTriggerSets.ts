@@ -24,19 +24,25 @@ export type AttachedTriggerPage = Readonly<Omit<WorkflowAttachedTriggerPageV1, '
     attached: Readonly<WorkflowAttachedTriggerPageV1['attached']>;
 }>;
 
+type SharedInFlight = {
+    promise: Promise<Awaited<ReturnType<typeof listWorkflowTriggerPage>>>;
+    controller: AbortController;
+    subscribers: number;
+    forceRefresh: boolean;
+    lifetime: ServerAccountScopeLifetime;
+    scopeQueryKey: string;
+};
+
 type SharedAttachedEntry = {
     page: AttachedTriggerPage | undefined;
     stale: boolean;
-    inFlight: {
-        promise: Promise<Awaited<ReturnType<typeof listWorkflowTriggerPage>>>;
-        controller: AbortController;
-        subscribers: number;
-        forceRefresh: boolean;
-    } | null;
+    inFlight: SharedInFlight | null;
     listeners: Set<(page: AttachedTriggerPage) => void>;
 };
 
 const sharedAttachedPagesByLifetime = new WeakMap<ServerAccountScopeLifetime, Map<string, SharedAttachedEntry>>();
+/** Active in-flight reads only (cleared on settle/abort), shared across equivalent lifetimes for the same Account scope. */
+const sharedInFlightByScopeQuery = new Map<string, SharedInFlight>();
 
 function getSharedAttachedEntry(lifetime: ServerAccountScopeLifetime, queryKey: string): SharedAttachedEntry {
     let byQuery = sharedAttachedPagesByLifetime.get(lifetime);
@@ -55,7 +61,12 @@ function getSharedAttachedEntry(lifetime: ServerAccountScopeLifetime, queryKey: 
             const entries = sharedAttachedPagesByLifetime.get(lifetime);
             if (entries) {
                 for (const entry of entries.values()) {
-                    entry.inFlight?.controller.abort();
+                    if (entry.inFlight?.lifetime === lifetime) {
+                        entry.inFlight.controller.abort();
+                        if (sharedInFlightByScopeQuery.get(entry.inFlight.scopeQueryKey) === entry.inFlight) {
+                            sharedInFlightByScopeQuery.delete(entry.inFlight.scopeQueryKey);
+                        }
+                    }
                     entry.inFlight = null;
                 }
                 sharedAttachedPagesByLifetime.delete(lifetime);
@@ -264,25 +275,34 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
                 return current?.identity === identity && pullRequestLinks === previous ? current : { identity, pullRequestLinks };
             });
         };
-        let joinedInFlight: NonNullable<SharedAttachedEntry['inFlight']> | null = null;
+        let joinedInFlight: SharedInFlight | null = null;
         let readPromise: Promise<Awaited<ReturnType<typeof listWorkflowTriggerPage>>>;
-        if (sharedEntry && cursor === undefined) {
+        if (sharedEntry && cursor === undefined && scopeKey !== null) {
+            const scopeQueryKey = `${scopeKey}\u0000${queryKey}`;
             const forceRefresh = attempt.revision > 0 || (shareAttachedPage && sharedEntry.stale);
-            if (sharedEntry.inFlight && (!forceRefresh || sharedEntry.inFlight.forceRefresh)) {
-                joinedInFlight = sharedEntry.inFlight;
+            const activeScopeInFlight = sharedInFlightByScopeQuery.get(scopeQueryKey);
+            const candidateInFlight = sharedEntry.inFlight
+                ?? (activeScopeInFlight && activeScopeInFlight.lifetime.isCurrent() && !activeScopeInFlight.controller.signal.aborted
+                    ? activeScopeInFlight : null);
+            if (candidateInFlight && (!forceRefresh || candidateInFlight.forceRefresh)) {
+                joinedInFlight = candidateInFlight;
                 joinedInFlight.subscribers += 1;
                 readPromise = joinedInFlight.promise;
             } else {
                 const sharedController = new AbortController();
-                const inFlight: NonNullable<SharedAttachedEntry['inFlight']> = {
+                const inFlight: SharedInFlight = {
                     controller: sharedController,
                     subscribers: 1,
                     forceRefresh,
+                    lifetime,
+                    scopeQueryKey,
                     promise: listWorkflowTriggerPage(pageRequest, { signal: sharedController.signal, context, accountLifetime: lifetime, retainFocusedSettlement }),
                 };
                 sharedEntry.inFlight = inFlight;
+                sharedInFlightByScopeQuery.set(scopeQueryKey, inFlight);
                 inFlight.promise.finally(() => {
                     if (sharedEntry.inFlight === inFlight) sharedEntry.inFlight = null;
+                    if (sharedInFlightByScopeQuery.get(scopeQueryKey) === inFlight) sharedInFlightByScopeQuery.delete(scopeQueryKey);
                 }).catch(() => {});
                 joinedInFlight = inFlight;
                 readPromise = inFlight.promise;
@@ -341,6 +361,9 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
                 if (joinedInFlight.subscribers <= 0) {
                     joinedInFlight.controller.abort();
                     if (sharedEntry?.inFlight === joinedInFlight) sharedEntry.inFlight = null;
+                    if (sharedInFlightByScopeQuery.get(joinedInFlight.scopeQueryKey) === joinedInFlight) {
+                        sharedInFlightByScopeQuery.delete(joinedInFlight.scopeQueryKey);
+                    }
                 }
             }
             if (pendingRead.current === pending) pendingRead.current = null;

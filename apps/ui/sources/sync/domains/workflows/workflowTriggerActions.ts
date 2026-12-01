@@ -170,8 +170,15 @@ export async function listWorkflowTriggerPage(
     // fence while every caller enters its own Action admission and cancellation.
     throwIfAborted(options.signal);
     const key = workflowTriggerQueryKey(parsed);
-    const focusedAccountRead = options.retainFocusedSettlement && lifetime && key === 'account_all'
-        ? getStorage().getState().beginFocusedAccountTriggerRead(lifetime) : undefined;
+    // Keep the focused Account census anchored to the canonical focused Account lifetime,
+    // never a component-local credential binding whose unmount would falsely retire it.
+    const activeFocusedLifetime = options.retainFocusedSettlement && key === 'account_all'
+        ? captureActiveServerAccountScopeLifetime() : null;
+    const censusLifetime = activeFocusedLifetime && lifetime
+        && sameTriggerAccountScope(activeFocusedLifetime.scope, lifetime.scope)
+        ? activeFocusedLifetime : lifetime;
+    const focusedAccountRead = options.retainFocusedSettlement && censusLifetime && key === 'account_all'
+        ? getStorage().getState().beginFocusedAccountTriggerRead(censusLifetime) : undefined;
     const publication: TriggerListPublication = { current: true };
     let publications = lifetime ? triggerListPublications.get(lifetime) : undefined;
     if (lifetime && !publications) { publications = new Map(); triggerListPublications.set(lifetime, publications); }

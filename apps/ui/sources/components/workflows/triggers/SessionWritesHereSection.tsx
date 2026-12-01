@@ -7,6 +7,9 @@ import { WorkflowRunItemBody } from '@/components/sessions/shell/row/WorkflowRun
 import type { WorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { describeWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
+import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
+import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
+import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useActiveServerAccountScope, useWorkflowRun } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -27,32 +30,73 @@ import { useRunsListedInTriggerHistory } from './SessionTriggerHistoryScope';
  */
 export const SessionWritesHereSection = React.memo(function SessionWritesHereSection(props: Readonly<{
     sessionId: string; serverId?: string | null; scheduled: ScheduledWorkflowRowsRead; read: WorkflowRunWindow;
+    expanded?: boolean; onExpandedChange?: (next: boolean) => void;
 }>) {
     const scope = useActiveServerAccountScope();
     const inScope = scope !== null && (!props.serverId || areServerProfileIdentifiersEquivalent(scope.serverId, props.serverId));
     // Another Home's Session reads nothing here: the reads mount only inside the active Account.
-    return inScope ? <WritesHere sessionId={props.sessionId} serverId={scope.serverId} scheduled={props.scheduled} read={props.read} /> : null;
+    return inScope ? <WritesHere sessionId={props.sessionId} serverId={scope.serverId} scheduled={props.scheduled} read={props.read}
+        expanded={props.expanded} onExpandedChange={props.onExpandedChange} /> : null;
 });
 
-const WritesHere = React.memo(function WritesHere(props: Readonly<{ sessionId: string; serverId: string; scheduled: ScheduledWorkflowRowsRead; read: WorkflowRunWindow }>) {
+const WritesHere = React.memo(function WritesHere(props: Readonly<{
+    sessionId: string; serverId: string; scheduled: ScheduledWorkflowRowsRead; read: WorkflowRunWindow;
+    expanded?: boolean; onExpandedChange?: (next: boolean) => void;
+}>) {
     const read = props.read;
     const scheduled = props.scheduled;
+    const expanded = props.expanded ?? true;
+    const onExpandedChange = props.onExpandedChange;
     const hasScheduled = scheduled.available && scheduled.rows.length > 0;
     // A Run an open trigger History already lists is shown there, once.
     const listedUnderTrigger = useRunsListedInTriggerHistory();
-    const runIds = React.useMemo(() => read.runIds.filter((runId) => !listedUnderTrigger.has(runId)), [listedUnderTrigger, read.runIds]);
+    const runIds = React.useMemo(() => expanded ? read.runIds.filter((runId) => !listedUnderTrigger.has(runId)) : [], [expanded, listedUnderTrigger, read.runIds]);
     // Session Info folds an empty Habits from this read too: what writes here, scheduled work included.
     const summaryScope = useActiveServerAccountScope(props.serverId);
     const scheduledStatus = scheduled.available ? scheduled.status : 'ready';
-    const heldCount = read.runIds.length + (scheduled.available ? scheduled.rows.length : 0);
+    const heldCount = (expanded ? read.runIds.length : 0) + (scheduled.available ? scheduled.rows.length : 0);
     useReportSessionInfoSectionSummary('habits.writesHere', summaryScope ? {
         scope: summaryScope,
         sessionId: props.sessionId,
-        status: read.status === 'failed' || scheduledStatus === 'failed' ? 'error'
-            : read.status === 'loaded' && scheduledStatus === 'ready' ? 'ready' : 'loading',
-        coverage: heldCount === 0 && read.hasMore ? 'partial' : 'complete',
+        status: (expanded && read.status === 'failed') || scheduledStatus === 'failed' ? 'error'
+            : (!expanded || read.status === 'loaded') && scheduledStatus === 'ready' ? 'ready' : 'loading',
+        coverage: heldCount === 0 && (!expanded || read.hasMore) ? 'partial' : 'complete',
         count: heldCount,
     } : null);
+    if (onExpandedChange) {
+        return <ItemGroup>
+            {hasScheduled ? (
+                <View testID="session-work-writes-here" collapsable={false}>
+                    <ScheduledWorkflowRows read={scheduled} sessionId={props.sessionId} />
+                </View>
+            ) : null}
+            <ExpandableItem
+                testID="session-work-writes-here-disclosure"
+                expanded={expanded}
+                onExpandedChange={onExpandedChange}
+                header={({ expanded: open, headerProps }) => (
+                    <Item
+                        {...headerProps}
+                        testID="session-work-writes-here-toggle"
+                        title={t('sessionWork.scheduled.writesHere')}
+                        detail={hasScheduled ? String(scheduled.rows.length) : undefined}
+                        showChevron={false}
+                        rightElement={<DisclosureCaret expanded={open} />}
+                    />
+                )}
+            >
+                {expanded && runIds.length > 0 ? (
+                    <View testID={hasScheduled ? 'session-work-writes-here-runs' : 'session-work-writes-here'} collapsable={false}>
+                        {runIds.map((runId) => <DestinationRun key={runId} runId={runId} serverId={props.serverId}
+                            sessionId={props.sessionId} />)}
+                        {/* A full-width button between rows: the rows above and below own the space around it. */}
+                        {read.hasMore ? <ToolbarButton testID="session-work-writes-here-more" label={t('workflows.destination.history.loadMore')}
+                            hitReach={0} disabled={read.loadingMore} onPress={read.loadMore} /> : null}
+                    </View>
+                ) : null}
+            </ExpandableItem>
+        </ItemGroup>;
+    }
     if (runIds.length === 0 && !hasScheduled) return null;
     // What is next leads, then what already wrote here, newest first; Load more closes the Runs it extends.
     return <ItemGroup testID="session-work-writes-here" titleRole="label" title={t('sessionWork.scheduled.writesHere')}>

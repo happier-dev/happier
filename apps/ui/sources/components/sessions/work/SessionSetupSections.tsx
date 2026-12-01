@@ -57,6 +57,7 @@ import {
   WorkSectionSetupDisclosureProvider,
 } from './WorkSection';
 import { SessionPaneLazyLoader } from '@/components/sessions/panes/SessionPaneLazyLoader';
+import { sessionInfoDisclosuresState, useSessionInfoSectionExpanded } from '@/sync/domains/state/disclosureUiState';
 import { useSessionSetupDisclosure } from './useSessionSetupDisclosure';
 import { projectComingUp } from './SessionWorkComingUp';
 import { useSessionSkillCount } from '@/sync/domains/capabilities/session/useSessionCapabilities';
@@ -223,7 +224,15 @@ function SessionHabitsContent(props: SessionHabitsSectionProps & Readonly<{ home
   const automations = useResourceAutomationsSectionDeferred({ subject, subjectName: title ?? '' });
   const session = automations.session;
   const sessionSets = session?.sets ?? NO_SETS;
-  const destination = useWorkflowRunWindow(`destination:${sessionId}`);
+  // W8-FIN-01 (Option B): destination runs stay E2EE-private and load only while "Writes here" is expanded.
+  const writesHereExpanded = useSessionInfoSectionExpanded('writesHere') ?? false;
+  const onWritesHereExpandedChange = React.useCallback((next: boolean) => {
+    sessionInfoDisclosuresState.set('writesHere', next);
+  }, []);
+  const destination = useWorkflowRunWindow(`destination:${sessionId}`, {
+    enabled: writesHereExpanded,
+    demanded: writesHereExpanded,
+  });
   // Scheduled work that writes here comes from Account-lifetime sets; a row the section already lists stays there.
   const listed = React.useMemo(() => new Set([...automations.rows, ...automations.also].map(row => row.automationId)),
     [automations.rows, automations.also]);
@@ -238,11 +247,17 @@ function SessionHabitsContent(props: SessionHabitsSectionProps & Readonly<{ home
   const retry = React.useCallback(() => {
     read.retry();
     sessionRetry?.();
-    if (destination.loadMoreFailed) destination.loadMore();
-    else destination.retry();
-  }, [read.retry, sessionRetry, destination.loadMoreFailed, destination.loadMore, destination.retry]);
-  const status: typeof read.status = read.status === 'failed' || sessionStatus === 'failed' || destination.status === 'failed' || destination.loadMoreFailed
-    ? 'failed' : read.status === 'loading' || sessionStatus === 'loading' || destination.status === 'loading' ? 'loading' : 'ready';
+    if (writesHereExpanded) {
+      if (destination.loadMoreFailed) destination.loadMore();
+      else destination.retry();
+    }
+  }, [read.retry, sessionRetry, writesHereExpanded, destination.loadMoreFailed, destination.loadMore, destination.retry]);
+  const status: typeof read.status = read.status === 'failed' || sessionStatus === 'failed'
+    || (writesHereExpanded && (destination.status === 'failed' || destination.loadMoreFailed))
+    ? 'failed'
+    : read.status === 'loading' || sessionStatus === 'loading' || (writesHereExpanded && destination.status === 'loading')
+      ? 'loading'
+      : 'ready';
   // A read that failed while the Machine was away is read again when it returns, without a Retry tap.
   const { machineReachable } = useSessionMachineReachability(sessionId, props.serverId);
   const retryRef = React.useRef({ status, retry });
@@ -284,7 +299,7 @@ function SessionHabitsContent(props: SessionHabitsSectionProps & Readonly<{ home
                   pullRequestLinks={session?.pullRequestLinks} accountLifetime={automations.accountLifetime} />
               ) : null}
             </>}
-            hasRetainedContent={Boolean(templateWorkflowNeeds?.length) || habitRow !== null || scheduledRows.length > 0 || destination.runIds.length > 0}>
+            hasRetainedContent={Boolean(templateWorkflowNeeds?.length) || habitRow !== null || scheduledRows.length > 0 || (writesHereExpanded && destination.runIds.length > 0)}>
             {props.onOpenAllAutomations ? (
               <Item
                 testID="session-habits-all-automations"
@@ -297,7 +312,8 @@ function SessionHabitsContent(props: SessionHabitsSectionProps & Readonly<{ home
           {/* What writes into this Session, under its own quiet label as "Also runs here" is (F1): a schedule and the
               Run it started read as two things that write here, not one workflow listed twice. */}
           <SessionWritesHereSection sessionId={sessionId} serverId={props.serverId}
-            scheduled={scheduled} read={destination} />
+            scheduled={scheduled} read={destination}
+            expanded={writesHereExpanded} onExpandedChange={onWritesHereExpandedChange} />
         </View>
       </SessionTriggerHistoryScope>
     </WorkSectionPlacementProvider>
