@@ -1561,7 +1561,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       admitWorkflowRequester();
       const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
         api: { machineSyncClient: () => ({}) } as never, credentials,
-        resolveCurrentServerIdentityId: async () => homeId,
+        resolveCurrentServerIdentityId: () => homeId,
         isWorkflowFeatureEnabled: () => true,
         createWorkflowRunCoordinatorForMachine: () => {
           const coordinate = createProductionWorkflowRunCoordinator({

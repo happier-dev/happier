@@ -208,7 +208,7 @@ export function createDaemonMachineBootstrapRuntime(
     purgeBrowserStorageForSessionDeleted?: BootstrapRuntime['purgeBrowserStorageForSessionDeleted'];
     sessionRunnerStatus?: BootstrapRuntime['sessionRunnerStatus'];
     awaitAgentSessionOpen: BootstrapRuntime['awaitAgentSessionOpen'];
-    prestartSessionHost: BootstrapRuntime['prestartSessionHost'];
+    prestartSessionHost?: BootstrapRuntime['prestartSessionHost'];
     isSessionAlreadyRunning: BootstrapRuntime['isSessionAlreadyRunning'];
     isSessionRespawnPending?: BootstrapRuntime['isSessionRespawnPending'];
     loadLocalSessionMetadataForHandoff: BootstrapRuntime['loadLocalSessionMetadataForHandoff'];
