@@ -1177,7 +1177,7 @@ describe('external session materialize action', () => {
       const context = forwarded ? { accountAdmission: { credentials: credentialsA, accountScope } } : undefined;
       await expect(executor[action](input, context)).resolves.toMatchObject({
         ok: true,
-        progress: { status: action === 'cancel' ? 'cancelled' : 'discarded' },
+        progress: { status: action === 'cancel' ? 'awaiting_user_resume' : 'discarded' },
       });
       expect(credentialBoundary.read).toHaveBeenCalledTimes(forwarded ? 0 : 1);
       expect(publishProgress).toHaveBeenCalled();
@@ -1191,7 +1191,7 @@ describe('external session materialize action', () => {
           .resolves.toMatchObject({ kind: 'terminal_receipt' });
       } else {
         await expect(readExternalSessionOperationRecord(activeServerDir, initial.operationId, accountScope))
-          .resolves.toMatchObject({ status: 'cancelled' });
+          .resolves.toMatchObject({ status: 'awaiting_user_resume', fence: { kind: 'initial_server_partial' } });
       }
       const published = publishProgress.mock.calls.length;
       await expect(executor[action](input)).resolves.toMatchObject({ ok: false, error: { code: 'operation_not_found' } });
@@ -5208,7 +5208,12 @@ describe('external session materialize action', () => {
     });
   });
 
-  it('reconciles an in-flight accepted batch before settling active Cancel as server_partial', async () => {
+  it.each([
+    ['resume initial', false, false],
+    ['discard initial', false, false],
+    ['resume catch-up', true, false],
+    ['resume catch-up before begin settles', true, true],
+  ] as const)('settles Cancel and can %s', async (recovery, isCatchUp, cancelBeforeBegin) => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-import-cancel-'));
     roots.push(activeServerDir);
     const operationExclusion = createExternalSessionOperationExclusion({
@@ -5222,20 +5227,37 @@ describe('external session materialize action', () => {
         aggregate: { maxItems: 40, maxBytes: 100_000 },
       },
     });
-    let markBatchInFlight!: () => void;
-    const batchInFlight = new Promise<void>((resolve) => {
-      markBatchInFlight = resolve;
+    let markImportInFlight!: () => void;
+    const importInFlight = new Promise<void>((resolve) => {
+      markImportInFlight = resolve;
     });
-    let releaseBatch!: () => void;
-    const batchRelease = new Promise<void>((resolve) => {
-      releaseBatch = resolve;
+    let releaseImport!: () => void;
+    const importRelease = new Promise<void>((resolve) => {
+      releaseImport = resolve;
     });
-    const commands: ExternalSessionOperationSocketCommandV1[] = [];
+    const priorPublication = {
+      materializationPublicationId: 'publication-before-cancel',
+      materializedThroughSourceAt: 100,
+      publishedThroughServerSeq: 20,
+    } as const;
+    const priorStorage = isCatchUp
+      ? snapshotCompletePriorStableStorage(priorPublication)
+      : machineOnlyPriorStableStorage;
+    const baseSeq = isCatchUp ? priorPublication.publishedThroughServerSeq : 0;
+    const acceptedIds = new Set<string>();
+    const resumedJobIds: string[] = [];
+    const publication = {
+      materializationPublicationId: 'publication-after-resume',
+      materializedThroughSourceAt: 200,
+      publishedThroughServerSeq: baseSeq + 2,
+    } as const;
+    let discardCount = 0;
+    let beginInterrupted = false;
     const semanticRequest = {
       ...request(),
       idempotencyKey: 'materialize-import-cancel',
     };
-    const executor = createExternalSessionMaterializeActionExecutor({
+    const dependencies: Parameters<typeof createExternalSessionMaterializeActionExecutor>[0] = {
       activeServerDir,
       operationExclusion,
       staging,
@@ -5246,7 +5268,7 @@ describe('external session materialize action', () => {
           revision: 'revision-1',
           boundary: 'boundary-1',
         },
-        priorStableStorage: { state: 'machine_only' },
+        priorStableStorage: priorStorage,
         linkedSessionRevision: 1,
       }),
       readNewestFirstPages: async function* () {
@@ -5277,10 +5299,16 @@ describe('external session materialize action', () => {
       },
       readFinalCatchUpPages: noFinalCatchUpPages,
       sendHistoricalCommand: async (command) => {
-        const authority = inspectAuthorityResponse(command, machineOnlyPriorStableStorage);
+        const authority = inspectAuthorityResponse(command, priorStorage);
         if (authority) return authority;
-        commands.push(command);
         if (command.kind === 'begin' || command.kind === 'resume') {
+          if (command.kind === 'begin' && cancelBeforeBegin && !beginInterrupted) {
+            markImportInFlight();
+            await importRelease;
+            beginInterrupted = true;
+            throw new Error('Historical import transport stopped before opening the job.');
+          }
+          if (command.kind === 'resume') resumedJobIds.push(command.claim.operationId);
           return {
             v: 1,
             kind: 'ready',
@@ -5288,38 +5316,51 @@ describe('external session materialize action', () => {
             revision: command.expectedRevision,
             historicalImportJobId: 'job-import-cancel',
             limits: { maxItems: 200, maxSerializedBytes: 524_288 },
-            priorStableStorage: machineOnlyPriorStableStorage,
-            ...(command.kind === 'resume' ? { acceptedThroughServerSeq: 2 } : {}),
+            priorStableStorage: priorStorage,
+            ...(command.kind === 'resume' ? { acceptedThroughServerSeq: baseSeq + acceptedIds.size } : {}),
           };
         }
         if (command.kind === 'batch') {
-          if (command.items[0]?.localId === 'history:accepted-before-cancel') {
-            return {
-              v: 1,
-              kind: 'batch_accepted',
-              claim: command.claim,
-              revision: command.expectedRevision,
-              batchId: command.batchId,
-              acceptedThroughServerSeq: 1,
-            };
+          const isSecondBatch = command.items[0]?.localId === 'history:accepted-during-cancel-second';
+          if (!cancelBeforeBegin && isSecondBatch && acceptedIds.size === 1) {
+            markImportInFlight();
+            await importRelease;
           }
-          markBatchInFlight();
-          await batchRelease;
+          for (const entry of command.items) acceptedIds.add(entry.localId);
           return {
             v: 1,
             kind: 'batch_accepted',
             claim: command.claim,
             revision: command.expectedRevision,
             batchId: command.batchId,
-            acceptedThroughServerSeq: 2,
+            acceptedThroughServerSeq: baseSeq + acceptedIds.size,
           };
+        }
+        if (command.kind === 'finalize') {
+          return {
+            v: 1,
+            kind: 'finalized',
+            claim: command.claim,
+            revision: command.expectedRevision,
+            acceptedThroughServerSeq: baseSeq + acceptedIds.size,
+            publication,
+          };
+        }
+        if (command.kind === 'discard') {
+          discardCount++;
+          acceptedIds.clear();
+          return { v: 1, kind: 'discarded', claim: command.claim, revision: command.expectedRevision };
         }
         return { v: 1, kind: 'error', errorCode: 'invalid_state', message: 'unexpected terminal command' };
       },
-    });
+    };
+    const executor = createExternalSessionMaterializeActionExecutor(dependencies);
 
     const runningPromise = executor.start({ request: semanticRequest });
-    await batchInFlight;
+    await Promise.race([
+      importInFlight,
+      runningPromise.then(() => { throw new Error('Import settled before the cancellation boundary.'); }),
+    ]);
     const observed = await executor.start({ request: semanticRequest });
     expect(observed).toMatchObject({
       ok: true,
@@ -5327,8 +5368,8 @@ describe('external session materialize action', () => {
         status: 'running',
         phase: 'importing',
         checkpoint: {
-          importedItemCount: 1,
-          acceptedThroughServerSeq: 1,
+          importedItemCount: cancelBeforeBegin ? 0 : 1,
+          ...(cancelBeforeBegin ? {} : { acceptedThroughServerSeq: baseSeq + 1 }),
         },
       },
     });
@@ -5338,27 +5379,57 @@ describe('external session materialize action', () => {
       ok: true,
       progress: { status: 'cancel_requested' },
     });
-    releaseBatch();
+    releaseImport();
     const cancelled = await runningPromise;
     expect(cancelled).toMatchObject({
       ok: true,
       progress: {
-        status: 'cancelled',
+        status: 'awaiting_user_resume',
         phase: 'importing',
-        currentStorageState: 'server_partial',
+        currentStorageState: priorStorage.state === 'machine_only' ? 'server_partial' : 'snapshot_complete',
+        retryTargetPhase: 'importing',
         checkpoint: {
-          importedItemCount: 1,
-          acceptedThroughServerSeq: 2,
+          importedItemCount: cancelBeforeBegin ? 0 : 1,
+          ...(cancelBeforeBegin ? {} : { acceptedThroughServerSeq: baseSeq + 2 }),
         },
-        fence: { kind: 'initial_server_partial', acceptedThroughServerSeq: 2 },
+        fence: isCatchUp
+          ? { kind: 'incomplete_update', publication: priorPublication }
+          : { kind: 'initial_server_partial', acceptedThroughServerSeq: baseSeq + 2 },
+        ...(isCatchUp ? { publication: priorPublication } : {}),
       },
     });
-    expect(commands.map((command) => command.kind)).toEqual([
-      'begin',
-      'batch',
-      'batch',
-      'resume',
-    ]);
+    if (!cancelled.ok) throw new Error('Expected durable cancellation settlement.');
+    const importIds = ['history:accepted-before-cancel', 'history:accepted-during-cancel-second'];
+    expect([...acceptedIds]).toEqual(cancelBeforeBegin ? [] : importIds);
+
+    // Reconstruct the daemon owner before making either recovery choice.
+    const restarted = createExternalSessionMaterializeActionExecutor(dependencies);
+    const ref = operationReference(cancelled);
+    if (recovery === 'discard initial') {
+      await expect(restarted.discard(ref)).resolves.toMatchObject({
+        ok: true, progress: { status: 'discarded' },
+      });
+      expect(acceptedIds.size).toBe(0);
+      expect(discardCount).toBe(1);
+    } else {
+      if (isCatchUp) {
+        await expect(restarted.discard(ref)).resolves.toMatchObject({
+          ok: false, error: { code: 'not_allowed' },
+        });
+      }
+      await expect(restarted.resume(ref)).resolves.toMatchObject({
+        ok: true,
+        progress: {
+          operationId: ref.operationId,
+          status: 'completed',
+          checkpoint: { importedItemCount: 2, acceptedThroughServerSeq: baseSeq + 2 },
+          publication,
+        },
+      });
+      expect(resumedJobIds).toEqual(cancelBeforeBegin ? [] : [ref.operationId, ref.operationId]);
+      expect([...acceptedIds]).toEqual(importIds);
+      expect(discardCount).toBe(0);
+    }
   });
 
   it('recovers an acknowledged initial partial from staging before source fencing and permits Discard', async () => {

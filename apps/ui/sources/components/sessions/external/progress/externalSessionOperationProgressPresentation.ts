@@ -329,7 +329,8 @@ function resolveActions(
     effectiveStatus: ExternalSessionOperationStatusV1,
     originAvailability: ExternalSessionOperationOriginAvailability,
 ): ExternalSessionOperationProgressPresentation['actions'] {
-    if (isExternalSessionOperationDismissibleStatus(effectiveStatus)) {
+    const hasInitialPartialFence = progress.fence.kind === 'initial_server_partial';
+    if (isExternalSessionOperationDismissibleStatus(effectiveStatus) && !hasInitialPartialFence) {
         return [{
             kind: 'dismiss',
             titleKey: 'externalSessions.operationActionDismiss',
@@ -355,7 +356,6 @@ function resolveActions(
 
     const enabled = originAvailability === 'online';
     const actions: Array<ExternalSessionOperationProgressPresentation['actions'][number]> = [];
-    const hasInitialPartialFence = progress.fence.kind === 'initial_server_partial';
     const hasIncompleteUpdateFence = progress.fence.kind === 'incomplete_update';
     const isPostPublicationPersistedTakeover =
         progress.request.plan === 'takeover'
@@ -396,6 +396,7 @@ function resolveActions(
 
     if (canResume || canRetryStart || canRetryExternalLinked) {
         const retryValidation = progress.request.plan === 'materialize'
+            && !hasIncompleteUpdateFence
             && progress.phase === 'validating'
             && progress.retryTargetPhase === 'validating';
         actions.push({
@@ -420,7 +421,7 @@ function resolveActions(
 
     if (
         canCancelExternalSessionOperationV1(progress)
-        && !hasIncompleteUpdateFence
+        && !(hasIncompleteUpdateFence && effectiveStatus === 'awaiting_user_resume')
         && !isPostPublicationPersistedTakeover
         && (
             canCancelExternalLinked

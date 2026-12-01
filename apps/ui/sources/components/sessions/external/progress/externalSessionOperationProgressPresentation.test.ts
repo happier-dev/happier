@@ -311,11 +311,14 @@ describe('presentExternalSessionOperationProgress', () => {
         expect(presentation.summaryKey).toBe(summaryKey);
     });
 
-    it('offers separately confirmed whole-session discard only for an initial partial fence', () => {
+    it.each([
+        ['awaiting_user_resume', ['resume', 'cancel', 'discard']],
+        ['cancelled', ['discard']],
+    ] as const)('keeps recovery visible for a hydrated initial partial in %s', (status, actions) => {
         const initialPartial = createProgress({
-            status: 'awaiting_user_resume',
+            status,
             phase: 'importing',
-            retryTargetPhase: 'importing',
+            ...(status === 'awaiting_user_resume' ? { retryTargetPhase: 'importing' } : {}),
             currentStorageState: 'server_partial',
             checkpoint: {
                 sourcePagesRead: 2,
@@ -336,7 +339,7 @@ describe('presentExternalSessionOperationProgress', () => {
         });
 
         expect(presentation.summaryKey).toBe('externalSessions.operationStatusImportIncomplete');
-        expect(presentation.actions.map((action) => action.kind)).toEqual(['resume', 'cancel', 'discard']);
+        expect(presentation.actions.map((action) => action.kind)).toEqual(actions);
         expect(presentation.discardRequiresConfirmation).toBe(true);
     });
 
@@ -400,38 +403,48 @@ describe('presentExternalSessionOperationProgress', () => {
         },
     );
 
-    it('preserves the published snapshot and never offers discard for an incomplete catch-up', () => {
+    it.each([
+        ['running', 'importing', ['cancel']],
+        ['cancel_requested', 'importing', ['cancel']],
+        ['failed', 'importing', []],
+        ['awaiting_user_resume', 'importing', ['resume']],
+        ['awaiting_user_resume', 'validating', ['resume']],
+    ] as const)('preserves the snapshot and valid controls during catch-up in %s/%s', (status, phase, actions) => {
         const publication = {
             materializationPublicationId: 'publication-1',
             materializedThroughSourceAt: 100,
             publishedThroughServerSeq: 24,
         };
         const incompleteUpdate = createProgress({
-            status: 'failed',
-            phase: 'importing',
-            retryTargetPhase: 'importing',
+            status,
+            phase,
+            ...(status === 'failed' || status === 'awaiting_user_resume' ? { retryTargetPhase: phase } : {}),
             priorStableStorage: {
                 state: 'snapshot_complete',
                 publication,
             },
             currentStorageState: 'snapshot_complete',
-            checkpoint: {
-                sourcePagesRead: 2,
-                stagedItemCount: 12,
-                importedItemCount: 8,
-                requiredItemFailures: EMPTY_FAILURES,
-                acceptedThroughServerSeq: 28,
-            },
+            ...(phase === 'importing' ? {
+                checkpoint: {
+                    sourcePagesRead: 2,
+                    stagedItemCount: 12,
+                    importedItemCount: 8,
+                    requiredItemFailures: EMPTY_FAILURES,
+                    acceptedThroughServerSeq: 28,
+                },
+            } : {}),
             fence: {
                 kind: 'incomplete_update',
                 publication,
             },
             publication,
-            error: {
-                code: 'historical_import_failed',
-                retryable: false,
-                occurredAtMs: 1_700_000_000_000,
-            },
+            ...(status === 'failed' ? {
+                error: {
+                    code: 'historical_import_failed',
+                    retryable: false,
+                    occurredAtMs: 1_700_000_000_000,
+                },
+            } : {}),
         });
 
         const presentation = presentExternalSessionOperationProgress(incompleteUpdate, {
@@ -439,8 +452,7 @@ describe('presentExternalSessionOperationProgress', () => {
             originAvailability: 'online',
         });
 
-        expect(presentation.summaryKey).toBe('externalSessions.operationStatusUpdateIncomplete');
-        expect(presentation.actions).toEqual([]);
+        expect(presentation.actions.map((action) => action.kind)).toEqual(actions);
         expect(presentation.publishedThroughServerSeq).toBe(24);
     });
 

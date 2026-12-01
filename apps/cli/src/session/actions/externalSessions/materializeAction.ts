@@ -304,6 +304,8 @@ function appendRequiredItemFailures(
     target.total > EXTERNAL_SESSION_REQUIRED_ITEM_DIAGNOSTIC_CAP_V1;
 }
 
+const CANCEL_RECONCILED_BATCH_ID = 'historical-import-cancel-checkpoint';
+
 class MaterializeCancellationRequestedError extends Error {
   constructor() {
     super('Materialization cancellation was requested.');
@@ -935,6 +937,17 @@ export function createExternalSessionMaterializeActionExecutor(
       return null;
     }
 
+    if (
+      options.deferMissingUntilServerResume === true
+      && record.checkpoint.acknowledgedBatchId === CANCEL_RECONCILED_BATCH_ID
+      && replay.status === 'ready'
+      && observedAcknowledgedItemCount === record.checkpoint.importedItemCount
+    ) {
+      // Cancel can observe a server commit before its local replay group is
+      // acknowledged. The original job and prepared batch remain replayable.
+      return null;
+    }
+
     const reconciledAtMs = nowMs();
     const reconciled = await mutateCommittedRecordAtRevision(
       record.operationId,
@@ -988,7 +1001,7 @@ export function createExternalSessionMaterializeActionExecutor(
       return failure('invalid_state', 'Materialization cancellation is no longer current.');
     }
     if (
-      current.phase === 'importing'
+      (current.phase === 'importing' || current.phase === 'final_catch_up')
       && current.bindings.historicalImportJobId !== undefined
     ) {
       const reconciled = await dependencies.sendHistoricalCommand({
@@ -1035,7 +1048,7 @@ export function createExternalSessionMaterializeActionExecutor(
           checkpoint: {
             ...current.checkpoint,
             acceptedThroughServerSeq,
-            acknowledgedBatchId: 'historical-import-cancel-checkpoint',
+            acknowledgedBatchId: CANCEL_RECONCILED_BATCH_ID,
           },
           fence: current.priorStableStorage.state === 'machine_only'
             ? { kind: 'initial_server_partial', acceptedThroughServerSeq }
@@ -1046,31 +1059,48 @@ export function createExternalSessionMaterializeActionExecutor(
         };
       }
     }
-    await markStagingDiscardRequired(current, accountScope);
-    const { retryTargetPhase: _retryTargetPhase, error: _error, ...withoutRecovery } = current;
-    const terminal = await mutateCommittedRecordAtRevision(
+    const canResume = current.fence.kind === 'initial_server_partial'
+      || current.priorStableStorage.state === 'snapshot_complete';
+    if (!canResume) await markStagingDiscardRequired(current, accountScope);
+    const {
+      cancellation,
+      retryTargetPhase: _retryTargetPhase,
+      error: _error,
+      ...withoutRecovery
+    } = current;
+    const settled = await mutateCommittedRecordAtRevision(
       operationId,
       current.revision,
-      (record) => ({
-        ...record,
+      () => ({
         ...withoutRecovery,
         revision: current.revision + 1,
-        status: 'cancelled',
         updatedAtMs: nowMs(),
-        terminalResult: { kind: 'cancelled' },
+        ...(canResume
+          ? {
+            status: 'awaiting_user_resume' as const,
+            retryTargetPhase: current.phase,
+            fence: current.priorStableStorage.state === 'snapshot_complete'
+              ? { kind: 'incomplete_update' as const, publication: current.priorStableStorage.publication }
+              : current.fence,
+          }
+          : {
+            status: 'cancelled' as const,
+            cancellation,
+            terminalResult: { kind: 'cancelled' as const },
+          }),
       }),
       accountScope,
       admissionContext,
     );
-    if (!terminal.ok) {
+    if (!settled.ok) {
       return failure(
-        terminal.code,
-        terminal.code === 'stale_revision'
+        settled.code,
+        settled.code === 'stale_revision'
           ? 'Materialization operation revision is stale.'
           : 'Materialization operation was not found.',
       );
     }
-    return success(terminal.record);
+    return success(settled.record);
   };
 
   const settleInterruptedExecution = async (
@@ -1302,6 +1332,13 @@ export function createExternalSessionMaterializeActionExecutor(
         'Materialization prior storage authority changed before historical import.',
       );
     }
+    if (
+      record.checkpoint.acknowledgedBatchId === CANCEL_RECONCILED_BATCH_ID
+      && (ready.acceptedThroughServerSeq ?? -1)
+        < (record.checkpoint.acceptedThroughServerSeq ?? 0)
+    ) {
+      throw new Error('external_session_historical_server_checkpoint_regressed');
+    }
     if (ready.acceptedThroughServerSeq !== undefined) {
       const recoveredReplay = await dependencies.staging.readReplayState(operationId, accountScope);
       // A row ACK is durable local fact. The server may legitimately be ahead
@@ -1374,6 +1411,9 @@ export function createExternalSessionMaterializeActionExecutor(
       },
       onReplayGroupAcknowledged: async (checkpoint) => {
         const acceptedThroughServerSeq = checkpoint.acceptedThroughServerSeq;
+        // The local ACK may trail the server watermark already published by
+        // Cancel until replay reaches the in-flight group.
+        if (acceptedThroughServerSeq < (record.checkpoint.acceptedThroughServerSeq ?? 0)) return;
         const expectedStorageState =
           record.priorStableStorage.state === 'machine_only'
             ? 'server_partial'
@@ -1445,7 +1485,9 @@ export function createExternalSessionMaterializeActionExecutor(
         const reconciled = await reconcileCheckpointAgainstDurableReceipt(record, {}, accountScope);
         if (reconciled) return success(reconciled);
       }
-      const accepted = replayed.acceptedThroughServerSeq;
+      const accepted = record.checkpoint.acceptedThroughServerSeq === undefined
+        ? replayed.acceptedThroughServerSeq
+        : Math.max(record.checkpoint.acceptedThroughServerSeq, replayed.acceptedThroughServerSeq ?? 0);
       throwIfCancellationRequested(operationId);
       record = await commitRecord({
         ...record,
@@ -1467,11 +1509,12 @@ export function createExternalSessionMaterializeActionExecutor(
             ? {}
             : {
               acceptedThroughServerSeq: accepted,
-              acknowledgedBatchId: 'historical-import-checkpoint',
+              acknowledgedBatchId:
+                record.checkpoint.acknowledgedBatchId ?? 'historical-import-checkpoint',
             }),
         },
         fence: accepted === null
-          ? { kind: 'none' }
+          ? record.fence
           : record.priorStableStorage.state === 'machine_only'
             ? { kind: 'initial_server_partial', acceptedThroughServerSeq: accepted }
             : { kind: 'incomplete_update', publication: record.priorStableStorage.publication },
@@ -1979,9 +2022,10 @@ export function createExternalSessionMaterializeActionExecutor(
       )
     )
       && !isUnpublishedRequiredItemCorrectionResume;
-    const isValidatingRetry = current.phase === 'validating'
+    const isValidatingContinuation = current.phase === 'validating'
       && (
-        (operationKind === 'materialize' && intent === 'retry')
+        (operationKind === 'materialize'
+          && (intent === 'retry' || current.fence.kind === 'incomplete_update'))
         || (operationKind === 'persisted_takeover' && intent === 'resume')
       );
     const isPersistedTakeoverQuiescingResume =
@@ -1999,7 +2043,7 @@ export function createExternalSessionMaterializeActionExecutor(
     if (
       !isImportRecovery
       && !isRequiredItemCorrectionResume
-      && !isValidatingRetry
+      && !isValidatingContinuation
       && !isPersistedTakeoverQuiescingResume
       && !isStagingResume
     ) {
@@ -2007,8 +2051,8 @@ export function createExternalSessionMaterializeActionExecutor(
     }
     if (
       operationKind === 'materialize'
-      &&
-      isValidatingRetry
+      && isValidatingContinuation
+      && current.fence.kind !== 'incomplete_update'
       && (
         current.priorStableStorage.state !== 'machine_only'
         || current.currentStorageState !== 'machine_only'
@@ -2282,7 +2326,7 @@ export function createExternalSessionMaterializeActionExecutor(
           accountScope,
         ));
       }
-      if (isValidatingRetry || isPersistedTakeoverQuiescingResume) {
+      if (isValidatingContinuation || isPersistedTakeoverQuiescingResume) {
         const source = await dependencies.describeSource(request, admittedSource);
         throwIfCancellationRequested(current.operationId);
         if (
@@ -2333,7 +2377,9 @@ export function createExternalSessionMaterializeActionExecutor(
       }
       const result = await continueHistoricalImport(
         record,
-        'resume',
+        record.fence.kind === 'incomplete_update' && !record.bindings.historicalImportJobId
+          ? 'begin'
+          : 'resume',
         (next) => {
           record = next;
         },
