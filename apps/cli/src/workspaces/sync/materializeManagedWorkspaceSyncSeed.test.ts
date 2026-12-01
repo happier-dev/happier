@@ -288,6 +288,82 @@ describe.skipIf(process.platform === 'win32')('managed target workspace seed', (
     expect(Buffer.concat(capturedWireBytes).toString('utf8')).not.toContain('HARDLINK_SECRET_BYTES');
   });
 
+  it.each(['darwin', 'win32'] as const)('falls back to private /tmp staging on %s instead of direct host streaming', async (platform) => {
+    const f = await fixture();
+    await writeFile(join(f.source, 'note.txt'), `platform-${platform}`);
+    const beforeTmpEntries = new Set((await readdir(tmpdir())).filter(name => name.startsWith('happier-managed-seed-')));
+    let sawTempStagingDir = false;
+    let commands = 0;
+    let streams = 0;
+    const target: ManagedWorkspaceSyncSeedTarget = {
+      exec: async (...args) => { commands++; return await f.target.exec(...args); },
+      openChannel: (argv, signal) => {
+        streams++;
+        void readdir(tmpdir()).then(entries => {
+          if (entries.some(name => name.startsWith('happier-managed-seed-') && !beforeTmpEntries.has(name))) {
+            sawTempStagingDir = true;
+          }
+        });
+        return f.target.openChannel(argv, signal);
+      },
+    };
+    const result = await materializeManagedWorkspaceSyncSeed({
+      ...f,
+      target,
+      sourcePath: f.source,
+      activeServerDir: f.root,
+      platform,
+      registry: createScmBackendRegistry([]),
+    });
+    expect({ commands, streams, sawTempStagingDir }).toEqual({ commands: 1, streams: 1, sawTempStagingDir: true });
+    expect(await readFile(join(result.targetRoot, 'note.txt'), 'utf8')).toBe(`platform-${platform}`);
+  });
+
+  it.skipIf(process.platform !== 'linux')('rejects a parent-directory symlink swap in the Linux check-to-open interval without leaking bytes', async () => {
+    const f = await fixture();
+    const subDir = join(f.source, 'sub');
+    const outsideDir = join(f.root, 'outside-interval');
+    await mkdir(subDir);
+    await mkdir(outsideDir);
+    await writeFile(join(subDir, 'data.txt'), 'original');
+    await writeFile(join(outsideDir, 'data.txt'), 'OUTSIDE_INTERVAL_SECRET');
+    const { renameSync, symlinkSync } = await import('node:fs');
+    const capturedWireBytes: Buffer[] = [];
+    const wireTarget = {
+      ...f.target,
+      openChannel: (argv: readonly string[], signal: AbortSignal) => {
+        const inner = f.target.openChannel(argv, signal);
+        const origWrite = inner.write.bind(inner);
+        inner.write = ((chunk: unknown, ...rest: unknown[]) => {
+          if (Buffer.isBuffer(chunk)) capturedWireBytes.push(Buffer.from(chunk));
+          else if (chunk instanceof Uint8Array) capturedWireBytes.push(Buffer.from(chunk));
+          return (origWrite as (...args: unknown[]) => boolean)(chunk, ...rest);
+        }) as typeof inner.write;
+        return inner;
+      },
+    };
+    let swapped = false;
+    const failure = await materializeManagedWorkspaceSyncSeed({
+      ...f,
+      target: wireTarget,
+      sourcePath: f.source,
+      activeServerDir: f.root,
+      platform: 'linux',
+      beforeEntryOpen: (relativePath) => {
+        if (relativePath === 'sub/data.txt' && !swapped) {
+          swapped = true;
+          renameSync(subDir, join(f.root, 'sub-interval-moved'));
+          symlinkSync(outsideDir, subDir);
+        }
+      },
+      registry: createScmBackendRegistry([]),
+    }).catch(error => error);
+    expect(swapped).toBe(true);
+    expect(failure).toMatchObject({ code: 'project_files_copy_failed' });
+    await expect(lstat(f.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(Buffer.concat(capturedWireBytes).toString('utf8')).not.toContain('OUTSIDE_INTERVAL_SECRET');
+  });
+
   it('cleans a staged guest seed when its caller cancels before publication', async () => {
     const f = await fixture();
     const parent = dirname(f.targetPath);
