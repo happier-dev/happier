@@ -675,8 +675,9 @@ describe('Plugin Account Availability reader', () => {
         const packages = Object.keys(uiPackage.dependencies).filter(name => name.startsWith('@happier-dev/plugins-'));
         const corpus = packages.map(packageName => {
             // The package filesystem is the boundary; use the real bundled manifest corpus.
-            const parsed = PluginManifestV2LoadSchema.safeParse(JSON.parse(readFileSync(
-                resolve('../../packages/plugins', packageName.slice('@happier-dev/plugins-'.length), '.happier-plugin/plugin.json'), 'utf8')));
+            const packageId = packageName.slice('@happier-dev/plugins-'.length);
+            const path = resolve('../../apps/cli/assets/bundled-plugin-manifests', `${packageId}.json`);
+            const parsed = PluginManifestV2LoadSchema.safeParse(readIndexedBundledDeclarationManifest(path));
             if (!parsed.success) throw new Error(`Bundled manifest ${packageName} rejected`, { cause: parsed.error });
             const manifest = parsed.data;
             return { pluginId: manifest.id, pluginVersion: manifest.version, packageName,
