@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { resolveInstallablesRegistry } from '@happier-dev/protocol/installables';
 import { resolveManagedToolsRoot } from '@happier-dev/cli-common/agents';
+import type { PluginManagedDependencyContributionV2 } from '@happier-dev/protocol/plugins/contributions/managedDependencies';
 
 import type { ResolvedInstallableContribution } from '@/plugins/projection/registry/types';
 import { resolveExecutableManagedDependenciesRegistry } from '@/plugins/projection/registry/managedDependencyExecutables';
@@ -99,7 +100,9 @@ function antigravityContribution(
 
 function antigravityPinnedContribution(
     facts: Readonly<{ version: string; sha256: string }> = { version: '1.1.1', sha256: 'a'.repeat(64) },
-): ResolvedInstallableContribution {
+): Omit<ResolvedInstallableContribution, 'definition'> & Readonly<{
+    definition: PluginManagedDependencyContributionV2;
+}> {
     const asset = Object.freeze({
         archiveUrl: `https://dl.google.com/agy-acp-server-${facts.version}.zip`,
         sha256: facts.sha256,
@@ -263,7 +266,7 @@ describe('createProductionManagedDependencySourceAdapter', () => {
                 ...original.definition,
                 sources: [{ kind: 'system' as const, executableNames: [basename(process.execPath)],
                     versionArguments: ['--version'], minimumVersion: '0.27.5' },
-                    ...('sources' in original.definition ? original.definition.sources : [])],
+                    ...original.definition.sources],
             } };
             const sourceModel = createV2ManagedDependencySourceModel({ platform: 'linux', architecture: 'x64', contributions: [contribution] });
             const installablesRegistry = resolveExecutableManagedDependenciesRegistry([contribution]);

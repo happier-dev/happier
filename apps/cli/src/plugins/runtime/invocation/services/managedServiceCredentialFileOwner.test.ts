@@ -39,7 +39,11 @@ describe('managed-service credential-file owner', () => {
         const owner = createManagedServiceCredentialFileOwner({ rootDir: root });
         let restoreBoundaries = () => {};
         try {
-            const failure = await owner.materialize({ scope: { pluginId: 'acme.provider' },
+            const failure = await owner.materialize({ scope: {
+                occurrenceId: 'credential-file-failure',
+                pluginId: 'acme.provider',
+                contributionQualifiedId: 'acme.provider/providers/provider',
+            },
                 files: { key: new Uint8Array([1]) }, retainCleanup() {
                     const open = vi.spyOn(fsPromises, 'open').mockRejectedValueOnce(Object.assign(new Error('ambient write'), { code: 'EACCES' }));
                     const remove = vi.spyOn(fsPromises, 'rm').mockRejectedValueOnce(Object.assign(new Error('ambient rollback'), { code: 'EBUSY' }));

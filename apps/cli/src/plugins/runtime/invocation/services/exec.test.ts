@@ -840,7 +840,7 @@ describe('createStablePluginExecService', () => {
         await withTempDir('happier removed process cwd ', async root => {
             const cwd = join(await realpath(root), 'removed working folder');
             await mkdir(cwd);
-            const launch = await authorizePluginExecLaunchForHost(createService(), { executable, cwd });
+            const launch = await authorizePluginExecLaunchForHost(createService(), { executable, cwd }, { agentIsolation: null });
             await rmdir(cwd);
             const supervised = spawnAuthorizedHostExecLaunchForHost(launch);
             const { termination } = await supervised.handle.wait();

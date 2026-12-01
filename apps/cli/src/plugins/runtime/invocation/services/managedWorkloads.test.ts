@@ -91,9 +91,11 @@ describe('host-admitted managed workload binding', () => {
         let recoveries = 0;
         const attach = createDeploymentTargetRoleWorkloadBindingForHost({ admission, host: deployment.host,
             context: deployment.request.context, readOwner: () => owner,
-            ensureEnvironmentServices: () => owner.restoreEnvironmentServices({ ...target, machineId: deployment.host.machineId }, async () => {
-                recoveries++; await owner.superviseProject(retained);
-            }) });
+            ensureEnvironmentServices: async () => {
+                await owner.restoreEnvironmentServices({ ...target, machineId: deployment.host.machineId }, async () => {
+                    recoveries++; await owner.superviseProject(retained);
+                });
+            } });
         try {
             const result = await attach!({ serviceId });
             if (result.kind !== 'ready') throw new Error('Expected recovered deployment workload');

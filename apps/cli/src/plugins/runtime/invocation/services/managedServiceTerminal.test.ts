@@ -16,14 +16,17 @@ describe.skipIf(process.platform === 'win32' || !resolvePythonPtyRelayExecutable
         const cwd = process.cwd();
         const custody = { serverId: 'home', machineId: 'machine', installationId: 'installation',
             workspaceRefId: 'workspace', projectKey: 'project', rootPath: cwd, requesterAccountId: 'starter' };
-        const host = createManagedServiceProcessSupervisorHost();
+        const host = createManagedServiceProcessSupervisorHost({});
+        const environment = Object.fromEntries(Object.entries(process.env).filter(
+            (entry): entry is [string, string] => entry[1] !== undefined,
+        ));
         const supervisor = host.bind({ kind: 'project', projectRoot: cwd, isOccurrenceCurrent: () => true });
         const spec = {
             id: 'interactive-fixture', mode: { kind: 'managedSpawn' as const, endpointNone: true as const },
             watchdog: { intervalMs: 5000, missedIntervals: 2 },
             interactiveTerminal: { sessions, custody, terminalKey: 'service-fixture' },
             authorizeLaunch: async ({ signal }: { signal: AbortSignal }) => authorizeResolvedProjectExecLaunchForHost({
-                launch: { command: '/bin/sh', args: ['-c', 'trap "exit 0" INT; printf "SERVICE_READY\\n"; while :; do read value; done'], cwd, env: { ...process.env } },
+                launch: { command: '/bin/sh', args: ['-c', 'trap "exit 0" INT; printf "SERVICE_READY\\n"; while :; do read value; done'], cwd, env: environment },
                 projectLaunch: { status: 'ready', reviewedEffectDigest: 'fixture', toolchain: {
                     selection: { kind: 'host' }, root: cwd, platform: process.platform,
                     io: { resolveTool: async () => null, run: async () => { throw new Error('No native tooling needed'); } },

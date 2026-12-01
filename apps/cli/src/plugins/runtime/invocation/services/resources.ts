@@ -13,6 +13,7 @@ import { isDynamicPluginResourceContributionV2, PluginDynamicResourceScopeV1Sche
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { PluginUiRuntimeOccurrenceIdV1Schema } from '@happier-dev/protocol/plugins/ui/targetedContributions';
+import type { PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import type { PluginProjectionBrandAssetV2, PluginDynamicResourceScopeV1, JsonValue, PluginResourceContextV1, PluginUiResourceBindingCapabilityV1, PluginResourceContributionV2, PluginResourceSourceV2, SessionAccessWitnessV1 } from '@happier-dev/protocol';
 
 import type { ResolvedContributionRegistry, ResolvedResourceContribution } from '@/plugins/projection/registry/types';
@@ -40,7 +41,7 @@ const MAX_PLUGIN_BRAND_ICON_DIMENSION = 512;
  */
 const DYNAMIC_RESOURCE_SETTLE_RETRY_DELAY_MS = 250;
 
-function computePluginResourceDigest(bytes: Uint8Array): `sha256:${string}` {
+function computePluginResourceDigest(bytes: Uint8Array): PluginUiArtifactDigestV1 {
     return `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 }
 
@@ -109,6 +110,10 @@ type SurfaceResourceAccessAdmission = Readonly<{
     readonly context: DynamicResourceContextState;
 }>;
 
+type ObservedPackagedResourceDescriptor = PluginResourceDescriptor & Readonly<{
+    digest: PluginUiArtifactDigestV1;
+}>;
+
 type AdmittedPackagedResource = Readonly<{
     source: 'packaged';
     id: string;
@@ -117,7 +122,7 @@ type AdmittedPackagedResource = Readonly<{
     rootPath: string;
     relativePath: string;
     declaredDigest: string | null;
-}> & { descriptor: PluginResourceDescriptor | null };
+}> & { descriptor: ObservedPackagedResourceDescriptor | null };
 
 /**
  * A dynamic resource has no package file. Its observed digest/size are the
@@ -236,6 +241,11 @@ function createDynamicContextState(
     };
 }
 
+function resourceDescriptor(resource: AdmittedPackagedResource): ObservedPackagedResourceDescriptor;
+function resourceDescriptor(
+    resource: AdmittedResource,
+    dynamicContext?: DynamicResourceContextState,
+): PluginResourceDescriptor;
 function resourceDescriptor(
     resource: AdmittedResource,
     dynamicContext?: DynamicResourceContextState,
@@ -3220,7 +3230,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
                     if (bindingRetired) tracked.dispose();
                     return tracked;
                 },
-            });
+            } satisfies PluginResourcesService);
         },
         retirePlugin(pluginId) {
             if (!admittedPluginIds.has(pluginId)) return;

@@ -53,6 +53,7 @@ import type {
     ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
 import type {
     ManagedServiceHandle,
+    ManagedServiceNativeLifecycleV1,
     ManagedServiceNativeLogReadV1,
     ManagedServiceNativeLogResultV1,
     ManagedServiceNativeLogWatchV1,
@@ -142,6 +143,22 @@ import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepa
 import { createStablePluginConnectedAccountsHost } from './connectedAccounts';
 import { createXaiConnectedAccountRuntime } from '../../../../../../../packages/plugins/grok/src/connectedAccounts/runtime';
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+
+type TestFetchBoundary = (
+    input: Parameters<typeof globalThis.fetch>[0],
+    init?: Parameters<typeof globalThis.fetch>[1],
+) => ReturnType<typeof globalThis.fetch>;
+
+type TestFetchSignal = NonNullable<Parameters<typeof globalThis.fetch>[1]>['signal'];
+
+function asGlobalFetch(fetch: TestFetchBoundary): typeof globalThis.fetch {
+    return (input, init) => fetch(input, init);
+}
+
+type LifecycleBoundaryOptions = Omit<
+    Pick<Parameters<typeof createManagedServicesOwner>[0], 'fetch' | 'registerRawForRedaction' | 'resolveNativeLifecycle' | 'sharedGatewayAccessDirectory'>,
+    'fetch'
+> & Readonly<{ fetch?: TestFetchBoundary }>;
 
 /** These fixtures never retain a stopped Project process across a daemon restart. */
 const NO_PROJECT_PROCESS_RECOVERY = {
@@ -587,14 +604,14 @@ function lifecycleScope(input: Readonly<{
 function createLifecycleHarness(
     processes: PluginProcessHandle[] = [],
     custodyOwner: 'daemon' | 'sessionRunner' = 'sessionRunner',
-    boundaryOptions: Pick<Parameters<typeof createManagedServicesOwner>[0], 'fetch' | 'registerRawForRedaction' | 'resolveNativeLifecycle' | 'sharedGatewayAccessDirectory'> = {},
-    healthFetch?: typeof globalThis.fetch,
+    boundaryOptions: LifecycleBoundaryOptions = {},
+    healthFetch?: TestFetchBoundary,
 ) {
     let nextInstance = 0;
     const processSupervisorHost = createManagedServiceProcessSupervisorHost({
         custodyOwner,
         createInstanceId: () => `owner-lifecycle-${++nextInstance}`,
-        ...(healthFetch ? { fetch: healthFetch } : {}),
+        ...(healthFetch ? { fetch: asGlobalFetch(healthFetch) } : {}),
         ...(custodyOwner === 'sessionRunner'
             ? {
                 authorizeRunnerSupervision: async (request) => (
@@ -619,8 +636,10 @@ function createLifecycleHarness(
             }
             : {}),
     });
+    const { fetch: boundaryFetch, ...ownerBoundaryOptions } = boundaryOptions;
     const owner = createManagedServicesOwner({
-        ...boundaryOptions,
+        ...ownerBoundaryOptions,
+        ...(boundaryFetch ? { fetch: asGlobalFetch(boundaryFetch) } : {}),
         processSupervisorHost,
         dependencies: Object.freeze({}) as never,
         resolveScope: (scope) => scope,
@@ -649,7 +668,7 @@ function createConnectedAccounts(
 }
 
 function createHarness(
-    hostFetch?: typeof globalThis.fetch,
+    hostFetch?: TestFetchBoundary,
     registerRawForRedaction: (input: Readonly<{
         occurrenceId: string;
         pluginId: string;
@@ -695,7 +714,7 @@ function createHarness(
         }),
         dependencies: Object.freeze({}) as never,
         resolveScope: (scope) => scope,
-        ...(hostFetch ? { fetch: hostFetch } : {}),
+        ...(hostFetch ? { fetch: asGlobalFetch(hostFetch) } : {}),
         registerRawForRedaction,
     });
     const authorization = { current: true };
@@ -932,7 +951,7 @@ describe('managed-services SVC09 owner', () => {
         const lifecycle = {
             async inspect() { return observation; },
             async stop() { stops++; enteredStop(); await stopping; return { status }; },
-        };
+        } satisfies ManagedServiceNativeLifecycleV1;
         try {
             const first = await owner.superviseMachine({ serverId: 'home', machineId: 'machine', watch, lifecycle,
                 isCurrent: () => true, releaseObservation: async () => { released++; } });
@@ -4272,7 +4291,7 @@ describe('managed-services SVC09 owner', () => {
 
     it('keeps Bun-native prompt headers pending for caller lifetime beyond the native idle deadline', async () => {
         vi.useFakeTimers();
-        let fetchSignal: AbortSignal | undefined;
+        let fetchSignal: TestFetchSignal | undefined;
         const arrived = deferred<void>();
         const response = deferred<Response>();
         const platformFetch = vi.spyOn(globalThis, 'fetch');
@@ -4343,7 +4362,7 @@ describe('managed-services SVC09 owner', () => {
 
     it('keeps the establishment timeout active through response-header validation', async () => {
         vi.useFakeTimers();
-        let fetchSignal: AbortSignal | undefined;
+        let fetchSignal: TestFetchSignal | undefined;
         let handle: ManagedServiceHandle | undefined;
         try {
             const hostFetch = vi.fn<typeof globalThis.fetch>(async (

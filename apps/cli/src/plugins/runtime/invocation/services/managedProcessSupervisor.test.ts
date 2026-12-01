@@ -176,7 +176,9 @@ describe('createManagedServiceProcessSupervisorHost', () => {
 
     it('runs authored health values beyond the former policy ranges through the real supervisor', async () => {
         const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response('{}'));
-        const servers = createManagedServiceProcessSupervisorHost({ fetch }).bind({
+        const servers = createManagedServiceProcessSupervisorHost({
+            fetch: (input, init) => fetch(input, init),
+        }).bind({
             occurrenceId: 'authored-health', pluginId: 'fixture.plugin', contributionId: 'fixture.agent',
             isOccurrenceCurrent: () => true, exec: createExec(),
         });
@@ -1908,7 +1910,9 @@ describe('createManagedServiceProcessSupervisorHost', () => {
                     headers: { 'content-type': 'application/json' },
                 });
         });
-        const host = createManagedServiceProcessSupervisorHost({ fetch });
+        const host = createManagedServiceProcessSupervisorHost({
+            fetch: (input, init) => fetch(input, init),
+        });
         const servers = host.bind({
             occurrenceId: 'occurrenceId-invalid-ordered-health',
             pluginId: 'fixture.plugin',

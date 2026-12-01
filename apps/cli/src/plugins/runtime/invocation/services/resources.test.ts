@@ -487,7 +487,9 @@ describe('stable plugin resources owner', () => {
 });
 
 describe('dynamic plugin resources (EU-4b §3.6.1)', () => {
-    function dynamicContribution(pluginId: string, localId: string): ResolvedResourceContribution {
+    function dynamicContribution(pluginId: string, localId: string): ResolvedResourceContribution & Readonly<{
+        sourceSpec: NonNullable<ResolvedResourceContribution['sourceSpec']>;
+    }> {
         return {
             provenance: 'external',
             source: { kind: 'archive' },
@@ -516,7 +518,7 @@ describe('dynamic plugin resources (EU-4b §3.6.1)', () => {
         const owner = await createStablePluginResourcesOwner({
             registry: registry([{ ...contribution, pluginRootPath: rootPath,
                 manifestPath: `${rootPath}.happier-plugin/plugin.json`,
-                sourceSpec: { kind: 'path', ...contribution.sourceSpec, locator: 'l'.repeat(5_000) },
+                sourceSpec: { ...contribution.sourceSpec, locator: 'l'.repeat(5_000) },
                 definition: { ...contribution.definition, contentType },
             }]),
             generations: new Map(),

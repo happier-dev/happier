@@ -29,6 +29,7 @@ import { isWorkspacePathWithin } from '@/daemon/local/services/inventory/provena
 import { createPrivateBearerCredential, replacePrivateBearerFile } from '@/daemon/privateBearerFile';
 import {
     WorkspaceRefV1Schema,
+    type MachineWorkspaceRefV1,
     type WorkspaceRefV1,
 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import {
@@ -145,9 +146,18 @@ type ManagedServicesScope = Readonly<{
     isOccurrenceCurrent(): boolean;
 }>;
 
+/** The existing requester-machine admission equality also proves the Machine workspace arm. */
+function matchesRequesterMachine(
+    workspace: WorkspaceRefV1,
+    requester: Pick<RequesterWorkAttributionV1, 'machineId'>,
+): workspace is MachineWorkspaceRefV1 {
+    return requester.machineId === workspace.machineId;
+}
+
 export type WorkspaceProjectManagedServiceWitness = Readonly<{
     kind: 'workspace';
-    workspace: WorkspaceRefV1;
+    /** Project service custody is admitted only for a Machine workspace. */
+    workspace: MachineWorkspaceRefV1;
     declaration: ProjectServiceDeclarationRefV1;
     /** Resolved native source captured by the admitted Workspace producer. */
     nativeTool?: Extract<ProjectNativeRefV1, { kind: 'native' }>['tool'];
@@ -4537,7 +4547,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
             const declaration = Object.freeze(ProjectServiceDeclarationRefV1Schema.parse(request.declaration));
             const requester = Object.freeze(RequesterWorkAttributionV1Schema.parse(request.requester));
             if (!isAbsolute(request.cwd) || declaration.workspaceRefId !== workspace.id
-                || requester.serverId !== workspace.serverId || requester.machineId !== workspace.machineId || !request.serviceId.trim()) {
+                || requester.serverId !== workspace.serverId || !matchesRequesterMachine(workspace, requester) || !request.serviceId.trim()) {
                 throw managedServiceUnavailable('project_workspace_mismatch', 'Project service provenance does not match its admitted Workspace', serviceIdentity);
             }
             witness = Object.freeze({ kind: 'workspace', workspace, declaration, requester, cwd: request.cwd,

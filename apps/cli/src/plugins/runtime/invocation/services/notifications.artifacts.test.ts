@@ -322,7 +322,7 @@ describe('plugin notification Account Artifact custody', () => {
         expect(nativePush.messages).toEqual([]);
 
         commitActiveNotificationChannelCatalog({ ...catalogScope,
-          catalog: { status: 'unavailable', reason: 'test-catalog-unavailable' } });
+          catalog: { status: 'unavailable', reason: 'unreachable' } });
         await expect(native.send({ ...pushOnly, clientRequestId: 'unavailable-catalog' })).resolves.toMatchObject({
           deliveries: [{ channelId: 'expo_push', status: 'failed', code: 'notification_channel_catalog_unavailable', retryable: true }],
         });
