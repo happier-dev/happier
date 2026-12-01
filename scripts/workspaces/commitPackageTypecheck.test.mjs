@@ -328,7 +328,7 @@ test('an unavailable rolling app comparison preserves its last checked checkpoin
   const state = await mkdtemp(join(tmpdir(), 'happier-rolling-typecheck-'));
   t.after(() => rm(state, { recursive: true, force: true }));
   const checkpoint = join(state, 'rolling-head-apps__cli');
-  const base = await commit('apps/cli/src/index.ts', 'export const value = 2;');
+  await commit('apps/cli/src/index.ts', 'export const value = 2;');
   let available = true;
   const sides = [];
   const options = { repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state },
@@ -338,6 +338,8 @@ test('an unavailable rolling app comparison preserves its last checked checkpoin
     }, log: () => {} };
   await rollingHeadTypecheckPass(options);
   await commit('docs/notes.md', 'unrelated');
+  await rollingHeadTypecheckPass(options);
+  const base = await commit('docs/notes.md', 'still unrelated');
   await rollingHeadTypecheckPass(options);
   const head = await commit('apps/cli/src/index.ts', 'export const value = 3;');
   sides.length = 0;

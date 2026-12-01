@@ -1256,6 +1256,18 @@ export async function rollingBroadReport({ repo, env = process.env, recorded, he
   return current.status;
 }
 
+/** A no-input pass advances the cursor, while its diagnostic rows remain on the previous tree. */
+function rollingEvidenceBase(state, scope, revision) {
+  let verdicts;
+  try { verdicts = readFileSync(join(state, 'verdicts.log'), 'utf8'); }
+  catch (error) { if (error.code === 'ENOENT') return revision; throw error; }
+  for (const line of verdicts.split('\n').reverse()) {
+    const match = / ROLLING-skipped scope=(\S+) base=([a-f0-9]+) head=([a-f0-9]+) /u.exec(line);
+    if (match?.[1] === scope && match[3] === revision) revision = match[2];
+  }
+  return revision;
+}
+
 /** Older app passes could store a checkpoint even when neither tree was judged. */
 function isUnjudgedAppCheckpoint(state, scope, commit) {
   if (!commit || !isAppScope(scope)) return false;
@@ -1370,7 +1382,7 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
     record(result.incomplete.length ? 'INCOMPLETE' : 'BASELINE');
     return result;
   }
-  const baseTree = treeOf(base);
+  const baseTree = treeOf(pending ? base : rollingEvidenceBase(state, scope, base));
   const compared = freshBetween(git, baseTree, headTree, packages, await readSide(baseTree, 'base'), headRows);
   result.incomplete = compared.incomplete;
   result.unavailable = compared.unavailable;
