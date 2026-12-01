@@ -1,6 +1,6 @@
 import type { DeploymentEnvironmentCreateStorageInputV1 } from '@happier-dev/protocol';
 import type { Tx } from '@/storage/inTx';
-import { deploymentFailure, type DeploymentAuthentication } from './deploymentAdmission';
+import { deploymentFailure, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 
 /** Issuance and storage use the same captured main preview identity. */
@@ -22,6 +22,7 @@ export async function readPreviewCompanionMainInTx(tx: Tx, input: Readonly<{
 /** Prepared child relations derive from the same currently managed template and its saved admission Automation. */
 export async function admitPreviewEnvironmentRelationInTx(tx: Tx, actorAccountId: string,
     input: DeploymentEnvironmentCreateStorageInputV1, authentication: DeploymentAuthentication,
+    knownSourceAdmission?: Readonly<{ projectSourceId: string; admission: DeploymentSourceAdmission }>,
 ) {
     if (input.purpose === 'standard' && !input.previewCompanionOfEnvironmentId) {
         return input.preview ? deploymentFailure('deployment_invalid') : { ok: true as const, relation: {} };
@@ -30,7 +31,7 @@ export async function admitPreviewEnvironmentRelationInTx(tx: Tx, actorAccountId
     if (!preview) return deploymentFailure('deployment_invalid');
     await lockDeploymentEnvironmentInTx(tx, preview.templateEnvironmentId);
     const template = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId,
-        preview.templateEnvironmentId, authentication);
+        preview.templateEnvironmentId, authentication, undefined, knownSourceAdmission);
     if (!template.ok) return template;
     if (!template.admission.canManage || template.row.deletedAt || template.row.purpose !== 'standard'
         || !template.admission.source.repository

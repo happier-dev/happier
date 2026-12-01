@@ -865,15 +865,18 @@ async function readCreateSource(tx: Tx, binding: ExternalActionExecutionAuthoriz
     if (!owner) return { ok: false, code: 'credential_scope_denied' };
     if (admission.newProject ? !await canManageProjectSourceOwnerInTx(tx, binding.accountId, owner, authentication)
         : !source?.ok || !source.canManageOwner) return { ok: false, code: 'source_access_denied' };
+    const knownSourceAdmission = source?.ok
+        ? { projectSourceId: source.source.id, admission: projectDeploymentSourceAdmission(source) }
+        : undefined;
     if (admission.copyFrom) {
         const copied = await loadDeploymentEnvironmentInTx(tx, binding.accountId, binding.serverIdentityId,
-            admission.copyFrom.environmentId, authentication);
+            admission.copyFrom.environmentId, authentication, undefined, knownSourceAdmission);
         if (!copied.ok || copied.row.deletedAt) return { ok: false, code: 'credential_scope_denied' };
         if (copied.row.revision !== admission.copyFrom.expectedRevision) return { ok: false, code: 'source_changed' };
     }
     if (admission.preview) {
         const template = await loadDeploymentEnvironmentInTx(tx, binding.accountId, binding.serverIdentityId,
-            admission.preview.templateEnvironmentId, authentication);
+            admission.preview.templateEnvironmentId, authentication, undefined, knownSourceAdmission);
         if (!template.ok || !template.admission.canManage || template.row.deletedAt || template.row.purpose !== 'standard'
             || template.row.projectSourceId !== admission.source?.id) return { ok: false, code: 'credential_scope_denied' };
         // A template that moved since the caller read it is the same recoverable conflict as a stale copy source.

@@ -18,7 +18,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { defaultRepeatKeyExpiresAt, fetchRepeatKey, saveRepeatKey } from '@/storage/queue/repeatKey';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { readProjectSourceCustodyInTx, sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
+import { readProjectSourceCustodyInTx, resolveProjectSourceAudienceInTx, sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
 import { deploymentFailure, deploymentMachineUnavailable, admitDeploymentMachinesInTx, type DeploymentAuthentication } from './deploymentAdmission';
 import { projectDeploymentListRow } from './deploymentListProjection';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, lockDeploymentEnvironmentInTx,
@@ -788,14 +788,15 @@ export async function prepareDeploymentDomainContentInTx(tx: Tx, actorAccountId:
         if (!job.execution.prepareEnvironmentContent) return deploymentFailure('deployment_access_denied');
         if (!isDeepStrictEqual(job.capture.environmentContent, environmentReference)) return deploymentFailure('deployment_conflict');
     }
+    const accountIds = await resolveProjectSourceAudienceInTx(tx, [custody.source]);
     const updated = await updateDeploymentStoredContentInTx(tx, actorAccountId, custody,
-        input.capture.content, input.contentUpdate, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1);
+        input.capture.content, input.contentUpdate, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, [], accountIds);
     if (!updated.ok) return updated;
     let revision = environment.revision;
     let refreshedEnvironmentReference: typeof environmentReference | undefined;
     if (input.environmentContentUpdate) {
         const shared = await updateDeploymentStoredContentInTx(tx, actorAccountId, custody,
-            environmentReference, input.environmentContentUpdate, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1);
+            environmentReference, input.environmentContentUpdate, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, [], accountIds);
         if (!shared.ok) throw new DeploymentDomainPreparationError(shared);
         const related = await tx.deploymentEnvironment.update({ where: { id: environment.id },
             data: { ...shared.reference, revision: { increment: 1 } } });
@@ -808,7 +809,7 @@ export async function prepareDeploymentDomainContentInTx(tx: Tx, actorAccountId:
                 ...(refreshedEnvironmentReference && isDeepStrictEqual(capture.environmentContent, environmentReference)
                     ? { environmentContent: refreshedEnvironmentReference } : {}) } : capture),
     } });
-    await publishDeploymentChangesInTx(tx, custody, environment.id, revision);
+    await publishDeploymentChangesInTx(tx, custody, environment.id, revision, undefined, false, accountIds);
     return domainResult(changed, revision);
 }
 
@@ -837,9 +838,10 @@ export async function transitionDeploymentDomainInTx(tx: Tx, input: DeploymentDo
         if (removed !== (row.state === 'removing')) return deploymentFailure('deployment_conflict');
         let reference = deploymentContentReference(row);
         if (!custody) return deploymentFailure('deployment_unavailable', { phase: 'deployment.domain.transition.source_custody', causeKind: 'binding_missing' });
+        const accountIds = body.contentUpdate ? await resolveProjectSourceAudienceInTx(tx, [custody.source]) : undefined;
         if (body.contentUpdate) {
             const updated = await updateDeploymentStoredContentInTx(tx, provider.placement.accountId, custody,
-                reference, body.contentUpdate, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1);
+                reference, body.contentUpdate, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, [], accountIds);
             if (!updated.ok) return updated;
             reference = updated.reference;
         }
@@ -848,7 +850,7 @@ export async function transitionDeploymentDomainInTx(tx: Tx, input: DeploymentDo
         const changed = await tx.deploymentDomain.update({ where: { id: row.id }, data: {
             state: removed ? 'removing' : body.state, ...(removed ? { deletedAt: now } : {}), observedAt: now,
             ...reference, capturedPlacements: { ...provider, content: reference }, revision: { increment: 1 } } });
-        await publishDeploymentChangesInTx(tx, custody, environment.id, environment.revision);
+        await publishDeploymentChangesInTx(tx, custody, environment.id, environment.revision, undefined, false, accountIds);
         return domainResult(changed, environment.revision);
     }
     if (input.providerObservation) return deploymentFailure('deployment_conflict');

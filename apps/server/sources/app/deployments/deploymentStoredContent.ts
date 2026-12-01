@@ -226,6 +226,7 @@ export async function updateDeploymentStoredContentInTx(tx: Tx, actorAccountId: 
     custody: Pick<DeploymentSourceAdmission, 'owner' | 'source'>,
     reference: DeploymentContentReference, input: ArtifactJsonUpdateHttpInputV1, expectedStoredKind: string,
     otherPublicationAccountIds: readonly string[] = [],
+    knownSourceAccountIds?: readonly string[],
 ) {
     const failure = await admitDeploymentStoredContentInTx(tx, actorAccountId, custody.owner, reference, expectedStoredKind);
     if (failure) return failure;
@@ -240,7 +241,7 @@ export async function updateDeploymentStoredContentInTx(tx: Tx, actorAccountId: 
     // Admit the Artifact, Source, and any other affected audiences before taking Account publication locks.
     await acquireAccountChangePublicationLocksInTx(tx, [
         ...await resolveArtifactAudienceInTx(tx, reference.contentArtifactId),
-        ...await resolveProjectSourceAudienceInTx(tx, [custody.source]),
+        ...(knownSourceAccountIds ?? await resolveProjectSourceAudienceInTx(tx, [custody.source])),
         ...otherPublicationAccountIds,
     ], { includeSingleAccount: true, intent: await resolveArtifactPublicationAdmissionIntent(tx) });
     const result = await updateArtifactTx(tx, {

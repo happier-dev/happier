@@ -3,10 +3,13 @@ import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
+    computeDeploymentTransitionRequestDigestV1,
     encodePlainArtifactStoredContent,
     encodePlainMachineStoredContent,
     MACHINE_PLAIN_DATA_KEY_MARKER,
 } from '@happier-dev/protocol';
+import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -23,10 +26,11 @@ import {
     readCompleteTeardownTargetLinkIdsInTx,
     unlinkDeploymentTargetInTx,
 } from './deploymentDispositionService';
-import { createDeploymentDomainInTx } from './deploymentDomainService';
+import { createDeploymentDomainInTx, prepareDeploymentDomainContentInTx } from './deploymentDomainService';
 import { createDeploymentEnvironmentInTx, setDeploymentEnvironmentBindingsInTx, updateDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
+import { readDeploymentPreparationAuthorizationInTx } from './deploymentPreparationAuthorization';
 import { listDeploymentEnvironmentsInTx } from './deploymentReadService';
-import { createDeploymentInTx, settleDeploymentsOnControllerOffline } from './deploymentService';
+import { createDeploymentInTx, settleDeploymentsOnControllerOffline, transitionDeploymentInTx } from './deploymentService';
 import { linkDeploymentTargetInTx, projectDeploymentTargetHeader } from './deploymentTargetLinkService';
 import { readLatestDeploymentTeardownsInTx } from './deploymentTeardownProof';
 
@@ -1111,6 +1115,402 @@ describe('O-DEPLOY Wave 4 Server hot-path optimizations ([S1]-[S7])', () => {
             expect(bound.ok).toBe(true);
             expect(countAction('Artifact', 'findFirst')).toBe(0);
             expect(countAction('Artifact', 'findMany')).toBe(1);
+        });
+    });
+});
+
+describe('O-DEPLOY Wave 7 Server optimizations ([S1]-[S2])', () => {
+    it('[S1]: transitionDeploymentInTx and prepareDeploymentDomainContentInTx resolve source audience once per tx', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Wave7 S1 Team' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId,
+            requestKey: randomUUID(),
+            name: 'Wave7 S1 Source',
+            audience: [{ principal: { kind: 'team', teamId: team.id }, level: 'view' }],
+        }));
+        if (!source.ok) throw new Error(source.error);
+
+        const { machine: controller, keys: controllerKeys } = await createMachine(owner.id);
+        await db.machineGrant.create({
+            data: { machineId: controller.id, principalKind: 'team', teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id },
+        });
+        const envArt = await createPlainArtifact(owner.id, 'deployment-environment.v1', makeEnvContent('Wave7 S1 Env'));
+        const linkArt = await createPlainArtifact(owner.id, 'deployment-target-link.v1');
+        const receiptArt = await createPlainArtifact(owner.id, 'deployment-receipt.v1');
+        const domainArt = await createPlainArtifact(owner.id, 'deployment-domain.v1');
+
+        const env = await db.deploymentEnvironment.create({
+            data: {
+                projectSourceId: source.source.id,
+                createdByAccountId: owner.id,
+                controllerMachineId: controller.id,
+                protection: 'nonProduction',
+                purpose: 'standard',
+                deployerMode: 'managers',
+                contentArtifactId: envArt.id,
+                contentHeaderVersion: 1,
+                contentBodyVersion: 1,
+            },
+        });
+        const link = await db.deploymentTargetLink.create({
+            data: {
+                environmentId: env.id,
+                createdByAccountId: owner.id,
+                role: 'runtime',
+                sourceKind: 'host',
+                hostTargetId: 'own-server',
+                targetKind: 'ownServer',
+                state: 'configured',
+                contentArtifactId: linkArt.id,
+                contentHeaderVersion: 1,
+                contentBodyVersion: 1,
+                machines: { create: [{ machineId: controller.id, installationId: controller.installationId!, position: 0, state: 'active' }] },
+            },
+        });
+        await db.deploymentEnvironment.update({ where: { id: env.id }, data: { runtimeTargetLinkId: link.id } });
+
+        const actionOperationId = randomUUID();
+        const dep = await db.deployment.create({
+            data: {
+                environmentId: env.id,
+                targetLinkId: link.id,
+                requestedByAccountId: owner.id,
+                requestKey: randomUUID(),
+                actionOperationId,
+                operation: 'deploy',
+                state: 'running',
+                acceptedControllerMachineId: controller.id,
+                acceptedControllerInstallationId: controller.installationId,
+                requestedAt: new Date(),
+                startedAt: new Date(),
+                contentArtifactId: receiptArt.id,
+                contentHeaderVersion: 1,
+                contentBodyVersion: 1,
+            },
+        });
+
+        // 1a: transitionDeploymentInTx (settle with contentUpdate) -> 1 TeamMembership.findMany (not 2)
+        const transitionBody = {
+            serverId,
+            environmentId: env.id,
+            deploymentId: dep.id,
+            actionOperationId,
+            kind: 'settle' as const,
+            expectedRevision: dep.revision,
+            expectedTargetLinkRevision: link.revision,
+            state: 'succeeded' as const,
+            machineId: controller.id,
+            installationId: controller.installationId!,
+            contentUpdate: {
+                expectedBodyVersion: 1,
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify({ phase: 'done' }) }),
+            },
+        };
+        const transitionProof = signMachineInstallationProof({
+            privateKey: controllerKeys.secretKey,
+            payload: {
+                version: 1,
+                machineId: controller.id,
+                installationId: controller.installationId!,
+                accountId: owner.id,
+                deploymentTransition: {
+                    serverId,
+                    environmentId: env.id,
+                    deploymentId: dep.id,
+                    actionOperationId,
+                    expectedRevision: dep.revision,
+                    requestBodyDigest: computeDeploymentTransitionRequestDigestV1(transitionBody),
+                },
+            },
+        });
+        await withQueryCounter(async (tx, { requests }) => {
+            const res = await transitionDeploymentInTx(tx, owner.id, { ...transitionBody, proof: transitionProof });
+            expect(res.ok).toBe(true);
+            // Resolve source team audience once in transitionDeploymentInTx and pass knownSourceAccountIds
+            // into updateDeploymentStoredContentInTx + publishDeploymentChangesInTx: 3 total (1 source audience
+            // + 2 artifact-layer audience reads inside resolveArtifactAudienceInTx/updateArtifactTx; was 4).
+            const sourceAudienceReads = requests.filter(
+                r => r.model === 'TeamMembership' && r.action === 'findMany' && JSON.stringify(r.args).includes(team.id),
+            ).length;
+            expect(sourceAudienceReads).toBe(3);
+        });
+
+        // 1b: prepareDeploymentDomainContentInTx (with contentUpdate + environmentContentUpdate) -> 1 source audience read
+        const domainOpId = randomUUID();
+        const domainRequestId = randomUUID();
+        const domainDigest = 'sha256:0000000000000000000000000000000000000000000000000000000000000000';
+        const domainId = randomUUID();
+        const domainBinding: ExternalActionExecutionAuthorizationBindingV1 = {
+            serverIdentityId: serverId,
+            accountId: owner.id,
+            custodianAccountId: owner.id,
+            authentication: { kind: 'account', tokenEpoch: 0 },
+            actionId: 'deployments.domains.add',
+            machineId: controller.id,
+            installationId: controller.installationId!,
+            requestId: domainRequestId,
+            requestEnvelopeDigest: domainDigest,
+            target: { kind: 'machine', machineId: controller.id },
+        };
+        const createdDomain = await inTx(tx => createDeploymentDomainInTx(tx, owner.id, {
+            serverId,
+            environmentId: env.id,
+            targetLinkId: link.id,
+            domainId,
+            expectedRevision: env.revision,
+            expectedTargetLinkRevision: link.revision + 1,
+            requestKey: randomUUID(),
+            requestId: domainRequestId,
+            actionOperationId: domainOpId,
+            placements: [{
+                machineId: controller.id,
+                installationId: controller.installationId!,
+                nativeServer: 'caddy',
+                dockerEngineId: 'default',
+                listener: 'privateOrigin',
+            }],
+            contentArtifactId: domainArt.id,
+            contentHeaderVersion: 1,
+            contentBodyVersion: 1,
+        }, {}, domainBinding));
+        if (!createdDomain.ok || !createdDomain.domain.placements?.[0]) {
+            throw new Error(`Expected created domain, got ${JSON.stringify(createdDomain)}`);
+        }
+        const publicCapture = createdDomain.domain.placements[0];
+        await withQueryCounter(async (tx, { requests }) => {
+            const prepared = await prepareDeploymentDomainContentInTx(tx, owner.id, {
+                serverId,
+                environmentId: env.id,
+                domainId,
+                expectedDomainRevision: createdDomain.domain.revision,
+                actionOperationId: domainOpId,
+                capture: publicCapture,
+                contentUpdate: {
+                    expectedBodyVersion: 1,
+                    body: encodePlainArtifactStoredContent({ body: JSON.stringify({ tunnelId: 't-1' }) }),
+                },
+                environmentContentUpdate: {
+                    expectedBodyVersion: 1,
+                    body: encodePlainArtifactStoredContent({ body: JSON.stringify(makeEnvContent('Wave7 S1 Env Updated')) }),
+                },
+            }, domainBinding);
+            expect(prepared.ok).toBe(true);
+            // Resolve source team audience once in prepareDeploymentDomainContentInTx and reuse across
+            // domain update + environment update + publish: 5 total (1 source audience + 4 artifact-layer reads; was 7).
+            const sourceAudienceReads = requests.filter(
+                r => r.model === 'TeamMembership' && r.action === 'findMany' && JSON.stringify(r.args).includes(team.id),
+            ).length;
+            expect(sourceAudienceReads).toBe(5);
+        });
+    });
+
+    it('[S2]: createDeploymentEnvironmentInTx and readDeploymentPreparationAuthorizationInTx reuse knownSourceAdmission without weakening cross-source checks', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId,
+            requestKey: randomUUID(),
+            name: 'Wave7 S2 Source',
+            repository: {
+                provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.example/enterprise' },
+                repository: { nameWithOwner: 'acme/app', cloneUrl: 'https://github.example/enterprise/acme/app.git' },
+                protocol: 'https',
+            },
+            audience: [],
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const otherSource = await inTx(tx => createProjectSourceInTx(tx, outsider.id, {
+            serverId,
+            requestKey: randomUUID(),
+            name: 'Wave7 S2 Outsider Source',
+            audience: [],
+        }));
+        if (!otherSource.ok) throw new Error(otherSource.error);
+
+        const { machine: controller } = await createMachine(owner.id);
+        const { machine: outsiderMachine } = await createMachine(outsider.id);
+        const templateEnvArt = await createPlainArtifact(owner.id, 'deployment-environment.v1', makeEnvContent('Template Env'));
+        const templateLinkArt = await createPlainArtifact(owner.id, 'deployment-target-link.v1');
+        const copyEnvArt1 = await createPlainArtifact(owner.id, 'deployment-environment.v1', makeEnvContent('Copy Env 1'));
+        const previewEnvArt = await createPlainArtifact(owner.id, 'deployment-environment.v1', makeEnvContent('Preview Env'));
+        const outsiderEnvArt = await createPlainArtifact(outsider.id, 'deployment-environment.v1', makeEnvContent('Outsider Env'));
+        const crossCopyEnvArt = await createPlainArtifact(owner.id, 'deployment-environment.v1', makeEnvContent('Cross Copy Env'));
+
+        const templateEnv = await db.deploymentEnvironment.create({
+            data: {
+                projectSourceId: source.source.id,
+                createdByAccountId: owner.id,
+                controllerMachineId: controller.id,
+                protection: 'nonProduction',
+                purpose: 'standard',
+                deployerMode: 'managers',
+                contentArtifactId: templateEnvArt.id,
+                contentHeaderVersion: 1,
+                contentBodyVersion: 1,
+            },
+        });
+        const templateLink = await db.deploymentTargetLink.create({
+            data: {
+                environmentId: templateEnv.id,
+                createdByAccountId: owner.id,
+                role: 'runtime',
+                sourceKind: 'host',
+                hostTargetId: 'own-server',
+                targetKind: 'ownServer',
+                state: 'configured',
+                contentArtifactId: templateLinkArt.id,
+                contentHeaderVersion: 1,
+                contentBodyVersion: 1,
+            },
+        });
+        await db.deploymentEnvironment.update({ where: { id: templateEnv.id }, data: { runtimeTargetLinkId: templateLink.id } });
+        await db.automation.create({
+            data: {
+                accountId: owner.id,
+                name: 'Preview Admission',
+                enabled: true,
+                targetType: 'new_session',
+                templateCiphertext: 'placeholder',
+                deploymentEnvironmentId: templateEnv.id,
+                deploymentPreviewRole: 'preview_admission',
+            },
+        });
+
+        const outsiderEnv = await db.deploymentEnvironment.create({
+            data: {
+                projectSourceId: otherSource.source.id,
+                createdByAccountId: outsider.id,
+                controllerMachineId: outsiderMachine.id,
+                protection: 'nonProduction',
+                purpose: 'standard',
+                deployerMode: 'managers',
+                contentArtifactId: outsiderEnvArt.id,
+                contentHeaderVersion: 1,
+                contentBodyVersion: 1,
+            },
+        });
+
+        // 2a: createDeploymentEnvironmentInTx with same-source copyFrom -> 1 ProjectSource.findUnique (not 2)
+        const copyRequestKey = randomUUID();
+        const copyInput = {
+            serverId,
+            requestKey: copyRequestKey,
+            projectSourceId: source.source.id,
+            protection: 'nonProduction' as const,
+            purpose: 'standard' as const,
+            deployerMode: 'managers' as const,
+            controllerMachineId: controller.id,
+            contentArtifactId: copyEnvArt1.id,
+            contentHeaderVersion: 1,
+            contentBodyVersion: 1,
+            copyFrom: { environmentId: templateEnv.id, expectedRevision: templateEnv.revision },
+        };
+        await withQueryCounter(async (tx, { countReads }) => {
+            const created = await createDeploymentEnvironmentInTx(tx, owner.id, copyInput);
+            expect(created.ok).toBe(true);
+            expect(countReads('ProjectSource')).toBe(1);
+        });
+
+        // 2b: replay of same-source copyFrom -> 1 ProjectSource.findUnique (not 3)
+        await withQueryCounter(async (tx, { countReads }) => {
+            const replayed = await createDeploymentEnvironmentInTx(tx, owner.id, copyInput);
+            expect(replayed).toMatchObject({ ok: true, replayed: true });
+            expect(countReads('ProjectSource')).toBe(1);
+        });
+
+        // 2c: createDeploymentEnvironmentInTx with preview relation -> 1 ProjectSource.findUnique (not 2)
+        await withQueryCounter(async (tx, { countReads }) => {
+            const created = await createDeploymentEnvironmentInTx(tx, owner.id, {
+                serverId,
+                requestKey: randomUUID(),
+                projectSourceId: source.source.id,
+                protection: 'nonProduction',
+                purpose: 'preview',
+                deployerMode: 'managers',
+                controllerMachineId: controller.id,
+                contentArtifactId: previewEnvArt.id,
+                contentHeaderVersion: 1,
+                contentBodyVersion: 1,
+                preview: {
+                    templateEnvironmentId: templateEnv.id,
+                    expectedTemplateRevision: templateEnv.revision,
+                    runtimeTargetLinkId: templateLink.id,
+                    pullRequestId: 'pr-42',
+                },
+            });
+            expect(created.ok).toBe(true);
+            expect(countReads('ProjectSource')).toBe(1);
+        });
+
+        // 2d: cross-source copyFrom falls through to full resolution and denies unauthorized source
+        await withQueryCounter(async (tx, { countReads }) => {
+            const denied = await createDeploymentEnvironmentInTx(tx, owner.id, {
+                serverId,
+                requestKey: randomUUID(),
+                projectSourceId: source.source.id,
+                protection: 'nonProduction',
+                purpose: 'standard',
+                deployerMode: 'managers',
+                controllerMachineId: controller.id,
+                contentArtifactId: crossCopyEnvArt.id,
+                contentHeaderVersion: 1,
+                contentBodyVersion: 1,
+                copyFrom: { environmentId: outsiderEnv.id, expectedRevision: outsiderEnv.revision },
+            });
+            expect(denied.ok).toBe(false);
+            expect(countReads('ProjectSource')).toBe(2);
+        });
+
+        // 2e: readDeploymentPreparationAuthorizationInTx (create) with same-source copyFrom + preview -> 1 ProjectSource.findUnique (not 3)
+        const createBinding: ExternalActionExecutionAuthorizationBindingV1 = {
+            serverIdentityId: serverId,
+            accountId: owner.id,
+            custodianAccountId: owner.id,
+            authentication: { kind: 'account', tokenEpoch: 0 },
+            actionId: 'deployments.environments.create',
+            machineId: controller.id,
+            installationId: controller.installationId!,
+            requestId: randomUUID(),
+            requestEnvelopeDigest: 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
+            target: { kind: 'machine', machineId: controller.id },
+        };
+        await withQueryCounter(async (tx, { countReads }) => {
+            const authz = await readDeploymentPreparationAuthorizationInTx(tx, createBinding, {
+                operation: 'create',
+                mode: 'apply',
+                requestKey: randomUUID(),
+                deployerMode: 'managers',
+                source: { id: source.source.id },
+                purpose: 'preview',
+                protection: 'nonProduction',
+                copyFrom: { environmentId: templateEnv.id, expectedRevision: templateEnv.revision },
+                preview: {
+                    templateEnvironmentId: templateEnv.id,
+                    expectedTemplateRevision: templateEnv.revision,
+                    runtimeTargetLinkId: templateLink.id,
+                    pullRequestId: 'pr-99',
+                },
+            });
+            expect(authz).toEqual({ ok: true });
+            expect(countReads('ProjectSource')).toBe(1);
+        });
+
+        // 2f: readDeploymentPreparationAuthorizationInTx (create) with unauthorized cross-source copyFrom denies and reads both sources
+        await withQueryCounter(async (tx, { countReads }) => {
+            const authz = await readDeploymentPreparationAuthorizationInTx(tx, createBinding, {
+                operation: 'create',
+                mode: 'apply',
+                requestKey: randomUUID(),
+                deployerMode: 'managers',
+                source: { id: source.source.id },
+                purpose: 'standard',
+                protection: 'nonProduction',
+                copyFrom: { environmentId: outsiderEnv.id, expectedRevision: outsiderEnv.revision },
+            });
+            expect(authz).toEqual({ ok: false, code: 'credential_scope_denied' });
+            expect(countReads('ProjectSource')).toBe(2);
         });
     });
 });

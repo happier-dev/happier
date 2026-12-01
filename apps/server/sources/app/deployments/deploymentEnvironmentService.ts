@@ -383,12 +383,14 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
     if (!await admitDeploymentEnvironmentPrincipalsInTx(tx, source.admission, input.deployerPrincipals ?? [])) {
         return deploymentFailure('deployment_access_denied');
     }
+    const knownSourceAdmission = { projectSourceId: source.admission.source.id, admission: source.admission };
     const now = await readTransactionDatabaseTime(tx);
     const repeatKey = environmentCreationRepeatKey(actorAccountId, input.requestKey);
     const repeated = await fetchRepeatKey(tx, repeatKey, now);
     if (input.copyFrom && !repeated) await lockDeploymentEnvironmentInTx(tx, input.copyFrom.environmentId);
     const copied = input.copyFrom
-        ? await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.copyFrom.environmentId, authentication)
+        ? await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.copyFrom.environmentId,
+            authentication, undefined, knownSourceAdmission)
         : undefined;
     if (copied && !copied.ok) return copied;
     if (copied?.row.deletedAt) return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.copy.source', causeKind: 'already_deleted' });
@@ -396,7 +398,8 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
         const original = parseEnvironmentCreationRepeatValue(repeated);
         if (!original || original.digest !== digest) return deploymentFailure('deployment_conflict');
         const { environmentId } = original;
-        const loaded = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, environmentId, authentication);
+        const loaded = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, environmentId,
+            authentication, undefined, knownSourceAdmission);
         return loaded.ok && !loaded.row.deletedAt ? { ok: true as const, environmentId, replayed: true as const,
             projectSourceId: loaded.row.projectSourceId, revision: loaded.row.revision,
             ...(loaded.row.runtimeTargetLinkId ? { runtimeTargetLinkId: loaded.row.runtimeTargetLinkId } : {}),
@@ -406,7 +409,7 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
     // An acknowledged intent keeps its result after the source advances. New copies capture an exact, independently writable revision.
     if (input.copyFrom && copied?.ok && (copied.row.revision !== input.copyFrom.expectedRevision
         || copied.row.contentArtifactId === input.contentArtifactId)) return deploymentFailure('deployment_conflict');
-    const preview = await admitPreviewEnvironmentRelationInTx(tx, actorAccountId, input, authentication);
+    const preview = await admitPreviewEnvironmentRelationInTx(tx, actorAccountId, input, authentication, knownSourceAdmission);
     if (!preview.ok) return preview;
     const dataRequests = input.previewDataTargetLinks ?? [];
     const sourceDataById = new Map<string, NonNullable<Awaited<ReturnType<Tx['deploymentTargetLink']['findUnique']>>>>();

@@ -434,12 +434,13 @@ export async function transitionDeploymentInTx(tx: Tx, actorAccountId: string, i
         if (!content) return deploymentFailure('deployment_conflict');
         if (!input.contentUpdate) return receiptResult(row, loaded.row.revision);
         if (row.revision !== input.expectedRevision || row.cancelRequestedAt) return deploymentFailure('deployment_conflict');
-        const updated = await updateDeploymentStoredContentInTx(tx, actorAccountId, loaded, content, input.contentUpdate, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1);
+        const accountIds = await resolveProjectSourceAudienceInTx(tx, [loaded.source]);
+        const updated = await updateDeploymentStoredContentInTx(tx, actorAccountId, loaded, content, input.contentUpdate,
+            DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, [], accountIds);
         if (!updated.ok) return updated;
         const changed = await tx.deployment.updateMany({ where: { id: row.id, revision: input.expectedRevision },
             data: { revision: { increment: 1 }, ...updated.reference } });
         if (changed.count !== 1) throw new Error('Locked deployment receipt changed during content publication');
-        const accountIds = await resolveProjectSourceAudienceInTx(tx, [loaded.source]);
         if (loaded.row.pendingDeployContent !== null && input.state !== 'queued' && input.state !== 'running') {
             await publishDeploymentChangesInTx(tx, loaded, loaded.row.id, loaded.row.revision, undefined, false, accountIds);
         }
@@ -573,7 +574,7 @@ export async function transitionDeploymentInTx(tx: Tx, actorAccountId: string, i
     if (input.contentUpdate) {
         const updated = await updateDeploymentStoredContentInTx(tx, actorAccountId, loaded, nextContent, input.contentUpdate,
             DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, deliveredTelemetry
-                ? await readDeploymentTelemetryPublicationAccountIdsInTx(tx, [deliveredTelemetry.machineId]) : []);
+                ? await readDeploymentTelemetryPublicationAccountIdsInTx(tx, [deliveredTelemetry.machineId]) : [], accountIds);
         if (!updated.ok) return updated;
         nextContent = updated.reference;
     }
