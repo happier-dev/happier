@@ -410,6 +410,7 @@ export function WorkbenchRailList(
   }, [search]);
   return (
     <NavigationList
+      rovingFocus
       titleControl={props.header}
       search={{
         value: query,

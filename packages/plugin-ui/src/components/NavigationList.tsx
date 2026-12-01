@@ -15,6 +15,7 @@ import {
 import { useHappierListPanePushes } from '../presentation/collection/collectionLayout.js';
 import { HappierChevron } from '../presentation/collection/DisclosureChevron.js';
 import { HappierListItem } from '../presentation/collection/List.js';
+import { MountedRowTraversalContext, useMountedRowTraversal, useMountedRowTraversalItem } from '../presentation/collection/mountedRowTraversal.js';
 import { resolveHappierIconSize } from '../presentation/content/Icon.js';
 import { HappierTextField } from '../presentation/form/Fields.js';
 import { HAPPIER_SEARCH_FIELD_METRICS } from '../presentation/form/FieldBox.js';
@@ -81,9 +82,12 @@ export type NavigationListProps<Item = unknown> = Readonly<{
   /** Loading, empty or unavailable content when there are no rows. */
   empty?: ReactNode;
   children?: never;
+  rovingFocus?: never;
 }> | Readonly<{
   /** A small, fixed set of navigation destinations. */
   children?: ReactNode;
+  /** One web Tab stop for the rows and group disclosures, with arrow-key focus between them. */
+  rovingFocus?: boolean;
   items?: never;
   keyForItem?: never;
   renderItem?: never;
@@ -230,6 +234,11 @@ function useNavigationListGlyphColor(): string {
 const virtualizedListStyle = { flex: 1, minHeight: 0 };
 const virtualizedListContentStyle = { paddingBottom: HAPPIER_COLLECTION_LIST_METRICS.endSpacing };
 
+function NavigationListTraversal({ children }: Readonly<{ children: ReactNode }>) {
+  const traversal = useMountedRowTraversal();
+  return <MountedRowTraversalContext.Provider value={traversal}>{children}</MountedRowTraversalContext.Provider>;
+}
+
 function NavigationListRoot<Item>(props: NavigationListProps<Item>): ReactElement {
   const translate = usePluginTranslation();
   const title = resolveAuthorText(translate, props.title, props.titleKey) ?? '';
@@ -261,7 +270,7 @@ function NavigationListRoot<Item>(props: NavigationListProps<Item>): ReactElemen
         />,
       })}
     >
-      {props.children}
+      {props.rovingFocus ? <NavigationListTraversal>{props.children}</NavigationListTraversal> : props.children}
     </HappierCollectionList>
   );
 }
@@ -316,6 +325,7 @@ function NavigationListFootRow(props: Readonly<{ footer: NavigationListFooter }>
 function NavigationListGroup(props: NavigationListGroupProps): ReactElement {
   const translate = usePluginTranslation();
   const title = resolveAuthorText(translate, props.title, props.titleKey);
+  const roving = useMountedRowTraversalItem(false);
   return (
     <>
       {title ? (
@@ -329,7 +339,8 @@ function NavigationListGroup(props: NavigationListGroupProps): ReactElement {
           {...(props.detailEnd === undefined ? {} : { detailEnd: props.detailEnd })}
           {...(props.status === undefined ? {} : { trailing: <NavigationListGroupStatus status={props.status} /> })}
           {...(props.expanded === undefined || props.onExpandedChange === undefined ? {} : {
-            disclosure: { expanded: props.expanded, onToggle: () => props.onExpandedChange?.(!props.expanded) },
+            disclosure: { expanded: props.expanded, onToggle: () => props.onExpandedChange?.(!props.expanded),
+              ...(roving === undefined ? {} : { roving }) },
           })}
         />
       ) : null}
@@ -345,6 +356,7 @@ function NavigationListRow(props: NavigationListRowProps): ReactElement {
   // The column is the whole page (a phone): the row pushes what it opens, so it ends with the chevron and nothing
   // stays selected under the page it opened (lab dbBrowse/tablesp, phone lists).
   const pushes = useHappierListPanePushes();
+  const roving = useMountedRowTraversalItem(props.selected === true);
   const title = resolveAuthorText(translate, props.title, props.titleKey) ?? '';
   const status = props.status === undefined ? undefined : STATUS_ICON[props.status.kind];
   const accessibilityLabel = props.status === undefined
@@ -365,6 +377,7 @@ function NavigationListRow(props: NavigationListRowProps): ReactElement {
       accessibilityRole="button"
       onPress={() => props.onPress()}
       showDivider={false}
+      {...(roving === undefined ? {} : { rovingCollectionItem: roving })}
       {...(props.disabled === undefined ? {} : { disabled: props.disabled })}
       {...(accessibilityLabel === undefined ? {} : { accessibilityLabel })}
       {...(props.testID === undefined ? {} : { testID: props.testID })}

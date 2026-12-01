@@ -72,6 +72,41 @@ function textWeight(row: HTMLElement, text: string): string {
 }
 
 describe('NavigationList (public plugin column anatomy)', () => {
+  it('lets Tab enter the grouped rows once and arrows focus across disclosures without opening rows', async () => {
+    const open = vi.fn();
+    const disclose = vi.fn();
+    const view = mount(<NavigationList title="Database" rovingFocus>
+      <NavigationList.Row title="Overview" onPress={open} testID="overview" />
+      <NavigationList.Group title="public" expanded onExpandedChange={disclose}>
+        <NavigationList.Row title="Invoices" selected onPress={open} testID="invoices" />
+        <NavigationList.Row title="Orders" onPress={open} testID="orders" />
+      </NavigationList.Group>
+      <NavigationList.Group title="archive" expanded={false} onExpandedChange={disclose} />
+    </NavigationList>);
+    try {
+      await act(async () => {});
+      const invoices = byTestId(view.container, 'invoices');
+      const orders = byTestId(view.container, 'orders');
+      const archive = view.container.querySelector<HTMLElement>('[aria-label="archive"]')!;
+      const tabStops = () => [...view.container.querySelectorAll<HTMLElement>('[role="button"]')]
+        .filter(row => row.tabIndex === 0);
+      expect(tabStops()).toEqual([invoices]);
+      invoices.focus();
+      const down = (row: HTMLElement) => act(() => {
+        row.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+      });
+      down(invoices);
+      expect(document.activeElement).toBe(orders);
+      expect(tabStops()).toEqual([orders]);
+      down(orders);
+      expect(document.activeElement).toBe(archive);
+      expect(open).not.toHaveBeenCalled();
+      expect(disclose).not.toHaveBeenCalled();
+      act(() => archive.click());
+      expect(disclose).toHaveBeenCalledWith(true);
+    } finally { view.unmount(); }
+  });
+
   it('tells same-named groups apart by the detail end, which stays whole beside the shortened detail', () => {
     const view = mount(<NavigationList title="Sessions">
       <NavigationList.Group title="Payments" detail="Studio Mac" detailEnd="e3b5 · Offline" />

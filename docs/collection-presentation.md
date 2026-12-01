@@ -75,6 +75,12 @@ PageUp/PageDown targets come from the virtualizer's actual viewport: measured
 page geometry for page-owned lists, and visible rows for native list scrollers.
 Raw core row adapters without viewport geometry do not supply page targets.
 
+A compound `NavigationList` can opt in to `rovingFocus` for its mounted web
+rows and group disclosures. The selected row is the initial Tab stop when it
+is present. Arrow keys move focus in display order without opening a row or
+changing a group's disclosure. Search, pagination and other controls retain
+their ordinary Tab stops. The Workbench page and sidebar use this mode.
+
 **One filter for every collection (owner 2026-11-30, polish lab `filters:menu|tokens|operator`).** The
 one owner is `presentation/collection/CollectionConditionEditor.tsx` over the shared condition model: it
 projects a list's `CollectionConditionSource` into the filter menu (`buildCollectionConditionMenu`:

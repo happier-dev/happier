@@ -15,6 +15,7 @@ import { HAPPIER_RADIUS_V1 } from '../../environment/radius.js';
 import type { HappierPageTextStep } from '../layout/pageText.js';
 import { resolveHappierTypeScale, type HappierTypeEmphasis, type HappierTypeRole } from '../text/typeScale.js';
 import type { HappierPortableStyle, HappierStyleProp } from '../portableTypes.js';
+import type { HappierRovingCollectionItem } from './semantics.js';
 import {
   resolveHappierCollectionDraftTitle,
   type HappierCollectionDraftTitleStore,
@@ -897,6 +898,7 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
   disclosure?: Readonly<{
     expanded: boolean;
     onToggle: () => void;
+    roving?: HappierRovingCollectionItem;
     /**
      * Opens what the group stands for (Needs you → the Inbox) instead of folding it; the chevron becomes the
      * group's own fold control beside it, a separate target with its own name.
@@ -981,6 +983,12 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
           accessibilityLabel={opens ? disclosure.openAccessibilityLabel ?? props.title : props.title}
           {...(opens ? {} : { expanded: disclosure.expanded })}
           onPress={opens ? disclosure.onOpen! : disclosure.onToggle}
+          {...(disclosure.roving === undefined ? {} : {
+            tabIndex: disclosure.roving.isTabStop ? 0 : -1,
+            controlRef: disclosure.roving.register,
+            onKeyDown: disclosure.roving.onKeyDown,
+            onFocusChange: (focused: boolean) => { if (focused) disclosure.roving?.onFocus?.(); },
+          })}
           {...(disclosure.accessibilityActions ? { accessibilityActions: disclosure.accessibilityActions } : {})}
           {...(disclosure.onAccessibilityAction ? { onAccessibilityAction: disclosure.onAccessibilityAction } : {})}
           {...(disclosure.disabled ? { disabled: true } : {})}
