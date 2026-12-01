@@ -309,7 +309,7 @@ export const AgentInputDocumentPreview = React.memo(
         {props.engine.icon ? (
           <View style={styles.engineMark}>{props.engine.icon}</View>
         ) : (
-          <AgentGlyphSlotMark agentId={props.engine.agentId} slotPx={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={tint}
+          <AgentGlyphSlotMark agentId={props.engine.agentId} slotPx={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={tint} besideLabel
             style={AGENT_INPUT_CHIP_ICON_STYLE} />
         )}
         {showLabels ? (

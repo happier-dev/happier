@@ -3330,7 +3330,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         );
         // A view row (Favorites) is where the popover opens, not what runs: the chip keeps the chosen Agent's mark.
         if (selectedOption?.view) {
-            return <AgentGlyphSlotMark agentId={engineChipMarkAgentId} slotPx={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={theme.colors.composer.chipTint} testID="agent-input-agent-chip-logo" />;
+            return <AgentGlyphSlotMark agentId={engineChipMarkAgentId} slotPx={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={theme.colors.composer.chipTint} besideLabel testID="agent-input-agent-chip-logo" />;
         }
         if (armedComposerTarget && (
             !armedComposerTarget.backendTargetKey

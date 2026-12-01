@@ -10,7 +10,7 @@ import {
     getAgentIconTintColor,
     getAgentPickerIconScale,
 } from '@/agents/catalog/catalog';
-import { resolveBrandMarkGlyphSlotPx } from '@/components/ui/icons/iconOpticalAlignment';
+import { resolveBrandMarkGlyphSlotPx, resolveBrandMarkSlotTrimPx } from '@/components/ui/icons/iconOpticalAlignment';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SafeExpoImage } from '@/components/ui/media/SafeExpoImage';
 
@@ -134,13 +134,19 @@ export const AgentGlyphSlotMark = React.memo(function AgentGlyphSlotMark(props: 
     color?: string;
     /** Applied to the slot (an optical nudge onto a label's ink), never to the mark's size. */
     style?: StyleProp<ViewStyle>;
+    /**
+     * Beside a label in a chip: the slot gives back the room the mark leaves past a glyph's own bearing, so the mark's
+     * ink stands where a glyph's would (`resolveBrandMarkSlotTrimPx`). Off in icon columns, which keep the box.
+     */
+    besideLabel?: boolean;
     testID?: string;
 }>) {
     const markPx = props.agentId === null
         ? props.slotPx
         : resolveBrandMarkGlyphSlotPx(props.slotPx, getAgentPickerIconScale(props.agentId));
+    const trimPx = props.besideLabel ? resolveBrandMarkSlotTrimPx(props.slotPx, markPx) : 0;
     return (
-        <View style={[{ width: props.slotPx, height: props.slotPx }, GLYPH_SLOT_BOX_STYLE, props.style]}>
+        <View style={[{ width: props.slotPx - 2 * trimPx, height: props.slotPx }, GLYPH_SLOT_BOX_STYLE, props.style]}>
             <AgentIcon agentId={props.agentId} size={markPx} color={props.color} testID={props.testID} />
         </View>
     );

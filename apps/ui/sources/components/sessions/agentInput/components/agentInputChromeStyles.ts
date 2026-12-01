@@ -3,6 +3,8 @@ import type { UnistylesThemes } from 'react-native-unistyles';
 import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 
 import { Typography } from '@/constants/Typography';
+import { resolveInterfaceGlyphBearingPx } from '@/components/ui/icons/iconOpticalAlignment';
+import { AGENT_INPUT_CHIP_ICON_SIZE_PX } from '../definitions/agentInputChipIconMetrics';
 import { MULTI_TEXT_INPUT_BASE_LINE_HEIGHT } from '@/components/ui/forms/multiTextInputTypography';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { glassSurfaceBackgroundColor } from '@/components/ui/glass/glassSurfacePaint';
@@ -223,11 +225,21 @@ export const AGENT_INPUT_ACTION_CHIP_HEIGHT_PX = 28;
 /** The setup and placement rails of a full New Session composer, each one chip tall at rest. */
 export const NEW_SESSION_RESTING_RAILS_HEIGHT_PX = 2 * AGENT_INPUT_ACTION_CHIP_HEIGHT_PX + NATIVE_ACTION_CHIP_GAP_Y;
 
+/**
+ * A chip's ink inset: its first and last ink (a glyph's drawing, a brand mark, a label's letters) stand this far from
+ * its edge, so the gaps between chips read even ink to ink (owner, 2026-12-01: a glyph-led chip's 12 px of air before
+ * its glyph made the gap read wider than the next). The padding is the inset less a glyph's own bearing; a label gives
+ * the same bearing back after itself (`resolveAgentInputActionChipTextStyle`), so a chip ending on its label or on its
+ * glyph (labels off) inks alike.
+ */
+const AGENT_INPUT_ACTION_CHIP_INK_INSET_PX = 10;
+const AGENT_INPUT_ACTION_CHIP_GLYPH_BEARING_PX = resolveInterfaceGlyphBearingPx(AGENT_INPUT_CHIP_ICON_SIZE_PX);
+
 export const AGENT_INPUT_ACTION_CHIP_STYLE = {
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     borderRadius: AGENT_INPUT_ACTION_CHIP_HEIGHT_PX / 2,
-    paddingHorizontal: 10,
+    paddingHorizontal: AGENT_INPUT_ACTION_CHIP_INK_INSET_PX - AGENT_INPUT_ACTION_CHIP_GLYPH_BEARING_PX,
     justifyContent: 'center' as const,
     height: AGENT_INPUT_ACTION_CHIP_HEIGHT_PX,
     gap: 6,
@@ -241,7 +253,6 @@ export const AGENT_INPUT_ACTION_CHIP_PRESSED_STYLE = {
 
 /** A chip whose label is hidden (icon-only density). */
 export const AGENT_INPUT_ACTION_CHIP_ICON_ONLY_STYLE = {
-    paddingHorizontal: AGENT_INPUT_CARD_CONTENT_LEADING_INSET,
     gap: 0,
 };
 
@@ -255,5 +266,7 @@ export function resolveAgentInputActionChipTextStyle(theme: Theme) {
         color: theme.colors.composer.chipTint,
         fontWeight: '500' as const,
         ...Typography.default('medium'),
+        // A chip ending on its label gives back the glyph bearing its padding left out (`AGENT_INPUT_ACTION_CHIP_STYLE`).
+        marginRight: AGENT_INPUT_ACTION_CHIP_GLYPH_BEARING_PX,
     };
 }

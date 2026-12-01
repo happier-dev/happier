@@ -54,6 +54,7 @@ export function createAgentSelectionActionChip(params: Readonly<{
                     agentId={params.agentId}
                     slotPx={AGENT_INPUT_CHIP_ICON_SIZE_PX}
                     color={params.tint}
+                    besideLabel
                     style={ICON_LABEL_OPTICAL_NUDGE_STYLE}
                     testID="agent-input-agent-chip-logo"
                 />

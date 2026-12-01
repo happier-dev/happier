@@ -43,3 +43,23 @@ const BRAND_MARK_GLYPH_SLOT_RATIO = 0.75;
 export function resolveBrandMarkGlyphSlotPx(slotPx: number, markScale = 1): number {
     return Math.round(slotPx * BRAND_MARK_GLYPH_SLOT_RATIO * markScale);
 }
+
+/**
+ * An interface glyph's ink across its slot: what is left is its own side bearing. Measured in the composer at 18 px
+ * (path bounds, 2026-12-01): shield 13.5, rocket 14.2, "+" 12, so 14 of 18 (a 2 px bearing each side).
+ */
+const INTERFACE_GLYPH_INK_RATIO = 14 / 18;
+
+/** The empty room an interface glyph leaves each side of its `slotPx` slot. */
+export function resolveInterfaceGlyphBearingPx(slotPx: number): number {
+    return (slotPx * (1 - INTERFACE_GLYPH_INK_RATIO)) / 2;
+}
+
+/**
+ * How far a brand mark's slot gives back each side when the mark stands beside a label (a composer chip): the empty
+ * room the smaller mark leaves past an interface glyph's own side bearing, so mark→label and edge→mark read as
+ * glyph→label and edge→glyph (owner, 2026-12-01: the GPT mark's label stood ~1 px further off than the shield's).
+ */
+export function resolveBrandMarkSlotTrimPx(slotPx: number, markPx: number): number {
+    return Math.max(0, (slotPx - markPx) / 2 - resolveInterfaceGlyphBearingPx(slotPx));
+}
