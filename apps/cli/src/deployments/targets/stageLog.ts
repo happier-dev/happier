@@ -16,6 +16,7 @@ export const DEPLOYMENT_STAGE_LOG_RELATIVE_PATH = '.happier/deploy.log' as const
 export type DeploymentStageLogProvenance = DeploymentStageLogV1;
 export type DeploymentStageLogWriter = Readonly<{
     provenance: DeploymentStageLogProvenance;
+    hasOutput: boolean;
     beginStep(input: Readonly<{ stepId: string }>): Promise<void>;
     appendRedacted(stream: 'stdout' | 'stderr', chunk: Uint8Array): void;
     assertWritten(): void;
@@ -135,17 +136,12 @@ export async function openDeploymentStageLog(input: Placement & Readonly<{
         let activeStep = steps.at(-1)?.range.end === null ? steps.at(-1) : undefined;
         let closed = false;
         let failure: unknown;
-        // Same diagnostic-window budget as the existing native stage-log reader.
-        let tail = Buffer.from(input.expected?.excerpt?.text ?? '');
-        let truncated = input.expected?.excerpt?.truncated ?? false;
-        const snapshot = (): DeploymentStageLogProvenance => {
-            let start = 0;
-            while (start < tail.length && (tail[start]! & 0xc0) === 0x80) start++;
-            const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(tail.subarray(start), { stream: true });
-            return { ...provenance, ...(steps.length ? { steps: steps.map(step => ({ ...step, range: { ...step.range } })) } : {}),
-                ...(tail.length ? { excerpt: { text, truncated } } : {}) };
-        };
+        const snapshot = (): DeploymentStageLogProvenance => ({
+            ...provenance,
+            ...(steps.length ? { steps: steps.map(step => ({ ...step, range: { ...step.range } })) } : {}),
+        });
         return { get provenance() { return snapshot(); },
+            get hasOutput() { return position > 0; },
             async beginStep({ stepId }) {
                 if (closed || failure !== undefined) return unavailable();
                 if (activeStep?.ref === stepId) return;
@@ -162,9 +158,6 @@ export async function openDeploymentStageLog(input: Placement & Readonly<{
                     let offset = 0;
                     while (offset < chunk.byteLength) offset += writeSync(handle.fd, chunk, offset);
                     position += chunk.byteLength;
-                    const combined = Buffer.concat([tail, chunk]);
-                    truncated ||= combined.length > MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES;
-                    tail = Buffer.from(combined.subarray(Math.max(0, combined.length - MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES)));
                     if (observers.has(path)) publish(path, { stepId: activeStep?.ref, appended: true });
                 } catch (error) {
                     failure = error;

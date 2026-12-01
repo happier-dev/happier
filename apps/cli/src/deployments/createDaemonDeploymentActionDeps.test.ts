@@ -3628,8 +3628,12 @@ describe('installed deployment storage and target composition', () => {
                     expect(childInvocations).toBe(1);
                     return;
                 }
-                expect(persisted.platform.stageLogs?.[0]?.excerpt?.text).toContain('controller build stdout\n');
-                expect(persisted.platform.stageLogs?.[0]?.excerpt?.text).toContain('controller build stderr\n');
+                expect(persisted.platform.stageLogs?.[0]).toMatchObject({
+                    machineId: 'machine-a', installationId: 'installation-a', relativePath: '.happier/deploy.log',
+                });
+                expect(persisted.platform.stageLogs?.[0]?.excerpt).toBeUndefined();
+                expect(JSON.stringify(persisted)).not.toContain('controller build stdout');
+                expect(JSON.stringify(persisted)).not.toContain('controller build stderr');
                 const readInput = { serverId: 'home', environmentId: receipt.environmentId, deploymentId: receipt.id,
                     targetLinkId: receipt.targetLinkId, kind: 'build' as const, machineId: 'machine-a', installationId: 'installation-a' };
                 const page = await executor.execute('deployments.logs.read', readInput, { ...ownerContext, surface: 'cli', authority: 'present_user',

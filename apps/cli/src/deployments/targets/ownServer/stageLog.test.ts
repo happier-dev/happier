@@ -328,21 +328,30 @@ describe('operation-owned deployment stage file', () => {
                 .toMatchObject({ kind: 'page', page: { text: 'cleanup only\nafter restart\n' } });
         } finally { await rm(deploymentRoot, { recursive: true, force: true }); }
     });
-    it('carries a bounded masked excerpt in the same receipt provenance without reopening its file', async () => {
+    it('keeps raw stage-log bytes out of receipt provenance and serves them only from the access-controlled stage log', async () => {
         const deploymentRoot = await mkdtemp(join(tmpdir(), 'happier-stage-excerpt-'));
         try {
-            const file = await openOwnServerDeploymentStageLog({ deploymentRoot, environmentInstanceId: 'instance',
+            const environmentInstanceId = resolveOwnServerDeploymentEnvironmentInstanceIdForHost('home', 'environment');
+            const file = await openOwnServerDeploymentStageLog({ deploymentRoot, environmentInstanceId,
                 deploymentId: 'receipt', machineId: 'builder', installationId: 'installation' });
             try {
-                file.appendRedacted('stdout', Buffer.from('masked [REDACTED]\n'));
-                expect(file.provenance).toMatchObject({ excerpt: { text: 'masked [REDACTED]\n', truncated: false } });
-                file.appendRedacted('stderr', Buffer.from(`${'猫'.repeat(9000)}failure [REDACTED]`));
-                const excerpt = file.provenance.excerpt;
-                if (!excerpt) throw new Error('Expected a masked stage-log excerpt');
-                expect(excerpt).toMatchObject({ truncated: true });
-                expect(Buffer.byteLength(excerpt.text)).toBeLessThanOrEqual(MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES);
-                expect(excerpt.text).not.toContain('\uFFFD');
-                expect(excerpt.text).toMatch(/failure \[REDACTED\]$/u);
+                expect(file.hasOutput).toBe(false);
+                const unlabeledBuildKitSecret = 'unlabeled-buildkit-file-secret-sentinel';
+                file.appendRedacted('stdout', Buffer.from(`masked [REDACTED]\n${unlabeledBuildKitSecret}\n`));
+                file.appendRedacted('stderr', Buffer.from('failure [REDACTED]\n'));
+                expect(file.hasOutput).toBe(true);
+                expect(file.provenance.excerpt).toBeUndefined();
+                const receipt = { deployment: { environmentId: 'environment', id: 'receipt' }, content: {
+                    buildMachineId: 'builder', machines: ['builder'], ownServer: { stageLogs: [file.provenance] },
+                } };
+                expect(JSON.stringify(receipt.content)).not.toContain(unlabeledBuildKitSecret);
+                expect(JSON.stringify(receipt.content)).not.toContain('masked [REDACTED]');
+                const host = { deploymentRoot, serverId: 'home', machineId: 'builder', installationId: 'installation' };
+                const page = await readOwnServerDeploymentStageLogs(host, receipt);
+                expect(page).toMatchObject({ kind: 'page', page: {
+                    text: `masked [REDACTED]\n${unlabeledBuildKitSecret}\nfailure [REDACTED]\n`,
+                    truncated: false,
+                } });
             } finally { await file.close(); }
         } finally { await rm(deploymentRoot, { recursive: true, force: true }); }
     });

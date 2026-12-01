@@ -640,10 +640,18 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retain
             }));
             if (cleanupRefused) {
                 expect(failed.receipt.content.ownServer?.stageLogs).toContainEqual(expect.objectContaining({
-                    machineId: 'machine-a', excerpt: expect.objectContaining({
-                        text: expect.stringContaining('native_service_control_unconfirmed'),
-                    }),
+                    machineId: 'machine-a',
                 }));
+                expect(failed.receipt.content.ownServer?.stageLogs?.every(log => log.excerpt === undefined)).toBe(true);
+                expect(JSON.stringify(failed.receipt.content.ownServer?.stageLogs)).not.toContain('native_service_control_unconfirmed');
+                const { deploymentRoot } = await resolveOwnServerDeploymentIdentityForHost({
+                    happierHomeDir: join(root, 'machine-a'), serverId: 'home', environmentId: environment.environment.id,
+                });
+                expect(await readOwnServerDeploymentStageLogs({ deploymentRoot, serverId: profile.homeConnectionDescriptor!.homeServerIdentityId,
+                    machineId: 'machine-a', installationId: identities.get('machine-a')!.installationId,
+                }, failed.receipt)).toMatchObject({
+                    kind: 'page', page: { text: expect.stringContaining('native_service_control_unconfirmed') },
+                });
                 expect(await docker.readContainerIds()).toHaveLength(1);
                 expect((await stat(candidateDirectory)).isDirectory()).toBe(true);
             } else {

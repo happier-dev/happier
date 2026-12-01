@@ -69,16 +69,22 @@ describe('admitted builder receipt production', () => {
             })));
         }, { buildReference: true, changingBuildReference: true });
     });
-    it('persists failed build diagnostics in the same protected receipt without a log read or raw error message', async () => {
-        await withBuilder(async ({ host, request, receipt, boundaryActivity }) => {
+    it('persists structural failure facts in the receipt while keeping redacted build logs in the stage log file', async () => {
+        await withBuilder(async ({ host, request, receipt, boundaryActivity, deploymentRoot, environmentInstanceId }) => {
             const result = await buildOwnServerDeploymentReceipt(host, request);
             expect(result).toMatchObject({ ok: false });
             if (result.ok) throw new Error('The Docker boundary must fail');
             expect(receipt.content.failure).toMatchObject({ code: result.errorCode, phase: 'build', failureCause: result.failureCause });
-            expect(receipt.content.ownServer?.stageLogs?.[0]?.excerpt, JSON.stringify({ errorCode: result.errorCode,
+            expect(receipt.content.ownServer?.stageLogs?.[0], JSON.stringify({ errorCode: result.errorCode,
                 failure: receipt.content.failure, boundaryActivity }))
-                .toMatchObject({ text: expect.stringContaining('build failed [REDACTED]'), truncated: false });
+                .toMatchObject({ machineId: 'builder-c', installationId: 'installation-c', relativePath: '.happier/deploy.log' });
+            expect(receipt.content.ownServer?.stageLogs?.[0]?.excerpt).toBeUndefined();
+            expect(JSON.stringify(receipt.content)).not.toContain('build failed [REDACTED]');
             expect(JSON.stringify(receipt.content)).not.toContain('raw-error-secret-sentinel');
+            const stageLog = await readFile(join(deploymentRoot, environmentInstanceId,
+                'releases', receipt.deployment.id, '.happier', 'deploy.log'), 'utf8');
+            expect(stageLog).toContain('build failed [REDACTED]');
+            expect(stageLog).not.toContain('raw-error-secret-sentinel');
             expect(boundaryActivity.receiptReads).toBe(1);
         }, { failBuild: true });
     });
@@ -201,9 +207,9 @@ describe('admitted builder receipt production', () => {
                 { ref: 'build', range: { start: Buffer.byteLength(sourceOutput), end: null } },
             ]);
             expect(output).not.toContain('build-owner-secret-sentinel');
-            const excerpt = receipt.content.ownServer?.stageLogs?.[0]?.excerpt;
-            expect(excerpt).toMatchObject({ truncated: false, text: output });
-            expect(excerpt?.text).not.toContain('build-owner-secret-sentinel');
+            expect(receipt.content.ownServer?.stageLogs?.[0]?.excerpt).toBeUndefined();
+            expect(JSON.stringify(receipt.content)).not.toContain('build-owner-secret-sentinel');
+            expect(JSON.stringify(receipt.content)).not.toContain(output);
             expect(receipt.content.commitSubject).toBeTruthy();
             expect(await buildOwnServerDeploymentReceipt(host, progressRequest)).toMatchObject({ ok: true });
             expect(progress).toHaveLength(2);

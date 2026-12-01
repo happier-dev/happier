@@ -105,8 +105,7 @@ function observedReceiptContent(content: ContributedReceiptContent,
 }
 
 function captureControllerBuildLog(content: ContributedReceiptContent, output: DeploymentStageLogWriter | undefined): ContributedReceiptContent {
-    const log = output?.provenance;
-    return log?.excerpt ? { ...content, platform: { ...content.platform, stageLogs: [log] } } : content;
+    return output?.hasOutput ? { ...content, platform: { ...content.platform, stageLogs: [output.provenance] } } : content;
 }
 
 /** The deployment factory consumes declared Actions; their existing executor owns placement and policy. */
