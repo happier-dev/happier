@@ -5620,6 +5620,7 @@ type VoiceActionExecutorBinding = Readonly<{
   };
   let widgetActionDeps: ReturnType<typeof buildWidgetActionDeps> | undefined;
   const readWidgetActionDeps = () => widgetActionDeps ??= buildWidgetActionDeps();
+  let projectWorkerAction: ActionExecutorDeps['projectWorkerAction'];
   const executor = createActionExecutor({ ...deps,
     get widgetSurfaceActions() { return readWidgetActionDeps().widgetSurfaceActions; },
     get widgetAreaLayouts() { return readWidgetActionDeps().widgetAreaLayouts; },
@@ -5635,8 +5636,10 @@ type VoiceActionExecutorBinding = Readonly<{
     get widgetRefresh() { return readWidgetActionDeps().widgetRefresh; },
     ...(accountContext ? { actionAutomations: createUiActionAutomationPortV1(accountContext, ownedWorkflowAction?.actionAutomationChecks) } : {}),
     resolveServerProfileScopeId: resolveServerProfileScopeIdForIdentifier,
-    ...(opts?.projectWorkerAction ? { projectWorkerAction: opts.projectWorkerAction }
-      : accountContext ? { projectWorkerAction: createUiProjectWorkerActionV1(accountContext) } : {}),
+    get projectWorkerAction() {
+      return opts?.projectWorkerAction ?? (accountContext
+        ? (projectWorkerAction ??= createUiProjectWorkerActionV1(accountContext)) : undefined);
+    },
   }, { ...(opts?.artifactView ? { artifactGetAudience: 'addressed' } : {}), requireExplicitApprovalRequestId: true });
 
   // Surface attribution is owned by the host that constructs the executor, mirroring
