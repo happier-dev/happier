@@ -8,7 +8,12 @@ import { db } from "@/storage/db";
 import { inReadSnapshot } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1, resolveAccountDisplayLabelV1 } from "@/app/account/profile/accountDisplayProfile";
-import { isSessionDeliveryAccessCurrentInTx, readSessionDeliveryAccessInTx, resolveSessionAccessForOperation } from "@/app/session/access/sessionAccess";
+import {
+    isSessionDeliveryAccessBatchCurrentInTx,
+    readSessionDeliveryAccessInTx,
+    resolveSessionAccessForOperation,
+    SESSION_DELIVERY_ACCESS_ACCOUNT_BATCH_SIZE,
+} from "@/app/session/access/sessionAccess";
 import { buildSessionAccessWhere } from "@/app/session/access/sessionAccessWhere";
 import { readSessionAccessAuthenticationFromSocket } from "@/app/session/access/sessionAccessAuthentication";
 import { resolveDiscussionContextInTx, filterDiscussionsWithCurrentReadAccessInTx } from "@/app/discussions/access";
@@ -227,8 +232,9 @@ export function createSessionHumanPresenceService(input: Readonly<{
         if (closed) return;
         const now = Date.now();
         const viewers = new Map<string, SessionHumanPresenceSnapshotV1["viewers"][number]>();
-        const recipients: string[] = [];
-        const editRecipients: string[] = [];
+        const batchIndexByAccount = new Map(accountIds.map((id, index) =>
+            [id, Math.floor(index / SESSION_DELIVERY_ACCESS_ACCOUNT_BATCH_SIZE)] as const));
+        const deliveryByBatch = new Map<number, { recipients: string[]; editRecipients: string[] }>();
         const pendingMessageEditHoldIds = new Set<string>();
         for (const socket of sockets) {
             const accountId = socket.data.userId!;
@@ -249,10 +255,16 @@ export function createSessionHumanPresenceService(input: Readonly<{
                     if (edit.sessionId === sessionId) pendingMessageEditHoldIds.add(edit.holdId);
                 }
             }
+            const batchIndex = sessionId === undefined ? 0 : batchIndexByAccount.get(accountId)!;
+            let batch = deliveryByBatch.get(batchIndex);
+            if (!batch) {
+                batch = { recipients: [], editRecipients: [] };
+                deliveryByBatch.set(batchIndex, batch);
+            }
             if (sessionId !== undefined && socket.data.clientType === "session-scoped") {
-                editRecipients.push(socket.id);
+                batch.editRecipients.push(socket.id);
             } else {
-                recipients.push(socket.id);
+                batch.recipients.push(socket.id);
             }
             const visible = socket.data.clientType === "user-scoped" && (sessionId === undefined
                 || socket.data.humanPresenceVisibleSessionIds === undefined
@@ -266,7 +278,7 @@ export function createSessionHumanPresenceService(input: Readonly<{
             const previous = viewers.get(accountId);
             viewers.set(accountId, { account, typing: typing || previous?.typing === true });
         }
-        if (closed || (recipients.length === 0 && editRecipients.length === 0)) return;
+        if (closed || deliveryByBatch.size === 0) return;
         const name = (account: SessionAccessAccountSummaryV1) =>
             resolveAccountDisplayLabelV1(account)?.toLowerCase() ?? "";
         const snapshot: SessionHumanPresenceSnapshotV1 = {
@@ -280,28 +292,28 @@ export function createSessionHumanPresenceService(input: Readonly<{
         // The deletion transition's queued projection performs ordinary room and
         // typing cleanup; this check owns only the outbound currentness decision.
         if (discussionId !== undefined && !await readDiscussionRowInTx(db, { discussionId })) return;
-        if (sessionId !== undefined && sessionAccessRows) {
-            // Credential qualification, profile reads and room cleanup can overlap
-            // a committed revocation. Check all projected access in a batch at the
-            // last asynchronous boundary before sending any recipient's snapshot.
-            if (!await isSessionDeliveryAccessCurrentInTx(db, {
-                sessionId, recipientAccountIds: accountIds, expected: sessionAccessRows,
-            })) {
-                schedule([location]);
-                return;
+        const editSnapshot = { ...snapshot, pendingMessageEditHoldIds: [...pendingMessageEditHoldIds].sort() };
+        for (const [batchIndex, { recipients, editRecipients }] of deliveryByBatch) {
+            if (sessionId !== undefined) {
+                const offset = batchIndex * SESSION_DELIVERY_ACCESS_ACCOUNT_BATCH_SIZE;
+                const batch = accountIds.slice(offset, offset + SESSION_DELIVERY_ACCESS_ACCOUNT_BATCH_SIZE);
+                const expected = sessionAccessRows?.get(batch[0]!);
+                // Emit this batch immediately after its own recheck. Waiting
+                // on another batch could outlive a revocation on another node.
+                if (!expected || !await isSessionDeliveryAccessBatchCurrentInTx(db, {
+                    sessionId, recipientAccountIds: batch, expected,
+                })) {
+                    schedule([location]);
+                    return;
+                }
+                if (pendingRooms.has(room)) return;
             }
-            if (pendingRooms.has(room)) return;
+            if (closed) return;
+            // Each recipient gets the complete replacement regardless of the
+            // inbound transport's framing threshold.
+            if (recipients.length > 0) io.to(recipients).emit(SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT, snapshot);
+            if (editRecipients.length > 0) io.to(editRecipients).emit(SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT, editSnapshot);
         }
-        if (closed) return;
-        // The complete current authorized observation always leaves the process as
-        // one replacement. Socket.IO's inbound maxHttpBufferSize is not an outbound
-        // presence ceiling: rejecting, truncating, paginating, or retrying a valid
-        // snapshot would trade a truthful awareness view for an unrelated framing
-        // threshold.
-        if (recipients.length > 0) io.to(recipients).emit(SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT, snapshot);
-        if (editRecipients.length > 0) io.to(editRecipients).emit(SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT, {
-            ...snapshot, pendingMessageEditHoldIds: [...pendingMessageEditHoldIds].sort(),
-        });
     }
 
     async function drainProjection(room: string): Promise<void> {

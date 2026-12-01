@@ -167,6 +167,15 @@ export type SessionDeliveryAccessRow = SessionAccessProjectionRow & Readonly<{ m
  */
 export type SessionDeliveryAccess = ReadonlyMap<string, SessionDeliveryAccessRow>;
 
+// Keep Account-set filters within the portable bind budget.
+export const SESSION_DELIVERY_ACCESS_ACCOUNT_BATCH_SIZE = 100;
+
+async function readSessionDeliveryAccessRowInTx(tx: Tx, sessionId: string, accountIds: readonly string[]) {
+    return tx.session.findUnique({ where: { id: sessionId },
+        select: withSessionContentSelect(buildSessionDeliveryAccessSelect(accountIds,
+            await readSessionAccessProjectionContextInTx(tx, accountIds))) }).then(decodeSessionStoredContent);
+}
+
 /**
  * Completes a write's delivery access for its recipients in the write's transaction: Accounts the
  * writer's own locked read already covers are reused, every other recipient shares one read.
@@ -179,33 +188,29 @@ export async function readSessionDeliveryAccessInTx(tx: Tx, input: Readonly<{
     const missing = [...new Set(input.recipientAccountIds)].filter(accountId => !input.known.has(accountId));
     if (missing.length === 0) return input.known;
     const access = new Map(input.known);
-    // The Account-set reader's bind boundary (resolveSessionAccessForAccountsInTx).
-    for (let offset = 0; offset < missing.length; offset += 100) {
-        const batch = missing.slice(offset, offset + 100);
-        const row = await tx.session.findUnique({ where: { id: input.sessionId },
-            select: withSessionContentSelect(buildSessionDeliveryAccessSelect(batch,
-                await readSessionAccessProjectionContextInTx(tx, batch))) }).then(decodeSessionStoredContent);
+    for (let offset = 0; offset < missing.length; offset += SESSION_DELIVERY_ACCESS_ACCOUNT_BATCH_SIZE) {
+        const batch = missing.slice(offset, offset + SESSION_DELIVERY_ACCESS_ACCOUNT_BATCH_SIZE);
+        const row = await readSessionDeliveryAccessRowInTx(tx, input.sessionId, batch);
         if (!row) return input.known;
         for (const accountId of batch) access.set(accountId, row);
     }
     return access;
 }
 
-/** An asynchronous presence projection may only publish against current access facts. */
-export async function isSessionDeliveryAccessCurrentInTx(tx: Tx, input: Readonly<{
+/** Recheck the same Account batch immediately before publishing its presence frame. */
+export async function isSessionDeliveryAccessBatchCurrentInTx(tx: Tx, input: Readonly<{
     sessionId: string;
     recipientAccountIds: readonly string[];
-    expected: SessionDeliveryAccess;
+    expected: SessionDeliveryAccessRow;
 }>): Promise<boolean> {
-    const current = await readSessionDeliveryAccessInTx(tx, {
-        sessionId: input.sessionId, recipientAccountIds: input.recipientAccountIds, known: new Map(),
-    });
-    const authorizationFacts = (access: SessionDeliveryAccess) => [...new Set(access.values())].map(row => ({
+    const current = await readSessionDeliveryAccessRowInTx(tx, input.sessionId, input.recipientAccountIds);
+    if (!current) return false;
+    const authorizationFacts = (row: SessionDeliveryAccessRow) => ({
         accountId: row.accountId,
         ownerStatus: row.account.status,
         shareable: isSessionTranscriptShareable(row),
         grants: row.grants,
-    }));
+    });
     return isDeepStrictEqual(authorizationFacts(input.expected), authorizationFacts(current));
 }
 
