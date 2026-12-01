@@ -36,7 +36,7 @@ export type UseSessionInlineDragResolvedDrop = Readonly<{
     destinationKey: string | null;
 }>;
 
-const IDLE_RESOLVED_DROP: UseSessionInlineDragResolvedDrop = Object.freeze({
+export const IDLE_RESOLVED_DROP: UseSessionInlineDragResolvedDrop = Object.freeze({
     result: Object.freeze({
         instruction: Object.freeze({ kind: 'idle' }),
         visual: Object.freeze({ kind: 'none' }),

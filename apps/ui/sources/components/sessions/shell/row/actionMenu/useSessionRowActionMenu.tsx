@@ -19,6 +19,7 @@ import {
     SESSION_ACTION_SET_APPEARANCE_COLOR_ID,
     SESSION_ACTION_SET_ATTENTION_STANDING_ID,
     SESSION_ACTION_STOP_ID,
+    SESSION_ACTION_UNARCHIVE_ID,
     resolveAttentionStandingFromSessionActionId,
     resolveManualReadStateFromSessionActionId,
     SESSION_ACTION_UNPIN_ID,
@@ -382,6 +383,13 @@ export function useSessionRowActionMenu(params: Readonly<{
                 break;
             case SESSION_ACTION_ARCHIVE_ID:
                 await confirmArchiveSession();
+                break;
+            case SESSION_ACTION_UNARCHIVE_ID:
+                try {
+                    await executeSessionAction({ actionId: SESSION_ACTION_UNARCHIVE_ID, target });
+                } catch (error) {
+                    showActionError(error);
+                }
                 break;
             case SESSION_ACTION_DELETE_ID:
                 try {
