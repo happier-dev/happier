@@ -6,7 +6,7 @@ import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { readHomeConfigEnv } from "@/app/home/settings/homeSettings";
 import { db } from "@/storage/db";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 
 import { readPluginWebhookHeartbeatReceiptV1 } from './heartbeat';
 import { managePluginWebhookHeartbeatV1 } from './heartbeatManagement';
@@ -236,7 +236,7 @@ async function resolveCurrentWebhookTargetV1(serverIdentityId: string, params: R
             target: params.target,
         });
     }
-    return await inTx(async (tx) => await resolveCurrentPluginWebhookTargetTxV1({
+    return await inReadSnapshot(async (tx) => await resolveCurrentPluginWebhookTargetTxV1({
         tx,
         serverIdentityId,
         accountId: params.accountId,
@@ -258,7 +258,7 @@ async function resolveCurrentWebhookContributionV1(params: Readonly<{
             target: params.target,
         });
     }
-    return await inTx(async (tx) => await resolveCurrentPluginWebhookContributionTxV1({
+    return await inReadSnapshot(async (tx) => await resolveCurrentPluginWebhookContributionTxV1({
         tx,
         accountId: params.accountId,
         contribution: params.contribution,
@@ -346,7 +346,7 @@ export function createPluginWebhookEndpointActionsV1(options: Readonly<{
                 return { kind: "unavailable", code: "endpoint_unavailable" };
             }
             const serverIdentityId = await getOrCreateServerIdentityId(process.env);
-            return await inTx(async (tx) => await checkCurrentPluginWebhookEndpointCorrespondenceTxV1({
+            return await inReadSnapshot(async (tx) => await checkCurrentPluginWebhookEndpointCorrespondenceTxV1({
                 tx,
                 serverIdentityId,
                 accountId: params.accountId,

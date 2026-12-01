@@ -9,6 +9,7 @@ import { createPluginInstallationManifestPublisherSigningInputV1, PLUGIN_INSTALL
 
 import { db } from '@/storage/db';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { eventRouter } from '@/app/events/connectionEventRouter';
 import type { SocketRoomEventName } from '@/app/events/socketRoomEmitter';
 import { registerPluginWebhookIngressRoute } from '@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute';
@@ -127,9 +128,11 @@ describe('record-only heartbeat ingress', () => {
         const ensured = PluginWebhookEndpointEnsureResultV1Schema.parse(createdResponse.json());
         const actions = createPluginWebhookEndpointActionsV1();
         const readInput = { webhookEndpointId: ensured.webhookEndpointId, sourceInstanceId: input.sourceInstanceId, checkId };
-        const readResponse = await callHost(PLUGIN_WEBHOOK_HEARTBEAT_READ_PATH_V1, { caller: target.materialization, input: readInput });
+        const { result: readResponse, readSnapshots, writeTransactions } = await captureSqliteTransactionModes('PluginWebhookEndpoint',
+            () => callHost(PLUGIN_WEBHOOK_HEARTBEAT_READ_PATH_V1, { caller: target.materialization, input: readInput }));
         expect(readResponse.statusCode).toBe(200);
         expect(readResponse.json()).toEqual({ kind: 'ready', lastAcceptedAt: null });
+        expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
         const unsignedRead = await app.inject({ method: 'POST', url: PLUGIN_WEBHOOK_HEARTBEAT_READ_PATH_V1,
             headers: { authorization: `Bearer ${token}` }, payload: { caller: target.materialization, input: readInput } });
         expect(unsignedRead.statusCode).toBe(401);

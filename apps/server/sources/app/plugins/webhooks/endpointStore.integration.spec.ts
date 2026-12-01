@@ -8,6 +8,7 @@ import {
 } from "@happier-dev/protocol";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { captureSqliteTransactionModes } from "@/testkit/observeSqliteRequests";
 
 import {
     PluginWebhookEndpointStoreError,
@@ -452,6 +453,17 @@ describe("plugin webhook endpoint lifecycle store", () => {
             revision: 1,
             readiness: "providerConfirmationRequired",
         });
+        const address = { accountId: ACCOUNT_ID, input: { webhookEndpointId: created.webhookEndpointId } };
+        const read = await captureSqliteTransactionModes('Machine', () => actions.read(address));
+        expect(read.result).toMatchObject({ revision: 1, targetMaterialization: TARGET.materialization });
+        const { webhookContribution, targetMaterialization, sourceInstanceId, setup } = ensureInput();
+        const correspondence = await captureSqliteTransactionModes('PluginWebhookEndpoint', () => actions.checkCorrespondence({
+            accountId: ACCOUNT_ID, callerPluginId: CONTRIBUTION.pluginId,
+            input: { webhookEndpointId: created.webhookEndpointId, webhookContribution, targetMaterialization, sourceInstanceId, setup },
+        }));
+        expect(correspondence.result).toMatchObject({ kind: 'ready', revision: 1 });
+        expect({ readSnapshots: read.readSnapshots, writeTransactions: read.writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
+        expect({ readSnapshots: correspondence.readSnapshots, writeTransactions: correspondence.writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
 
         const nextTarget = {
             ...TARGET.materialization,

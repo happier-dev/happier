@@ -3,7 +3,7 @@ import { PluginWebhookHeartbeatReceiptHintV1Schema, type PluginWebhookHeartbeatR
 
 import { eventRouter } from '@/app/events/connectionEventRouter';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { afterTx, inTx, type Tx } from '@/storage/inTx';
+import { afterTx, inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { persistPluginWebhookHeartbeatReceiptV1 } from './persistHeartbeatReceipt';
 import { resolveCurrentPluginWebhookContributionTxV1 } from './currentContribution';
 import { resolveCurrentPluginWebhookTargetTxV1 } from './currentTarget';
@@ -84,7 +84,7 @@ export async function readPluginWebhookHeartbeatReceiptV1(params: Readonly<{
     input: PluginWebhookHeartbeatReadInputV1;
 }>): Promise<PluginWebhookHeartbeatReadResultV1> {
     const serverIdentityId = await getOrCreateServerIdentityId(process.env);
-    return await inTx(async tx => {
+    return await inReadSnapshot(async tx => {
         const current = await resolveHeartbeatEndpointTxV1({ tx, serverIdentityId, ...params });
         return current ? { kind: 'ready', lastAcceptedAt: current.endpoint.lastAcceptedAt?.getTime() ?? null }
             : { kind: 'unavailable', code: 'endpoint_unavailable' };
