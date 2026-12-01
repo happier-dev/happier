@@ -1,7 +1,8 @@
 import type { SessionBroadcast, SocketRpcCallPayload, SocketRpcCallResponse, SocketRpcRequestPayload, Update } from '../types';
 import { SCM_DIFF_SUMMARY_RESULT_UPDATED_EVENT, type ScmDiffSummaryMachineResultUpdateSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
 import type { z } from 'zod/mini';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/rpc/socketTransport';
+import { SOCKET_RPC_EVENTS, type SocketRpcCancellationPayload } from '@happier-dev/protocol/rpc/socketTransport';
+import type { SocketRpcContinuationDeliveryV1Schema, SocketRpcContinuationFrameV1Schema } from '@happier-dev/protocol/socketRpc';
 import type { ExecutionRunMachineActivityV1 } from '@happier-dev/protocol/execution/runs/activityV1';
 import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import type { TeamCredentialExternalProviderOperationRetireV1, TeamCredentialExternalProviderOperationRetireResponseV1 } from '@happier-dev/protocol/teams';
@@ -32,6 +33,7 @@ export interface ServerToDaemonEvents {
   update: (data: Update) => void;
   session: (data: SessionBroadcast) => void;
   [SOCKET_RPC_EVENTS.REQUEST]: (data: SocketRpcRequestPayload, callback: (response: unknown) => void) => void;
+  [SOCKET_RPC_EVENTS.CONTINUATION]: (data: z.infer<typeof SocketRpcContinuationDeliveryV1Schema>) => void;
   [SOCKET_RPC_EVENTS.REGISTERED]: (data: { method: string }) => void;
   [SOCKET_RPC_EVENTS.UNREGISTERED]: (data: { method: string }) => void;
   [SOCKET_RPC_EVENTS.ERROR]: (data: { type: string; error: string }) => void;
@@ -108,6 +110,8 @@ export interface DaemonToServerEvents {
     data: SocketRpcCallPayload,
     callback: (response: SocketRpcCallResponse) => void
   ) => void;
+  [SOCKET_RPC_EVENTS.CANCEL]: (data: SocketRpcCancellationPayload) => void;
+  [SOCKET_RPC_EVENTS.CONTINUATION]: (data: z.infer<typeof SocketRpcContinuationFrameV1Schema>) => void;
   [SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE]: (data: MachineTransferSendEnvelope) => void;
   [PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT]: (data: PeerTcpTunnelRelayEnvelope) => void;
   [MACHINE_LIVE_STREAM_SOCKET_EVENT]: (data: MachineLiveStreamWireEnvelopeV1) => void;

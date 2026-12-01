@@ -17,18 +17,27 @@ import { WorkspaceSyncSourceExecutionV1Schema, WorkspaceSyncSeedRoutingV1Schema,
   type WorkspaceSyncSourceExecutionV1, type WorkspaceSyncSeedRoutingV1 } from '@happier-dev/protocol/socketRpc';
 import { SocketRpcContinuationDeliveryV1Schema, type SocketRpcContinuationReturnV1 } from '@happier-dev/protocol/socketRpc';
 
-export type SocketRpcAckScope = Readonly<{
-  emit?(event: string, ...args: unknown[]): unknown;
-  emitWithAck?(event: string, ...args: unknown[]): Promise<unknown>;
+export type SocketRpcAckScope<Event extends string = string> = Readonly<{
+  emit?(event: Event, ...args: unknown[]): unknown;
+  emitWithAck?(event: Event, ...args: unknown[]): Promise<unknown>;
 }>;
-export type SocketRpcSocket = SocketRpcAckScope & Readonly<{
+
+type CancelEvent = typeof SOCKET_RPC_EVENTS.CANCEL;
+type CallEvent = typeof SOCKET_RPC_EVENTS.CALL;
+type ContinuationEvent = typeof SOCKET_RPC_EVENTS.CONTINUATION;
+
+type SocketRpcAckTransport<Event extends string = string> = SocketRpcAckScope<Event> & Readonly<{
   connected?: boolean;
-  emit(event: string, ...args: unknown[]): unknown;
-  timeout?(timeoutMs: number): SocketRpcAckScope;
+  emit(event: Event | CancelEvent, ...args: unknown[]): unknown;
+  timeout?(timeoutMs: number): SocketRpcAckScope<Event>;
   /** Retain a pooled transport independently of its logical caller until native ACK settlement. */
   retain?(): () => void;
-  on?(event: string, listener: (...args: unknown[]) => void): unknown;
-  off?(event: string, listener: (...args: unknown[]) => void): unknown;
+}>;
+
+export type SocketRpcSocket = SocketRpcAckTransport<CallEvent> & Readonly<{
+  emit(event: CallEvent | CancelEvent | ContinuationEvent, ...args: unknown[]): unknown;
+  on?(event: ContinuationEvent, listener: (...args: unknown[]) => void): unknown;
+  off?(event: ContinuationEvent, listener: (...args: unknown[]) => void): unknown;
 }>;
 
 export type SocketRpcContinuationCall = (params: unknown) => Promise<unknown>;
@@ -102,12 +111,12 @@ class SocketRpcDisconnectedError extends RpcError {
   }
 }
 
-function prepareSocketRpcEmission(socket: SocketRpcSocket, nativeTimeout: number | undefined) {
+function prepareSocketRpcEmission<Event extends string>(socket: SocketRpcAckTransport<Event>, nativeTimeout: number | undefined) {
   // Socket.IO 4.8.3: timeout() returns the physical socket even through the
   // scoped pool; undefined clears the per-emit override without adding a timer.
   // sendBuffer is public, but acks is private. Keep that boundary here: emit
   // buffers synchronously, and invoking its ACK wrapper also clears its timer.
-  type BufferedSocket = SocketRpcAckScope & {
+  type BufferedSocket = SocketRpcAckScope<Event> & {
     sendBuffer?: { id?: number; data?: unknown[] }[];
     acks?: Record<number, ((error: Error) => void) | undefined>;
   };
@@ -132,8 +141,8 @@ function prepareSocketRpcEmission(socket: SocketRpcSocket, nativeTimeout: number
     },
   };
 }
-export async function emitWithAckCancellable<T>(params: Readonly<{
-  socket: SocketRpcSocket; event: string; payload: unknown;
+export async function emitWithAckCancellable<T, Event extends string = string>(params: Readonly<{
+  socket: SocketRpcAckTransport<Event>; event: Event; payload: unknown;
   timeoutMs?: number | null; signal?: AbortSignal; requestId?: string; onIssued?: () => void;
   waitForResultOnCancel?: boolean;
   cancelIssuedRequest?: false;
@@ -312,7 +321,7 @@ export async function callSocketRpc<R>(params: Readonly<{
       ...(externalActionExecution ? { externalActionExecution } : {}),
       ...(params.transportResponseEnvelopeVersion === undefined ? {} : { transportResponseEnvelopeVersion: params.transportResponseEnvelopeVersion }),
     };
-    const ack = await emitWithAckCancellable({
+    const ack = await emitWithAckCancellable<unknown, CallEvent>({
       ...params, event: SOCKET_RPC_EVENTS.CALL, payload, requestId, waitForResultOnCancel,
       ...(waitOnly ? { cancelIssuedRequest: false } : {}),
     });
