@@ -21,7 +21,7 @@ export type DaemonGuardPolicyWork = GuardPolicyWork & Readonly<{
 
 export type DaemonGuardInput = Readonly<{
     activeServerDir: string;
-    policy: Pick<MachineResourcesPolicyRuntime, 'read' | 'subscribe'>;
+    policy: Pick<MachineResourcesPolicyRuntime, 'read' | 'subscribe' | 'subscribeKey'>;
     sampler: MachineVitalsSampler;
     keepAwake: Pick<KeepAwake, 'read' | 'subscribe'>;
     summary: Pick<MachineResourceSummary, 'setGuardState' | 'reportAutomaticAction'>;

@@ -1334,7 +1334,8 @@ describe('admitted requester Action projection', () => {
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installation);
     const admission = { actorAccountId: 'bob', custodianAccountId: 'source-owner', machineId: 'source',
       installationId: 'source-installation', role: 'use' as const, encryptionMode: 'plain' as const };
-    const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: 'source-preparation',
+    const requestId = 'source-preparation';
+    const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId,
       input: PROJECT_ACTION_INPUT_SCHEMAS_V1['projects.script.run'].parse({ workspace: {
         serverId: 'stable-home', workspaceId: 'source-ref', machineId: 'source', rootPath: '/source',
       }, selection: { kind: 'named', name: 'test' } }), target: { kind: 'machine', machineId: 'worker' } });
@@ -1343,7 +1344,7 @@ describe('admitted requester Action projection', () => {
       accountEncryptionMode: 'plain', serverIdentityId: 'stable-home', machineId: 'worker', installationId: 'worker-installation',
       actionId: 'projects.script.run', requestId: envelope.requestId,
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target: envelope.target,
-      workspaceSyncAdmission: { relationshipId: deriveWorkspaceSyncRelationshipId(envelope.requestId),
+      workspaceSyncAdmission: { relationshipId: deriveWorkspaceSyncRelationshipId(requestId),
         sourceWorkspaceRefId: 'source-ref', source: admission },
     } });
     const params = { sourceWorkspaceRefId: 'source-ref', targetWorkspaceRefId: 'worker-ref' };
@@ -1589,7 +1590,9 @@ describe('admitted requester Action projection', () => {
     if (!carrier?.requesterHttpProjection) throw new Error('Missing real rollback HTTP projection');
     const request = { effectActionId: 'deployments.rollback', method: 'GET', path: '/v1/deployments/environments/r31-environment' };
     const deps = createDaemonDeploymentActionDeps({ credentials, machineId: 'machine',
-      serverId: 'home-profile', serverHttpBaseUrl: 'https://requester-home.test' });
+      serverId: 'home-profile', serverHttpBaseUrl: 'https://requester-home.test',
+      resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
+      runtime: { async acquire() { throw new Error('refused header request must not acquire deployment runtime'); } } });
     const http = vi.spyOn(axios, 'request');
     const refused = () => deps.deploymentAction('deployments.environments.get',
       { serverId: 'home-profile', environmentId: 'r31-environment' },
@@ -2172,7 +2175,7 @@ describe('admitted requester Action projection', () => {
     const provider = vi.fn(async ({ externalActionExecutionAuthorization }: {
       externalActionExecutionAuthorization?: typeof root;
     }) => {
-      expect(await externalActionExecutionAuthorization?.requesterHttpProjection?.isCurrent()).toBe(true);
+      expect(await requesterAccountOwner.readRequesterAccountActionContext(externalActionExecutionAuthorization)?.isCurrent()).toBe(true);
       return { ok: true as const, result: { managedId: 'acquired-guest' } };
     });
     const run = (authorization: typeof root) => createHostActionOperationRuntime({ machineId: 'machine',
@@ -2745,7 +2748,9 @@ describe('admitted requester Action projection', () => {
     const ref = { kind: 'doc' as const, serverId: 'home-profile', artifactId: candidate.artifact.artifactId };
     const openedCandidate = await reader.readArtifact(ref, { authorization: projected });
     expect(openedCandidate).toMatchObject({ artifactId: candidate.artifact.artifactId });
-    expect(readDeploymentReceiptArtifactV1(candidate.input, openedCandidate?.document ?? null))
+    expect(readDeploymentReceiptArtifactV1({ contentArtifactId: candidate.artifact.artifactId,
+      contentHeaderVersion: candidate.artifact.revision.headerVersion, contentBodyVersion: candidate.artifact.revision.bodyVersion },
+    openedCandidate?.document ?? null))
       .toMatchObject({ ok: true });
     const openedEnvironment = await reader.readArtifact({ ...ref, artifactId: environmentArtifact.artifactId }, { authorization: projected });
     expect(readDeploymentEnvironmentArtifactV1({ contentArtifactId: environmentArtifact.artifactId,

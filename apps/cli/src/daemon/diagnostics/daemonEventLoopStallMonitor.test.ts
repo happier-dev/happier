@@ -77,16 +77,23 @@ describe('createDaemonEventLoopStallMonitor', () => {
     vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', trace);
     vi.useFakeTimers({ now: 10_000, toFake: ['Date', 'setInterval', 'clearInterval'] });
     let samples = 0;
+    let timer: ReturnType<typeof setInterval> | undefined;
     const warn = vi.fn();
     const monitor = createDaemonEventLoopStallMonitor({
       getActiveRpcOperations: () => [],
       warn,
       nowMs: Date.now,
       // Count the real owner's callbacks at the timer boundary, not a mocked monitor.
-      setIntervalFn: (callback, intervalMs) => setInterval(() => {
-        samples++;
-        callback();
-      }, intervalMs),
+      setIntervalFn: (callback, intervalMs) => {
+        timer = setInterval(() => {
+          samples++;
+          callback();
+        }, intervalMs);
+        return {};
+      },
+      clearIntervalFn: () => {
+        if (timer !== undefined) clearInterval(timer);
+      },
     });
 
     try {

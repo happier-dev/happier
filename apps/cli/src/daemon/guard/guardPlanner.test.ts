@@ -9,7 +9,7 @@ import type { LiveWorkInventoryV1 } from '../lifecycle/managedActivity';
 import type { TrackedSession } from '../types';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { legacyPidSessionTrackingKey, mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { listHappierProcessRoots } from '../processes/roots/listHappierProcessRoots';
 import { createReadGuardFacts } from './readGuardFacts';
 import { normalizeLocalServiceScan } from '../local/services/inventory/scanner';
@@ -204,7 +204,7 @@ describe('memory guard with a session host', () => {
       row(10, 1, 100 * mib), row(30, 10, 400 * mib, `v1.${scope}.happier.daemon`),
       row(31, 30, 150 * mib, `v1.${scope}.session.s1`), row(32, 30, 300 * mib, `v1.${scope}.session.s2`),
     ] };
-    const hosted = (sessionId: string): TrackedSession => ({ trackingKey: `hosted-${sessionId}`, pid: 30, happySessionId: sessionId,
+    const hosted = (sessionId: string): TrackedSession => ({ trackingKey: mintSessionTrackingKey(), pid: 30, happySessionId: sessionId,
       startedBy: 'daemon', processStartTimeMs: 300, hostedSession: { end: async () => true, observed: Promise.resolve() } });
     const sessions = [hosted('s1'), hosted('s2')];
     const hostRoots = listHappierProcessRoots({ snapshot: hostSnapshot, selfPid: 10, daemonScopeKey: scope, platform, bootTimeMs: 0, trackedSessions: sessions });

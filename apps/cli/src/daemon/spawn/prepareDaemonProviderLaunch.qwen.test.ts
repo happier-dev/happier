@@ -18,7 +18,7 @@ describe('native spawn selection diagnostics', () => {
     { options: { agentModeId: '' }, code: 'agent_startup_invalid_state', reason: 'session_configuration_invalid', nativeCode: 'session_mode_not_selectable' },
     { options: { sessionConfigOptionOverrides: { v: 1 as const, updatedAt: Number.NaN, overrides: {} } }, code: 'agent_startup_invalid_state', reason: 'session_configuration_invalid', nativeCode: 'session_config_invalid' },
   ])('preserves $nativeCode through the public spawn result before runtime acquisition', async ({ options, code, reason, nativeCode }) => {
-    const target = { kind: 'agent', identity: { pluginId: 'happier.agent.qwen', localId: 'qwen' } } as const;
+    const target = { kind: 'backend', backendId: 'qwen', sourceKind: 'built_in' } satisfies NonNullable<Parameters<typeof prepareDaemonProviderLaunch>[0]['options']['backendTarget']>;
     const scope = createProviderLaunchResourceScope();
     try {
       const result = await prepareDaemonProviderLaunch({
@@ -27,7 +27,7 @@ describe('native spawn selection diagnostics', () => {
           ref: { agentTargetKey: 'agent:happier.agent.qwen/qwen', providerConnectionId: null, modelId: '' } },
         profileEnvironmentVariables: {}, daemonSpawnHooks: null, persistedProviderBinding: null,
         normalizedExistingSessionId: '', processEnv: {}, launchResourceScope: scope,
-        pluginRuntimeLease: { currentRegistry: null, acquire: async () => { throw new Error('Invalid input must refuse before activation'); }, release: async () => {} },
+        pluginRuntimeLease: { currentRegistry: null, projectRefusals: undefined, acquire: async () => { throw new Error('Invalid input must refuse before activation'); }, release: async () => {} },
       });
       expect(result.ok).toBe(false);
       if (result.ok) throw new Error('Expected selection refusal');

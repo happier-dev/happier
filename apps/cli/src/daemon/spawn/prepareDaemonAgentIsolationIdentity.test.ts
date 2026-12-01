@@ -39,7 +39,7 @@ function sharedPreparation(birth = { serverId: 'canonical-home', accountId: 'own
   return createSessionAgentIsolationMemberPreparation({ machineId: 'machine', custodianAccountId: 'owner',
     agentIsolation: { read: () => ({ enabled: true, status: { kind: 'effective', platform: 'linux' }, workspaceRoots: [] }) },
     resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: 'canonical-home' }),
-  })({ bootstrap: { attribution: birth, homeServerIdentityId: 'canonical-home', savedSecretOperationContext: { machineAdmission: null } } }, new AbortController().signal);
+  })({ bootstrap: { attribution: birth, homeServerIdentityId: 'canonical-home', savedSecretOperationContext: { machineAdmission: undefined } } }, new AbortController().signal);
 }
 
 describe.skipIf(process.platform !== 'linux')('managed cwd native identity preparation', () => {
@@ -71,9 +71,9 @@ describe.skipIf(process.platform !== 'linux')('managed cwd native identity prepa
         custodianAccountId: 'owner', encryptionMode: 'plain', uid: 2401 });
       // The OS process is the boundary: native setup, bindings, readiness and
       // Session transport all execute their real owners beneath it.
-      native.effects.nativeReadiness!.system!.run = async () => {
+      vi.spyOn(native.effects.nativeReadiness!.system!, 'run').mockImplementation(async () => {
         throw Object.assign(new Error('PRIVATE_NATIVE_STDERR'), { code: 71, stderr: 'PRIVATE_NATIVE_STDERR' });
-      };
+      });
       Reflect.set(client, 'agentIsolationMemberOperations', native.members);
       const prepared = await prepareDaemonAgentIsolationIdentity({ hasAgentRuntime: true,
         requesterWorkAttributionV1: birth,
