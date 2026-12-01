@@ -13,6 +13,8 @@ import {
     STREAMING_INCOMPLETE_LINK_HREF,
 } from '../streaming/streamingMarkdownRepairConfig';
 
+const EMPTY_INLINE_REFERENCES: ReadonlyMap<string, MarkdownInlineReference> = new Map();
+
 function stripTerminalLineAnchor(value: string): string {
     return value.replace(/:\d+(?::\d+)?$/, '');
 }
@@ -172,6 +174,8 @@ function normalizeExplicitMarkdownLinks(
     resolved: Map<string, MarkdownInlineReference> = new Map(),
     options: MarkdownLinkNormalizationOptions = {},
 ): string {
+    // Explicit links and the encoded reference tokens projected inside code both need this marker.
+    if (!markdown.includes('](')) return markdown;
     let out = '';
     const closingDelimiters = indexClosingMarkdownDelimiters(markdown);
     const codeRanges = new Map<number, number>();
@@ -242,6 +246,7 @@ function normalizeExplicitMarkdownLinks(
  * remain alt text, so arbitrary destinations never reach the package renderer.
  */
 export function applyEnrichedMarkdownImagePolicy(markdown: string, options: Readonly<{ imagesEnabled?: boolean }> = {}): string {
+    if (!markdown.includes('![')) return markdown;
     if (options.imagesEnabled) {
         let cursor = 0;
         let withoutStandaloneImages = '';
@@ -316,6 +321,7 @@ export function applyEnrichedMarkdownImagePolicy(markdown: string, options: Read
 const autolinkTargetPattern = /^(?:[A-Za-z][A-Za-z0-9+.-]*:|www\.)/;
 
 function normalizeMarkdownAutolinks(markdown: string, options: MarkdownLinkNormalizationOptions): string {
+    if (!markdown.includes('<')) return markdown;
     return markdown.replace(/<([^>\n]+)>/g, (fullMatch, rawTarget: string) => {
         if (!autolinkTargetPattern.test(rawTarget)) return fullMatch;
         const normalized = normalizeMarkdownLinkUrl(rawTarget, options);
@@ -355,10 +361,18 @@ export function sanitizeEnrichedMarkdownWithInlineReferences(markdown: string, r
     markdown: string;
     references: ReadonlyMap<string, MarkdownInlineReference>;
 }> {
+    const source = String(markdown ?? '');
+    // Plain text has no image, reference definition, explicit link, or angle autolink to sanitize.
+    if (!source.includes('[') && !source.includes('<')) {
+        return { markdown: source, references: EMPTY_INLINE_REFERENCES };
+    }
     const resolved = new Map<string, MarkdownInlineReference>();
-    const withoutImages = applyEnrichedMarkdownImagePolicy(String(markdown ?? ''));
+    const withoutImages = applyEnrichedMarkdownImagePolicy(source);
     const normalizedReferences = normalizeMarkdownReferenceDefinitions(withoutImages, options);
-    return { markdown: normalizeMarkdownAutolinks(normalizeExplicitMarkdownLinks(normalizedReferences, references, resolved, options), options), references: resolved };
+    return {
+        markdown: normalizeMarkdownAutolinks(normalizeExplicitMarkdownLinks(normalizedReferences, references, resolved, options), options),
+        references: resolved.size > 0 ? resolved : EMPTY_INLINE_REFERENCES,
+    };
 }
 
 export async function openMarkdownLinkUrl(raw: string, openUrl: (url: string) => Promise<unknown> = openExternalUrl, options: Readonly<{

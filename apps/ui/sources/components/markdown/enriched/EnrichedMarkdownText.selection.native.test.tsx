@@ -24,6 +24,7 @@ vi.mock('react-native-enriched-markdown', async () => await vi.importActual<type
 ));
 vi.unmock('@/components/ui/icons/Icon');
 
+const { EnrichedMarkdownText: EnrichedNativeWrapper } = await import('react-native-enriched-markdown');
 const { EnrichedMarkdownTextAdapter } = await import('./EnrichedMarkdownTextAdapter');
 const { ArtifactPassageSelection } = await import('@/components/artifacts/ArtifactPassageSelection');
 const { resetSessionDraftRepositoryForTests } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
@@ -31,6 +32,36 @@ let home: Awaited<ReturnType<typeof activateStorageAccountScope>> | null = null;
 afterEach(() => { standardCleanup(); home?.dispose(); home = null; navigation.push.mockClear(); resetSessionDraftRepositoryForTests(); });
 
 describe('installed enriched native selection carrier', () => {
+    it('only publishes a native reference style when the streamed text acquires a chip', async () => {
+        const inlineReferences = {
+            scheme: 'finding',
+            resolve: (target: string) => target === 'f1'
+                ? { label: 'Finding 1', foreground: '#112233', background: '#eeeeee' }
+                : null,
+        };
+        const frame = (markdown: string) => <EnrichedMarkdownTextAdapter markdown={markdown}
+            profile="default" selectable streamingAnimated agentTexMath={false} inlineReferences={inlineReferences} />;
+        const screen = await renderScreen(frame('Streaming'));
+        const native = () => screen.findByType('NativeMarkdownText').props;
+        const adapterStyle = () => screen.tree.root.findByType(EnrichedNativeWrapper).props.markdownStyle;
+        const ordinaryStyle = adapterStyle();
+        let changedStyleCommits = 0;
+        for (const tail of [' ordinary', ' ordinary prose', ' ordinary prose with [brackets]',
+            ' ordinary prose with [brackets] and [a link](https://example.com)']) {
+            const markdown = `Streaming${tail}`;
+            await screen.update(frame(markdown));
+            expect(native().markdown).toBe(markdown);
+            if (adapterStyle() !== ordinaryStyle) changedStyleCommits++;
+        }
+        expect(changedStyleCommits).toBe(0);
+        await screen.update(frame('Streaming [pending](finding:f1)'));
+        expect(native().markdown).toBe('Streaming [Finding 1](happier-ref:finding:f1)');
+        expect(JSON.parse(native().markdownStyle.link.referenceChips).references).toHaveProperty(['happier-ref:finding:f1']);
+        await screen.update(frame('Streaming `[Finding 1](happier-ref:finding:f1)`'));
+        expect(native().markdown).toBe('Streaming `Finding 1`');
+        expect(JSON.parse(native().markdownStyle.link.referenceChips).references).toEqual({});
+    });
+
     it('paints a review citation label with readable ink in the native chip', async () => {
         const reference = {
             label: 'High · Codex', severity: 'high' as const,
