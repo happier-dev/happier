@@ -528,7 +528,7 @@ describe('ProjectGroupHeader menu items', () => {
 
         // Sections are flat Account filing: the label sits on the column's text edge, led by its own icon and count.
         const row = screen.findHostByTestId('session-folder-header-folder_planning');
-        expect(StyleSheet.flatten(row?.props.style)).toEqual(expect.objectContaining({ paddingLeft: 22 }));
+        expect(StyleSheet.flatten(row?.props.style)).toEqual(expect.objectContaining({ paddingLeft: 20 }));
         expect(screen.findAllByProps({ name: 'rocket' }).length).toBeGreaterThan(0);
         expect(screen.getTextContent()).toContain('4');
         const focusButton = screen.findByProps({ testID: 'session-folder-header-folder_planning:open' });
