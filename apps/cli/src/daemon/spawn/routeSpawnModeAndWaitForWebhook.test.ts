@@ -699,4 +699,33 @@ describe('routeSpawnModeAndWaitForWebhook', () => {
     expect(mocks.spawnRegularProcessAndWaitForWebhook).not.toHaveBeenCalled();
     expect(mocks.spawnWindowsHostedSessionAndWaitForWebhook).not.toHaveBeenCalled();
   }, ROUTE_SPAWN_MODE_TEST_TIMEOUT_MS);
+
+  it('A7: skips source-dev shared deps preflight and JS runtime check when joining an already-live sessionHost', async () => {
+    mocks.spawnRegularProcessAndWaitForWebhook.mockResolvedValueOnce(successResult);
+    const { routeSpawnModeAndWaitForWebhook } = await import('./routeSpawnModeAndWaitForWebhook');
+    const liveSessionHost = {
+      isRunning: () => true,
+      addSession: vi.fn(),
+      prestart: vi.fn(),
+      readIdleHost: vi.fn(),
+      stopIdleHost: vi.fn(),
+      adoptReattachedSessions: vi.fn(() => 0),
+    };
+    const base = createParams();
+    const runtimeBackedEnv = {
+      ...base.processEnv,
+      HAPPIER_CLI_SUBPROCESS_RUNTIME_BACKED: '1',
+    };
+
+    await expect(routeSpawnModeAndWaitForWebhook({
+      ...base,
+      processEnv: runtimeBackedEnv,
+      sessionHost: liveSessionHost,
+    })).resolves.toEqual(successResult);
+
+    expect(mocks.prepareSourceDevSharedDepsForHappyCliSpawn).toHaveBeenCalledTimes(0);
+    expect(mocks.ensureManagedJavaScriptRuntimeCommand).toHaveBeenCalledTimes(0);
+    expect(mocks.spawnRegularProcessAndWaitForWebhook).toHaveBeenCalledTimes(1);
+    expect(mocks.spawnRegularProcessAndWaitForWebhook.mock.calls[0]?.[0]?.sessionHost).toBe(liveSessionHost);
+  }, ROUTE_SPAWN_MODE_TEST_TIMEOUT_MS);
 });

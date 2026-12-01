@@ -19,6 +19,7 @@ import { isAgentIsolationMemberCliCurrent } from './memberCliRuntime';
 import { retireAgentIsolationMemberIdentity, readProvisionedRequesterAccounts,
   ensureAgentIsolationMember, applyAgentIsolationMemberEffects, type EnsureAgentIsolationMemberResult,
   type AgentIsolationEffectDependencies } from './agentIsolationProvisioner';
+import { invalidateVerifiedAgentIsolationMemberReadiness } from './ensureAgentIsolationMember';
 
 type RetirementResult = Readonly<{ kind: 'settled' | 'incomplete' }>;
 type MemberOperationTarget = Readonly<{
@@ -232,6 +233,7 @@ export function createAgentIsolationMemberOperations(options: Readonly<{
       const { rpcContext } = input, target = captureTarget(rpcContext);
       if (!target) return incomplete('target_unavailable');
       if (!input.accountId) return incomplete('request_unidentified');
+      invalidateVerifiedAgentIsolationMemberReadiness({ accountId: input.accountId });
       const current = localCustody(target, rpcContext, input.isCurrentInstallation);
       if (!current()) return incomplete('custody_not_current');
       // The member binding inventory decides whether this Machine holds a member for the person.

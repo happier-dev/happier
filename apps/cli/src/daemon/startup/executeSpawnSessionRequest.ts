@@ -17,6 +17,7 @@ import { prepareManagedSessionProjectFilesSeed, prepareManagedSessionProjectFile
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { deliverSessionTargetLaunch, observeSessionTargetRunnerExit, prepareSessionTargetPlacement, projectSessionTargetLaunchFailure, type OpenManagedSessionTarget } from '@/daemon/spawn/prepareSessionTargetPlacement';
+import { invalidateVerifiedAgentIsolationMemberReadiness } from '@/daemon/agentIsolation/ensureAgentIsolationMember';
 import { SESSION_TARGET_PLACEMENT_ENV_KEY, type SessionTargetPlacement } from '@/subprocess/supervision/sessionTargetRelay';
 import { registerSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
 import { persistSessionProjectFilesOrigin, retainImplicitManagedProjectFilesOrigin } from '@/daemon/sessions/sessionProjectFilesOrigin';
@@ -844,7 +845,10 @@ export async function executeSpawnSessionRequest(
                         approvedNewDirectoryCreation: options.approvedNewDirectoryCreation ?? true,
                         ...(scm ? { scm: scm.effect } : {}),
                     }));
-                    if (!target.ok) return await refuseSpawn(target.result);
+                    if (!target.ok) {
+                        if (requesterAccountId) invalidateVerifiedAgentIsolationMemberReadiness({ accountId: requesterAccountId });
+                        return await refuseSpawn(target.result);
+                    }
                     nativeDirectory = target;
                     directory = target.directory;
                     options = { ...options, directory, checkoutCreationDraft: undefined,
@@ -1141,8 +1145,9 @@ export async function executeSpawnSessionRequest(
 
             recordPreparationPhase('session_commit');
             // The Home has exclusively associated a fresh shared target before guest preparation.
-            if (optionsWithProviderIsolation.managedTargetPlacement) {
-                const placed = await prepareSessionTargetPlacement({ request: optionsWithProviderIsolation.managedTargetPlacement,
+            // Start guest target placement concurrently with host requester custody & connected-services materialization.
+            const sessionTargetPlacementPromise = optionsWithProviderIsolation.managedTargetPlacement
+                ? prepareSessionTargetPlacement({ request: optionsWithProviderIsolation.managedTargetPlacement,
                     sessionKey: sessionTargetKey,
                     ...(launchExistingSessionId ? { committedSessionId: launchExistingSessionId } : {}),
                     requesterAccountId,
@@ -1154,11 +1159,11 @@ export async function executeSpawnSessionRequest(
                     // A respawn adopting the crashed runner's held Agent keeps that holder as the Session's primary.
                     ...(optionsWithProviderIsolation.adoptSessionHolder ? { primarySocketPath: optionsWithProviderIsolation.adoptSessionHolder.socketPath } : {}),
                     runnerExit: sessionTargetRunnerExit,
-                    launchResourceScope });
-                if (!placed.ok) return await refuseSpawn(placed.result);
-                sessionTarget = placed;
-                recordPreparationPhase('session_target_placement');
-            }
+                    launchResourceScope }).then(result => {
+                    recordPreparationPhase('session_target_placement');
+                    return result;
+                })
+                : null;
             const acceptedTeamBinding = launchSessionAttachPayload?.snapshot?.acceptedTeamCredentialBinding;
             if (acceptedTeamBinding?.slot.kind === 'provider_model' && acceptedTeamBinding.resourceId !== null) {
                 logger.infoFile('[DAEMON RUN] Team credential launch binding', {
@@ -1185,13 +1190,16 @@ export async function executeSpawnSessionRequest(
                                 ...(committedLaunchSession.machineAccessBindingCommittedFor
                                     ? { machineAccessBindingCommittedFor: committedLaunchSession.machineAccessBindingCommittedFor } : {}),
                             } : undefined) : null;
-                if (!custody) return await refuseSpawn(projectDaemonSpawnUnavailable('requester_session_custody_unavailable', 'Requester Session custody unavailable'));
+                if (!custody) {
+                    if (sessionTargetPlacementPromise) await sessionTargetPlacementPromise.catch(() => undefined);
+                    return await refuseSpawn(projectDaemonSpawnUnavailable('requester_session_custody_unavailable', 'Requester Session custody unavailable'));
+                }
                 launchOptions = { ...launchOptions, requesterSessionCredentialFile: custody.path };
                 launchResourceScope.register({ onFailure: custody.cleanup, onExit: () => undefined });
             }
             recordPreparationPhase('requester_custody');
 
-            const connectedServices = await prepareDaemonConnectedServices({
+            const connectedServicesPromise = prepareDaemonConnectedServices({
                 preparedAgentIsolationIdentity,
                 signal: params.signal,
                 ...(requesterRuntime ? { accountSettingsSnapshot: requesterRuntime.readAccountSettingsSnapshot(),
@@ -1229,8 +1237,25 @@ export async function executeSpawnSessionRequest(
                     ?? null,
                 repairMissingMaterializationIdentity:
                     params.repairMissingConnectedServiceMaterializationIdentityForSpawn,
+            }).then(result => {
+                recordPreparationPhase('connected_services');
+                return result;
             });
-            recordPreparationPhase('connected_services');
+
+            const [placed, connectedServices] = await Promise.all([
+                sessionTargetPlacementPromise,
+                connectedServicesPromise,
+            ]);
+            if (connectedServices.ok && connectedServices.auth?.materializationPurposeLease) {
+                launchResourceScope.register({
+                    onFailure: () => connectedServices.auth?.materializationPurposeLease?.dispose(),
+                    onExit: () => connectedServices.auth?.materializationPurposeLease?.dispose(),
+                });
+            }
+            if (placed) {
+                if (!placed.ok) return await refuseSpawn(placed.result);
+                sessionTarget = placed;
+            }
             if (!connectedServices.ok) {
                 return await refuseSpawn(connectedServices.result);
             }
@@ -1239,12 +1264,6 @@ export async function executeSpawnSessionRequest(
             // this launch's lease, so the runner keeps them out of the transcript.
             if (connectedServiceAuth?.secretValues?.length) {
                 providerDiagnosticRedactionLease.add(connectedServiceAuth.secretValues);
-            }
-            if (connectedServiceAuth?.materializationPurposeLease) {
-                launchResourceScope.register({
-                    onFailure: () => connectedServiceAuth.materializationPurposeLease?.dispose(),
-                    onExit: () => connectedServiceAuth.materializationPurposeLease?.dispose(),
-                });
             }
             const connectedServiceMaterializationIdentity = connectedServices.materializationIdentity;
             const effectiveOptionsForSpawn = connectedServices.options;
@@ -1833,8 +1852,6 @@ export async function executeSpawnSessionRequest(
                 });
                 return await refuseSpawn(refusal);
             };
-            const launchAdmissionRefusal = await revalidateLaunchAdmission();
-            if (launchAdmissionRefusal) return launchAdmissionRefusal;
             recordPreparationPhase('runner_launch');
             const launchResources = params.readMachineResourcesPolicy?.();
             // The launch record's Account: the Machine Account's own stored sign-in only (requester
@@ -1896,17 +1913,21 @@ export async function executeSpawnSessionRequest(
                 createStreamingSanitizer: childEnvironment.createStreamingSanitizer,
                 revalidateBeforeCommit: async () => {
                     // Preparation and Provider authorization may outlive Stop or
-                    // requester custody. Reuse their admission at physical commit.
-                    const before = await revalidateLaunchAdmission();
-                    if (before || !revalidateProviderBeforeCommit) return before;
-                    const providerRefusal = await revalidateProviderBeforeCommit();
-                    return providerRefusal ?? await revalidateLaunchAdmission();
+                    // requester custody. Reuse their admission once at physical commit.
+                    if (revalidateProviderBeforeCommit) {
+                        const providerRefusal = await revalidateProviderBeforeCommit();
+                        if (providerRefusal) return providerRefusal;
+                    }
+                    return await revalidateLaunchAdmission();
                 },
                 onUntrackedHostedChild: () => {
                     retainResourcesForUntrackedHostedChild = true;
                 },
             });
             if (spawnResult.type === 'success') diagnosticSessionId = spawnResult.sessionId || diagnosticSessionId;
+            else if (preparedAgentIsolationIdentity.requesterNativeIdentity && requesterAccountId) {
+                invalidateVerifiedAgentIsolationMemberReadiness({ accountId: requesterAccountId });
+            }
             if (spawnResult.type === 'success' && spawnResult.sessionId && sessionTarget?.placement.primarySocketPath
                 && sessionTargetWorkspace) {
                 // Files/Git for this Session use its target workspace through the primary Agent's holder.

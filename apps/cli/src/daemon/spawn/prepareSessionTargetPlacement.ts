@@ -2,8 +2,12 @@ import { createHash } from 'node:crypto';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createReadStream } from 'node:fs';
-import { readdir, readFile, realpath } from 'node:fs/promises';
+import { readdir, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:path';
+import { Readable } from 'node:stream';
+import { text as readStreamText } from 'node:stream/consumers';
+import { pipeline } from 'node:stream/promises';
+import { create as createTar } from 'tar';
 import type { ManagedSessionTarget, ManagedSessionTargetRequest } from '@/machines/managed/acquire';
 import { writeManagedChannelFile } from '@/machines/managed/channelFileDelivery';
 import { execWithManagedChannelEnvironment } from '@/machines/managed/channelEnvironmentDelivery';
@@ -250,10 +254,59 @@ export async function reachHeldTargetAgent(input: SessionTargetAuthorityRequest 
     }
 }
 
-async function hashFile(path: string, signal: AbortSignal): Promise<string> {
+type StatCachedHostDigest = Readonly<{
+    dev: number;
+    ino: number;
+    size: number;
+    mtimeMs: number;
+    ctimeMs: number;
+    digest: string;
+}>;
+
+const HOST_DIGEST_CACHE_MAX = 256;
+const hostFileDigestCache = new Map<string, StatCachedHostDigest>();
+const VERIFIED_GUEST_CLI_CACHE_MAX = 256;
+const verifiedGuestAgentCliDirectories = new Set<string>();
+
+function rememberVerifiedGuestAgentCliDirectory(key: string): void {
+    if (verifiedGuestAgentCliDirectories.has(key)) return;
+    if (verifiedGuestAgentCliDirectories.size >= VERIFIED_GUEST_CLI_CACHE_MAX) {
+        const oldest = verifiedGuestAgentCliDirectories.values().next().value;
+        if (oldest !== undefined) verifiedGuestAgentCliDirectories.delete(oldest);
+    }
+    verifiedGuestAgentCliDirectories.add(key);
+}
+
+async function hashFileWithStat(path: string, signal: AbortSignal): Promise<Readonly<{ digest: string; size: number }>> {
+    signal.throwIfAborted();
+    const info = await stat(path);
+    const cached = hostFileDigestCache.get(path);
+    if (
+        cached
+        && cached.dev === info.dev
+        && cached.ino === info.ino
+        && cached.size === info.size
+        && cached.mtimeMs === info.mtimeMs
+        && cached.ctimeMs === info.ctimeMs
+    ) {
+        return { digest: cached.digest, size: info.size };
+    }
     const hash = createHash('sha256');
     for await (const chunk of createReadStream(path, { signal })) hash.update(chunk as Buffer);
-    return hash.digest('hex');
+    const digest = hash.digest('hex');
+    if (hostFileDigestCache.size >= HOST_DIGEST_CACHE_MAX && !hostFileDigestCache.has(path)) {
+        const oldest = hostFileDigestCache.keys().next().value;
+        if (oldest !== undefined) hostFileDigestCache.delete(oldest);
+    }
+    hostFileDigestCache.set(path, {
+        dev: info.dev,
+        ino: info.ino,
+        size: info.size,
+        mtimeMs: info.mtimeMs,
+        ctimeMs: info.ctimeMs,
+        digest,
+    });
+    return { digest, size: info.size };
 }
 
 /**
@@ -365,16 +418,15 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
             placeAgentCliRelease({ target: input.target, sessionKey: input.sessionKey, release,
                 run: command => run(command, operationSignal), signal: operationSignal, targetSignal: targetLifetime }));
 
-    const copyOnce = input.projectFiles && (!input.projectFiles.selection || input.projectFiles.selection.kind === 'copy_once');
     let workspace: NonNullable<SessionTargetLaunch['workspace']>;
     let executablePath: string | undefined;
-    const copyRelease = copyOnce ? await resolveRelease() : null;
-    if (copyRelease) {
+    const overlapRelease = input.projectFiles ? await resolveRelease() : null;
+    if (overlapRelease) {
         const stop = new AbortController();
         const preparationSignal = AbortSignal.any([signal, stop.signal]);
         const work = [
             prepareSessionTargetWorkspace(input, preparationSignal),
-            transferRelease(copyRelease, preparationSignal),
+            transferRelease(overlapRelease, preparationSignal),
         ] as const;
         try {
             [workspace, executablePath] = await Promise.all(work);
@@ -394,29 +446,52 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
         try { await input.target.exec(`if ${q(input.target.helperPath)} file-lock -n -x ${q(`${base}/.live`)} -- true 2>/dev/null; then rm -rf ${q(base)}; fi`, targetLifetime); }
         finally { activeSessionTargetKeys.delete(input.sessionKey); }
     });
-    // Keep the sweep's cd and early exit local to the subshell so mkdir still runs in the guest shell.
-    await measureSessionLaunchPhase('guest_session_directory', correlation, () =>
-        run(`( ${sweepEndedSessionsCommand(sessions, input.target.helperPath)} ) && { umask 077; mkdir -p ${q(`${base}/agent-home`)}; }`));
 
+    const agentHome = posix.join(base, 'agent-home');
     const env: Record<string, string> = {};
+    let credentialFiles: string[] = [];
     if (input.materializedRoot) {
         const root = input.materializedRoot;
         const declared = credentialEntries ?? [];
-        const files = (await listFiles(root)).filter(file => {
+        credentialFiles = (await listFiles(root)).filter(file => {
             const path = file.split(sep).join('/');
             return declared.some(entry => path === entry || path.startsWith(`${entry}/`));
         });
-        const directories = [...new Set(files.map(file => posix.dirname(posix.join(base, 'agent-home', ...file.split(sep)))))];
-        if (directories.length) await run(`umask 077; mkdir -p ${directories.map(q).join(' ')}`);
-        await measureSessionLaunchPhase('guest_credential_transfer', correlation, async () => {
-            for (const file of files) {
-                await input.target.putFile(posix.join(base, 'agent-home', ...file.split(sep)), await readFile(join(root, file)), signal);
-            }
-        });
         for (const [name, value] of Object.entries(input.runnerEnvironment)) {
             const rest = isAbsolute(value) ? isWithin(root, value) : null;
-            if (rest !== null) env[name] = rest ? posix.join(base, 'agent-home', ...rest.split(sep)) : posix.join(base, 'agent-home');
+            if (rest !== null) env[name] = rest ? posix.join(agentHome, ...rest.split(sep)) : agentHome;
         }
+    }
+
+    if (input.materializedRoot && credentialFiles.length > 0) {
+        const root = input.materializedRoot;
+        await measureSessionLaunchPhase('guest_credential_transfer', correlation, async () => {
+            const unpack = [
+                `set -eu; umask 077; mkdir -p ${q(agentHome)}`,
+                `tar -xf - -C ${q(agentHome)}`,
+                `printf 'delivered\\n'`,
+            ].join('\n');
+            const channel = input.target.openChannel(['sh', '-c', unpack], signal);
+            try {
+                const archive = Readable.from(createTar(
+                    { cwd: root, follow: false, portable: true, strict: true },
+                    credentialFiles.map(file => file.split(sep).join('/')),
+                ));
+                const [reply] = await Promise.all([readStreamText(channel), pipeline(archive, channel, { signal })]);
+                if (reply !== 'delivered\n') {
+                    throw refusal('provider_unavailable', 'A Session target launch command failed in the guest');
+                }
+            } catch (error) {
+                signal.throwIfAborted();
+                if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') throw error;
+                throw refusal('provider_unavailable', 'A Session target launch command failed in the guest');
+            } finally {
+                channel.destroy();
+            }
+        });
+    } else {
+        await measureSessionLaunchPhase('guest_session_directory', correlation, () =>
+            run(`umask 077; mkdir -p ${q(agentHome)}`));
     }
 
     // Materialized home selectors already have guest paths, not the runner's host paths.
@@ -428,7 +503,7 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
     const installEnvironment: NodeJS.ProcessEnv = { ...env };
     for (const key of providerEnvironmentKeys ?? []) installEnvironment[key] = input.runnerEnvironment[key];
 
-    if (!copyOnce) {
+    if (!input.projectFiles) {
         const release = await resolveRelease();
         if (release) executablePath = await transferRelease(release, signal);
     }
@@ -437,6 +512,10 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
         executables[command] = await measureSessionLaunchPhase('guest_agent_cli_install', correlation, () =>
             installAgentCliInTarget({ target: input.target, runtime, env: installEnvironment,
                 environmentPath: posix.join(base, 'install.environment'), signal }));
+    }
+    // Sweep ended Session directories off the launch critical path once launch prep has completed.
+    if (!targetLifetime.aborted) {
+        void input.target.exec(sweepEndedSessionsCommand(sessions, input.target.helperPath), targetLifetime).catch(() => undefined);
     }
     return { executables, env, ...(providerEnvironmentKeys?.length ? { providerEnvironmentKeys } : {}),
         workspace, runtimeHome: base, lockPath: posix.join(base, '.live'), lockExecutable: input.target.helperPath };
@@ -544,7 +623,7 @@ async function stageAgentCliReleaseForTarget(input: Readonly<{
  * digests computed here, then moved into place. Returns the placed executable.
  */
 async function placeAgentCliRelease(input: Readonly<{
-    target: Pick<ManagedSessionTarget, 'home' | 'exec' | 'openChannel'>;
+    target: Pick<ManagedSessionTarget, 'id' | 'home' | 'exec' | 'openChannel'>;
     sessionKey: string;
     release: AgentCliRelease;
     run(command: string): Promise<string>;
@@ -553,13 +632,30 @@ async function placeAgentCliRelease(input: Readonly<{
 }>): Promise<string> {
     const q = safeBashSingleQuote;
     const { release } = input;
-    const sums = await Promise.all(release.files.map(async file => `${await hashFile(join(release.root, ...file.split('/')), input.signal)}  ${file}\n`));
-    const list = sums.join('');
-    const directory = posix.join(input.target.home, '.happier', 'agent-cli', createHash('sha256').update(list).digest('hex'));
+    const hashed = await Promise.all(release.files.map(async file => ({
+        file,
+        ...(await hashFileWithStat(join(release.root, ...file.split('/')), input.signal)),
+    })));
+    const list = hashed.map(({ digest, file }) => `${digest}  ${file}\n`).join('');
+    const listHash = createHash('sha256').update(list).digest('hex');
+    const directory = posix.join(input.target.home, '.happier', 'agent-cli', listHash);
     const verifies = (dir: string) => `(${REMOTE_SHA256_FILE_FUNCTION}; cd ${q(dir)} 2>/dev/null && printf '%s' ${q(list)} | sha256_files -c >/dev/null 2>&1)`;
     const placed = posix.join(directory, release.command);
+    const guestCacheKey = `${input.target.id}\0${directory}\0${listHash}`;
     input.signal.throwIfAborted();
-    if ((await input.target.exec(`${verifies(directory)} && echo present`, input.signal)).stdout.trim() === 'present') return placed;
+    if (verifiedGuestAgentCliDirectories.has(guestCacheKey)) {
+        const sizeChecks = hashed.map(({ file, size }) => {
+            const guestFile = posix.join(directory, file);
+            return `[ "$(stat -c %s ${q(guestFile)} 2>/dev/null || stat -f %z ${q(guestFile)} 2>/dev/null)" = ${q(String(size))} ]`;
+        }).join(' && ');
+        if ((await input.target.exec(`[ -x ${q(placed)} ] && ${sizeChecks} && echo present`, input.signal)).stdout.trim() === 'present') {
+            return placed;
+        }
+        verifiedGuestAgentCliDirectories.delete(guestCacheKey);
+    } else if ((await input.target.exec(`${verifies(directory)} && echo present`, input.signal)).stdout.trim() === 'present') {
+        rememberVerifiedGuestAgentCliDirectory(guestCacheKey);
+        return placed;
+    }
     const staged = `${directory}.${input.sessionKey}.staged`;
     const paths = release.files.map(file => posix.join(staged, file));
     try {
@@ -586,6 +682,7 @@ async function placeAgentCliRelease(input: Readonly<{
         }
         throw error;
     }
+    rememberVerifiedGuestAgentCliDirectory(guestCacheKey);
     return placed;
 }
 

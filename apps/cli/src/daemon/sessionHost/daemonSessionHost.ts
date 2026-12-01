@@ -56,6 +56,8 @@ export type HostedSessionHandle = Readonly<{
 export type HostedSessionEnd = Readonly<{ exitCode: number | null; signal: NodeJS.Signals | null; hostLost: boolean; failureCause?: SessionHostCommandEnd['failureCause'] }>;
 
 export type DaemonSessionHost = Readonly<{
+  /** Whether a session host process is already live and accepting Sessions without launching a new process. */
+  isRunning?(): boolean;
   /**
    * Ensure the session host process exists (launched through the daemon's runner launch owner),
    * then add this Session to it. No process is started when the host already runs.
@@ -240,6 +242,7 @@ export function createDaemonSessionHost(params: Readonly<{
   };
 
   return {
+    isRunning: () => currentHost?.host?.isRunning() === true,
     prestart: async (signal, options) => {
       if (signal.aborted) return;
       const host = await ensureHost();

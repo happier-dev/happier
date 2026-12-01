@@ -120,6 +120,7 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
     params.revalidateBeforeCommit,
   );
   const sessionControlArgs = buildHappySessionControlArgs({
+    agentArgs: params.options.agentArgs,
     resume: params.effectiveResume,
     nativeForkSource: params.options.nativeForkSource,
     sessionCreationTag: params.options.sessionCreationTag,
@@ -165,6 +166,57 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
       if (request.requested === 'tmux') args.push('--happy-tmux-target', request.tmux.sessionName,
         ...(request.tmux.tmpDir ? ['--happy-tmux-tmpdir', request.tmux.tmpDir] : []));
     }
+  }
+
+  const windowsLaunchMode = resolveWindowsRemoteSessionConsoleMode({
+    platform: process.platform,
+    requested: params.options.windowsRemoteSessionLaunchMode ?? params.options.windowsRemoteSessionConsole,
+    env: params.processEnv,
+  });
+  const joiningLiveSessionHost = params.sessionHost?.isRunning?.() === true
+    && (effectiveTerminalRequest.requested === null || effectiveTerminalRequest.requested === 'plain')
+    && windowsLaunchMode !== 'windows_terminal'
+    && windowsLaunchMode !== 'console';
+
+  if (joiningLiveSessionHost) {
+    params.logDebug('[DAEMON RUN] Joining already-live session host (skipping subprocess preflight)');
+    args.push(...sessionControlArgs);
+    return await spawnRegularProcessAndWaitForWebhook({
+      ...(params.sessionHost ? { sessionHost: params.sessionHost, releaseHostHold: params.releaseHostHold } : {}),
+      ...(params.sessionHost && params.sessionHostLaunchAccount ? { sessionHostLaunchAccount: params.sessionHostLaunchAccount } : {}),
+      memoryHighBytes: params.memoryHighBytes,
+      args,
+      directory: params.directory,
+      options: params.options,
+      trackedSpawnOptions: terminalPresentationEnabled
+        ? params.trackedSpawnOptions
+        : { ...params.trackedSpawnOptions, terminal: { mode: 'plain' } },
+      normalizedExistingSessionId: params.normalizedExistingSessionId,
+      ...(params.sessionCreationOutcome ? { sessionCreationOutcome: params.sessionCreationOutcome } : {}),
+      effectiveResume: params.effectiveResume,
+      directoryCreated: params.directoryCreated,
+      extraEnvForChildWithMessage: params.extraEnvForChildWithMessage,
+      unsetEnvKeys: params.unsetEnvKeys,
+      runnerAgentSessionBootstrapAuthorization:
+        params.runnerAgentSessionBootstrapAuthorization,
+      runnerAgentInvocationContext: params.runnerAgentInvocationContext,
+      processEnv: params.processEnv,
+      trackedSessionsByKey: params.trackedSessionsByKey,
+      spawnAwaiterByKey: params.spawnAwaiterByKey,
+      takeoverAdmission: params.takeoverAdmission,
+      spawnResultResolverByKey: params.spawnResultResolverByKey,
+      spawnWebhookTimeoutByKey: params.spawnWebhookTimeoutByKey,
+      resolveCanonicalTrackedSessionId: params.resolveCanonicalTrackedSessionId,
+      onChildExited: params.onChildExited,
+      spawnLifecycleCallbacks: params.spawnLifecycleCallbacks,
+      cleanupSpawnResources: params.cleanupSpawnResources,
+      logDebug: params.logDebug,
+      warn: params.warn,
+      sanitizeDiagnosticText: params.sanitizeDiagnosticText,
+      createStreamingSanitizer: params.createStreamingSanitizer,
+      readSpawnFailureLimits: params.readSpawnFailureLimits,
+      revalidateBeforeCommit,
+    });
   }
 
   const sourceDevWorkspaceNames = resolveSourceDevWorkspaceNamesForBackendTarget(params.effectiveBackendTargetV2);
@@ -333,11 +385,6 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
 
   args.push(...sessionControlArgs);
 
-  const windowsLaunchMode = resolveWindowsRemoteSessionConsoleMode({
-    platform: process.platform,
-    requested: params.options.windowsRemoteSessionLaunchMode ?? params.options.windowsRemoteSessionConsole,
-    env: params.processEnv,
-  });
   if (windowsLaunchMode === 'windows_terminal' || windowsLaunchMode === 'console') {
     return await spawnWindowsHostedSessionAndWaitForWebhook({
       readSpawnFailureLimits: params.readSpawnFailureLimits,

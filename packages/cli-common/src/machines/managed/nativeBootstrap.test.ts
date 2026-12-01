@@ -254,4 +254,48 @@ describe('Session holder bootstrap in a managed guest', () => {
             expect((await g.io.exec({ command: `ls -A "${g.home}/.happier/holder/v"` })).stdout).toBe('');
         } finally { await g.dispose(); }
     });
+
+    it('A2: skips guest sha256_files hashing on warm holder reuse and falls back to full verification if removed', async () => {
+        const g = await guest('linux');
+        const commands: string[] = [];
+        const trackedIo: ManagedNativeBootstrapIO = {
+            ...g.io,
+            exec: request => {
+                commands.push(request.command);
+                return g.io.exec(request);
+            },
+        };
+        try {
+            const placed = await ensureManagedGuestSessionHolder({
+                io: trackedIo,
+                version: '0.3.0-warm',
+                platform: { os: 'linux', arch: 'x64', home: g.home },
+                resolveArtifacts: async () => artifacts,
+            });
+            expect(g.puts).toHaveLength(2);
+            const warmCommandsStart = commands.length;
+
+            await ensureManagedGuestSessionHolder({
+                io: trackedIo,
+                version: '0.3.0-warm',
+                platform: { os: 'linux', arch: 'x64', home: g.home },
+                resolveArtifacts: async () => artifacts,
+            });
+            const warmCommands = commands.slice(warmCommandsStart);
+            expect(warmCommands).toHaveLength(1);
+            expect(warmCommands[0]).not.toContain('sha256_files');
+            expect(g.puts).toHaveLength(2);
+
+            // If the binary is removed from the guest, the fast check misses and re-uploads + verifies.
+            await g.io.exec({ command: `rm -f "${placed.holderPath}"` });
+            const repaired = await ensureManagedGuestSessionHolder({
+                io: trackedIo,
+                version: '0.3.0-warm',
+                platform: { os: 'linux', arch: 'x64', home: g.home },
+                resolveArtifacts: async () => artifacts,
+            });
+            expect(g.puts).toHaveLength(3);
+            expect((await g.io.exec({ command: `"${repaired.holderPath}"` })).stdout).toBe('holder\n');
+        } finally { await g.dispose(); }
+    });
 });

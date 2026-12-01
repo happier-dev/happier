@@ -17,7 +17,7 @@ import { registerMachineAccessLossReceiver } from '@/daemon/externalActions/regi
 import { createAgentIsolationMemberPreparationBoundary } from '@/daemon/agentIsolation/agentIsolationEffects.testkit';
 import { readAgentIsolationMemberBindingForAccount, writeAgentIsolationMemberBinding } from '@/daemon/agentIsolation/memberBindings';
 import { deriveAgentIsolationMemberIdentity, type AgentIsolationMemberRequester } from '@/daemon/agentIsolation/provisioning';
-import { ensureAgentIsolationMember } from './ensureAgentIsolationMember';
+import { ensureAgentIsolationMember, invalidateVerifiedAgentIsolationMemberReadiness } from './ensureAgentIsolationMember';
 
 const os = vi.hoisted(() => ({ home: '', actual: '' }));
 // Native account facts and home metadata are OS boundaries. P10 framing,
@@ -39,6 +39,7 @@ const observed = { ...derived, agentUid: 2401, agentGid: 2401 };
 describe.skipIf(process.platform !== 'linux')('existing P11/P10 first-use member setup', () => {
   let activeServerDir: string;
   beforeEach(async () => {
+    invalidateVerifiedAgentIsolationMemberReadiness();
     activeServerDir = await mkdtemp(join(tmpdir(), 'happier-member-first-use-'));
     os.home = derived.home; os.actual = activeServerDir;
   });
@@ -61,7 +62,7 @@ describe.skipIf(process.platform !== 'linux')('existing P11/P10 first-use member
     expect({ custodyChecks, metadataReads: read.mock.calls.length,
       shimProbes: native.permissionQueries.filter(probe => !probe.args.includes('-l')).length,
       sudoListProbes: native.permissionQueries.filter(probe => probe.args.includes('-l')).length })
-      .toEqual({ custodyChecks: 1, metadataReads: 0, shimProbes: 1, sudoListProbes: 0 });
+      .toEqual({ custodyChecks: 1, metadataReads: 0, shimProbes: 0, sudoListProbes: 0 });
   });
 
   it('reports the actual post-repair native launch failure instead of an unexplained denied result', async () => {
@@ -105,9 +106,7 @@ describe.skipIf(process.platform !== 'linux')('existing P11/P10 first-use member
     expect(native.mutations).toEqual([]);
     expect(native.launches).toHaveLength(0);
     expect(native.runtime.store.readLiveWork().items.map(item => item.ownerRef)).toEqual(operationsBefore);
-    expect(native.permissionQueries).toEqual([{ command: 'sudo', args: [
-      '-n', '-u', derived.username, '--', '/opt/happier/cli/current/happier', 'agent-launch',
-    ] }]);
+    expect(native.permissionQueries).toEqual([]);
     expect((await lstat(path)).ino).toBe(before.ino);
     expect(native.boundaryFailures).toEqual([]);
     native.setHeldObservation(false);
@@ -117,6 +116,8 @@ describe.skipIf(process.platform !== 'linux')('existing P11/P10 first-use member
   it.each(['ask', 'none'] as const)('uses retained native readiness in %s mode without prompting, elevating or recording setup', async mode => {
     const installed = fixture();
     expect(await installed.prepare()).toMatchObject({ kind: 'ready' });
+    // Simulate a fresh daemon instance starting with only retained native state.
+    invalidateVerifiedAgentIsolationMemberReadiness();
     const native = createAgentIsolationMemberPreparationBoundary({ activeServerDir, requesterIdentity, uid: 2401,
       custodianAccountId: 'custodian', encryptionMode: 'plain', nativeState: installed.nativeState,
       adminAccess: mode === 'ask' ? { version: 1, mode, administratorUsername: 'operator' } : { version: 1, mode } });
@@ -153,6 +154,7 @@ describe.skipIf(process.platform !== 'linux')('existing P11/P10 first-use member
     // OS fixture represents the exact managed rule withdrawn by retirement;
     // retained user/binding/private authored files survive that operation.
     native.installed.delete('agent-runas');
+    invalidateVerifiedAgentIsolationMemberReadiness({ accountId: requesterIdentity.requester.accountId });
     native.mutations.length = 0; native.launches.length = 0;
     expect(await native.prepare({ rpcContext })).toMatchObject({ kind: 'ready', identity: { agentUid: 2401 } });
     expect(native.permissionQueries).toHaveLength(2);
@@ -168,6 +170,7 @@ describe.skipIf(process.platform !== 'linux')('existing P11/P10 first-use member
     const native = fixture();
     expect(await native.run()).toMatchObject({ kind: 'ready' });
     native.installed.delete('agent-runas');
+    invalidateVerifiedAgentIsolationMemberReadiness({ accountId: requesterIdentity.requester.accountId });
     native.mutations.length = 0;
     // The retained projection reserves 2401; root CHECK now observes a changed
     // numeric account. Recovery must not chown its retained private data.
@@ -184,6 +187,7 @@ describe.skipIf(process.platform !== 'linux')('existing P11/P10 first-use member
     const path = join(activeServerDir, 'agent-isolation', 'members', `${derived.digest}.json`);
     const before = await lstat(path);
     native.drifted.add('agent-runas');
+    invalidateVerifiedAgentIsolationMemberReadiness({ accountId: requesterIdentity.requester.accountId });
     native.mutations.length = 0; native.launches.length = 0;
     expect(await native.prepare()).toMatchObject({ kind: 'ready', identity: { agentUid: 2401 } });
     expect(native.permissionQueries).toHaveLength(2);
@@ -197,6 +201,8 @@ describe.skipIf(process.platform !== 'linux')('existing P11/P10 first-use member
     const native = fixture();
     expect(await native.prepare()).toMatchObject({ kind: 'ready' });
     native.installed.delete('agent-runas');
+    // Simulate a fresh daemon process restart (in-memory readiness cache is cleared on restart).
+    invalidateVerifiedAgentIsolationMemberReadiness();
     const restarted = createAgentIsolationMemberPreparationBoundary({ activeServerDir, requesterIdentity, uid: 2401,
       custodianAccountId: 'custodian', encryptionMode: 'plain', nativeState: native.nativeState });
     expect(await restarted.prepare()).toMatchObject({ kind: 'ready', identity: { agentUid: 2401 } });
@@ -411,6 +417,29 @@ describe.skipIf(process.platform !== 'linux')('existing P11/P10 first-use member
       if (taskId) await tasks.cancel({ taskId });
       await retirement; inventory.dispose();
     }
+  });
+
+  it('A5: reuses verified linuxUsersV1 member readiness across warm calls with 0 RunAs shim probes', async () => {
+    const native = fixture();
+    expect(await native.prepare()).toMatchObject({ kind: 'ready' });
+    native.permissionQueries.length = 0;
+
+    const warm1 = await ensureAgentIsolationMember({
+      requesterIdentity,
+      activeServerDir,
+      verifyLocalCustody: async () => true,
+      setup: async () => { throw new Error('Warm member must not require repair'); },
+    }, native.effects);
+    const warm2 = await ensureAgentIsolationMember({
+      requesterIdentity,
+      activeServerDir,
+      verifyLocalCustody: async () => true,
+      setup: async () => { throw new Error('Warm member must not require repair'); },
+    }, native.effects);
+
+    expect(warm1).toMatchObject({ kind: 'ready', identity: { agentUid: 2401 } });
+    expect(warm2).toMatchObject({ kind: 'ready', identity: { agentUid: 2401 } });
+    expect(native.permissionQueries).toHaveLength(0);
   });
 
 });
