@@ -2,8 +2,7 @@ import { ACTIVITY_REMOTE_ALERT_POLICY_EVENT_V1, ActivityRemoteAlertV2Schema, res
 import { SESSION_CHANGED_WAKE_TYPE, SessionChangedWakeV1Schema, type SessionChangedWakeV1 } from '@happier-dev/protocol/push/sessionChangedWake';
 import { resolveAccountRemoteAlertPolicyCurrentness, resolveRemoteAlertPolicyDecision } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import { resolveExpoNotificationSoundName, resolvePushNotificationAndroidChannelId, resolvePushNotificationAndroidChannelKind } from '@happier-dev/protocol/push/pushNotificationActions';
-import { resolveAttentionPushSoundId } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
-import { shouldMuteMobileAlertsForComputerFocus } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
+import { resolveAttentionPushSoundId, shouldMuteMobileAlertsForComputerFocus } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
 import { resolveSessionPersonalFollowEventV1, type SessionPersonalEventKindV1 } from '@happier-dev/protocol/sessions/personal/eventEligibility';
 import type { PersonalFollowOnceOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { resolveFollowDeliveryV1, type FollowEventV1, type ResolveFollowDeliveryV1Params } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
@@ -203,17 +202,19 @@ export async function submitSessionActivityRemoteAlerts(
     const candidates: string[] = [];
     const finishedRecipients = new Set<string>();
     const finishedOccurrence = params.finishedOccurrence;
-    for (const recipient of recipients) {
+    const eligible = recipients.filter(({ accountId }) => accountId !== params.sourceAccountId && !excluded.has(accountId));
+    // Each claim is Account-private and still acquires its own publication lock.
+    // The storage owner admits concurrent transactions within its pool capacity.
+    const claims = await Promise.all(eligible.flatMap(({ accountId, once }) => once && !acceptedOnceAccountIds.has(accountId)
+        ? [acceptAccountSessionFollowOnceDelivery({ accountId, sessionId: params.sessionId, ...once })
+            .then(accepted => [accountId, accepted] as const)]
+        : []));
+    const claimsByAccount = new Map(claims);
+    for (const recipient of eligible) {
         const accountId = recipient.accountId;
-        if (accountId === params.sourceAccountId || excluded.has(accountId)) continue;
         let follow = recipient.follow;
-        let acceptedOnce = acceptedOnceAccountIds.has(accountId);
-        if (recipient.once && !acceptedOnce) {
-            acceptedOnce = await acceptAccountSessionFollowOnceDelivery({
-                accountId, sessionId: params.sessionId, ...recipient.once,
-            });
-            if (!acceptedOnce && recipient.reason === 'follow_once') continue;
-        }
+        const acceptedOnce = acceptedOnceAccountIds.has(accountId) || claimsByAccount.get(accountId) === true;
+        if (recipient.once && !acceptedOnce && recipient.reason === 'follow_once') continue;
         if (acceptedOnce) {
             const event = params.followEvent ?? follow?.event ?? resolveSessionPersonalFollowEventV1(params.event);
             if (event) follow = { event, policies: [...(follow?.policies ?? []), { preset: 'everything' }] };
@@ -263,23 +264,31 @@ export async function submitSessionActivityRemoteAlerts(
     const alerted = new Set<string>();
     const alertedTokens = new Set<string>();
     const mutedTokens = new Set<string>();
-    for (const account of accounts) {
-        // An absent or stale projection means the recipient's current policy is
-        // unknown here, so this leg stays unavailable rather than guessing.
-        const currentness = resolveAccountRemoteAlertPolicyCurrentness(account.remoteAlertPolicy, account.settingsVersion);
-        if (currentness.status !== "current") continue;
-        const muteMobileAlerts = currentness.policy.mutePhoneWhenComputerFocused === true
-            && shouldMuteMobileAlertsForComputerFocus({
-                mutePhoneWhenComputerFocused: currentness.policy.mutePhoneWhenComputerFocused,
-                computerFocused: await eventRouter.hasFocusedComputerUi(account.id),
-            });
-        for (const token of tokens.filter((row) => row.accountId === account.id)) {
+    const tokensByAccount = new Map<string, typeof tokens>();
+    for (const token of tokens) {
+        const devices = tokensByAccount.get(token.accountId);
+        if (devices) devices.push(token);
+        else tokensByAccount.set(token.accountId, [token]);
+    }
+    const policies = accounts.flatMap(account => {
+        // An absent or stale projection cannot authorize this delivery leg.
+        const current = resolveAccountRemoteAlertPolicyCurrentness(account.remoteAlertPolicy, account.settingsVersion);
+        const devices = tokensByAccount.get(account.id);
+        return current.status === 'current' && devices ? [{ account, policy: current.policy, devices }] : [];
+    });
+    const focused = await eventRouter.hasFocusedComputerUiForAccounts(policies
+        .filter(({ policy }) => policy.mutePhoneWhenComputerFocused === true).map(({ account }) => account.id));
+    for (const { account, policy, devices } of policies) {
+        const muteMobileAlerts = shouldMuteMobileAlertsForComputerFocus({
+            mutePhoneWhenComputerFocused: policy.mutePhoneWhenComputerFocused, computerFocused: focused.has(account.id),
+        });
+        for (const token of devices) {
             if (muteMobileAlerts) {
                 mutedTokens.add(token.token);
                 continue;
             }
             const decision = resolveRemoteAlertPolicyDecision({
-                accountPolicy: currentness.policy,
+                accountPolicy: policy,
                 devicePolicy: token.remoteAlerts,
                 event: policyEvent,
                 now,

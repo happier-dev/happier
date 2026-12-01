@@ -12,6 +12,7 @@ import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/socket/machineSocketInstallationProof';
 import { createFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { createMachinePresenceDeadlineOwner, stopLocalMachinePresenceTimeout } from './timeout';
+import { submitMachineRemoteAlerts } from '@/app/activity/remoteAlerts/submitMachineRemoteAlerts';
 import { inTx } from '@/storage/inTx';
 import { writeAccountSettingsInTx } from '@/app/accountSettings/writeAccountSettingsInTx';
 import { buildMachineOfflineAlertSettingMutation } from '@happier-dev/protocol/actions/settings/machineOfflineAlertSetting';
@@ -144,6 +145,35 @@ describe('opted-in Machine offline presence alerts (real SQLite)', () => {
         await db.account.update({ where: { id: owner.id }, data: { settingsVersion: { increment: 1 } } });
         await getSocketHandler(socket, 'machine-alive')({ machineId: row.id, time: Date.now() });
         expect(messages()).toEqual([]);
+    });
+    it('claims a full recovery batch without per-Machine writes and sends each visible return once', async () => {
+        const owner = await account();
+        const machines = await Promise.all(Array.from({ length: 4 }, () => machine(owner.id)));
+        await db.machine.updateMany({ where: { accountId: owner.id }, data: { active: false } });
+        await enroll(owner.id, []);
+        const previous = await db.account.findUniqueOrThrow({ where: { id: owner.id } });
+        let settings = accountSettingsParse({});
+        for (const row of machines) {
+            settings = accountSettingsParse(buildMachineOfflineAlertSettingMutation(settings, row.id, true));
+        }
+        expect(await inTx(tx => writeAccountSettingsInTx({
+            tx, accountId: owner.id, expectedVersion: previous.settingsVersion,
+            next: { kind: 'v2', content: { t: 'plain', v: settings }, remoteAlertPolicy: deriveAccountRemoteAlertPolicyV1(settings) },
+        }))).toMatchObject({ status: 'success' });
+
+        const delegate = db.simpleCache;
+        const updateMany = delegate.updateMany.bind(delegate);
+        const directClaims = vi.spyOn(delegate, 'updateMany').mockImplementation(updateMany);
+        const input = { phase: 'recovered' as const, machines: machines.map(row => ({ accountId: owner.id, machineId: row.id })) };
+        try {
+            await Promise.all([submitMachineRemoteAlerts(input), submitMachineRemoteAlerts(input)]);
+            const visible = messages().filter(message => typeof message.body === 'string');
+            expect(visible.map(message => MachineRemoteAlertV1Schema.parse(message.data).machineId).sort())
+                .toEqual(machines.map(row => row.id).sort());
+            expect(directClaims).not.toHaveBeenCalled();
+        } finally {
+            delegate.updateMany = updateMany;
+        }
     });
     it.each([
         { online: false, optOut: false, deliveryDisabled: false },

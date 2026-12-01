@@ -138,6 +138,13 @@ class EventRouter {
     }
 
     async hasFocusedComputerUi(userId: string): Promise<boolean> {
+        return (await this.hasFocusedComputerUiForAccounts([userId])).has(userId);
+    }
+
+    async hasFocusedComputerUiForAccounts(accountIds: readonly string[]): Promise<Set<string>> {
+        const requested = new Set(accountIds);
+        const focused = new Set<string>();
+        if (requested.size === 0) return focused;
         const isFocused = (data: Record<string, unknown>) => {
             const focus = data.uiFocus;
             return data.clientType === 'user-scoped'
@@ -149,19 +156,26 @@ class EventRouter {
         };
         if (this.io?.in) {
             try {
-                const sockets = await this.io.in(`user-scoped:${userId}`).fetchSockets();
-                return sockets.some((socket) => isFocused(socket.data));
+                const rooms = [...requested].map(userId => `user-scoped:${userId}`);
+                const sockets = await this.io.in(rooms.length === 1 ? rooms[0]! : rooms).fetchSockets();
+                for (const { data } of sockets) {
+                    if (typeof data.userId === 'string' && requested.has(data.userId) && isFocused(data)) focused.add(data.userId);
+                }
             } catch (error) {
                 // Unknown focus must preserve phone delivery rather than silently mute it.
                 log({ module: 'ui-focus', error }, 'Unable to query focused computer UI; preserving push delivery');
-                return false;
+            }
+            return focused;
+        }
+        for (const accountId of requested) {
+            for (const connection of this.userConnections.get(accountId) ?? []) {
+                if (connection.connectionType === 'user-scoped' && connection.socket.connected === true && isFocused(connection.socket.data)) {
+                    focused.add(accountId);
+                    break;
+                }
             }
         }
-        return [...(this.userConnections.get(userId) ?? [])].some((connection) => (
-            connection.connectionType === 'user-scoped'
-            && connection.socket.connected === true
-            && isFocused(connection.socket.data)
-        ));
+        return focused;
     }
 
     // === SOCKET.IO ADAPTER (ROOM-BASED FANOUT) ===

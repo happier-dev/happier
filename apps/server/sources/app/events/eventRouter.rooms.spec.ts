@@ -720,6 +720,20 @@ describe("eventRouter (rooms)", () => {
 
 describe('focused computer room query', () => {
     afterEach(() => eventRouter.clearIo());
+    it('finds focused Accounts in one adapter request for several rooms', async () => {
+        const fetchSockets = vi.fn().mockResolvedValue([
+            { id: 'focused', data: { userId: 'first', clientType: 'user-scoped', clientPurpose: 'sync',
+                uiFocus: { computer: true, focused: true } } },
+            { id: 'blurred', data: { userId: 'second', clientType: 'user-scoped', clientPurpose: 'sync',
+                uiFocus: { computer: true, focused: false } } },
+        ]);
+        const inRoom = vi.fn(() => ({ fetchSockets }));
+        eventRouter.setIo({ in: inRoom, to: vi.fn(() => ({ emit: vi.fn(), disconnectSockets: vi.fn() })) });
+        expect(await eventRouter.hasFocusedComputerUiForAccounts(['first', 'second'])).toEqual(new Set(['first']));
+        expect(inRoom).toHaveBeenCalledWith(['user-scoped:first', 'user-scoped:second']);
+        expect(fetchSockets).toHaveBeenCalledTimes(1);
+    });
+
     it('checks remote adapter socket data and excludes phone, daemon, legacy and blurred sockets', async () => {
         const fetchSockets = vi.fn().mockResolvedValue([
             { id: 'phone', data: { clientType: 'user-scoped', clientPurpose: 'sync', uiFocus: { computer: false, focused: true } } },
@@ -731,7 +745,7 @@ describe('focused computer room query', () => {
         eventRouter.setIo({ in: inRoom, to: vi.fn(() => ({ emit: vi.fn(), disconnectSockets: vi.fn() })) });
         expect(await eventRouter.hasFocusedComputerUi('account')).toBe(false);
         expect(inRoom).toHaveBeenCalledWith('user-scoped:account');
-        fetchSockets.mockResolvedValue([{ id: 'focused', data: { clientType: 'user-scoped', clientPurpose: 'sync', uiFocus: { computer: true, focused: true } } }]);
+        fetchSockets.mockResolvedValue([{ id: 'focused', data: { userId: 'account', clientType: 'user-scoped', clientPurpose: 'sync', uiFocus: { computer: true, focused: true } } }]);
         expect(await eventRouter.hasFocusedComputerUi('account')).toBe(true);
         fetchSockets.mockRejectedValue(new Error('adapter unavailable'));
         expect(await eventRouter.hasFocusedComputerUi('account')).toBe(false);

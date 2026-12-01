@@ -6,8 +6,10 @@ import { resolveAttentionPushSoundId } from '@happier-dev/protocol/account/setti
 import { shouldMuteMobileAlertsForComputerFocus } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
 import { eventRouter } from '@/app/events/eventRouter';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { db } from '@/storage/db';
-import type { Tx } from '@/storage/inTx';
+import { db, getDbProviderFromEnv } from '@/storage/db';
+import { inTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { storageSql } from '@/storage/storageSql';
 import { log } from '@/utils/logging/log';
 import { sendAccountExpoPushMessages, type AccountPushDelivery } from '../accountPushTransport';
 
@@ -38,6 +40,29 @@ export async function reconcileMachineRecoveryNoticeRequestsInTx(params: Readonl
     }
 }
 
+async function claimMachineRecoveryNotices(keys: readonly string[]): Promise<Set<string>> {
+    return inTx(async tx => {
+        const { sql, identifier } = storageSql();
+        const key = identifier('key');
+        // SQLite enters a writer transaction with BEGIN IMMEDIATE. Server databases
+        // lock matching pending requests so only their claiming submission can notify.
+        const rowLock = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite' ? sql.empty : sql.sql`FOR UPDATE`;
+        const claimed = new Set<string>();
+        for (const batch of portableQueryChunks({ values: keys, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const rows = await tx.$queryRaw<{ key: string }[]>(sql.sql`
+                SELECT ${key} FROM ${identifier('SimpleCache')}
+                WHERE ${key} IN (${sql.join(batch)}) AND ${identifier('value')} = ${'pending'}
+                ORDER BY ${key} ${rowLock}
+            `);
+            if (rows.length === 0) continue;
+            const selectedKeys = rows.map(row => row.key);
+            await tx.simpleCache.updateMany({ where: { key: { in: selectedKeys } }, data: { value: 'submitted' } });
+            for (const selectedKey of selectedKeys) claimed.add(selectedKey);
+        }
+        return claimed;
+    });
+}
+
 /** Presence owns the transition; current Machine custody and published consent own delivery. */
 export async function submitMachineRemoteAlerts(params: Readonly<{
     machines: readonly Readonly<{ machineId: string; accountId: string }>[];
@@ -63,56 +88,57 @@ export async function submitMachineRemoteAlerts(params: Readonly<{
         const now = new Date();
         const serverId = await getOrCreateServerIdentityId(process.env);
         const deliveries: AccountPushDelivery[] = [];
-        const recoveryClaims: string[] = [];
-        if (params.phase === 'recovered') {
-            // Consume this return even when current delivery policy suppresses
-            // it; a later outage must not revive an earlier one-shot request.
-            for (const machine of machines) {
-                const key = recoveryRequestKey(machine.accountId, machine.id);
-                const claimed = await db.simpleCache.updateMany({ where: { key, value: 'pending' }, data: { value: 'submitted' } });
-                if (claimed.count === 1) recoveryClaims.push(key);
-            }
+        // Consume a requested return even if current delivery policy suppresses
+        // it, so a later outage cannot revive the earlier one-shot request.
+        const recoveryClaims = params.phase === 'recovered'
+            ? await claimMachineRecoveryNotices(machines.map(row => recoveryRequestKey(row.accountId, row.id)))
+            : new Set<string>();
+        const tokensByAccount = new Map<string, typeof tokens>();
+        for (const token of tokens) {
+            const devices = tokensByAccount.get(token.accountId);
+            if (devices) devices.push(token);
+            else tokensByAccount.set(token.accountId, [token]);
         }
-        for (const account of accounts) {
+        const enrolledByAccount = accounts.flatMap(account => {
             const current = resolveAccountRemoteAlertPolicyCurrentness(account.remoteAlertPolicy, account.settingsVersion);
-            if (current.status !== 'current') continue;
+            if (current.status !== 'current') return [];
             const policy = current.policy;
-            if (!policy.events.machine_offline.enabled || !policy.channels.expo_push.enabled
-                || !policy.channels.expo_push.events.machine_offline.enabled) continue;
+            const devices = tokensByAccount.get(account.id);
+            if (!devices || !policy.events.machine_offline.enabled || !policy.channels.expo_push.enabled
+                || !policy.channels.expo_push.events.machine_offline.enabled) return [];
             const enrolled = machines.filter(machine => machine.accountId === account.id
                 && policy.machineOffline.machineIds.includes(machine.id));
-            if (enrolled.length === 0) continue;
-            let computerMuted: boolean | undefined;
-            const readComputerMuted = async () => policy.mutePhoneWhenComputerFocused === true
-                && shouldMuteMobileAlertsForComputerFocus({ mutePhoneWhenComputerFocused: true,
-                    computerFocused: await eventRouter.hasFocusedComputerUi(account.id) });
-            if (params.phase === 'offline') {
-                computerMuted = await readComputerMuted();
-                if (computerMuted) continue;
-            }
-            const deviceDecisions = tokens.filter(row => row.accountId === account.id).map(token => ({ token,
+            return enrolled.length > 0 ? [{ accountId: account.id, policy, devices, enrolled }] : [];
+        });
+        const focused = await eventRouter.hasFocusedComputerUiForAccounts(enrolledByAccount
+            .filter(({ accountId, policy, enrolled }) => policy.mutePhoneWhenComputerFocused === true
+                && (params.phase === 'offline' || enrolled.some(machine => recoveryClaims.has(recoveryRequestKey(accountId, machine.id)))))
+            .map(({ accountId }) => accountId));
+        for (const { accountId, policy, devices, enrolled } of enrolledByAccount) {
+            const computerMuted = shouldMuteMobileAlertsForComputerFocus({
+                mutePhoneWhenComputerFocused: policy.mutePhoneWhenComputerFocused, computerFocused: focused.has(accountId),
+            });
+            if (params.phase === 'offline' && computerMuted) continue;
+            const deviceDecisions = devices.map(token => ({ token,
                 decision: resolveRemoteAlertPolicyDecision({ accountPolicy: policy,
                     devicePolicy: token.remoteAlerts, event: 'machine_offline', now }) }));
             for (const machine of enrolled) {
-                const key = recoveryRequestKey(account.id, machine.id);
-                // The atomic claim above also handles batched/concurrent alive.
-                const notifyReturn = recoveryClaims.includes(key);
-                if (notifyReturn && computerMuted === undefined) computerMuted = await readComputerMuted();
+                const notifyReturn = recoveryClaims.has(recoveryRequestKey(accountId, machine.id));
                 for (const { token, decision } of deviceDecisions) {
                     if (!decision || (params.phase === 'offline' && decision.delivery === 'suppress')) continue;
                     const data = MachineRemoteAlertV1Schema.parse({ type: 'machine_alert', v: 1,
-                        serverId, accountId: account.id, machineId: machine.id, phase: params.phase,
+                        serverId, accountId, machineId: machine.id, phase: params.phase,
                         previewBehavior: decision.previewBehavior });
                     if (params.phase === 'recovered' && (!notifyReturn || computerMuted || decision.delivery === 'suppress')) {
                         // Dismissal is not a new alert: quiet hours and focused
                         // computer muting must not leave an obsolete notice up.
-                        deliveries.push({ accountId: account.id, token: token.token,
+                        deliveries.push({ accountId, token: token.token,
                             message: { to: token.token, priority: 'normal', _contentAvailable: true, data } });
                         continue;
                     }
                     const soundId = resolveAttentionPushSoundId(decision);
                     const sound = resolveExpoNotificationSoundName(soundId);
-                    deliveries.push({ accountId: account.id, token: token.token, message: {
+                    deliveries.push({ accountId, token: token.token, message: {
                         to: token.token, title: 'Happier', body: params.phase === 'recovered'
                             ? 'A machine you follow is back online.' : 'A machine you follow went offline.',
                         ...(params.phase === 'recovered' ? { _contentAvailable: true } : {}),
@@ -124,8 +150,8 @@ export async function submitMachineRemoteAlerts(params: Readonly<{
             }
         }
         await sendAccountExpoPushMessages(deliveries, 'machine-remote-alerts');
-        if (recoveryClaims.length > 0) {
-            await db.simpleCache.deleteMany({ where: { key: { in: recoveryClaims }, value: 'submitted' } });
+        for (const keys of portableQueryChunks({ values: [...recoveryClaims], bindingsPerValue: 1, fixedBindings: 1 })) {
+            await db.simpleCache.deleteMany({ where: { key: { in: [...keys] }, value: 'submitted' } });
         }
     } catch (error) {
         // Optional push failure may not interrupt presence publication or change
