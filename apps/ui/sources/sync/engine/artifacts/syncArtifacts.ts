@@ -1100,7 +1100,6 @@ export async function fetchAndApplyArtifactBodies(params: Readonly<{
     credentials: AuthCredentials;
     serverId?: string;
     artifactIds: readonly string[];
-    includeApprovalBodies?: boolean;
     request?: ArtifactApiOptions['request'];
     readTransport?: ArtifactApiOptions['readTransport'];
     signal?: AbortSignal;
@@ -1126,6 +1125,7 @@ export async function fetchAndApplyArtifactChanges(params: Readonly<{
     credentials: AuthCredentials;
     serverId?: string;
     artifactIds: readonly string[];
+    includeApprovalBodies?: boolean;
     request?: ArtifactApiOptions['request'];
     readTransport?: ArtifactApiOptions['readTransport'];
     signal?: AbortSignal;
