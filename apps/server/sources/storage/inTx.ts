@@ -91,6 +91,7 @@ export type TransactionReplayReason = "session-account-audience-changed"
     | "transaction-account-audience-changed"
     | "directory-source-currentness-changed"
     | "usage-runtime-order-changed"
+    | "usage-native-order-changed"
     | "public-profile-changed"
     | "plugin-intent-changed"
     | "review-comment-create-identity-changed";

@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Prisma } from '@prisma/client';
 import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
@@ -41,6 +43,32 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Usage native-hi
         if (originalTransaction) db.$transaction = originalTransaction;
         await client?.$disconnect();
         await shutdownDbClient();
+    });
+
+    it('replays a settled native batch through PostgreSQL and keeps the latest same-key observation', async () => {
+        const machineId = randomUUID();
+        const externalKey = randomUUID();
+        await db.machine.create({ data: { id: machineId, accountId, metadata: '{}' } });
+        const original = {
+            subject: { kind: 'native', machineId, agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                sourceRootKey: randomUUID(), nativeSessionKey: randomUUID() },
+            observedAt: 100, agentId: 'codex', source: 'codex-native', scope: 'turn_delta', isCumulative: false, externalKey,
+            tokens: { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 },
+            cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' },
+            accounting: { status: 'partial', asOfMs: 100 },
+        };
+        const settled = { ...original, tokens: { ...original.tokens, input: 9, total: 9 },
+            accounting: { status: 'available', asOfMs: 200 } };
+        await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+            for (const events of [[original, settled], [original, settled], [original]]) {
+                const response = await app.inject({ method: 'POST', url: '/v2/usage-events/batch',
+                    headers: { 'x-test-user-id': accountId }, payload: { events } });
+                expect(response.statusCode).toBe(200);
+                expect(response.json()).toEqual({ acknowledgedCount: events.length });
+            }
+        });
+        expect(await db.usageEvent.findMany({ where: { accountId, machineId, externalKey }, select: { totalTokens: true } }))
+            .toEqual([{ totalTokens: 9 }]);
     });
 
     it('filters the native link witness in SQL and reads only matching ids', async () => {

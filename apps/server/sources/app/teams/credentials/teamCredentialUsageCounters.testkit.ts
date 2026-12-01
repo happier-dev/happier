@@ -1,6 +1,8 @@
 import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { randomUUID } from 'node:crypto';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
 import { expect, it } from 'vitest';
 import { UsageEventIngestRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { db } from '@/storage/db';
@@ -185,7 +187,7 @@ export function defineTeamCredentialUsageCounterContract(options: Readonly<{ con
         expect(await db.usageEvent.count({ where: { accountId: f.member.id } })).toBe(0);
     });
 
-    it('keeps native settlement and deletion aligned with the canonical linked-Session fold', async () => {
+    it.each(['scalar', 'batch'] as const)('keeps %s native settlement and deletion aligned with the canonical linked-Session fold', async mode => {
         const f = await fixture();
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: f.member.id, metadata: '{}' } });
         const subject = { kind: 'native', machineId: machine.id,
@@ -200,10 +202,22 @@ export function defineTeamCredentialUsageCounterContract(options: Readonly<{ con
         const native = UsageEventIngestRequestSchema.parse({ ...request, sessionId: undefined, subject, source: 'codex-native', externalKey: 'native',
             accounting: { status: 'available', inferenceKey: 'inference' },
             tokens: { ...request.tokens, input: 20, total: 20 }, metadata: undefined });
-        expect(await recordUsageEvent(f.member.id, native)).toMatchObject({ ok: true });
+        const settled = { ...native, tokens: { ...native.tokens, input: 27, total: 27 } };
         const canonical = () => inTx(tx => projectTeamCredentialUsageLimitsInTx(tx, { resourceId: f.resource.id, actorAccountId: f.member.id, now: f.now, limits: parseUsageLimitRows([f.limit]) }));
-        expect(await f.read()).toMatchObject(await canonical());
-        expect(await recordUsageEvent(f.member.id, { ...native, tokens: { ...native.tokens, input: 27, total: 27 } })).toMatchObject({ ok: true });
+        if (mode === 'batch') {
+            await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+                const response = await app.inject({ method: 'POST', url: '/v2/usage-events/batch',
+                    headers: { 'x-test-user-id': f.member.id }, payload: { events: [native, settled] } });
+                expect(response.statusCode).toBe(200);
+                expect(response.json()).toEqual({ acknowledgedCount: 2 });
+            });
+        } else {
+            expect(await recordUsageEvent(f.member.id, native)).toMatchObject({ ok: true });
+            expect(await f.read()).toMatchObject(await canonical());
+            expect(await recordUsageEvent(f.member.id, settled)).toMatchObject({ ok: true });
+        }
+        expect(await db.usageEvent.findFirst({ where: { accountId: f.member.id, externalKey: 'native' } }))
+            .toMatchObject({ totalTokens: 27 });
         expect(await f.read()).toMatchObject(await canonical());
         expect(await deleteNativeUsageHistory(f.member.id, { machineId: machine.id, sourceRootKey: 'root' })).toMatchObject({ ok: true, deletedEventCount: 1 });
         await expect(f.read()).resolves.toMatchObject({ ok: true, applied: [{ recorded: 10 }] });

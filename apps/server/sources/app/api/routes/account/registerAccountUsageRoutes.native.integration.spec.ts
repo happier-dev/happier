@@ -1,5 +1,6 @@
 import type { FastifyRequest } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
@@ -83,9 +84,30 @@ describe('native usage HTTP admission', () => {
             expect(first.statusCode).toBe(200);
             expect(first.json()).toEqual({ acknowledgedCount: 1, failure: { status: 404, error: 'Machine not found' } });
             expect(await keys()).toEqual(['accepted']);
-            const replay = await post([event('accepted'), event('tail')]);
-            expect(replay.json()).toEqual({ acknowledgedCount: 2 });
-            expect(await keys()).toEqual(['accepted', 'tail']);
+            const laterDbError = await post([event('durable'), { ...event('bad-date'), observedAt: 8_640_000_000_000_001 }, event('tail')]);
+            expect(laterDbError.statusCode).toBe(200);
+            expect(laterDbError.json()).toEqual({ acknowledgedCount: 1, failure: { status: 500, error: 'Failed to save usage event' } });
+            expect(await keys()).toEqual(['accepted', 'durable']);
+            const events = [event('accepted'), ...Array.from({ length: 64 }, (_, index) => event(`batch-${index}`))];
+            const newer = { ...events[1], tokens: { ...events[1].tokens, input: 8, total: 8 }, accounting: { status: 'available', asOfMs: 20 } };
+            const old = { ...events[1], accounting: { status: 'partial', asOfMs: 10 } };
+            let replayLookups = 0;
+            let machineLookups = 0;
+            const stop = observeSqliteRequests({ before(request) {
+                if (request.model === 'UsageEvent' && (request.action === 'findMany' || request.action === 'findFirst')) replayLookups++;
+                if (request.model === 'Machine' && (request.action === 'findMany' || request.action === 'findFirst')) machineLookups++;
+            } });
+            try {
+                const replay = await post([...events, newer, old, {}, event('tail')]);
+                expect(UsageNativeEventIngestBatchResponseSchema.parse(replay.json())).toEqual({
+                    acknowledgedCount: events.length + 2, failure: { status: 400, error: 'Invalid parameters' },
+                });
+            } finally { stop(); }
+            expect(await keys()).toEqual([...events.map(row => row.externalKey), 'durable'].sort());
+            expect(await db.usageEvent.findFirst({ where: { accountId: account.id, externalKey: newer.externalKey } }))
+                .toMatchObject({ totalTokens: 8 });
+            console.log(JSON.stringify({ boundary: 'native-batch-replay-reads', rows: events.length + 2, replayLookups, machineLookups }));
+            expect({ replayLookups, machineLookups }).toEqual({ replayLookups: 1, machineLookups: 1 });
         });
     });
 

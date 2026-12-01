@@ -7,7 +7,7 @@ import { readDatabaseErrorCode } from "@/storage/transactionErrors";
 import { log } from "@/utils/logging/log";
 import { captureUsageAnalytics, projectUsageAnalyticsAsync } from "@/app/usage/usageQueryService";
 import { recordLegacyUsageReport, deleteNativeUsageHistory } from "@/app/usage/usageWriteService";
-import { ingestUsageEvent } from "@/app/usage/ingestUsageEvent";
+import { ingestNativeUsageEvents, ingestUsageEvent } from "@/app/usage/ingestUsageEvent";
 import { LegacyUsageReportRouteBodySchema } from "@/app/usage/legacyUsageReportSchema";
 import { type Fastify } from "../../types";
 import { accountUsageRoutePaths } from "./accountUsageRoutePaths";
@@ -238,19 +238,9 @@ export function registerAccountUsageRoutes(app: Fastify): void {
         },
         preHandler: app.authenticate,
     }, async (request, reply) => {
-        let acknowledgedCount = 0;
-        for (const event of request.body.events) {
-            if (reply.raw.destroyed) { reply.hijack(); return; }
-            const parsed = UsageEventIngestRequestSchema.safeParse(event);
-            const outcome = parsed.success && parsed.data.subject
-                ? await ingestUsageEvent(request.userId, parsed.data)
-                : USAGE_EVENT_INGEST_REFUSALS['invalid-params'];
-            if (outcome.status !== 200) {
-                return reply.send({ acknowledgedCount, failure: { status: outcome.status, error: outcome.body.error } });
-            }
-            acknowledgedCount++;
-        }
-        return reply.send({ acknowledgedCount });
+        const outcome = await ingestNativeUsageEvents(request.userId, request.body.events, () => reply.raw.destroyed);
+        if (reply.raw.destroyed) { reply.hijack(); return; }
+        return reply.send(outcome);
     });
 
     app.post(accountUsageRoutePaths.nativeHistoryDelete, {
