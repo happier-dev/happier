@@ -13,9 +13,10 @@ import { installPendingMessagesCommonModuleMocks } from './pendingMessagesTestHe
 import { PENDING_MESSAGE_ACTION_ROW_HEIGHT_PX, resolvePendingQueueHeadMaxHeightPx } from './pendingQueueContentClipping';
 import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { TRANSCRIPT_MARKDOWN_TEXT_STYLES } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 
-/** `transcriptMarkdownTextStyle.lineHeight` in the test theme. */
-const LINE_PX = 24;
+/** The transcript body line height here: the test host's primary pointer is precise (no touch), as on desktop web. */
+const LINE_PX = TRANSCRIPT_MARKDOWN_TEXT_STYLES.precise.lineHeight;
 /** The head stays fully visible; the collapsed backlog scrolls in the compact strip beneath it. */
 // Web paints the head's status and action strip, which the head bound holds with its lines.
 const QUEUE_CAP_PX = resolvePendingQueueHeadMaxHeightPx(LINE_PX, PENDING_MESSAGE_ACTION_ROW_HEIGHT_PX) + 80;
@@ -800,10 +801,8 @@ describe('PendingMessagesTranscriptBlock', () => {
             }));
 
         const markdownView = screen.findByType('MarkdownView' as any);
-        expect(markdownView.props.textStyle).toMatchObject({
-            fontSize: 16,
-            lineHeight: 24,
-        });
+        // A precise pointer (this host, desktop web) reads the transcript at the `reading` role; touch keeps 16/24.
+        expect(markdownView.props.textStyle).toEqual(TRANSCRIPT_MARKDOWN_TEXT_STYLES.precise);
         const message = screen.findByTestId('pendingMessages.message:p1');
         expect(flattenStyle(message!.props.style({ pressed: false }))).toMatchObject({
             textAlign: 'left',

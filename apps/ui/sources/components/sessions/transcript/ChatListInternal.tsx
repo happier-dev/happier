@@ -204,6 +204,7 @@ import {
     estimateTranscriptRowHeightFromContent,
     resolveCommittedUtteranceIdentityForEstimate,
 } from '@/components/sessions/transcript/measurement/estimateTranscriptRowHeightFromCache';
+import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import { resolveToolCallsGroupChromeVariant } from '@/components/sessions/transcript/toolCalls/units/toolCallsGroupChrome';
 import { buildTranscriptItemHeightSignatureKey } from '@/components/sessions/transcript/measurement/transcriptItemHeightCache';
 import { useTranscriptMeasurementHostWiring } from '@/components/sessions/transcript/measurement/useTranscriptMeasurementHostWiring';
@@ -1184,6 +1185,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     // exact measurement beats the renderer's average-size learning for rows it has
     // not mounted yet (legend-list#492; live reopen/switch-back oscillation captures
     // 2026-07-22/23). Unknown rows return undefined and keep the renderer fallback.
+    const transcriptTextLineHeightPx = useTranscriptMarkdownTextStyle().lineHeight;
     const getEstimatedItemSize = React.useCallback((item: ChatTranscriptListItem): number | undefined => (
         estimateTranscriptRowHeightFromCache({
             reconciler: measurementReconciler,
@@ -1199,8 +1201,9 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
             platformIsWeb: Platform.OS === 'web',
             runPitchPx,
             runRowTrailingGapPx: resolveRunRowTrailingGapPx(item.id),
+            textLineHeightPx: transcriptTextLineHeightPx,
         })
-    ), [buildRowShellSignature, getTurnMessageById, measurementReconciler, resolveRunRowTrailingGapPx, runPitchPx, toolCallsGroupChromeVariant]);
+    ), [buildRowShellSignature, getTurnMessageById, measurementReconciler, resolveRunRowTrailingGapPx, runPitchPx, toolCallsGroupChromeVariant, transcriptTextLineHeightPx]);
     const getItemSizeVersion = React.useCallback((item: ChatTranscriptListItem): React.Key => (
         buildTranscriptItemHeightSignatureKey(buildRowShellSignature(item))
     ), [buildRowShellSignature]);

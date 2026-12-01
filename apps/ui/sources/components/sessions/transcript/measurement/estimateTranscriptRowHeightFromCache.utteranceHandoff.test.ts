@@ -94,7 +94,7 @@ describe('committed row inherits the pending bubble measurement across the send 
             getMessageById: () => userMessage(),
             item: messageItem(),
             toolCallsGroupChromeVariant: 'feed_background',
-            platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null,
+            platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null, textLineHeightPx: 24,
         }) as number;
 
         // 569 chars: the heuristic wraps at 72/line ⇒ 8 lines; the device painted 12 (bubble 304 =

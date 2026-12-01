@@ -339,7 +339,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         // this gives the same tight, deliberate vertical spacing the planet
         // tagline uses on the left pane.
         lineHeight: 44,
-        letterSpacing: -1.54,
+        // Web draws this at Inter Display (variable optical size), whose own spacing is already tight: −0.015em
+        // there; native's static text face keeps −0.035em.
+        letterSpacing: Platform.select({ web: -0.66, default: -1.54 }),
         textAlign: 'center',
         color: theme.colors.text.primary,
         // Two short lines split evenly: no word alone on the last line (web; native has no balance).
@@ -349,7 +351,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.default('semiBold'),
         fontSize: 44,
         lineHeight: 44,
-        letterSpacing: -1.54,
+        letterSpacing: Platform.select({ web: -0.66, default: -1.54 }),
         textAlign: 'center',
         color: theme.colors.text.secondary,
         ...HAPPIER_BALANCED_TEXT_WRAP,
@@ -468,7 +470,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     headlineCompact: {
         fontSize: 40,
         lineHeight: 40,
-        letterSpacing: -1.4,
+        letterSpacing: Platform.select({ web: -0.6, default: -1.4 }),
     },
     selfHosting: {
         marginTop: theme.space.s8,

@@ -9,7 +9,7 @@ import { Text } from '@/components/ui/text/Text';
 import { VirtualizedList } from '@/components/ui/lists/virtualized/VirtualizedList';
 import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import { transcriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
+import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 
 import type { TextDiffViewerProps } from '../diffViewerTypes';
 import { buildProseDiffSides, buildProseUnifiedLines, type ProseDiffLine, type ProseUnifiedLine } from './proseDiffSides';
@@ -58,9 +58,10 @@ const ProseWords = React.memo(function ProseWords(
   props: Readonly<{ testID?: string; oldText: string; newText: string; prose: NonNullable<TextDiffViewerProps['prose']> }>,
 ) {
   const parts = React.useMemo(() => diffWords(props.oldText, props.newText), [props.newText, props.oldText]);
+  const transcriptTextStyle = useTranscriptMarkdownTextStyle();
   const { oldLabel, newLabel } = props.prose;
   // In a Markdown body the edited paragraph keeps the body's paragraph scale, not the UI body role.
-  const scale = props.prose.inBody === true ? transcriptMarkdownTextStyle : null;
+  const scale = props.prose.inBody === true ? transcriptTextStyle : null;
   const spoken = typeof oldLabel === 'string' && typeof newLabel === 'string'
     ? `${oldLabel}: ${props.oldText}. ${newLabel}: ${props.newText}`
     : undefined;

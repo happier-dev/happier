@@ -55,7 +55,7 @@ import { resolveConversationTranscriptListShellFrame } from '@/components/sessio
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { DiscussionMessageContent } from './DiscussionMessageContent';
 import { ReplyQuote } from '@/components/ui/text/ReplyQuote';
-import { transcriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
+import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
 import { ArtifactPassageQuote } from '@/components/artifacts/ArtifactPassageQuote';
 import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
@@ -198,7 +198,7 @@ const styles = StyleSheet.create((theme) => ({
     // A speaker mark stands on its own in the avatar's square (identity marks take no tile).
     messageAuthor: {  color: theme.colors.text.primary, ...Typography.variant('label', 'semiBold') },
     // A body reads at the Session transcript's step (one reading size across conversations).
-    messageText: { ...Typography.default(), color: theme.colors.text.primary, ...transcriptMarkdownTextStyle },
+    messageText: { ...Typography.default(), color: theme.colors.text.primary },
     reference: { marginLeft: 46, marginRight: theme.space.s16, marginTop: theme.space.s6 },
     selectionToolbar: { position: 'absolute', left: 12, right: 12, bottom: 12 },
     meta: {  color: theme.colors.text.secondary, ...Typography.variant('meta') },
@@ -455,6 +455,7 @@ function CreatingDiscussion(props: Omit<DiscussionSurfaceProps, 'draftPresentati
 }
 
 function useNewDiscussionPresentation(props: Readonly<{ target: Extract<DiscussionDetailsTarget, { kind: 'new' }>; scope: ServerAccountScope; accountLifetime: ServerCredentialAccountScopeBinding; create: ReturnType<typeof useNewDiscussionCreate>; standaloneSurface: boolean; onClose?: () => void }>): DiscussionSurfacePresentation {
+    const transcriptTextStyle = useTranscriptMarkdownTextStyle();
     const { theme } = useUnistyles();
     const contentWidth = useLayoutMaxWidthStyle();
     // The first message is the viewer's own: the same byline owner the thread uses once it is confirmed.
@@ -533,7 +534,7 @@ function useNewDiscussionPresentation(props: Readonly<{ target: Extract<Discussi
                     <Text style={styles.messageAuthor}>{viewerByline.name}</Text>
                     {isTransientMutationStatus(mutation) ? <Text testID={`session-discussion-message-status-${mutation.messageLocalId}`} accessibilityLiveRegion="polite" style={styles.timestamp}>{mutationStatusLabel(mutation)}</Text> : null}
                 </>}>
-                <DiscussionMessageContent message={{ id: mutation.messageLocalId ?? mutation.localId, content: mutation.content }} serverId={props.scope.serverId} textStyle={styles.messageText} profile="transcript" />
+                <DiscussionMessageContent message={{ id: mutation.messageLocalId ?? mutation.localId, content: mutation.content }} serverId={props.scope.serverId} textStyle={[styles.messageText, transcriptTextStyle]} profile="transcript" />
                 {!isTransientMutationStatus(mutation) && mutationStatusLabel(mutation) ? <Text testID={`session-discussion-message-status-${mutation.messageLocalId}`} accessibilityLiveRegion="polite" style={mutation.status === 'failed' ? styles.error : styles.deliveryStatus}>{mutationStatusLabel(mutation)}</Text> : null}
                 {/* Creation recovery lives in the composer seat below, so the draft and its next action stay together. */}
             </HappierThreadMessage></SentMessageRise>
@@ -1829,6 +1830,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     attachmentReader: DiscussionAttachmentReader;
 }>) => {
     const { message, pendingMutation } = props;
+    const transcriptTextStyle = useTranscriptMarkdownTextStyle();
     // Committed files open through the Discussion's exact read; a send still in flight has no bytes to read yet.
     const attachments = React.useMemo(() => message.content ? readDiscussionAttachmentPayloadsV1(message.content) : [], [message.content]);
     const committedAttachments = attachments.length > 0 && isCommittedDisplayMessage(message) && message.id !== pendingMutation?.localId;
@@ -1968,7 +1970,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                         : message.producerV1 === null && message.authorAccountId ? { label: speaker, mention: { accountId: message.authorAccountId } } : null} />
                 : <DiscussionMessageContent message={message} serverId={props.serverId} attachmentsBelow={committedAttachments}
                     resolveTaskSource={props.resolveTaskSource} onOpenTaskSource={props.onOpenTaskSource}
-                    resolveAccountLabel={props.resolveAccountLabel} resolveSessionLabel={props.resolveSessionLabel} textStyle={styles.messageText} profile="transcript" />}
+                    resolveAccountLabel={props.resolveAccountLabel} resolveSessionLabel={props.resolveSessionLabel} textStyle={[styles.messageText, transcriptTextStyle]} profile="transcript" />}
             {committedAttachments ? <DiscussionMessageAttachments reader={props.attachmentReader} messageId={message.id}
                 attachments={attachments} removedAttachments={message.removedAttachments} /> : null}
             {/* Open run belongs to the Run: its header under the asking message carries it, and no reply repeats it

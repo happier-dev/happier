@@ -20,7 +20,6 @@ import { parseHappierMetaEnvelope } from '@/components/sessions/transcript/struc
 import { findStructuredMessageRenderer } from '@/components/sessions/transcript/structured/structuredMessageRegistry';
 import { resolveMessageComposerAttachments } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
 import { parseSessionMediaMessageMeta } from '@/sync/domains/session/media/sessionMediaMessageMeta';
-import { transcriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import type { Message } from "@happier-dev/session-core/messages";
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
@@ -325,7 +324,7 @@ const ESTIMATE_TOOL_CARD_ROW_PX = 327;
  * below once the queue's size moved to the composer's status line) + optionally the
  * terminal-draft notice + the capped `ScrollView` (`contentContainerStyle.paddingTop: 6`). Each
  * message row is `userMessageWrapper` (`paddingBottom: 8`) wrapping `userMessageBubble`
- * (`paddingVertical: 8` ×2) around markdown at `transcriptMarkdownTextStyle.lineHeight`:
+ * (`paddingVertical: 8` ×2) around markdown at the transcript body line height (`useTranscriptMarkdownTextStyle`; 24 on touch):
  *
  *   header 14.625 + [ paddingTop 6 + wrapper 8 + bubble 16 + one 24px line ] = 68.625  ✓ measured
  *
@@ -365,18 +364,20 @@ const PENDING_QUEUE_COLLAPSED_LINES = settingsDefaults.transcriptPendingMessageC
 
 function estimatePendingQueueTextPx(
     message: Pick<PendingMessage, 'text' | 'displayText'>,
+    textLineHeightPx: number,
     maxLines?: number,
 ): number {
     // `displayText ?? text` is the string the block renders (`PendingMessagesTranscriptBlock`); a
     // message with a distinct display form is otherwise sized from text it never paints.
     const rendered = (message.displayText ?? message.text) ?? '';
     const lines = estimateWrappedLineCount(rendered);
-    return (maxLines === undefined ? lines : Math.min(lines, maxLines)) * transcriptMarkdownTextStyle.lineHeight;
+    return (maxLines === undefined ? lines : Math.min(lines, maxLines)) * textLineHeightPx;
 }
 
 function estimatePendingQueueRowPx(
     item: Extract<TranscriptRowShellItem, { kind: 'pending-queue' }>,
     platformIsWeb: boolean,
+    textLineHeightPx: number,
 ): number {
     let scrollContentPx = PENDING_QUEUE_SCROLL_PADDING_TOP_PX;
     const pendingRows = resolvePendingMessageRowsForTranscript(item.pendingMessages, item.pendingQueueContexts);
@@ -390,7 +391,7 @@ function estimatePendingQueueRowPx(
             scrollContentPx += estimatePendingFollowNoticeHeightPx(row, platformIsWeb, row.queueLength > 1)
                 + (lines - 1) * HAPPIER_TYPE_SCALE.label.lineHeight;
         } else {
-            scrollContentPx += PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX + estimatePendingQueueTextPx(pendingMessage);
+            scrollContentPx += PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX + estimatePendingQueueTextPx(pendingMessage, textLineHeightPx);
         }
         // No delivery state adds height: a blocked reason reads on the row's one status line (CALM-1110),
         // and a send-failed row paints only a retry affordance inside its constant-height web action row.
@@ -405,7 +406,7 @@ function estimatePendingQueueRowPx(
             const content = resolvePendingMessageContentPresentation(discardedMessage);
             scrollContentPx += (content.isHostInput ? estimatePendingFollowNoticeBodyHeightPx(content.needsYou)
                 + (content.followInput ? 0 : (estimateWrappedLineCount((discardedMessage.displayText ?? discardedMessage.text) ?? '') - 1) * HAPPIER_TYPE_SCALE.label.lineHeight)
-                : PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX + estimatePendingQueueTextPx(discardedMessage, PENDING_QUEUE_COLLAPSED_LINES))
+                : PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX + estimatePendingQueueTextPx(discardedMessage, textLineHeightPx, PENDING_QUEUE_COLLAPSED_LINES))
                 + resolvePendingMessageGapPx({
                     isLastInScrollContent: discardedIndex === item.discardedMessages.length - 1,
                 })
@@ -424,7 +425,7 @@ function estimatePendingQueueRowPx(
         pendingCount: pendingRows.length,
         discardedCount: item.discardedMessages.length,
         queueMaxHeightPx: PENDING_QUEUE_SCROLL_MAX_HEIGHT_PX,
-        lineHeightPx: transcriptMarkdownTextStyle.lineHeight,
+        lineHeightPx: textLineHeightPx,
         headActionBandPx: pendingRows[0] ? resolvePendingMessageActionBandPx(pendingRows[0], platformIsWeb, pendingRows[0].queueLength) : 0,
     }));
     return PENDING_QUEUE_TOP_INSET_PX + scrollBoxPx;
@@ -461,7 +462,7 @@ function estimateToolGroupUnitBoxPx(
  * whole list by 14.2px and then a compensating 8px landed AFTER the bubble already looked settled.
  *
  * Each base is the row's non-text chrome, and the line term is the typography the row really
- * paints — the same `transcriptMarkdownTextStyle.lineHeight` the pending block is sized from
+ * paints — the same transcript body line height the pending block is sized from
  * above, rather than a second constant that can drift from it:
  *
  *   user  22 + 16 + 24 = 62.0
@@ -473,7 +474,7 @@ function estimateToolGroupUnitBoxPx(
  * because every term is byte-identical in this repo's `MessageView`: `userMessageWrapper`
  * `paddingBottom: 22`, `userMessageBubble` `paddingVertical: 8`, `agentMessageContainer`
  * `paddingBottom: 22`, `userMessageContainer` with no vertical padding, and
- * `transcriptMarkdownTextStyle.lineHeight` 24. A future divergence in those styles has to
+ * the touch transcript body line height 24. A future divergence in those styles has to
  * re-derive these bases.
  *
  * No markdown block margin appears in either: the transcript paragraph style carries
@@ -492,8 +493,8 @@ const COMMITTED_USER_TEXT_CHROME_PX = 22 + 8 * 2;
 /** `agentMessageContainer.paddingBottom` 22 (`MessageView.tsx`) — the reply paints no bubble. */
 const COMMITTED_AGENT_TEXT_CHROME_PX = 22;
 
-function estimateTextBlockPx(text: string, chromePx: number): number {
-    return chromePx + estimateWrappedLineCount(text) * transcriptMarkdownTextStyle.lineHeight;
+function estimateTextBlockPx(text: string, chromePx: number, textLineHeightPx: number): number {
+    return chromePx + estimateWrappedLineCount(text) * textLineHeightPx;
 }
 
 function estimateMessagePx(
@@ -501,13 +502,14 @@ function estimateMessagePx(
     chromeVariant: ToolCallsGroupChromeVariant,
     runPitchPx: number,
     runRowTrailingGapPx: number | null,
+    textLineHeightPx: number,
 ): number {
     if (!message) return ESTIMATE_COMPACT_ROW_PX;
     if (message.kind === 'user-text') {
-        return estimateTextBlockPx(message.text, COMMITTED_USER_TEXT_CHROME_PX);
+        return estimateTextBlockPx(message.text, COMMITTED_USER_TEXT_CHROME_PX, textLineHeightPx);
     }
     if (message.kind === 'agent-text') {
-        return estimateTextBlockPx(message.text, COMMITTED_AGENT_TEXT_CHROME_PX);
+        return estimateTextBlockPx(message.text, COMMITTED_AGENT_TEXT_CHROME_PX, textLineHeightPx);
     }
     // The whole tool surface of `cards` mode, since grouping is off there. Measured 2026-07-29: a
     // standalone `MessageView` tool row is 50px in either feed variant (the compact constant is
@@ -559,13 +561,19 @@ export function estimateTranscriptRowHeightFromContent(params: Readonly<{
     runPitchPx: number;
     /** The space this row leaves before its neighbour when it is a run row (`transcriptRowRhythm.ts`), else `null`. */
     runRowTrailingGapPx: number | null;
+    /**
+     * The transcript body line height the rows paint at (`useTranscriptMarkdownTextStyle`): 24 under a finger,
+     * the `reading` role's under a precise pointer. REQUIRED like the two above, so the estimate cannot drift
+     * from the size the rows and the pending block are drawn at.
+     */
+    textLineHeightPx: number;
 }>): number | undefined {
     const { item, toolCallsGroupChromeVariant } = params;
     if (item.kind === 'message') {
-        return estimateMessagePx(params.getMessageById(item.messageId), toolCallsGroupChromeVariant, params.runPitchPx, params.runRowTrailingGapPx);
+        return estimateMessagePx(params.getMessageById(item.messageId), toolCallsGroupChromeVariant, params.runPitchPx, params.runRowTrailingGapPx, params.textLineHeightPx);
     }
     if (item.kind === 'pending-queue') {
-        return estimatePendingQueueRowPx(item, params.platformIsWeb);
+        return estimatePendingQueueRowPx(item, params.platformIsWeb, params.textLineHeightPx);
     }
     // Per-unit rows, one cap each. They are the ONLY tool-group shape this estimate can be asked
     // about: `useTranscriptItemsPipeline` runs `buildTranscriptTurnUnits` unconditionally over

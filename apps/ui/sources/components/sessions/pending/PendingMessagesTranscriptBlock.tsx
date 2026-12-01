@@ -33,7 +33,7 @@ import { ScrollEdgeIndicators } from '@/components/ui/scroll/ScrollEdgeIndicator
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { transcriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
+import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import { PendingMessagesDragReorderList } from './PendingMessagesDragReorderList';
 import { RowActionRevealSlot } from '@/components/ui/lists/RowActionRevealSlot';
 import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedback/ActivitySpinner';
@@ -354,6 +354,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     const [scrollContentHeightPx, setScrollContentHeightPx] = React.useState<number | null>(null);
     const isWeb = Platform.OS === 'web';
     const touchPrimaryPointer = useHappierTouchPrimaryPointer(Platform.OS);
+    const transcriptTextStyle = useTranscriptMarkdownTextStyle();
     const phone = useDeviceType() === 'phone';
     const menuHangsFromBubble = touchPrimaryPointer || phone;
     const [hoveredMessageId, setHoveredMessageId] = React.useState<string | null>(null);
@@ -914,12 +915,12 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                     <TranscriptEventRow event={{ type: 'message', message: text }}
                                         messageId={message.id} sessionId={props.sessionId} serverId={props.serverId} createdAt={message.createdAt} />
                                 ) : isExpanded ? (
-                                    <MarkdownView markdown={text} profile="user" textStyle={styles.transcriptMarkdownText} />
+                                    <MarkdownView markdown={text} profile="user" textStyle={transcriptTextStyle} />
                                 ) : (
                                     <Text
                                         numberOfLines={collapsedLines}
                                         {...{ dataSet: themeSurfaceDataSet('user-bubble', 'text', 'default') }}
-                                        style={[styles.collapsedPlainText, { color: resolveTranscriptPaint(theme, 'user-bubble', 'text').foreground.color }, themeSurfaceStyles.surface({ surface: 'user-bubble', part: 'text', state: 'default' })]}
+                                        style={[styles.collapsedPlainText, transcriptTextStyle, { color: resolveTranscriptPaint(theme, 'user-bubble', 'text').foreground.color }, themeSurfaceStyles.surface({ surface: 'user-bubble', part: 'text', state: 'default' })]}
                                     >
                                         {text}
                                     </Text>
@@ -1289,7 +1290,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         pendingCount: pendingPresentation.shownRows.length,
         discardedCount,
         queueMaxHeightPx: maxHeightPx,
-        lineHeightPx: transcriptMarkdownTextStyle.lineHeight,
+        lineHeightPx: transcriptTextStyle.lineHeight,
         headActionBandPx: pendingPresentation.shownRows[0]
             ? resolvePendingMessageActionBandPx(pendingPresentation.shownRows[0], isWeb, pendingMessages.length) : 0,
     });
@@ -1757,13 +1758,8 @@ const styles = StyleSheet.create((theme) => ({
         paddingTop: theme.space.s6,
         paddingBottom: userMessageBubbleContentPadding(theme).paddingVertical,
     },
-    transcriptMarkdownText: {
-        ...transcriptMarkdownTextStyle,
-    },
     collapsedPlainText: {
         ...Typography.default(),
-        fontSize: transcriptMarkdownTextStyle.fontSize,
-        lineHeight: transcriptMarkdownTextStyle.lineHeight,
         marginTop: 0,
         marginBottom: 0,
     },

@@ -62,7 +62,7 @@ function textOfLines(lineCount: number): string {
 
 function estimateTextRowPx(kind: 'user-text' | 'agent-text', lineCount: number): number {
     const estimate = estimateTranscriptRowHeightFromContent({
-        platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null,
+        platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null, textLineHeightPx: 24,
         toolCallsGroupChromeVariant: 'feed_background',
         getMessageById: () => textMessage(kind, textOfLines(lineCount)),
         item: { kind: 'message', id: 'i1', messageId: 'm1' } as TranscriptRowShellItem,

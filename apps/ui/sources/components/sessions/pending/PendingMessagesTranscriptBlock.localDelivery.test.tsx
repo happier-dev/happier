@@ -211,7 +211,7 @@ describe('pending transcript local delivery custody', () => {
         expect(messages.map(message => message.id)).toEqual(['A1', 'A2', 'B1']);
         const folded = Array.from({ length: 6 }, (_, index) => message(`A${index}`, 'source-a'));
         await screen.update(render(folded));
-        const estimated = estimateTranscriptRowHeightFromContent({ platformIsWeb: true, runPitchPx: 32, runRowTrailingGapPx: null, toolCallsGroupChromeVariant: 'feed_background',
+        const estimated = estimateTranscriptRowHeightFromContent({ platformIsWeb: true, runPitchPx: 32, runRowTrailingGapPx: null, textLineHeightPx: 24, toolCallsGroupChromeVariant: 'feed_background',
             getMessageById: () => null, item: { kind: 'pending-queue', id: 'pending-queue', pendingMessages: folded, discardedMessages: [] } });
         expect(screen.findHostByTestId('pendingMessages.scroll')?.props.style.height).toBe(estimated! - PENDING_QUEUE_TOP_INSET_PX);
     });
@@ -230,7 +230,7 @@ describe('pending transcript local delivery custody', () => {
         const height = screen.findHostByTestId('pendingMessages.scroll')?.props.style.height;
         if (getDeviceType() === 'phone') {
             // The status reads under the line: the block and the transcript's estimate of it agree.
-            const estimated = estimateTranscriptRowHeightFromContent({ platformIsWeb: true, runPitchPx: 32, runRowTrailingGapPx: null, toolCallsGroupChromeVariant: 'feed_background',
+            const estimated = estimateTranscriptRowHeightFromContent({ platformIsWeb: true, runPitchPx: 32, runRowTrailingGapPx: null, textLineHeightPx: 24, toolCallsGroupChromeVariant: 'feed_background',
                 getMessageById: () => null, item: { kind: 'pending-queue', id: 'pending-queue', pendingMessages: [hostLine], discardedMessages: [] } });
             expect(height).toBe(estimated! - PENDING_QUEUE_TOP_INSET_PX);
         } else {

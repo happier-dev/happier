@@ -56,13 +56,14 @@ const lightThemeBase = {
             primary: HAPPIER_DEFAULT_SURFACE_COLORS.light.foreground,
             secondary: HAPPIER_DEFAULT_SURFACE_COLORS.light.secondary,
             // Informational meta (kickers, facts lines, counts) is read: at least 4.5:1 on the page, its sheets
-            // and the elevated chip fill (#F0F0F0).
+            // and the elevated chip fill (#F0F0F0). The ladder is primary > secondary > tertiary > placeholder,
+            // each its own step; tertiary and placeholder sit on the AA floor of the fills they are read on.
             tertiary: '#6C6C70',
             link: HAPPIER_DEFAULT_SURFACE_COLORS.light.link,
             // Destructive copy is read on the page, its sheets and control fills: the system red's hue, deepened to 4.5:1 there.
             destructive: '#DB0C00',
-            // Placeholder ink is read: the theme's meta step, at least 4.5:1 on fields and sheets (WCAG AA).
-            placeholder: '#6C6C70',
+            // Placeholder ink is read: the lowest text step, still at least 4.5:1 on fields (#F5F5F5) and sheets (WCAG AA).
+            placeholder: '#707074',
             disabled: '#C0C0C0',
         },
         accent: {
@@ -137,7 +138,7 @@ const lightThemeBase = {
             // Loading-placeholder ink: the theme's own text ink, quiet but plainly there on every surface
             // (re-derived from a profile's text ink in `deriveThemeColors` unless the profile sets it).
             skeleton: 'rgba(34, 34, 34, 0.16)',
-            pressed: '#fafafa',
+            pressed: '#F8F8F8',
             // Selection is ink (DESIGN.md → "Borders, dividers and selection are ink"), never a grey.
             selected: 'rgba(0, 0, 0, 0.055)',
             // The open tab: the focused pane's, and a half step for a pane that is not focused (`selectionInk.ts`).
@@ -145,7 +146,7 @@ const lightThemeBase = {
             selectedUnfocused: deriveSelectionFocusInk(HAPPIER_DEFAULT_SURFACE_COLORS.light.foreground, false).unfocused,
             // Hover: ink, a lighter touch than every selection beside it (`selectionInk.ts`).
             hover: deriveHoverInk(HAPPIER_DEFAULT_SURFACE_COLORS.light.foreground, false),
-            pressedOverlay: '#fafafa',
+            pressedOverlay: '#F8F8F8',
             // Barely-there grouped-section tint. Baked as an opacity overlay (not a
             // solid inset) so it reads a hair off the base surface; a runtime opacity
             // transform would be a silent no-op once web var-ifies the token.
@@ -206,7 +207,7 @@ const lightThemeBase = {
         desktopPetOverlay: {
             bubble: {
                 background: '#FFFFFF',
-                backgroundPressed: '#F7F7F7',
+                backgroundPressed: '#F8F8F8',
                 text: '#1C1C1E',
                 textSecondary: '#5F6368',
                 controlBackground: 'rgba(255, 255, 255, 0.96)',
@@ -237,7 +238,7 @@ const lightThemeBase = {
             // Near-white solid fallback for glass panels (e.g. the session-list
             // selection action bar) when blur is unavailable/off — lighter than
             // `surface.elevated` (#f0f0f0), close to white so it reads as glass.
-            panelSurface: '#fafafa',
+            panelSurface: '#F8F8F8',
             // Translucent tint behind the web `backdrop-filter` blur (GlassSurface webBlur
             // tier) — kept fairly transparent so the blurred content actually shows through
             // as frosted glass (too opaque reads as a flat panel over the light list).
@@ -255,7 +256,7 @@ const lightThemeBase = {
             },
             thumb: {
                 active: '#FFFFFF',
-                inactive: '#767577',
+                inactive: '#767676',
             },
         },
         fab: {
@@ -268,7 +269,7 @@ const lightThemeBase = {
             trackBackground: '#f0f0f0',
             trackGradient: undefined,
             activeBackground: '#ffffff',
-            activeGradient: createVerticalGradient(['#FDFDFD', '#FFFFFF']),
+            activeGradient: createVerticalGradient(['#FFFFFF', '#FFFFFF']),
         },
         radio: {
             active: '#007AFF',
@@ -290,14 +291,14 @@ const lightThemeBase = {
         },
         feed: {
             card: {
-                background: '#f8f8f8',
+                background: '#F8F8F8',
             }
         },
         input: {
             background: '#F5F5F5',
             text: '#222222',
-            // Placeholder ink is read: the theme's meta step, at least 4.5:1 on fields and sheets (WCAG AA).
-            placeholder: '#6C6C70',
+            // Placeholder ink is read: the lowest text step, still at least 4.5:1 on fields (#F5F5F5) and sheets (WCAG AA).
+            placeholder: '#707074',
         },
         composer: {
             chipTint: '#767676',
@@ -369,11 +370,11 @@ const lightThemeBase = {
                 foreground: '#24292E',
             },
             context: {
-                background: '#F6F8FA',
+                background: '#F8F8F8',
                 foreground: '#586069',
             },
             lineNumber: {
-                background: '#F6F8FA',
+                background: '#F8F8F8',
                 foreground: '#959DA5',
             },
             hunk: {
@@ -464,12 +465,12 @@ const darkThemeBase = {
             primary: HAPPIER_DEFAULT_SURFACE_COLORS.dark.foreground,
             secondary: HAPPIER_DEFAULT_SURFACE_COLORS.dark.secondary,
             // Informational meta is read: at least 4.5:1 on the canvas, the page and its cards.
-            tertiary: '#8F8580',
+            tertiary: '#8E8A86',
             link: HAPPIER_DEFAULT_SURFACE_COLORS.dark.link,
             destructive: '#EE6E6C',
-            // Placeholder ink is read: the theme's meta step, at least 4.5:1 on fields and sheets (WCAG AA).
-            placeholder: '#8F8580',
-            disabled: '#635955',
+            // Placeholder ink is read: the lowest text step, still at least 4.5:1 on fields and sheets (WCAG AA).
+            placeholder: '#878480',
+            disabled: '#625F5C',
         },
         accent: {
             blue: '#9EB9FF',
@@ -515,10 +516,10 @@ const darkThemeBase = {
                 border: '#9EB9FF',
             },
             neutral: {
-                foreground: '#8A817C',
-                textForeground: '#9A918C',
-                background: '#2A2222',
-                border: '#302727',
+                foreground: '#8A8682',
+                textForeground: '#9C9894',
+                background: '#292726',
+                border: '#2E2C2B',
             },
             active: {
                 foreground: '#9EB9FF',
@@ -530,15 +531,15 @@ const darkThemeBase = {
         // Dark is layered, not inverted: the navigation plane (canvas) < the page (base) < cards < floating
         // surfaces, each a small step of light up (cards and floating fills derive in `raisedEdge.ts`).
         background: {
-            canvas: '#141212',
+            canvas: '#141312',
         },
         surface: {
             base: HAPPIER_DEFAULT_SURFACE_COLORS.dark.background,
-            inset: '#171515',
+            inset: '#171615',
             elevated: HAPPIER_DEFAULT_SURFACE_COLORS.dark.elevated,
             ripple: 'rgba(255, 255, 255, 0.055)',
             skeleton: 'rgba(239, 239, 239, 0.16)',
-            pressed: '#302727',
+            pressed: '#2E2C2B',
             selected: 'rgba(255, 255, 255, 0.065)',
             selectedFocused: deriveSelectionFocusInk(HAPPIER_DEFAULT_SURFACE_COLORS.dark.foreground, true).focused,
             selectedUnfocused: deriveSelectionFocusInk(HAPPIER_DEFAULT_SURFACE_COLORS.dark.foreground, true).unfocused,
@@ -549,34 +550,34 @@ const darkThemeBase = {
         },
         border: {
             default: HAPPIER_DEFAULT_SURFACE_COLORS.dark.border,
-            surface: 'rgba(255,255,255,0.060)',
+            surface: 'rgba(255,255,255,0.080)',
             strong: 'rgba(255,255,255,0.100)',
             // See the light theme's note. Tracks dark `state.active.foreground`.
             focus: '#9EB9FF',
             modal: 'rgba(255,255,255,0.080)',
             subtle: 'rgba(255,255,255,0.040)',
-            // The list-row rule at light's perceived weight (owner 2026-11-15): the same 6% inverted all but vanished on
-            // the dark page (APCA about Lc 3 against light's 9); 10% white reads like light's 6% black, not heavier.
-            divider: 'rgba(255,255,255,0.100)',
+            // The list-row rule, visible on the dark page (owner 2026-11-15: 6% inverted all but vanished) yet never
+            // heavier than the borders beside it, as in light (divider 6% < border 8%); owner 2026-12-01.
+            divider: 'rgba(255,255,255,0.070)',
             faint: 'rgba(255,255,255,0.024)',
         },
         chrome: {
             header: {
-                background: '#141212',
+                background: '#141312',
                 foreground: '#EFEFEF',
             },
         },
         overlay: {
-            scrimSoft: 'rgba(19,17,17,0.54)',
-            scrim: 'rgba(19,17,17,0.72)',
-            scrimStrong: 'rgba(19,17,17,0.86)',
-            scrimWizard: 'rgba(19,17,17,0.78)',
+            scrimSoft: 'rgba(19,18,17,0.54)',
+            scrim: 'rgba(19,18,17,0.72)',
+            scrimStrong: 'rgba(19,18,17,0.86)',
+            scrimWizard: 'rgba(19,18,17,0.78)',
             stageImmersive: '#0C0B0B',
             notch: '#000000',
             // Always-white paper: PDF pages and the Light media background, the same in every theme.
             mediaPaper: '#FFFFFF',
             foreground: '#EFEFEF',
-            secondaryForeground: '#8A817C',
+            secondaryForeground: '#8A8682',
         },
         desktopPetOverlay: {
             bubble: {
@@ -606,14 +607,14 @@ const darkThemeBase = {
             composerInnerShadow: buildGlassInnerShadow(true, COMPOSER_GLASS_INNER_SHADOW_OPACITY_SCALE),
             castShadow: buildGlassCastShadow(true),
             // Glass composer fill: a lifted/elevated tone on dark so the dark glass
-            // composer reads as raised glass (vs the flat `surface.base` = #1B1919).
-            composerSurface: '#221C1C',
+            // composer reads as raised glass (vs the flat `surface.base` = #1B1A19).
+            composerSurface: '#222120',
             // Solid grey-ish fill for opt-in glass panels — the same lifted/elevated
             // tone as the dark glass composer (already glass-ish vs the flat base).
-            panelSurface: '#221C1C',
+            panelSurface: '#222120',
             // Translucent tint behind the web `backdrop-filter` blur — a frosted dark
-            // (≈ `surface.base` #1B1919), kept transparent enough to read as glass.
-            webBlurTint: 'rgba(27, 25, 25, 0.5)',
+            // (≈ `surface.base` #1B1A19), kept transparent enough to read as glass.
+            webBlurTint: 'rgba(27, 26, 25, 0.5)',
         },
 
         //
@@ -626,30 +627,30 @@ const darkThemeBase = {
                 active: '#1976D2',
                 // Off track a step above the cards it sits on, so an off switch keeps its track in dark
                 // as it does in light (DESIGN-9 N39); #252121 vanished into surface.base/elevated.
-                inactive: '#403838',
+                inactive: '#3D3B39',
             },
             thumb: {
                 active: '#EFEFEF',
-                inactive: '#766C67',
+                inactive: '#75726E',
             },
         },
         fab: {
-            background: '#221C1C',
-            backgroundPressed: '#2A2323',
-            gradient: createVerticalGradient(['#221C1C', '#251F1F']),
+            background: '#222120',
+            backgroundPressed: '#282624',
+            gradient: createVerticalGradient(['#222120', '#252321']),
             icon: '#EFEFEF',
         },
         segmentedControl: {
             // The track is a 7% ink step over the page and the chosen segment a clear lift above it
             // (lab `phone-P4`/`inbox-I1` dark), so the control reads as one filled object on every surface.
-            trackBackground: '#2A2828',
+            trackBackground: '#2A2928',
             trackGradient: undefined,
-            activeBackground: '#3A3232',
-            activeGradient: createVerticalGradient(['#3A3232', '#363030']),
+            activeBackground: '#383533',
+            activeGradient: createVerticalGradient(['#383533', '#343230']),
         },
         radio: {
             active: '#9EB9FF',
-            inactive: '#766C67',
+            inactive: '#75726E',
             dot: '#9EB9FF',
         },
         button: {
@@ -658,7 +659,7 @@ const darkThemeBase = {
             primary: {
                 background: '#EFEFEF',
                 gradient: createVerticalGradient(['#EFEFEF', '#F2F2F2']),
-                tint: '#191717',
+                tint: '#1A1918',
                 // A primary that cannot act yet: the ink at 9% over the page (lab `widget-add` `.wa-add.off`),
                 // a neutral muted slab rather than a warm one. Light's #E8E8E8 is the same recipe on white.
                 disabled: '#2E2D2D',
@@ -669,17 +670,17 @@ const darkThemeBase = {
             }
         },
         input: {
-            background: '#171515',
+            background: '#171615',
             text: '#EFEFEF',
-            // Placeholder ink is read: the theme's meta step, at least 4.5:1 on fields and sheets (WCAG AA).
-            placeholder: '#8F8580',
+            // Placeholder ink is read: the lowest text step, still at least 4.5:1 on fields and sheets (WCAG AA).
+            placeholder: '#878480',
         },
         composer: {
-            chipTint: '#A79D97',
+            chipTint: '#A5A19D',
         },
         feed: {
             card: {
-                background: '#221C1C',
+                background: '#222120',
             }
         },
         //
@@ -690,14 +691,14 @@ const darkThemeBase = {
             connected: '#66DC7E',
             connecting: '#9EB9FF',
             actionRequired: '#E0B65A',
-            disconnected: '#8A817C',
+            disconnected: '#8A8682',
             error: '#EE6E6C',
-            default: '#8A817C',
+            default: '#8A8682',
         },
 
         // Permission mode colors
         permission: {
-            default: '#8A817C',
+            default: '#8A8682',
             acceptEdits: '#66DC7E',
             bypass: '#E0B65A',
             plan: '#C0A7FF',
@@ -721,12 +722,12 @@ const darkThemeBase = {
                 text: '#9EB9FF',
             },
             inactive: {
-                background: '#131111',
+                background: '#131211',
                 border: 'rgba(255,255,255,0.050)',
-                text: '#8A817C',
+                text: '#8A8682',
             },
             selected: {
-                background: '#2A2222',
+                background: '#292726',
                 border: 'rgba(255,255,255,0.090)',
                 text: '#EFEFEF',
             },
@@ -735,7 +736,7 @@ const darkThemeBase = {
 
         // Diff view
         diff: {
-            outline: '#302727',
+            outline: '#2E2C2B',
             success: '#66DC7E',
             error: '#EE6E6C',
             added: {
@@ -749,18 +750,18 @@ const darkThemeBase = {
                 foreground: '#F4DEDE',
             },
             context: {
-                background: '#171515',
-                foreground: '#8A817C',
+                background: '#171615',
+                foreground: '#8A8682',
             },
             lineNumber: {
-                background: '#171515',
-                foreground: '#766C67',
+                background: '#171615',
+                foreground: '#75726E',
             },
             hunk: {
                 background: 'rgba(158, 185, 255, 0.10)',
                 foreground: '#9EB9FF',
             },
-            leadingSpaceDot: '#302727',
+            leadingSpaceDot: '#2E2C2B',
             inlineAdded: {
                 background: 'rgba(102, 220, 126, 0.16)',
                 foreground: '#E7F4EA',
@@ -782,14 +783,14 @@ const darkThemeBase = {
         // Message View colors
         message: {
             user: {
-                background: '#292423',
+                background: '#2A2724',
                 foreground: '#EFEFEF',
             },
             agent: {
                 foreground: '#EFEFEF',
             },
             event: {
-                foreground: '#8A817C',
+                foreground: '#8A8682',
             },
         },
 
@@ -797,7 +798,7 @@ const darkThemeBase = {
         syntax: {
             keyword: '#9EB9FF',
             string: '#66DC7E',
-            comment: '#897C76',
+            comment: '#88837E',
             number: '#E0B65A',
             function: '#C0A7FF',
             bracket1: '#FFD700',

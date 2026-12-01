@@ -11,7 +11,7 @@ import type { Message } from '@happier-dev/session-core/messages';
 import type { SessionInputReturnedAnswerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
-import { transcriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
+import { transcriptMarkdownTextStyle, useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import { useTranscriptSessionIdentity } from '@/components/sessions/transcript/references/useTranscriptSessionIdentity';
 import { useSelectedSessionMessageReply } from '@/components/sessions/transcript/references/useSelectedSessionMessageReply';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
@@ -100,6 +100,7 @@ export function ReturnedAnswerQuote(
     };
   }, [reply, navigate]);
   const labels = readLabels();
+  const transcriptTextStyle = useTranscriptMarkdownTextStyle();
 
   return (
     <HappierReturnedAnswerQuote
@@ -124,7 +125,7 @@ export function ReturnedAnswerQuote(
       }}
       radius={theme.borderRadius.xl}
       collapse={{
-        lineHeight: transcriptMarkdownTextStyle.lineHeight,
+        lineHeight: transcriptTextStyle.lineHeight,
         fade: QUOTE_CLIP_FADE,
         showMore: t('session.returnedAnswer.showMore'),
         showLess: t('session.returnedAnswer.showLess'),

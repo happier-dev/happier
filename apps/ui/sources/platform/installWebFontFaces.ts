@@ -1,5 +1,6 @@
 import { Asset } from 'expo-asset';
 
+import { WEB_VARIABLE_FACE_WEIGHTS, readBundledWebFontFaceWeights } from '@/constants/bundledFonts';
 import type { DefaultFontWeight } from '@/constants/Typography';
 
 const WEB_FONT_STYLE_ID = 'happier-web-font-faces';
@@ -38,11 +39,19 @@ function createFontFaceSource(uri: string): string {
     return format ? `url("${uri}") format("${format}")` : `url("${uri}")`;
 }
 
-function createFontFaceRule(fontFamily: string, uri: string): string {
-    return `@font-face{font-family:"${escapeCssString(fontFamily)}";src:${createFontFaceSource(uri)};font-display:swap;}`;
+function createFontFaceRule(fontFamily: string, uri: string, weight: number | undefined): string {
+    const weightDescriptor = weight === undefined ? '' : `font-weight:${weight};`;
+    return `@font-face{font-family:"${escapeCssString(fontFamily)}";src:${createFontFaceSource(uri)};${weightDescriptor}font-display:swap;}`;
 }
 
-export async function installWebFontFaces(fontMap: Readonly<Record<string, unknown>>): Promise<void> {
+/**
+ * Installs one face per family. A face drawn from a variable file declares its weight
+ * (`readBundledWebFontFaceWeights`), which clamps the weight it renders at.
+ */
+export async function installWebFontFaces(
+    fontMap: Readonly<Record<string, unknown>>,
+    faceWeights: Readonly<Record<string, number>> = readBundledWebFontFaceWeights(),
+): Promise<void> {
     if (typeof document === 'undefined') return;
     if (typeof document.getElementById !== 'function') return;
     if (typeof document.createElement !== 'function') return;
@@ -55,7 +64,7 @@ export async function installWebFontFaces(fontMap: Readonly<Record<string, unkno
             const uri = resolveFontUri(fontModule);
             if (!uri) continue;
 
-            rules.push(createFontFaceRule(fontFamily, uri));
+            rules.push(createFontFaceRule(fontFamily, uri, faceWeights[fontFamily]));
             fontFamilies.push(fontFamily);
         } catch {
             // A single unavailable asset is a definitive failure for that face; load the others.
@@ -97,15 +106,16 @@ type RuntimeFaceWeight = DefaultFontWeight;
 
 /**
  * One alias family per default-family weight, each declaring the weight it stands for. A variable
- * font file renders each alias at its declared weight (the descriptor clamps the used weight); a
- * single-weight file renders its own weight everywhere.
+ * font file renders each alias at its declared weight (the descriptor clamps the used weight), the
+ * same weights the bundled variable Inter renders at; a single-weight file renders its own weight
+ * everywhere.
  */
 const RUNTIME_FACE_DESCRIPTORS: Readonly<Record<RuntimeFaceWeight, Readonly<{ weight: number; style: 'normal' | 'italic' }>>> = {
-    regular: { weight: 400, style: 'normal' },
-    italic: { weight: 400, style: 'italic' },
-    medium: { weight: 500, style: 'normal' },
-    semiBold: { weight: 600, style: 'normal' },
-    bold: { weight: 600, style: 'normal' },
+    regular: { weight: WEB_VARIABLE_FACE_WEIGHTS.regular, style: 'normal' },
+    italic: { weight: WEB_VARIABLE_FACE_WEIGHTS.italic, style: 'italic' },
+    medium: { weight: WEB_VARIABLE_FACE_WEIGHTS.medium, style: 'normal' },
+    semiBold: { weight: WEB_VARIABLE_FACE_WEIGHTS.semiBold, style: 'normal' },
+    bold: { weight: WEB_VARIABLE_FACE_WEIGHTS.bold, style: 'normal' },
 };
 
 export function runtimeWebFontFaceFamily(weight: RuntimeFaceWeight): string {

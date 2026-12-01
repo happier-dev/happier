@@ -6,7 +6,7 @@ import type { Message } from '@happier-dev/session-core/messages';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { useOptionalSessionTranscriptSource, useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
-import { transcriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
+import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import {
   UserMessageBubble,
   userMessageBubbleAlignerStyle,
@@ -463,6 +463,7 @@ export function SessionAskRecordContent(
 ) {
   const { theme } = useUnistyles();
   const navigate = useSessionTranscriptSource().navigate;
+  const transcriptTextStyle = useTranscriptMarkdownTextStyle();
   const { record, returned } = props;
   const snippets = React.useMemo(
     () =>
@@ -547,7 +548,7 @@ export function SessionAskRecordContent(
                 markdown={record.text}
                 selectable
                 profile="user"
-                textStyle={transcriptMarkdownTextStyle}
+                textStyle={transcriptTextStyle}
               />
             </UserMessageBubble>
           </View>

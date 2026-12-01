@@ -72,7 +72,7 @@ import { useTranscriptRuntimeIssueRepeatCount } from '@/components/sessions/tran
 import { isHostAuthoredInputMeta, isHostOnboardingInputMeta, readDiscussionInputOrigin, readHostDiscussionInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
 import { useDiscussionTitles } from '@/components/discussions/useDiscussionTitles';
 import type { AgentEvent } from "@happier-dev/session-core/raw";
-import { transcriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
+import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import { readTranscriptSessionMediaMeta } from '@/components/sessions/transcript/structured/happierMetaEnvelope';
 import { AttachmentsMessageRow } from '@/components/sessions/attachments/messages/AttachmentsMessageRow';
 import { AttachmentsInlineImages } from '@/components/sessions/attachments/messages/AttachmentsInlineImages';
@@ -956,6 +956,7 @@ function UserTextBlock(props: {
   isForkAllowed: () => boolean;
   messageDisplayCommon: TranscriptMessageDisplayCommon;
 }) {
+  const transcriptTextStyle = useTranscriptMarkdownTextStyle();
   const find = useTranscriptFindRow(props.message.id);
   const findActive = useTranscriptFindActive();
   const findSourceRanges = find?.blocks.find((block) => block.id === 'text')?.sourceRanges;
@@ -1258,7 +1259,7 @@ function UserTextBlock(props: {
                 codeBlockStateKey={JSON.stringify([props.sessionId, props.message.id])} markdown={structuredReferenceProjection.markdown ?? renderedMarkdownText}
                 findActive={findActive} findSourceRanges={userFindRanges} renderCacheKey={buildMessageMarkdownRenderCacheKey(props.message.id, props.messageRevision)}
                 onOptionPress={handleOptionPress} onOptionLongPress={handleOptionLongPress} onLinkPress={handleMarkdownLinkPress}
-                selectable profile="user" textStyle={styles.transcriptMarkdownText} inlineReferences={inlineReferences} />
+                selectable profile="user" textStyle={transcriptTextStyle} inlineReferences={inlineReferences} />
             {inlineComposition ? null : bubblePictures}
             {nonImageAttachments.length > 0 ? (
               <AttachmentsMessageRow
@@ -1396,6 +1397,7 @@ function AgentTextBlock(props: {
   messageDisplayCommon: TranscriptMessageDisplayCommon;
   toolDisplaySettings?: ToolViewDisplaySettings;
 }) {
+  const transcriptTextStyle = useTranscriptMarkdownTextStyle();
   const find = useTranscriptFindRow(props.message.id);
   const findActive = useTranscriptFindActive();
   const findSourceRanges = find?.blocks.find((block) => block.id === 'text')?.sourceRanges;
@@ -1842,7 +1844,7 @@ function AgentTextBlock(props: {
                     onLinkPress={handleMarkdownLinkPress}
                     selectable={true}
                     profile="assistant"
-                    textStyle={styles.transcriptMarkdownText}
+                    textStyle={transcriptTextStyle}
                     inlineReferences={agentInlineReferences}
                   />
                 </PeerMessageRow>
@@ -1858,7 +1860,7 @@ function AgentTextBlock(props: {
                       onLinkPress={handleMarkdownLinkPress}
                       selectable={true}
                       profile="assistant"
-                      textStyle={styles.transcriptMarkdownText}
+                      textStyle={transcriptTextStyle}
                       streamingMode="streaming"
                       streamingAnimated={streamingRevealAnimationEnabled}
                       streamingRevealPreset={streamingRevealPreset}
@@ -1867,7 +1869,7 @@ function AgentTextBlock(props: {
                   <Text
                       testID={`transcript-streaming-plain:${props.message.id}`}
                       selectable={fallbackTextSelectable}
-                      style={[styles.transcriptMarkdownText, styles.streamingPlainText]}
+                      style={[transcriptTextStyle, styles.streamingPlainText]}
                   >
                       <FindHighlightedText text={streaming.displayText} ranges={findSourceRanges} selectable={fallbackTextSelectable} />
                   </Text>
@@ -1883,7 +1885,7 @@ function AgentTextBlock(props: {
                       onLinkPress={handleMarkdownLinkPress}
                       selectable={true}
                       profile={props.message.isThinking ? 'thinking' : 'assistant'}
-                      textStyle={props.message.isThinking ? styles.thinkingMarkdownText : styles.transcriptMarkdownText}
+                      textStyle={props.message.isThinking ? styles.thinkingMarkdownText : transcriptTextStyle}
                       staticRenderPlaceholderEnabled={staticRenderPlaceholderEnabled}
                       inlineReferences={agentInlineReferences}
                   />
@@ -2260,9 +2262,6 @@ const styles = StyleSheet.create((theme) => ({
   debugText: {
     color: theme.colors.message.event.foreground,
     fontSize: 12,
-  },
-  transcriptMarkdownText: {
-    ...transcriptMarkdownTextStyle,
   },
   streamingPlainText: {
     color: theme.colors.text.primary,

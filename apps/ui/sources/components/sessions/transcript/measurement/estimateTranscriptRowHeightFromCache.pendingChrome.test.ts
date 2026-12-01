@@ -57,7 +57,7 @@ function estimatePendingQueue(
     platformIsWeb = false,
 ): number | undefined {
     return estimateTranscriptRowHeightFromContent({
-        platformIsWeb, runPitchPx: 32, runRowTrailingGapPx: null,
+        platformIsWeb, runPitchPx: 32, runRowTrailingGapPx: null, textLineHeightPx: 24,
         toolCallsGroupChromeVariant: 'feed_background',
         getMessageById: () => null,
         item: {

@@ -112,13 +112,13 @@ describe('estimateTranscriptRowHeightFromContent', () => {
 
     it('scales a text message estimate with its content instead of a flat scalar', () => {
         const short = estimateTranscriptRowHeightFromContent({
-        platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null,
+        platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null, textLineHeightPx: 24,
             toolCallsGroupChromeVariant: 'feed_background',
             getMessageById: () => agentText('m1', 'hello'),
             item: { kind: 'message', id: 'i1', messageId: 'm1' } as TranscriptRowShellItem,
         });
         const giant = estimateTranscriptRowHeightFromContent({
-        platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null,
+        platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null, textLineHeightPx: 24,
             toolCallsGroupChromeVariant: 'feed_background',
             getMessageById: () => agentText('m1', 'x'.repeat(14_000)),
             item: { kind: 'message', id: 'i1', messageId: 'm1' } as TranscriptRowShellItem,
@@ -139,7 +139,7 @@ describe('estimateTranscriptRowHeightFromContent', () => {
      */
     it('hands the pre-decomposition group shapes back to the renderer estimate', () => {
         const estimateFor = (item: TranscriptRowShellItem) => estimateTranscriptRowHeightFromContent({
-        platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null,
+        platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null, textLineHeightPx: 24,
             toolCallsGroupChromeVariant: 'feed_background',
             getMessageById: () => null,
             item,
@@ -168,7 +168,7 @@ describe('estimateTranscriptRowHeightFromContent', () => {
 
     it('returns undefined for unknown item shapes so the renderer fallback applies', () => {
         const estimate = estimateTranscriptRowHeightFromContent({
-        platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null,
+        platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null, textLineHeightPx: 24,
             toolCallsGroupChromeVariant: 'feed_background',
             getMessageById: () => null,
             item: { kind: 'mystery', id: 'x' } as unknown as TranscriptRowShellItem,
@@ -213,7 +213,7 @@ describe('P · a tool row is sized by the chrome it actually paints', () => {
         item: TranscriptRowShellItem,
         toolCallsGroupChromeVariant: 'cards' | 'feed' | 'feed_background',
     ) => estimateTranscriptRowHeightFromContent({
-        platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null,
+        platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null, textLineHeightPx: 24,
         getMessageById: () => null,
         item,
         toolCallsGroupChromeVariant,
@@ -231,7 +231,7 @@ describe('P · a tool row is sized by the chrome it actually paints', () => {
             runPitchPx: number,
             runRowTrailingGapPx: number,
         ) => estimateTranscriptRowHeightFromContent({
-            platformIsWeb: true, runPitchPx, runRowTrailingGapPx, getMessageById: () => null, item, toolCallsGroupChromeVariant: variant,
+            platformIsWeb: true, runPitchPx, runRowTrailingGapPx, textLineHeightPx: 24, getMessageById: () => null, item, toolCallsGroupChromeVariant: variant,
         });
         const headerOnlyFooter = toolUnitItem('tool-group-footer', false);
         const bodyFooter = { ...toolUnitItem('tool-group-footer', false), hasVisibleTools: true } as TranscriptRowShellItem;
@@ -310,7 +310,7 @@ describe('P · a tool row is sized by the chrome it actually paints', () => {
     const messageItem = { kind: 'message', id: 'i1', messageId: 'm1' } as TranscriptRowShellItem;
     const estimateMessageFor = (variant: 'cards' | 'feed' | 'feed_background') => (
         estimateTranscriptRowHeightFromContent({
-        platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null,
+        platformIsWeb: false, runPitchPx: 32, runRowTrailingGapPx: null, textLineHeightPx: 24,
             getMessageById: () => toolMessage,
             item: messageItem,
             toolCallsGroupChromeVariant: variant,

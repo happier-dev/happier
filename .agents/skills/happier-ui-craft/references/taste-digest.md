@@ -26,8 +26,9 @@ Sources: `DESIGN.md`; `happier-ui-craft/SKILL.md`; `design-taste-frontend/SKILL.
 - Use the eight owned roles: `display`, `title`, `heading`, `label`, `reading`, `body`, `meta`, `micro`.
 - Read roles from `packages/plugin-ui/src/presentation/text/typeScale.ts#HAPPIER_TYPE_SCALE`; apply
   them through app `Text`/`TextInput` `variant` + `emphasis` or `Typography.variant(...)`.
-- Inter and its shipped 400/500/600 faces are owned by `apps/ui/sources/constants/Typography.ts`.
-  Never import a taste skill's font stack or invent an in-between weight.
+- Inter and its faces are owned by `apps/ui/sources/constants/Typography.ts` and `bundledFonts.ts`
+  (variable Inter at 450/500/600 on web and desktop, static 400/500/600 on native). Never import a
+  taste skill's font stack or set a weight outside an emphasis.
 - Use mono only for identifiers, paths, code, commands, and shortcuts. Use tabular numerals for
   changing counts, times, quotas, usage, and aligned numeric columns.
 - Keep headings short; use balanced wrapping where the platform supports it. Do not truncate the
