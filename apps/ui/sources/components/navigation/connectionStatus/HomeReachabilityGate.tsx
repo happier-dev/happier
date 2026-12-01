@@ -36,9 +36,12 @@ function subscribeApplied(listener: () => void): () => void {
 }
 
 /** The Home whose health the connection summary reports: the applied one, else the requested one. */
-export function useReportedHomeServerId(): string | null {
-    const requestedServerId = useActiveServerSnapshot().serverId;
-    const appliedServerId = React.useSyncExternalStore(subscribeApplied, getAppliedActiveServerId, getAppliedActiveServerId);
+const subscribeNoHome = () => () => {};
+const readNoHome = () => null;
+export function useReportedHomeServerId(enabled = true): string | null {
+    const requestedServerId = useActiveServerSnapshot(enabled).serverId;
+    const readAppliedServerId = enabled ? getAppliedActiveServerId : readNoHome;
+    const appliedServerId = React.useSyncExternalStore(enabled ? subscribeApplied : subscribeNoHome, readAppliedServerId, readAppliedServerId);
     return appliedServerId || requestedServerId || null;
 }
 
@@ -138,7 +141,7 @@ export function useFailureExplainedByUnreachableHome(homeServerIds: readonly str
     const readUnavailable = React.useCallback(() => enabled && readAppliedHomeSummaryKind() === 'unavailable', [enabled]);
     const subscribeUnavailable = React.useCallback((listener: () => void) => enabled ? subscribeAppliedHomeSummary(listener) : () => {}, [enabled]);
     const unavailable = React.useSyncExternalStore(subscribeUnavailable, readUnavailable, readUnavailable);
-    const reportedServerId = useReportedHomeServerId();
+    const reportedServerId = useReportedHomeServerId(enabled);
     return unavailable
         && reportedServerId !== null
         && homeServerIds.length > 0

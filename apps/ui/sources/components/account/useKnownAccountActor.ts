@@ -21,11 +21,11 @@ export function useKnownAccountActor(
   viewerScope: ServerAccountScope | null;
   actor: TranscriptAccountActor | null;
 }> {
-  const viewerScope = useActiveServerAccountScope(serverId);
-  const profileScope = useActiveServerAccountScope();
+  const id = accountId?.trim() || undefined;
+  const viewerScope = useActiveServerAccountScope(serverId, Boolean(id));
+  const profileScope = useActiveServerAccountScope(undefined, Boolean(id));
   // The scope owner has verified local aliases against the applied canonical Home.
   const qualifiedServerId = viewerScope?.serverId ?? serverId;
-  const id = accountId?.trim() || undefined;
   const profileMatchesHome = areServerAccountScopesEqual(viewerScope, profileScope);
   const knownUser = useUser(id);
   const friend = useFriend(profileMatchesHome && !knownUser ? id : undefined);

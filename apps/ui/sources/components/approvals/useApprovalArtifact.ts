@@ -74,8 +74,8 @@ export function useApprovalArtifact(input: Readonly<{
     /** The detail page names requester/decider Accounts from this Artifact's direct-grant roster. */
     includeAccountActorRoster?: boolean;
 }>) {
-    const requestedServerIdentifier = input.serverId?.trim() || null;
     const hasApproval = input.artifactId !== null;
+    const requestedServerIdentifier = input.serverId?.trim() || null;
     const serverProfilesGeneration = useServerProfilesGeneration(hasApproval);
     // Refresh the mapping on the first demanded render, before the subscription resumes.
     const requestedServerTarget = React.useMemo(() => {
@@ -113,7 +113,7 @@ export function useApprovalArtifact(input: Readonly<{
     }, [requestedServerIdentifier, serverProfilesGeneration, hasApproval]);
     const requestedServerIdentityId = requestedServerTarget?.serverIdentityId ?? null;
     const unresolvedServer = requestedServerTarget?.unresolved === true;
-    const activeScope = useActiveServerAccountScope();
+    const activeScope = useActiveServerAccountScope(undefined, hasApproval);
     // Fetch, retained result and receipt observation share this exact Home.
     // An unresolved explicit link must never fall back to the active Home.
     const serverId = unresolvedServer ? null : requestedServerTarget?.serverId ?? activeScope?.serverId ?? null;
@@ -134,7 +134,7 @@ export function useApprovalArtifact(input: Readonly<{
     // Mounted Action writers have no approval until requested; they need no Home health projection.
     const relevantHomeIds = React.useMemo(() => artifactId && serverId ? [serverId] : [], [artifactId, serverId]);
     const homeUnreachable = useFailureExplainedByUnreachableHome(relevantHomeIds);
-    const local = useArtifact(artifactId ?? '');
+    const local = useArtifact(artifactId);
     // Socket updates can publish the terminal header before this reader has the
     // matching decrypted body. That newer revision must restart the exact-Home
     // fetch; otherwise `fetched` remains the earlier open request forever and

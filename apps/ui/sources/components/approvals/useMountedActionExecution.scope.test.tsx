@@ -4,6 +4,8 @@ import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness,
     installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
+import * as storageSubscriptions from '@/sync/domains/state/storageSubscriptions';
+import * as connectionManager from '@/sync/runtime/orchestration/connectionManager';
 
 const rpc = createProviderSettingsHarness({ machines: [] });
 installProviderSettingsRpcBoundary(rpc);
@@ -85,6 +87,21 @@ it('ignores a language publication while mounted Action controls have no approva
     const before = renders;
     await act(async () => { commitPreferredLanguage(previous === 'en' ? 'fr' : 'en'); });
     expect(renders - before).toBe(0);
+    await controls.unmount();
+});
+
+it('registers no approval Account-scope listeners for idle mounted Action controls', async () => {
+    const store = vi.spyOn(storageSubscriptions, 'subscribeStoragePaths');
+    const appliedHome = vi.spyOn(connectionManager, 'subscribeAppliedActiveServer');
+    onTestFinished(() => { store.mockRestore(); appliedHome.mockRestore(); });
+    const controls = await renderHook(() => [
+        useMountedActionExecution(null),
+        useMountedActionExecution(null),
+        useMountedActionExecution(null),
+    ]);
+    expect(controls.getCurrent().map(control => control.approval.approvalId)).toEqual([null, null, null]);
+    expect(store.mock.calls.filter(([paths]) => paths.some(path => path.length === 1 || path[1] === 'profileScope'))).toHaveLength(0);
+    expect(appliedHome).not.toHaveBeenCalled();
     await controls.unmount();
 });
 

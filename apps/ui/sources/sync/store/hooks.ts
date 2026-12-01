@@ -4078,8 +4078,14 @@ export function useDraftArtifacts(): DecryptedArtifact[] {
   );
 }
 
-export function useArtifact(artifactId: string): DecryptedArtifact | null {
-  return getStorage()(useShallow((state) => state.artifacts[artifactId] ?? null));
+export function useArtifact(artifactId: string | null): DecryptedArtifact | null {
+  const subscribe = React.useCallback((listener: () => void) => artifactId
+    ? getStorage().subscribe(listener, { artifacts: [artifactId] })
+    : () => {}, [artifactId]);
+  const read = React.useCallback(() => artifactId ? getStorage().getState().artifacts[artifactId] ?? null : null, [artifactId]);
+  const readInitial = React.useCallback(() => artifactId
+    ? getStorage().getInitialState().artifacts[artifactId] ?? null : null, [artifactId]);
+  return React.useSyncExternalStore(subscribe, read, readInitial);
 }
 
 /** Exact admitted rows in caller order; unrelated publications never replace the selected input. */
@@ -4171,9 +4177,10 @@ export function useProfile(select?: (profile: StorageState['profile']) => unknow
 }
 
 /** Explicit Home readers follow the applied runtime; unscoped Settings retain their Profile scope. */
-export function useActiveServerAccountScope(serverId?: string | null) {
+export function useActiveServerAccountScope(serverId?: string | null, enabled = true) {
   const live = serverId !== undefined;
   const subscribe = React.useCallback((listener: () => void) => {
+    if (!enabled) return () => {};
     const unsubscribeProfile = getStorage().subscribe(listener, { profileScope: true });
     if (!live) return unsubscribeProfile;
     const unsubscribeApplied = subscribeAppliedActiveServer(listener);
@@ -4183,17 +4190,18 @@ export function useActiveServerAccountScope(serverId?: string | null) {
       unsubscribeApplied();
       unsubscribeAvailability();
     };
-  }, [live]);
+  }, [enabled, live]);
   const selectScope = useShallow(React.useCallback(() => serverId === undefined
     ? getStorage().getState().profileScope ?? null
     : selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), serverId), [serverId]));
-  const read = React.useCallback(() => selectScope(undefined), [selectScope]);
+  const read = React.useCallback(() => enabled ? selectScope(undefined) : null, [enabled, selectScope]);
   const readServerSnapshot = React.useCallback(() => {
+    if (!enabled) return null;
     const initialScope = getStorage().getInitialState().profileScope ?? null;
     return serverId === undefined
       ? initialScope
       : selectActiveServerAccountScopeForServer(initialScope, serverId);
-  }, [serverId]);
+  }, [enabled, serverId]);
   return React.useSyncExternalStore(subscribe, read, readServerSnapshot);
 }
 
@@ -4308,7 +4316,12 @@ export function useFriend(userId: string | undefined) {
 }
 
 export function useUser(userId: string | undefined) {
-  return getStorage()(useShallow((state) => (userId ? state.users[userId] : undefined)));
+  const subscribe = React.useCallback((listener: () => void) => userId
+    ? getStorage().subscribe(listener, { users: [userId] })
+    : () => {}, [userId]);
+  const read = React.useCallback(() => userId ? getStorage().getState().users[userId] : undefined, [userId]);
+  const readInitial = React.useCallback(() => userId ? getStorage().getInitialState().users[userId] : undefined, [userId]);
+  return React.useSyncExternalStore(subscribe, read, readInitial);
 }
 
 export function useRequestedFriends() {
