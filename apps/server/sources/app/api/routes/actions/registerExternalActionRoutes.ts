@@ -59,7 +59,7 @@ import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/i
 import { SessionRequesterHandoffBootstrapRpcRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readCurrentSessionActionRpcSourceBinding } from '@/app/api/socket/sessionScopedBinding';
 import { narrowCredentialAuthority } from '@/app/auth/effectiveCredentialAuthority';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot } from '@/storage/inTx';
 import { readCurrentManagedFiniteWakeCustodyInTx } from '@/app/machines/managed/managedWake';
 import { verifyCurrentExternalActionPrincipal, verifyCurrentExternalActionPrincipalInTx,
     isOriginalAccountExecutionAction, isOriginalAccountHandoffAction, resolveExternalActionExecutionMachineAdmissionInTx,
@@ -123,7 +123,7 @@ async function readInstalledSessionRequestPrincipal(
         try {
             const projection = readExternalActionManagedRecoveryAdmission(actionId, body.envelope);
             sourceCurrent = projection?.actionId === actionId && projection.input.operation === 'release'
-                && await inTx(tx => readManagedCredentialDeliveryAuthorityInTx(tx, { actorAccountId: principal.accountId,
+                && await inReadSnapshot(tx => readManagedCredentialDeliveryAuthorityInTx(tx, { actorAccountId: principal.accountId,
                     machineId: body.machineId, request: projection.input,
                     authentication: { env: process.env, authority: 'account_automation',
                         authenticationEvidence: principal.authentication.evidence },
@@ -342,7 +342,7 @@ async function readAdmittedTerminalSessionRelay(request: FastifyRequest, actionI
         || requester.authentication.kind !== 'account' || requester.authentication.tokenEpoch !== root.authentication.tokenEpoch) return refuseRootRelay('principal');
     const principal = projectExternalActionBoundPrincipal(root, requester, request.authAuthority);
     if (!principal) return refuseRootRelay('principal');
-    const machineAdmission = await inTx(tx => readActiveMachineAdmissionInTx(tx,
+    const machineAdmission = await inReadSnapshot(tx => readActiveMachineAdmissionInTx(tx,
         { actorAccountId: root.accountId, machineId: root.machineId }));
     if (!machineAdmission || machineAdmission.installationId !== root.installationId
         || machineAdmission.custodianAccountId !== root.custodianAccountId) return refuseRootRelay('machine_admission_after_principal');
@@ -599,7 +599,7 @@ async function readManagedGuestContinuation(
         const mode = account ? resolveEffectiveAccountEncryptionModeFromAccountRow(account) : null;
         if (mode?.status !== 'ready' || !isExternalActionRequestVersionAllowedForAccountModeV1({
             accountEncryptionMode: mode.mode, envelopeVersion: body.envelope.v })) return null;
-        const retainedParent = await inTx(async tx => {
+        const retainedParent = await inReadSnapshot(async tx => {
             const retained = await readManagedMachineInTx(tx, { homeId, managedId: body.managedContinuation!.managedId });
             const controller = readManagedController(retained);
             const row = await requireCurrentManagedMachineInTx(tx, { homeId, managedId: retained.id, controller,
@@ -651,7 +651,7 @@ async function readManagedGuestContinuation(
     // provenance. Its guest start continues that identity, not a rewritten turn.
     if (root.sessionActionOrigin && body.envelope.requestId !== root.requestId) return null;
     const continuation = body.managedContinuation;
-    const retainedParent = await inTx(async tx => {
+    const retainedParent = await inReadSnapshot(async tx => {
         const retained = await readManagedMachineInTx(tx, { homeId: root.serverIdentityId,
             managedId: continuation.managedId });
         const controller = readManagedController(retained);
@@ -1068,7 +1068,7 @@ export function registerExternalActionRoutes(
                     sessionSpawnInputKind: body.data.envelope.v === 1 ? 'public_api' : 'canonical_admission',
                     resolveCurrentSessionMachine: app.resolveCurrentSessionMachine });
                 const managedFiniteWake = isExternalActionManagedWakeRootV1(authorization.binding)
-                    ? await inTx(tx => readCurrentManagedFiniteWakeCustodyInTx(tx, { actionOrigin: authorization })) : null;
+                    ? await inReadSnapshot(tx => readCurrentManagedFiniteWakeCustodyInTx(tx, { actionOrigin: authorization })) : null;
                 if (requesterOperationRead || telemetryCollectorCodec && authorization.binding.deploymentTelemetryRead) {
                     if (!requesterOperationRead && (authorization.binding.installationId !== admission.installationId
                         || authorization.binding.custodianAccountId !== admission.custodianAccountId)) {

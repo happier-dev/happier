@@ -26,6 +26,7 @@ import {
   type LightSqliteHarness,
 } from '@/testkit/lightSqliteHarness';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { holdSqliteWriteLock } from '@/testkit/sqliteWriteLock';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 
 // Counting instruments only: each wrapper calls the real owner unchanged.
@@ -183,6 +184,30 @@ const admissions = vi.mocked(
   externalActionAdmission.resolveExternalActionExecutionMachineAdmissionInTx,
 );
 const stillActive = vi.mocked(machineAccess.readActiveMachineAdmissionInTx);
+
+it('relays one currently authorized page while a separate SQLite writer holds the database', async () => {
+  const home = await createTerminalHome();
+  try {
+    const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+    expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+      actorAccountId: home.owner.id, machineId: home.machine.id,
+      principal: { kind: 'account', accountId: viewer.id }, level: 'view',
+    }))).toMatchObject({ kind: 'saved' });
+    const session = await home.open(viewer.id);
+    expect(session.root.binding.terminalSession).toEqual({ terminalId: session.terminalId });
+    const writer = await holdSqliteWriteLock();
+    const request = session.present(1);
+    try {
+      await vi.waitFor(() => expect(home.forwarded.map(page => page.machineAdmission?.role)).toEqual(['use']),
+        { timeout: 3_000 });
+    } finally {
+      await writer.release();
+      await request;
+    }
+  } finally {
+    await home.app.close();
+  }
+});
 
 it('admits a foreign terminal read once and runs one still-active lookup per later page', async () => {
   const home = await createTerminalHome();
