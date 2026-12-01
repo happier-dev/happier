@@ -398,6 +398,16 @@ export function WorkbenchRailList(
   );
   const mode = props.selected?.mode;
   const search = query.trim();
+  const [submittedSearch, setSubmittedSearch] = React.useState('');
+  React.useEffect(() => {
+    if (!search) {
+      setSubmittedSearch('');
+      return;
+    }
+    // Match the existing interactive search cadence, with no reads while typing or while idle.
+    const timer = setTimeout(() => setSubmittedSearch(search), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
   return (
     <NavigationList
       titleControl={props.header}
@@ -432,8 +442,10 @@ export function WorkbenchRailList(
         ) : null}
       </NavigationList.Group>
       {search ? (
-        <RelationSearchResults targetKey={props.targetKey} search={search} translate={translate}
-          selected={props.selected?.relation} onOpen={props.onOpen} mode={mode} />
+        search === submittedSearch
+          ? <RelationSearchResults targetKey={props.targetKey} search={search} translate={translate}
+              selected={props.selected?.relation} onOpen={props.onOpen} mode={mode} />
+          : <LoadingState layout="line" rows={6} rowShape="compact" />
       ) : <>
         {status === 'loading' && schemas.length === 0 ? (
           <LoadingState layout="line" rows={6} rowShape="compact" />

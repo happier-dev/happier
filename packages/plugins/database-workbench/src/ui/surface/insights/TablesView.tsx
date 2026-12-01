@@ -18,7 +18,8 @@ import {
   usePluginTranslation,
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
-import { useDatabaseRelations, useDatabaseInsights } from '../../hooks.js';
+import { useDatabaseRelations, useDatabaseInsights, useDatabaseTableStats } from '../../hooks.js';
+import { CataloguePagination } from '../CataloguePagination.js';
 import { WORKBENCH_DISPLAY_PAGE_ROWS } from '../mount.js';
 import { formatAgo, formatCount, formatPercent, ratio } from './format.js';
 import { InsightsSetup } from './InsightsSetup.js';
@@ -225,7 +226,7 @@ export function InsightsSchemaSelection(props: Readonly<{
   const translate = usePluginTranslation();
   const relations = useDatabaseRelations(props.targetKey);
   const [chosen, setChosen] = React.useState<string | null>(null);
-  const schema = chosen ?? relations.schemas[0]?.name;
+  const schema = relations.schemas.find(item => item.name === chosen)?.name ?? relations.schemas[0]?.name;
   if (relations.status === 'unavailable') {
     return (
       <CatalogueReadFailure error={relations.error} refresh={relations.refresh} />
@@ -246,6 +247,7 @@ export function InsightsSchemaSelection(props: Readonly<{
           onChange={(value) => { if (typeof value === 'string') setChosen(value); }}
         />
       ) : null}
+      <CataloguePagination kind="schemas" previousPage={relations.previousPage} nextPage={relations.nextPage} />
       {schema ? props.children(schema) : null}
     </Stack>
   );
@@ -261,35 +263,13 @@ function SchemaHealth(props: Readonly<{ targetKey: string; schema: string; onOpe
     () => insightsSchemaStatsSelection(props.schema),
     [props.schema],
   );
-  const tables = useDatabaseInsights(props.targetKey, {
-    kind: 'stats.read',
-    group: 'tables',
-    selection,
-  });
+  const tables = useDatabaseTableStats(props.targetKey, props.schema, WORKBENCH_DISPLAY_PAGE_ROWS);
   const indexes = useDatabaseInsights(props.targetKey, {
     kind: 'stats.read',
     group: 'indexes',
     selection,
   });
   const tableObservation = tables.observation;
-  if (tableObservation?.status === 'unavailable')
-    return <InsightsSetup observation={tableObservation} />;
-  if (tables.status === 'unavailable') {
-    return (
-      <ErrorState
-        kind="unavailable"
-        title={translate(
-          'plugins.database.insights.tablesFailed',
-          'Table statistics could not be read',
-        )}
-        details={
-          tables.error instanceof Error ? tables.error.message : undefined
-        }
-        onRetry={tables.refresh}
-        retryLabel={translate('plugins.database.retry', 'Try again')}
-      />
-    );
-  }
   const tableRows =
     tableObservation?.status === 'available' &&
     tableObservation.group === 'tables'
@@ -305,12 +285,17 @@ function SchemaHealth(props: Readonly<{ targetKey: string; schema: string; onOpe
       : NO_ROWS;
   return (
     <Stack gap="xlarge">
-      <TablesCollection
-        rows={tableRows}
-        loading={tables.status === 'loading'}
-        {...(props.onOpenTable ? { onOpenTable: props.onOpenTable } : {})}
-      />
-      <UnusedIndexes rows={indexRows} />
+      {tableObservation?.status === 'unavailable' ? <InsightsSetup observation={tableObservation} />
+        : tables.status === 'unavailable' ? <ErrorState
+          kind="unavailable"
+          title={translate('plugins.database.insights.tablesFailed', 'Table statistics could not be read')}
+          details={tables.error instanceof Error ? tables.error.message : undefined}
+          onRetry={tables.refresh}
+          retryLabel={translate('plugins.database.retry', 'Try again')}
+        /> : <TablesCollection rows={tableRows} loading={tables.status === 'loading'}
+          {...(props.onOpenTable ? { onOpenTable: props.onOpenTable } : {})} />}
+      <CataloguePagination kind="tables" previousPage={tables.previousPage} nextPage={tables.nextPage} />
+      {tableObservation?.status !== 'unavailable' && tables.status !== 'unavailable' ? <UnusedIndexes rows={indexRows} /> : null}
     </Stack>
   );
 }

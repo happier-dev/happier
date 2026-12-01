@@ -1034,6 +1034,50 @@ describe('Database Insights surfaces', () => {
     }
   });
 
+  it('reaches all 150 tables in a schema with one table stats read per new page', async () => {
+    const execute = daemon(statements);
+    const reads: { group: string; offset: number }[] = [];
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'insights-tables-pages', mountNonce: 'insights-tables-pages' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage, subPath: 'insights',
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      surfaceContext: pageContext(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...resourceHandlers(), replacePageLocation: async ({ subPath }) => subPath,
+        executeAction: call => {
+          const request = (call.input as { request?: { group: string; selection: { page?: { rows: number; offset: number } } } })?.request;
+          const window = request?.selection.page;
+          if (call.action !== databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1) || !request || !window) return execute(call);
+          if (request.group !== 'tables' && request.group !== 'indexes') return execute(call);
+          reads.push({ group: request.group, offset: window.offset });
+          const next = window.offset + window.rows;
+          return projectNativeJsonValueForTransport({ ok: true, operation: 'stats.read', observation: {
+            v: 1, observedAtMs: 1, engineId: 'postgresql', scope: { database: 'billing_dev' },
+            intervalBasis: basis, status: 'available', group: request.group, coverage: { status: 'complete' },
+            completeness: request.group === 'tables' && next < 150
+              ? { complete: false, reason: 'page', continuation: { kind: 'stats', offset: next } } : { complete: true },
+            data: request.group === 'tables' ? Array.from({ length: window.rows }, (_, index) => ({
+              relation: { schema: 'public', name: `scale_table_${window.offset + index + 1}` },
+            })) : [],
+          } });
+        },
+      },
+    });
+    try {
+      await page.press(await page.getByRole('tab', { name: 'Tables and indexes' }));
+      expect(await page.getByText('scale_table_1')).toBeTruthy();
+      await page.press(await page.getByRole('button', { name: 'Next tables' }));
+      expect(await page.getByText('scale_table_51')).toBeTruthy();
+      await page.press(await page.getByRole('button', { name: 'Next tables' }));
+      expect(await page.getByText('scale_table_101')).toBeTruthy();
+      await page.press(await page.getByRole('button', { name: 'Previous tables' }));
+      expect(await page.getByText('scale_table_51')).toBeTruthy();
+      expect(reads.filter(read => read.group === 'tables').map(read => read.offset)).toEqual([0, 50, 100]);
+      expect(reads.filter(read => read.group === 'indexes')).toHaveLength(1);
+    } finally { await page.dispose(); }
+  });
+
   it('shows the one diagnosed setup state with the producer’s setting when statement statistics are off', async () => {
     const writeClipboard = vi.fn(async () => undefined);
     const handoff = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => ({

@@ -664,8 +664,7 @@ describe('Database workbench surfaces', () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'I');
         input!.dispatchEvent(new Event('input', { bubbles: true }));
       });
-      await settle(20);
-      expect(reads).toEqual([expect.objectContaining({ search: 'I', page: { rows: 50 } })]);
+      await vi.waitFor(() => expect(reads).toEqual([expect.objectContaining({ search: 'I', page: { rows: 50 } })]));
       expect(reads[0]).not.toHaveProperty('schema');
       expect(await fixture.getByText('sales')).toBeTruthy();
       await fixture.press(await fixture.getByRole('button', { name: 'Next tables' }));
@@ -713,19 +712,21 @@ describe('Database workbench surfaces', () => {
     try {
       await fixture.findByRole('button', { name: 'invoices' });
       const input = document.querySelector<HTMLInputElement>('input[aria-label="Find a table"]')!;
-      const typed: string[] = [];
-      for (const term of ['i', 'in', 'inv']) {
+      const type = async (term: string) => {
         await act(async () => {
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, term);
           input.dispatchEvent(new Event('input', { bubbles: true }));
         });
-        typed.push(term);
-        await vi.waitFor(() => expect(seen).toEqual(typed));
-      }
-      expect([...live]).toEqual(['inv']);
+      };
+      const name = 'scale_table_99';
+      for (let length = 1; length <= name.length; length += 1) await type(name.slice(0, length));
+      await vi.waitFor(() => expect(seen).toEqual([name]));
+      await type('invoices');
+      await vi.waitFor(() => expect(seen).toEqual([name, 'invoices']));
+      expect([...live]).toEqual(['invoices']);
       expect(peak).toBe(1);
       await act(async () => release());
-      expect(await fixture.getByText('inv')).toBeTruthy();
+      expect(await fixture.getByText('invoices')).toBeTruthy();
     } finally { release(); await fixture.dispose(); }
   });
 
@@ -753,8 +754,7 @@ describe('Database workbench surfaces', () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'zzz');
         input!.dispatchEvent(new Event('input', { bubbles: true }));
       });
-      await settle(20);
-      expect(await fixture.getByText('No table matches “zzz”.')).toBeTruthy();
+      await vi.waitFor(async () => expect(await fixture.getByText('No table matches “zzz”.')).toBeTruthy());
     } finally { await fixture.dispose(); }
   });
 
@@ -1094,6 +1094,7 @@ describe('Database workbench surfaces', () => {
   });
 
   it('reads Environment access on demand and carries a registered handler refusal to the access sheet', async () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1280);
     const target = { kind: 'deployment_service', environment: { serverId: 'home', environmentId: 'env', projectSourceId: 'source' },
       deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'postgres', database: 'billing_dev' } as const;
     const connected = { ...descriptor, target, access: { canRead: true, canWrite: true } };
@@ -1203,6 +1204,7 @@ describe('Database workbench surfaces', () => {
       vi.useRealTimers();
       await fixture.dispose();
       await host.dispose();
+      width.mockRestore();
     }
   });
 
@@ -1742,6 +1744,28 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('does not read overview statistics on a phone when only the database rail is visible', async () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(390);
+    const executeAction = vi.fn(daemonAnswers([descriptor]));
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'phone-root-stats', mountNonce: 'phone-root-stats' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction },
+    });
+    try {
+      await fixture.findByRole('button', { name: 'invoices' });
+      expect(executeAction.mock.calls.filter(([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)))
+        .toHaveLength(0);
+    } finally {
+      await fixture.dispose();
+      width.mockRestore();
+    }
+  });
+
   it('restores the saved database and relation on a cold page and keeps the database in the URL', async () => {
     const executeAction = daemonAnswers([descriptor], true);
     const watchResource = vi.fn(connectionResourceHandlers().watchResource);
@@ -1821,6 +1845,7 @@ describe('Database workbench surfaces', () => {
   });
 
   it('opens a cold place from the root it has reached, then follows the host back to it', async () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1280);
     let deliver: (subPath: string) => Promise<void> = async () => undefined;
     let delivering = false;
     const executeAction = daemonAnswers([descriptor]);
@@ -1863,7 +1888,7 @@ describe('Database workbench surfaces', () => {
       await settle(20);
       // The Overview's table directory, which the root shows beside the rail.
       expect(document.body.textContent).toContain('Biggest first.');
-    } finally { await fixture.dispose(); }
+    } finally { await fixture.dispose(); width.mockRestore(); }
   });
 
   it('starts the replacement workbench at the location delivered with its host binding', async () => {

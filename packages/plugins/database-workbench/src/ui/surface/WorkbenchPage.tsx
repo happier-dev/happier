@@ -14,7 +14,7 @@ import {
   usePluginTranslation,
   SurfaceState,
 } from '@happier-dev/plugin-ui';
-import { AutomationsSection } from '@happier-dev/plugin-ui/components';
+import { AutomationsSection, useHappierCollectionLayout } from '@happier-dev/plugin-ui/components';
 import { useHostDatabaseWorkbench } from '@happier-dev/plugin-ui/hostApi';
 import {
   WorkbenchProvider,
@@ -83,13 +83,18 @@ function OverviewPane(props: Readonly<{ targetKey: string; scope: WorkbenchLaunc
 export function WorkbenchMain(props: Readonly<{
   targetKey: string;
   scope: WorkbenchLaunchInput['scope'];
+  root?: boolean;
   /** The page's own Overview offers Forget database; a rail's details never do. */
   onForgot?: () => void;
 }>) {
   const location = useWorkbenchLocation();
+  const layout = useHappierCollectionLayout();
   const [reviewing, setReviewing] = React.useState(false);
   const closeReview = React.useCallback(() => setReviewing(false), []);
   const openReview = React.useCallback(() => setReviewing(true), []);
+  // The root on a phone presents only the rail. The explicit Overview route and
+  // the wide split still own the Size tile and its stats read.
+  if (props.root && layout?.mode !== 'split') return null;
   const relation = location.relation;
   if (location.mode === 'console')
     return <DatabaseConsole targetKey={props.targetKey} scope={props.scope} />;
@@ -284,7 +289,7 @@ function WorkbenchLayout(props: Readonly<{ targetKey: string; scope: WorkbenchLa
       // A phone opens on the rail (lab tablesp) and pushes the page it picks; the host's Back returns to the rail.
       stackedPane={props.root ? 'list' : 'detail'}
       list={(layout) => <WorkbenchRail targetKey={props.targetKey} pushes={layout?.mode === 'stacked'} />}
-      detail={<WorkbenchMain targetKey={props.targetKey} scope={props.scope} onForgot={forget} />}
+      detail={<WorkbenchMain targetKey={props.targetKey} scope={props.scope} root={props.root} onForgot={forget} />}
     />
   );
 }

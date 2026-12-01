@@ -51,7 +51,7 @@ export function useWorkbenchInstance(): WorkbenchInstance {
     return instance;
 }
 /** Page intent stays local; acquisition and revisits use the instance's existing resources. */
-function useCatalogueCursor<T>(identity: object, firstAfter?: T) {
+function usePageCursor<T>(identity: object, firstAfter?: T) {
     const initial = useMemo(() => ({ identity, cursors: [firstAfter] }), [identity, firstAfter]);
     const [held, setHeld] = useState(initial);
     const history = held.identity === identity ? held : initial;
@@ -79,7 +79,7 @@ export function useDatabaseTargets(scope: DatabaseTargetsListInputV1['scope']) {
 }
 export function useDatabaseRelations(targetKey: string, after?: string) {
     const instance = useWorkbenchInstance();
-    const cursor = useCatalogueCursor(instance.relations(targetKey, after), after);
+    const cursor = usePageCursor(instance.relations(targetKey, after), after);
     const resource = instance.relations(targetKey, cursor.after);
     const snapshot = useResource(resource);
     return useMemo(() => {
@@ -96,20 +96,20 @@ export function useDatabaseRelations(targetKey: string, after?: string) {
 type RelationCursor = NonNullable<DatabaseRelationsListInputV1['page']['after']>;
 export function useDatabaseSchemaRelations(targetKey: string, schema: string, after?: RelationCursor) {
     const instance = useWorkbenchInstance();
-    const cursor = useCatalogueCursor(instance.schemaRelations(targetKey, schema, after), after);
+    const cursor = usePageCursor(instance.schemaRelations(targetKey, schema, after), after);
     return useRelationCataloguePage(instance.schemaRelations(targetKey, schema, cursor.after), cursor);
 }
 export function useDatabaseRelationSearch(targetKey: string, search: string) {
     const instance = useWorkbenchInstance();
     const identity = useMemo(() => ({ targetKey, search }), [targetKey, search]);
-    const cursor = useCatalogueCursor<RelationCursor>(identity);
+    const cursor = usePageCursor<RelationCursor>(identity);
     const resource = useMemo(() => instance.searchRelations(targetKey, search, cursor.after), [instance, targetKey, search, cursor.after]);
     useEffect(() => resource.cancel, [resource]);
     return useRelationCataloguePage(resource, cursor);
 }
 function useRelationCataloguePage(
     resource: ReturnType<WorkbenchInstance['schemaRelations']>,
-    cursor: ReturnType<typeof useCatalogueCursor<RelationCursor>>,
+    cursor: ReturnType<typeof usePageCursor<RelationCursor>>,
 ) {
     const snapshot = useResource(resource);
     return useMemo(() => {
@@ -330,6 +330,20 @@ export function useDatabaseInsights(targetKey: string, request: Exclude<Database
             }
             resource.invalidate();
         } }), [snapshot, resource, instance, targetKey, request.group]);
+}
+
+export function useDatabaseTableStats(targetKey: string, schema: string, rows: number) {
+    const identity = useMemo(() => ({ targetKey, schema, rows }), [targetKey, schema, rows]);
+    const cursor = usePageCursor(identity, 0);
+    const tableStats = useDatabaseInsights(targetKey, {
+        kind: 'stats.read', group: 'tables', selection: { schema, page: { rows, offset: cursor.after ?? 0 } },
+    });
+    const observation = tableStats.observation;
+    const continuation = observation?.status === 'available' && !observation.completeness.complete
+        ? observation.completeness.continuation : undefined;
+    const offset = continuation?.kind === 'stats' ? continuation.offset : undefined;
+    return { ...tableStats, previousPage: cursor.previousPage,
+        nextPage: offset === undefined ? undefined : () => cursor.next(offset) };
 }
 
 /**
