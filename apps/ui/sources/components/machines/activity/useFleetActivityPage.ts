@@ -7,6 +7,7 @@ import type {
 import { readDeploymentActivityPage } from '@/components/projects/deployments/deploymentActivityRead';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { DeploymentActivityQueryV1 } from '@happier-dev/protocol/deployments/deploymentActivityPageV1';
+import { useMachinePresenceMembership } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 
 /** One screen of history; the page asks for the next one only when the person does. */
 const ACTIVITY_PAGE_SIZE = 30;
@@ -59,6 +60,8 @@ export function useFleetActivityPage(
   const [generation, setGeneration] = React.useState(0);
   const pageAbort = React.useRef<AbortController | null>(null);
   const machineKey = machineIds.join('\n');
+  const membership = useMachinePresenceMembership(lifetime?.scope.serverId ?? null, lifetime);
+  const onlineMachineKey = membership.onlineMachineIds.join('\n');
   const filterMachineId = filter.machineId;
   const { actorAccountId, kind, requestedAtFromMs, requestedAtToMs } = filter;
   const filterQuery = React.useMemo(() => ({
@@ -105,7 +108,7 @@ export function useFleetActivityPage(
         }));
       });
     return () => controller.abort();
-  }, [filterQuery, generation, lifetime, machineKey, presented]);
+  }, [filterQuery, generation, lifetime, machineKey, onlineMachineKey, presented]);
 
   const loadMore = React.useCallback(() => {
     if (!lifetime || !state.nextCursor || state.loadingMore) return;

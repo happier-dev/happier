@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
@@ -17,6 +17,9 @@ import {
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { FleetActivityFilter } from './useFleetActivityPage';
 
+// The daemon RPC transport is the system boundary; the Activity reader and presence owners stay real.
+const machineRpc = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: machineRpc }));
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { useFleetActivityPage } = await import('./useFleetActivityPage');
@@ -185,4 +188,51 @@ it('narrows Activity to the chosen Machine through the read, never by filtering 
   await settle(hook);
   expect(Object.fromEntries(historyQuery)).toMatchObject({ actorAccountId: 'another-account',
     requestedAtFromMs: '0', requestedAtToMs: '1000' });
+});
+
+it('opens Activity with one daemon read for one online Machine among ten, then loads a returning Machine', async () => {
+  const serverId = await homes.addHome({ name: 'Activity presence', serverUrl: 'https://activity-presence.test',
+    accountId: 'account-owner', accountEncryptionMode: 'plain' });
+  const scope = { serverId, accountId: 'account-owner' };
+  const lifetime: ServerAccountScopeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+  const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+  const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+  const { act } = await import('react-test-renderer');
+  const { ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions/operations/v1');
+  const machines = Array.from({ length: 10 }, (_, index) => createMachineFixture({
+    id: `machine-${index}`, active: index === 0, activeAt: index === 0 ? Date.now() : 1,
+  }));
+  await publishMachineInventoryForTest(scope, machines);
+  homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: [], nextCursor: null } });
+  machineRpc.mockReset();
+  machineRpc.mockImplementation(async ({ machineId, method }: { machineId: string; method: string }) => {
+    expect(method).toBe(ACTION_OPERATION_RPC_METHODS_V2.list);
+    return { items: [{ version: 1, operationId: `operation-${machineId}`, revision: 1, actionId: 'machines.reboot',
+      state: 'succeeded', scope: { accountId: scope.accountId, machineId }, title: 'Reboot', createdAt: 1,
+      startedAt: 1, settledAt: 2, cancellation: 'unsupported' }], nextCursor: null };
+  });
+  const hook = await renderHook((presented: boolean) => useFleetActivityPage(lifetime, machines.map(row => row.id), presented),
+    { initialProps: false });
+  await flushHookEffects();
+  expect(machineRpc).toHaveBeenCalledTimes(0);
+  await hook.rerender(true);
+  await vi.waitFor(() => expect(machineRpc.mock.calls.length).toBeGreaterThan(0));
+  expect(machineRpc.mock.calls.map(([input]) => input.machineId)).toEqual(['machine-0']);
+  await vi.waitFor(() => expect(hook.getCurrent().state.status).toBe('ready'));
+  expect(hook.getCurrent().state.items).toMatchObject([{ kind: 'operation', operation: { operationId: 'operation-machine-0' } }]);
+  expect(hook.getCurrent().state.coverage).toBe('partial');
+  expect(hook.getCurrent().state.unavailableSources).toHaveLength(9);
+
+  machineRpc.mockClear();
+  await act(async () => publishMachineInventoryForTest(scope, machines.map((machine, index) => index === 1
+    ? { ...machine, active: true, activeAt: Date.now() } : machine)));
+  await vi.waitFor(() => expect(hook.getCurrent().state.items).toHaveLength(2));
+  expect(machineRpc.mock.calls.map(([input]) => input.machineId).sort()).toEqual(['machine-0', 'machine-1']);
+  expect(hook.getCurrent().state.unavailableSources).toHaveLength(8);
+
+  machineRpc.mockClear();
+  await hook.rerender(false);
+  await flushHookEffects();
+  expect(machineRpc).toHaveBeenCalledTimes(0);
+  expect(hook.getCurrent().state.items).toHaveLength(2);
 });

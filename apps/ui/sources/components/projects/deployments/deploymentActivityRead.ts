@@ -4,6 +4,9 @@ import type { DeploymentActivityQueryV1 } from '@happier-dev/protocol/deployment
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { listActionOperations } from '@/sync/ops/actionOperations';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
+import { storage } from '@/sync/domains/state/storageStore';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { createDeploymentReadTransport } from './deploymentReadTransport';
 
 /** One finite history read for Services, Project and Machine; presentation owns its existing push demand.
@@ -34,6 +37,12 @@ export async function readDeploymentActivityPage(lifetime: ServerAccountScopeLif
                     { cursor, ...filters }, readOptions)));
             },
             async listOperations(machineId, cursor, filters) {
+                const machine = resolveServerScopedMachine(storage.getState(), lifetime.scope.serverId, machineId);
+                // Operations live on the daemon. Keep unavailable history explicit without
+                // sending a request that the known-offline Machine cannot answer.
+                if (machine && resolveMachineReachability(lifetime.scope, machine) === 'unreachable') {
+                    throw Object.assign(new Error('machine_rpc_unavailable'), { code: 'machine_rpc_unavailable' });
+                }
                 return listActionOperations({ ...lifetime.scope, machineId, request: { cursor, ...filters },
                     requireCurrentDomainFacts: true, signal: controller.signal });
             },
