@@ -10070,7 +10070,7 @@ class Sync {
             }
             throw error;
         }));
-        if (ids.size > 0) refreshes.push(this.refreshArtifactsByIds([...ids]).catch(error => {
+        if (ids.size > 0) refreshes.push(this.refreshArtifactsByIds([...ids], { includeApprovalBodies: true }).catch(error => {
             if (this.serverScopeGeneration === generation) this.selectArtifactRefresh([...ids]);
             throw error;
         }));
@@ -10182,12 +10182,16 @@ class Sync {
     }
 
     /** Exact header demand and Account-change repair share the same batch/decode/publication owner. */
-    public refreshArtifactsByIds(artifactIds: readonly string[], options?: Readonly<{ signal?: AbortSignal }>): Promise<void> {
+    public refreshArtifactsByIds(artifactIds: readonly string[], options?: Readonly<{
+        signal?: AbortSignal;
+        includeApprovalBodies?: boolean;
+    }>): Promise<void> {
         const exactIds = Array.from(new Set(artifactIds.map(id => id.trim()).filter(Boolean))).sort();
         if (exactIds.length === 0) return Promise.resolve();
         return this.withArtifactReadAuthority(options?.signal, params => fetchAndApplyArtifactChanges({
             ...params,
             artifactIds: exactIds,
+            includeApprovalBodies: options?.includeApprovalBodies,
             getCurrentArtifacts: () => storage.getState().artifacts,
             applyArtifacts: storage.getState().applyArtifacts,
             deleteArtifact: storage.getState().deleteArtifact,
@@ -14259,7 +14263,7 @@ class Sync {
                                 }
                                 await invalidateMachinePoolProjection(plannedServerId, { forceFeatures: true });
                             },
-                            artifacts: artifactIds => this.refreshArtifactsByIds(artifactIds),
+                            artifacts: artifactIds => this.refreshArtifactsByIds(artifactIds, { includeApprovalBodies: true }),
                             friends: () => invalidateForResume(this.friendsSync),
                             feed: () => invalidateForResume(this.feedSync),
                             automations: async options => {

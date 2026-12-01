@@ -54,6 +54,26 @@ function createHarness() {
 }
 
 describe('Artifact body hydration publications', () => {
+    it('reads only headers for exact Artifact title demand, including approval rows', async () => {
+        const { store, artifacts, params } = createHarness();
+        const artifact = artifacts[0]!;
+        const requests: unknown[] = [];
+        const request = async (_path: string, init?: RequestInit) => {
+            const input = ArtifactReadBatchHttpInputV1Schema.parse(JSON.parse(String(init?.body)));
+            requests.push(input);
+            return createArtifactReadBatchHttpResponse(input, artifactId => ({
+                artifactId, ok: true, artifact, recipientCensus: null,
+            }));
+        };
+
+        await fetchAndApplyArtifactChanges({ ...params, request, artifactIds: [artifact.id],
+            deleteArtifact: store.getState().deleteArtifact });
+
+        expect(requests).toEqual([{ artifactIds: [artifact.id], projection: 'headers' }]);
+        expect(store.getState().artifacts[artifact.id]?.title).toBe('Receipt 0');
+        expect(store.getState().artifacts[artifact.id]?.body).toBeUndefined();
+    });
+
     it('applies and deletes exact Account-change rows through one batched read', async () => {
         const { store, artifacts, params } = createHarness();
         const prior = await decryptArtifactWithBody({ artifact: artifacts[1]!, encryption: null, artifactDataKeys: new Map() });
@@ -72,7 +92,7 @@ describe('Artifact body hydration publications', () => {
             ] });
         });
 
-        await fetchAndApplyArtifactChanges({ ...params, request,
+        await fetchAndApplyArtifactChanges({ includeApprovalBodies: true, ...params, request,
             artifactIds: [artifacts[0]!.id, artifacts[1]!.id],
             deleteArtifact: store.getState().deleteArtifact });
 
@@ -112,7 +132,7 @@ describe('Artifact body hydration publications', () => {
                 : Response.json({ items: [{ artifactId: changed.id, ok: true, artifact: changed, recipientCensus: null }] });
         });
 
-        await fetchAndApplyArtifactChanges({ ...params, request, artifactIds: [changed.id],
+        await fetchAndApplyArtifactChanges({ includeApprovalBodies: true, ...params, request, artifactIds: [changed.id],
             getCurrentArtifacts: () => store.getState().artifacts, deleteArtifact: store.getState().deleteArtifact });
 
         expect(requests).toEqual([{ artifactIds: [changed.id], projection: 'headers' }, { artifactIds: [changed.id] }]);
@@ -161,7 +181,7 @@ describe('Artifact body hydration publications', () => {
                 : { artifactId, ok: true, artifact: current.get(artifactId)!, recipientCensus: null });
         });
         try {
-            await fetchAndApplyArtifactChanges({ credentials: { token: 'terminal-projection-fixture' },
+            await fetchAndApplyArtifactChanges({ includeApprovalBodies: true, credentials: { token: 'terminal-projection-fixture' },
                 artifactIds: Object.values(ids), request, encryption: null, artifactDataKeys: new Map(),
                 getCurrentArtifacts: () => store.getState().artifacts, applyArtifacts: store.getState().applyArtifacts,
                 deleteArtifact: store.getState().deleteArtifact });
@@ -213,7 +233,7 @@ describe('Artifact body hydration publications', () => {
             ] });
         });
 
-        await fetchAndApplyArtifactChanges({ ...params, request,
+        await fetchAndApplyArtifactChanges({ includeApprovalBodies: true, ...params, request,
             artifactIds: [artifacts[0]!.id, artifacts[1]!.id],
             getCurrentArtifacts: () => store.getState().artifacts,
             deleteArtifact: store.getState().deleteArtifact });

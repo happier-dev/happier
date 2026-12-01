@@ -1100,6 +1100,7 @@ export async function fetchAndApplyArtifactBodies(params: Readonly<{
     credentials: AuthCredentials;
     serverId?: string;
     artifactIds: readonly string[];
+    includeApprovalBodies?: boolean;
     request?: ArtifactApiOptions['request'];
     readTransport?: ArtifactApiOptions['readTransport'];
     signal?: AbortSignal;
@@ -1120,7 +1121,7 @@ export async function fetchAndApplyArtifactBodies(params: Readonly<{
     return details.map(detail => detail.status === 'rejected' ? detail : { status: 'fulfilled', value: undefined });
 }
 
-/** Materialize one durable Account-change page without rereading the Account inventory. */
+/** Read exact headers and materialize approval receipts when the change consumer needs them. */
 export async function fetchAndApplyArtifactChanges(params: Readonly<{
     credentials: AuthCredentials;
     serverId?: string;
@@ -1158,10 +1159,10 @@ export async function fetchAndApplyArtifactChanges(params: Readonly<{
     });
     if (!shouldContinue()) return;
     const openedById = new Map(opened.flatMap(artifact => artifact ? [[artifact.id, artifact] as const] : []));
-    const approvalIds = opened.flatMap(artifact => {
+    const approvalIds = params.includeApprovalBodies ? opened.flatMap(artifact => {
         const kind = artifact?.rawHeader?.kind ?? artifact?.header?.kind;
         return artifact?.isDecrypted && typeof kind === 'string' && isApprovalArtifactKindV1(kind) ? [artifact.id] : [];
-    });
+    }) : [];
     const missingAfterHeader = new Set<string>();
     if (approvalIds.length > 0) {
         try {
