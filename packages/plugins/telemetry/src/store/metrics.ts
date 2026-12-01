@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { DaemonDatabaseTransaction, DaemonDatabaseMigration, DaemonDatabaseRow, DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits } from '@happier-dev/plugin-sdk/storage';
 import type { NormalizedMetricPoint } from '../otlp/types.js';
+import { captureUpsert, writeCaptureRows } from './writeRows.js';
 
 /** Same emitter stream, independent of its samples and aggregation start/reset. */
 export function metricSeriesKey(point: NormalizedMetricPoint): string {
@@ -25,39 +26,69 @@ export const metricRetention = [
 ] as const;
 export type MetricPointsInput = Readonly<{worktree:string;since:number;until:number;name?:string | readonly string[];serviceName?:string;serviceVersion?:string}>;
 
-/** Bucket rows preserve full histograms within the host's per-statement bounds, without a detail preview. */
-export async function writeMetricPoint(tx: DaemonDatabaseTransaction, worktree: string, point: NormalizedMetricPoint): Promise<boolean> {
- const series = metricSeriesKey(point);
- const id = metricPointId(series, point);
- const at = Number(BigInt(point.timeUnixNano)) / 1_000_000;
- const body = point.metricType === 'histogram' ? JSON.stringify({...point,bucketCounts:undefined,explicitBounds:undefined}) : JSON.stringify(point);
- const result = await tx.execute('INSERT INTO metricPoints(worktree,id,at,series,name,serviceName,serviceVersion,body) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(worktree,id) DO UPDATE SET body=excluded.body WHERE body IS NOT excluded.body',
-  [worktree,id,at,series,point.name,point.serviceName??null,point.serviceVersion??null,body]);
- let changed = result.changes > 0;
- if (point.metricType === 'histogram') {
-  const statement = 'INSERT INTO metricBuckets(worktree,pointId,at,ordinal,bucketCount,bound) SELECT ?,?,?,json_extract(value,\'$[0]\'),json_extract(value,\'$[1]\'),json_extract(value,\'$[2]\') FROM json_each(?) WHERE true ON CONFLICT(worktree,pointId,ordinal) DO UPDATE SET bucketCount=excluded.bucketCount,bound=excluded.bound WHERE bucketCount IS NOT excluded.bucketCount OR bound IS NOT excluded.bound';
-  const inputBytes = limits.maximumInputBytes - Buffer.byteLength(statement) - Buffer.byteLength(worktree) - Buffer.byteLength(id) - 8;
-  let rows: string[] = [], bytes = 2;
-  async function flush() {
-   if (!rows.length) return;
-   const bucket = await tx.execute(statement, [worktree,id,at,`[${rows.join(',')}]`]);
-   changed ||= bucket.changes > 0;
-   rows = []; bytes = 2;
+const pointFields = ['id','worktree','at','series','name','serviceName','serviceVersion','body'];
+const freshPoint = captureUpsert('metricPoints', pointFields, 'ON CONFLICT(worktree,id) DO NOTHING');
+const correctedPoint = captureUpsert('metricPoints', pointFields,
+ 'ON CONFLICT(worktree,id) DO UPDATE SET body=excluded.body WHERE body IS NOT excluded.body');
+const metricBucket = captureUpsert('metricBuckets', ['worktree','pointId','at','ordinal','bucketCount','bound'],
+ 'ON CONFLICT(worktree,pointId,ordinal) DO UPDATE SET bucketCount=excluded.bucketCount,bound=excluded.bound WHERE bucketCount IS NOT excluded.bucketCount OR bound IS NOT excluded.bound');
+const deleteExtraBuckets = `DELETE FROM metricBuckets WHERE rowid IN(
+ SELECT bucket.rowid FROM json_each(?) AS correction JOIN metricBuckets AS bucket
+ ON bucket.worktree = ? AND bucket.pointId = json_extract(correction.value,'$[0]')
+ AND bucket.ordinal >= json_extract(correction.value,'$[1]') LIMIT ?)`;
+
+/** Batch writes by the same host envelopes as capture summaries and details. */
+export async function writeMetricPoints(tx: DaemonDatabaseTransaction, worktree: string, points: readonly NormalizedMetricPoint[]): Promise<boolean> {
+ const batch = new Map<string, { point: NormalizedMetricPoint; row: readonly DaemonDatabaseValue[] }>();
+ let changed = false;
+ async function flush() {
+  const inserted = new Set<string>();
+  await writeCaptureRows(tx, freshPoint, Array.from(batch.values(), entry => entry.row), inserted);
+  changed ||= inserted.size > 0;
+  const conflicts = [...batch].filter(([id]) => !inserted.has(id));
+  if (conflicts.length) {
+   const updated = await writeCaptureRows(tx, correctedPoint, conflicts.map(([, entry]) => entry.row));
+   changed ||= updated > 0;
+   const corrections = conflicts.flatMap(([id, { point }]) => point.metricType === 'histogram'
+    ? [JSON.stringify([id, point.bucketCounts.length])] : []);
+   if (corrections.length) {
+    // All IDs are fixed-width SHA-256. Bound both the JSON binds and
+    // the number of bucket rows affected when replacing a histogram.
+    const encodedRowBytes = corrections.reduce((size, row) => Math.max(size, Buffer.byteLength(row) + 1), 0);
+    const availableBytes = limits.maximumInputBytes - Buffer.byteLength(deleteExtraBuckets) - Buffer.byteLength(worktree) - 10;
+    const correctionsPerStatement = Math.max(1, Math.floor(availableBytes / encodedRowBytes));
+    for (let offset = 0; offset < corrections.length; offset += correctionsPerStatement) {
+     const identities = `[${corrections.slice(offset, offset + correctionsPerStatement).join(',')}]`;
+     let removed: number;
+     do {
+      ({ changes: removed } = await tx.execute(deleteExtraBuckets, [identities, worktree, limits.maximumAffectedRows]));
+      changed ||= removed > 0;
+     } while (removed === limits.maximumAffectedRows);
+    }
+   }
   }
-  for (let ordinal=0;ordinal<point.bucketCounts.length;ordinal++) {
-   const row = JSON.stringify([ordinal,point.bucketCounts[ordinal]!,point.explicitBounds[ordinal]??null]);
-   const rowBytes = Buffer.byteLength(row);
-   if (rows.length && (rows.length === limits.maximumAffectedRows || bytes + 1 + rowBytes > inputBytes)) await flush();
-   bytes += (rows.length ? 1 : 0) + rowBytes;
-   rows.push(row);
+  function* buckets() {
+   for (const [id, { point, row }] of batch) {
+    if (point.metricType !== 'histogram') continue;
+    for (let ordinal = 0; ordinal < point.bucketCounts.length; ordinal++) {
+     yield [worktree,id,row[2]!,ordinal,point.bucketCounts[ordinal]!,point.explicitBounds[ordinal] ?? null];
+    }
+   }
   }
-  await flush();
-  let removed: number;
-  do {
-   const result = await tx.execute('DELETE FROM metricBuckets WHERE rowid IN(SELECT rowid FROM metricBuckets WHERE worktree=? AND pointId=? AND ordinal>=? LIMIT ?)', [worktree,id,point.bucketCounts.length,limits.maximumAffectedRows]);
-   removed = result.changes; changed ||= removed > 0;
-  } while (removed === limits.maximumAffectedRows);
+  const bucketChanges = await writeCaptureRows(tx, metricBucket, buckets());
+  changed ||= bucketChanges > 0;
+  batch.clear();
  }
+ for (const point of points) {
+  const series = metricSeriesKey(point);
+  const id = metricPointId(series, point);
+  const at = Number(BigInt(point.timeUnixNano)) / 1_000_000;
+  const body = point.metricType === 'histogram' ? JSON.stringify({...point,bucketCounts:undefined,explicitBounds:undefined}) : JSON.stringify(point);
+  // Preserve ordered corrections (including an exporter repeating a point inside one request).
+  if (batch.has(id)) await flush();
+  batch.set(id, { point, row: [id,worktree,at,series,point.name,point.serviceName ?? null,point.serviceVersion ?? null,body] });
+ }
+ if (batch.size) await flush();
  return changed;
 }
 

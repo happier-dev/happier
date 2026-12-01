@@ -79,6 +79,7 @@ function failure(spanId: string, version: string, atMs: number) {
 async function fixture(
   share?: (row: { rowId: string; revision: number }) => Promise<void>,
   triage?: PluginInvocationContext,
+  beforePut?: () => Promise<void>,
 ) {
   const sqlite = createCaptureSqliteFixture();
   for (const migration of captureMigrations) await migration.up(sqlite.db);
@@ -94,10 +95,18 @@ async function fixture(
   });
   let refuse: string | null = null;
   let issueReads = 0;
+  let issueWrites = 0;
+  let identityReads = 0;
   const issueQueries: Parameters<ExceptionIssueCollection['query']>[0][] = [];
   const issues = new Proxy(account.collection, {
     get(target, key, receiver) {
       const value = Reflect.get(target, key, receiver);
+      if (key === 'identityTag' && typeof value === 'function') {
+        return (...args: Parameters<ExceptionIssueCollection['identityTag']>) => {
+          identityReads++;
+          return target.identityTag(...args);
+        };
+      }
       if (key === 'get' && typeof value === 'function') {
         return (...args: unknown[]) => {
           issueReads++;
@@ -111,15 +120,12 @@ async function fixture(
         };
       }
       if (key !== 'put' || typeof value !== 'function') return value;
-      return (...args: unknown[]) =>
-        refuse
-          ? Promise.reject(
-              new PluginError({
-                code: refuse,
-                message: 'Account storage unavailable',
-              }),
-            )
-          : (value as (...a: unknown[]) => unknown).apply(target, args);
+      return async (...args: Parameters<ExceptionIssueCollection['put']>) => {
+        issueWrites++;
+        await beforePut?.();
+        if (refuse) throw new PluginError({ code: refuse, message: 'Account storage unavailable' });
+        return target.put(...args);
+      };
     },
   }) as unknown as ExceptionIssueCollection;
   const published: ExceptionIssueTransition[] = [];
@@ -155,7 +161,7 @@ async function fixture(
       pending.push(writer.observe(environment, fingerprints).catch(() => {}));
     },
   });
-  async function post(body: unknown, signal: 'traces' | 'logs' = 'traces') {
+  async function exportBody(body: unknown, signal: 'traces' | 'logs' = 'traces') {
     const response = await fetch(`${receiver.endpoint}/v1/${signal}`, {
       method: 'POST',
       headers: {
@@ -165,7 +171,13 @@ async function fixture(
       body: JSON.stringify(body),
     });
     expect(response.status).toBe(200);
+  }
+  async function waitForPublication() {
     await Promise.all(pending.splice(0));
+  }
+  async function post(body: unknown, signal: 'traces' | 'logs' = 'traces') {
+    await exportBody(body, signal);
+    await waitForPublication();
   }
   const rows = async () =>
     (
@@ -181,6 +193,10 @@ async function fixture(
     writer,
     published,
     post,
+    exportBody,
+    waitForPublication,
+    issueWrites: () => issueWrites,
+    identityReads: () => identityReads,
     rows,
     account,
     issueReads: () => issueReads,
@@ -197,6 +213,32 @@ async function fixture(
 }
 
 describe('native exception issue writer on the collector', () => {
+  it('coalesces a queued burst of one issue and only resolves its identity once', async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const f = await fixture(undefined, undefined, async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    try {
+      await f.exportBody(failure('00000000000000d0', 'build-1', clock));
+      await entered.promise;
+      for (let offset = 1; offset <= 8; offset++) {
+        await f.exportBody(failure((208 + offset).toString(16).padStart(16, '0'), 'build-1', clock + offset));
+      }
+      release.resolve();
+      await f.waitForPublication();
+      expect(await f.rows()).toMatchObject([{ value: { count: 9, lastSeenAtMs: clock + 8 } }]);
+      expect(f.issueWrites()).toBe(2);
+      expect(f.identityReads()).toBe(1);
+      expect(f.published.map(({ phase }) => phase)).toEqual(['open']);
+    } finally {
+      release.resolve();
+      await f.waitForPublication();
+      await f.close();
+    }
+  });
+
   it('drops the row projection when the collector loses the Environment assignment', async () => {
     const f = await fixture();
     try {
@@ -352,12 +394,14 @@ describe('native exception issue writer on the collector', () => {
       expect((await f.rows())[0]!.revision).toBe(seenAgain!.revision);
 
       clock += 1_000;
+      const readsBeforeResolve = f.issueReads();
       const resolved = await f.writer.transition({
         environment,
         rowId: created!.rowId,
         action: 'resolve',
         version: 'build-2',
       });
+      expect(f.issueReads() - readsBeforeResolve).toBe(0);
       expect(resolved).toMatchObject({
         kind: 'applied',
         row: {

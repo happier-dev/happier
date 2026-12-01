@@ -29,6 +29,27 @@ export function analyzeCaptureQueryRepetitions(summaries: readonly CaptureSummar
     return analyzeRequestQueries(spans, queries);
 }
 
+function analyzeWorktreeQueryRepetitions(spans: readonly RequestSpanEvidence[], queries: readonly DatabaseExecutionEvidence[],
+    keys: ReadonlyMap<string, string>) {
+    const byMember = new Map<string, DatabaseExecutionEvidence[]>();
+    for (const query of queries) {
+        const key = keys.get(query.observationId);
+        if (key === undefined) continue;
+        const member = byMember.get(key);
+        if (member) member.push(query);
+        else byMember.set(key, [query]);
+    }
+    return [...byMember].flatMap(([key, member]) => {
+        const databaseTarget = DatabaseWorktreeTargetV1Schema.parse(JSON.parse(key));
+        return analyzeRequestQueries(spans, member).map(repetition => ({ ...repetition, databaseTarget }));
+    });
+}
+
+export function analyzeCaptureWorktreeRepetitions(summaries: readonly CaptureSummary[], keys: ReadonlyMap<string, string>) {
+    const { spans, queries } = evidence(summaries);
+    return analyzeWorktreeQueryRepetitions(spans, queries, keys);
+}
+
 export function createCaptureReader(store: ReturnType<typeof createCaptureStore>) {
     async function pages(input: Omit<CaptureListInput, 'limit' | 'before'>, pageSize: number): Promise<CaptureSummary[]> {
         const result: CaptureSummary[] = [];
@@ -40,24 +61,6 @@ export function createCaptureReader(store: ReturnType<typeof createCaptureStore>
             if (!last || page.length < pageSize) return result;
             before = { at: last.at, id: last.id };
         }
-    }
-    async function worktreeQueryRepetitions(worktree: string, traceId: string, spans: readonly RequestSpanEvidence[],
-        queries: readonly DatabaseExecutionEvidence[]) {
-        if (!queries.some(query => query.source === 'wire')) return [];
-        const keys = await store.traceWorktreeMemberKeys(worktree, traceId);
-        const byMember = new Map<string, DatabaseExecutionEvidence[]>();
-        for (const query of queries) {
-            const key = keys.get(query.observationId);
-            if (key === undefined) continue;
-            const member = byMember.get(key);
-            if (member) member.push(query);
-            else byMember.set(key, [query]);
-        }
-        if (byMember.size === 0) return [];
-        return [...byMember].flatMap(([key, member]) => {
-            const databaseTarget = DatabaseWorktreeTargetV1Schema.parse(JSON.parse(key));
-            return analyzeRequestQueries(spans, member).map(repetition => ({ ...repetition, databaseTarget }));
-        });
     }
     return {
         requests(input: Omit<CaptureListInput, 'kind' | 'spanKind'>): Promise<readonly CaptureSummary[]> {
@@ -88,7 +91,10 @@ export function createCaptureReader(store: ReturnType<typeof createCaptureStore>
                 spanObservationId: log.spanId ? spanObservations.get(log.spanId) ?? null : null,
             }));
             const worktreeRepetitions = input.includeWorktreeRepetitions
-                ? await worktreeQueryRepetitions(worktree, traceId, spans, queries) : undefined;
+                ? queries.some(query => query.source === 'wire')
+                    ? analyzeWorktreeQueryRepetitions(spans, queries, await store.traceWorktreeMemberKeys(worktree, traceId))
+                    : []
+                : undefined;
             return { worktree: input.worktree, traceId: input.traceId, retained, summaries, repeatedQueries: analyzeRequestQueries(spans, queries),
                 slowChildSpans, logCorrelations, worktreeRepetitions };
         },

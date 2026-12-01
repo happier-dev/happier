@@ -18,10 +18,18 @@ export interface TelemetryCollectorRunnerContext {
     findings?: Readonly<{ context: BackgroundServiceContext; serverId: string; machineId: string }>;
     issues?: Readonly<{ account: PluginAccountStorageScope | undefined; publicationBatch: ExceptionIssuePublicationBatch }>;
 }
+let activeCollector: { serverId: string; collector: TelemetryCollector } | undefined;
+
+/** Reuse the production collector's push-reconciled assignments for checks on this daemon and Home. */
+export function readLocalTelemetryCollector(serverId: string | undefined): Pick<TelemetryCollector, 'assignment'> | undefined {
+    return activeCollector && activeCollector.serverId === serverId ? activeCollector.collector : undefined;
+}
+
 export async function runTelemetryCollector(context: TelemetryCollectorRunnerContext,
     owner: ReturnType<typeof createCaptureBackgroundOwner> = localCaptureBackground): Promise<void> {
     if (context.signal.aborted) return;
     const deployedAppPort = context.services.deploymentTelemetry.deployedAppPort;
+    const serverId = context.services.deploymentTelemetry.serverId;
     const acquisition = await owner.acquireRuntime(context);
     let collector: TelemetryCollector | undefined;
     let withdrawEndpoint: (() => void) | undefined;
@@ -58,6 +66,7 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
                     : context.services.deploymentTelemetry.exposeEndpoint(() => endpoint);
             },
         });
+        if (serverId && owner === localCaptureBackground) activeCollector = { serverId, collector };
         if (context.findings) {
             const findingsContext = context.findings.context;
             findings = startProductionFindingObserver({ ...context.findings, runtime: acquisition.runtime,
@@ -78,6 +87,7 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
     } catch (error) {
         if (!context.signal.aborted) throw error;
     } finally {
+        if (activeCollector?.collector === collector) activeCollector = undefined;
         withdrawEndpoint?.();
         withdrawEndpoint = undefined;
         try { await collector?.stop(); }

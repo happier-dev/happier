@@ -3,8 +3,11 @@ import {
     type DaemonDatabaseValue,
 } from '@happier-dev/plugin-sdk/storage';
 import type { PluginEventObservationV1 } from '@happier-dev/plugin-sdk/events';
+import { captureUpsert, writeCaptureRows } from './writeRows.js';
 
 export const productionFindingRetention = { table: 'captureFindingRepresentatives', timeColumn: 'at', changeKeyColumn: 'worktree' } as const;
+const retainProductionFinding = captureUpsert(productionFindingRetention.table, ['worktree', 'occurrenceId', 'at', 'body'],
+    'ON CONFLICT(worktree,occurrenceId) DO NOTHING');
 
 export const productionFindingMigration: DaemonDatabaseMigration = {
     version: 10,
@@ -72,12 +75,12 @@ export function createProductionFindingStore(
         async retainProductionFindings(worktree: string, observations: readonly PluginEventObservationV1[]) {
             if (observations.length === 0) return;
             await db.transaction(async tx => {
-                for (const observation of observations) {
-                    await tx.execute(`INSERT INTO captureFindingRepresentatives(worktree,occurrenceId,at,body) VALUES(?,?,?,?)
-                        ON CONFLICT(worktree,occurrenceId) DO NOTHING`, [
-                        worktree, observation.occurrenceId, observation.occurredAt, JSON.stringify(observation),
-                    ]);
+                function* rows() {
+                    for (const observation of observations) {
+                        yield [worktree, observation.occurrenceId, observation.occurredAt, JSON.stringify(observation)];
+                    }
                 }
+                await writeCaptureRows(tx, retainProductionFinding, rows());
             });
         },
         async pendingProductionFindings(worktree: string): Promise<readonly PluginEventObservationV1[]> {

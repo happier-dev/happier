@@ -18,6 +18,7 @@ export interface TelemetryCollectorOptions {
 
 export interface TelemetryCollector {
     endpoint(): string | null;
+    assignment(environmentId: string): TelemetryAssignment | undefined;
     refresh(): Promise<void>;
     stop(): Promise<void>;
 }
@@ -132,5 +133,7 @@ export async function startTelemetryCollector(options: TelemetryCollectorOptions
         await stop().catch(() => {});
         throw error;
     }
-    return { endpoint: () => receiver?.endpoint ?? null, refresh, stop };
+    return { endpoint: () => receiver?.endpoint ?? null,
+        assignment: environmentId => appliedAssignments.find(assignment => assignment.environmentId === environmentId),
+        refresh, stop };
 }

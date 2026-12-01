@@ -3,11 +3,49 @@ import { createServer } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 import type { BackgroundServiceContext, PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabaseService } from '@happier-dev/plugin-sdk/storage';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { createCanonicalJsonSigningInput, PluginError } from '@happier-dev/plugin-sdk';
+import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { createCaptureBackgroundOwner } from '../background.js';
 import { captureMigrations, createCaptureStore } from '../store/capture.js';
 import { createCaptureSqliteFixture } from '../testing/sqlite.js';
 import { runTelemetryCollector, telemetryCollectorRunner } from './runner.js';
+import { createCaptureRuntime } from '../runtime.js';
+import { createDatabaseFindingPublisher, selectWorktreeFindingSubjects } from './databaseFindings.js';
+
+it('projects worktree findings in one summary read across healthy traces with no wire evidence', async () => {
+    const fixture = createCaptureSqliteFixture();
+    try {
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        const runtime = await createCaptureRuntime({ database: fixture.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish() {} });
+        const partition = 'worktree';
+        const source = { kind: 'worktree', serverId: 'home', machineId: 'local', projectId: 'project', workspaceId: 'checkout' } as const;
+        const target = { kind: 'worktree', accountId: 'account', installationId: 'installed', projectKey: 'project',
+            workspace: { serverId: 'home', machineId: 'local', workspaceId: 'checkout', rootPath: '/checkout' },
+            source: { kind: 'service', serviceId: 'app', variable: 'DATABASE_URL' } } as const;
+        const subject = { kind: 'database', serverId: 'home', target } as const;
+        const member = createCanonicalJsonSigningInput(target);
+        const ids = Array.from({ length: 50 }, (_, index) => index.toString(16).padStart(32, '0'));
+        const spanId = '0000000000000001';
+        await runtime.store.write([
+            ...ids.map((traceId, at) => ({ id: traceId, worktree: partition, kind: 'span' as const, source: 'otlp' as const,
+                traceId, spanId, spanKind: 2, at })),
+            ...[1, 2, 3].map(at => ({ id: `wire:${at}`, worktree: partition, kind: 'query' as const, source: 'wire' as const,
+                traceId: ids[0]!, spanId, at, shape: 'SELECT ?', statementKind: 'select' as const,
+                databaseMemberKey: member, parameterIdentity: String(at) })),
+        ]);
+        const emitted: unknown[] = [];
+        const emit = (async (_event: string, value: unknown) => { emitted.push(value); }) as BackgroundServiceContext['services']['events']['plugin']['emit'];
+        const publish = createDatabaseFindingPublisher(runtime, { signal: new AbortController().signal, services: { events: { plugin: { emit } } } });
+        const start = fixture.statements.length;
+        await publish({ source, sourceScope: { serverId: 'home', machineId: 'local' }, partition, traceIds: ids,
+            selectSubjects: trace => selectWorktreeFindingSubjects(trace, new Map([[member, subject]])),
+        });
+        expect(emitted).toMatchObject([{ subject, observation: { kind: 'suspected_n_plus_one' } }]);
+        const summaryReads = fixture.statements.slice(start).filter(sql => /SELECT[\s\S]+FROM captureSummaries/.test(sql));
+        expect(summaryReads).toHaveLength(2); // one evidence query and one retention read before admitting the finding
+        expect(summaryReads.every(sql => !sql.includes('captureDetails'))).toBe(true);
+    } finally { fixture.close(); }
+});
 
 describe('registered production collector runner', () => {
     it('parks both unconfigured capture roles until an assignment is pushed', async () => {
@@ -352,8 +390,13 @@ it('groups armed production findings and consumes a recurrence after Clear befor
         await vi.waitFor(() => expect(current.mock.calls).toContainEqual([expect.objectContaining({ kind: 'catalogReconciliation', adoptedRevision: '2' })]));
         await vi.waitFor(() => expect(current.mock.calls).toContainEqual([expect.objectContaining({ kind: 'source', state: 'observing' })]));
         await sendTrace(neighborToken);
-        await sendTrace(token);
+        const productionScanStart = fixture.statements.length;
+        await sendTrace(token, 'web', undefined, undefined, 49);
         await vi.waitFor(() => expect(admissions).toHaveLength(1));
+        const productionReads = fixture.statements.slice(productionScanStart).filter(sql =>
+            /SELECT[\s\S]+FROM captureSummaries/.test(sql) && !sql.includes('databaseTraces'));
+        expect(productionReads).toHaveLength(1);
+        expect(productionReads[0]).not.toContain('captureDetails');
         await sendTrace(token);
         await sendTrace(token, 'billing');
         await vi.waitFor(() => expect(admissions).toHaveLength(2));

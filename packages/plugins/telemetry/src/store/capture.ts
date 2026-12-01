@@ -1,11 +1,12 @@
 import { DatabaseCaptureCoverageV1Schema } from '@happier-dev/database-protocol';
-import type { DaemonDatabase, DaemonDatabaseMigration, DaemonDatabaseRow, DaemonDatabaseTransaction, DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
+import type { DaemonDatabase, DaemonDatabaseMigration, DaemonDatabaseRow, DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import { createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
 import type { DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
 import type { DatabaseCaptureQueryGetResultV1, DatabaseCaptureTracesListInputV1 } from '@happier-dev/database-protocol';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits } from '@happier-dev/plugin-sdk/storage';
 import { compactDatabaseFindingsMigration, createProductionFindingStore, databaseFindingMigration, databaseFindingRetention, productionFindingMigration, productionFindingRetention } from './productionFindingStore.js';
-import { createMetricStore, metricMigration, metricRetention, writeMetricPoint } from './metrics.js';
+import { createMetricStore, metricMigration, metricRetention, writeMetricPoints } from './metrics.js';
+import { captureUpsert, writeCaptureRows } from './writeRows.js';
 import { costMigration, createCostStore } from './costs.js';
 import { worktreeMigration, createCaptureWorktrees, writeCaptureWorktree } from './worktrees.js';
 import type { DatabaseCaptureCostMetadataV1 } from '@happier-dev/database-protocol';
@@ -67,13 +68,6 @@ const changingFields = summaryWriteFields.filter(field => field !== 'id' && fiel
 // Disabling future numeric capture does not erase an already retained call on an exporter retry.
 const summaryUpdateValue = (field: typeof changingFields[number]) => field === 'genAi'
  ? 'COALESCE(excluded.genAi,captureSummaries.genAi)' : `excluded.${field}`;
-function captureUpsert(table: string, fields: readonly string[], update: string) {
- const prefix = `INSERT INTO ${table}(${fields.join(',')})`;
- return {
-  single: `${prefix} VALUES(${fields.map(() => '?').join(',')}) ${update}`,
-  batch: `${prefix} SELECT ${fields.map((_, index) => `json_extract(value,'$[${index}]')`).join(',')} FROM json_each(?) WHERE true ORDER BY key ${update}`,
- };
-}
 const summaryUpsert = captureUpsert('captureSummaries', summaryWriteFields,
  `ON CONFLICT(worktree,id) DO UPDATE SET ${changingFields.map(field => `${field}=${summaryUpdateValue(field)}`).join(',')} WHERE ${changingFields.map(field => `${field} IS NOT ${summaryUpdateValue(field)}`).join(' OR ')}`);
 const detailUpsert = captureUpsert('captureDetails', ['id', 'worktree', 'at', 'body'],
@@ -83,57 +77,10 @@ function summaryValues(event: CaptureSummaryEvent) {
   ? event.genAi ? JSON.stringify(event.genAi) : null : event[field] ?? null);
 }
 
-/** Keep the host's statement bounds, including the JSON envelope and escaping. */
-async function writeCaptureRows(
- tx: DaemonDatabaseTransaction, upsert: ReturnType<typeof captureUpsert>, rows: Iterable<readonly DaemonDatabaseValue[]>,
- changedIds?: Set<string>,
-): Promise<number> {
- const statement = changedIds ? `${upsert.batch} RETURNING id` : upsert.batch;
- const budget = limits.maximumInputBytes - Buffer.byteLength(statement);
- const rowLimit = changedIds ? Math.min(limits.maximumAffectedRows, limits.maximumResultRows) : limits.maximumAffectedRows;
- let values: string[] = [];
- let bytes = 2;
- let resultBytes = 0;
- let changes = 0;
- async function flush() {
-  if (!values.length) return;
-  const params = [`[${values.join(',')}]`];
-  if (changedIds) {
-   const changed = await tx.query<{ id: string }>(statement, params);
-   changes += changed.length;
-   for (const { id } of changed) changedIds.add(id);
-  } else changes += (await tx.execute(statement, params)).changes;
-  values = [];
-  bytes = 2;
-  resultBytes = 0;
- }
- for (const row of rows) {
-  const encoded = JSON.stringify(row);
-  const rowBytes = Buffer.byteLength(encoded);
-  const id = String(row[0]);
-  const idBytes = changedIds ? Buffer.byteLength(JSON.stringify({ id })) : 0;
-  const separator = Number(values.length > 0);
-  if (bytes + rowBytes + separator > budget || values.length === rowLimit ||
-   resultBytes + idBytes + separator > limits.maximumResultBytes) await flush();
-  // A detail near the input bound can fit its original binds but exceed it once JSON-escaped.
-  if (rowBytes + 2 > budget || idBytes > limits.maximumResultBytes) {
-   const result = await tx.execute(upsert.single, row);
-   changes += result.changes;
-   if (result.changes) changedIds?.add(id);
-  }
-  else {
-   bytes += rowBytes + Number(values.length > 0);
-   resultBytes += idBytes + Number(values.length > 0);
-   values.push(encoded);
-  }
- }
- await flush();
- return changes;
-}
 const exceptionFields = ['id','worktree','at','fingerprint','origin','serviceName','serviceVersion','type','message','topFrame','traceId','spanId','escaped'] as const;
 const exceptionWriteFields = [...exceptionFields, 'applicationOrigin'] as const;
 /** An exporter retry repeats the same occurrence identity and changes nothing. */
-const exceptionSql = `INSERT INTO captureExceptions(${exceptionWriteFields.join(',')}) VALUES(${exceptionWriteFields.map(() => '?').join(',')}) ON CONFLICT(worktree,id) DO NOTHING`;
+const exceptionUpsert = captureUpsert('captureExceptions', exceptionWriteFields, 'ON CONFLICT(worktree,id) DO NOTHING');
 /** A detail is truncated visibly against the host's statement-input bound, never an invented telemetry cap. */
 function detailBody(event: Pick<CaptureSummaryEvent, 'id' | 'worktree' | 'detail'>): string {
  const budget = limits.maximumInputBytes - Buffer.byteLength(detailUpsert.single) - Buffer.byteLength(event.id) - Buffer.byteLength(event.worktree) - 8;
@@ -390,23 +337,59 @@ FROM selected ORDER BY at DESC,id DESC`;
      }
      summaries = [];
     }
+    const exceptions = new Map<string, CaptureExceptionEvent>();
+    async function flushExceptions() {
+     if (!exceptions.size) return;
+     const inserted = new Set<string>();
+     function* rows() {
+      for (const event of exceptions.values()) yield exceptionWriteFields.map(field => field === 'escaped'
+       ? (event.escaped === undefined ? null : Number(event.escaped)) : event[field] ?? null);
+     }
+     await writeCaptureRows(tx, exceptionUpsert, rows(), inserted);
+     function* details() {
+      for (const id of inserted) {
+       const event = exceptions.get(id)!;
+       yield [event.id, event.worktree, event.at, detailBody(event)];
+       markChanged(event.worktree, event.kind);
+      }
+     }
+     // Store the original stack once, including when a duplicate appears within the same request.
+     await writeCaptureRows(tx, detailUpsert, details());
+     exceptions.clear();
+    }
+    let metricPartition: string | undefined;
+    let metrics: NormalizedMetricPoint[] = [];
+    async function flushMetrics() {
+     if (!metrics.length || metricPartition === undefined) return;
+     if (await writeMetricPoints(tx, metricPartition, metrics)) markChanged(metricPartition, 'metric');
+     metrics = [];
+    }
+    let exceptionPartition: string | undefined;
     for (const event of events) {
      if (event.physicalRootIdentity !== undefined && !indexedWorktrees.has(event.worktree)) {
       await writeCaptureWorktree(tx, event.worktree, event.physicalRootIdentity);
       indexedWorktrees.add(event.worktree);
      }
      if (event.kind === 'metric') {
-      if (await writeMetricPoint(tx, event.worktree, event.metric)) markChanged(event.worktree, event.kind);
+      if (exceptions.size) await flushExceptions();
+      if (metricPartition !== event.worktree) {
+       await flushMetrics();
+       metricPartition = event.worktree;
+      }
+      metrics.push(event.metric);
       continue;
      }
+     if (metrics.length) await flushMetrics();
      if (event.kind === 'exception') {
       await flushSummaries();
-      const inserted = await tx.execute(exceptionSql, exceptionWriteFields.map(field => field === 'escaped'
-       ? (event.escaped === undefined ? null : Number(event.escaped)) : event[field] ?? null));
-      // The stack lives once, in the same detail table and retention as every other capture detail.
-      if (inserted.changes) { await tx.execute(detailUpsert.single, [event.id, event.worktree, event.at, detailBody(event)]); markChanged(event.worktree, event.kind); }
+      if (exceptionPartition !== event.worktree) {
+       await flushExceptions();
+       exceptionPartition = event.worktree;
+      }
+      if (!exceptions.has(event.id)) exceptions.set(event.id, event);
       continue;
      }
+     if (exceptions.size) await flushExceptions();
      const first = summaries[0];
      if (first && (first.worktree !== event.worktree || first.source !== event.source ||
       (first.source !== 'otlp' && (first.kind !== event.kind || first.databaseMemberKey !== event.databaseMemberKey)))) {
@@ -415,6 +398,8 @@ FROM selected ORDER BY at DESC,id DESC`;
      summaries.push(event);
     }
     await flushSummaries();
+    await flushExceptions();
+    await flushMetrics();
    });
    if (changed.size) publish([...changed.keys()], changed);
    return [...(changedTraceIds ?? [])];
@@ -486,18 +471,35 @@ LEFT JOIN endpointDatabaseTimes timing USING(serviceName,method,route) ORDER BY 
   },
   /** Affected groups only: a caller names the fingerprints it needs, or reads the newest page. */
   async exceptionGroups(input: CaptureExceptionGroupsInput): Promise<readonly CaptureExceptionGroup[]> {
-   const scoped = input.fingerprints === undefined ? '' : ` AND fingerprint IN (${input.fingerprints.map(() => '?').join(',')})`;
-   if (input.fingerprints?.length === 0) return [];
-   const params: DaemonDatabaseValue[] = [input.worktree, ...(input.fingerprints ?? [])];
-   const after = input.after ? 'WHERE groups.lastAt < ? OR (groups.lastAt = ? AND groups.fingerprint > ?) ' : '';
-   if (input.after) params.push(input.after.lastAt, input.after.lastAt, input.after.fingerprint);
-   const statement = `WITH scoped AS (SELECT * FROM captureExceptions WHERE worktree = ?${scoped}),
+   function readGroups(fingerprints: readonly string[] | undefined, cursor: CaptureExceptionGroupsInput['after'], limit: number) {
+    const scoped = fingerprints === undefined ? '' : ` AND fingerprint IN (${fingerprints.map(() => '?').join(',')})`;
+    const params: DaemonDatabaseValue[] = [input.worktree, ...(fingerprints ?? [])];
+    const after = cursor ? 'WHERE groups.lastAt < ? OR (groups.lastAt = ? AND groups.fingerprint > ?) ' : '';
+    if (cursor) params.push(cursor.lastAt, cursor.lastAt, cursor.fingerprint);
+    return queryPage<CaptureExceptionGroup>(`WITH scoped AS (SELECT * FROM captureExceptions WHERE worktree = ?${scoped}),
 groups AS (SELECT fingerprint,COUNT(*) AS count,MIN(at) AS firstAt,MAX(at) AS lastAt,MAX(applicationOrigin) AS applicationOrigin FROM scoped GROUP BY fingerprint),
 latest AS (SELECT fingerprint,id AS lastId,serviceName,serviceVersion AS lastServiceVersion,type,message,topFrame,ROW_NUMBER() OVER (PARTITION BY fingerprint ORDER BY at DESC,id DESC) AS position FROM scoped)
 SELECT groups.fingerprint,groups.count,groups.firstAt,groups.lastAt,groups.applicationOrigin,latest.lastId,latest.serviceName,latest.lastServiceVersion,latest.type,latest.message,latest.topFrame
-FROM groups JOIN latest ON latest.fingerprint = groups.fingerprint AND latest.position = 1 ${after}ORDER BY groups.lastAt DESC,groups.fingerprint LIMIT ?`;
-   const { rows } = await queryPage(statement, params, Math.min(input.limit, limits.maximumResultRows));
-   return rows as unknown as readonly CaptureExceptionGroup[];
+FROM groups JOIN latest ON latest.fingerprint = groups.fingerprint AND latest.position = 1 ${after}ORDER BY groups.lastAt DESC,groups.fingerprint LIMIT ?`,
+    params, Math.min(limit, limits.maximumResultRows));
+   }
+   if (!input.fingerprints) return (await readGroups(undefined, input.after, input.limit)).rows;
+   const result: CaptureExceptionGroup[] = [];
+   // Retained fingerprints are fixed-width digests, so a host-row-sized slice fits the bind envelope.
+   for (let offset = 0; offset < input.fingerprints.length; offset += limits.maximumResultRows) {
+    const fingerprints = input.fingerprints.slice(offset, offset + limits.maximumResultRows);
+    let remaining = Math.min(input.limit, fingerprints.length);
+    let cursor = input.after;
+    while (remaining > 0) {
+     const { rows, pageSize } = await readGroups(fingerprints, cursor, remaining);
+     result.push(...rows);
+     remaining -= rows.length;
+     if (rows.length < pageSize) break;
+     const last = rows[rows.length - 1]!;
+     cursor = { lastAt: last.lastAt, fingerprint: last.fingerprint };
+    }
+   }
+   return result.sort((left, right) => right.lastAt - left.lastAt || left.fingerprint.localeCompare(right.fingerprint)).slice(0, input.limit);
   },
   /** Distinct emitted releases for one group, for the writer's recurrence decision. */
   async exceptionVersions(worktree: string, fingerprint: string): Promise<readonly (string | null)[]> {
@@ -595,7 +597,7 @@ ORDER BY selected.at DESC,selected.id DESC`, [input.worktree, ...params], Math.m
    )`, [worktree, id, ...scope.params]);
    return typeof rows[0]?.body === 'string' ? JSON.parse(rows[0].body) : null;
   },
-  async *databaseFindingEvidence(worktree: string, traceIds: readonly string[]) {
+  async *databaseFindingEvidence(worktree: string, traceIds: readonly string[], querySource: 'otlp' | 'wire' = 'otlp') {
    // Collector trace IDs are normalized 32-digit hex values. This chunk fits
    // the host's input-byte bound with room for SQL and the paging cursor.
    for (let offset = 0; offset < traceIds.length; offset += limits.maximumResultRows) {
@@ -613,13 +615,13 @@ ORDER BY selected.at DESC,selected.id DESC`, [input.worktree, ...params], Math.m
        SELECT batch.value AS traceId FROM json_each(?) AS batch
        WHERE EXISTS (SELECT 1 FROM captureSummaries AS summary
         WHERE summary.worktree = ? AND summary.traceId = batch.value
-         AND summary.kind = 'query' AND summary.source = 'otlp' AND summary.databaseMemberKey IS NOT NULL)
+         AND summary.kind = 'query' AND summary.source = ? AND summary.databaseMemberKey IS NOT NULL)
       )
       SELECT ${summaryFields.join(',')}, databaseMemberKey FROM captureSummaries
       WHERE worktree = ? AND traceId IN (SELECT traceId FROM databaseTraces)
        AND kind IN ('span','query') ${cursor}
       ORDER BY at DESC,id DESC LIMIT ?`,
-     [ids, worktree, worktree, ...(before ? [before.at, before.at, before.id] : [])], limits.maximumResultRows);
+     [ids, worktree, querySource, worktree, ...(before ? [before.at, before.at, before.id] : [])], limits.maximumResultRows);
      for (const { databaseMemberKey, ...summary } of rows) {
       let trace = traces.get(summary.traceId);
       if (!trace) {
@@ -627,7 +629,7 @@ ORDER BY selected.at DESC,selected.id DESC`, [input.worktree, ...params], Math.m
        traces.set(summary.traceId, trace);
       }
       trace.summaries.push(summary);
-      if (summary.kind === 'query' && summary.source === 'otlp' && databaseMemberKey !== null) {
+      if (summary.kind === 'query' && summary.source === querySource && databaseMemberKey !== null) {
        trace.endpointKeys.set(summary.id, databaseMemberKey);
       }
      }
@@ -637,9 +639,42 @@ ORDER BY selected.at DESC,selected.id DESC`, [input.worktree, ...params], Math.m
     }
     for (const traceId of traceBatch) {
      const trace = traces.get(traceId);
-     if (trace) yield trace;
+     if (trace) yield { traceId, ...trace };
     }
    }
+  },
+  async failedRequestSpans(worktree: string, traceIds: readonly string[]) {
+   const failed: CaptureSummary[] = [];
+   for (let offset = 0; offset < traceIds.length; offset += limits.maximumResultRows) {
+    const ids = traceIds.slice(offset, offset + limits.maximumResultRows);
+    const byTrace = new Map<string, CaptureSummary[]>();
+    let before: CaptureListInput['before'];
+    let requested: number = limits.maximumResultRows;
+    for (;;) {
+     const cursor = before ? 'AND (at < ? OR (at = ? AND id < ?))' : '';
+     const { rows, pageSize } = await queryPage<
+      Pick<CaptureSummary, 'id' | 'worktree' | 'kind' | 'source' | 'at' | 'spanId' | 'spanKind' | 'durationMs' |
+       'outcome' | 'serviceName' | 'endpointMethod' | 'endpointRoute' | 'httpStatusCode'> & { traceId: string }
+     >(`
+      SELECT id,worktree,kind,source,at,traceId,spanId,spanKind,durationMs,outcome,serviceName,endpointMethod,endpointRoute,httpStatusCode
+      FROM captureSummaries WHERE worktree = ? AND traceId IN (SELECT value FROM json_each(?))
+       AND kind = 'span' AND spanKind = 2 AND (outcome = 'error' OR httpStatusCode >= 500) ${cursor}
+      ORDER BY at DESC,id DESC LIMIT ?`,
+     [worktree, JSON.stringify(ids), ...(before ? [before.at, before.at, before.id] : [])], requested);
+     for (const row of rows) {
+      const trace = byTrace.get(row.traceId);
+      if (trace) trace.push(row);
+      else byTrace.set(row.traceId, [row]);
+     }
+     if (rows.length < pageSize) break;
+     const last = rows[rows.length - 1]!;
+     before = { at: last.at, id: last.id };
+     requested = pageSize;
+    }
+    // Keep the first representative for a group in the original trace order.
+    for (const id of ids) for (const row of byTrace.get(id) ?? []) failed.push(row);
+   }
+   return failed;
   },
   traceWorktreeMemberKeys,
   async clear(worktree: string) {

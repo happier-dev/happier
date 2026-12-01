@@ -185,6 +185,28 @@ describe('capture store through SQLite', () => {
    expect(exactLastPage.nextCursor).toBeUndefined();
   } finally { f.close(); }
  });
+ it('writes one exporter batch of exception groups without a statement per occurrence', async () => {
+  const f = fixture();
+  try {
+   for (const migration of captureMigrations) await migration.up(f.db);
+   const publications: string[][] = [];
+   const store = createCaptureStore(f.db, keys => publications.push([...keys]));
+   const events = Array.from({ length: 24 }, (_, at) => ({
+    id: String(at), worktree: 'chosen', at, kind: 'exception' as const, fingerprint: 'fp',
+    origin: 'log' as const, detail: { stack: 'at handler' },
+   }));
+   const before = f.statements.length;
+   await store.write([...events, { ...events[0]!, detail: { stack: 'retry' } }]);
+   expect.soft(f.statements.length - before).toBe(2);
+   expect(await store.exceptionGroups({ worktree: 'chosen', limit: 1 })).toMatchObject([{ fingerprint: 'fp', count: 24 }]);
+   expect(await store.detail('chosen', '0', { fingerprint: 'fp' })).toEqual(events[0]!.detail);
+   const replay = f.statements.length;
+   await store.write(events);
+   expect.soft(f.statements.length - replay).toBe(1);
+   expect(publications).toEqual([['chosen']]);
+  } finally { f.close(); }
+ });
+
  it('adds browser provenance without relabeling or discarding retained pre-provenance exceptions', async () => {
   const f = fixture();
   try {

@@ -1,6 +1,7 @@
 import { HealthCheckResultV1ProtocolSchema, SavedHealthCheckSelectorV1ProtocolSchema,
     PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport, type ProtocolSchemaInput, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
+import { readLocalTelemetryCollector } from './telemetry/runner.js';
 import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { DatabaseCaptureCostsReadResultV1Schema, TelemetryMetricsReadResultV1Schema, TELEMETRY_METRICS_READ_ACTION_ID_V1, TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1, TELEMETRY_KEY_FLOW_HEALTH_KIND_V1,
@@ -312,8 +313,11 @@ export const telemetryHealthActions: Record<string, PluginActionDefinition> = {
                 return projectNativeJsonValueForTransport(
                     evaluateKeyFlowWindow(remote, config.threshold, context.invokedAtMs, machineId, context.requesterAccount?.accountId, 'outside'));
             }
-            const assignments = reason ? [] : await context.services.deploymentTelemetry.readAssignments({ signal: context.signal });
-            const assignment = assignments.find(item => item.environmentId === config.environmentId);
+            const telemetry = context.services.deploymentTelemetry;
+            const collector = !reason ? readLocalTelemetryCollector(telemetry.serverId) : undefined;
+            const assignment = reason ? undefined : collector
+                ? collector.assignment(config.environmentId)
+                : (await telemetry.readAssignments({ signal: context.signal })).find(item => item.environmentId === config.environmentId);
             if (!reason && !assignment) reason = 'collector_placement_mismatch';
             if (!reason) reason = keyFlowCapabilityDisabledReason(input.measure, assignment?.capabilities);
             const runtime = localCaptureBackground.readRuntime();

@@ -9,6 +9,7 @@ import { captureMigrations } from './store/capture.js';
 import { createCaptureSqliteFixture } from './testing/sqlite.js';
 import type { NormalizedMetricPoint } from './otlp/types.js';
 import { readKeyFlowWindow } from './health.js';
+import { runTelemetryCollector } from './telemetry/runner.js';
 
 function histogram(status: number, counts: string[]): NormalizedMetricPoint {
     return { metricType: 'histogram', name: 'http.server.request.duration', unit: 's', temporality: 'delta',
@@ -241,17 +242,29 @@ describe('published selected key-flow reads', () => {
         });
         const healthChecks = { readSource } as unknown as PluginServices['healthChecks'];
         const capabilities = () => resolveDeploymentTelemetryCapabilitiesV1({ metrics: metricsEnabled });
-        const deploymentTelemetry = { readAssignments: async () => [{ environmentId: 'env', tokenHash: null,
-            capabilities: capabilities() }] } as unknown as PluginServices['deploymentTelemetry'];
+        const collectorReady = Promise.withResolvers<void>();
+        let refreshAssignments: (() => Promise<void>) | undefined;
+        const readAssignments = vi.fn(async () => [{ environmentId: 'env', tokenHash: null, capabilities: capabilities() }]);
+        const deploymentTelemetry = {
+            serverId: 'home', readAssignments,
+            subscribeAssignmentsChanged(refresh: () => Promise<void>) {
+                refreshAssignments = refresh;
+                return () => { refreshAssignments = undefined; };
+            },
+            exposeEndpoint() { collectorReady.resolve(); return () => {}; },
+        } as unknown as PluginServices['deploymentTelemetry'];
         const deploymentDatabases = { admitTelemetryRead: async () => {
             admissions += 1;
             return { environment: { serverId: 'home', environmentId: 'env', revision: 1 }, collectorMachineId: 'collector',
                 capabilities: capabilities() };
         } } as unknown as PluginServices['deploymentDatabases'];
-        const lease = await localCaptureBackground.acquireRuntime({ signal: new AbortController().signal, services: { storage } });
+        const lifetime = new AbortController();
+        const collector = runTelemetryCollector({ signal: lifetime.signal, services: { storage, deploymentTelemetry } });
+        const lease = await localCaptureBackground.acquireRuntime({ signal: lifetime.signal, services: { storage } });
         const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
             services: { storage, deploymentDatabases, healthChecks, deploymentTelemetry } });
         try {
+            await collectorReady.promise;
             const good = histogram(200, ['1', '0', '0']), error = histogram(500, ['0', '1', '0']);
             await lease.runtime.store.write([
                 { worktree: 'environment:env', kind: 'metric', metric: good },
@@ -305,8 +318,11 @@ describe('published selected key-flow reads', () => {
             expect(readSource).toHaveBeenCalledTimes(1);
             await expect(check('health:environment:other-account')).rejects.toMatchObject({ code: 'source_access_denied' });
             expect(readSource).toHaveBeenCalledTimes(2);
+            expect(readAssignments).toHaveBeenCalledTimes(1);
             metricsEnabled = false;
+            await refreshAssignments?.();
             expect(await check()).toMatchObject({ status: 'unknown', cause: { reason: 'metrics_disabled' } });
+            expect(readAssignments).toHaveBeenCalledTimes(2);
             metricsEnabled = true; sourceEnvironmentId = 'other';
             expect(await check()).toMatchObject({ status: 'unknown', cause: { reason: 'health_check_subject_mismatch' } });
             const gauge: NormalizedMetricPoint = { metricType: 'gauge', name: 'process.cpu.time', unit: 's', temporality: 'unspecified',
@@ -330,6 +346,11 @@ describe('published selected key-flow reads', () => {
             lease.runtime.recordCoverage('environment:env', 'store_busy');
             expect(await readSample()).toMatchObject({ result: { status: 'unknown', cause: { reason: 'capture_coverage_lost' } },
                 routes: [{ result: { status: 'unknown', cause: { reason: 'capture_coverage_lost' } } }] });
-        } finally { vi.useRealTimers(); await host.dispose(); await lease.release(); fixture.close(); }
+        } finally {
+            vi.useRealTimers();
+            lifetime.abort();
+            try { await collector; }
+            finally { await host.dispose(); await lease.release(); fixture.close(); }
+        }
     });
 });

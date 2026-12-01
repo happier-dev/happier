@@ -82,7 +82,10 @@ export function createExceptionIssueWriter(
   }>,
 ) {
   const now = options.now ?? Date.now;
-  let known = new Map<string, IssueRows>();
+  const createProjection = () => ({ rows: new Map<string, ExceptionIssueRow>(), ids: new Map<string, string>() });
+  let known = new Map<string, ReturnType<typeof createProjection>>();
+  type QueuedObservation = { fingerprints: Set<string>; result: Promise<void> };
+  let queued = new Map<string, QueuedObservation>();
   let tail: Promise<unknown> = Promise.resolve();
   let status: ExceptionIssueProjectionStatus = { state: 'ready' };
 
@@ -104,35 +107,45 @@ export function createExceptionIssueWriter(
       throw error;
     }
   }
-  function rowId(environmentId: string, fingerprint: string): Promise<string> {
+  async function rowId(environmentId: string, fingerprint: string, ids?: Map<string, string>): Promise<string> {
+    const knownId = ids?.get(fingerprint);
+    if (knownId !== undefined) return knownId;
     // Row ids are server-readable; the Account-mode identity tag keeps app error text out of them.
-    return options.issues.identityTag({
+    const id = await options.issues.identityTag({
       field: 'id',
       components: [environmentId, fingerprint],
     });
+    ids?.set(fingerprint, id);
+    return id;
   }
   async function write(
     id: string,
     initial: ExceptionIssueRow | null,
     rows: IssueRows | undefined,
     next: (current: ExceptionIssueRow | null) => ExceptionIssueRecord | null,
-  ): Promise<ExceptionIssueRow | null> {
+    readBeforeNoop = false,
+  ): Promise<{ row: ExceptionIssueRow | null; changed: boolean }> {
     for (const retry of [false, true]) {
       const current = retry ? await options.issues.get(id) : initial;
       const value = next(current);
-      if (value === null) return null;
+      if (value === null) {
+        if (readBeforeNoop && !retry) continue;
+        if (current) rows?.set(id, current);
+        else rows?.delete(id);
+        return { row: current, changed: false };
+      }
       try {
         const row = await options.issues.put(value, {
           expectedRevision: current?.revision ?? 'absent',
         });
         rows?.set(id, row);
-        return row;
+        return { row, changed: true };
       } catch (error) {
         rows?.delete(id);
         if (retry || failureCode(error) !== CONFLICT) throw error;
       }
     }
-    return null;
+    return { row: null, changed: false };
   }
 
   async function observeGroups(
@@ -140,12 +153,13 @@ export function createExceptionIssueWriter(
     groups: readonly CaptureExceptionGroup[],
   ): Promise<void> {
     const publish = options.publicationBatch();
-    const rows = known.get(environment.environmentId);
-    const addresses: { id: string; group: CaptureExceptionGroup }[] = [];
+    const projection = known.get(environment.environmentId);
+    const rows = projection?.rows;
+    const addresses = await Promise.all(groups.map(async group => ({
+      id: await rowId(environment.environmentId, group.fingerprint, projection?.ids), group,
+    })));
     const missingPrefixes: [string, string][] = [];
-    for (const group of groups) {
-      const id = await rowId(environment.environmentId, group.fingerprint);
-      addresses.push({ id, group });
+    for (const { id } of addresses) {
       if (!rows?.has(id)) missingPrefixes.push([environment.environmentId, id]);
     }
 
@@ -171,7 +185,7 @@ export function createExceptionIssueWriter(
     for (const { id, group } of addresses) {
       const current = rows?.get(id) ?? (batchRead ? observed.get(id) ?? null : await options.issues.get(id));
       if (current === null) {
-        const row = await write(id, current, rows, (existing) =>
+        const { row, changed } = await write(id, current, rows, (existing) =>
           existing
             ? null
             : openExceptionIssue({
@@ -181,7 +195,7 @@ export function createExceptionIssueWriter(
                 now: now(),
               }),
         );
-        if (!row) continue;
+        if (!changed || !row) continue;
         if (options.share) {
           // A failed grant never withholds the owner's issue or its transition; the typed status reports it.
           try { await options.share(row); }
@@ -204,7 +218,7 @@ export function createExceptionIssueWriter(
         resolution.priorVersions,
       ) : null;
       let regressed = false;
-      const row = await write(id, current, rows, (existing) => {
+      const { row, changed } = await write(id, current, rows, (existing) => {
         regressed = false;
         if (!existing) return null;
         if (recurrence && isQualifyingRecurrence(existing.value, recurrence)) {
@@ -220,7 +234,7 @@ export function createExceptionIssueWriter(
         }
         return null;
       });
-      if (row && regressed) await publish({ phase: 'open', row, regressed: true });
+      if (row && changed && regressed) await publish({ phase: 'open', row, regressed: true });
     }
     if (shareFailure) throw new PluginError({ code: 'telemetry_issue_share_unavailable', message: `Team sharing failed: ${shareFailure}` });
   }
@@ -230,7 +244,7 @@ export function createExceptionIssueWriter(
     reconcileEnvironments(environmentIds: readonly string[]) {
       // Only assigned Environments retain their Account row projection.
       // Work in flight can finish into a retired map without retaining it.
-      known = new Map(environmentIds.map(id => [id, known.get(id) ?? new Map()]));
+      known = new Map(environmentIds.map(id => [id, known.get(id) ?? createProjection()]));
     },
     /** Affected groups after a committed ingest batch. New → open; qualifying recurrence → regressed (phase open). */
     observe(
@@ -238,9 +252,21 @@ export function createExceptionIssueWriter(
       fingerprints: readonly string[],
     ): Promise<void> {
       if (fingerprints.length === 0) return Promise.resolve();
-      return serial(async () =>
-        observeGroups(environment, await options.store.exceptionGroups({ worktree: environment.partition, fingerprints, limit: fingerprints.length })),
-      );
+      const batch = queued;
+      const existing = batch.get(environment.environmentId);
+      if (existing) {
+        for (const fingerprint of fingerprints) existing.fingerprints.add(fingerprint);
+        return existing.result;
+      }
+      const pending = new Set(fingerprints);
+      const result = serial(async () => {
+        batch.delete(environment.environmentId);
+        await observeGroups(environment, await options.store.exceptionGroups({
+          worktree: environment.partition, fingerprints: [...pending], limit: pending.size,
+        }));
+      });
+      batch.set(environment.environmentId, { fingerprints: pending, result });
+      return result;
     },
     /** A deliberate lifecycle edit; a resolution records the releases already seen. */
     transition(
@@ -251,9 +277,11 @@ export function createExceptionIssueWriter(
         version?: string;
       }>,
     ): Promise<ExceptionIssueTransitionOutcome> {
+      queued = new Map();
       return serial(async (): Promise<ExceptionIssueTransitionOutcome> => {
-        const rows = known.get(input.environment.environmentId);
-        const current = await options.issues.get(input.rowId);
+        const rows = known.get(input.environment.environmentId)?.rows;
+        const cached = rows?.get(input.rowId);
+        const current = cached ?? await options.issues.get(input.rowId);
         if (!current || current.value.environmentId !== input.environment.environmentId) return { kind: 'absent' };
         rows?.set(input.rowId, current);
         const priorVersions =
@@ -266,7 +294,7 @@ export function createExceptionIssueWriter(
               ).filter((version): version is string => version !== null)
             : [];
         let phase: ExceptionIssuePhase | undefined;
-        const row = await write(input.rowId, current, rows, (existing) => {
+        const { row, changed } = await write(input.rowId, current, rows, (existing) => {
           if (!existing) return null;
           const result = transitionExceptionIssue(
             existing.value,
@@ -275,8 +303,9 @@ export function createExceptionIssueWriter(
           );
           phase = result?.phase;
           return result?.record ?? null;
-        });
-        if (!row) return { kind: 'unchanged', row: current };
+        }, cached !== undefined);
+        if (!row) return { kind: 'absent' };
+        if (!changed) return { kind: 'unchanged', row };
         if (phase) await options.publicationBatch()({ phase, row, regressed: false });
         return { kind: 'applied', row };
       });
@@ -288,32 +317,29 @@ export function createExceptionIssueWriter(
         rowId: string;
       }>,
     ): Promise<ExceptionIssueRow> {
+      queued = new Map();
       return serial(async () => {
-        const rows = known.get(input.environment.environmentId);
-        const current = await options.issues.get(input.rowId);
-        if (
-          !current ||
-          current.value.environmentId !== input.environment.environmentId
-        ) {
-          throw new PluginError({
-            code: 'telemetry_issue_not_found',
-            message: 'The issue is not available on this collector.',
-          });
-        }
+        const rows = known.get(input.environment.environmentId)?.rows;
+        const cached = rows?.get(input.rowId);
+        const current = cached ?? await options.issues.get(input.rowId);
+        const absent = () => new PluginError({
+          code: 'telemetry_issue_not_found',
+          message: 'The issue is not available on this collector.',
+        });
+        if (!current || current.value.environmentId !== input.environment.environmentId) throw absent();
         rows?.set(input.rowId, current);
         const [group] = await options.store.exceptionGroups({
           worktree: input.environment.partition,
           fingerprints: [current.value.fingerprint],
           limit: 1,
         });
-        if (!group) return current;
-        return (
-          (await write(input.rowId, current, rows, (existing) => {
-            if (!existing) return null;
-            const refreshed = refreshExceptionIssue(existing.value, group, now());
-            return refreshed === existing.value ? null : refreshed;
-          })) ?? current
-        );
+        const { row } = await write(input.rowId, current, rows, (existing) => {
+          if (!existing || !group) return null;
+          const refreshed = refreshExceptionIssue(existing.value, group, now());
+          return refreshed === existing.value ? null : refreshed;
+        }, cached !== undefined);
+        if (!row) throw absent();
+        return row;
       });
     },
     /** Recovery after Account storage was unavailable: replay retained groups idempotently. */
@@ -321,6 +347,7 @@ export function createExceptionIssueWriter(
       environment: ExceptionIssueEnvironment,
       pageSize: number,
     ): Promise<void> {
+      queued = new Map();
       return serial(async () => {
         // Every retained group, newest first, one host-bounded page at a time.
         let after: Readonly<{ lastAt: number; fingerprint: string }> | undefined;

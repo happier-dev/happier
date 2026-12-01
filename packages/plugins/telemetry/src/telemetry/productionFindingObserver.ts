@@ -4,7 +4,6 @@ import { readProductionCaptureFindingGroupKeyV1 } from '@happier-dev/database-pr
 import {
     runCheckpointedPluginEventObserverV1, type BackgroundServiceContext, type PluginCheckpointedEventSourceAdapterV1,
 } from '@happier-dev/plugin-sdk/background-services';
-import { createCaptureReader } from '../read.js';
 import { projectCaptureFindings } from '../analysis/findings.js';
 import type { CaptureRuntime } from '../runtime.js';
 import { telemetryPartition } from './assignments.js';
@@ -17,7 +16,6 @@ export function startProductionFindingObserver(
     input: Readonly<{ context: BackgroundServiceContext; serverId: string; machineId: string; runtime: CaptureRuntime }>,
 ) {
     const { context, serverId, machineId, runtime } = input;
-    const reader = createCaptureReader(runtime.store);
     const armed = new Map<string, ArmedSource>();
     let wake: ((sourceInstanceId?: string) => Promise<void>) | undefined;
     const source: PluginCheckpointedEventSourceAdapterV1<SourceConfig, readonly string[]> = {
@@ -34,19 +32,18 @@ export function startProductionFindingObserver(
             armed.set(partition, state);
             const current = await runtime.ingest.exclusive(async () => {
                 const traces = Array.from(state.pendingTraces);
-                for (const traceId of traces) {
-                    const pageSize = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
-                    const trace = await reader.trace({ worktree: partition, traceId, pageSize });
-                    const findings = projectCaptureFindings({
-                        source: subject, sourceScope: { serverId, machineId }, pageSize, coverage: runtime.ingest.coverage(partition),
-                    }, trace.summaries, []);
-                    const observations = findings.flatMap(finding => {
-                        const observation = productionFindingObservation(subject, finding, Date.now());
-                        return observation ? [observation] : [];
-                    });
-                    await runtime.store.retainProductionFindings(partition, observations);
-                    state.pendingTraces.delete(traceId);
-                }
+                const spans = await runtime.store.failedRequestSpans(partition, traces);
+                const findings = projectCaptureFindings({
+                    source: subject, sourceScope: { serverId, machineId },
+                    pageSize: PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows,
+                    coverage: runtime.ingest.coverage(partition),
+                }, spans, []);
+                const observations = findings.flatMap(finding => {
+                    const observation = productionFindingObservation(subject, finding, Date.now());
+                    return observation ? [observation] : [];
+                });
+                await runtime.store.retainProductionFindings(partition, observations);
+                for (const traceId of traces) state.pendingTraces.delete(traceId);
                 return runtime.store.pendingProductionFindings(partition);
             });
             const observations = current.filter(pending => {

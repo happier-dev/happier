@@ -6,7 +6,7 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sd
 import { CAPTURED_DATABASE_FINDING_EVENT_REF_V1, type CapturedDatabaseFindingV1,
     type DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
 import { projectCaptureFindings } from '../analysis/findings.js';
-import { analyzeCaptureQueryRepetitions, createCaptureReader } from '../read.js';
+import { analyzeCaptureQueryRepetitions, analyzeCaptureWorktreeRepetitions, type createCaptureReader } from '../read.js';
 import type { CaptureRuntime } from '../runtime.js';
 import { telemetryPartition, TELEMETRY_PARTITION_PREFIX } from './assignments.js';
 import { databaseEndpointKey } from './databaseEndpoint.js';
@@ -23,7 +23,6 @@ export type WorktreeFindingSubjects = ReadonlyMap<string, AutomationDatabaseFind
 export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context: Pick<BackgroundServiceContext, 'signal'> & {
     services: { events: Pick<BackgroundServiceContext['services']['events'], 'plugin'> };
 }) {
-    const reader = createCaptureReader(runtime.store);
     return async (input: Readonly<{
         source: DatabaseCaptureSourceV1;
         sourceScope: CapturedDatabaseFindingV1['observation']['sourceScope'];
@@ -81,16 +80,17 @@ export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context:
             });
             return;
         }
-        for (const traceId of input.traceIds) {
-            // Worktree analysis only needs the writer to order genuine findings with Capture Clear.
+        // Worktree analysis only needs the writer to order genuine findings with Capture Clear.
+        if (!stillActive()) return;
+        for await (const trace of runtime.store.databaseFindingEvidence(partition, input.traceIds, 'wire')) {
             if (!stillActive()) return;
-            const trace = await reader.trace({ worktree: partition, traceId, pageSize, includeWorktreeRepetitions: true });
-            const projected = await project(trace);
+            const worktreeRepetitions = analyzeCaptureWorktreeRepetitions(trace.summaries, trace.endpointKeys);
+            const projected = await project({ summaries: trace.summaries, repeatedQueries: [], worktreeRepetitions });
             if (!projected.length) continue;
             await runtime.ingest.exclusive(async () => {
                 if (!stillActive()) return;
                 // Clear may have run during the Worktree scan. Only the exact wire evidence can admit the Event.
-                await retain(projected, await runtime.store.traceWorktreeMemberKeys(partition, traceId));
+                await retain(projected, await runtime.store.traceWorktreeMemberKeys(partition, trace.traceId));
             });
         }
     };
