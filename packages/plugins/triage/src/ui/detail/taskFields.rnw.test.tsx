@@ -1343,6 +1343,10 @@ it('leads a pull request\'s action row with its state, assignee and labels from 
   expect(words.indexOf('Open')).toBeGreaterThanOrEqual(0);
   expect(words.indexOf('Nobody')).toBeGreaterThan(words.indexOf('Open'));
   expect(words.indexOf('bug')).toBeGreaterThan(words.indexOf('Nobody'));
+  // The state leads with the entry's own lifecycle glyph, from the one glyph owner the row and header marks use
+  // (an open pull request: change-open), inside the state pill (delta check 31).
+  const statePill = properties.querySelector(`[data-testid="${TRIAGE_TASK_PROPERTIES_TEST_ID_V1}.state.value"]`);
+  expect(statePill?.querySelector('[data-testid="triage-entry-state-glyph:change-open"]')).not.toBeNull();
   // On the row with the verbs.
   const verbs = document.querySelector('[data-testid="triage-action-row-verbs"]');
   expect(verbs?.parentElement?.contains(properties)).toBe(true);

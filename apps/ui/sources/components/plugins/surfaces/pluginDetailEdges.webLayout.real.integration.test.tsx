@@ -201,6 +201,32 @@ describe(
       expect(verbs.left).toBeGreaterThanOrEqual(first.right);
     });
 
+    // Delta check 31 R2a (cut 70c): a PR's read-only pills drew as 22 px badges beside the 28 px pills an issue wears.
+    // A read-only property is the same pill, only not a control: same box and type, no press affordance.
+    it('draws a read-only property as the same pill as an editable one, without a button', async () => {
+      const { PropertyList } = await import('@happier-dev/plugin-ui/components');
+      const layout = await mount(
+        <PropertyList presentation="pills" testID="pills" items={[
+          { id: 'editable', label: 'Assignee', value: 'Nobody', editor: { kind: 'choice', value: null,
+            choices: [{ id: 'mara', label: 'Mara' }], onCommit: () => undefined } },
+          { id: 'readonly', label: 'Status', value: 'Open' },
+        ]} />,
+        717,
+        ['Nobody', 'Open'],
+      );
+      const editable = layout.rect('pills.editable.value');
+      const readonly = layout.rect('pills.readonly.value');
+      expect(readonly.height).toBe(editable.height);
+      const [nobody] = layout.textRects('Nobody');
+      const [open] = layout.textRects('Open');
+      expect(Math.abs(open!.height - nobody!.height)).toBeLessThanOrEqual(0.5);
+      // Not a control: nothing to press, and no button announced.
+      const node = host!.querySelector('[data-testid="pills.readonly.value"]')!;
+      expect(node.closest('[role="button"], button')).toBeNull();
+      expect(node.querySelector('[role="button"], button')).toBeNull();
+      expect(node.getAttribute('aria-label')).toBe('Status, Open');
+    });
+
   it('names a pushed New task by its page title alone: no crumb leading on the phone band', async () => {
     const { PushedDetailHeader } = await import('../../../../../../packages/plugin-ui/src/components/DetailsPane');
     await mount(

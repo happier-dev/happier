@@ -33,6 +33,7 @@ import { taskWriteMessage, taskSourceLinkLabel } from '../taskWriteMessage.js';
 import { TaskWriteFailureDetails, TaskWriteNotice } from './TaskWriteNotice.js';
 import { TriageStoryFactsProvider, type TriageStoryFactsV1 } from '@happier-dev/triage-sources/ui';
 import { triageDetailKindHasTabsV1 } from './tabs.js';
+import { readTriageEntryGlyphV1 } from '../window/entryDisplay.js';
 import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
 import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
 import { TRIAGE_TASKS_SET_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 } from '../../actions/taskOriginProtocol.js';
@@ -897,9 +898,14 @@ export function TriageEditTaskScope(props: Readonly<{
   if (kind?.task !== true || selected === null || snapshot === undefined) {
     // An entry that is not a task (a pull request) still leads its action row with what it is: its state, then the
     // assignee and labels its source read, in the same pills, read-only (lab polish-1130 §2, delta check 30 R2a).
+    // The state leads with its lifecycle glyph from the one glyph owner the row and header marks use (open, merged…).
+    const stateGlyph = snapshot === undefined || kind === undefined ? null
+      : readTriageEntryGlyphV1(snapshot.state.presentation, kind.workflowSubject, kind.glyph ?? null);
     const known = kind === undefined || kind.task === true || snapshot === undefined ? [] : [
       ...(snapshot.state.nativeLabel === undefined ? [] : [{ id: 'state', label: text('plugins.triage.tasks.column.status', 'Status'),
-        value: snapshot.state.nativeLabel }]),
+        value: snapshot.state.nativeLabel,
+        ...(stateGlyph === null ? {} : { valueLeading: <Icon name={stateGlyph} size="small" tone="secondary"
+          testID={`triage-entry-state-glyph:${stateGlyph}`} /> }) }]),
       ...projectTriageTaskPropertiesV1({ fields: [], values: props.taskFields ?? {}, candidates, text, locale: context.locale,
         assigneeLabels: withAssigneeNames(assigneeLabels, assigneeDirectory), assigneeFace: renderTriageTaskAssigneeFace,
         ...(snapshot.assigneeLabel === undefined ? {} : { assigneeLabel: snapshot.assigneeLabel }),

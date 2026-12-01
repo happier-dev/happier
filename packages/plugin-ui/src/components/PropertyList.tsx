@@ -8,7 +8,8 @@ import {
   type HappierInputFieldDescriptor,
 } from '../presentation/form/InputField.js';
 import { HappierFormActions } from '../presentation/form/Fields.js';
-import { Button } from './Button.js';
+import { Button, useButtonFace } from './Button.js';
+import type { HappierPressableStyleState } from '../presentation/interaction/Pressable.js';
 import { Row, Stack } from './Layout.js';
 import { Menu, Popover, type MenuItem } from './Overlay.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
@@ -301,7 +302,7 @@ function PropertyValue(
   if (editor === undefined)
     return pill === null
       ? <Text variant="body" tone={toneOfValue} value={shown} numberOfLines={1} />
-      : <Badge value={shown} {...(item.icon === undefined || item.value !== null ? {} : { icon: item.icon })}
+      : <PropertyReadOnlyPill pill={pill} shown={shown} accessibilityLabel={item.accessibilityLabel ?? `${item.label}, ${spoken}`}
         {...(props.testID === undefined ? {} : { testID: props.testID })} />;
   const triggerAccessibilityLabel = item.accessibilityLabel ?? `${item.label}, ${spoken}`;
   if (editor.kind === 'choice' || editor.kind === 'choices') {
@@ -329,6 +330,31 @@ function PropertyValue(
       disabled={props.disabled}
       {...(props.testID === undefined ? {} : { testID: props.testID })}
     />
+  );
+}
+
+/** The control face at rest: a read-only pill is never hovered, pressed, focused or busy. */
+const READ_ONLY_PILL_STATE: HappierPressableStyleState = Object.freeze({ pressed: false, hovered: false, focused: false,
+  highlighted: false, selected: false, busy: false, disabled: false });
+
+/**
+ * A property the person can read but not change here (a view-only task, a pull request's state): the same pill as an
+ * editable one — the `Menu`/`Popover` control face (secondary, small), its mark, its words — drawn at rest and not as
+ * a control. Nothing to press, no caret, and it is announced as its words rather than as a button.
+ */
+function PropertyReadOnlyPill(props: Readonly<{
+  pill: PropertyPillTrigger; shown: string; accessibilityLabel: string; testID?: string;
+}>): ReactElement {
+  const face = useButtonFace('secondary', 'small', false);
+  return (
+    <View accessible accessibilityLabel={props.accessibilityLabel} aria-label={props.accessibilityLabel}
+      style={face.style(READ_ONLY_PILL_STATE)} {...(props.testID === undefined ? {} : { testID: props.testID })}>
+      {face.renderContent(READ_ONLY_PILL_STATE, {
+        ...(props.pill.triggerMark === undefined ? {} : { icon: props.pill.triggerMark }),
+        children: props.pill.triggerContent ?? props.shown,
+        singleLine: true,
+      })}
+    </View>
   );
 }
 

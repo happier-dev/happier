@@ -252,7 +252,8 @@ function createSemanticPresentationHost(input: Readonly<{
           })
         : null)
       : () => null,
-    renderIcon: () => null,
+    // A glyph draws nothing here; one its author named keeps that name, so a test can find which mark was chosen.
+    renderIcon: (icon: Readonly<{ testID?: string }>) => icon.testID === undefined ? null : <View testID={icon.testID} />,
     ...(input.options.sessions === true ? { renderSessionPart: renderSemanticSessionPart } : {}),
     ...(input.options.hostWork === true ? {
       renderWorkerUpdateCard: renderSemanticWorkerUpdateCard,
