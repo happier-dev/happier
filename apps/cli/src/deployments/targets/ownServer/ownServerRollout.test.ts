@@ -942,7 +942,7 @@ it.each(['action_forbidden', 'outcome_unknown'] as const)(
     expect(receipt.content.machineResults[0]).toMatchObject({ activation: 'succeeded', currentDeploymentId: receipt.deployment.id });
 });
 
-it.each(['offline', 'unknown', 'staleSettlement', 'revokedSettlement', 'missingBaseline', 'missingPlatform', 'missingVariant', 'lostAck', 'buildLostAck', 'incompleteBuild', 'baselineObserve', 'baselineObserveLostAck', 'keepPartialBaselineObserve', 'joiningNoRoute', 'joiningWriteRejected', 'joiningHealthy', 'joiningStored', 'joiningStoredEdited', 'joiningChangedRepository', 'joiningChangedStored', 'joiningChangedConfiguration', 'joiningMixed', 'joiningMultiple', 'joiningUnhealthy', 'joiningRouteRefused', 'scalingTunnel'] as const)('keeps %s transport settlement truthful without early aggregate success or uncertain replay', async mode => {
+it.each(['offline', 'unknown', 'staleSettlement', 'revokedSettlement', 'missingBaseline', 'missingPlatform', 'missingVariant', 'lostAck', 'buildLostAck', 'incompleteBuild', 'baselineObserve', 'baselineObserveLostAck', 'keepPartialBaselineObserve', 'joiningNoRoute', 'joiningWriteRejected', 'joiningHealthy', 'joiningAddedBackupBinding', 'joiningStored', 'joiningStoredEdited', 'joiningChangedRepository', 'joiningChangedStored', 'joiningChangedConfiguration', 'joiningChangedVariableBinding', 'joiningMixed', 'joiningMultiple', 'joiningUnhealthy', 'joiningRouteRefused', 'scalingTunnel'] as const)('keeps %s transport settlement truthful without early aggregate success or uncertain replay', async mode => {
     const enrollJoining = mode.startsWith('joining') && mode !== 'joiningNoRoute' && mode !== 'joiningWriteRejected';
     const changedSource = mode === 'joiningChangedRepository' || mode === 'joiningChangedStored';
     const scalingTunnel = mode === 'scalingTunnel';
@@ -984,6 +984,23 @@ it.each(['offline', 'unknown', 'staleSettlement', 'revokedSettlement', 'missingB
         environment.content.ownServer = OwnServerEnvironmentConfigurationV1Schema.parse({ ...environment.content.ownServer,
             autoRestorePreviousRelease: !environment.content.ownServer?.autoRestorePreviousRelease });
         receipt.content.ownServer!.approvedInputBasis.ownServer = environment.content.ownServer;
+    }
+    if (mode === 'joiningAddedBackupBinding' || mode === 'joiningChangedVariableBinding') {
+        const variableBinding = createDeploymentVariableBindingV1({ name: 'APP_ENV', phase: 'runtime', source: { kind: 'value', value: 'production' } });
+        uniform.content.ownServer!.approvedInputBasis.bindings = [variableBinding];
+        if (mode === 'joiningAddedBackupBinding') {
+            const backupBinding = {
+                purpose: 'backupDestination' as const,
+                configKey: 'destination' as const,
+                role: 'repositoryPassword' as const,
+                source: createDeploymentSecretVariableBindingV1({ name: 'BACKUP_PW', phase: 'runtime', resourceId: 'backup-secret', resourceRevision: 1 }).source,
+            };
+            environment.content.bindings = [variableBinding, backupBinding];
+        } else {
+            environment.content.bindings = [createDeploymentVariableBindingV1({ name: 'APP_ENV', phase: 'runtime',
+                grantRef: variableBinding.grantRef, source: { kind: 'value', value: 'staging' } })];
+        }
+        receipt.content.ownServer!.approvedInputBasis.bindings = structuredClone(environment.content.bindings);
     }
     if (mode === 'joiningStored' || mode === 'joiningStoredEdited' || mode === 'joiningChangedStored') {
         const document = 'services:\n  app:\n    image: example/app:v1\n';
@@ -1154,7 +1171,7 @@ it.each(['offline', 'unknown', 'staleSettlement', 'revokedSettlement', 'missingB
                 deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: 'running' };
         },
     });
-    if (mode === 'joiningChangedConfiguration') {
+    if (mode === 'joiningChangedConfiguration' || mode === 'joiningChangedVariableBinding') {
         expect(await target.execute(request)).toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
         expect(dispatched).toEqual([]);
         expect(buildDispatches).toBe(0);

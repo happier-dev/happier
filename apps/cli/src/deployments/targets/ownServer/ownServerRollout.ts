@@ -212,9 +212,10 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
     if (joinOnly) {
         const requested = receipt.content.ownServer!.approvedInputBasis;
         const serving = admitted.selected!.content.ownServer!.approvedInputBasis;
-        // Membership, ingress and Environment revisions can change during Add;
+        // Membership, ingress, operational bindings and Environment revisions can change during Add;
         // the captured workload inputs must still describe serving U exactly.
-        if (!isDeepStrictEqual(requested.bindings, serving.bindings)
+        const workloadBindings = (basis: typeof requested) => basis.bindings.filter(binding => binding.purpose === 'variable');
+        if (!isDeepStrictEqual(workloadBindings(requested), workloadBindings(serving))
             || !isDeepStrictEqual(requested.ownServer, serving.ownServer)
             || !isDeepStrictEqual(requested.services, serving.services)
             || !isDeepStrictEqual(requested.profiles, serving.profiles)

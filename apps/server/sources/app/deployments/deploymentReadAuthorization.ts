@@ -322,9 +322,11 @@ export async function readDeploymentTargetAuthorizationInTx(tx: Tx,
         const member = link.machines.find(member => member.machineId === admission.machineId && member.state === 'active');
         if (!member) {
             if (!(typeof copySealRecipient === 'function' ? await copySealRecipient() : copySealRecipient)) return null;
-        } else if (member.installationId !== admission.installationId) {
-            if (installedMachine?.machineId !== member.machineId || installedMachine.installationId !== admission.installationId) return null;
+        } else if (installedMachine?.machineId === member.machineId && installedMachine.installationId !== member.installationId) {
+            if (admission.installationId !== installedMachine.installationId && admission.installationId !== member.installationId) return null;
             return { ok: false, placement: projectDeploymentRuntimeInstallationReplacedFailure({ machineId: member.machineId, retiredInstallationId: member.installationId }) };
+        } else if (member.installationId !== admission.installationId) {
+            return null;
         }
     }
     let artifactIds = [environment.contentArtifactId, link.contentArtifactId, ...receiptContents.map(row => row.contentArtifactId)];

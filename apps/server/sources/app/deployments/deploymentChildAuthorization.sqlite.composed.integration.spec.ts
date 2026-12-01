@@ -4499,12 +4499,16 @@ describe('deployment children retain their controller Action authority', () => {
                 expect(response.json()).not.toHaveProperty('details');
             }
 
-            const refused = await mint(backup(currentInstallationId));
-            expect(refused.json()).toMatchObject({ error: 'credential_scope_denied', details: {
-                reason: 'machine_installation_replaced', requiredFact: `installationId=${f.member.installationId}`,
-                remedy: expect.any(String), machineId: f.member.id, actionIds: [...DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1],
-            } });
-            expect(refused.json()).not.toHaveProperty('token');
+            for (const refused of [
+                await mint(backup(currentInstallationId)),
+                await mint(backup(f.member.installationId)),
+            ]) {
+                expect(refused.json()).toMatchObject({ error: 'credential_scope_denied', details: {
+                    reason: 'machine_installation_replaced', requiredFact: `installationId=${f.member.installationId}`,
+                    remedy: expect.any(String), machineId: f.member.id, actionIds: [...DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1],
+                } });
+                expect(refused.json()).not.toHaveProperty('token');
+            }
         }, { authentication: 'real' });
     });
 
