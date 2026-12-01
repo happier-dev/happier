@@ -1207,7 +1207,8 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
     it('does not repeat verified presentation pages when Voice holds the same digest and presentation remounts', async () => {
         const { loadDaemonMergedProjectionCacheEntry } = await import('./loadDaemonMergedProjectionInputs');
         const { DAEMON_AGENT_CATALOG_SECTIONS } = await import('./agentCatalogSections');
-        const { PLUGIN_UI_SECTIONS } = await import('@/sync/domains/plugins/ui/projectionSections');
+        const { COMPOSER_HOST_PROJECTION_SECTIONS, PLUGIN_UI_SECTIONS, SESSION_PLUGIN_UI_SECTIONS } =
+            await import('@/sync/domains/plugins/ui/projectionSections');
         const account = createAccountLifetime('account-a');
         const closePresentation = new AbortController();
         onTestFinished(() => { closePresentation.abort(); vi.unstubAllGlobals(); account.retire(); });
@@ -1220,7 +1221,7 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
                 placementBindings: [], execution: { target: 'daemon' }, dangerLevel: 'safe', available: true }];
         }));
         const snapshot = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
-            protocolVersion: 1, projectionDigest, projection: { ...daemonProjection(1),
+            protocolVersion: 1, projectionDigest, composerSurfaceCatalog, projection: { ...daemonProjection(7),
                 actionsById, agentsById: { codex: { id: 'codex', title: 'Codex' } },
                 resourcesById: { 'qa.catalog/detail': { id: 'detail', pluginId: 'qa.catalog',
                     resourceKind: 'config', scope: 'global', contentType: 'application/json' } },
@@ -1280,6 +1281,26 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         expect(Object.keys(reopened.inputs.pluginProjectionV2!.actionsById)).toEqual(Object.keys(actionsById));
         expect(initialDemands).toHaveLength(1);
         expect(pages).toEqual([]);
+
+        // Carrier readback mounts separate Session and Composer readers for the
+        // same Machine. The Composer's additional renderer data can fill in its
+        // own pages once. Neither reader may re-admit the manifest or replay pages.
+        const readCarrier = () => Promise.all([
+            loadDaemonMergedProjectionCacheEntry({ ...params, sections: SESSION_PLUGIN_UI_SECTIONS }),
+            loadDaemonMergedProjectionCacheEntry({ ...params, sections: COMPOSER_HOST_PROJECTION_SECTIONS }),
+        ]);
+        const expectedCarrier = [
+            { kind: 'ready', projectionDigest, projectionRevision: initialRevision },
+            { kind: 'ready', projectionDigest, projectionRevision: initialRevision, inputs: { composerSurfaceCatalog } },
+        ];
+        await expect(readCarrier()).resolves.toMatchObject(expectedCarrier);
+        expect(pages.filter(page => actionParts.has(page.digest))).toEqual([]);
+        const carrierPages = pages.length;
+        expect(carrierPages).toBeGreaterThan(0);
+        expect(new Set(pages.map(page => `${page.digest}:${page.offset}`)).size).toBe(carrierPages);
+        await expect(readCarrier()).resolves.toMatchObject(expectedCarrier);
+        expect(initialDemands).toHaveLength(1);
+        expect(pages).toHaveLength(carrierPages);
     });
 
     it('is the one per-machine owner: readers share one describe per projection revision', async () => {
