@@ -78,7 +78,6 @@ export function readHomeGovernanceOwnership(scope: ServerAccountScope): true | H
 const loader = createScopedSnapshotLoader<HomeGovernanceTarget>({
     subscribeRetainedInvalidation: subscribeAccountCatalogInvalidation,
     load: async ({ key, scope }, loadContext) => {
-        const withOwnership = ownershipObservers.has(key);
         beginHomeGovernanceLoad(scope);
         // The Home's eligibility answer says whether this read would serve this Account (the server decides both with
         // one check), so an Account that does not administer the Home is not sent a read whose answer is a refusal.
@@ -98,6 +97,9 @@ const loader = createScopedSnapshotLoader<HomeGovernanceTarget>({
             signal: loadContext.signal,
             isCurrent: loadContext.isCurrent,
         });
+        // Decided as the request is sent, with no await before `baseReads` records it: an Overview that opened while
+        // eligibility was pending is served by this read, and one that opens after it is sent gets the trailing pass.
+        const withOwnership = ownershipObservers.has(key);
         if (!withOwnership) baseReads.add(key);
         let result = await read(withOwnership ? { projection: 'administration_with_ownership' } : {})
             .finally(() => baseReads.delete(key));

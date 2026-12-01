@@ -25,9 +25,11 @@ import {
 
 import {
     observeHomeGovernance,
+    readHomeGovernanceOwnership,
     refreshHomeGovernanceSnapshot,
     resetHomeGovernanceEngineForTests,
 } from './homeGovernanceEngine';
+import { createDeferred } from '@/dev/testkit';
 
 function projection(activeOwnerCount = 1): HomeGovernanceProjectionV1 {
     return homeGovernanceProjectionFixture({
@@ -507,5 +509,33 @@ describe('homeGovernanceEngine for an Account the Home does not administer', () 
         await vi.waitFor(() => expect(getHomeGovernanceSnapshot(scope)?.status).toBe('ready'));
         release();
         expect(governanceCallCount(host)).toBe(1);
+    });
+});
+
+describe('homeGovernanceEngine ownership demand during the eligibility read', () => {
+    it('answers an Overview that opens while a base load waits for eligibility, without a remount', async () => {
+        const host = 'https://ownership-home.example';
+        const home = await addHome('Ownership Home', host);
+        await setActiveServerId(home, { scope: 'device' });
+        const eligibilityHeld = createDeferred<void>();
+        homes.answer(home, '/v1/home/governance/eligibility/get', { respondAfter: eligibilityHeld.promise, body: {
+            teamsEnabled: true, createTeam: true, createTeamForChosenAccount: true, homeAdministration: true,
+        } });
+        runtimeFetchMock.mockImplementation(async () => jsonResponse(projection()));
+        const scope = createServerAccountScope(home, 'account')!;
+
+        // Settings admission starts the base load; it waits on the Home's eligibility answer.
+        const base = observeHomeGovernance(scope);
+        await vi.waitFor(() => expect(homes.requestsFor('/v1/home/governance/eligibility/get')).toHaveLength(1));
+        // The owner opens Administration Overview in that interval.
+        const overview = observeHomeGovernance(scope, 'administration_with_ownership');
+        eligibilityHeld.resolve();
+
+        await vi.waitFor(() => expect(readHomeGovernanceOwnership(scope)).toBe(true));
+        const projections = runtimeFetchMock.mock.calls.map(([request]) =>
+            JSON.parse(String(request.init?.body ?? '{}')).projection ?? null);
+        expect(projections).toContain('administration_with_ownership');
+        overview();
+        base();
     });
 });
