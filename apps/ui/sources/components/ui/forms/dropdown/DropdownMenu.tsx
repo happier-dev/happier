@@ -512,6 +512,8 @@ export function DropdownMenu(props: DropdownMenuProps) {
                     ? <ActivitySpinner size={iconMatchedSpinnerSize(16)} color={theme.colors.text.secondary} />
                     : item.icon ?? null,
                 rowContainerStyle: item.rowContainerStyle,
+                // A field's choices are values like the one its box shows: one line each, cut at the field's width.
+                ...(fieldAnchored ? { rowTitleLines: 1 } : {}),
                 ...(item.destructive ? { rowTitleStyle: { color: theme.colors.state.danger.textForeground } } : {}),
                 right: item.loading && !item.icon
                     ? <ActivitySpinner size={iconMatchedSpinnerSize(16)} color={theme.colors.text.secondary} />
@@ -534,7 +536,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
             if (!item.prompt) items.push(toSelectableItem(item));
         }
         return items;
-    }, [hasHardwareKeyboard, menuItems, props.open, selectCheckedId, theme.colors.state.danger.textForeground, theme.colors.text.secondary]);
+    }, [fieldAnchored, hasHardwareKeyboard, menuItems, props.open, selectCheckedId, theme.colors.state.danger.textForeground, theme.colors.text.secondary]);
     const itemSource = props.itemSource;
     const sourceHasPrompts = selectableItems.length !== menuItems.length;
     const selectableItemSource: SelectableMenuItemSource | undefined = props.open && itemSource ? {

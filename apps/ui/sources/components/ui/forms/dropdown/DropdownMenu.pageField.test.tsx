@@ -92,6 +92,23 @@ describe('DropdownMenu page field', () => {
         expect(screen.findAllHostsByTestId('strategy:round-robin')).toHaveLength(0);
     });
 
+    it('draws a page field\'s choices as values on one line, while another menu\'s names may wrap (R4 N3)', async () => {
+        const { DropdownMenu } = await import('./DropdownMenu');
+        const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
+        const { SelectableRow } = await import('@/components/ui/lists/SelectableRow');
+        const titleLines = async (presentation: 'page' | 'grouped') => {
+            const screen = await renderScreen(<ListPresentationProvider value={presentation}>
+                <DropdownMenu open onOpenChange={() => {}} selectedId="priority"
+                    items={[{ id: 'priority', title: 'Leeroy.brun@gmail.com’s Account' }]} onSelect={() => {}}
+                    itemTrigger={{ title: 'Account' }} />
+            </ListPresentationProvider>);
+            await vi.waitFor(() => expect(screen.findAllByType(SelectableRow).length).toBeGreaterThan(0));
+            return screen.findAllByType(SelectableRow).map(row => row.props.titleLines);
+        };
+        expect(await titleLines('page')).toEqual([1]);
+        expect(await titleLines('grouped')).toEqual([undefined]);
+    });
+
     it('labels its search field as a plain search unless the caller names what it searches', async () => {
         const { DropdownMenu } = await import('./DropdownMenu');
         const { CompactSearchField } = await import('@/components/ui/forms/CompactSearchField');

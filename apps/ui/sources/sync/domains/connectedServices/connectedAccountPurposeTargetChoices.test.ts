@@ -91,6 +91,14 @@ describe('buildConnectedAccountPurposeTargetChoices', () => {
     expect(choices.find(choice => choice.kind === 'account')?.presentation.secondaryLabel)
       .toContain(t('connectedServices.purposeTargets.accountReconnect'));
   });
+  it('describes a named account by its email alone, never by the service the menu already names', () => {
+    const choices = buildConnectedAccountPurposeTargetChoices({
+      declaration: { purpose: 'request-auth', service, required: true }, selectedTarget: null,
+      accounts: [{ ...connectedAccount, displayName: 'Lumen Studio', providerIdentity: { email: 'ops@lumen.studio', accountId: 'provider-account-42' } }],
+      groups: [], labelsByKey: {}, serviceTitle: 'Acme Gateway', resolveAuthentication,
+    });
+    expect(choices[0]?.presentation).toMatchObject({ primaryLabel: 'Lumen Studio', secondaryLabel: 'ops@lumen.studio' });
+  });
   it('applies privacy to visible and assistive identities in purpose choices through the target presenter', () => {
     const choices = buildConnectedAccountPurposeTargetChoices({
       declaration: { purpose: 'request-auth', service, required: true }, selectedTarget: null,
@@ -102,9 +110,10 @@ describe('buildConnectedAccountPurposeTargetChoices', () => {
     });
     expect(choices[0]?.presentation).toMatchObject({
       primaryLabel: 'wo•••@e•••.com',
-      secondaryLabel: 'Acme Gateway',
       accessibilityLabel: 'Acme Gateway · wo•••@e•••.com',
     });
+    // The chooser is one service's: its menu section already names it, so no row repeats it (R4 N3).
+    expect(choices[0]?.presentation.secondaryLabel).toBeUndefined();
     expect(JSON.stringify(choices.map((choice) => choice.presentation))).not.toContain('provider-account-42');
   });
 
@@ -267,7 +276,6 @@ describe('buildConnectedAccountPurposeTargetChoices', () => {
     expect(accountChoice).toEqual(expect.objectContaining({
       presentation: expect.objectContaining({
         primaryLabel: 'Personal OpenAI',
-        secondaryLabel: 'Acme Gateway',
       }),
       selectable: true,
     }));

@@ -27,6 +27,8 @@ export type SelectableMenuItem = Readonly<{
     /** Optional per-row presentation overrides (SelectableRow only). */
     rowContainerStyle?: StyleProp<ViewStyle>;
     rowTitleStyle?: StyleProp<TextStyle>;
+    /** The row title's line clamp; a field's choices read as the field's value, on one line (R4 N3). */
+    rowTitleLines?: number;
     rowSubtitleStyle?: StyleProp<TextStyle>;
     leftGap?: number;
     /** Used for grouping headers (optional). */

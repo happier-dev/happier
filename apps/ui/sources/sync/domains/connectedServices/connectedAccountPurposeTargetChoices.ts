@@ -255,7 +255,7 @@ function resolvePurposeTargetChoice(input: ConnectedAccountPurposeTargetChoicesI
     : input.groups.some(group => sameTarget({ kind: 'group', service: group.ref.service, groupId: group.ref.groupId }, target)));
   const presentation = presentQualifiedConnectedAccountTarget({ target, accounts: input.accounts, groups: input.groups,
     labelsByKey: input.labelsByKey, serviceTitle: input.serviceTitle, sourceNegotiation: exists ? undefined : input.sourceNegotiation,
-    presentIdentity: input.presentIdentity });
+    presentIdentity: input.presentIdentity, serviceNamedBySurface: true });
   const unresolved = !exists && (input.sourceNegotiation === 'indeterminate' || input.sourceNegotiation === 'legacy');
   const result = describeConnectedAccountPurposeTargetEligibility({ target, declaredServices: [input.declaration.service],
     accounts: input.accounts, groups: input.groups, resolveAuthentication: input.resolveAuthentication });

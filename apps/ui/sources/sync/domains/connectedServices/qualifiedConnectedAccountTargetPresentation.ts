@@ -276,8 +276,15 @@ export function presentQualifiedConnectedAccountTarget(input: Readonly<{
   sourceNegotiation?: ConnectedAccountUiNegotiation;
   /** The consuming device's identity privacy policy, applied before visible and assistive text. */
   presentIdentity?: ConnectedAccountIdentityPresenter;
+  /**
+   * The surface already names the service (a one-service chooser whose menu section is the service): the second
+   * line keeps only what tells targets apart (an email, a pool's state), never the service again (R4 N3).
+   * Assistive text still names it.
+   */
+  serviceNamedBySurface?: boolean;
 }>): QualifiedConnectedAccountTargetPresentation {
   const target = input.target;
+  const serviceSecondary = (title: string) => input.serviceNamedBySurface ? null : title;
   const service = target.kind === 'account' ? target.account.service : target.service;
   const serviceTitle = nonEmptyText(input.serviceTitle)
     ?? (humanizeConnectedServiceIdentity(service.localId) || t('connectedServices.fallbackName'));
@@ -324,7 +331,7 @@ export function presentQualifiedConnectedAccountTarget(input: Readonly<{
       // The second line is what a person recognises (the email); a masked provider id is never shown there. It stays
       // the identity hint where a list must tell same-named accounts apart (`identityLabel`).
       secondaryParts: [
-        name.serviceFallback ? null : serviceTitle,
+        name.serviceFallback ? null : serviceSecondary(serviceTitle),
         name.email,
       ],
     });
@@ -363,7 +370,7 @@ export function presentQualifiedConnectedAccountTarget(input: Readonly<{
     serviceTitle,
     primaryLabel,
     secondaryParts: [
-      primaryLabel === serviceTitle ? null : serviceTitle,
+      primaryLabel === serviceTitle ? null : serviceSecondary(serviceTitle),
       summaryLabel,
     ],
     summaryLabel,

@@ -1011,6 +1011,7 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                             accessibilityChecked={item.checked}
                             containerStyle={item.rowContainerStyle}
                             titleStyle={item.rowTitleStyle}
+                            titleLines={item.rowTitleLines}
                             subtitleStyle={item.rowSubtitleStyle}
                             testID={optionTestID}
                             onPress={() => {
