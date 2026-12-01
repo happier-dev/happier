@@ -103,6 +103,11 @@
 .ed-quiet span { color: var(--fg-3); }
 .ed-quiet .arrow { color: currentColor; transition: transform .3s var(--ease-out); }
 .ed-quiet:hover .arrow { transform: translateX(2px); }
+/* Small inline links keep their drawn size; an invisible extension makes each hit area at least 32px tall on touch. */
+.ed-quiet, .ed-crumb a, .ed-close__alt a, .ed-code__bar button { position: relative; z-index: 1; }
+.ed-quiet::after, .ed-crumb a::after, .ed-close__alt a::after { content: ""; position: absolute; inset: -6px -4px; }
+.ed-close__alt a::after { inset-block: -8px; }
+.ed-code__bar button::after { content: ""; position: absolute; inset: -2px 0; }
 .ed-hero__words--center { display: grid; justify-items: center; text-align: center; }
 /* Centred words get the room a two-sentence lede needs: 2–3 balanced lines, never a narrow 5–6 line column. */
 .ed-hero__words--center h1 { max-width: min(22ch, 880px, 100%); }
@@ -196,7 +201,8 @@
 .ed-gets__row { display: grid; grid-template-columns: 36px minmax(0, 1fr); column-gap: 16px; row-gap: 4px; align-items: start; padding: 18px 0 19px; color: inherit; text-decoration: none; }
 .ed-gets__row canvas { display: block; grid-row: 1 / span 2; width: 36px; height: 36px; margin-top: 2px; }
 .ed-gets__row b { font-size: 17.5px; font-weight: 500; line-height: 1.35; letter-spacing: -0.012em; color: var(--fg); transition: color .2s; }
-.ed-gets__row span { font-size: 15px; line-height: 1.5; color: var(--fg-2); text-wrap: pretty; }
+.ed-gets__row > span { font-size: 15px; line-height: 1.5; color: var(--fg-2); text-wrap: pretty; }
+.ed-nw { white-space: nowrap; }
 .ed-gets__jump { display: inline-block; margin-left: 8px; font: 400 15px/1 var(--sans); color: var(--fg-3); opacity: 0; transform: translateY(-2px); transition: opacity .2s, transform .3s var(--ease-out); }
 a.ed-gets__row:hover b, a.ed-gets__row:focus-visible b { color: var(--sun-ink); }
 a.ed-gets__row:hover .ed-gets__jump, a.ed-gets__row:focus-visible .ed-gets__jump { opacity: 1; transform: none; }
@@ -621,7 +627,7 @@ a.ed-gets__row:focus-visible { outline: 2px solid var(--azure); outline-offset: 
   .ed-dg { margin-inline: -4px; }
   .ed-ex { --ex-cols: 1; }
   .ed-ex__item:nth-child(n):not(.ed-ex__item--link), .ed-ex__link { display: grid; grid-template-columns: 32px minmax(0, 1fr); column-gap: 14px; }
-  .ed-ex__item:nth-child(n) { padding: 20px 0 22px; border-left: 0; }
+  .ed-ex__item:nth-child(n) { padding: 14px 0 15px; border-left: 0; }
   .ed-ex__item canvas { grid-row: 1 / span 2; width: 32px; height: 32px; margin: 0; }
   .ed-ex__item--link:nth-child(n)::before { left: -12px; right: -12px; }
   .ed-ex p { margin-top: 4px; }

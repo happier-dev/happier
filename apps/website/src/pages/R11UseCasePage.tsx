@@ -113,7 +113,7 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
               .uc-spot-link:hover { color: var(--fg); }
               .uc-spot-link .arrow { transition: transform .25s var(--ease-out); }
               .uc-spot-link:hover .arrow { transform: translateX(3px); }
-              .uc-sibs { display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center; justify-content: center; border-top: 1px solid var(--line); padding-top: 28px; }
+              .uc-sibs { display: flex; flex-wrap: wrap; gap: 12px 22px; align-items: center; justify-content: center; border-top: 1px solid var(--line); padding-top: 28px; }
               .uc-sibs__label { font-size: 13.5px; color: var(--fg-3); }
               @media (prefers-reduced-motion: reduce) {
                 .uc-spot-link .arrow { transition: none !important; }

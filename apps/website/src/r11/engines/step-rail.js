@@ -1,8 +1,9 @@
 // The site's one step rail (owner choice, 2026-11-29: the Workflows #one-run rail). A dotted line with a small node per
 // stop; the current stop carries the larger amber dot, which walks between stops; each stop shows a dotted icon in the
 // text colour with its label under it, and inactive labels are dim. A stop where a person decides gets an amber node and
-// a small amber note under its label ("Waits for you"). On phones the stops scroll sideways and the current one is kept
-// in view. Styles: editorial.css "Step rail".
+// a small amber note under its label ("Waits for you"). On phones (fit() below) the stops share the width when every
+// label's longest word fits its share; otherwise the rail scrolls sideways a whole stop at a time, showing an exact number
+// of stops, so a label is never cut at the edge, and the current stop is kept in view. Styles: components/step-rail.css.
 //
 // Consumers: the renderer's `loop` and `walk` sections (armWalk below; use cases' #journey too), engines/ship-journey.js (Servers #server-story and #ship, Deployments
 // #journey), Workflows #approvals, and any other numbered process a reader steps through.
@@ -16,6 +17,18 @@
 // `${id}-p-${s.id ?? index}` and `aria-labelledby="${id}-t-${s.id ?? index}"` (stepTabIds gives both).
 
 export const WAITS_FOR_YOU = 'Waits for you';
+
+const phoneQ = typeof matchMedia === 'function' ? matchMedia('(max-width: 720px)') : { matches: false };
+// The narrowest share of the width a stop takes when all stops fit, and the narrowest stop when the rail scrolls.
+const FIT_CELL = 60;
+const SCROLL_CELL = 80;
+const measureCtx = typeof document === 'object' ? document.createElement('canvas').getContext('2d') : null;
+/** The widest single word of a label at its rendered font, so a fitted stop never splits or clips a word. */
+const wordWidth = (el) => {
+  if (!measureCtx) return 0;
+  measureCtx.font = getComputedStyle(el).font;
+  return Math.max(0, ...el.textContent.split(/\s+/).map((w) => measureCtx.measureText(w).width));
+};
 
 const esc = (s) =>
   String(s ?? '')
@@ -82,10 +95,28 @@ export function armStepRail(rail, { onPick } = {}) {
     agent.style.setProperty('--x', `${o.left + o.width / 2}px`);
     agent.style.setProperty('--y', `${o.top + 4}px`);
   };
+  // Phones: fit every stop in the width when each label's longest word fits its share; otherwise show `shown` whole stops
+  // (--cell wide, at least SCROLL_CELL) and scroll by whole stops. Wider layouts keep the stylesheet's even grid.
+  let shown = 0;
+  const fit = () => {
+    // Measure from the stylesheet's own layout (its padding), not the previous decision's.
+    rail.removeAttribute('data-fit');
+    rail.removeAttribute('data-scroll');
+    shown = 0;
+    const w = rail.clientWidth;
+    if (!phoneQ.matches || !w) return;
+    const words = Math.max(0, ...[...rail.querySelectorAll('.ed-stop b')].map((b) => wordWidth(b)));
+    const pad = parseFloat(getComputedStyle(rail).paddingLeft) || 0;
+    const fits = (w - 2 * pad) / btns.length >= Math.max(FIT_CELL, words + 8);
+    rail.toggleAttribute('data-fit', fits);
+    rail.toggleAttribute('data-scroll', !fits);
+    shown = fits ? btns.length : Math.max(1, Math.floor(w / SCROLL_CELL));
+    if (!fits) rail.style.setProperty('--cell', `${w / shown}px`);
+  };
   const reveal = (i) => {
-    if (!btns[i] || rail.scrollWidth <= rail.clientWidth + 1) return;
-    const o = offset(btns[i]);
-    rail.scrollTo({ left: o.left - (rail.clientWidth - o.width) / 2, behavior: reduce ? 'auto' : 'smooth' });
+    if (!btns[i] || !shown || shown >= btns.length) return;
+    const first = Math.min(Math.max(0, i - Math.floor((shown - 1) / 2)), btns.length - shown);
+    rail.scrollTo({ left: first * (rail.clientWidth / shown), behavior: reduce ? 'auto' : 'smooth' });
   };
   const select = (i, { focus = false } = {}) => {
     btns.forEach((b, k) => {
@@ -151,12 +182,24 @@ export function armStepRail(rail, { onPick } = {}) {
       { signal: ac.signal },
     );
   });
-  const ro =
-    typeof ResizeObserver === 'function'
-      ? new ResizeObserver(() => place())
-      : null;
+  let lastW = -1;
+  const relayout = () => {
+    if (rail.clientWidth !== lastW) {
+      lastW = rail.clientWidth;
+      fit();
+      reveal(Math.max(0, at));
+    }
+    place();
+  };
+  const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(relayout) : null;
   ro?.observe(rail);
-  requestAnimationFrame(() => walk(at, { jump: true }));
+  const refit = () => ((lastW = -1), relayout());
+  phoneQ.addEventListener?.('change', refit, { signal: ac.signal });
+  document.fonts?.ready.then(() => !ac.signal.aborted && refit()); // word widths change when the web font arrives
+  requestAnimationFrame(() => {
+    relayout();
+    walk(at, { jump: true });
+  });
 
   return {
     select,

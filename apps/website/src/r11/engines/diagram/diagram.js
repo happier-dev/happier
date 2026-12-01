@@ -66,7 +66,7 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
   for (const [id, a] of Object.entries(model.actors)) {
     const el = document.createElement('div'); el.className = `dg__actor dg__actor--${a.fig.split(':')[0]}`; el.dataset.id = id;
     el.style.setProperty('--x', (a.at[0] / W * 100) + '%'); el.style.setProperty('--y', `calc((100% - var(--pb)) * ${(a.at[1] / H).toFixed(4)})`);
-    const an = a.atN || a.at; el.style.setProperty('--xn', (an[0] / nw.w * 100) + '%'); el.style.setProperty('--yn', `calc((100% - var(--pbn)) * ${(an[1] / nw.h).toFixed(4)})`);
+    const an = a.atN || a.at; el.style.setProperty('--xn', (an[0] / nw.w * 100) + '%'); el.style.setProperty('--yn', `calc((var(--bh, 100%) - var(--pbn)) * ${(an[1] / nw.h).toFixed(4)})`);
     el.style.setProperty('--s', Math.round(a.size * scale) + 'px'); el.style.setProperty('--sn', (a.sizeN || Math.round(a.size * 0.78)) + 'px');
     if (a.small) el.classList.add('dg__actor--small');
     const both = (w, n) => (n ? `<span class="only-wide">${w}</span><span class="only-narrow">${n}</span>` : w);
@@ -78,9 +78,19 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
   const linkOf = Object.fromEntries(links.map((l) => [l.id, l]));
   const labels = document.createElement('div'); labels.className = 'dg__labels'; map.appendChild(labels);
 
-  let narrow = narrowQ.matches, box = { w: 1, h: 1 }, dpr = 1, colours = {}, lit = null;
+  // On phones the stage's board is laid out at its full narrow height (bh) but shown cropped to the actors painted by the
+  // current step (crop()), so the step's words, board and proof stay together instead of a tall half-empty board.
+  let narrow = narrowQ.matches, box = { w: 1, h: 1 }, bh = 1, dpr = 1, colours = {}, lit = null;
+  const cropping = () => narrow && isStage;
   const figSize = (a) => (narrow ? (a.sizeN || Math.round(a.size * 0.78)) : Math.round(a.size * scale));
-  const pos = (a) => { const p = narrow ? (a.atN || a.at) : a.at; return narrow ? [p[0] / nw.w * box.w, p[1] / nw.h * (box.h - band[1])] : [p[0] / W * box.w, p[1] / H * (box.h - band[0])]; };
+  const pos = (a) => { const p = narrow ? (a.atN || a.at) : a.at; return narrow ? [p[0] / nw.w * box.w, p[1] / nw.h * (bh - band[1])] : [p[0] / W * box.w, p[1] / H * (box.h - band[0])]; };
+  /** Phones: the map ends just under the lowest actor this step has brought in (its figure, name and chip). */
+  function crop(i) {
+    if (!cropping()) { map.style.removeProperty('--dgh'); return; }
+    let low = 0;
+    for (const a of Object.values(actors)) if ((a.from || 0) <= i) low = Math.max(low, pos(a)[1] - figSize(a) / 2 + a.el.offsetHeight);
+    map.style.setProperty('--dgh', `${Math.ceil(Math.min(bh, low + 14))}px`);
+  }
   function measure() {
     for (const a of Object.values(actors)) {
       a.tw = a.tag.offsetWidth; a.th = a.tag.offsetHeight;
@@ -116,7 +126,9 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
   }
   function size() {
     narrow = narrowQ.matches; const r = map.getBoundingClientRect(); box = { w: r.width, h: r.height }; dpr = Math.min(2, devicePixelRatio || 1);
-    canvas.width = Math.round(box.w * dpr); canvas.height = Math.round(box.h * dpr); measure(); geometry(); placeLabels(); draw();
+    bh = cropping() ? box.w * nw.h / nw.w : box.h;
+    if (cropping()) { map.style.setProperty('--bh', `${bh}px`); canvas.style.height = `${bh}px`; } else { map.style.removeProperty('--bh'); canvas.style.height = ''; }
+    canvas.width = Math.round(box.w * dpr); canvas.height = Math.round(bh * dpr); measure(); geometry(); placeLabels(); crop(cur.i); fitShots(); draw();
   }
 
   /* ── Figures (painted by the shared cast owner; a Bot repaints when its mood changes) ──────────────────────────── */
@@ -151,7 +163,7 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
       if (a.fig.startsWith('bot:')) paint(a, s.mood);
       changed = true;
     }
-    if (changed) { measure(); geometry(); placeLabels(); }
+    if (changed) { measure(); geometry(); placeLabels(); crop(i); }
   }
 
   /* ── Packets and labels for the current step ────────────────────────────────────────────────────────────────── */
@@ -178,7 +190,7 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
   function dot(x, y, r) { ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, 6.2832); }
   function draw() {
     const i = cur.i, t = cur.t, step = steps[i]; const still = reduced() || isMini;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, box.w, box.h);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, box.w, bh);
     const hot = new Set(isMini ? [] : step.hot || []);
     for (const p of packets) if (still || t >= p.at - 0.2) hot.add(p.link.id);
     const pitch = narrow ? 6.5 : 8.5, rIdle = narrow ? 1.3 : 1.7, rHot = narrow ? 1.7 : 2.3;
@@ -225,12 +237,22 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
   // The shared step rail (engines/step-rail.js): picking a stop plays that step; the walk keeps the dot on the current one.
   const railApi = rail ? armStepRail(rail, { onPick: (n) => { cur.started = true; go(n, { user: true }); } }) : null;
   const q = (s) => panel?.querySelector(s);
-  const count = q('[data-dg-count]'), title = q('[data-dg-title]'), say = q('[data-dg-say]'), cap = q('[data-dg-cap]');
+  const count = q('[data-dg-count]'), title = q('[data-dg-title]'), say = q('[data-dg-say]'), cap = q('[data-dg-cap]'), shotsEl = q('.dg__shots');
+  /** Phones: the proof frame takes the current picture's height (at most its 1.25 frame), so the picture sits right under the
+   *  board with no band above or below it. Wider layouts keep the fixed frame. */
+  function fitShots() {
+    if (!shotsEl) return;
+    const on = shotsEl.querySelector('.dg__shot.is-on .cap, .dg__shot.is-on .dg-slot');
+    if (!cropping() || !on) { shotsEl.style.removeProperty('--shh'); return; }
+    const w = shotsEl.clientWidth, max = w / 1.25, r = on.getBoundingClientRect();
+    shotsEl.style.setProperty('--shh', `${Math.ceil(r.width && r.height ? Math.min(max, w * r.height / r.width) : max)}px`);
+  }
   function showStep(i, user) {
     if (!panel) return; const s = steps[i];
-    count.textContent = `${i + 1} of ${steps.length}`; title.textContent = s.title; say.textContent = s.say; cap.innerHTML = s.capHTML || '';
+    count.textContent = `${i + 1} of ${steps.length}`; title.textContent = s.title; say.textContent = s.say; cap.textContent = s.cap || ''; // the model's plain caption (the server renders the same words, escaped)
     const v = model.steps[i][mode]?.shot ? mode : 'auto';
     figs.forEach((f) => f.classList.toggle('is-on', +f.dataset.shot === i && (f.dataset.variant || 'auto') === v));
+    fitShots();
     // Load this step's and the next step's pictures now, so a quick step change never shows an empty frame.
     figs.forEach((f) => { if (+f.dataset.shot === i || +f.dataset.shot === i + 1) f.querySelectorAll(`img.t-${theme()}`).forEach((im) => { if (im.loading !== 'eager') im.loading = 'eager'; }); });
     railApi?.select(i); railApi?.walk(i);
@@ -296,7 +318,9 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
   io.observe(map);
   document.addEventListener('visibilitychange', () => { if (document.hidden && raf) { cancelAnimationFrame(raf); raf = 0; } kick(); });
   const paintAll = () => { const st = stateAt(cur.i, cur.t); Object.values(actors).forEach((a) => paint(a, st[a.id].mood)); };
-  new ResizeObserver(() => { const was = narrow; size(); if (was !== narrow) { Object.values(actors).forEach((a) => { a.painted = ''; }); shown = {}; buildStep(cur.i); applyState(cur.i, cur.t); paintAll(); draw(); } }).observe(map);
+  new ResizeObserver(() => {
+    const was = narrow; if (cropping() && narrowQ.matches && map.getBoundingClientRect().width === box.w) return; // only the crop changed
+    size(); if (was !== narrow) { Object.values(actors).forEach((a) => { a.painted = ''; }); shown = {}; buildStep(cur.i); applyState(cur.i, cur.t); paintAll(); draw(); } }).observe(map);
   onTheme(() => { readColours(); Object.values(actors).forEach((a) => { a.painted = ''; }); paintAll(); draw(); });
 
   readColours();

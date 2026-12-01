@@ -31,4 +31,11 @@ span.ed-stop[aria-current="step"]:hover { color: var(--fg); }
   .ed-stop canvas { width: 30px !important; height: 30px !important; }
   .ed-stop b { font-size: 14px; }
   .ed-stop em { font-size: 12px; }
+  /* step-rail.js fit(): every stop shares the width (each label's longest word fits its share), so nothing scrolls. */
+  .ed-loop__rail[data-fit] .ed-loop__stops { grid-template-columns: repeat(var(--n, 6), minmax(0, 1fr)); min-width: 0; }
+  /* Otherwise an exact number of whole stops (--cell each) fills the rail edge to edge and it scrolls a stop at a time, so a
+     label is never cut at either edge. */
+  .ed-loop__rail[data-scroll] { padding-inline: 0; scroll-padding-inline: 0; scroll-snap-type: x mandatory; }
+  .ed-loop__rail[data-scroll] .ed-loop__stops { grid-template-columns: repeat(var(--n, 6), var(--cell, 92px)); min-width: calc(var(--n, 6) * var(--cell, 92px)); }
+  .ed-loop__rail[data-scroll] .ed-loop__stops > li { scroll-snap-align: start; }
 }

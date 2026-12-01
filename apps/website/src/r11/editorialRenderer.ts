@@ -27,6 +27,11 @@ const AGAIN =
 
 const esc = (s: unknown) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 const icon = (name: string, size: number) => `<canvas data-dot-icon="${esc(name)}" data-size="${size}" aria-hidden="true"></canvas>`;
+/** A row title with its link arrow glued to the last word (`.ed-nw`), so the arrow never wraps onto an empty line of its own. */
+const withArrow = (title: string, arrow: string) => {
+    const m = /^([\s\S]*\s)?([^\s<>]+)$/.exec(title);
+    return m ? `${m[1] || ''}<span class="ed-nw">${m[2]}${arrow}</span>` : `${title}${arrow}`;
+};
 const mark = (id: string, size: number, label?: string) =>
     `<canvas data-mark="${esc(id)}" data-size="${size}" ${label ? `role="img" aria-label="${esc(label)}"` : 'aria-hidden="true"'}></canvas>`;
 const art = '<canvas class="art" aria-hidden="true"></canvas>';
@@ -234,7 +239,7 @@ function getsHTML(s: AnyRec, F: AnyRec) {
     const rows = s.items
         .map((b: AnyRec) => {
             const href = b.href ? rewriteHref(b.href) : '';
-            const inner = `${icon(b.icon || 'check', 36)}<b>${b.title}${href ? `<i class="ed-gets__jump" aria-hidden="true">${href.startsWith('#') ? '↓' : '→'}</i>` : ''}</b><span>${b.text}</span>`;
+            const inner = `${icon(b.icon || 'check', 36)}<b>${href ? withArrow(b.title, `<i class="ed-gets__jump" aria-hidden="true">${href.startsWith('#') ? '↓' : '→'}</i>`) : b.title}</b><span>${b.text}</span>`;
             return `<li>${href ? `<a class="ed-gets__row" href="${esc(href)}">${inner}</a>` : `<div class="ed-gets__row">${inner}</div>`}</li>`;
         })
         .join('');
@@ -316,7 +321,7 @@ function extrasHTML(s: AnyRec, F: AnyRec) {
             const href = rewriteHref(x.href || x.link || '');
             const artEl = x.mark ? mark(x.mark, size) : icon(x.icon || 'check', size);
             if (!href) return `<li class="ed-ex__item">${artEl}<h3>${x.title}</h3><p>${x.text}</p></li>`;
-            return `<li class="ed-ex__item ed-ex__item--link"><a class="ed-ex__link" href="${esc(href)}">${artEl}<h3>${x.title}<span class="ed-ex__go" aria-hidden="true">→</span></h3><p>${x.text}</p></a></li>`;
+            return `<li class="ed-ex__item ed-ex__item--link"><a class="ed-ex__link" href="${esc(href)}">${artEl}<h3>${withArrow(x.title, '<span class="ed-ex__go" aria-hidden="true">→</span>')}</h3><p>${x.text}</p></a></li>`;
         })
         .join('');
     return `${secOpen(s, F, 'ed-sec--extras')}<ul class="ed-ex" data-quiet>${items}</ul></div></section>`;

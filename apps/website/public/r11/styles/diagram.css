@@ -25,6 +25,7 @@
 .seg button { height: 30px; padding: 0 13px; border-radius: 999px; font-size: 13.5px; color: var(--fg-2); white-space: nowrap; transition: background-color .2s, color .2s; }
 .seg button:hover { color: var(--fg); }
 .seg button[aria-checked="true"] { background: var(--btn); color: var(--on-btn); }
+.dg__modes .seg button { position: relative; } .dg__modes .seg button::after { content: ""; position: absolute; inset: -1px 0; } /* a 32px hit area */
 .dg__play { flex: none; display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px 0 12px; border-radius: 999px; font-size: 13.5px; color: var(--fg-2);
   background: color-mix(in srgb, var(--bg-1) 70%, transparent); box-shadow: 0 0 0 1px var(--line-2) inset; transition: color .2s, background-color .2s; }
 .dg__play:hover { color: var(--fg); background: var(--fill-2); }
@@ -337,11 +338,9 @@
 }
 /* Phones: every act recomposes. The stage's steps become a swipe strip, its words sit above the board and the proof below. */
 @media (max-width: 720px) {
-  /* Actors that arrive in later steps wait as faint figures, so the tall board never starts half empty. */
-  .dg--stage .dg__actor:not(.is-in) { opacity: .16; transform: translate(-50%, calc(var(--sn) / -2)); }
-  .dg--stage .dg__actor:not(.is-in) .dg__tag { visibility: hidden; }
-  /* The caption sits on the plate's art at this width: give it a ground. */
+  /* The caption sits on the plate's art at this width: give it a ground, only while it has words (its reserved height stays). */
   .dg__cap { padding: 8px 10px; border-radius: 10px; background: color-mix(in srgb, var(--bg-1) 88%, transparent); box-shadow: 0 0 0 1px var(--sheet-edge) inset; }
+  .dg__cap:has([data-dg-cap]:empty) { background: none; box-shadow: none; }
   .cp__pic .dg-pic.only-wide { display: none; } .cp__pic .dg-pic.only-narrow { display: block; }
   .cp__pic--phone { max-width: 100%; }
   .ac--caps-wide .cp__list { grid-template-columns: minmax(0, 1fr); }
@@ -366,8 +365,11 @@
   .dg__body { display: flex; flex-direction: column; margin-top: 10px; gap: 12px; }
   .dg__panel { display: contents; }
   .dg__count { order: 0; margin-top: 4px; } .dgp .dg__panel h3 { order: 0; margin-top: 0; } .dg__say { order: 0; margin-top: 0 !important; min-height: calc(1.5em * 4); font-size: 14.5px; line-height: 1.5; }
-  .dg--stage .dg__map { order: 1; aspect-ratio: var(--nar, 360 / 480); min-height: 0; margin: 0; }
-  .dg__shots { order: 2; aspect-ratio: 1.25; margin-top: 4px; }
+  /* The board is cropped under the actors the current step has brought in (diagram.js crop(): --dgh), and the proof frame
+     takes the current picture's height (fitShots(): --shh), so the picture always sits right under the painted board. */
+  .dg--stage .dg__map { order: 1; aspect-ratio: var(--nar, 360 / 480); height: var(--dgh, auto); min-height: 0; margin: 0; overflow-x: visible; overflow-y: clip; }
+  .dg__shots { order: 2; aspect-ratio: 1.25; height: var(--shh, auto); margin-top: 4px; }
+  .dg__shot, .dg__shots .dg-pic--desk { place-items: start center; }
   .dg__cap { order: 2; }
   .dg__actor { left: var(--xn); top: var(--yn); transform: translate(-50%, calc(var(--sn) / -2)) scale(.92); }
   .dg__actor.is-in { transform: translate(-50%, calc(var(--sn) / -2)); }
@@ -395,6 +397,11 @@
 }
 
 @media (max-width: 720px) {
-  /* The rail bleeds to the stage edge (the stage pads 18px) instead of the page gutter. */
-  .ed-dg .dg > .ed-loop__rail { margin-inline: -18px; padding-inline: 18px; scroll-padding-inline: 18px; }
+  /* The rail bleeds to the stage edge (the stage pads 14px at this width) instead of the page gutter. */
+  .ed-dg .dg > .ed-loop__rail { margin-inline: -14px; }
+  .ed-dg .dg > .ed-loop__rail:not([data-scroll]) { padding-inline: 14px; scroll-padding-inline: 14px; }
+}
+@media (max-width: 720px) and (prefers-reduced-motion: no-preference) {
+  /* A step that brings in a lower actor or a taller picture grows the stage with the shot's own cross-fade. */
+  .dg--stage .dg__map, .dg__shots { transition: height .45s var(--ease-out); }
 }
