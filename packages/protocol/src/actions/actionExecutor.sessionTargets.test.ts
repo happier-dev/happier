@@ -10,6 +10,8 @@ import { normalizeSessionListFilterV1 } from '../sessions/listFilter/sessionList
 import { createSessionMembershipReadFixture } from '../sessions/read/sessionReadBatchV1.testkit.js';
 import { deriveActionChildRequestIdV1 } from '../workflows/workflowInvocationIdentityV1.js';
 import { createActionExecutorWithEmptyAutomationPort as createActionExecutor } from './executor/actionAutomationAdmission.testkit.js';
+import { createActionAutomationPortV1 } from './executor/actionAutomationAdmission.js';
+import { projectAutomationActionTriggerStructuralV1 } from '../automations/automationActionTriggerV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './executor/types.js';
 import { resolveActionSessionTargets } from './executor/sessionTargets.js';
 import { OpenedSessionFollowRuleV1Schema, SessionFollowActionOutputSchemasV1 } from '../sessions/follow/actions.js';
@@ -1351,5 +1353,162 @@ describe('SessionTarget at the Actions front door', () => {
     expect(writes).toEqual([actionId === 'follow.remove'
       ? { receiver: { kind: 'session', sessionId: 'reviewed' }, source: { kind: 'session', sessionId: 'source-exact' } }
       : { discussionId: 'discussion', participant: { kind: 'session', sessionId: 'reviewed' } }]);
+  });
+
+  it('prepares target-Session automation subjects on exact-ID sessionTarget fast paths without clobbering caller Machine', async () => {
+    const h = harness();
+    const profileId = 'profile-checked';
+    const serverId = 'home';
+    const subject = { kind: 'approvalProfile', serverId, profileId } as const;
+    const { kind: _kind, ...structural } = projectAutomationActionTriggerStructuralV1({
+      kind: 'action',
+      actionIds: ['session.message.send'],
+      phase: 'before',
+      mode: 'wait',
+      onFailure: 'refuse',
+      subject,
+    });
+    const triggerRow = {
+      automationId: 'author-profile-check',
+      triggerId: 'before-send',
+      triggerRevision: 1,
+      workflowId: 'workflow-profile-check',
+      workflowRevision: 1,
+      ownerAccountId: 'author',
+      reachesOthers: true,
+      ...structural,
+      subjectKey: automationSubjectKeyV1(subject, 'workflow-profile-check'),
+    };
+    const seenTargets: Array<string | null> = [];
+    let startedRuns = 0;
+    const consentRow = {
+      automationId: 'consent-profile-check',
+      triggerId: 'consent-before-send',
+      triggerRevision: 1,
+      workflowId: triggerRow.workflowId,
+      workflowRevision: triggerRow.workflowRevision,
+      ownerAccountId: 'actor',
+      consentFor: { automationId: triggerRow.automationId, triggerId: triggerRow.triggerId },
+      consentedWorkflowRevision: triggerRow.workflowRevision,
+    };
+    const basePort = createActionAutomationPortV1({
+      accountId: 'actor',
+      seed: async () => ({ v: 1, rows: [triggerRow, consentRow] }),
+      start: async () => {
+        startedRuns++;
+        return { runs: [{ automationId: triggerRow.automationId, triggerId: triggerRow.triggerId, runId: 'run-1' }], notices: [] };
+      },
+      settle: async () => {},
+    });
+    const port = {
+      ...basePort,
+      select: (args: Parameters<typeof basePort.select>[0]) =>
+        basePort.select({
+          ...args,
+          resolveConsent: async ({ selection }) => {
+            const { consent: _consent, subject: _subject, ...matching } = selection;
+            return { current: true, row: { ...matching, ...consentRow } };
+          },
+        }),
+      wait: async () => ({ state: 'succeeded' as const, resultId: 'result-1' }),
+    };
+    const executor = createActionExecutor({
+      ...h.deps,
+      actionAutomations: port,
+      prepareApprovalExecutionOriginContext: async ({ targetSessionId }) => {
+        seenTargets.push(targetSessionId);
+        if (targetSessionId === 'target-session') {
+          return {
+            serverIdentityId: serverId,
+            defaultSessionMachineId: 'target-machine',
+            automationSubjects: [{ role: 'context', subject }],
+          };
+        }
+        return { serverIdentityId: serverId };
+      },
+    } as unknown as ActionExecutorDeps);
+    try {
+      const result = await executor.execute('session.message.send', {
+        sessionId: 'target-session',
+        message: 'Confirm before send',
+      }, {
+        ...context,
+        actionCaller: { kind: 'host' },
+        defaultSessionId: 'caller-session',
+        defaultSessionMachineId: 'caller-machine',
+        runtimeAccountId: 'actor',
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'session.message.send': ['cli'] } }),
+      });
+      expect(seenTargets).toEqual(['target-session']);
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+      expect(startedRuns).toBe(1);
+      expect(h.effects).toMatchObject([{ sessionId: 'target-session', message: 'Confirm before send' }]);
+      expect(h.approval()?.executionOriginV1.machineId).toBe('target-machine');
+    } finally {
+      basePort.dispose();
+    }
+  });
+
+  it('resolves non-sessionId exact sessionTarget operand fields and preserves caller requesterSessionMachineId on approval', async () => {
+    const h = harness();
+    const serverId = 'home';
+    const subject = { kind: 'approvalProfile', serverId, profileId: 'follow-profile' } as const;
+    const triggerRow = {
+      automationId: 'follow-check',
+      triggerId: 'before-follow-remove',
+      triggerRevision: 1,
+      workflowId: 'workflow-follow-check',
+      workflowRevision: 1,
+      ownerAccountId: 'author',
+      ...projectAutomationActionTriggerStructuralV1({
+        kind: 'action',
+        actionIds: ['follow.remove'],
+        phase: 'before',
+        mode: 'wait',
+        onFailure: 'refuse',
+        subject,
+      }),
+    };
+    const seenTargets: Array<string | null> = [];
+    const port = createActionAutomationPortV1({
+      accountId: 'actor',
+      seed: async () => ({ v: 1, rows: [triggerRow] }),
+    });
+    const executor = createActionExecutor({
+      ...h.deps,
+      actionAutomations: port,
+      sessionFollowAction: async () => ({ changed: false }),
+      prepareApprovalExecutionOriginContext: async ({ targetSessionId }) => {
+        seenTargets.push(targetSessionId);
+        return {
+          serverIdentityId: serverId,
+          defaultSessionMachineId: 'receiver-machine',
+          automationSubjects: [{ role: 'context', subject }],
+        };
+      },
+    } as unknown as ActionExecutorDeps);
+    try {
+      const result = await executor.execute('follow.remove', {
+        receiver: { kind: 'session', sessionId: 'receiver-session' },
+        source: { kind: 'session', sessionId: 'source-session' },
+      }, {
+        ...context,
+        actionCaller: { kind: 'session', sessionId: 'caller-session', starterDepth: 0, turnDepth: 0 },
+        defaultSessionId: 'caller-session',
+        defaultSessionMachineId: 'caller-machine',
+        runtimeAccountId: 'actor',
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'follow.remove': { approvalRequiredSurfaces: ['cli'] } } }),
+      });
+      expect(seenTargets).toEqual(['receiver-session']);
+      expect(result).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      expect(h.approval()).toMatchObject({
+        executionOriginV1: {
+          machineId: 'receiver-machine',
+          requesterSessionMachineId: 'caller-machine',
+        },
+      });
+    } finally {
+      port.dispose();
+    }
   });
 });

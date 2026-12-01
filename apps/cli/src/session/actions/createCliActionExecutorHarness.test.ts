@@ -54,7 +54,9 @@ import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/creat
 import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
-import { registerAccountHomeHttp } from './widgetApproval.testkit';
+import { registerAccountHomeHttp, registerPlainArtifactRoutes } from './widgetApproval.testkit';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, buildApprovalProfileArtifactHeaderV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 
 // Socket.IO is the external transport boundary. The socket factory, managed
 // supervisor, Account observer and approval coordinator all remain real.
@@ -300,6 +302,111 @@ describe('createCliActionExecutorHarness', () => {
       .toEqual([{ role: 'context', subject: { kind: 'machine', serverId: 'home', machineId: 'bound-machine' } }]);
     expect(admitted?.automationSubjects).toContainEqual({ role: 'context',
       subject: { kind: 'project', serverId: 'home', projectKey: 'accepted-project' } });
+  });
+
+  it('includes an available approvalProfile subject for bound and credentialed non-bound target Sessions while omitting unavailable profiles', async () => {
+    const home = 'https://profile-origin-home.example.test';
+    const app = fastify();
+    const restoreHttp = installAxiosFastifyAdapter({ app, origin: home });
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'actor' })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+    const features = registerAccountHomeHttp(app, { accountId: 'actor', serverId: 'srv_home' });
+    const artifacts = registerPlainArtifactRoutes(app, 'actor');
+    const availableProfileId = 'profile-readable';
+    const unavailableProfileId = 'profile-missing';
+    const artifactContent = { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: { name: 'Readable check' } };
+    artifacts.seed(
+      availableProfileId,
+      encodePlainArtifactStoredContent(buildApprovalProfileArtifactHeaderV1(artifactContent)),
+      encodePlainArtifactStoredContent({ body: JSON.stringify(artifactContent) }),
+    );
+    const withProfileSessionId = 'c223456789012345678901234';
+    const unavailableProfileSessionId = 'c323456789012345678901234';
+    app.get('/v2/sessions/:sessionId', async request => {
+      const id = (request.params as { sessionId: string }).sessionId;
+      if (id === withProfileSessionId) {
+        return {
+          session: {
+            ...createSessionRecordFixture({
+              id,
+              encryptionMode: 'plain',
+              metadata: JSON.stringify({ machineId: 'target-machine', path: '/repo', approvalProfileId: availableProfileId }),
+            }),
+            projectKey: 'target-project',
+          },
+        };
+      }
+      if (id === unavailableProfileSessionId) {
+        return {
+          session: createSessionRecordFixture({
+            id,
+            encryptionMode: 'plain',
+            metadata: JSON.stringify({ machineId: 'target-machine', path: '/repo', approvalProfileId: unavailableProfileId }),
+          }),
+        };
+      }
+      return { session: null };
+    });
+    const featureFetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(features));
+    try {
+      const boundHarness = createCliActionExecutorHarness({
+        token,
+        credentials,
+        sessionId: 'bound-session',
+        mode: 'plain',
+        ctx: null,
+        serverId: 'home',
+        serverIdentityId: 'srv_home',
+        serverHttpBaseUrl: home,
+        getCurrentSessionMetadata: () => ({ machineId: 'bound-machine', path: '/work', approvalProfileId: availableProfileId }),
+        getCurrentSessionProjectKey: () => 'bound-project',
+        resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features }),
+      });
+      await expect(boundHarness.deps.prepareApprovalExecutionOriginContext?.({ targetSessionId: 'bound-session' }))
+        .resolves.toMatchObject({
+          serverIdentityId: 'srv_home',
+          defaultSessionMachineId: 'bound-machine',
+          automationSubjects: [
+            { role: 'context', subject: { kind: 'machine', serverId: 'srv_home', machineId: 'bound-machine' } },
+            { role: 'context', subject: { kind: 'project', serverId: 'srv_home', projectKey: 'bound-project' } },
+            { role: 'context', subject: { kind: 'approvalProfile', serverId: 'srv_home', profileId: availableProfileId } },
+          ],
+        });
+
+      const cliHarness = createCliActionExecutorHarness({
+        token,
+        credentials,
+        sessionId: 'cli-global',
+        mode: 'plain',
+        ctx: null,
+        serverId: 'home',
+        serverIdentityId: 'srv_home',
+        serverHttpBaseUrl: home,
+        resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features }),
+      });
+      await expect(cliHarness.deps.prepareApprovalExecutionOriginContext?.({ targetSessionId: withProfileSessionId }))
+        .resolves.toMatchObject({
+          serverIdentityId: 'srv_home',
+          defaultSessionMachineId: 'target-machine',
+          automationSubjects: [
+            { role: 'context', subject: { kind: 'machine', serverId: 'srv_home', machineId: 'target-machine' } },
+            { role: 'context', subject: { kind: 'project', serverId: 'srv_home', projectKey: 'target-project' } },
+            { role: 'context', subject: { kind: 'approvalProfile', serverId: 'srv_home', profileId: availableProfileId } },
+          ],
+        });
+      await expect(cliHarness.deps.prepareApprovalExecutionOriginContext?.({ targetSessionId: unavailableProfileSessionId }))
+        .resolves.toMatchObject({
+          serverIdentityId: 'srv_home',
+          defaultSessionMachineId: 'target-machine',
+          automationSubjects: [
+            { role: 'context', subject: { kind: 'machine', serverId: 'srv_home', machineId: 'target-machine' } },
+          ],
+        });
+    } finally {
+      featureFetch.mockRestore();
+      restoreHttp();
+      await app.close();
+    }
   });
 
   it.each(['authenticated', 'public'] as const)('records only an authenticated Home learned after Session harness creation (%s)', async provenance => {

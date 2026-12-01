@@ -266,8 +266,8 @@ export function createCliWorkflowFamily(
         const run = raw !== null && typeof raw === 'object' && 'run' in raw ? WorkflowRunSummaryV1Schema.safeParse(raw.run) : null;
         if (!run?.success || run.data.id !== runId || run.data.origin.kind !== 'automation') return null;
         const origin = run.data.origin;
-        return origin.originSessionId && origin.cause && 'triggerId' in origin.cause && origin.cause.triggerId
-          ? { sessionId: origin.originSessionId, triggerId: origin.cause.triggerId, automationId: origin.automationId } : null;
+        return run.data.automationScopeSessionId && origin.cause && 'triggerId' in origin.cause && origin.cause.triggerId
+          ? { sessionId: run.data.automationScopeSessionId, triggerId: origin.cause.triggerId, automationId: origin.automationId } : null;
       },
       resolveRunSource: async (source, caller) => {
         if (source.kind === 'workflow_run') {
@@ -889,7 +889,11 @@ export function createCliWorkflowFamily(
         const target = context.externalActionTarget;
         const project = target?.kind === 'machine' && target.project ? target.project
           : target?.kind === 'session' ? (await resolveTriggerSession(target.sessionId, context)).project
-          : (await resolveCliActionCallerWorkflowTarget(callerSessionResolution(context)))?.project;
+          : context.actionCaller?.kind === 'session'
+            ? (await resolveCliActionCallerWorkflowTarget(callerSessionResolution(context)))?.project
+            : context.defaultSessionId
+              ? (await resolveTriggerSession(context.defaultSessionId, context)).project
+              : undefined;
         if (!machineId || !project || project.machineId !== machineId) {
           throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
         }

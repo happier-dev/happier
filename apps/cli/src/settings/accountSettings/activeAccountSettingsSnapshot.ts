@@ -105,6 +105,9 @@ type AccountSettingsSlot = {
   // This token is intentionally owner-local: Account scope or key-material
   // retirement advances it; a newer preference revision alone does not.
   lifetimeToken: number;
+  // Slot-local count of lifetime transitions so cross-slot sequence jumps do not
+  // disguise a first Account entry into an empty slot as retirement.
+  lifetimeEpoch: number;
   // Observed ACP row evidence survives temporary withdrawal of runtime authority.
   acpCatalogRevision: number | undefined;
   // Connected Services projections can change the configured External Session
@@ -116,7 +119,7 @@ type AccountSettingsSlot = {
 };
 
 function createAccountSettingsSlot(): AccountSettingsSlot {
-  return { active: null, published: null, lifetimeToken: 0, acpCatalogRevision: undefined,
+  return { active: null, published: null, lifetimeToken: 0, lifetimeEpoch: 0, acpCatalogRevision: undefined,
     connectedServicesProjectionRevision: 0, connectedServiceProjectionRevisions: new Map(),
     connectedServiceProjectionListeners: new Set(), listeners: new Set() };
 }
@@ -155,9 +158,35 @@ export function captureAccountSettingsBootstrapIncumbent(scopeKey?: string) {
     : undefined;
   return () => {
     const current = currentSlot();
-    const slot = current === own && current.scopeKey === undefined ? incumbent ?? current : current;
-    return { snapshot: slot.active, lifetimeToken: slot.lifetimeToken };
+    const dynamicIncumbent = scopeKey && readSharedHostSession() && current === own && current.scopeKey === undefined
+      ? incumbent ?? hostedAccountSlots.get(scopeKey)
+      : undefined;
+    const slot = dynamicIncumbent ?? current;
+    return { snapshot: slot.active, lifetimeToken: slot.lifetimeToken, lifetimeEpoch: slot.lifetimeEpoch };
   };
+}
+
+/**
+ * One entry from an empty incumbent is not retirement. A clear, different
+ * Account entry or key retirement advances the existing token further.
+ */
+export function isFirstActiveAccountSettingsSnapshotPublication(params: Readonly<{
+  activeAtStart: ActiveAccountSettingsSnapshot | null;
+  active: ActiveAccountSettingsSnapshot | null;
+  activeLifetimeTokenAtStart: number;
+  activeLifetimeToken: number;
+  activeLifetimeEpochAtStart?: number;
+  activeLifetimeEpoch?: number;
+  scopeKey: string;
+  settingsSecretsReadKeys: readonly Uint8Array[];
+}>): boolean {
+  const firstTransition = params.activeLifetimeEpochAtStart !== undefined && params.activeLifetimeEpoch !== undefined
+    ? params.activeLifetimeEpoch === params.activeLifetimeEpochAtStart + 1
+    : params.activeLifetimeToken === params.activeLifetimeTokenAtStart + 1;
+  return params.activeAtStart === null
+    && firstTransition
+    && params.active?.scopeKey === params.scopeKey
+    && isDeepStrictEqual(params.active.settingsSecretsReadKeys, params.settingsSecretsReadKeys);
 }
 
 /**
@@ -390,6 +419,7 @@ export function commitActiveAccountSettingsSnapshot(
     || !isDeepStrictEqual(previous.settingsSecretsReadKeys[0], accepted.settingsSecretsReadKeys[0]);
   if (lifetimeChanged) {
     slot.lifetimeToken = ++lifetimeTokenSequence;
+    slot.lifetimeEpoch += 1;
     slot.acpCatalogRevision = undefined;
     slot.connectedServiceProjectionRevisions.clear();
     slot.connectedServicesProjectionRevision = 0;
@@ -982,6 +1012,7 @@ export function clearActiveAccountSettingsSnapshot(): void {
   slot.active = null;
   slot.acpCatalogRevision = undefined;
   slot.lifetimeToken = ++lifetimeTokenSequence;
+  slot.lifetimeEpoch += 1;
   slot.connectedServiceProjectionRevisions.clear();
   slot.connectedServicesProjectionRevision = 0;
   emitActiveAccountSettingsSnapshot(slot, null);
@@ -1119,7 +1150,10 @@ export function resetActiveAccountSettingsSnapshotForTests(): void {
   processSlot.active = null;
   processSlot.published = null;
   processSlot.acpCatalogRevision = undefined;
-  if (previous) processSlot.lifetimeToken = ++lifetimeTokenSequence;
+  if (previous) {
+    processSlot.lifetimeToken = ++lifetimeTokenSequence;
+    processSlot.lifetimeEpoch += 1;
+  }
   processSlot.connectedServicesProjectionRevision = 0;
   processSlot.connectedServiceProjectionRevisions.clear();
 }

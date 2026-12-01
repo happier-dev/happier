@@ -899,8 +899,27 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       cursor = page.nextCursor ?? null;
     } while (cursor);
   };
+  const requesterOriginContexts = new WeakMap<object, Pick<ActionExecutorContext, 'defaultSessionId' | 'defaultSessionMachineId'>>();
+  const resolveOriginTargetSessionId = (
+    targetDeclaration: ActionSessionTargetDeclarationV1 | undefined,
+    admittedInput: unknown,
+    context: ActionExecutorContext,
+  ): string | null => {
+    if (context.sessionTargetsV1) {
+      return context.sessionTargetsV1.targets.length === 1 ? context.sessionTargetsV1.targets[0]!.sessionId : null;
+    }
+    if (targetDeclaration && !targetDeclaration.field.includes('*')) {
+      const raw = readActionSessionTargetField(readRecord(admittedInput), targetDeclaration.field);
+      if (typeof raw === 'string') return normalizeId(raw) || null;
+      if (targetDeclaration.field !== 'sessionId') return null;
+    }
+    return resolveSessionIdFromInput(admittedInput, context);
+  };
   const prepareApprovalExecutionOrigin = async (params: Parameters<typeof resolveApprovalExecutionOriginV1>[0]) => {
     if (params.context.signal?.aborted) throw createActionExecuteFailureError({ ok: false, errorCode: 'cancelled', error: 'cancelled' });
+    const requesterSessionContext = params.context.prepareAdmittedExecutionOrigin
+      ? requesterOriginContexts.get(params.context.prepareAdmittedExecutionOrigin) ?? params.context
+      : params.context;
     const prepared = await (params.context.prepareAdmittedExecutionOrigin?.() ?? deps.prepareApprovalExecutionOriginContext?.({
       targetSessionId: params.targetSessionId,
       ...(params.context.signal ? { signal: params.context.signal } : {}),
@@ -1002,7 +1021,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     if (ctx.actionCaller?.kind === 'plugin' && !pluginCaller) {
       return { ok: false, errorCode: 'plugin_action_caller_required', error: 'plugin_action_caller_required' };
     }
-    const targetSessionId = resolveSessionIdFromInput(input, ctx);
+    const targetSessionId = resolveOriginTargetSessionId(readActionSessionTargetDeclaration(actionId, input, ctx), input, ctx);
     const requesterAdmission = resolveApprovalRequesterConfirmationV1({ context: ctx, actionId,
       input: args.actionArgs, required: args.sharedRequesterRequest });
     if (!requesterAdmission.ok) return requesterAdmission;
@@ -4084,15 +4103,24 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         && isActionEffectHookableV1(spec.sideEffectClass)
         && !(sessionTarget && ctx.sessionTargetsV1 && !ctx.sessionTargetsV1.operands && !options?.sessionTargetLeaf)
         && ctx.actionAutomationAdmission?.actionId !== actionId && !options?.reviewOnly) {
+        const originTargetSessionId = ctx.sessionTargetsV1
+          ? (ctx.sessionTargetsV1.targets.length === 1 ? ctx.sessionTargetsV1.targets[0]!.sessionId : null)
+          : sessionTarget && !sessionReadSet
+            ? resolveOriginTargetSessionId(sessionTarget, admittedInput, ctx)
+            : null;
         if (!ctx.prepareAdmittedExecutionOrigin && deps.prepareApprovalExecutionOriginContext
-          && ctx.sessionTargetsV1?.targets.length === 1) {
+          && originTargetSessionId) {
           const prepareOrigin = deps.prepareApprovalExecutionOriginContext;
-          const targetSessionId = ctx.sessionTargetsV1.targets[0]!.sessionId;
           const signal = ctx.signal;
           let preparedOrigin: ReturnType<typeof prepareOrigin> | undefined;
-          ctx = { ...ctx, prepareAdmittedExecutionOrigin: () => preparedOrigin ??= prepareOrigin({
-            targetSessionId, ...(signal ? { signal } : {}),
-          }) };
+          const prepare = () => preparedOrigin ??= prepareOrigin({
+            targetSessionId: originTargetSessionId, ...(signal ? { signal } : {}),
+          });
+          requesterOriginContexts.set(prepare, {
+            ...(ctx.defaultSessionId !== undefined ? { defaultSessionId: ctx.defaultSessionId } : {}),
+            ...(ctx.defaultSessionMachineId !== undefined ? { defaultSessionMachineId: ctx.defaultSessionMachineId } : {}),
+          });
+          ctx = { ...ctx, prepareAdmittedExecutionOrigin: prepare };
         }
         // Without a caller Machine, the spec's placement for this admitted operand
         // places Before selection, its Runs and settlement; a parent's never carries over.
@@ -8106,9 +8134,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
 
         const rawCreatedBy = data.createdBy as ApprovalRequestV1['createdBy'];
         const forcedSurface = mapApprovalCreatedBySurface(ctx.surface ?? null);
-        const actionArgsSessionId = normalizeId(readRecord(targetArgs).sessionId);
-        const ctxDefaultSessionId = normalizeId(ctx.defaultSessionId);
-        const targetSessionId = actionArgsSessionId || ctxDefaultSessionId || null;
+        const targetSessionId = resolveOriginTargetSessionId(targetDeclaration, targetArgs, ctx);
         const rawApprovalOrigin = Object.prototype.hasOwnProperty.call(data, 'origin')
           ? data.origin
           : ctx.approvalOrigin;

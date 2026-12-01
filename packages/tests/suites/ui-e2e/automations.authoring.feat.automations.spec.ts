@@ -34,7 +34,7 @@ import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
-import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { ProjectSourceRepositorySelectorV1Schema, ProjectSourcesReadOutputV1Schema, ProjectSourcesUpdateInputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ApprovalQueueListResultV1Schema, ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
@@ -51,8 +51,14 @@ import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ActionPolicyOutputSchemas } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { readCliAccessKey } from '../../src/testkit/cliAccessKey';
+import { readCliAccessKey, accountScopedCryptoMaterialFromCliAccessKey } from '../../src/testkit/cliAccessKey';
+import { fetchSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
+import { fetchSessionV2 } from '../../src/testkit/sessions';
+import { PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ProjectSessionDefaultsGetOutputV1Schema } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
+import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 import type { QualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { claimTestHomeOwner } from '../../src/testkit/homeOwner';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
@@ -1431,6 +1437,254 @@ test.describe('ui e2e: automations authoring', () => {
             }
         } finally {
             await actorPage.close();
+        }
+    });
+
+    test('P04.F9 Project defaults share review and member Session profile', async ({ page, browser }) => {
+        test.setTimeout(20 * 60_000);
+        if (!uiBaseUrl) throw new Error('missing uiBaseUrl fixture');
+        await gotoDomContentLoadedWithRetries(page, uiBaseUrl, 300_000);
+        const manager = await startP04AuthoringCase(page, 'p04-f9-manager');
+        const memberPage = await browser.newPage();
+        try {
+            const member = await startP04AuthoringCase(memberPage, 'p04-f9-member');
+            const features = FeaturesResponseSchema.parse(await getJson({ baseUrl: manager.serverUrl,
+                token: manager.token, path: '/v1/features' }));
+            const serverId = features.capabilities.serverIdentity.serverIdentityId;
+            if (!serverId) throw new Error('Home identity is unavailable');
+            const memberPrincipal = { kind: 'account' as const, accountId: readAccountIdFromToken(member.token) };
+            const managerPrincipal = { kind: 'account' as const, accountId: readAccountIdFromToken(manager.token) };
+            const createdTeam = await invokeP04Action(manager, 'f9-team', 'teams.create', {
+                v: 1, initialOwnerAccountId: managerPrincipal.accountId, name: 'Defaults project team', requestKey: randomUUID(),
+            });
+            expect(createdTeam.ok, JSON.stringify(createdTeam)).toBe(true);
+            const team = TeamSummaryV1Schema.parse(createdTeam.data);
+            expect((await invokeP04Action(manager, 'f9-team-member', 'teams.members.add', {
+                v: 1, teamId: team.id, accountId: memberPrincipal.accountId, role: 'member', historyAccess: 'all_existing',
+            })).ok).toBe(true);
+            let readNumber = 0;
+            const profileName = 'Project command checks';
+            await gotoDomContentLoadedWithRetries(page, `${manager.uiBaseUrl}/settings/actions?happier_hmr=0`, 180_000);
+            await expect(page.getByTestId('settings-actions:approval-profile-add')).toBeVisible({ timeout: 60_000 });
+            await page.getByTestId('settings-actions:approval-profile-add').click();
+            await page.getByTestId('settings-actions:approval-profile-add:blank').click();
+            await page.getByRole('textbox').last().fill(profileName);
+            await page.getByRole('button', { name: 'Create', exact: true }).click();
+            await expect(page).toHaveURL(/\/settings\/actions\/profiles\//, { timeout: 60_000 });
+            // The existing profile manager creates the identity; the policy owner decodes its readback.
+            const profileReply = await invokeP04Action(manager, 'f9-profile', 'actions.policy.get', { profiles: true });
+            expect(profileReply.ok, JSON.stringify(profileReply)).toBe(true);
+            const profileOutput = ActionPolicyOutputSchemas['actions.policy.get'].parse(profileReply.data);
+            if (!('profiles' in profileOutput)) throw new Error('Profile manager did not return its profile collection');
+            const profile = profileOutput.profiles.find(row => row.profile.name === profileName);
+            if (!profile) throw new Error('The profile created in Settings is missing');
+            const sourceName = 'Project with shared approval default';
+            const cloneUrl = 'https://github.com/fixture/p04-f9-defaults.git';
+            const repository = ProjectSourceRepositorySelectorV1Schema.parse({
+                provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+                repository: { nameWithOwner: 'fixture/p04-f9-defaults', cloneUrl },
+                protocol: 'https',
+            });
+            const sourceReply = await invokeP04Action(manager, 'f9-source', 'projects.sources.create', {
+                serverId, name: sourceName, requestKey: randomUUID(), owner: { kind: 'team', teamId: team.id }, repository,
+            });
+            expect(sourceReply.ok, JSON.stringify(sourceReply)).toBe(true);
+            const createdSource = ProjectSourcesReadOutputV1Schema.parse(sourceReply.data);
+            if (!createdSource.ok) throw new Error(createdSource.error);
+            const sourceRef = { serverId, sourceId: createdSource.source.id };
+            const initProjectRepo = async (repoDir: string) => {
+                await initGitRepo({ repoDir });
+                execGit(repoDir, ['remote', 'add', 'origin', cloneUrl]);
+            };
+            const managerRepoDir = resolve(join(manager.testDir, 'project-repo'));
+            const memberRepoDir = resolve(join(member.testDir, 'project-repo'));
+            await Promise.all([initProjectRepo(managerRepoDir), initProjectRepo(memberRepoDir)]);
+            const openLocal = await invokeP04Action(manager, 'f9-open-local', 'projects.open', {
+                serverId, machineId: manager.machineId, source: { kind: 'folder', path: managerRepoDir }, materialization: { kind: 'attach' },
+            });
+            expect(openLocal.ok, JSON.stringify(openLocal)).toBe(true);
+            const localCheckout = OpenProjectResultV1Schema.parse(openLocal.data);
+            if (localCheckout.kind !== 'opened') throw new Error(`Manager local checkout did not open (${localCheckout.kind})`);
+            const openLinked = await invokeP04Action(manager, 'f9-open-linked', 'projects.open', {
+                serverId, machineId: manager.machineId, materialization: { kind: 'attach' },
+                source: { kind: 'source', id: createdSource.source.id, revision: createdSource.source.revision,
+                    selector: repository, checkout: localCheckout.workspace },
+            });
+            expect(openLinked.ok, JSON.stringify(openLinked)).toBe(true);
+            const linkedProject = OpenProjectResultV1Schema.parse(openLinked.data);
+            if (linkedProject.kind !== 'opened') throw new Error(`Linked project did not open (${linkedProject.kind})`);
+            // Both people can reach the check's execution placement; the profile remains private until review.
+            expect((await invokeP04Action(member, 'f9-check-machine', 'machines.access.grant.set', {
+                serverId, machineId: member.machineId, principal: managerPrincipal, level: 'admin',
+            })).ok).toBe(true);
+            const workflow = await createP04Workflow(manager, 'f9-check-workflow', 'Project message check', {
+                version: 1, blocks: [{ kind: 'action', id: 'check', actionId: 'machines.command.run',
+                    input: { command: { kind: 'literal', value: 'echo P04-F9-profile-check' } } }],
+            });
+            expect((await invokeP04Action(manager, 'f9-share-workflow', 'artifact.access.grants.set', {
+                artifactId: workflow.definitionId, principal: memberPrincipal, accessLevel: 'view',
+            })).ok).toBe(true);
+            const attached = await invokeP04Action(manager, 'f9-profile-check', 'workflow.trigger.add', {
+                workflow: workflow.definitionId, project: { machineId: member.machineId, directory: memberRepoDir },
+                trigger: { kind: 'action', phase: 'before', mode: 'wait', onFailure: 'refuse', enabled: true,
+                    actionIds: ['session.message.send'], subject: { kind: 'approvalProfile', serverId, profileId: profile.id } },
+            });
+            expect(attached.ok, JSON.stringify(attached)).toBe(true);
+            const linked = WorkflowTriggerWriteResultV1Schema.parse(attached.data);
+            const readSource = async (actor: typeof manager) => {
+                const result = await invokeP04Action(actor, `f9-source-read-${++readNumber}`, 'projects.sources.read', sourceRef);
+                expect(result.ok, JSON.stringify(result)).toBe(true);
+                const source = ProjectSourcesReadOutputV1Schema.parse(result.data);
+                if (!source.ok) throw new Error(source.error);
+                return source;
+            };
+            const readProfileGrants = async () => {
+                const result = await invokeP04Action(manager, `f9-profile-grants-${++readNumber}`, 'artifact.access.grants.list', {
+                    artifactId: profile.id,
+                });
+                expect(result.ok, JSON.stringify(result)).toBe(true);
+                return ArtifactAccessGrantsListResponseV1Schema.parse(result.data).grants;
+            };
+            const beforeSource = await readSource(manager);
+            const beforeGrants = await readProfileGrants();
+            const defaultWrites: string[] = [];
+            const grantWrites: string[] = [];
+            page.on('request', request => {
+                if (request.method() === 'GET') return;
+                const path = decodeURIComponent(new URL(request.url()).pathname);
+                if (request.method() === 'PUT' && path === `/v1/artifacts/${profile.id}/access/grants`) grantWrites.push(path);
+                if (request.method() === 'PATCH' && path === `/v1/projects/sources/${sourceRef.sourceId}`) {
+                    const input = ProjectSourcesUpdateInputV1Schema.parse(request.postDataJSON());
+                    if (input.patch.sessionDefaults !== undefined) defaultWrites.push(path);
+                }
+            });
+            await gotoDomContentLoadedWithRetries(page,
+                `${manager.uiBaseUrl}/projects/${encodeURIComponent(linkedProject.workspace.workspaceId)}/defaults?serverId=${encodeURIComponent(serverId)}&happier_hmr=0`, 180_000);
+            const chooseProjectDefault = async () => {
+                const scopeTab = page.getByTestId('project-session-defaults-screen.scope:project');
+                await expect(scopeTab).toBeVisible({ timeout: 60_000 });
+                if (await scopeTab.getAttribute('aria-selected') !== 'true') await scopeTab.click();
+                const profileField = page.getByTestId('project-session-defaults-screen.editor-approvalProfile');
+                await expect(profileField).toBeVisible({ timeout: 60_000 });
+                await profileField.click();
+                await page.getByTestId(`project-session-defaults-screen.editor-approvalProfile:${profile.id}`).click();
+                await expect(page.getByTestId('project-session-defaults-screen.editor-approvalProfile-share')).toBeVisible({ timeout: 30_000 });
+                await expect(page.getByTestId('project-session-defaults-screen.editor-approvalProfile-share.share')).toBeVisible({ timeout: 30_000 });
+            };
+            await chooseProjectDefault();
+            await page.getByTestId('project-session-defaults-screen.editor-approvalProfile-share.dismiss').click();
+            expect((await readSource(manager)).sessionDefaults).toEqual(beforeSource.sessionDefaults);
+            expect(await readProfileGrants()).toEqual(beforeGrants);
+            expect(defaultWrites).toEqual([]);
+            expect(grantWrites).toEqual([]);
+            await chooseProjectDefault();
+            await page.getByTestId('project-session-defaults-screen.editor-approvalProfile-share.share').click();
+            await expect.poll(async () => (await readSource(manager)).sessionDefaults?.defaults?.approvalProfileId, { timeout: 60_000 }).toBe(profile.id);
+            const savedSource = await readSource(member);
+            expect(savedSource.canManage).toBe(false);
+            expect(savedSource.sessionDefaults?.defaults).toEqual({ approvalProfileId: profile.id });
+            expect((await readProfileGrants()).filter(grant => grant.principal.kind === 'team'
+                && grant.principal.teamId === team.id)).toMatchObject([{ accessLevel: 'view' }]);
+            expect(defaultWrites).toHaveLength(1);
+            expect(grantWrites).toHaveLength(1);
+            const memberDefaults = await invokeP04Action(member, 'f9-member-default-context',
+                PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, { sourceRef });
+            expect(memberDefaults.ok, JSON.stringify(memberDefaults)).toBe(true);
+            const defaultContext = ProjectSessionDefaultsGetOutputV1Schema.parse(memberDefaults.data);
+            expect(defaultContext.sourceDefaultsRow?.defaults).toEqual({ approvalProfileId: profile.id });
+            expect(defaultContext.personalDefaultsRow?.defaults?.approvalProfileId).toBeUndefined();
+            const memberWrite = await invokeP04Action(member, 'f9-member-cannot-default', 'projects.sources.update', {
+                ...sourceRef, expectedRevision: savedSource.source.revision,
+                patch: { sessionDefaults: { expectedRevision: savedSource.sessionDefaults!.revision, defaults: null } },
+            });
+            expect(memberWrite.ok, JSON.stringify(memberWrite)).toBe(false);
+            expect(memberWrite.error, JSON.stringify(memberWrite)).toMatchObject({
+                code: 'source_access_denied',
+                effectAttempted: false,
+            });
+            const memberAccessKey = await readCliAccessKey(member.cliHomeDir);
+            if (!memberAccessKey) throw new Error('The paired member CLI has no Account credentials');
+            const memberCryptoMaterial = accountScopedCryptoMaterialFromCliAccessKey(memberAccessKey);
+            const metadataAccess = { baseUrl: member.serverUrl, token: member.token,
+                machineKeys: [memberCryptoMaterial.type === 'legacy' ? memberCryptoMaterial.secret : memberCryptoMaterial.machineKey],
+                accountEncryptionMaterials: [memberCryptoMaterial] };
+            const spawn = async (explicitAccount?: true) => {
+                const response = await invokeP04Action(member, `f9-spawn-${explicitAccount ? 'override' : 'project'}`, 'session.spawn_new', {
+                    executionTarget: { serverId, machineId: member.machineId }, directory: { kind: 'path', path: memberRepoDir },
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+                    terminal: { mode: 'plain' }, projectContext: { sourceRef }, ...(explicitAccount ? { approvalProfileId: null } : {}),
+                });
+                expect(response.ok, JSON.stringify(response)).toBe(true);
+                const session = SessionSpawnNewActionResultV1Schema.parse(response.data);
+                if (session.type !== 'success') throw new Error('Member Project Session did not start');
+                return session.sessionId;
+            };
+            const sessionId = await spawn();
+            expect(await fetchSessionMetadataV2({ ...metadataAccess, sessionId })).toMatchObject({
+                approvalProfileId: profile.id, approvalProfileTeamOrGroupDerived: true,
+            });
+            await gotoDomContentLoadedWithRetries(memberPage, `${member.uiBaseUrl}/session/${sessionId}/info?happier_hmr=0`, 180_000);
+            await expect(memberPage.getByText(profileName, { exact: true })).toBeVisible({ timeout: 60_000 });
+            const readRuns = async () => {
+                const response = await invokeP04Action(member, `f9-runs-${++readNumber}`, 'workflow.run.list', {
+                    sourceArtifactId: workflow.definitionId, starter: 'current_account',
+                });
+                expect(response.ok, JSON.stringify(response)).toBe(true);
+                return WorkflowRunListResultV1Schema.parse(response.data).runs;
+            };
+            expect(await readRuns()).toEqual([]);
+            const message = await invokeP04Action(member, 'f9-checked-message', 'session.message.send', {
+                sessionId, message: 'Confirm the Project profile check before this message.', reply: 'none',
+            }, undefined, { approve: false });
+            expect(message.ok, JSON.stringify(message)).toBe(true);
+            const pendingApprovalId = ActionApprovalRequestCreatedResultSchema.parse(message.data).artifactId;
+            const pendingReply = await invokeP04Action(member, `f9-approval-read-${++readNumber}`, 'approval.request.get', {
+                artifactId: pendingApprovalId,
+            });
+            expect(pendingReply.ok, JSON.stringify(pendingReply)).toBe(true);
+            expect(ApprovalRequestGetResultV1Schema.parse(pendingReply.data).request).toMatchObject({
+                status: 'open',
+                automaticChecks: {
+                    phase: 'consent',
+                    humanApprovalRequired: false,
+                    selected: [expect.objectContaining({
+                        automationId: linked.set.automationId,
+                        triggerId: linked.triggerId,
+                        subjectKind: 'approvalProfile',
+                        subjectKey: automationSubjectKeyV1(
+                            { kind: 'approvalProfile', serverId, profileId: profile.id },
+                            workflow.definitionId,
+                        ),
+                    })],
+                },
+            });
+            await gotoDomContentLoadedWithRetries(memberPage,
+                `${member.uiBaseUrl}/inbox/approvals/${encodeURIComponent(pendingApprovalId)}?serverId=${encodeURIComponent(serverId)}&happier_hmr=0`, 180_000);
+            await expect(memberPage.getByTestId('approvals.automatic-checks:consent')).toBeVisible({ timeout: 60_000 });
+            await memberPage.getByTestId('approvals.approve').click();
+            await expect.poll(async () => {
+                const reply = await invokeP04Action(member, `f9-approval-read-${++readNumber}`, 'approval.request.get', {
+                    artifactId: pendingApprovalId,
+                });
+                expect(reply.ok, JSON.stringify(reply)).toBe(true);
+                return ApprovalRequestGetResultV1Schema.parse(reply.data).request.status;
+            }, { timeout: 90_000 }).toBe('executed');
+            await expect.poll(async () => (await readRuns()).map(row => row.state), { timeout: 90_000 }).toEqual(['succeeded']);
+            const storedSession = await fetchSessionV2(member.serverUrl, member.token, sessionId);
+            expect((await invokeP04Action(member, 'f9-explicit-session-override', 'session.approval_profile.set', {
+                sessionId, serverId, expectedMetadataRevision: storedSession.metadataVersion, approvalProfileId: null,
+            })).ok).toBe(true);
+            expect(await fetchSessionMetadataV2({ ...metadataAccess, sessionId })).toMatchObject({
+                approvalProfileId: null, approvalProfileTeamOrGroupDerived: false,
+            });
+            const explicitSessionId = await spawn(true);
+            expect(await fetchSessionMetadataV2({ ...metadataAccess, sessionId: explicitSessionId })).toMatchObject({
+                approvalProfileId: null, approvalProfileTeamOrGroupDerived: false,
+            });
+            // Overrides belong to Sessions; the manager's one shared Source default remains intact.
+            expect((await readSource(member)).sessionDefaults).toEqual(savedSource.sessionDefaults);
+        } finally {
+            await memberPage.close();
         }
     });
 

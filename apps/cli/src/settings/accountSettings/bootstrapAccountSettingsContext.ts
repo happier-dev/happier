@@ -52,6 +52,7 @@ import {
   commitActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken,
+  isFirstActiveAccountSettingsSnapshotPublication,
   resetActiveAccountSettingsSnapshotForTests,
   type ActiveAccountSettingsSnapshot,
 } from './activeAccountSettingsSnapshot';
@@ -217,22 +218,6 @@ function settingsKeyMaterialChangedDuringRead(
     && !isDeepStrictEqual(active.settingsSecretsReadKeys, settingsSecretsReadKeys);
 }
 
-function isFirstSameScopePublication(params: Readonly<{
-  activeAtStart: ActiveAccountSettingsSnapshot | null;
-  active: ActiveAccountSettingsSnapshot | null;
-  activeLifetimeTokenAtStart: number;
-  activeLifetimeToken: number;
-  scopeKey: string;
-  settingsSecretsReadKeys: readonly Uint8Array[];
-}>): boolean {
-  // One entry from an empty incumbent is not retirement. A clear, different
-  // Account entry or key retirement advances the existing token further.
-  return params.activeAtStart === null
-    && params.activeLifetimeToken === params.activeLifetimeTokenAtStart + 1
-    && params.active?.scopeKey === params.scopeKey
-    && isDeepStrictEqual(params.active.settingsSecretsReadKeys, params.settingsSecretsReadKeys);
-}
-
 function resolveLiveApplyDisposition(params: Readonly<{
   active: ReturnType<typeof getActiveAccountSettingsSnapshot>;
   activeAtStart: ReturnType<typeof getActiveAccountSettingsSnapshot>;
@@ -250,7 +235,7 @@ function resolveLiveApplyDisposition(params: Readonly<{
     scopeKey,
     settingsVersion,
   } = params;
-  if (activeLifetimeToken !== activeLifetimeTokenAtStart && !isFirstSameScopePublication(params)) {
+  if (activeLifetimeToken !== activeLifetimeTokenAtStart && !isFirstActiveAccountSettingsSnapshotPublication(params)) {
     throw createAccountSettingsScopeChangedError(
       'live_lifetime_before_commit',
       'The active account lifetime changed before the live settings update could be applied.',
@@ -756,11 +741,12 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
         'The Account Settings publication lifetime ended before Settings bootstrap could be committed.',
       );
     }
-    const { snapshot: activeBeforeCommit, lifetimeToken: lifetimeBeforeCommit } = readIncumbent();
-    const { snapshot: activeAtBootstrapStart, lifetimeToken: activeLifetimeTokenAtBootstrapStart } = start;
-    const firstSameScopePublication = isFirstSameScopePublication({
+    const { snapshot: activeBeforeCommit, lifetimeToken: lifetimeBeforeCommit, lifetimeEpoch: epochBeforeCommit } = readIncumbent();
+    const { snapshot: activeAtBootstrapStart, lifetimeToken: activeLifetimeTokenAtBootstrapStart, lifetimeEpoch: epochAtBootstrapStart } = start;
+    const firstSameScopePublication = isFirstActiveAccountSettingsSnapshotPublication({
       activeAtStart: activeAtBootstrapStart, active: activeBeforeCommit,
       activeLifetimeTokenAtStart: activeLifetimeTokenAtBootstrapStart, activeLifetimeToken: lifetimeBeforeCommit,
+      activeLifetimeEpochAtStart: epochAtBootstrapStart, activeLifetimeEpoch: epochBeforeCommit,
       scopeKey, settingsSecretsReadKeys,
     });
     if (lifetimeBeforeCommit !== activeLifetimeTokenAtBootstrapStart && !firstSameScopePublication) {

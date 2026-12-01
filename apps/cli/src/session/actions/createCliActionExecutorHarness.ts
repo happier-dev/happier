@@ -26,7 +26,6 @@ import { createActionSettingsProvider, type RuntimeActionSettingsProvider } from
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
 import { createCliActionDeps } from './createCliActionDeps';
-import { enrichCliActionApprovalContext } from './enrichCliActionApprovalContext';
 import { readControllerDeploymentDispatch, relaysWorkflowDeploymentBackup } from './controllerDeploymentDispatch';
 import { createActionExecutionHookDeps } from './createActionExecutionHookDeps';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
@@ -39,9 +38,6 @@ import type { ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accoun
 import { createCliApprovalsArtifactStore } from './approvals/artifactStore';
 import { resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { readRequesterAccountActionContext, requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { readCliActionBoundSessionId } from './resolveCliActionCallerSession';
-import { readSessionLegacyMetadata } from './cliActionDeps/sessionStateReaders';
-import { readSessionOwnerLocality } from '@/session/transport/encryption/sessionEncryptionContext';
 
 type MutableActionExecutorDeps = {
   -readonly [Key in keyof ActionExecutorDeps]: ActionExecutorDeps[Key];
@@ -91,8 +87,6 @@ export function createCliActionExecutorHarness(
     actionsSettingsProvider?: RuntimeActionSettingsProvider;
     /** Current host-read Session choice; omission preserves unbound Account rights. */
     sessionMemoryEnabled?: boolean;
-    /** Machine owning an installed runtime override; remote children retain Machine transport. */
-    runtimeActionMachineId?: string;
     /** Host prompt/notification for an actual wait; decisions still use approval.request.decide. */
     onApprovalRequested?: CliApprovalRequestedHandler;
   }>,
@@ -155,32 +149,6 @@ export function createCliActionExecutorHarness(
     requiresOriginalCliFiniteAdmission(id, ctx) ? 'receiver' as const : 'local' as const;
   const rawDeps: MutableActionExecutorDeps = {
     ...baseDepsForRuntime,
-    prepareApprovalExecutionOriginContext: async ({ targetSessionId }) => {
-      // Session features can arrive after composition. Capture authenticated
-      // Home identity at the existing origin boundary, without changing caller custody.
-      const context = await enrichCliActionApprovalContext({
-        serverIdentityId: params.serverIdentityId,
-        machineId: params.runtimeActionMachineId ?? params.machineActionDirectTargetTransport?.machineId,
-        fixedServerId: params.serverId ?? null,
-        resolveServerFeaturesSnapshot: async () => params.resolveServerFeaturesSnapshot?.(),
-      });
-      const boundSessionId = readCliActionBoundSessionId(params.sessionId);
-      const isBoundSession = Boolean(targetSessionId && targetSessionId === boundSessionId);
-      const metadata = isBoundSession
-        ? params.getCurrentSessionMetadata ? params.getCurrentSessionMetadata() : readSessionLegacyMetadata(params)
-        : null;
-      const machineId = metadata ? readSessionOwnerLocality({ metadata, rawSession: params.rawSession ?? {} })?.machineId : null;
-      const projectKey = isBoundSession ? params.getCurrentSessionProjectKey?.() : undefined;
-      return context.serverIdentityId ? { serverIdentityId: context.serverIdentityId,
-        ...(machineId ? { defaultSessionMachineId: machineId } : {}),
-        ...(machineId || projectKey ? { automationSubjects: [
-          ...(machineId ? [{ role: 'context' as const,
-            subject: { kind: 'machine' as const, serverId: context.serverIdentityId, machineId } }] : []),
-          ...(projectKey ? [{ role: 'context' as const,
-            subject: { kind: 'project' as const, serverId: context.serverIdentityId, projectKey } }] : []),
-        ] } : {}),
-      } : {};
-    },
     projectAction: async args => {
       if (requiresOriginalCliFiniteAdmission(args.actionId, args.context)
         && isUnpreservableOriginalCliApproval(args.actionId, args.input, args.context,

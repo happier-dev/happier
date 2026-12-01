@@ -203,6 +203,8 @@ import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { createSessionListActionDeps } from './sessionListActionDependency';
 import { requiresManagedSessionWorkspace } from '@/session/machineControlLocality';
 import { createCliBoundSessionMetadataReader, readCliActionBoundSessionId, resolveCliActionCallerSession } from './resolveCliActionCallerSession';
+import { readSessionLegacyMetadata } from './cliActionDeps/sessionStateReaders';
+import { enrichCliActionApprovalContext } from './enrichCliActionApprovalContext';
 import { dispatchOriginalAccountAction, readAdmittedBotTemplateParentActionIdV1,
   resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 
@@ -231,7 +233,13 @@ import type { bootstrapAccountSettingsContext } from '@/settings/accountSettings
 
 
 import { createActionSettingsProvider, readBoundCliApprovalProfile, readInvocationApprovalProfile } from '@/settings/actionsSettingsProvider';
-import { getActiveAccountSettingsSnapshotLifetimeToken, isActiveAccountSettingsSnapshotLifetimeCurrent, readAccountRoleOverridesFromSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import {
+  captureAccountSettingsBootstrapIncumbent,
+  getActiveAccountSettingsSnapshotLifetimeToken,
+  isActiveAccountSettingsSnapshotLifetimeCurrent,
+  isFirstActiveAccountSettingsSnapshotPublication,
+  readAccountRoleOverridesFromSnapshot,
+} from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { readPreparedAccountRoleOverrides } from '@/session/roles/sessionRoleContext';
 import type { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
 
@@ -327,7 +335,9 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const roleAccountScopeKey = params.serverHttpBaseUrl
     ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => resolveAccountSettingsScopeKeyForToken(params.token))
     : resolveAccountSettingsScopeKeyForToken(params.token);
-  const roleAccountLifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
+  const readRoleAccountIncumbent = captureAccountSettingsBootstrapIncumbent(roleAccountScopeKey);
+  const initialRoleAccountIncumbent = readRoleAccountIncumbent();
+  const roleAccountLifetimeToken = initialRoleAccountIncumbent.lifetimeToken;
   const roleSettingsProvider = params.actionsSettingsProvider ?? createActionSettingsProvider({
     scopeKey: roleAccountScopeKey, credentials: params.credentials });
   const profileSettingsProvider = roleSettingsProvider.getApprovalProfiles || roleSettingsProvider.readApprovalProfile
@@ -927,10 +937,26 @@ export function createCliActionDeps(params: CliActionDepsParams,
       assertCurrent: assertDeploymentReadCurrent,
     });
   };
+  const homeSettingsSecretsReadKeys = homeCredentials
+    ? deriveSettingsSecretsReadKeysForCredentials(homeCredentials)
+    : undefined;
   const nativeAccount = homeAccountId && hasStoredSessionCredentialProvenance(params.credentials)
     ? { accountId: homeAccountId, serverId: projectHomeId,
-      isCurrent: async () => Boolean(params.isCredentialCurrent && await params.isCredentialCurrent()
-        && roleAccountLifetimeToken === getActiveAccountSettingsSnapshotLifetimeToken()) }
+      isCurrent: async () => {
+        if (!params.isCredentialCurrent || !await params.isCredentialCurrent()) return false;
+        const current = readRoleAccountIncumbent();
+        return current.lifetimeToken === initialRoleAccountIncumbent.lifetimeToken
+          || isFirstActiveAccountSettingsSnapshotPublication({
+            activeAtStart: initialRoleAccountIncumbent.snapshot,
+            active: current.snapshot,
+            activeLifetimeTokenAtStart: initialRoleAccountIncumbent.lifetimeToken,
+            activeLifetimeToken: current.lifetimeToken,
+            activeLifetimeEpochAtStart: initialRoleAccountIncumbent.lifetimeEpoch,
+            activeLifetimeEpoch: current.lifetimeEpoch,
+            scopeKey: roleAccountScopeKey,
+            settingsSecretsReadKeys: homeSettingsSecretsReadKeys ?? [],
+          });
+      } }
     : undefined;
   const workflowRunStorageHost = createCliWorkflowRunStorage(params, resolveCurrentSessionValue, resolveServerRequestHeaders, normalizeStringValue);
   const workflowFamilyHost: CliWorkflowFamilyHost = {
@@ -1220,6 +1246,59 @@ export function createCliActionDeps(params: CliActionDepsParams,
         throw Object.assign(new Error('The Account credential is no longer current.'), { code: 'action_account_scope_changed' });
       }
       return await openPrivateLabel(request, context);
+    },
+    prepareApprovalExecutionOriginContext: async ({ targetSessionId, signal }) => {
+      // Session features can arrive after composition. Capture authenticated
+      // Home identity at the existing origin boundary, without changing caller custody.
+      const context = await enrichCliActionApprovalContext({
+        serverIdentityId: params.serverIdentityId,
+        machineId: localMachineId,
+        fixedServerId: params.serverId ?? null,
+        resolveServerFeaturesSnapshot: readServerFeaturesSnapshot,
+      });
+      const boundSessionId = readCliActionBoundSessionId(params.sessionId);
+      const isBoundSession = Boolean(targetSessionId && targetSessionId === boundSessionId);
+      let rawSession: Readonly<{ machineId?: unknown; host?: unknown; path?: unknown; projectKey?: unknown }> = params.rawSession ?? {};
+      let metadata: Record<string, unknown> | null = isBoundSession
+        ? params.getCurrentSessionMetadata ? params.getCurrentSessionMetadata() : readSessionLegacyMetadata(params)
+        : null;
+      let projectKey = isBoundSession
+        ? normalizeStringValue(params.getCurrentSessionProjectKey?.() ?? params.rawSession?.projectKey) ?? undefined
+        : undefined;
+      if (!isBoundSession && targetSessionId && params.credentials) {
+        const transport = await withProjectHome(() => resolveTransportForSession(targetSessionId, signal));
+        if (transport.ok && transport.rawSession.id === targetSessionId) {
+          rawSession = transport.rawSession;
+          metadata = readTransportSessionOwnerMetadata(transport);
+          projectKey = normalizeStringValue(transport.rawSession.projectKey) ?? undefined;
+        }
+      }
+      const machineId = metadata ? readSessionOwnerLocality({ metadata, rawSession })?.machineId ?? null : null;
+      const approvalProfileId = context.serverIdentityId && metadata
+        ? resolveSessionApprovalProfileReferenceV1(metadata) : null;
+      let resolvedProfileId: string | undefined;
+      if (approvalProfileId && context.serverIdentityId) {
+        try {
+          const readProfile = readEffectiveDeps?.().readApprovalProfile ?? actionDeps.readApprovalProfile;
+          const bound = await readProfile?.(approvalProfileId, signal ? { signal } as ActionExecutorContext : {} as ActionExecutorContext);
+          if (bound?.resolution.status === 'available') {
+            resolvedProfileId = bound.resolution.requestedId;
+          }
+        } catch {
+          // Unavailable/unreadable profiles omit the profile subject without breaking origin preparation.
+        }
+      }
+      return context.serverIdentityId ? { serverIdentityId: context.serverIdentityId,
+        ...(machineId ? { defaultSessionMachineId: machineId } : {}),
+        ...(machineId || projectKey || resolvedProfileId ? { automationSubjects: [
+          ...(machineId ? [{ role: 'context' as const,
+            subject: { kind: 'machine' as const, serverId: context.serverIdentityId, machineId } }] : []),
+          ...(projectKey ? [{ role: 'context' as const,
+            subject: { kind: 'project' as const, serverId: context.serverIdentityId, projectKey } }] : []),
+          ...(resolvedProfileId ? [{ role: 'context' as const,
+            subject: { kind: 'approvalProfile' as const, serverId: context.serverIdentityId, profileId: resolvedProfileId } }] : []),
+        ] } : {}),
+      } : {};
     },
     readActionApprovalProfileId: async context => {
       const callerSessionId = context.actionCaller?.kind === 'session'
