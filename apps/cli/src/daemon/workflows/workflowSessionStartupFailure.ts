@@ -61,6 +61,9 @@ export function readWorkflowSessionStartupError(operation: ActionOperationSnapsh
   if (code === SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED) {
     return Object.assign(new Error(operation.error?.error ?? code), { code });
   }
+  if (code === 'account_settings_unavailable') {
+    return Object.assign(new WorkflowSessionCompositionError(code), { retryable: true as const });
+  }
   return new WorkflowSessionCompositionError(code);
 }
 

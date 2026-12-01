@@ -1,3 +1,4 @@
+import { rm } from 'node:fs/promises';
 import axios from 'axios';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -30,7 +31,9 @@ import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture }
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { configuration } from '@/configuration';
+import { resolveAccountSettingsCachePath, writeAccountSettingsCacheAtomic } from '@/settings/accountSettings/accountSettingsCache';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -39,6 +42,7 @@ import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetad
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { WorkflowSessionCompositionError } from './workflowConversation';
 import { createWorkflowRunSessionStartupScope, deriveWorkflowSessionCreationTag } from './workflowSessionStartup';
 import {
   createAdmittedFreshWorkflowSessionConversation,
@@ -1070,9 +1074,12 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
     const invocationBootstrapCalls = settingsBootstrapSpy.mock.calls.filter(
       call => (call[0] as { publication?: string } | undefined)?.publication === 'invocation',
     );
-    expect(invocationBootstrapCalls.map(call => (call[0] as { refresh?: string } | undefined)?.refresh)).toEqual([
-      'force',
-      'force',
+    expect(invocationBootstrapCalls.map(call => ({
+      refresh: (call[0] as { refresh?: string } | undefined)?.refresh,
+      allowCacheFallback: (call[0] as { allowCacheFallback?: boolean } | undefined)?.allowCacheFallback,
+    }))).toEqual([
+      { refresh: 'force', allowCacheFallback: false },
+      { refresh: 'force', allowCacheFallback: false },
     ]);
     expect({
       invocationBootstraps: invocationBootstrapCalls.length,
@@ -1081,5 +1088,70 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
       invocationBootstraps: 2,
       harnessBuilds: 1,
     });
+  });
+
+  it('fails closed with a typed retryable error instead of falling back to a permissive encrypted disk snapshot when the forced per-step settings read fails (SEC-CUT72 F10)', async () => {
+    const secret = new Uint8Array(32).fill(9);
+    const credentials: persistence.StoredCredentials = {
+      token: makeToken('workflow-account-sec72-f10-disk-fail-closed'),
+      encryption: { type: 'legacy', secret },
+      credentialProvenance: 'stored_session',
+    };
+    const claudeTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    const claudeTargetKey = buildBackendTargetKeyV2(claudeTarget);
+    const cachePath = resolveAccountSettingsCachePath(credentials);
+    const permissiveCiphertext = sealAccountScopedBlobCiphertext({
+      kind: 'account_settings',
+      material: { type: 'legacy', secret },
+      payload: { sessionDefaultPermissionModeByTargetKey: { [claudeTargetKey]: 'yolo' } },
+      randomBytes: length => new Uint8Array(length).fill(5),
+    });
+    await writeAccountSettingsCacheAtomic(cachePath, {
+      version: 2,
+      cachedAt: Date.now(),
+      settingsVersion: 10,
+      settingsContent: { t: 'encrypted', c: permissiveCiphertext },
+    });
+
+    const boundary = installHomeAndMachineBoundaries(credentials, {
+      getAccountSettingsResponse: () => {
+        throw Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED' });
+      },
+    });
+    const claim = new AbortController();
+    const runStartupScope = createWorkflowRunSessionStartupScope({ signal: claim.signal });
+    const createStep = createAdmittedFreshWorkflowSessionConversation({
+      credentials,
+      serverId: 'server-1',
+      machineId: 'machine-1',
+      workDepth: 0,
+      originRunId: 'workflow-run-sec72-f10-fail-closed',
+      runStartupScope,
+      machineAdmissionTransport: async () => ({ status: 'accepted', localId: 'unused' }),
+    });
+
+    try {
+      let caught: unknown;
+      try {
+        await runWithServerHttpBaseUrl(configuration.apiServerUrl, () => createStep({
+          selection: { agentTarget: claudeTarget },
+          workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+          creationKey: 'workflow:sec72-f10:fail-closed:step-1',
+          signal: claim.signal,
+        }));
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught).toBeInstanceOf(WorkflowSessionCompositionError);
+      expect(caught).toMatchObject({
+        code: 'account_settings_unavailable',
+        retryable: true,
+      });
+      expect(boundary.spawnedRequests).toEqual([]);
+    } finally {
+      runStartupScope.dispose();
+      await rm(cachePath, { force: true });
+    }
   });
 });

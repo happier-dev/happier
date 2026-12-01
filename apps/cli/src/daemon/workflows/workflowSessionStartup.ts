@@ -289,6 +289,15 @@ function buildWorkflowRoleResolver(params: Readonly<{
   return { lead: params.lead, invocationStorage, resolveAgentStartContext };
 }
 
+function createAccountSettingsUnavailableError(
+  cause?: unknown,
+): WorkflowSessionCompositionError & Readonly<{ retryable: true }> {
+  return Object.assign(
+    new WorkflowSessionCompositionError('account_settings_unavailable'),
+    { retryable: true as const, ...(cause !== undefined ? { cause } : {}) },
+  );
+}
+
 async function resolveScopedWorkflowAccountSettingsSnapshot(params: Readonly<{
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
@@ -303,13 +312,27 @@ async function resolveScopedWorkflowAccountSettingsSnapshot(params: Readonly<{
     params.signal?.throwIfAborted();
     return snapshot;
   }
-  const promise = bootstrapAccountSettingsContext({
-    credentials: params.credentials,
-    mode: 'blocking',
-    refresh: 'force',
-    publication: 'invocation',
-    ...(params.signal ? { signal: params.signal } : {}),
-  });
+  const promise = (async () => {
+    let snapshot: Awaited<ReturnType<typeof bootstrapAccountSettingsContext>>;
+    try {
+      snapshot = await bootstrapAccountSettingsContext({
+        credentials: params.credentials,
+        mode: 'blocking',
+        refresh: 'force',
+        allowCacheFallback: false,
+        honorAccountSettingsModeEnv: false,
+        publication: 'invocation',
+        ...(params.signal ? { signal: params.signal } : {}),
+      });
+    } catch (error) {
+      params.signal?.throwIfAborted();
+      throw createAccountSettingsUnavailableError(error);
+    }
+    if (snapshot.source !== 'network') {
+      throw createAccountSettingsUnavailableError();
+    }
+    return snapshot;
+  })();
   if (params.stepAccountSettingsScope) {
     const entry: CachedAccountSettingsEntry = {
       serverHttpBaseUrl: params.serverHttpBaseUrl,
@@ -863,6 +886,9 @@ export async function runObservedWorkflowSessionStartup(
           } catch (error) {
             try { await host.cleanupOnFailure(); } catch { /* Preserve the original startup refusal. */ }
             if (operation.signal.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+            if (error instanceof WorkflowSessionCompositionError && error.code === 'account_settings_unavailable') {
+              return { ok: false, errorCode: 'account_settings_unavailable', error: 'account_settings_unavailable' };
+            }
             const refusal = readWorkflowSessionStartupRefusal(error);
             if (refusal) return { ok: true, result: refusal };
             rethrowWorkflowSessionStartupFailure(error, input.request.spawnNonce);
