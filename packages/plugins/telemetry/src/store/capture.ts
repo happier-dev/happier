@@ -52,6 +52,17 @@ export const captureMigrations: readonly DaemonDatabaseMigration[] = [{ version:
 } }, compactDatabaseFindingsMigration];
 const summaryFields = ['id','worktree','kind','source','at','shape','traceId','spanId','durationMs','outcome','parentSpanId','spanKind','serviceName','endpointMethod','endpointRoute','httpStatusCode','statementKind','parameterIdentity','executionIdentity','callsite','transactionId','retryOf','connectionId','severityNumber'] as const;
 const summaryWriteFields = [...summaryFields, 'serviceVersion', 'genAi', 'databaseMemberKey'] as const;
+
+/** Count a prefix of indexed summaries against the worker's UTF-8 JSON row budget. */
+function summaryPageBytes(fields: readonly string[]): string {
+ // Include object delimiters, property names, commas and the one-digit hasOlder flag.
+ const syntaxBytes = Buffer.byteLength(JSON.stringify(Object.fromEntries(fields.map(field => [field, 0])))) - fields.length
+  + Buffer.byteLength(',"hasOlder":0');
+ const values = fields.map(field =>
+  // A finite JS number needs at most 25 bytes: sign, 17 significant digits, point, exponent and exponent sign/digits.
+  `CASE WHEN typeof(${field}) IN ('integer', 'real') THEN 25 ELSE length(CAST(json_quote(${field}) AS BLOB)) END`);
+ return [syntaxBytes, ...values].join(' + ');
+}
 const changingFields = summaryWriteFields.filter(field => field !== 'id' && field !== 'worktree');
 // Disabling future numeric capture does not erase an already retained call on an exporter retry.
 const summaryUpdateValue = (field: typeof changingFields[number]) => field === 'genAi'
@@ -202,13 +213,13 @@ export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) 
   const candidates = `WITH candidates AS MATERIALIZED (
  SELECT ${fields.join(',')} FROM captureSummaries WHERE ${predicates.join(' AND ')}
  ORDER BY at DESC,id DESC LIMIT (${pageLimit} + 1)
-), selected AS (
- SELECT *, EXISTS (SELECT 1 FROM candidates LIMIT 1 OFFSET ${pageLimit}) AS hasOlder
- FROM candidates ORDER BY at DESC,id DESC LIMIT ${pageLimit}
-)`;
+ )`;
   // Only already-redacted retained bodies are projected, scoped by BOTH keys.
   // substr works in Unicode code points, so the prefix cannot split UTF-8.
-  const statement = includeLogs ? `${candidates},
+  const statement = includeLogs ? `${candidates}, selected AS (
+ SELECT *, EXISTS (SELECT 1 FROM candidates LIMIT 1 OFFSET ${pageLimit}) AS hasOlder
+ FROM candidates ORDER BY at DESC,id DESC LIMIT ${pageLimit}
+),
 logBodies AS MATERIALIZED (SELECT selected.*, CASE WHEN selected.kind = 'log' THEN
  (SELECT CAST(json_extract(body,'$.log.body') AS TEXT) FROM captureDetails WHERE worktree = selected.worktree AND id = selected.id)
  END AS logBody FROM selected),
@@ -217,10 +228,21 @@ logPrefixes AS (SELECT *, substr(
  1, ?) AS bodyPrefix FROM logBodies)
 SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
  CASE WHEN length(logBody) > length(bodyPrefix) THEN 1 ELSE 0 END AS bodyPrefixTruncated FROM logPrefixes ORDER BY at DESC,id DESC`
-   : `${candidates} SELECT * FROM selected ORDER BY at DESC,id DESC`;
+   : `${candidates}, sized AS (
+ SELECT *, row_number() OVER newest AS position,
+ sum(${summaryPageBytes(fields)} + 1) OVER newest - 1 AS pageBytes,
+ count(*) OVER () AS candidateCount
+ FROM candidates WINDOW newest AS (ORDER BY at DESC,id DESC ROWS UNBOUNDED PRECEDING)
+), selected AS MATERIALIZED (
+ SELECT * FROM sized WHERE position <= ${pageLimit} AND (pageBytes <= ? OR position = 1)
+)
+SELECT ${fields.join(',')}, candidateCount > (SELECT count(*) FROM selected) AS hasOlder
+FROM selected ORDER BY at DESC,id DESC`;
   // A JSON-escaped code point can occupy six bytes. The host measures the actual page, including metadata.
   const prefixLength = includeLogs ? Math.floor(limits.maximumResultBytes / 6) : undefined;
-  const { rows: page } = await queryPage(statement, params, requested, prefixLength);
+  const page = includeLogs
+   ? (await queryPage(statement, params, requested, prefixLength)).rows
+   : await db.query(statement, [...params, requested, limits.maximumResultBytes]);
   // The table is produced only by this store; SQLite scalar decoding is the genuine boundary.
   const summaries = page.map(({ hasOlder: _hasOlder, ...summary }) => summary) as unknown as readonly CaptureSummary[];
   const last = summaries.at(-1);

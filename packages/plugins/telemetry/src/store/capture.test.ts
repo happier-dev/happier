@@ -4,6 +4,43 @@ import { captureMigrations, createCaptureStore } from './capture.js';
 import { writeCaptureWorktree } from './worktrees.js';
 import { createCaptureSqliteFixture as fixture } from '../testing/sqlite.js';
 describe('capture store through SQLite', () => {
+ it('reads each byte-bounded Show older query page in one SQLite statement', async () => {
+  const f = fixture();
+  try {
+   for (const migration of captureMigrations) await migration.up(f.db);
+   const pageSizes: number[] = [];
+   const db: DaemonDatabase = {
+    ...f.db,
+    async query<T extends DaemonDatabaseRow>(sql: string, params: readonly DaemonDatabaseValue[] = []) {
+     const rows = await f.db.query<T>(sql, params);
+     const bytes = Buffer.byteLength(JSON.stringify(rows)) - 2;
+     pageSizes.push(bytes);
+     if (bytes > limits.maximumResultBytes) {
+      throw Object.assign(new Error('Host result byte limit'), { code: 'daemon_database_result_too_large' });
+     }
+     return rows;
+    },
+   };
+   const store = createCaptureStore(db, () => {});
+   const events = Array.from({ length: 50_000 }, (_, at) => ({
+    id: `query:${at}`, worktree: 'checkout:scale-50k', kind: 'query' as const, source: 'wire' as const, at,
+    shape: `SELECT id, status, total_cents FROM public.orders WHERE status = ? /* ${'🚲\u0001\\"'.repeat(at % 30)} */`,
+    durationMs: (at + 0.4) / 10, detail: { sql: 'SELECT ?' },
+   }));
+   await store.write(events);
+   pageSizes.length = 0;
+   const input = { worktree: 'checkout:scale-50k', kind: 'query', limit: 100 } as const;
+   const first = await store.listPage(input);
+   expect(first.items.length).toBeGreaterThan(1);
+   expect(first.nextCursor).toBeDefined();
+   const second = await store.listPage({ ...input, before: first.nextCursor });
+   expect(second.items.length).toBeGreaterThan(1);
+   const seen = [...first.items, ...second.items].map(({ id, shape }) => ({ id, shape }));
+   expect(seen).toEqual(events.slice(-seen.length).reverse().map(({ id, shape }) => ({ id, shape })));
+   expect(pageSizes).toHaveLength(2);
+   expect(Math.max(...pageSizes)).toBeLessThanOrEqual(limits.maximumResultBytes);
+  } finally { f.close(); }
+ });
  it('commits 1,000 wire queries in statement-sized chunks and keeps exact OTLP changes', async () => {
   const f = fixture();
   try {
