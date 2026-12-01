@@ -7273,6 +7273,7 @@ describe('registerMachineRpcHandlers', () => {
             sessionListPageLimit: 50,
           },
         }),
+        borrowSearchIndexReaders: () => { throw new Error('Memory search is outside this fixture'); },
         getTier1DbPath: () => null,
         getDeepDbPath: () => null,
       },

@@ -45,6 +45,7 @@ describe('bootstrapMachineSyncRuntime memory startup ordering', () => {
         currentSessionId: null,
         currentPhase: null,
       })),
+      borrowSearchIndexReaders: () => { throw new Error('Memory search is outside this fixture'); },
       getTier1DbPath: vi.fn(() => null),
       getDeepDbPath: vi.fn(() => null),
     };

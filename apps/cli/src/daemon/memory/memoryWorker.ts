@@ -29,6 +29,7 @@ import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 import { resolveMemoryIndexPaths } from './memoryIndexPaths';
 import { openSummaryShardIndexReader, type SummaryShardIndexReader } from './summaryShardIndexDb';
 import { openDeepIndexReader, type DeepIndexReader } from './deepIndex/deepIndexDb';
+import type { MemorySearchIndexReaders } from './searchMemory';
 import { createMemoryExternalTranscriptObservation, type MemoryExternalObservation } from './externalTranscriptObservation';
 import { isExternalMemoryStorageId } from './externalTranscriptIndex';
 import { buildUnavailableMemoryEmbeddingsDiagnostics, type OperationalMemoryEmbeddingsDiagnostics } from './resolveOperationalMemoryEmbeddingsSettings';
@@ -82,6 +83,7 @@ export type MemoryWorkerHandle = Readonly<{
   getEmbeddingsDiagnostics: () => OperationalMemoryEmbeddingsDiagnostics;
   embedQuery?: (text: string, signal?: AbortSignal) => Promise<Float32Array | null>;
   getWorkerStatus: () => MemoryWorkerStatusV1;
+  borrowSearchIndexReaders: () => MemorySearchIndexReaders;
   getTier1DbPath: () => string | null;
   getIndexSources?: () => readonly MemoryIndexSourceStatusV1[];
   getDeepDbPath: () => string | null;
@@ -113,6 +115,8 @@ export async function prepareMemoryWorker(params: Readonly<{
   let connecting: Promise<MemoryIndexerConnection> | null = null;
   let connectionLifetime = new AbortController();
   let retirement: Promise<void> = Promise.resolve();
+  let searchSummaryReader: SummaryShardIndexReader | null = null;
+  let searchDeepReader: DeepIndexReader | null = null;
   let workLoop: SingleFlightIntervalLoopHandle | null = null;
   let loopPolicy: string | null = null;
   let policyWorkRequested = false;
@@ -305,6 +309,10 @@ export async function prepareMemoryWorker(params: Readonly<{
     snapshot = { ...snapshot, worker: { ...snapshot.worker, idleGraceUntilMs: null,
       currentPhase: snapshot.worker.currentPhase === 'idle_grace' ? null : snapshot.worker.currentPhase } };
     connectionLifetime.abort();
+    searchSummaryReader?.close();
+    searchSummaryReader = null;
+    searchDeepReader?.close();
+    searchDeepReader = null;
     observedSessionIds.clear();
     const prior = connection;
     const priorConnecting = connecting;
@@ -794,6 +802,23 @@ export async function prepareMemoryWorker(params: Readonly<{
         ? { ...row, state: 'disabled' as const } : snapshot.worker.state === 'error' ? { ...row, state: 'error' as const } : row)];
       };
       return snapshot.indexesQualified ? withReaders(project) : project(null, null);
+    },
+    borrowSearchIndexReaders: () => {
+      const { signal } = connectionLifetime;
+      const assertCurrent = () => {
+        signal.throwIfAborted();
+        if (stopped || !desired.enabled || !snapshot.indexesQualified) throw new Error('memory_index_missing');
+      };
+      return { signal,
+        summary: () => {
+          assertCurrent();
+          return searchSummaryReader ??= openSummaryShardIndexReader({ dbPath: paths.tier1DbPath });
+        },
+        deep: () => {
+          assertCurrent();
+          return searchDeepReader ??= openDeepIndexReader({ dbPath: paths.deepDbPath });
+        },
+      };
     },
     getTier1DbPath: () => !stopped && desired.enabled && snapshot.indexesQualified && existsSync(paths.tier1DbPath) ? paths.tier1DbPath : null,
     getDeepDbPath: () => !stopped && desired.enabled && snapshot.indexesQualified && existsSync(paths.deepDbPath) ? paths.deepDbPath : null,

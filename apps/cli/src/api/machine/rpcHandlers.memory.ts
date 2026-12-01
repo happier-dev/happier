@@ -262,6 +262,8 @@ export function registerMachineMemoryRpcHandlers(params: Readonly<{
     const preferDeep = deepSessions || corpora.includes('documents')
       || (externalRequested && externalEnabled);
 
+    const readers = memoryWorker.borrowSearchIndexReaders();
+    const signal = context?.signal ? AbortSignal.any([context.signal, readers.signal]) : readers.signal;
     if (preferDeep) {
       const deepPath = memoryWorker.getDeepDbPath();
       if (!deepPath) return { v: 1, ok: false, errorCode: 'memory_index_missing', error: 'memory_index_missing' };
@@ -279,7 +281,7 @@ export function registerMachineMemoryRpcHandlers(params: Readonly<{
         candidateLimit: settings.deep.candidateLimit,
         ...(embeddings ? { embeddings } : {}),
         ...(embedQuery ? { embedQuery } : {}),
-        ...(context?.signal ? { signal: context.signal } : {}),
+        signal, readers,
         ...(memoryWorker.resolveDocumentSearchScope ? { resolveDocuments: memoryWorker.resolveDocumentSearchScope } : {}),
       });
     }
@@ -287,8 +289,9 @@ export function registerMachineMemoryRpcHandlers(params: Readonly<{
     const tier1Path = memoryWorker.getTier1DbPath();
     if (!tier1Path) return { v: 1, ok: false, errorCode: 'memory_index_missing', error: 'memory_index_missing' };
     const projectScope = query.scope.type === 'project' && memoryWorker.resolveDocumentSearchScope
-      ? await memoryWorker.resolveDocumentSearchScope(query.scope, context?.signal) : undefined;
-    return searchTier1Memory({ dbPath: tier1Path, query, ...(projectScope ? { projectScope } : {}) });
+      ? await memoryWorker.resolveDocumentSearchScope(query.scope, signal) : undefined;
+    signal.throwIfAborted();
+    return searchTier1Memory({ dbPath: tier1Path, query, readers, ...(projectScope ? { projectScope } : {}) });
   });
 
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_MEMORY_GET_WINDOW, async (raw: unknown, context): Promise<MemoryWindowV1> => {

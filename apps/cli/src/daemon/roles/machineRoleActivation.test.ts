@@ -21,6 +21,7 @@ function memoryWorkerFixture(): MemoryWorkerHandle {
     applySessionArchivedState: vi.fn(async () => {}), getSettings: vi.fn(() => DEFAULT_MEMORY_SETTINGS),
     getEmbeddingsDiagnostics: vi.fn(() => buildUnavailableMemoryEmbeddingsDiagnostics(DEFAULT_MEMORY_SETTINGS.embeddings)),
     getWorkerStatus: vi.fn(() => ({ state: 'idle' as const, lastTickAtMs: null, lastInventoryAtMs: null, currentSessionId: null, currentPhase: null })),
+    borrowSearchIndexReaders: () => { throw new Error('Memory search is outside this fixture'); },
     getTier1DbPath: vi.fn(() => null), getDeepDbPath: vi.fn(() => null),
   };
 }

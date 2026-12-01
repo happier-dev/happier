@@ -64,18 +64,26 @@ describe('rpcHandlers.memory cancellation', () => {
       worker = await startMemoryWorker({ credentials: { token: 'fixture', encryption: null }, machineId: 'machine' });
       const { resolveMemoryIndexPaths } = await import('@/daemon/memory/memoryIndexPaths');
       const { openDeepIndexDb } = await import('@/daemon/memory/deepIndex/deepIndexDb');
-      const db = openDeepIndexDb({ dbPath: resolveMemoryIndexPaths().deepDbPath });
-      db.init();
-      db.insertChunk({
-        sessionId: 's1',
-        seqFrom: 1,
-        seqTo: 1,
-        createdAtFromMs: 1,
-        createdAtToMs: 1,
-        text: 'cancellation target',
-      });
-      db.close();
+      const seedIndex = (sessionId: string) => {
+        const db = openDeepIndexDb({ dbPath: resolveMemoryIndexPaths().deepDbPath });
+        try {
+          db.init();
+          db.insertChunk({ sessionId, seqFrom: 1, seqTo: 1, createdAtFromMs: 1, createdAtToMs: 1, text: 'cancellation target' });
+        } finally {
+          db.close();
+        }
+      };
+      seedIndex('s1');
 
+      const sqlite = await import('@/daemon/persistence/sqliteSync');
+      const openReader = sqlite.openProtectedSqliteDatabaseReaderSync;
+      let closes = 0;
+      const readers = vi.spyOn(sqlite, 'openProtectedSqliteDatabaseReaderSync').mockImplementation(path => {
+        const reader = openReader(path);
+        const close = reader.close.bind(reader);
+        vi.spyOn(reader, 'close').mockImplementation(() => { closes++; close(); });
+        return reader;
+      });
       const { RpcHandlerManager } = await import('@/api/rpc/RpcHandlerManager');
       const manager = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain' });
       const { registerMachineMemoryRpcHandlers } = await import('./rpcHandlers.memory');
@@ -91,6 +99,17 @@ describe('rpcHandlers.memory cancellation', () => {
       controller.abort(new Error('memory-query-cancelled'));
       await rejected;
       await embeddingAborted;
+      expect(readers.mock.calls.length).toBe(1);
+      expect(closes).toBe(0);
+      holdEmbedding = false;
+      await worker.clearIndex();
+      expect(closes).toBe(1);
+      seedIndex('replacement');
+      await expect(manager.invokeLocal(RPC_METHODS.DAEMON_MEMORY_SEARCH, query))
+        .resolves.toMatchObject({ ok: true, hits: [expect.objectContaining({ sessionId: 'replacement' })] });
+      expect(readers.mock.calls.length).toBe(2);
+      await worker.stop();
+      expect(closes).toBe(2);
     } finally {
       await worker?.stop();
       restoreDaemon();
