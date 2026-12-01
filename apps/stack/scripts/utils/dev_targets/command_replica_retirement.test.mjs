@@ -139,6 +139,23 @@ const exists = (path) =>
     () => false,
   );
 
+test('retirement evidence retains the latest attempt and projects target identity only', async t => {
+  const f = await fixture(t);
+  const manifest = join(f.stackDir, 'command-replica-retirement.manifest.jsonl');
+  const unreachable = new Set(['worker', 'other']);
+  await f.retire(unreachable, {}, new Set(['gone-session']));
+  await f.retire(unreachable, {}, new Set(['gone-session']));
+  const attempts = (await readFile(manifest, 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.equal(attempts.length, 1);
+  const latest = attempts[0];
+  const gone = latest.repositories.find(row => row.sourceDir === join(f.root, 'source/gone'));
+  assert.deepEqual(gone.targets, [
+    { name: 'worker', repoDir: join(f.workerRoot('worker'), 'gone') },
+    { name: 'other', repoDir: join(f.workerRoot('other'), 'gone') },
+  ]);
+  assert.deepEqual(latest.sessions.map(row => row.identifier), ['gone-session']);
+});
+
 test('bulk retirement streams the removal body through the control transport with one connection per worker', { skip: process.platform !== 'linux' }, async t => {
   const f = await fixture(t);
   const repositories = [];

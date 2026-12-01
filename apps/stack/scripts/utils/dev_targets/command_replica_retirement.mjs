@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { appendFile, lstat, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -72,6 +73,16 @@ function buildRemoteCommandReplicaRemovalCommand(targets, dryRun) {
 }
 
 const RETIREMENT_STATE = 'retirement.v1.json';
+
+async function writeRetirementRecord(path, record) {
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, `${JSON.stringify(record)}\n`);
+    await rename(temporary, path);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
 
 async function readJson(file) {
   return JSON.parse(await readFile(file, 'utf8').catch(error => {
@@ -166,13 +177,17 @@ export async function retireRemovedCommandRepositories(
   const pending = {};
   const candidates = [];
   if (!dryRun) {
-    // Record exact writers and destinations before either termination or removal.
-    await appendFile(join(stackDir, 'command-replica-retirement.manifest.jsonl'), `${JSON.stringify({
-      at: new Date().toISOString(), repositories: removed.map(({ sourceDir, targets, sessionIds }) => ({ sourceDir, targets, sessionIds })),
+    // Keep the latest attempt's destinations before either termination or removal.
+    // Failed attempts are retried from live ownership evidence, never from this manifest.
+    await writeRetirementRecord(join(stackDir, 'command-replica-retirement.manifest.jsonl'), {
+      at: new Date().toISOString(),
+      repositories: removed.map(({ sourceDir, targets, sessionIds }) => ({
+        sourceDir, targets: targets.map(({ name, repoDir }) => ({ name, repoDir })), sessionIds,
+      })),
       sessions: removed.flatMap(repository => ownedSessions(repository).map(session => ({
         identifier: session.identifier, sourceDir: repository.sourceDir, beta: { host: session.beta?.host, path: session.beta?.path },
       }))),
-    })}\n`);
+    });
   }
   const terminated = [];
   for (const repository of dryRun ? [] : removed) {
@@ -233,8 +248,7 @@ export async function retireRemovedCommandRepositories(
     if (!complete) {
       if (repository.stateDir) {
         const file = join(repository.stateDir, RETIREMENT_STATE);
-        await writeFile(`${file}.${process.pid}.tmp`, `${JSON.stringify({ version: 1, doneTargets: [...repository.doneTargets].sort() })}\n`);
-        await rename(`${file}.${process.pid}.tmp`, file);
+        await writeRetirementRecord(file, { version: 1, doneTargets: [...repository.doneTargets].sort() });
       }
       continue;
     }
