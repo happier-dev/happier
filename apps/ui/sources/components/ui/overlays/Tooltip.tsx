@@ -41,6 +41,14 @@ export function Tooltip(props: Readonly<{
         return () => setOpenOverlays(count => count - 1);
     }, []);
     const hidden = props.hidden || openOverlays > 0;
+    // A scroll moves the control out from under a resting pointer without a pointer leave (a selection bar's verb
+    // strip, a list under the cursor): the hint goes with it, and the next pointer enter shows it again.
+    React.useEffect(() => {
+        if (Platform.OS !== 'web' || !hovered || typeof window === 'undefined') return undefined;
+        const leave = () => setHovered(false);
+        window.addEventListener('scroll', leave, { capture: true, passive: true });
+        return () => window.removeEventListener('scroll', leave, { capture: true });
+    }, [hovered]);
     // A press on the wrapped control answers the pointer until it leaves, as on an IconButton.
     const { isVisible, onPressIn: suppress, onHoverOut: resetSuppression } = useActionTooltip(undefined, hidden);
     const touchReadout = Platform.OS !== 'web' && props.label !== '';

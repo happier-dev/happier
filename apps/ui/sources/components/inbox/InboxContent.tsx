@@ -3,7 +3,8 @@ import type { MachineVitalsNotificationV1 } from '@happier-dev/protocol/activity
 import { happierPageTextMetrics, type HappierSceneId } from '@happier-dev/plugin-ui/presentation';
 import { Platform, Pressable, View } from 'react-native';
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
-import { InboxRowSelectionScope, InboxSelectionBar, InboxSelectionBarReserve, useInboxSelection } from './InboxSelection';
+import { InboxRowSelectionScope, InboxSelectionBar, useInboxSelection } from './InboxSelection';
+import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
 import { InboxDismissRowMenu } from './InboxRowMenu';
 import { alertInboxNoticeDismissalFailure } from './noticeDismissalFailure';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -842,7 +843,7 @@ export const InboxContentList = React.memo(function InboxContentList(props: Inbo
         renderItem,
         extraData: parts.renderSegment,
         ListHeaderComponent: <>{props.header}{props.presentation === 'popover' ? parts.selectionBar('inline') : null}{parts.before}</>,
-        ListFooterComponent: <View style={styles.listFooter}>{parts.after}{props.presentation === 'popover' ? null : <InboxSelectionBarReserve store={parts.selection} />}</View>,
+        ListFooterComponent: <View style={styles.listFooter}>{parts.after}{props.presentation === 'popover' ? null : <SelectionActionBarReserve store={parts.selection} />}</View>,
         estimatedItemSize: INBOX_SEGMENT_ROWS * 64,
         recycleItems: true,
     };

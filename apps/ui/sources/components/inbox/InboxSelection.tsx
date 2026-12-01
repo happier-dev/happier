@@ -1,8 +1,7 @@
 import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBarListTypes';
 import * as React from 'react';
-import { View } from 'react-native';
 import { createHappierListMultiSelectionStore, type HappierListMultiSelectionStore } from '@happier-dev/plugin-ui/presentation';
-import { SelectionActionBar, SELECTION_ACTION_BAR_RESERVE_PX } from '@/components/ui/selection/SelectionActionBar';
+import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
 import { useCollectionRowSelection } from '@/components/ui/lists/collection/useCollectionRowSelection';
 import { Modal } from '@/modal';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -79,10 +78,4 @@ export function InboxSelectionBar({ store, model, placement }: { store: HappierL
                 renderIcon: (color: string, size: number) => <Icon name="bell-slash" size={size} color={color} />,
                 disabled: busy, emphasis: 'destructive' as const, onPress: dismiss }] : []),
         ]} />;
-}
-
-/** What a page keeps clear under its last row while its pinned selection bar shows. */
-export function InboxSelectionBarReserve({ store }: { store: HappierListMultiSelectionStore }) {
-    const selecting = React.useSyncExternalStore(store.subscribe, () => store.getSnapshot().selectedKeys.size > 0, () => false);
-    return selecting ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null;
 }

@@ -4,6 +4,8 @@ import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { useListMultiSelectionController, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
 import { WorkflowCollectionSelection, workflowSelectionScopeKey } from '../library/WorkflowCollectionSelection';
+import { ItemList } from '@/components/ui/lists/ItemList';
+import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
@@ -45,6 +47,8 @@ export const WorkflowRunsColumnRows = React.memo(
       model: WorkflowRunCollection;
       selectedRunId: string | null;
       testIDPrefix: string;
+      /** What leads the rows in the same scroll (a phone page's Now band). */
+      lead?: React.ReactNode;
     }>,
   ) {
     const router = useRouter();
@@ -79,21 +83,29 @@ export const WorkflowRunsColumnRows = React.memo(
       scopeKey: workflowSelectionScopeKey('workflowRun', model.runs.accountLifetime, model.binding.selectedSpaceId),
       visibleOrderedKeys: visibleKeys, eligibleKeys,
     });
-    const selectionBar = <WorkflowCollectionSelection kind="workflowRun" store={selection} rows={model.runs.rows}
-      lifetime={model.runs.accountLifetime} spaceId={model.binding.selectedSpaceId} />;
+    // The list's frame, not its scroll content, holds the bar: it floats over the list's bottom while the rows scroll.
+    const framed = (rows: React.ReactNode) => <View style={styles.frame}>
+      <ItemList presentation="grouped" style={styles.list}>
+        {props.lead}
+        {rows}
+        <SelectionActionBarReserve store={selection} />
+      </ItemList>
+      <WorkflowCollectionSelection kind="workflowRun" store={selection} rows={model.runs.rows}
+        lifetime={model.runs.accountLifetime} spaceId={model.binding.selectedSpaceId} />
+    </View>;
     if (model.rows.length === 0 && model.runs.status === 'loading')
-      return <CollectionSkeletonRows count={3} />;
+      return framed(<CollectionSkeletonRows count={3} />);
     if (sections.length === 0) {
-      return <>{model.runs.status === 'loaded' ? (
+      return framed(model.runs.status === 'loaded' ? (
         <EmptyState
           testID={`${props.testIDPrefix}:empty`}
           layout="line"
           title={t('workflows.destination.runsEmpty')}
         />
-      ) : null}{selectionBar}</>;
+      ) : null);
     }
     let index = 0;
-    return (
+    return framed(
       <CollectionRowSelectionScope store={selection}>
         {sections.map((section, sectionIndex) => (
           <React.Fragment key={section.key}>
@@ -140,7 +152,6 @@ export const WorkflowRunsColumnRows = React.memo(
             })}
           </React.Fragment>
         ))}
-        {selectionBar}
       </CollectionRowSelectionScope>
     );
   },
@@ -221,6 +232,8 @@ type RunRowDisplay = Readonly<{
 }>;
 
 const styles = StyleSheet.create((theme) => ({
+  frame: { flex: 1, minHeight: 0 },
+  list: { backgroundColor: 'transparent' },
   // The mark and the time share the name's one line, as the Workflows rows' end does at one line.
   end: {
     flexDirection: 'row',

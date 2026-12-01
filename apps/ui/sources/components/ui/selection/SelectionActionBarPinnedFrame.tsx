@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX, type HappierListMultiSelectionStore } from '@happier-dev/plugin-ui/presentation';
 
 import { useOptionalSafeAreaInsets } from '@/hooks/ui/useOptionalSafeAreaInsets';
 import { useSessionCockpitPageBottomClearance, useReportSessionCockpitFloatingBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
@@ -12,6 +12,12 @@ import { useNativeOverlayPortalNode } from '@/components/ui/popover/portal';
 /** The gap a pinned selection bar keeps above its page's last content. */
 const PINNED_GAP_PX = 12;
 export const SELECTION_ACTION_BAR_RESERVE_PX = HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX + PINNED_GAP_PX * 2;
+
+/** The space a page keeps clear under its last content while its pinned bar for `store` shows. */
+export function SelectionActionBarReserve({ store }: Readonly<{ store: HappierListMultiSelectionStore }>) {
+    const selecting = React.useSyncExternalStore(store.subscribe, () => store.getSnapshot().selectedKeys.size > 0, () => false);
+    return selecting ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null;
+}
 
 /** Core and plugin selection bars share the same frame and the shell's phone slot arithmetic. */
 export function useSelectionActionBarPinnedBottom(claimsPhoneBottom: boolean): number {

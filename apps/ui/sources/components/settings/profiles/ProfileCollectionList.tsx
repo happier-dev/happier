@@ -34,6 +34,7 @@ import { useCollectionRowSelection } from '@/components/ui/lists/collection/useC
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 import type { ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
 import { ProfileBulkSelection, ProfileSelectionToggle, useProfileBulkSelection } from './ProfileBulkSelection';
+import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
 
 /** The collection offers a search field only once it no longer fits at a glance. */
 const SEARCH_THRESHOLD = 8;
@@ -209,6 +210,7 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
                     })}
                 </React.Fragment>
             ))}
+            <SelectionActionBarReserve store={selectionStore} />
         </CollectionList>
         </CollectionRowSelectionScope>
     );

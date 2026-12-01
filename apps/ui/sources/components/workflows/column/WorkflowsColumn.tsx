@@ -11,6 +11,7 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
 import { CollectionList, CollectionListGroupLabel, CollectionNavigationRow, CollectionRowOrder, CollectionRows, CollectionSkeletonRows, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
@@ -266,11 +267,9 @@ const WorkflowsColumnDefinitionsPanel = React.memo(function WorkflowsColumnDefin
     React.useLayoutEffect(() => {
         if (props.active) props.onChrome('definitions', chrome);
     }, [chrome, props.active, props.onChrome]);
-    return <ItemList presentation="grouped" style={styles.definitionsList}>
-        <WorkflowColumnRowDisplayContext.Provider value={rowDisplay}>
-            <WorkflowsColumnDefinitions libraryView={libraryView} groupBy={display.groupBy} />
-        </WorkflowColumnRowDisplayContext.Provider>
-    </ItemList>;
+    return <WorkflowColumnRowDisplayContext.Provider value={rowDisplay}>
+        <WorkflowsColumnDefinitions libraryView={libraryView} groupBy={display.groupBy} />
+    </WorkflowColumnRowDisplayContext.Provider>;
 });
 
 const WorkflowsColumnRunsPanel = React.memo(function WorkflowsColumnRunsPanel(props: Readonly<{
@@ -304,13 +303,13 @@ const WorkflowsColumnRunsPanel = React.memo(function WorkflowsColumnRunsPanel(pr
     React.useLayoutEffect(() => {
         if (props.active) props.onChrome('runs', chrome);
     }, [chrome, props.active, props.onChrome]);
-    return <ItemList presentation="grouped" style={styles.definitionsList}>
-        {/* Beside the Runs table the column navigates rather than listing the same runs again (lab `queue:A`);
-            beside one open run it keeps the run rows, so the next run is one press away. */}
-        {isRunsTablePath(props.pathname)
-            ? <WorkflowRunsColumnNavigation model={runs} testIDPrefix="workflows-column:runs-nav" />
-            : <WorkflowRunsColumnRows model={runs} selectedRunId={readOpenWorkflowRun(props.pathname)} testIDPrefix="workflows-column:runs" />}
-    </ItemList>;
+    // Beside the Runs table the column navigates rather than listing the same runs again (lab `queue:A`);
+    // beside one open run it keeps the run rows, so the next run is one press away.
+    return isRunsTablePath(props.pathname)
+        ? <ItemList presentation="grouped" style={styles.definitionsList}>
+            <WorkflowRunsColumnNavigation model={runs} testIDPrefix="workflows-column:runs-nav" />
+        </ItemList>
+        : <WorkflowRunsColumnRows model={runs} selectedRunId={readOpenWorkflowRun(props.pathname)} testIDPrefix="workflows-column:runs" />;
 });
 
 /**
@@ -471,7 +470,10 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
             action={{ label: t('workflows.retry'), onPress: library.retry, testID: 'workflows-column:library:failed:retry' }}
             accessibilitySemantics="alert" /></View>
     ) : null;
+    // The list's frame, not its scroll content, holds the bar: it floats over the list's bottom while the rows scroll.
     return <CollectionRowSelectionScope store={selection}><DefinitionSelectionContext.Provider value={selection}>
+        <View style={styles.selectionFrame}>
+        <ItemList presentation="grouped" style={styles.definitionsList}>
         {homeUnavailable ? <View style={styles.freshness}><HomeReachabilityGate variant="line">{null}</HomeReachabilityGate></View> : null}
         {sectioned.map((section, sectionIndex) => <React.Fragment key={section.key}>
             <CollectionListGroupLabel testID={`workflows-column:group:section:${section.key}`} title={section.title}
@@ -572,8 +574,11 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
             </ColumnRowWindow></CollectionRowOrder>)}
         </> : null}
         </>}
+        <SelectionActionBarReserve store={selection} />
+        </ItemList>
         <WorkflowCollectionSelection kind="workflowDefinition" store={selection} rows={ownedDefinitions}
             lifetime={props.libraryView.lifetime} spaceId={props.libraryView.selectedSpaceId} />
+        </View>
     </DefinitionSelectionContext.Provider></CollectionRowSelectionScope>;
 });
 
@@ -660,6 +665,7 @@ const styles = StyleSheet.create((theme) => ({
     viewsUnderPageTitle: { paddingTop: theme.space.s8, paddingBottom: 0 },
     viewTabs: { flex: 1, minWidth: 0 },
     definitionsList: { backgroundColor: 'transparent' },
+    selectionFrame: { flex: 1, minHeight: 0 },
     // The switch's one place in both views: the band under the title, ending the row the spaces strip
     // leads (Definitions) or alone at the row's end (Runs). The title row's width never decides where it sits.
     viewBand: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
@@ -696,11 +702,9 @@ const WorkflowsColumnRunsPage = React.memo(function WorkflowsColumnRunsPage(prop
             {header.conditionRow}
             {header.overlays}
         </View>
-        <ItemList presentation="grouped" style={styles.definitionsList}>
-            {/* What needs the person and the fleet's slots lead a phone's Runs too (lab queue-A-live-390). */}
-            <WorkflowRunsNowForCollection model={runs} />
-            <WorkflowRunsColumnRows model={runs} selectedRunId={readOpenWorkflowRun(props.pathname)} testIDPrefix="workflows-page:runs" />
-        </ItemList>
+        {/* What needs the person and the fleet's slots lead a phone's Runs too (lab queue-A-live-390). */}
+        <WorkflowRunsColumnRows model={runs} selectedRunId={readOpenWorkflowRun(props.pathname)} testIDPrefix="workflows-page:runs"
+            lead={<WorkflowRunsNowForCollection model={runs} />} />
     </>;
 });
 

@@ -2,6 +2,7 @@ import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrom
 import * as React from 'react';
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { ApiTokenListSelection, useApiTokenListSelection } from '@/components/settings/apiTokens/ApiTokenListSelection';
+import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
 import type { ApiTokenSettingsToken } from '@/components/settings/apiTokens/apiTokenSettingsController';
 import { RefreshControl } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -111,6 +112,7 @@ export const EmbedsListScreen = React.memo(function EmbedsListScreen() {
                     ))}
                 </ItemGroup>
             ) : null}
+            <SelectionActionBarReserve store={selection} />
         </ItemList>
         <ApiTokenListSelection controller={controller} store={selection} tokens={embeds} testID="settings-embeds-selection" />
         </CollectionRowSelectionScope>

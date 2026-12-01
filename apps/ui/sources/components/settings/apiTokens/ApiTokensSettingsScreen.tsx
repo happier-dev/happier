@@ -2,6 +2,7 @@ import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrom
 import * as React from 'react';
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { ApiTokenListSelection, useApiTokenListSelection } from '@/components/settings/apiTokens/ApiTokenListSelection';
+import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { RefreshControl, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -326,6 +327,7 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
                     </SettingAnchor>
                 </ItemGroup>
             ) : null}
+            <SelectionActionBarReserve store={selection} />
         </ItemList>
         <ApiTokenListSelection controller={controller} store={selection} tokens={state.tokens} testID="settings-api-tokens-selection" />
         </CollectionRowSelectionScope>

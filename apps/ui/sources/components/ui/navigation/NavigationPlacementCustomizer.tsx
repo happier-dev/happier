@@ -308,11 +308,11 @@ function PlacementRows(props: PlacementRowsProps) {
                                 : hasGlyphColumn ? <View style={GLYPH_SLOT_STYLE} /> : null)}
                         </View>}
                         value={selectedPlacement(item, props.preferences, placements.effectivePlacements[item.id])}
-                        // One line per place (owner, 11-10): handle, glyph and name, then the compact choice at the
-                        // row's end, also at 390.
+                        // One row per place (owner, 11-10): handle, glyph and name, then the compact choice at the
+                        // row's end, also at 390. A long name wraps to a second line rather than losing its end.
                         accessoryLayout="inline"
                         compact
-                        titleLines={1}
+                        titleLines={2}
                         // Every row offers the list's places, so the columns line up; a place this item cannot
                         // take stays visible and disabled, explained by its note.
                         options={buildNavigationPlacementOptions(item, props.placementLabels, offered)}

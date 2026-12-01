@@ -695,7 +695,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
           {findingsErrorNotice}
           {decisionBar ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null}
         </ItemList>
-        {decisionBar ? <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.reviewDecision} placement="pinned" testID="review-detail:decision-bar" visible
+        {decisionBar ? <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.reviewDecision} testID="review-detail:decision-bar" visible
           accessibilityLabel={row.finding.title}
           actions={[...REVIEW_FINDING_DECISIONS.map(decision => ({ id: decision, label: reviewFindingDecisionLabel(decision),
             emphasis: 'secondary' as const, selected: row.decision === decision, testID: `review-detail:decision:${decision}`,
@@ -889,7 +889,7 @@ function ReviewFindingBulkBar(props: Readonly<{
   return <>
     {selection.isSelectionMode && selectedRowIds.length > 0 && props.scope
       ? <ReviewFindingTaskProjectionDemand scope={props.scope} /> : null}
-    <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.reviewFindings} placement="pinned" testID="review-detail:selection" visible={selection.isSelectionMode}
+    <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.reviewFindings} testID="review-detail:selection" visible={selection.isSelectionMode}
       label={t('sessionsList.selectionSelectedCount', { count: selectedRowIds.length })}
       count={selectedRowIds.length}
       dismiss={{ label: t('common.cancel'), presentation: 'glyph', disabled: busy, onPress: props.store.exit }}

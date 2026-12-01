@@ -62,6 +62,7 @@ import { useSessionDisplayNameProjections, useSetting } from '@/sync/domains/sta
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useListMultiSelectionController } from '@happier-dev/plugin-ui/components';
 import { DiscussionListSelection } from './DiscussionListSelection';
+import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
 
 const SKELETON_ROWS = [0, 1, 2] as const;
 
@@ -672,7 +673,9 @@ function DiscussionsListReady(props: Readonly<{
                 title={t('session.collaboration.discussion.title')}
                 // The title names the space and opens its menu (R9, the Sessions title chevron).
                 titleControl={spaceHeader.titleControl}
-                strip={<>{spaceHeader.strip}{spaceHeader.overlays}{selectionBar}</>}
+                strip={<>{spaceHeader.strip}{spaceHeader.overlays}</>}
+                // The column's frame, not its rows, holds the bar: it floats over the column's bottom while the rows scroll.
+                footer={selectionBar}
                 conditions={spaceHeader.conditionRow}
                 // A narrowed column counts what it shows, once that answer is whole.
                 count={searching || filter !== 'all' ? narrowedCount : activeCount ?? null}
@@ -717,6 +720,7 @@ function DiscussionsListReady(props: Readonly<{
                             renderItem={renderItem}
                             onEndReachedThreshold={0.35}
                             onEndReached={() => { if (source.nextCursor && source.status !== 'loading') void loadMoreList(filters.state); }}
+                            ListFooterComponent={<SelectionActionBarReserve store={selectionStore} />}
                         /></CollectionRowSelectionScope>
                     </View>
                 )}
@@ -728,7 +732,6 @@ function DiscussionsListReady(props: Readonly<{
         : null;
     return (
         <View style={styles.root} testID="session-discussion-activity-list">
-            {selectionBar}
             {staleReason ? (
                 <View style={styles.freshness}>
                     <SurfaceFreshnessLine
@@ -751,8 +754,10 @@ function DiscussionsListReady(props: Readonly<{
                 renderItem={renderItem}
                 onEndReachedThreshold={0.35}
                 onEndReached={() => { if (active.nextCursor && active.status !== 'loading') void loadMoreList('active'); }}
-                ListFooterComponent={props.footer}
+                ListFooterComponent={<>{props.footer}<SelectionActionBarReserve store={selectionStore} /></>}
             /></CollectionRowSelectionScope>
+            {/* The pane's frame, not its rows, holds the bar: it floats over the pane's bottom while the rows scroll. */}
+            {selectionBar}
         </View>
     );
 }

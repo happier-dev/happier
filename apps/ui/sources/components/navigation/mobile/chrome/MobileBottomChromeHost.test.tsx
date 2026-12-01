@@ -107,7 +107,7 @@ function MeasurementReader() {
         <Text testID="page-clearance">{useSessionCockpitPageBottomClearance()}</Text></>;
 }
 type HarnessProps = Readonly<{ mounted?: boolean; surface?: SessionMobileSurface; terminalAvailable?: boolean; detailsCount?: number; pageBar?: boolean; portal?: boolean; host?: boolean;
-    /** A page's pinned selection bar, shown while something is selected. */
+    /** A page's selection bar at the owner's default placement, shown while something is selected. */
     selecting?: boolean;
     pluginSelection?: ReturnType<typeof createListMultiSelectionStore>;
     /** The app's two mount sites for the portal (the workspace shell, the route layout), as `SidebarNavigator` and `(app)/_layout` render them. */
@@ -116,7 +116,7 @@ function Harness({ mounted = false, surface = 'chat', terminalAvailable = true, 
     const body = <>
         {mounted ? <MountedSession surface={surface} terminalAvailable={terminalAvailable} detailsCount={detailsCount} /> : null}
         {pageBar ? <PagePinnedBar testID="page-bar"><Text>bar</Text></PagePinnedBar> : null}
-        {selecting === undefined ? null : <SelectionActionBar placement="pinned" listType="inbox" visible={selecting} label="2 selected" count={2}
+        {selecting === undefined ? null : <SelectionActionBar listType="inbox" visible={selecting} label="2 selected" count={2}
             actions={[]} dismiss={{ label: 'Clear selection', onPress: noop }} />}
         {pluginSelection ? <PluginSelectionFixture store={pluginSelection} /> : null}
         <PresentedSessionChromeFixture /><MeasurementReader />
@@ -297,7 +297,7 @@ describe('MobileBottomChromeHost mounted chrome', () => {
         expect(screen.findAllByType(MainAppTabBar)).toHaveLength(1);
     });
     // A phone's selection bar replaces the tab bar while selecting (owner 2026-11-29), and only while something is selected.
-    it('yields the tab bar to a pinned selection bar while it shows, and takes the bottom back when the selection clears', async () => {
+    it('yields the tab bar to a page selection bar at its default placement while it shows, and takes the bottom back when the selection clears', async () => {
         const screen = await renderScreen(<Harness selecting={false} />);
         await finishAnimations();
         expect(screen.findAllByType(MainAppTabBar)).toHaveLength(1);

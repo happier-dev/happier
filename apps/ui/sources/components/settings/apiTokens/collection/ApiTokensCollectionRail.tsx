@@ -2,6 +2,7 @@ import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrom
 import * as React from 'react';
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { ApiTokenListSelection, useApiTokenListSelection } from '@/components/settings/apiTokens/ApiTokenListSelection';
+import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -99,6 +100,7 @@ export const ApiTokensCollectionRail = React.memo(function ApiTokensCollectionRa
                     onPress={open}
                 />
             ))}
+            <SelectionActionBarReserve store={selection} />
         </CollectionList>
         <ApiTokenListSelection controller={controller} store={selection} tokens={state.tokens} testID="settings-api-tokens-selection" />
         </CollectionRowSelectionScope>

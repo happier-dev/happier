@@ -18,7 +18,7 @@ import {
 import { useListMultiSelectionStoreSnapshot, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
 import { useListSelectionBarPresence } from '@happier-dev/plugin-ui/advanced';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { SelectionActionBar, SELECTION_ACTION_BAR_RESERVE_PX } from '@/components/ui/selection/SelectionActionBar';
+import { SelectionActionBar, SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { Modal } from '@/modal';
@@ -238,7 +238,10 @@ export function AccountStorageBody(
   const showBiggest = React.useCallback(() => chooseFilter('artifacts'), [chooseFilter]);
   // A kind's row narrows the list to it (lab: "A row filters the collection below").
   const openKind = chooseFilter;
+  // The items' selection store, handed up so the bar stands in the page's frame, not in its scroll content.
+  const [selectionStore, setSelectionStore] = React.useState<ListMultiSelectionStore | null>(null);
   return (
+    <View style={stylesheet.frame}>
     <ItemList pageColumn="wide" style={stylesheet.list} testID="storage:view">
       <SettingsPageHeader
         title={t('artifacts.browser.storageView.title')}
@@ -313,11 +316,15 @@ export function AccountStorageBody(
             onRetryNames={props.onRetryNames ?? null}
             onChanged={props.onChanged}
             compact={phone}
+            onSelectionStore={setSelectionStore}
           />
           <AccountStorageAsk />
         </>
       )}
+      {selectionStore ? <SelectionActionBarReserve store={selectionStore} /> : null}
     </ItemList>
+    {selectionStore ? <StorageItemSelection store={selectionStore} items={props.items} onChanged={props.onChanged} /> : null}
+    </View>
   );
 }
 
@@ -690,6 +697,8 @@ function AccountStorageItems(
     onRetryNames: (() => void) | null;
     onChanged?: () => void;
     compact: boolean;
+    /** Receives the items' selection store; the page draws its bar in its own frame. */
+    onSelectionStore: (store: ListMultiSelectionStore | null) => void;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -727,6 +736,12 @@ function AccountStorageItems(
       [open],
     ),
   });
+  const { onSelectionStore } = props;
+  const selectionStore = model.selectionStore ?? null;
+  React.useLayoutEffect(() => {
+    onSelectionStore(selectionStore);
+    return () => onSelectionStore(null);
+  }, [onSelectionStore, selectionStore]);
   const fields = React.useMemo(
     (): CollectionField<AccountStorageItem>[] => [
       {
@@ -933,8 +948,6 @@ function AccountStorageItems(
                 />
               }
             />
-            <StorageItemSelection store={model.selectionStore!} items={page} onChanged={props.onChanged} />
-            {model.selection?.count ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null}
           </CoreCollectionScope>
         </ItemCommandsContext.Provider>
         {props.onMore && props.moreFailure ? (
@@ -1097,7 +1110,7 @@ function StorageItemSelection(props: Readonly<{ store: ListMultiSelectionStore; 
       alertActionFailure(presentArtifactActionFailure(readArtifactActionFailure(error), t('artifacts.deleteError')));
     } finally { setRunning(false); }
   };
-  return <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.accountStorage} testID="storage:selection" placement="pinned" visible={selected.count > 0}
+  return <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.accountStorage} testID="storage:selection" visible={selected.count > 0}
     label={t('sessionsList.selectionSelectedCount', { count: selected.count })} count={selected.count}
     actions={[
       { id: 'delete', label: t('artifacts.delete'), testID: 'storage:selection:delete', emphasis: 'destructive', disabled: running || !artifacts.length,
@@ -1246,6 +1259,7 @@ function AccountStorageAsk() {
 const stylesheet = StyleSheet.create((theme) => ({
   selectionModeRow: { flexDirection: 'row', justifyContent: 'flex-end' },
   steppedBack: { opacity: 0 },
+  frame: { flex: 1, minHeight: 0 },
   list: {
     paddingTop: 0,
   },

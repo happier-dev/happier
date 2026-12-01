@@ -23,7 +23,7 @@ import { SelectionBarVerbStrip } from './SelectionBarVerbStrip';
 import { CoreSelectionBarOverflowMenu, CoreSelectionBarActionHint } from './selectionBarPresentation';
 import { HelpTextSideContext } from '@/components/ui/overlays/helpTextSide';
 import { SelectionActionBarPinnedFrame, useSelectionActionBarPinnedBottom } from './SelectionActionBarPinnedFrame';
-export { SELECTION_ACTION_BAR_RESERVE_PX } from './SelectionActionBarPinnedFrame';
+export { SELECTION_ACTION_BAR_RESERVE_PX, SelectionActionBarReserve } from './SelectionActionBarPinnedFrame';
 
 function CoreSelectionBarText(props: React.ComponentProps<HappierSelectionActionBarHost['Text']>): React.ReactElement {
     return (
@@ -58,10 +58,11 @@ export type SelectionActionBarProps = Omit<HappierSelectionActionBarProps, 'colo
     actions: readonly SelectionActionBarAction[];
     selectAll?: Readonly<{ label: string; onPress: () => unknown; shortcutCommandId?: KeyboardCommandId; testID?: string }>;
     /**
-     * `pinned`: the page's one bottom action bar. It floats over the bottom of its page, above the shell's floating
-     * bottom chrome or the safe area, and the page keeps `SELECTION_ACTION_BAR_RESERVE_PX` clear under its last
-     * content while it shows. Its parent is the page's own frame, not its scroll content. On a phone it is the one
-     * bottom chrome while it shows: the tab bar yields, and the bar takes its slot and capsule.
+     * `pinned` (the default): the page's one bottom action bar. It floats over the bottom of its page, above the
+     * shell's floating bottom chrome or the safe area, and the page keeps `SelectionActionBarReserve` clear under its
+     * last content while it shows. Its parent is the page's own frame, not its scroll content. On a phone it is the
+     * one bottom chrome while it shows: the tab bar yields, and the bar takes its slot and capsule.
+     * `inline`: a surface that seats the bar itself (a dialog's footer, the transcript above its composer).
      */
     placement?: 'inline' | 'pinned';
     listType: SelectionBarListType;
@@ -74,7 +75,7 @@ export type SelectionActionBarProps = Omit<HappierSelectionActionBarProps, 'colo
  * menu, the reduced-motion preference and the inverted primary-button colour pair. Keyboard Esc stays
  * with each selection owner (session list layer, transcript shortcut), never a second handler here.
  */
-export function SelectionActionBar({ placement, listType, ...props }: SelectionActionBarProps): React.ReactElement | null {
+export function SelectionActionBar({ placement = 'pinned', listType, ...props }: SelectionActionBarProps): React.ReactElement | null {
     const { theme } = useUnistyles();
     // The shell decides once that a page bar holds the phone's bottom; the tab bar folds while it does.
     const claimsPhoneBottom = useClaimPhoneBottomForPageBar(placement === 'pinned' && props.visible);

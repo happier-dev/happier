@@ -89,7 +89,7 @@ export function ArtifactBrowserSelection(props: Readonly<{
             targets: selected.map(artifact => ({ context: artifactContext(artifact), label: artifact.title || t('artifacts.untitled'),
                 execute: input => execute(artifact, input) })) });
     };
-    return <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.artifacts} testID="artifacts:selection" placement="pinned" visible={selection.count > 0}
+    return <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.artifacts} testID="artifacts:selection" visible={selection.count > 0}
         label={t('sessionsList.selectionSelectedCount', { count: selection.count })} count={selection.count}
         actions={[
             { id: 'move', label: t('artifacts.browser.folders.moveTo'), testID: 'artifacts:selection:move', disabled: running || !folders.canWrite,

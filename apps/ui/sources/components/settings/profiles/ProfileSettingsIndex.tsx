@@ -161,7 +161,7 @@ const ProfileCollectionPage = React.memo(function ProfileCollectionPage(props: R
             onSecretBadgePress={collection.chooseDefaultSecret}
             getSecretOverrideReady={collection.isSecretOverrideReady}
         />
-        <ProfileBulkSelection store={selectionStore} collection={collection} placement="pinned" />
+        <ProfileBulkSelection store={selectionStore} collection={collection} />
         </View>
         </CollectionRowSelectionScope>
     );

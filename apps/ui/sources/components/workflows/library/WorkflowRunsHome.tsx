@@ -39,6 +39,7 @@ import {
 } from './useWorkflowRunCollection';
 import { WorkflowRunsNowForCollection } from './WorkflowRunsNowSections';
 import { WorkflowCollectionSelection } from './WorkflowCollectionSelection';
+import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
 
 /** How long a finished run took; a run still going has no "took" yet. */
 export function readWorkflowRunTook(
@@ -271,6 +272,7 @@ export function WorkflowRunsPage(props: Readonly<{
     beforeColumns={<WorkflowRunsViewGroupBy groupBy={model.display.groupBy} onGroupBy={model.display.setGroupBy} testID="workflow-runs:view" />}
   /> : null;
   return (
+    <View style={styles.frame}>
     <ItemList pageColumn="wide">
       <CoreCollectionScope renderPageScroller={passThroughPageScroller}>
         <PageContentColumn>
@@ -291,12 +293,15 @@ export function WorkflowRunsPage(props: Readonly<{
             preferredListRatio={1}
             empty={empty}
           />
-          <WorkflowCollectionSelection kind="workflowRun" store={collection.selectionStore!}
-            spaceId={model.binding.selectedSpaceId}
-            rows={model.runs.rows} lifetime={model.runs.accountLifetime} />
+          <SelectionActionBarReserve store={collection.selectionStore!} />
         </PageContentColumn>
       </CoreCollectionScope>
     </ItemList>
+    {/* The page's frame, not its scroll content: the bar floats over the page bottom while the runs scroll. */}
+    <WorkflowCollectionSelection kind="workflowRun" store={collection.selectionStore!}
+      spaceId={model.binding.selectedSpaceId}
+      rows={model.runs.rows} lifetime={model.runs.accountLifetime} />
+    </View>
   );
 }
 
@@ -309,6 +314,7 @@ const RUNS_MIN_WIDTH_PX = 320;
 const passThroughPageScroller = (children: React.ReactNode) => children;
 
 const styles = StyleSheet.create((theme) => ({
+  frame: { flex: 1, minHeight: 0 },
   resultLine: {
     flexDirection: 'row',
     alignItems: 'center',

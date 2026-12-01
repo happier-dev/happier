@@ -181,6 +181,8 @@ export function TranscriptSelectionToolbar(props: Readonly<{
                 : { width: '100%' }}
         >
             <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.transcript}
+                // The transcript seats its bar above the composer (ruling 06).
+                placement="inline"
                 visible={state.isSelectionMode}
                 testID="transcript-selection-toolbar"
                 label={t('transcript.selection.selectedCount', { count: state.count })}

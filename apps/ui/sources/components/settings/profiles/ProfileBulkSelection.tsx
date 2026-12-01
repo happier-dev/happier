@@ -25,8 +25,8 @@ export function ProfileSelectionToggle({ store }: Readonly<{ store: ListMultiSel
 }
 
 /** The collection's ordinary delete owner retains approvals, mutation semantics and per-profile failure causes. */
-export function ProfileBulkSelection({ store, collection, placement }: Readonly<{
-    store: ListMultiSelectionStore; collection: ProfilesCollection; placement?: 'pinned';
+export function ProfileBulkSelection({ store, collection }: Readonly<{
+    store: ListMultiSelectionStore; collection: ProfilesCollection;
 }>) {
     const selection = useListMultiSelectionStoreSnapshot(store);
     useListSelectionBarPresence(store);
@@ -46,7 +46,7 @@ export function ProfileBulkSelection({ store, collection, placement }: Readonly<
             }
         } finally { setRunning(false); }
     };
-    return <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.profiles} testID="settings.profiles.selection" placement={placement} visible={selection.count > 0}
+    return <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.profiles} testID="settings.profiles.selection" visible={selection.count > 0}
         label={t('sessionsList.selectionSelectedCount', { count: selection.count })} count={selection.count}
         actions={[{ id: 'delete', label: t('common.delete'), testID: 'settings.profiles.selection.delete', emphasis: 'destructive',
             renderIcon: (color: string, size: number) => <Icon name="trash" size={size} color={color} />,

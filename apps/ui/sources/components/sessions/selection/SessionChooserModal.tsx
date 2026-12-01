@@ -187,6 +187,8 @@ function SnapshotChooserModal(props: SessionChooserModalProps) {
     const bar = selecting && multipleSelect ? (
         <View style={styles.bar}>
             <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.sessionChooser}
+                // The chooser's footer seats the bar inside the dialog.
+                placement="inline"
                 visible
                 testID={`${props.testID}-selection-bar`}
                 accessibilityLabel={t('sessionsList.selectionA11ySelectedCount', { count })}

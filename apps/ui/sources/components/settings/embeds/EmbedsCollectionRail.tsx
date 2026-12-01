@@ -2,6 +2,7 @@ import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrom
 import * as React from 'react';
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { ApiTokenListSelection, useApiTokenListSelection } from '@/components/settings/apiTokens/ApiTokenListSelection';
+import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
 import type { ApiTokenSettingsToken } from '@/components/settings/apiTokens/apiTokenSettingsController';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
@@ -79,6 +80,7 @@ export const EmbedsCollectionRail = React.memo(function EmbedsCollectionRail() {
                     onPress={open}
                 />
             ))}
+            <SelectionActionBarReserve store={selection} />
         </CollectionList>
         <ApiTokenListSelection controller={controller} store={selection} tokens={embeds} testID="settings-embeds-selection" />
         </CollectionRowSelectionScope>

@@ -102,6 +102,8 @@ export function AskSelectionControls(
         style={[styles.phoneBarHost, { bottom: phoneBarBottom }]}
       >
       <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.codeSelection}
+        // The phone seat above positions the bar over the code it acts on.
+        placement="inline"
         visible={visible}
         // Surface actions select prose, where a line count means nothing: the bar names the selection instead.
         label={customActions ? t('files.askSelection.toolbarLabel') : t('files.askSelection.lineCount', { count: lineCount })}

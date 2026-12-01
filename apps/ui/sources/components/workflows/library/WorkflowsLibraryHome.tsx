@@ -84,6 +84,7 @@ import { resolveSessionSectionDisplayTitle } from '@/sync/domains/session/organi
 import { useWorkflowLibrarySpaceHeader } from './useWorkflowLibrarySpaceHeader';
 import { WorkflowLibraryFreshness } from './WorkflowLibraryFreshness';
 import { WorkflowCollectionSelection } from './WorkflowCollectionSelection';
+import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
 
 /**
  * The Collection's rows: saved and Account Workflows (one Library, Q7), shared and plugin workflows.
@@ -388,6 +389,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
     return (
         <LibraryRowCommandsContext.Provider value={commands}>
             <AccountWorkflowRowsContext.Provider value={accountRows}>
+                <View style={styles.frame}>
                 <ItemList pageColumn="wide">
                     {/* The content column sits inside the Collection scope, so its sections and the rows take one inset. */}
                     <CoreCollectionScope renderPageScroller={passThroughPageScroller}>
@@ -415,18 +417,21 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                                 loading={libraryLoading}
                                 empty={empty}
                             />
-                        <WorkflowCollectionSelection kind="workflowDefinition" store={model.selectionStore!}
-                            spaceId={libraryView.selectedSpaceId}
-                            rows={ownedDefinitions} lifetime={libraryView.lifetime} />
                         <WorkflowLibraryFreshness library={library} hasRows={library.definitions.length > 0} />
                         <AddressedAccountTriggersSlot />
                         <WorkflowBuiltinsSection isVisible={libraryView.isVisible}
                             cards={display.presentation === 'grid' ? BUILTIN_CARDS : null} />
                         {/* Secondary on a returning library: one compact row, the whole catalog one press away. */}
                         <WorkflowExamplesSection presentation="strip" />
+                        <SelectionActionBarReserve store={model.selectionStore!} />
                     </PageContentColumn>
                     </CoreCollectionScope>
                 </ItemList>
+                {/* The page's frame, not its scroll content: the bar floats over the page bottom while the rows scroll. */}
+                <WorkflowCollectionSelection kind="workflowDefinition" store={model.selectionStore!}
+                    spaceId={libraryView.selectedSpaceId}
+                    rows={ownedDefinitions} lifetime={libraryView.lifetime} />
+                </View>
                 {accountEditor.popover}
             </AccountWorkflowRowsContext.Provider>
         </LibraryRowCommandsContext.Provider>
@@ -834,6 +839,7 @@ function WorkflowsFirstVisit(props: Readonly<{ onNewWorkflow: () => void; onImpo
 }
 
 const styles = StyleSheet.create((theme) => ({
+    frame: { flex: 1, minHeight: 0 },
     controlLine: {
         flexDirection: 'row',
         flexWrap: 'wrap',

@@ -1,6 +1,5 @@
 import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBarListTypes';
 import * as React from 'react';
-import { View } from 'react-native';
 import { useListSelectionBarPresence } from '@happier-dev/plugin-ui/advanced';
 import { useListMultiSelectionController, useListMultiSelectionStoreSnapshot, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
 
@@ -62,7 +61,8 @@ export function ApiTokenListSelection(props: Readonly<{
             setFailures({ target, rows: failed });
         } finally { setRunning(false); }
     };
-    return <View>
+    // Failures flow under the list; the bar floats over the page's frame, the parent of both.
+    return <>
         {(failures?.target.isCurrent() ? failures.rows : []).map(failure => <SurfaceStateCard key={failure.tokenId} testID={`${props.testID}-failure:${failure.tokenId}`}
             kind="error" size="line" title={failure.label} reason={t(resolveApiTokenOperationErrorMessageKey(failure.code))}
             diagnosticCode={failure.code ?? undefined} accessibilitySemantics="alert" />)}
@@ -72,5 +72,5 @@ export function ApiTokenListSelection(props: Readonly<{
                 renderIcon: (color: string, size: number) => <Icon name="key" size={size} color={color} />,
                 emphasis: 'destructive', busy: running, disabled: running || state.operation !== null || state.createPending || state.phase === 'loading', onPress: revoke }]}
             dismiss={{ label: t('common.cancel'), disabled: running, onPress: () => { props.store.exit(); setFailures(null); } }} />
-    </View>;
+    </>;
 }

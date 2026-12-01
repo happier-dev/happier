@@ -1,6 +1,5 @@
 import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBarListTypes';
 import * as React from 'react';
-import { View } from 'react-native';
 import { useListMultiSelectionStoreSnapshot, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
 import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
 import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
@@ -51,7 +50,8 @@ export function DiscussionListSelection(props: Readonly<{
             })));
         } finally { setRunning(false); }
     };
-    return <View>
+    // Failures flow under the list; the bar floats over the list's frame, the parent of both.
+    return <>
         {failures.map(failure => <SurfaceStateCard key={failure.id} testID={`discussion-list-selection-failure-${failure.id}`}
             size="line" kind="error" title={failure.label} />)}
         <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.discussions} testID="discussion-list-selection-bar" visible={selection.count > 0}
@@ -63,5 +63,5 @@ export function DiscussionListSelection(props: Readonly<{
                 onPress: () => execute(verb),
             }))}
             dismiss={{ label: t('common.cancel'), disabled: running, onPress: () => { props.store.exit(); setFailures([]); } }} />
-    </View>;
+    </>;
 }
