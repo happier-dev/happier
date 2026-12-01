@@ -25,7 +25,7 @@ import {
   createProviderErrorV1,
 } from '@happier-dev/protocol';
 
-import { resolveProviderSpawnAuthorization, resolveProviderSpawnDefinitiveRejection, type ProviderSpawnAuthorization } from './resolve';
+import { prepareProviderSpawnAuthorization, resolveProviderSpawnDefinitiveRejection, type ProviderSpawnAuthorization } from './resolve';
 import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
@@ -55,7 +55,7 @@ vi.mock('./resolve', async (importOriginal) => {
   return {
     ...actual,
     resolveProviderSpawnDefinitiveRejection: vi.fn(actual.resolveProviderSpawnDefinitiveRejection),
-    resolveProviderSpawnAuthorization: vi.fn(actual.resolveProviderSpawnAuthorization),
+    prepareProviderSpawnAuthorization: vi.fn(actual.prepareProviderSpawnAuthorization),
   };
 });
 
@@ -338,7 +338,7 @@ describe('provider spawn authorization lifecycle', () => {
       providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(settings).catalog },
     };
     vi.mocked(resolveProviderSpawnDefinitiveRejection).mockClear();
-    vi.mocked(resolveProviderSpawnAuthorization).mockClear();
+    vi.mocked(prepareProviderSpawnAuthorization).mockClear();
     const result = await createRuntimeProviderSpawnAuthorizationAttempt({
       selection: SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 1, ref: {
         agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'model-a',
@@ -358,7 +358,7 @@ describe('provider spawn authorization lifecycle', () => {
       }
     }
     expect(resolveProviderSpawnDefinitiveRejection).toHaveBeenCalledOnce();
-    expect(resolveProviderSpawnAuthorization).toHaveBeenCalledOnce();
+    expect(prepareProviderSpawnAuthorization).toHaveBeenCalledOnce();
     if (!result.ok) return;
     const previous = result.attempt.authorization.sessionBindingMetadata;
     for (const modelId of ['model-a', 'model-b', 'freeform-model']) {
