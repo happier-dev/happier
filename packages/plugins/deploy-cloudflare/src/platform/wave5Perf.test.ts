@@ -187,7 +187,7 @@ it('probes selected Cloudflare features and zone concurrently while preserving f
       inFlight += 1;
       peak = Math.max(peak, inFlight);
       try {
-        if (inFlight === 4) releaseAll();
+        if (inFlight === 5) releaseAll();
         else await waitOrTimeout(gate);
         if (path === `/client/v4/zones/${zoneId}`) {
           return jsonResponse({ id: zoneId, name: 'example.test', account: { id: accountId } });
@@ -208,7 +208,8 @@ it('probes selected Cloudflare features and zone concurrently while preserving f
 
   const verified = await verifyCloudflareToken('valid-token', context, controller.signal);
   expect(verified).toMatchObject({ status: 'verified', accountId });
-  expect(peak).toBe(4);
+  // Four feature/zone reads and the account's name, all in flight together.
+  expect(peak).toBe(5);
 
   let releaseSecond!: () => void;
   const secondGate = new Promise<void>(resolve => { releaseSecond = resolve; });

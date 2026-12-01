@@ -135,6 +135,11 @@ export async function verifyCloudflareToken(token: string, context: Context, sig
       .filter((entry): entry is [string, string] => entry[1] !== null && features.includes(entry[0]))
       .map(([, path]) => `${base}${path}`);
     const checkZone = features.includes('DNS') && isCloudflareId(zoneId);
+    // The account's own name names the connection where this token may read Account Details; any refusal there keeps
+    // the account ID, which the presenter masks (R3 D11). It runs beside the selected reads and never decides access.
+    const accountName = read(context, token, base, signal).then(
+      account => isObject(account) && typeof account.name === 'string' && account.name.trim() ? account.name.trim() : null,
+      () => null);
     const probeResults = await Promise.allSettled([
       ...featurePaths.map(path => read(context, token, path, signal)),
       ...(checkZone ? [read(context, token, `/zones/${zoneId}`, signal)] : []),
@@ -150,7 +155,7 @@ export async function verifyCloudflareToken(token: string, context: Context, sig
       if (!cloudflareZoneIdentity(zoneSettled.value, accountId, zoneId)) return missingPermissions();
     }
     return { status: 'verified', accountId, ...(expiresAtMs === undefined ? {} : { expiresAtMs }),
-      identity: { status: 'connected', displayName: accountId, providerIdentity: { accountId, email: null, organizationId: null }, scopes: features } };
+      identity: { status: 'connected', displayName: await accountName ?? accountId, providerIdentity: { accountId, email: null, organizationId: null }, scopes: features } };
   } catch (error) {
     signal.throwIfAborted();
     if (error instanceof ProbeFailure) return error.result;

@@ -119,9 +119,21 @@ describe('Cloudflare Connected Account through plugin activation', () => {
     const tokenBase = product === 'pages' ? `accounts/${accountId}` : 'user';
     const resource = product === 'workers' ? 'workers/scripts' : product === 'pages' ? 'pages/projects' : 'cfd_tunnel';
     expect(h.request.mock.calls.map(([r]) => r.url)).toEqual([
-      `${base}/${tokenBase}/tokens/verify`,
+      `${base}/${tokenBase}/tokens/verify`, `${base}/accounts/${accountId}`,
       `${base}/accounts/${accountId}/${resource}`, ...(product === 'tunnel' ? [`${base}/zones/${zoneId}`] : []),
     ]);
+  });
+
+  // R3 D11: a token that can read its account names the connection by that account; one that cannot keeps the id.
+  it('names the connection by the Cloudflare account the token can read', async () => {
+    const h = await harness('workers');
+    const fallback = h.request.getMockImplementation()!;
+    h.request.mockImplementation(async (input: HttpRequest) => input.url === `https://api.cloudflare.com/client/v4/accounts/${accountId}`
+      ? { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, errors: [], messages: [],
+        result: { id: accountId, name: 'Field Guide Studio' } })) }
+      : fallback(input));
+    await expect(h.mode.complete({ fields: { token: 'named-account-test-token' } }, h.context))
+      .resolves.toMatchObject({ status: 'connected', displayName: 'Field Guide Studio', providerIdentity: { accountId } });
   });
 
   it('reads every explicitly selected feature without inferring write grants', async () => {
@@ -129,10 +141,11 @@ describe('Cloudflare Connected Account through plugin activation', () => {
     await expect(h.mode.complete({ fields: { token: 'multi-feature-test-token' } }, { ...h.context,
       configuration: { ...h.context.configuration, values: { accountId, zoneId, features } },
     })).resolves.toMatchObject({ status: 'connected', scopes: features });
-    expect(h.request.mock.calls).toHaveLength(5);
+    // The token, the account's name, and one read per selected feature or zone.
+    expect(h.request.mock.calls).toHaveLength(6);
   });
 
-  it.each([{ values: { accountId }, scopes: [], reads: 1 }, { values: { accountId, zoneId }, scopes: ['DNS'], reads: 2 }])('keeps identity and an existing selected zone readable without feature configuration', async ({ values, scopes, reads }) => {
+  it.each([{ values: { accountId }, scopes: [], reads: 2 }, { values: { accountId, zoneId }, scopes: ['DNS'], reads: 3 }])('keeps identity and an existing selected zone readable without feature configuration', async ({ values, scopes, reads }) => {
     const h = await harness();
     await expect(h.mode.complete({ fields: { token: 'identity-test-token' } }, { ...h.context,
       configuration: { ...h.context.configuration, values },
