@@ -24,7 +24,7 @@ export type HeaderControlMetrics = Readonly<{ sizePx: number; glyphPx: number }>
 
 /**
  * The shell title row's control under a precise pointer: every column header's icon buttons (search, view menu, ⋯, +),
- * the rail's glyph in the title row's smaller square (owner, 2026-12-01: one 18 px glyph; 28 px column-header boxes).
+ * a 16 px glyph in the title row's 28 px square (owner, 2026-12-01; the rails keep 18 in 32).
  */
 export const TITLE_ROW_HEADER_CONTROL: HeaderControlMetrics = Object.freeze({
     sizePx: HAPPIER_SHELL_TITLE_ROW_CONTROL_PX,

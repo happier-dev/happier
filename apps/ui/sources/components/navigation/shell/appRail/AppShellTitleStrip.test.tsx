@@ -126,9 +126,10 @@ describe('AppShellTitleStrip', () => {
             layout('app-shell-title-strip', 0, 1400);
             layout('app-shell-title-strip-trailing', 1328, 60);
         });
-        expect(screen.root.findByType(WorkspaceTitleBar).props.trailingStartPx).toBe(1400 - 12 - 60 - 12);
+        expect(screen.root.findByType(WorkspaceTitleBar).props.trailingStartPx).toBe(1400 - 10 - 60 - 12);
+        // The strip ends 10 px after its last control, so a 28 px control centres on the right rail's axis (24 from the edge).
         // Widening moves the accessories without resizing them: only the strip reports a new size.
         await act(async () => { layout('app-shell-title-strip', 0, 1920); });
-        expect(screen.root.findByType(WorkspaceTitleBar).props.trailingStartPx).toBe(1920 - 12 - 60 - 12);
+        expect(screen.root.findByType(WorkspaceTitleBar).props.trailingStartPx).toBe(1920 - 10 - 60 - 12);
     });
 });

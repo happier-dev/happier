@@ -19,15 +19,21 @@ export function resolveHappierTitleRowInsetPx(rowHeightPx: number): number {
 }
 
 /**
- * The glyph the title row centres: the rail's icons and every column header control draw at this size (owner,
- * 2026-12-01: 18 for both rails and the column headers, one row).
+ * A column header control's glyph on the title row (search, filter, view menu, ⋯, +): 16 in its 28 box (owner,
+ * 2026-12-01: 18 read too big beside the column title).
  */
-export const HAPPIER_SHELL_TITLE_ROW_GLYPH_PX = 18;
+export const HAPPIER_SHELL_TITLE_ROW_GLYPH_PX = 16;
+
+/**
+ * A rail's glyph (the app rail and the right action rail, and the sidebar's "+" that matches them): 18 in the rail's
+ * 32 item (owner, 2026-12-01). The rails centre on the same title row as the column headers.
+ */
+export const HAPPIER_SHELL_RAIL_GLYPH_PX = 18;
 
 /**
  * The drawn square of a column header's icon button (search, filter, view menu, ⋯, +): the small control, around the
- * title row's one glyph, so a column of 320 holds its title and five controls on one line (owner, 2026-12-01: 28 boxes,
- * the same 18 glyph; the rails keep the page's control height).
+ * title row's glyph, so a column of 320 holds its title and five controls on one line (owner, 2026-12-01: 28 boxes;
+ * the rails keep the page's control height).
  */
 export const HAPPIER_SHELL_TITLE_ROW_CONTROL_PX = HAPPIER_PAGE_METRICS.smallControlHeightPx;
 

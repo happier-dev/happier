@@ -339,10 +339,13 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
   column row is 32 and each detail line adds 20 (52, 72), the same pitch for Sessions, Runs and every work
   row; a described column row is 48; a catalog row 60. Cards take the radius scale's card step, as sheets do.
 - **Shell grid.** On the desktop, every column's title (a sidebar, a list column) and the page title sit
-  on one title row: the centre of the pane band, level with the rail's first icon. The rail is 48 wide
-  with 32 px items and 18 px glyphs, and every column header control is the same 18 px glyph in a 32 px
-  control, so the rail and the column headers read as one row (`HAPPIER_SHELL_TITLE_ROW_CONTROL_PX` and
-  `HAPPIER_SHELL_TITLE_ROW_GLYPH_PX`; owner, 2026-12-01). A column title's
+  on one title row: the centre of the pane band, level with the rail's first icon. The title row is one
+  horizontal axis; every element is vertically centred on it. A two-line identity (title + subtitle) is
+  one element and must stay compact (owner, 2026-12-01). The rails are 48 wide with 32 px items and 18 px
+  glyphs (`HAPPIER_SHELL_RAIL_GLYPH_PX`); a column header control is a 16 px glyph in a 28 px box
+  (`HAPPIER_SHELL_TITLE_ROW_GLYPH_PX`, `HAPPIER_SHELL_TITLE_ROW_CONTROL_PX`), and its icon segmented toggle
+  the compact 24 px track with 14 px glyphs (owner, 2026-12-01). The right rail's items centre on the column
+  it and the window's inset make, under the title strip's last control. A column title's
   top margin equals its left margin. A column title's capitals start on the line of the rail's first
   icon's top; the row's glyphs stay centred (owner, 2026-11-11). A column's own rows (pinned views,
   its destinations) stand under its title, never above it, and the first group after them keeps the

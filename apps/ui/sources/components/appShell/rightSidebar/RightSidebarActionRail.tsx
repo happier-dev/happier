@@ -6,7 +6,7 @@ import Animated, { runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 
 import { reanimatedMotionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { PANE_ACTION_RAIL_WIDTH, PaneActionRailContext } from '@/components/appShell/panes/PaneActionRailContext';
-import { AppShellMaterialPlane, useAppShellCanvasCoat } from '@/components/navigation/shell/appShellMaterialPlane';
+import { APP_SHELL_SHEET_INSET_PX, AppShellMaterialPlane, useAppShellCanvasCoat } from '@/components/navigation/shell/appShellMaterialPlane';
 import { AppRailIcon } from '@/components/navigation/shell/appRail/AppRailIcon';
 import { APP_RAIL_ITEM_SIZE_PX } from '@/components/navigation/shell/appRail/appRailMetrics';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -94,8 +94,10 @@ const styles = StyleSheet.create((theme) => ({
         height: StyleSheet.hairlineWidth,
         backgroundColor: theme.colors.border.default,
     },
-    // On the canvas the first action starts level with the top of the panel's sheet beside it (lab csrail R1).
-    actionsOnCanvas: { paddingTop: 0 },
+    // On the canvas the first action starts level with the top of the panel's sheet beside it (lab csrail R1), and the
+    // actions centre on the column the rail and the window's inset strip after it make, under the title strip's last
+    // control (`PANE_ACTION_RAIL_CANVAS_AXIS_FROM_END_PX`; owner, 2026-12-01).
+    actionsOnCanvas: { paddingTop: 0, paddingLeft: APP_SHELL_SHEET_INSET_PX },
 }));
 
 type RightSidebarActionRailProps = Readonly<{

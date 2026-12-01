@@ -381,7 +381,8 @@ export const SessionListLayoutSegment = React.memo(function SessionListLayoutSeg
     // One control size with the header's Search and ⋯ (owner 11-10): on a finger the full-height track and their glyph.
     const headerControl = useHeaderControlMetrics(SESSION_LIST_HEADER_CONTROL);
     const touchControl = headerControl !== SESSION_LIST_HEADER_CONTROL;
-    const glyphPx = touchControl ? headerControl.glyphPx : 15;
+    // A step under the header's 16 px button glyphs, in the compact 24 px track (owner, 2026-12-01: the toggle read big).
+    const glyphPx = touchControl ? headerControl.glyphPx : ICON_SIZE.xs;
     const handleSelect = React.useCallback((next: SessionListLayoutChoice) => {
         if (next === effectiveLayout) return;
         // The rows glide to where the chosen layout puts them (P5 §6); reduced motion switches in place.
@@ -398,7 +399,7 @@ export const SessionListLayoutSegment = React.memo(function SessionListLayoutSeg
                 accessibilityLabel={t('settingsSession.sessionList.layoutTitle')}
                 role="radiogroup"
                 compact={!touchControl}
-                {...(touchControl ? { iconGlyphPx: glyphPx } : {})}
+                iconGlyphPx={glyphPx}
                 segmentSizing="content"
                 tabs={[
                     { id: 'projects', label: t('settingsSession.sessionList.layoutProjectsTitle'), icon: <Icon name="list-bullets" size={glyphPx} color={iconColor} /> },

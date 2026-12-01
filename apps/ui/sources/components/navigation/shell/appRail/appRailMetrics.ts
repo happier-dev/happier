@@ -1,4 +1,4 @@
-import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS, HAPPIER_SHELL_RAIL_STEP_PX, HAPPIER_SHELL_TITLE_ROW_GLYPH_PX, resolveHappierTitleRowInsetPx } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS, HAPPIER_SHELL_RAIL_GLYPH_PX, HAPPIER_SHELL_RAIL_STEP_PX, resolveHappierTitleRowInsetPx } from '@happier-dev/plugin-ui/presentation';
 
 import {
     DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX,
@@ -18,10 +18,10 @@ export const APP_RAIL_ITEM_SIZE_PX = HAPPIER_PAGE_METRICS.controlHeightPx;
  */
 export const APP_RAIL_WIDTH_PX = APP_RAIL_ITEM_SIZE_PX + 2 * APP_RAIL_SIDE_MARGIN_PX;
 /**
- * Every rail glyph's size, in the item's square: destinations, More, Usage, Machines, Updates, Settings. It is the title
- * row's glyph, whose ink top the column titles start on.
+ * Every rail glyph's size, in the item's square: destinations, More, Usage, Machines, Updates, Settings. It is the
+ * shell's rail glyph, whose ink top the column titles start on.
  */
-export const APP_RAIL_ICON_GLYPH_SIZE_PX = HAPPIER_SHELL_TITLE_ROW_GLYPH_PX;
+export const APP_RAIL_ICON_GLYPH_SIZE_PX = HAPPIER_SHELL_RAIL_GLYPH_PX;
 /** One rail row: the button plus the gap to the next (the shell's rail step). The plugin group's overflow counts in these. */
 export const APP_RAIL_ITEM_SLOT_PX = HAPPIER_SHELL_RAIL_STEP_PX;
 /**

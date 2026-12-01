@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HAPPIER_SHELL_TITLE_ROW_GLYPH_PX, HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_SHELL_RAIL_GLYPH_PX, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { GlassPanel } from '@/components/ui/glass/GlassPanel';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -37,10 +37,10 @@ import { usePageCreateAction } from '@/components/navigation/mobile/chrome/pageC
 
 /**
  * The sidebar placement's circle and its plus (owner 2026-12-01: the 44 px circle read as a phone control on a desktop
- * list; then the 32 px circle's plus read too big for the button): the title row's glyph, the rail's 18, in a circle
+ * list; then the 32 px circle's plus read too big for the button): the rail's 18 px glyph, in a circle
  * twice its size.
  */
-const SIDEBAR_GLYPH_PX = HAPPIER_SHELL_TITLE_ROW_GLYPH_PX;
+const SIDEBAR_GLYPH_PX = HAPPIER_SHELL_RAIL_GLYPH_PX;
 const SIDEBAR_DIAMETER_PX = 2 * SIDEBAR_GLYPH_PX;
 /** How far the sidebar's "+" floats in from the list's bottom-right corner. */
 export const SIDEBAR_NEW_SESSION_INSET_PX = 12;

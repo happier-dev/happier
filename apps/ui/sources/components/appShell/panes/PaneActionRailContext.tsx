@@ -1,11 +1,19 @@
 import * as React from 'react';
 
 import { APP_RAIL_ITEM_SIZE_PX } from '@/components/navigation/shell/appRail/appRailMetrics';
+import { APP_SHELL_SHEET_INSET_PX } from '@/components/navigation/shell/appShellMaterialPlane';
 
 // The rail has the app rail's controls with 4px of breathing room on either side, on every platform. A finger
 // reaches each control through the shared hit area (that breathing room is its reach), so a native
 // tablet's rail is no wider than the desktop's.
 export const PANE_ACTION_RAIL_WIDTH = APP_RAIL_ITEM_SIZE_PX + 2 * 4;
+
+/**
+ * On the web canvas the right rail stands before the window's inset strip, and the two read as one column from the
+ * page sheet's edge to the window's edge. The rail's items and the title strip's last control above them centre on
+ * that column's axis, this far from the window's trailing edge (owner, 2026-12-01).
+ */
+export const PANE_ACTION_RAIL_CANVAS_AXIS_FROM_END_PX = (PANE_ACTION_RAIL_WIDTH + APP_SHELL_SHEET_INSET_PX) / 2;
 
 export const PaneActionRailContext = React.createContext<Readonly<{
     visible: boolean;
