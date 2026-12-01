@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { AccountPlanResponseV1Schema, PlanPriceV1Schema, PlansConfigV1Schema, SupporterOfferV1Schema } from './accountPlanV1.js';
-import { SupporterRecordFactsV1Schema } from './supporterV1.js';
+import { AccountSupporterPutRequestV1Schema, SupporterLookupResponseV1Schema, SupporterRecordFactsV1Schema } from './supporterV1.js';
 
 const legacyResponse = {
   plan: null,
@@ -49,6 +49,19 @@ describe('AccountPlanResponseV1Schema', () => {
     const facts = { number: 42, kind: null, grantedAt: 1, recurringActive: false, revokedAt: null };
     expect(SupporterRecordFactsV1Schema.parse(facts)).toEqual(facts);
     expect(SupporterRecordFactsV1Schema.parse({ ...facts, contributor: true })).toEqual({ ...facts, contributor: true });
+  });
+
+  it('carries a numbered Contributor pass from lookup into the self-hosted import request', () => {
+    const code = 'a'.repeat(32);
+    const pending = { number: null, kind: null, grantedAt: null, recurringActive: false, revokedAt: null };
+    const contributor = { number: 7, since: '2026-11-29T00:00:00.000Z' };
+    for (const value of [contributor, null]) {
+      const facts = { ...pending, contributor: value };
+      expect(SupporterLookupResponseV1Schema.parse(facts)).toEqual(facts);
+      expect(AccountSupporterPutRequestV1Schema.parse({ code, facts })).toEqual({ code, facts });
+    }
+    expect(SupporterLookupResponseV1Schema.safeParse({ ...pending, contributor: { ...contributor, number: 0 } }).success).toBe(false);
+    expect(SupporterLookupResponseV1Schema.safeParse({ ...pending, contributor: { ...contributor, since: 'yesterday' } }).success).toBe(false);
   });
 });
 

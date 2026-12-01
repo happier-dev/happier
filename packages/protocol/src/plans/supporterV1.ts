@@ -22,12 +22,24 @@ export const SupporterKindV1Schema = lazySchema(() => z.enum([
 ]));
 export type SupporterKindV1 = z.infer<typeof SupporterKindV1Schema>;
 
+/** A merged-PR grant with its own permanent number and ISO 8601 grant date. */
+export const ContributorPassV1Schema = lazySchema(() => z.object({
+  number: z.number().int().positive(),
+  since: z.iso.datetime(),
+}));
+
 /** Public facts about a supporter record. `number` null = pending (code minted, nothing paid yet). */
 export const SupporterRecordFactsV1Schema = lazySchema(() => z.object({
   number: z.number().int().min(1).nullable(),
   kind: SupporterKindV1Schema.nullable(),
-  /** Legacy detached-code grants sent by older servers. */
-  contributor: z.literal(true).optional(),
+  /**
+   * The merged-PR Contributor grant claimed with this code: its own permanent number and ISO 8601
+   * grant date. Older servers send `true` for a legacy detached-code grant numbered by `number`.
+   */
+  contributor: z.union([
+    z.literal(true),
+    ContributorPassV1Schema,
+  ]).nullable().optional(),
   grantedAt: z.number().int().nullable(),
   recurringActive: z.boolean(),
   /** Older lookup and self-hosted clients can omit the current recurring purchase date. */

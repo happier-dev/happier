@@ -1,11 +1,11 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
 
-import { renderScreen } from '@/dev/testkit';
+import { createReactNativeAppStateEmitter, renderScreen } from '@/dev/testkit';
 import { resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 import { resetLeavingSessionsResourceForTests } from '@/sync/domains/session/retention/leavingSessionsResource';
 import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
@@ -696,5 +696,100 @@ describe('PlanSupporterScreen', () => {
 
         const opened = shows.slice(before).map(([config]) => config.props);
         expect(opened).toEqual([expect.objectContaining({ editionLabel: 'Lite' })]);
+    });
+    describe('a GitHub claim from a self-hosted server', () => {
+        const code = 'c'.repeat(32);
+        const contributorSince = '2026-11-30T09:00:00.000Z';
+        let lookup: () => Response;
+        let lookups = 0;
+        let puts: Array<Record<string, unknown>> = [];
+        let restoreAppState: () => void = () => {};
+        let restoreProfile: () => void = () => {};
+
+        beforeEach(() => {
+            lookups = 0;
+            puts = [];
+            // Cloud does not know the code yet: the person has not finished on GitHub.
+            lookup = () => new Response('{}', { status: 404 });
+            respond = () => Response.json(freeOnCloud([]));
+            setRuntimeFetch(async (input, init) => {
+                const url = String(input);
+                if (url.endsWith('/v1/supporter/github/start')) return Response.json({ url: 'https://github.com/login/oauth/authorize?state=example' });
+                if (url === `${HAPPIER_CLOUD_SERVER_URL}/v1/supporter/lookup`) {
+                    lookups += 1;
+                    return lookup();
+                }
+                if (url.endsWith('/v1/account/supporter')) {
+                    if (init?.method === 'PUT') {
+                        puts.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+                        // The self-hosted server now holds the Contributor grant Cloud reported.
+                        respond = () => Response.json({ ...freeOnCloud([]), contributor: { number: 12, since: contributorSince } });
+                        return new Response(null, { status: 204 });
+                    }
+                    return Response.json({ record: { number: null, kind: null, grantedAt: null, recurringActive: false, revokedAt: null, code, publicName: null } });
+                }
+                if (url.endsWith('/v1/account/plan')) return respond();
+                return Response.json({});
+            });
+            const server = upsertAndActivateServer({ serverUrl: 'https://self-hosted.example.test' });
+            const { profile, profileScope } = storage.getState();
+            storage.setState({ profile: { ...profile, id: 'visitor-1' }, profileScope: { serverId: server.id, accountId: 'visitor-1' } });
+            restoreProfile = () => storage.setState({ profile, profileScope });
+        });
+
+        afterEach(() => {
+            restoreAppState();
+            restoreAppState = () => {};
+            restoreProfile();
+        });
+
+        it('waits with Check again, then imports the Contributor pass from Cloud when the person comes back', async () => {
+            const appState = createReactNativeAppStateEmitter('active');
+            restoreAppState = appState.install(AppState);
+            const { PlanSupporterScreen } = await import('./PlanSupporterScreen');
+            const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+            await flush();
+
+            await screen.pressByTestIdAsync('plan-already-github');
+            await flush();
+            expect(screen.findAllByTestId('plan-checkout-pending').length).toBeGreaterThan(0);
+
+            // Checking before GitHub is done changes nothing and keeps the page waiting.
+            await screen.pressByTestIdAsync('plan-check-again');
+            await flush();
+            expect(lookups).toBe(1);
+            expect(puts).toHaveLength(0);
+            expect(screen.findAllByTestId('plan-checkout-pending').length).toBeGreaterThan(0);
+
+            // The person finishes on GitHub and switches back: the page asks Cloud on its own.
+            lookup = () => Response.json({
+                number: null, kind: null, grantedAt: null, recurringActive: false, revokedAt: null,
+                contributor: { number: 12, since: contributorSince },
+            });
+            await act(async () => { appState.emit('background'); });
+            await act(async () => { appState.emit('active'); });
+            await flush();
+            await flush();
+
+            expect(lookups).toBe(2);
+            expect(puts).toEqual([{ code, facts: expect.objectContaining({ contributor: { number: 12, since: contributorSince } }) }]);
+            expect(screen.findAllByTestId('plan-contributor-block').length).toBeGreaterThan(0);
+            expect(screen.findAllByTestId('plan-checkout-pending')).toHaveLength(0);
+
+            // Nothing is pending any more, so a later return asks nobody.
+            await act(async () => { appState.emit('background'); });
+            await act(async () => { appState.emit('active'); });
+            await flush();
+            expect(lookups).toBe(2);
+        });
+
+        it('checks once when GitHub sends the person back to this page', async () => {
+            const { PlanSupporterScreen } = await import('./PlanSupporterScreen');
+            await renderScreen(<PlanSupporterScreen plans={false} supporter githubReturn />);
+            await flush();
+            await flush();
+
+            expect(lookups).toBe(1);
+        });
     });
 });

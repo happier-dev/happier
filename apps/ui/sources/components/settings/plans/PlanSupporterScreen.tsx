@@ -42,6 +42,8 @@ import { storage } from '@/sync/domains/state/storage';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t, type TranslationKeyNoParams } from '@/text';
 import { setClipboardStringSafe } from '@/utils/ui/clipboard';
+import { readHostWindowFocus } from '@/utils/runtime/readHostWindowFocus';
+import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
 
 import { planSurfaceTitle, usePlanSurfacePresentation } from './usePlanSurfaceVisibility';
 
@@ -80,7 +82,33 @@ export type PlanSupporterScreenProps = Readonly<{
     /** From `happier://settings/plan?supporterCode=…`: opens the sheet prefilled, never applied by itself. */
     prefilledSupporterCode?: string | null;
     showSupporterOffer?: boolean;
+    /** From the `github` parameter a GitHub claim adds when it sends the person back here. */
+    githubReturn?: boolean;
 }>;
+
+/** Whether the person is looking at this window: app in the foreground, tab shown, window focused. */
+function isPresent(): boolean {
+    return isRuntimeActive() && readHostWindowFocus() !== false;
+}
+
+/**
+ * While `armed`, runs `onReturn` each time the person comes back to this window after leaving it
+ * (to finish a checkout or a GitHub claim in the browser). Only the away → present edge counts, so
+ * the several signals one return sends (tab shown, window focused, app active) run it once.
+ */
+function useOnReturnToApp(armed: boolean, onReturn: () => void): void {
+    const latest = React.useRef(onReturn);
+    latest.current = onReturn;
+    React.useEffect(() => {
+        if (!armed) return undefined;
+        let present = isPresent();
+        return subscribeToRuntimeActiveChange(() => {
+            const now = isPresent();
+            if (now && !present) latest.current();
+            present = now;
+        }, { includeWindowFocus: true });
+    }, [armed]);
+}
 
 /**
  * Settings › Plans & Supporter (Cloud) or Support Happier (self-hosted), plan 04 U1/U8.
@@ -105,6 +133,7 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
     const [busyPlanId, setBusyPlanId] = React.useState<string | null>(null);
     const [inlineError, setInlineError] = React.useState<string | null>(null);
     const [checking, setChecking] = React.useState(false);
+    const [claimPending, setClaimPending] = React.useState(false);
     const { cloudPlans, isCloudServer } = usePlanSurfacePresentation(props.plans);
     // The history card is about what the server lets go. Happier Cloud always has a rule; a
     // self-hosted server shows it only when its operator set one, since supporting changes nothing there.
@@ -130,6 +159,14 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
         checkoutStartedRef.current = false;
         showSupporterThanks({ editionLabel: latest.current.planName ?? planId, profileName: latest.current.firstName ?? null });
     }, [planId]);
+
+    // A claim ends when a pass arrives: the read that follows Check again, or the server's own push.
+    const supporterNumber = data?.supporter.number ?? null;
+    const contributorNumber = data?.contributor?.number ?? null;
+    React.useEffect(() => {
+        setClaimPending(false);
+    }, [supporterNumber, contributorNumber]);
+    const markClaimPending = React.useCallback(() => setClaimPending(true), []);
 
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
         setWidth(event.nativeEvent.layout.width);
@@ -181,6 +218,12 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
             setChecking(false);
         }
     }, []);
+
+    // Coming back from the browser is when a checkout or claim has most likely finished.
+    useOnReturnToApp(claimPending || pendingPlanId !== null, () => void checkAgain());
+    React.useEffect(() => {
+        if (props.githubReturn) void checkAgain();
+    }, [checkAgain, props.githubReturn]);
 
     const manage = React.useCallback(async () => {
         const opened = await openBillingManage(data?.offers?.portalUrl ?? null, {
@@ -587,7 +630,10 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
                                 onPress={showSupporterCodeSheet}
                             />
                         ) : null}
-                        <SupporterGitHubClaimRow />
+                        <SupporterGitHubClaimRow onOpened={markClaimPending} />
+                        {claimPending ? (
+                            <PendingCheckoutLine checking={checking} onCheckAgain={checkAgain} onCancel={() => setClaimPending(false)} />
+                        ) : null}
                     </ItemGroup>
                 </View>
             ) : null}
@@ -649,7 +695,8 @@ function PassColumn(props: Readonly<{
 }
 
 /** A GitHub sponsorship or a merged pull request earns a pass; the claim runs in the browser. */
-function SupporterGitHubClaimRow() {
+function SupporterGitHubClaimRow(props: Readonly<{ onOpened: () => void }>) {
+    const { onOpened } = props;
     const { theme } = useUnistyles();
     const actions = React.useMemo(() => createDefaultActionExecutor(), []);
     const [status, setStatus] = React.useState<'idle' | 'loading' | 'error'>('idle');
@@ -658,10 +705,11 @@ function SupporterGitHubClaimRow() {
         try {
             const result = await actions.execute('supporter.github.link', {}, { surface: 'ui_button' });
             setStatus(result.ok ? 'idle' : 'error');
+            if (result.ok) onOpened();
         } catch {
             setStatus('error');
         }
-    }, [actions]);
+    }, [actions, onOpened]);
 
     return (
         <>
