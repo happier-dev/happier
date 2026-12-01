@@ -1,5 +1,5 @@
 diff --git a/build/babel-transformer.js b/build/babel-transformer.js
-index d59c3bf..a6ee72f 100644
+index d59c3bf1154b152fe3da807ddc3d9aacdf86c34f..a6ee72fd4c8c3f4a2f5c3b15613379dce92ce7c1 100644
 --- a/build/babel-transformer.js
 +++ b/build/babel-transformer.js
 @@ -142,7 +142,7 @@ plugins, }) => {
@@ -12,7 +12,7 @@ index d59c3bf..a6ee72f 100644
              // an environment variable coerces it to the string 'undefined'. To
              // unset it, we must delete it.
 diff --git a/build/serializer/fork/baseJSBundle.d.ts b/build/serializer/fork/baseJSBundle.d.ts
-index 5bf24af..94418b7 100644
+index 5bf24afde8b3029aefb9f3a08988cad4ce5b47d4..94418b77fe3b10330e6c38f642ba1ea77ba86d5a 100644
 --- a/build/serializer/fork/baseJSBundle.d.ts
 +++ b/build/serializer/fork/baseJSBundle.d.ts
 @@ -14,7 +14,7 @@ export type Bundle = {
@@ -33,7 +33,7 @@ index 5bf24af..94418b7 100644
      debugId?: string;
  }): Bundle;
 diff --git a/build/serializer/fork/js.d.ts b/build/serializer/fork/js.d.ts
-index 5d677f2..c774d0d 100644
+index 5d677f2fb77fd02505219312339c5cb4ebd22a41..c774d0d0dd5360ac5088b24e22290332df82c22b 100644
 --- a/build/serializer/fork/js.d.ts
 +++ b/build/serializer/fork/js.d.ts
 @@ -19,15 +19,15 @@ export type Options = {
@@ -56,7 +56,7 @@ index 5d677f2..c774d0d 100644
  export declare function getJsOutput(module: {
      output: readonly MixedOutput[];
 diff --git a/build/serializer/fork/processModules.d.ts b/build/serializer/fork/processModules.d.ts
-index caf54b5..f83f1f5 100644
+index caf54b50063263fb75bbf38c5aca68a5a7b08e71..f83f1f514d852060908a90cea6963851c2924e02 100644
 --- a/build/serializer/fork/processModules.d.ts
 +++ b/build/serializer/fork/processModules.d.ts
 @@ -16,8 +16,8 @@ export declare function processModules(modules: readonly Module[], { filter, cre
@@ -71,7 +71,7 @@ index caf54b5..f83f1f5 100644
 +    paths: Record<string, string | string[]>;
  }][];
 diff --git a/build/serializer/serializeChunks.d.ts b/build/serializer/serializeChunks.d.ts
-index 5120d94..0e0e9b6 100644
+index 5120d949523b5542c32b47069f52d01c5842039f..0e0e9b6ce1603f828c1dc937487592950eb82915 100644
 --- a/build/serializer/serializeChunks.d.ts
 +++ b/build/serializer/serializeChunks.d.ts
 @@ -31,6 +31,7 @@ export declare class Chunk {
@@ -83,10 +83,10 @@ index 5120d94..0e0e9b6 100644
      private getPlatform;
      private getFilename;
 diff --git a/build/serializer/serializeChunks.js b/build/serializer/serializeChunks.js
-index b7cc4ad..f30be47 100644
+index b7cc4ad0f012c891050862b4d2829cd07f19f66a..fde538f5dc877355158bd711e5ff00f37432d9d1 100644
 --- a/build/serializer/serializeChunks.js
 +++ b/build/serializer/serializeChunks.js
-@@ -61,18 +61,29 @@ async function graphToSerialAssetsAsync(config, serializeChunkOptions, ...props)
+@@ -61,18 +61,36 @@ async function graphToSerialAssetsAsync(config, serializeChunkOptions, ...props)
      });
      // Create chunks for splitting.
      const chunks = new Set();
@@ -117,23 +117,32 @@ index b7cc4ad..f30be47 100644
          }
 -        deduplicateAgainstKnownChunks(chunks, entryChunk, commonChunk);
 +        deduplicateAgainstKnownChunks(chunks, entryChunk, sharedChunks);
++        // Lazy loads resolve their target's own async chunk, also one extraction emptied (removed below).
++        const asyncChunkByEntryPath = new Map();
++        for (const chunk of chunks) {
++            if (!chunk.isAsync || chunk.isVendor) continue;
++            for (const module of chunk.entries) asyncChunkByEntryPath.set(module.path, chunk);
++        }
++        for (const chunk of chunks) chunk.asyncChunkByEntryPath = asyncChunkByEntryPath;
          removeEmptyChunks(chunks);
 -        if (commonChunk) {
 +        if (sharedChunks.length) {
              createRuntimeChunk(entryChunk, chunks, graph, options);
          }
      }
-@@ -116,6 +127,9 @@ class Chunk {
+@@ -116,6 +134,11 @@ class Chunk {
      // Chunks that are required to be loaded synchronously before this chunk.
      // These are included in the HTML as <script> tags.
      requiredChunks = new Set();
 +    asyncCommonChunkFilename = '';
 +    // A shared chunk every route layout requires: index.html preloads it while the entry loads.
 +    preloadWithDocument = false;
++    // Import target module path -> the async chunk created for that import (set while serializing).
++    asyncChunkByEntryPath = undefined;
      constructor(name, entries, graph, options, isAsync = false, isVendor = false, isEntry = false) {
          this.name = name;
          this.entries = entries;
-@@ -140,9 +154,11 @@ class Chunk {
+@@ -140,9 +163,11 @@ class Chunk {
              });
      }
      getStableChunkSource(serializerConfig) {
@@ -146,22 +155,26 @@ index b7cc4ad..f30be47 100644
                  // Disable source maps when creating a sha to reduce the number of possible changes that could
                  // influence the cache hit.
                  serializerOptions: {
-@@ -195,7 +211,13 @@ class Chunk {
+@@ -194,8 +219,16 @@ class Chunk {
+                     // at entrypoint (or vendor) chunks. We omit the path so that the async import
                      // helper doesn't reload and reevaluate the entrypoint.
                      if (chunkContainingModule.isAsync) {
-                         const moduleIdName = chunkContainingModule.getFilenameForConfig(serializerConfig);
+-                        const moduleIdName = chunkContainingModule.getFilenameForConfig(serializerConfig);
 -                        computedAsyncModulePaths[dependency.absolutePath] = (baseUrl ?? '/') + moduleIdName;
-+                        const prerequisites = [...chunkContainingModule.requiredChunks]
-+                            .filter((chunk) => chunk.isAsync)
-+                            .map((chunk) => (baseUrl ?? '/') + chunk.getFilenameForConfig(serializerConfig));
-+                        const modulePath = (baseUrl ?? '/') + moduleIdName;
-+                        computedAsyncModulePaths[dependency.absolutePath] = prerequisites.length
-+                            ? [...prerequisites, modulePath]
-+                            : modulePath;
++                        // A target that moved into a shared chunk loads through its own import's chunk: that
++                        // chunk's shared chunks hold the target's whole synchronous closure, and the chunk itself
++                        // follows when extraction left it any modules.
++                        const importChunk = chunkContainingModule.isVendor
++                            ? this.asyncChunkByEntryPath?.get(dependency.absolutePath) ?? chunkContainingModule
++                            : chunkContainingModule;
++                        const loads = [...importChunk.requiredChunks].filter((chunk) => chunk.isAsync && chunk !== importChunk);
++                        if (importChunk === chunkContainingModule || chunks.includes(importChunk)) loads.push(importChunk);
++                        const urls = loads.map((chunk) => (baseUrl ?? '/') + chunk.getFilenameForConfig(serializerConfig));
++                        computedAsyncModulePaths[dependency.absolutePath] = urls.length > 1 ? urls : urls[0];
                      }
                  }
              });
-@@ -283,6 +305,7 @@ class Chunk {
+@@ -283,6 +316,7 @@ class Chunk {
              type: 'js',
              metadata: {
                  isAsync: this.isAsync,
@@ -169,7 +182,7 @@ index b7cc4ad..f30be47 100644
                  requires: [...this.requiredChunks.values()].map((chunk) => chunk.getFilenameForConfig(serializerConfig)),
                  // Provide a list of module paths that can be used for matching chunks to routes.
                  // TODO: Move HTML serializing closer to this code so we can reduce passing this much data around.
-@@ -371,10 +394,12 @@ class Chunk {
+@@ -371,10 +405,12 @@ class Chunk {
                  if (jsAsset.metadata.paths) {
                      jsAsset.metadata.paths = Object.fromEntries(Object.entries(jsAsset.metadata.paths).map(([key, value]) => [
                          key,
@@ -186,7 +199,7 @@ index b7cc4ad..f30be47 100644
                      ]));
                  }
              }
-@@ -432,8 +457,15 @@ function collectOutputReferences(modules, key) {
+@@ -432,8 +468,15 @@ function collectOutputReferences(modules, key) {
      ].filter((value) => typeof value === 'string');
  }
  function getEntryModulesForChunkSettings(graph, settings) {
@@ -203,7 +216,7 @@ index b7cc4ad..f30be47 100644
          .map(([, module]) => module);
  }
  function chunkIdForModules(modules) {
-@@ -442,12 +474,9 @@ function chunkIdForModules(modules) {
+@@ -442,12 +485,9 @@ function chunkIdForModules(modules) {
          .sort()
          .join('=>');
  }
@@ -218,7 +231,7 @@ index b7cc4ad..f30be47 100644
      // Prevent processing the same entry file twice.
      if (!entryModules.length) {
          return chunks;
-@@ -461,8 +490,22 @@ function gatherChunks(runtimePremodules, chunks, settings, preModules, graph, op
+@@ -461,8 +501,22 @@ function gatherChunks(runtimePremodules, chunks, settings, preModules, graph, op
          }
      }
      chunks.add(entryChunk);
@@ -242,7 +255,7 @@ index b7cc4ad..f30be47 100644
              if (!(0, isResolvedDependency_1.isResolvedDependency)(dependency)) {
                  continue;
              }
-@@ -470,7 +513,7 @@ function gatherChunks(runtimePremodules, chunks, settings, preModules, graph, op
+@@ -470,7 +524,7 @@ function gatherChunks(runtimePremodules, chunks, settings, preModules, graph, op
                  // Support disabling multiple chunks.
                  entryChunk.options.serializerOptions?.splitChunks !== false) {
                  const isEntry = dependency.data.data.asyncType === 'worker';
@@ -251,7 +264,7 @@ index b7cc4ad..f30be47 100644
              }
              else {
                  const module = graph.dependencies.get(dependency.absolutePath);
-@@ -478,7 +521,7 @@ function gatherChunks(runtimePremodules, chunks, settings, preModules, graph, op
+@@ -478,7 +532,7 @@ function gatherChunks(runtimePremodules, chunks, settings, preModules, graph, op
                      // Prevent circular dependencies from creating infinite loops.
                      if (!entryChunk.deps.has(module)) {
                          entryChunk.deps.add(module);
@@ -260,7 +273,7 @@ index b7cc4ad..f30be47 100644
                      }
                  }
              }
-@@ -504,36 +547,109 @@ function removeEntryDepsFromAsyncChunks(entryChunk, chunks) {
+@@ -504,36 +558,109 @@ function removeEntryDepsFromAsyncChunks(entryChunk, chunks) {
          }
      }
  }
@@ -394,15 +407,8 @@ index b7cc4ad..f30be47 100644
                      chunk.deps.delete(dep);
                  }
              }
-@@ -568,4 +684,4 @@ async function serializeChunksAsync(chunks, serializerConfig, options) {
-     }));
-     return jsAssets;
- }
--//# sourceMappingURL=serializeChunks.js.map
-\ No newline at end of file
-+//# sourceMappingURL=serializeChunks.js.map
 diff --git a/build/serializer/serializerAssets.d.ts b/build/serializer/serializerAssets.d.ts
-index cabbe1f..9270acd 100644
+index cabbe1f473986d9ff9db7657c784b16038c984d0..9270acde9e1b9ec86ae374cae990488b2a708244 100644
 --- a/build/serializer/serializerAssets.d.ts
 +++ b/build/serializer/serializerAssets.d.ts
 @@ -7,7 +7,7 @@ export type SerialAsset = {
@@ -415,7 +421,7 @@ index cabbe1f..9270acd 100644
          reactClientReferences?: string[];
          expoDomComponentReferences?: string[];
 diff --git a/build/serializer/withExpoSerializers.js b/build/serializer/withExpoSerializers.js
-index 609b537..d50ad16 100644
+index 609b53797190e2ae350be6a14c59e82aafc5eb60..d50ad1652a7ee95cd6d038c9e66ab935b522c4cd 100644
 --- a/build/serializer/withExpoSerializers.js
 +++ b/build/serializer/withExpoSerializers.js
 @@ -156,6 +156,12 @@ function createDefaultExportCustomSerializer(config, configOptions = {}) {
@@ -432,7 +438,7 @@ index 609b537..d50ad16 100644
          if (isPossiblyDev) {
              if (bundleMap == null) {
 diff --git a/build/transform-worker/getAssets.js b/build/transform-worker/getAssets.js
-index d7433e4..1e1e72c 100644
+index d7433e4626c0d3acecdcc108397fb2fbc69ec17b..1e1e72c74dcc5d7649cdd2aae066ffe20af4ea68 100644
 --- a/build/transform-worker/getAssets.js
 +++ b/build/transform-worker/getAssets.js
 @@ -66,7 +66,7 @@ async function ensureOtaAssetHashesAsync(asset) {

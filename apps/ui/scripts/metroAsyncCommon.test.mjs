@@ -52,8 +52,10 @@ async function serialize(modules) {
     getRunModuleStatement: id => `globalThis.entry = __r(${JSON.stringify(id)});`,
     serializerOptions: { splitChunks: true, exporting: true, includeSourceMaps: false },
   };
-  return (await graphToSerialAssetsAsync({}, { includeSourceMaps: false, splitChunks: true },
+  const scripts = (await graphToSerialAssetsAsync({}, { includeSourceMaps: false, splitChunks: true },
     modules[0].path, [], graph, options)).artifacts.filter(asset => asset.type === 'js');
+  // Emitted lazy-load maps are keyed by module id.
+  return Object.assign(scripts, { moduleIds: ids });
 }
 
 function loadExpoModule(relativePath, runtimeRequire) {
@@ -210,6 +212,78 @@ test('an async chunk downloads only the shared code its own modules use, each sh
   assert.equal((await runtime.context.entry.openB()).value, 2);
   assert.equal(runtime.loads.filter(url => url.endsWith(chunkOf(scripts, 'ab').filename)).length, 1,
     'shared code a route already loaded is not downloaded again');
+});
+
+/**
+ * A route opened lazily that other routes also import synchronously: its module lands in a shared chunk, and its own
+ * code requires a second shared chunk with a different consumer set (cut 71: a Session route's provider).
+ */
+const lazySharedTargetFixture = () => [
+  makeModule('index', [['a', 'async'], ['b', 'async'], ['t', 'async'], ['c', 'async']],
+    'exports.openA = () => global.asyncRequire(dependencies[0], dependencies.paths);'
+    + ' exports.openB = () => global.asyncRequire(dependencies[1], dependencies.paths);'
+    + ' exports.openT = () => global.asyncRequire(dependencies[2], dependencies.paths);'
+    + ' exports.openC = () => global.asyncRequire(dependencies[3], dependencies.paths);'),
+  makeModule('a', [['t']], 'exports.value = require(dependencies[0]).value;'),
+  makeModule('b', [['t']], 'exports.value = require(dependencies[0]).value;'),
+  makeModule('c', [['v']], 'exports.value = require(dependencies[0]).value;'),
+  makeModule('t', [['v']], `exports.value = require(dependencies[0]).value + 1; exports.pad = ${JSON.stringify('t'.repeat(4_000_000))};`),
+  makeModule('v', [], paddedBody('v')),
+];
+
+/**
+ * Every lazy load the serializer emitted must fetch, with the scripts the document already ran, every chunk that
+ * defines a module its target requires synchronously, transitively. Walks each emitted async path against the
+ * emitted chunk map.
+ */
+function assertEveryAsyncLoadDefinesItsClosure(modules, scripts) {
+  const byPath = new Map(modules.map(module => [module.path, module]));
+  const base = filename => filename.slice(filename.lastIndexOf('/') + 1);
+  // A worker keeps its own copy of shared modules (its own realm), so a module may be defined by several chunks.
+  const chunksByModule = new Map();
+  for (const asset of scripts) for (const file of asset.metadata.modulePaths) {
+    chunksByModule.set(file, [...(chunksByModule.get(file) ?? []), base(asset.filename)]);
+  }
+  const documentChunks = scripts.filter(asset => !asset.metadata.isAsync).map(asset => base(asset.filename));
+  const pathById = new Map([...scripts.moduleIds].map(([file, id]) => [String(id), file]));
+  let edges = 0;
+  for (const script of scripts) for (const mapping of Object.values(script.metadata.paths ?? {})) {
+    for (const [targetId, value] of Object.entries(mapping)) {
+      const target = pathById.get(targetId) ?? targetId;
+      const fetched = (Array.isArray(value) ? value : [value]).map(base);
+      const loaded = new Set([...documentChunks, base(script.filename), ...fetched]);
+      const pending = [target];
+      const seen = new Set();
+      while (pending.length) {
+        const file = pending.pop();
+        if (seen.has(file)) continue;
+        seen.add(file);
+        assert.ok((chunksByModule.get(file) ?? []).some(chunk => loaded.has(chunk)),
+          `loading ${target} from ${script.filename} fetches ${fetched.join(', ')} but ${file} is defined in ${chunksByModule.get(file)}`);
+        assert.ok(byPath.has(file), `emitted lazy load names unknown module ${file}`);
+        for (const dependency of byPath.get(file).dependencies.values()) {
+          if (!dependency.data.data.asyncType) pending.push(dependency.absolutePath);
+        }
+      }
+      edges += 1;
+    }
+  }
+  return edges;
+}
+
+test('a lazily opened route that other routes import synchronously loads every shared chunk its code requires', async () => {
+  const scripts = await serialize(lazySharedTargetFixture());
+  const runtime = makeRuntime(scripts);
+  assert.equal((await runtime.context.entry.openT()).value, 2);
+  assert.equal((await runtime.context.entry.openA()).value, 2);
+});
+
+test('every emitted lazy load fetches the chunks defining its whole synchronous closure', async () => {
+  const fixtures = [makeFixture(), makeFixture({ nested: true }), makeFixture({ worker: true }), makeFixture({ sync: true }),
+    sharedSplitFixture(), lazySharedTargetFixture()];
+  for (const modules of fixtures) {
+    assert.ok(assertEveryAsyncLoadDefinesItsClosure(modules, await serialize(modules)) > 0);
+  }
 });
 
 test('production SPA HTML preloads the shared code route layouts require without eagerly executing it', async () => {
