@@ -133,7 +133,7 @@ describe('Account Machine Action failure cause', () => {
       credentials: { token: 'transport-fixture', encryption: null }, serverUrl: 'https://transport.example.test', machineId: 'machine-fixture',
       callerManifest: manifest, callerSourceCustody: sourceCustody,
       source: { manifest, occurrenceId: 'source-occurrence', sourceCustody },
-      request: { action: { pluginId: manifest.id, localId: 'fixture' }, input: {},
+      request: { action: { pluginId: manifest.id, localId: 'fixture' }, input: {}, surface: 'plugin',
         caller: { kind: 'plugin', pluginId: manifest.id, occurrenceId: 'caller-occurrence',
           contribution: { id: 'fixture', qualifiedId: `${manifest.id}/actions/fixture` }, sourceCustody, originSurface: 'cli' },
         originSurface: 'cli', signal: new AbortController().signal },

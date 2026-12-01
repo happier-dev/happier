@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { withTempDir } from '@/testkit/fs/tempDir';
 
 import { createManagedPluginSourceCustody } from '@/plugins/runtime/lifecycle/contributions/runtimeIdentity.testkit';
+import { projectContributedActionFailure } from './contributedActionFailure';
 import { executeContributedAction as dispatchContributedAction } from './executeContributedAction';
 import { fixture, pluginId, roles, roleActionId, roleInput, roleResult } from './managedCustody.testkit';
 import { createConnectedAccountPurposeBindingOwner, type ConnectedAccountPurposeBindingStore } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
@@ -166,7 +167,8 @@ describe('managed native-role custody at contributed dispatch', () => {
                 const result = await executeContributedAction({ runtimeRegistry: f.runtimeRegistry,
                     actionId: `${manifest.id}/prepare-build`, input: body.input,
                     approvalContext: childContext, context: { surface: 'plugin' } });
-                return result.matched ? result.result : { ok: false, errorCode: 'unsupported_action' };
+                if (!result.matched) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+                return result.result.ok ? result.result : projectContributedActionFailure(result.result);
             } });
         expect(await port.invoke({ action, role: 'preparationBuild', input: { operationId: 'archive', input: { name: 'base' } } }))
             .toMatchObject({ ok: false, errorCode: 'plugin_managed_provider_operation_custody_invalid' });

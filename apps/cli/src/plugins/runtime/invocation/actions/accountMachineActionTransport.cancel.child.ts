@@ -18,7 +18,7 @@ try {
             credentials: { token: 'cancel-fixture', encryption: null }, serverUrl, machineId: 'cancel-machine',
             callerManifest: manifest, callerSourceCustody: sourceCustody,
             source: { manifest, occurrenceId: 'source-occurrence', sourceCustody },
-            request: { action: { pluginId: manifest.id, localId: 'read' }, input: {},
+            request: { action: { pluginId: manifest.id, localId: 'read' }, input: {}, surface: 'plugin',
                 ...(process.argv[3] === 'observation' ? { readObservation: { accept: () => {}, invalidate: () => {} } } : {}),
                 caller: { kind: 'plugin', pluginId: manifest.id, occurrenceId: 'caller-occurrence',
                     contribution: { id: 'read', qualifiedId: `${manifest.id}/actions/read` }, sourceCustody, originSurface: 'cli' },
