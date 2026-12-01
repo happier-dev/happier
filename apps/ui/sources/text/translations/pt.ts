@@ -20718,6 +20718,8 @@ settingsSession: {
         createApprovalTitle: "Aguardando aprovação",
         createApprovalBody: "O ambiente é salvo assim que a solicitação for aprovada.",
         environmentCreated: "Ambiente criado",
+        deployCanceledTitle: "Não implantado",
+        deployCanceledBody: ({ name }: { name: string }) => `${name} está salvo. Implante quando quiser.`,
         partialProgressBody: "As etapas concluídas foram mantidas. Continue na etapa que precisa de atenção.",
         openEnvironment: "Abrir ambiente",
         createFailedTitle: "Não foi possível salvar este ambiente",

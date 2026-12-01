@@ -281,6 +281,8 @@ export const DeploymentEnvironmentDraft = React.memo(
       : stepped ? t('newApp.deploy.defaultEnvironmentName') : '');
     const [formStep, setFormStep] = React.useState<'where' | 'configure'>('where');
     const [moreOpen, setMoreOpen] = React.useState(false);
+    // A fresh Machine's setup questions open behind Setup's one-line prerequisite (lab deploy-target-step r4/r5).
+    const [hostSetupOpen, setHostSetupOpen] = React.useState(false);
     const [detailsOpen, setDetailsOpen] = React.useState(false);
     const [pickedDelivery, setDelivery] = React.useState<DeploymentSourceMethodV1 | null>(null);
     const [handoff, setHandoff] = React.useState<Readonly<{ environmentId: string; projectSourceId: string }> | null>(null);
@@ -911,7 +913,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     // The shared deployment failure presenter gives the reason (any refusal but a taken name) and the technical details.
     const platformOutcome = platformRefusal?.failure ? presentActionFailureOutcome(platformRefusal.failure, 'deployment') : null;
     const partialProgress = !createOutcomeUnknown && partial && refusal?.kind === 'refused' && refusal.failure && !platformRefusal
-      ? <DeploymentPartialProgress testID="project-deployments.draft.progress" progress={partial} failure={refusal.failure} /> : null;
+      ? <DeploymentPartialProgress testID="project-deployments.draft.progress" progress={partial} failure={refusal.failure}
+        environmentTitle={name.trim() || t('projects.deployments.newEnvironment')} /> : null;
     // One notice per cause: a chosen Machine that stopped answering is said once, by its own notice, in place of the
     // target refusal and the setup failure that both come from it (journey-deploy revFail).
     const awayMachine = chosenPresence === 'offline' ? chosen : null;
@@ -1122,9 +1125,11 @@ export const DeploymentEnvironmentDraft = React.memo(
           ) : null}
           <ItemGroup surface="none" header="none">
             <BareSectionContent>
-              <DeploymentComparePlansLine testID="project-deployments.draft.comparePlans"
-                places={offeredPlatformTargets.map(target => ({ key: target.key, title: target.title, pluginId: target.pluginId,
-                  plans: target.plans ?? [] }))} />
+              <View style={styles.compareLine}>
+                <DeploymentComparePlansLine testID="project-deployments.draft.comparePlans"
+                  places={offeredPlatformTargets.map(target => ({ key: target.key, title: target.title, pluginId: target.pluginId,
+                    plans: target.plans ?? [] }))} />
+              </View>
             </BareSectionContent>
           </ItemGroup>
     </> : null;
@@ -1145,10 +1150,20 @@ export const DeploymentEnvironmentDraft = React.memo(
               onWaitingForChange={stepped ? setPlatformWaitingFor : undefined} renderSetup={renderSetup}
               onApproval={onApprovalRequested} onClose={props.onDiscard} />
           ) : null;
-    const hostBlocks = <>
+    const hostNeedsReview = !onPlatform && chosen !== null
+      && ((Boolean(host.setup) && !host.prepared) || (!host.setup && host.readiness === 'unknown' && !awayMachine));
+    // Setup's first deploy to a fresh Machine (lab deploy-target-step r4/r5): one calm line names the prerequisite and its
+    // one action; the recipe's own questions open behind that action, never as a form at rest under the map.
+    const hostSetupAtRest = stepped && !hostSetupOpen && hostNeedsReview && Boolean(host.setup);
+    const hostBlocks = hostSetupAtRest && chosen ? (
+          <SurfaceStateCard testID="project-deployments.draft.hostNeedsSetup" size="line" kind="unavailable"
+            title={t('projects.deployments.platformLink.hostNeedsSetup')}
+            action={{ label: t('projects.deployments.platformLink.hostSetupAction', { machine: machineName(chosen.id) }),
+              onPress: () => setHostSetupOpen(true), testID: 'project-deployments.draft.hostSetup.open' }} />
+    ) : <>
           {/* Unknown readiness opens the Machine setup owner; a confirmed setup need can review its recipe here.
               A Machine that is not answering is unknown because of that cause, which its own notice already says. */}
-          {!onPlatform && chosen && ((host.setup && !host.prepared) || (!host.setup && host.readiness === 'unknown' && !awayMachine)) ? (
+          {hostNeedsReview && chosen ? (
             <AttentionBanner
               testID={host.readiness === 'needsSetup' ? 'project-deployments.draft.hostNeedsSetup' : 'project-deployments.draft.hostUnchecked'}
               tone="warning"
@@ -1743,11 +1758,14 @@ const styles = StyleSheet.create((theme) => ({
   hiddenStep: { display: 'none' },
   agentEntries: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
   resultLine: { flexDirection: 'row', alignItems: 'baseline', gap: theme.space.s12 },
-  // The outcome stands apart from the cards above it (lab dt12: one step of air, not touching).
-  resultBlock: { marginTop: theme.space.s8 },
+  // The outcome stands apart from the cards above it (lab dt12: a clear step of air, never touching them).
+  resultBlock: { marginTop: theme.space.s20 },
+  // Compare plans is a line of its own under Where's tiles, not their caption (lab dt12 where).
+  compareLine: { marginTop: theme.space.s12 },
   resultFacts: { gap: theme.space.s6, marginTop: theme.space.s12 },
   detailsToggle: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
-  handoff: { gap: theme.space.s16 },
+  // The route line stands a step above what the press made (lab dt10), never touching the card under it.
+  handoff: { gap: theme.space.s16, paddingBottom: theme.space.s12 },
   map: { position: 'relative' },
   mapCard: { gap: theme.space.s8, paddingVertical: theme.space.s12 },
   mapHeader: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, alignSelf: 'flex-start',

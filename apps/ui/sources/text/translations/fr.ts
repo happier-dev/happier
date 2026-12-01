@@ -20486,6 +20486,8 @@ settingsSession: {
         createApprovalTitle: "En attente d’approbation",
         createApprovalBody: "L’environnement est enregistré dès que la demande est approuvée.",
         environmentCreated: "Environnement créé",
+        deployCanceledTitle: "Non déployé",
+        deployCanceledBody: ({ name }: { name: string }) => `${name} est enregistré. Déployez-le quand vous êtes prêt.`,
         partialProgressBody: "Les étapes terminées sont conservées. Poursuivez avec l’étape qui nécessite votre attention.",
         openEnvironment: "Ouvrir l’environnement",
         createFailedTitle: "Impossible d’enregistrer cet environnement",

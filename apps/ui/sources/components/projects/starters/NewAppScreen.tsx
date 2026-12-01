@@ -1186,7 +1186,11 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   // tiles and Setup's map keep their places while their reads settle, so the card never sits over an empty band.
   const fitsContent = !addingMachine && (step === 'auto' || step === 'create' || step === 'deploy');
   const screenKey = step === 'auto' ? `auto:${adjustingNow ? 'adjust' : autoKind}`
-    : step === 'create' ? `create:${making ? 'making' : create?.kind ?? 'making'}` : deployStep ? `deploy:${deployStep}` : step;
+    : step === 'create' ? `create:${making ? 'making' : create?.kind ?? 'making'}`
+    // Once the press made something and was refused, the hand-off is its own screen: it fits what happened instead of
+    // keeping Setup's height over an empty band (DESIGN-ACCEPT-WIZARD-1201 #1).
+    : deployStep === 'configure' && deployFrame?.created ? 'deploy:handoff'
+    : deployStep ? `deploy:${deployStep}` : step;
   const headingTitle = settledHeading?.title ?? t('newApp.title');
   const headingDescription = settledHeading?.description || null;
   const dialogChrome = React.useMemo(

@@ -1431,9 +1431,17 @@ it.each(['vercel', 'pages', 'workers', 'workers-settings'] as const)('reads the 
       if (!mode) throw new Error('Expected the provider creation mode');
       await act(async () => mode.props.onChange('create'));
     }
-    const nameField = () => screen.root.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === 'resourceName');
-    await waitForHomeGovernance(() => expect(nameField(), screen.getTextContent()).toBeDefined());
-    await act(async () => nameField()!.props.onPatch({ ...nameField()!.props.input, resourceName: 'notice-site' }));
+    if (settings) {
+      // Setup's card draws the new name as one field holding the mark, the name and its New badge.
+      const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
+      const newName = () => screen.root.findAllByType(FieldTextInput).find(node => node.props.testID === 'project-deployments.platform.field:resourceName');
+      await waitForHomeGovernance(() => expect(newName(), screen.getTextContent()).toBeDefined());
+      await act(async () => newName()!.props.onChangeText('notice-site'));
+    } else {
+      const nameField = () => screen.root.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === 'resourceName');
+      await waitForHomeGovernance(() => expect(nameField(), screen.getTextContent()).toBeDefined());
+      await act(async () => nameField()!.props.onPatch({ ...nameField()!.props.input, resourceName: 'notice-site' }));
+    }
     if (settings) {
       const path = 'providerEnvironment.selection.builds.buildTokenChoice';
       const choices = (section: string) => screen.root.findAllByProps({ testID: section })[0]?.findAllByType(ActionInputFields)
@@ -1523,6 +1531,56 @@ it('reuses preloaded platforms in DeploymentPlatformTargetEditor without duplica
     }
   } finally {
     readAvailabilitySpy.mockRestore();
+    await installed.dispose();
+    context.dispose();
+  }
+});
+
+it('reads a chosen existing resource in Setup\'s card on its own: no Check press, the provider answer prepares Deploy', async () => {
+  const pluginId = 'com.example.setup-existing';
+  const projectSourceId = 'source-setup-existing';
+  const service = DEPLOYMENT_TARGETS_TEST_SERVICE;
+  const inspections: { target: string; input: JsonValue }[] = [];
+  const authored = createDeploymentTargetsTestPlugin(pluginId, async (target, input) => { inspections.push({ target, input }); });
+  const serverId = await homes.addHome({ name: 'Setup existing', serverUrl: 'https://setup-existing.test',
+    serverIdentityId: `srv_${'6'.repeat(32)}`, accountId: 'owner', currentAccount: true });
+  const context = await captureLazyActionAccountContext(serverId);
+  const installed = await installPortableAccountPluginReleaseForTest({ manifest: authored.manifest,
+    activate: api => authored.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account), accountLifetime: context.accountLifetime, publishProjection: true });
+  const receiver = await answerDeploymentTargetInspectForHome({ homes, serverId, accountId: 'owner', machineId: 'runtime', plugin: authored });
+  homes.answer(serverId, `GET /v1/projects/sources/${projectSourceId}`, { body: { ok: true, canManage: true, source: {
+    id: projectSourceId, revision: 1, name: 'App', owner: { kind: 'account', accountId: 'owner' }, audience: [], createdByAccountId: 'owner',
+    repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+      repository: { nameWithOwner: 'example/setup' }, protocol: 'https' } } } });
+  homes.answer(serverId, 'POST /v1/deployments/targets/list', { body: { ok: true, items: [], nextCursor: null, coverage: 'complete' } });
+  const prepared = vi.fn();
+  try {
+    const { DeploymentPlatformTargetEditor } = await import('./DeploymentPlatformTargetSheet');
+    const screen = await renderScreen(<DeploymentPlatformTargetEditor name="Site"
+      environment={{ projectSourceId, definition: { kind: 'repository' }, controllerMachineId: 'runtime', repositoryBranch: 'main' }}
+      ownerAccountId="owner" lifetime={context.accountLifetime} initialTargetKey={`${pluginId}/beta`}
+      actions={createDeploymentActions(context.accountLifetime, projectSourceId)} sourceMethod="gitIntegration" presentation="card"
+      renderSetup={(content: React.ReactNode, more: React.ReactNode) => <>{content}{more}</>}
+      onPrepared={prepared} onClose={() => {}} onApproval={() => {}} />);
+    await waitForHomeGovernance(() => expect(screen.root.findAllByType(ConnectedAccountPurposeTargetChooser)).toHaveLength(1));
+    await act(async () => screen.root.findByType(ConnectedAccountPurposeTargetChooser).props
+      .onChange({ kind: 'account', account: { service, accountId: 'cloud-account' } }, null));
+    const field = () => screen.root.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === 'beta')!;
+    await waitForHomeGovernance(async () => { await act(async () => {}); expect(field()).toBeDefined(); });
+    await act(async () => field().props.onPatch({ beta: 'beta-west' }));
+    await act(async () => field().props.onPatch({ providerAccountId: 'cloud' }));
+    await act(async () => field().props.onPatch({ providerEnvironment: { kind: 'native', selection: { kind: 'production' } } }));
+    await waitForHomeGovernance(async () => {
+      await act(async () => {});
+      expect(inspections).toMatchObject([{ target: 'beta', input: { beta: 'beta-west' } }]);
+      expect(prepared, JSON.stringify([inspections, screen.root.findAllByType(SurfaceStateCard).map(c => c.props.diagnosticCode)])).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'existing' }));
+    });
+    expect(screen.findByTestId('project-deployments.platform.check')).toBeNull();
+    // The answer is the outcome line's to say; the card draws no second "ready" notice.
+    expect(screen.findByTestId('project-deployments.platform.ready')).toBeNull();
+    await screen.unmount();
+  } finally {
+    await receiver.dispose();
     await installed.dispose();
     context.dispose();
   }

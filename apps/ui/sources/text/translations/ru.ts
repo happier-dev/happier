@@ -20566,6 +20566,8 @@ settingsSession: {
         createApprovalTitle: "Ждёт одобрения",
         createApprovalBody: "Окружение будет сохранено, как только запрос одобрят.",
         environmentCreated: "Окружение создано",
+        deployCanceledTitle: "Не развёрнуто",
+        deployCanceledBody: ({ name }: { name: string }) => `${name} сохранено. Разверните его, когда будете готовы.`,
         partialProgressBody: "Завершённые шаги сохранены. Продолжите с шага, требующего внимания.",
         openEnvironment: "Открыть окружение",
         createFailedTitle: "Не удалось сохранить окружение",

@@ -95,6 +95,8 @@ export const optionsResources = {
 } satisfies NonNullable<DefinePluginInput['resources']>;
 const types = ['railway-project', 'railway-environment', 'railway-service'] as const;
 const titles = ['Railway project', 'Railway environment', 'Railway service'] as const;
+// A field sits under Railway's own name (Setup's place card, the sheet's "On Railway"), so it says only what it is.
+const fieldTitles = ['Project', 'Environment', 'Service'] as const;
 export const optionsInputTypes = {
   'railway-workspace': { title: 'Railway workspace', semantic: 'railway-workspace', valueSchema: id,
     options: { resource: 'target-options' } },
@@ -127,7 +129,7 @@ function environmentCreate(valuePath: string) {
   } as const;
 }
 
-export const optionsInputHints = { fields: paths.slice(0, 3).map((path, index) => ({ path, title: titles[index]!, required: true,
+export const optionsInputHints = { fields: paths.slice(0, 3).map((path, index) => ({ path, title: fieldTitles[index]!, required: true,
   widget: 'select' as const, inputType: { pluginId: railwayIdentity.id, localId: types[index]! },
   optionsDraftDependencies: paths.slice(0, index),
   ...(index === 0 ? { createNew: projectCreate } : index === 1 ? { createNew: environmentCreate('id') } : {}),
@@ -138,7 +140,7 @@ export const createOptionsInputHints = { fields: [
   { ...optionsInputHints.fields[0]!, createNew: {
     ...projectCreate, alsoSelect: { providerEnvironment: nativeEnvironmentResult },
   } },
-  { path: 'providerEnvironment', title: titles[1], required: true, widget: 'select' as const,
+  { path: 'providerEnvironment', title: fieldTitles[1], required: true, widget: 'select' as const,
     inputType: { pluginId: railwayIdentity.id, localId: 'railway-create-environment' },
     optionsDraftDependencies: [paths[0]],
     createNew: environmentCreate('environmentSelection'),

@@ -27,6 +27,7 @@ export type DeploymentPlatformLinkCopy = Readonly<{
   modeCreate: string;
   createNew: string;
   newResource: (params: { resource: string }) => string;
+  chooseExisting: (params: { resource: string }) => string;
   create: (params: { platform: string }) => string;
   createConsequences: string;
   gitCreateProductionPush: (params: { resourceName: string; repository: string; productionBranch: string }) => string;
@@ -136,10 +137,11 @@ export const deploymentPlatformLinkTranslations = {
     modeCreate: "New",
     createNew: "Create new",
     newResource: ({ resource }) => `New ${resource}…`,
+    chooseExisting: ({ resource }) => `Choose an existing ${resource}`,
     create: ({ platform }) => `Create and link ${platform}`,
     createConsequences: `Creates a resource. Provider charges may apply.`,
-    gitCreateProductionPush: ({ resourceName, repository, productionBranch }) => `Create service ${resourceName} from ${repository} on branch ${productionBranch}. Pushes to the production branch deploy Production.`,
-    gitCreateFollowsBranch: ({ resourceName, repository, productionBranch, platform }) => `Create service ${resourceName} from ${repository} on branch ${productionBranch}. ${platform} builds the latest commit on that branch and redeploys when it changes.`,
+    gitCreateProductionPush: ({ repository, productionBranch }) => `From ${repository} on ${productionBranch}. Each push to ${productionBranch} deploys again.`,
+    gitCreateFollowsBranch: ({ repository, productionBranch, platform }) => `From ${repository} on ${productionBranch}. ${platform} redeploys when ${productionBranch} changes.`,
     reviewMissing: ({ field }) => `${field} is still needed.`,
     provisioned: "Resource created; linking is incomplete",
     created: "Project created and linked",

@@ -20526,6 +20526,8 @@ settingsSession: {
         createApprovalTitle: "承認待ち",
         createApprovalBody: "リクエストが承認されると環境が保存されます。",
         environmentCreated: "環境を作成しました",
+        deployCanceledTitle: "デプロイしていません",
+        deployCanceledBody: ({ name }: { name: string }) => `${name} は保存されています。準備ができたらデプロイしてください。`,
         partialProgressBody: "完了した手順は保持されています。対応が必要な手順を続けてください。",
         openEnvironment: "環境を開く",
         createFailedTitle: "この環境を保存できませんでした",

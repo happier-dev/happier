@@ -212,7 +212,9 @@ const environmentField = { path: 'providerEnvironment', title: 'Environment',
 const projectField = { path: 'preparedNative.projectName', title: 'Pages project name', widget: 'select',
   optionsDraftDependencies: ['product', 'providerEnvironment.selection.kind', 'providerEnvironment.selection.scriptName'],
   inputType: { pluginId, localId: 'target-choice' } } as const;
-const workerTriggerField = { path: 'triggerUuid', title: 'Worker build trigger', widget: 'select',
+// Which Workers Builds trigger a push runs is a rare choice (one trigger is chosen for the person): it sits in More
+// settings beside the build token, never as a row at rest under the Worker (DESIGN-ACCEPT-WIZARD-1201 #5).
+const workerTriggerField = { path: 'triggerUuid', title: 'Build trigger', widget: 'select', visibleWhenContextSlot: 'moreSettings',
   optionsDraftDependencies: ['providerIdentity.providerResourceId', 'providerEnvironment.selection.scriptName', 'providerEnvironment.selection.workerTag'], inputType: { pluginId, localId: 'target-choice' },
   requiredWhen: { op: 'and', all: [{ op: 'eq', path: 'providerEnvironment.selection.kind', value: 'script' },
     { op: 'not', predicate: { op: 'eq', path: 'sourceMethod', value: 'upload' } }] },

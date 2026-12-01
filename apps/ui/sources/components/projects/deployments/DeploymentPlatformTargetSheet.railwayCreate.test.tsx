@@ -524,7 +524,7 @@ it.each(['new', 'existing'] as const)(
             .findAllByType('Pressable' as never)
             .find((node) =>
               String(node.props.accessibilityLabel ?? '').startsWith(
-                'Railway project:',
+                'Project:',
               ),
             );
         await waitForHomeGovernance(() =>
@@ -600,7 +600,7 @@ it.each(['new', 'existing'] as const)(
           expect(screen.findByTestId('project-deployments.platform.check')?.props.disabled).toBe(true);
           // An empty choice with a next step draws no dead field box: it says it is empty and offers the step.
           expect(screen.root.findAllByType('Pressable' as never)
-            .filter((node) => String(node.props.accessibilityLabel ?? '').startsWith('Railway service'))).toEqual([]);
+            .filter((node) => String(node.props.accessibilityLabel ?? '').startsWith('Service'))).toEqual([]);
           existingLead = screen.findByTestId('project-deployments.platform.lead')?.props.children;
           expect(existingLead).toEqual(expect.any(String));
           await screen.pressByTestIdAsync('project-deployments.platform.createNew');

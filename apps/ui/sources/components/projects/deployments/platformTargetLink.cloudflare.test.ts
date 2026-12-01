@@ -157,7 +157,8 @@ it('passes the opaque Workers Builds choice and leaves GitHub coordinates to the
   }), () => false);
   expect(drawn.fields.map(field => field.path)).not.toContain(scriptPath);
   expect(drawn.fields.map(field => field.path)).not.toContain('providerEnvironment.kind');
-  expect(readPlatformGitCreateReview(platform, draft)).toContain('Pushes to the production branch deploy Production.');
+  // Details says where it builds from and what a push does; the outcome line already says it creates the Worker.
+  expect(readPlatformGitCreateReview(platform, draft)).toBe('From octocat/octocat.github.io on release. Each push to release deploys again.');
   expect(readPlatformGitCreateReview(platform, { ...draft, sourceMethod: 'upload' })).toBeNull();
   const operands = { resourceName: 'example', repository: repository.repository, productionBranch: 'release' };
   expect(describeDeploymentTargetGitCreateV1(platform.gitSource, platform.title, { ...operands, sourceMethod: 'gitIntegration' }))

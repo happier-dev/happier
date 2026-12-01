@@ -378,3 +378,57 @@ it('preserves settled host readiness by (lifetime, machineId) across target togg
     } finally { await screen.unmount(); }
   } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
 });
+
+it('says a fresh Machine\'s setup in Setup as one line with its action, and opens the recipe questions only behind it', async () => {
+  const serverId = await homes.addHome({ name: 'Host fresh', serverUrl: 'https://deploy-host-fresh.test',
+    accountId: 'alice', serverIdentityId: `srv_${'b'.repeat(32)}`, currentAccount: true });
+  const account = await captureLazyActionAccountContext(serverId);
+  const previous = storage.getState();
+  const ref = DEPLOY_HOST_DOCKER_ITEM.selection.ref;
+  const key = `${ref.pluginId}/${ref.recipeId}`;
+  const projection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
+    projection: { ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE, agentsById: {}, diagnostics: [],
+      familiesById: { machineRecipes: { family: 'machineRecipes', entriesById: {
+        [key]: { id: key, pluginId: ref.pluginId, pluginVersion: '1', definition: { id: ref.recipeId, ...dockerEngine } },
+      } } } } });
+  native.rpc.mockImplementation(async (request: { method: string }) => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
+    ? projection : { ok: false, code: 'unsupported' });
+  let frame: { step: string; press: () => void } | null = null;
+  try {
+    storage.getState().setEndpointConnectivity({ status: 'online', reason: null, attempt: 0,
+      nextRetryAt: null, lastConnectedAt: Date.now(), lastDisconnectedAt: null, lastErrorMessage: null });
+    await answerExternalActionAccountForHome(homes, serverId, { machineId: 'host', installationId: 'host-installation',
+      actionId: 'machines.setup.plan', tokenEpoch: 0, requesterInvocation: 'none', execute: raw => {
+        const input = ManagedMachineActionInputSchemasV1['machines.setup.plan'].parse(raw);
+        if (!('targets' in input)) throw new Error('Expected the production combined Plan request');
+        const target = input.targets[0]!;
+        return { targets: [{ homeId: target.homeId, machineId: target.machineId, plan: {
+          desiredRevision: 0, sources: target.sources ?? [{ kind: 'direct', setup: { items: [DEPLOY_HOST_DOCKER_ITEM] } }], exclusions: [],
+          support: [{ sourceIndex: 0, itemIndex: 0, status: 'drifted' }],
+        } }], review: { machineId: 'host', machines: [{ machineId: 'host', online: true }] } };
+      } });
+    await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({
+      id: 'host', installationId: 'host-installation', activeAt: Date.now(),
+    })]);
+    const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId={null}
+      definitionKind="compose" phone={false} actions={null}
+      steps={{ onFrame: next => { frame = next as typeof frame; }, onExit: () => {} }}
+      onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />);
+    try {
+      await waitForHomeGovernance(() => expect(frame?.step).toBe('where'));
+      await waitForHomeGovernance(async () => {
+        await act(async () => frame?.press());
+        expect(frame?.step).toBe('configure');
+      });
+      await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.draft.hostSetup.open'), screen.getTextContent()).not.toBeNull());
+      // At rest: the one line and its action; no recipe form under the map.
+      expect(screen.findAllByType(MachineSetupRecipeInputs)).toHaveLength(0);
+      expect(screen.findByTestId('project-deployments.draft.hostSetup.prepare')).toBeNull();
+      await screen.pressByTestIdAsync('project-deployments.draft.hostSetup.open');
+      await waitForHomeGovernance(() => {
+        expect(screen.findAllByType(MachineSetupRecipeInputs)).toHaveLength(1);
+        expect(screen.findByTestId('project-deployments.draft.hostSetup.prepare')).not.toBeNull();
+      });
+    } finally { await screen.unmount(); }
+  } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
+});

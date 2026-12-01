@@ -20232,6 +20232,8 @@ settingsSession: {
         createApprovalTitle: "等待批准",
         createApprovalBody: "请求获批后即保存环境。",
         environmentCreated: "环境已创建",
+        deployCanceledTitle: "未部署",
+        deployCanceledBody: ({ name }: { name: string }) => `${name} 已保存。准备好后再部署。`,
         partialProgressBody: "已完成的步骤会保留。请继续处理需要关注的步骤。",
         openEnvironment: "打开环境",
         createFailedTitle: "无法保存此环境",

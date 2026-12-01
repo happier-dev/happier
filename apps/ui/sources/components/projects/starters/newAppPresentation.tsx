@@ -4,7 +4,7 @@ import { View } from 'react-native';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { Modal } from '@/modal';
-import { FLOW_CARD_DIMENSIONS } from '@/modal/components/card/commandSurfaceCard';
+import { COMMAND_SURFACE_WEB_PLACEMENT, FLOW_CARD_DIMENSIONS } from '@/modal/components/card/commandSurfaceCard';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { t } from '@/text';
 import type { QualifiedMachineV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
@@ -64,6 +64,9 @@ export function newAppDialogPresentation(sourceStep = true) {
   return {
     // The draft is the person's writing: a stray click outside never throws it away.
     closeOnBackdrop: false,
+    // A flow keeps its top edge where it opened, so each step's title stays put as the steps change height (lab
+    // deploy-target-step-1129: the card's top is fixed across Where, Setup and the hand-off).
+    webPlacement: COMMAND_SURFACE_WEB_PLACEMENT,
     chrome: {
       kind: 'card' as const,
       title: t('newApp.title'),

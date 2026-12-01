@@ -23899,6 +23899,8 @@ const enProjects = {
       createApprovalTitle: "Waiting for approval",
       createApprovalBody: "The environment is saved once the request is approved.",
       environmentCreated: "Environment created",
+      deployCanceledTitle: "Not deployed",
+      deployCanceledBody: ({ name }: { name: string }) => `${name} is saved. Deploy it when you’re ready.`,
       partialProgressBody: "Completed steps are kept. Continue with the step that needs attention.",
       openEnvironment: "Open environment",
       createFailedTitle: "Couldn’t save this environment",

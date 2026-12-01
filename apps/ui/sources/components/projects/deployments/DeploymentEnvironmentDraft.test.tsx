@@ -723,7 +723,8 @@ describe('Environment draft Machine Home', () => {
       await waitForHomeGovernance(async () => { await act(async () => {});
         expect(header().props.primaryAction.loading, 'copy settled with recovery').toBe(false); });
       expect(screen.findByTestId('project-deployments.draft.progress')).not.toBeNull();
-      expect(screen.getTextContent()).toContain('copied-environment');
+      // What already exists is named by its name, never its id (DESIGN-ACCEPT-WIZARD-1201 #13).
+      expect(screen.getTextContent()).not.toContain('copied-environment');
       expect(header().props.cancelAction.testID).not.toBe('project-deployments.draft.back');
       await act(async () => header().props.primaryAction.onPress());
       expect(saved).toEqual([['copied-environment', { projectSourceId: 'source-app', tab: 'variables' }]]);

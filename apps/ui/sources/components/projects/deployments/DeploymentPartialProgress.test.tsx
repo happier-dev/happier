@@ -40,3 +40,26 @@ it('opens the existing clone review for the exact checkout refused during the fi
     ...project, materialization: { kind: 'clone', destinationParentPath: '', destinationDirectoryName: '' },
   });
 });
+
+it('says a deploy the person canceled quietly, by the Environment\'s name, never as a failure or a raw id', async () => {
+  const { t } = await import('@/text');
+  const screen = await renderScreen(<DeploymentPartialProgress testID="first-deploy" environmentTitle="Production"
+    progress={{ kind: 'partial', phase: 'deploy', environmentId: 'cmx45i4bd008e2pm23rsj49r1', savedSecrets: [], errorCode: 'approval_canceled' }}
+    failure={{ errorCode: 'approval_canceled', error: 'approval_canceled' }} />);
+  expect(screen.findByTestId('first-deploy.failed')).toBeNull();
+  expect(screen.findByTestId('first-deploy.canceled')).not.toBeNull();
+  const text = screen.getTextContent();
+  expect(text).not.toContain('cmx45i4bd008e2pm23rsj49r1');
+  expect(text).not.toContain(t('projects.deployments.deployFailedTitle'));
+  expect(text).not.toContain(t('projects.deployments.partialProgressBody'));
+  expect(text).toContain('Production');
+});
+
+it('names what a refused deploy already made by its name, not its id', async () => {
+  const screen = await renderScreen(<DeploymentPartialProgress testID="first-deploy" environmentTitle="Production"
+    progress={{ kind: 'partial', phase: 'deploy', environmentId: 'cmx45i4bd008e2pm23rsj49r1', savedSecrets: [], errorCode: 'image_pull_failed' }}
+    failure={{ errorCode: 'image_pull_failed', error: 'image_pull_failed' }} />);
+  expect(screen.findByTestId('first-deploy.failed')).not.toBeNull();
+  expect(screen.getTextContent()).not.toContain('cmx45i4bd008e2pm23rsj49r1');
+  expect(screen.getTextContent()).toContain('Production');
+});

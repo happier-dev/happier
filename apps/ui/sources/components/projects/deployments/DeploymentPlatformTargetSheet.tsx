@@ -42,6 +42,9 @@ import { ConnectedAccountPurposeTargetChooser } from '@/components/settings/conn
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
 import { deriveRepositoryName } from '@/components/projects/starters/newAppDraft';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { PluginMark } from '@/components/settings/plugins/PluginMark';
 import {
   DropdownMenu,
   type DropdownMenuItem,
@@ -757,12 +760,26 @@ export function DeploymentPlatformTargetEditor(
   const reviewMissing = missingField ? t('projects.deployments.platformLink.reviewMissing', {
     field: fieldTitle(missingField),
   }) : null;
+  // In Setup's card an existing resource is read as soon as it is chosen (lab dt10-cf-switch): no Check press, the
+  // outcome line says what Deploy does once the provider answers, and a refusal says itself under the fields.
+  const autoCheck = props.presentation === 'card' && Boolean(props.setChrome === undefined && onPrepared) && !create;
   const waitingFor = !onWaitingForChange || !target || (create ? createIntentReady : ready) ? null
-    : connectLabel ?? (connectionPending ? t('common.loading')
+    : connectLabel ?? (connectionPending || (autoCheck && busy === 'check') ? t('common.loading')
       : firstConnection.unavailable ? t('errors.connectedAccountsUnavailable')
       : !account ? t('projects.deployments.platformLink.onPlatformBody')
       : optionRefusal ? t('projects.deployments.platformLink.choicesFailed', { platform: target.title })
-      : reviewMissing ?? (!create ? t(outcome ? 'projects.deployments.platformLink.checkAgain' : 'projects.deployments.platformLink.check') : null));
+      : reviewMissing ?? (!create && !autoCheck ? t(outcome ? 'projects.deployments.platformLink.checkAgain' : 'projects.deployments.platformLink.check')
+        : !create && outcome ? t('projects.deployments.platformLink.refused') : null));
+  const autoCheckKey = autoCheck && draft && account && !missing && drawn.canCheck && !connectionNeeded && !reviewingCreate
+    ? JSON.stringify(draft) : null;
+  const autoChecked = React.useRef<string | null>(null);
+  const runAutoCheck = useEventCallback(() => { void check(); });
+  // A choice made while a read is out reads again once it settles; each draft is read once.
+  React.useEffect(() => {
+    if (!autoCheckKey || busy !== null || autoChecked.current === autoCheckKey) return;
+    autoChecked.current = autoCheckKey;
+    runAutoCheck();
+  }, [autoCheckKey, busy, runAutoCheck]);
   React.useEffect(() => { onWaitingForChange?.(waitingFor); }, [onWaitingForChange, waitingFor]);
   React.useEffect(() => () => onWaitingForChange?.(null), [onWaitingForChange]);
   // Before Create, the platform's inspect says what making this resource means (deploy auto-mode U8): read once per
@@ -893,9 +910,24 @@ export function DeploymentPlatformTargetEditor(
           title={fieldTitle(field)}
           showChevron={false}
           accessoryLayout="adaptive"
-          rightElement={newName ? (
-            <View style={card ? styles.createNameField : styles.createName}>
-              {card ? <View style={styles.createNameInput}>{input}</View> : input}
+          rightElement={newName && card && target ? (
+            // Setup's card (lab dt10-cf-new): one full-width field holding the platform's mark, the new name and its New
+            // badge; the field's own clear control goes back to choosing an existing one.
+            <FieldTextInput testID={`project-deployments.platform.field:${field.path}`} accessibilityLabel={fieldTitle(field)}
+              value={typeof getValueAtPath(values, field.path) === 'string' ? String(getValueAtPath(values, field.path)) : ''}
+              editable={busy === null && !reviewingCreate}
+              onChangeText={text => patch(setValueAtTopLevelPatch(values, field.path, text))}
+              leading={<View style={styles.createNameMark}><PluginMark title={target.title} pluginId={target.pluginId} size="glyph" /></View>}
+              trailing={<View style={styles.createNameTrailing}>
+                <StatusPill variant="neutral" size="compact" hideDot label={t('projects.deployments.platformLink.modeCreate')} />
+                <IconButton testID="project-deployments.platform.chooseExisting" iconName="x" variant="plain"
+                  accessibilityLabel={t('projects.deployments.platformLink.chooseExisting', { resource: resourceField.label })}
+                  tooltip={t('projects.deployments.platformLink.chooseExisting', { resource: resourceField.label })}
+                  disabled={busy !== null || reviewingCreate} onPress={() => chooseMode('existing')} />
+              </View>} />
+          ) : newName ? (
+            <View style={styles.createName}>
+              {input}
               {getValueAtPath(values, field.path) ? <StatusPill
                 variant="neutral" size="compact" hideDot label={t('projects.deployments.platformLink.modeCreate')}
               /> : null}
@@ -961,7 +993,7 @@ export function DeploymentPlatformTargetEditor(
   );
   const content = (
     <ListPresentationProvider value={embedded ? hostPresentation : 'page'} pageInsets={embedded ? hostInsets : 'contained'}>
-      <View testID="project-deployments.platform" style={embedded ? styles.embedded : deploymentSheetStyles.body}>
+      <View testID="project-deployments.platform" style={card ? styles.embeddedCard : embedded ? styles.embedded : deploymentSheetStyles.body}>
         {props.onPrepared || !target ? null : <Text testID="project-deployments.platform.lead" style={deploymentSheetStyles.lead}>
           {create ? t('projects.deployments.platformLink.leadCreate', { platform: target.title }) : t('projects.deployments.platformLink.lead')}
         </Text>}
@@ -1088,7 +1120,7 @@ export function DeploymentPlatformTargetEditor(
                 />
               ) : null}
               {/* In a card the platform's Check closes its rows, as the section title's action would. */}
-              {embedded && props.presentation === 'card' && primary && (!primary.disabled || primary.loading)
+              {embedded && props.presentation === 'card' && !autoCheck && primary && (!primary.disabled || primary.loading)
                 ? <View style={styles.cardAction}><SectionActionButton {...primary} /></View> : null}
             </PlatformRowsSection>
             {/* In Setup's card the footer already says what is still needed; one message per state. */}
@@ -1097,7 +1129,7 @@ export function DeploymentPlatformTargetEditor(
                 title={reviewMissing} />
             ) : null}
             {/* One cause, one message: a failed choices read is the sheet's message, not a stale Check result too. */}
-            {drawn.failure ? null : <DeploymentPlatformInspectState outcome={outcome}
+            {drawn.failure || (autoCheck && outcome?.kind === 'ready') ? null : <DeploymentPlatformInspectState outcome={outcome}
               {...(props.onOpenRecoveryDestination ? { onOpenRecovery: (destination: DeploymentFailureRecoveryDestinationV1) => {
                 onClose();
                 props.onOpenRecoveryDestination?.(destination);
@@ -1178,11 +1210,12 @@ export function showDeploymentPlatformTargetSheet(
 
 const styles = StyleSheet.create((theme) => ({
   embedded: { gap: theme.space.s16 },
+  // Inside Setup's place card the rows keep the card's own rhythm, the one "Your code" beside it keeps (lab dt12).
+  embeddedCard: { gap: theme.space.s8 },
   cardAction: { alignItems: 'flex-start', paddingTop: theme.space.s8 },
   createName: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
-  // In Setup's card the new name is the field itself, its New mark beside it on the field's line (lab dt12).
-  createNameField: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
-  createNameInput: { flex: 1, minWidth: 0 },
+  createNameTrailing: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
+  createNameMark: { marginRight: theme.space.s8 },
   paging: {
     flexDirection: 'row',
     alignItems: 'center',

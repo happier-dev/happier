@@ -19,4 +19,14 @@ describe('HappierModalCardFooterActions on a phone sheet', () => {
     expect(actionsDirection(2)).toBe('row');
     expect(actionsDirection(3)).toBe('column');
   });
+
+  // DESIGN-ACCEPT-WIZARD-1201 #14: two equal halves clipped the primary to "Create Worker and de…".
+  it('gives the primary of two actions the room the quiet one leaves', () => {
+    const view = mountThroughReactNativeWeb(<HappierModalCardFooterActions phoneSheet gap={8}>
+      <View testID="back" /><View testID="primary" />
+    </HappierModalCardFooterActions>);
+    const slot = (id: string) => getComputedStyle(view.container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!.parentElement!);
+    expect(slot('back').flexGrow).not.toBe('1');
+    expect(slot('primary').flexGrow).toBe('1');
+  });
 });

@@ -20612,6 +20612,8 @@ settingsSession: {
         createApprovalTitle: "Esperando aprobación",
         createApprovalBody: "El entorno se guarda en cuanto se apruebe la solicitud.",
         environmentCreated: "Entorno creado",
+        deployCanceledTitle: "No desplegado",
+        deployCanceledBody: ({ name }: { name: string }) => `${name} está guardado. Despliégalo cuando quieras.`,
         partialProgressBody: "Se conservan los pasos completados. Continúa con el paso que necesita atención.",
         openEnvironment: "Abrir entorno",
         createFailedTitle: "No se pudo guardar este entorno",

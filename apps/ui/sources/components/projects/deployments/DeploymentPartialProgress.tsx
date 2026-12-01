@@ -10,12 +10,19 @@ import { deploymentStateLabel, readDeploymentRefusalRecovery } from './deploymen
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { buildProjectOpenRoute } from '../activation/projectOpenRoute.mjs';
 import { useNavigateToProjectOpen } from '../activation/projectOpenPresentation';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 
-/** A producer's acknowledged effects beside the one failed step; no step is inferred or retried. */
+/**
+ * A producer's acknowledged effects beside the one failed step; no step is inferred or retried. What exists is named
+ * by its name (never an id); a step the person canceled themselves is said quietly, not as a failure.
+ */
 export function DeploymentPartialProgress(props: Readonly<{
   progress: DeploymentPartialResult;
   failure: ApprovalFailureDiagnostics;
   testID: string;
+  /** The saved Environment's name, as the person gave it. */
+  environmentTitle?: string;
   machine?: string;
   onOpenRecovery?: (destination: DeploymentFailureRecoveryDestinationV1) => void;
 }>) {
@@ -36,12 +43,20 @@ export function DeploymentPartialProgress(props: Readonly<{
     domains: t('projects.deployments.tabDomains'),
     deploy: t('projects.deployments.deploy'),
   } satisfies Record<DeploymentPartialResult['phase'], string>;
+  // The person's own Cancel on the deploy's review: nothing failed, the Environment is saved and deploys when they say.
+  if (progress.phase === 'deploy' && isActionApprovalDeclinedErrorCode(props.failure.errorCode)) {
+    return <ItemGroup testID={testID} header="none">
+      <SurfaceStateCard testID={`${testID}.canceled`} size="line" kind="empty"
+        title={t('projects.deployments.deployCanceledTitle')}
+        reason={t('projects.deployments.deployCanceledBody', { name: props.environmentTitle ?? t('projects.deployments.newEnvironment') })} />
+    </ItemGroup>;
+  }
   return <>
-    <ItemGroup testID={testID} description={t('projects.deployments.partialProgressBody')}>
+    <ItemGroup testID={testID}>
       {progress.environmentId ? <Item title={t('projects.deployments.review.environment')}
-        subtitle={progress.environmentId} showChevron={false} /> : null}
+        subtitle={props.environmentTitle} showChevron={false} /> : null}
       {progress.deployment && 'deploymentId' in progress.deployment ? <Item
-        title={deploymentStateLabel(progress.deployment.state)} subtitle={progress.deployment.deploymentId} showChevron={false} /> : null}
+        title={deploymentStateLabel(progress.deployment.state)} showChevron={false} /> : null}
       {progress.repositoryChange && 'worktree' in progress.repositoryChange && progress.repositoryChange.worktree ? <Item title={progress.repositoryChange.worktree.branchName}
         subtitle={progress.repositoryChange.worktree.path} mode="info" /> : null}
       {progress.repositoryChange?.headCommit ? <Item title={progress.repositoryChange.headCommit} mode="info" /> : null}

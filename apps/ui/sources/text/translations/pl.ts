@@ -20437,6 +20437,8 @@ settingsSession: {
         createApprovalTitle: "Czeka na zatwierdzenie",
         createApprovalBody: "Środowisko zostanie zapisane po zatwierdzeniu prośby.",
         environmentCreated: "Środowisko utworzone",
+        deployCanceledTitle: "Nie wdrożono",
+        deployCanceledBody: ({ name }: { name: string }) => `${name} jest zapisane. Wdróż je, gdy zechcesz.`,
         partialProgressBody: "Ukończone kroki zostały zachowane. Przejdź do kroku, który wymaga uwagi.",
         openEnvironment: "Otwórz środowisko",
         createFailedTitle: "Nie udało się zapisać tego środowiska",
