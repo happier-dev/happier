@@ -957,6 +957,57 @@ test('captured package admission uses the caller identity environment on every r
   assert.deepEqual((await admit()).built, ['@happier-dev/example'], 'real source changes still compile');
 });
 
+test('workspace captures do not mount the checkout Protocol pin over moving authored inputs', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'happier-workspace-protocol-pin-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  withPatchedProcessEnv(t, { HAPPIER_STACK_REPO_DIR: root, HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR: null });
+  writePnpmWorkspaceFixture(root, { private: true, workspaces: ['apps/*', 'packages/*'] });
+  for (const app of ['cli', 'ui', 'server']) {
+    mkdirSync(join(root, 'apps', app), { recursive: true });
+    writeFileSync(join(root, 'apps', app, 'package.json'), JSON.stringify({ name: `@fixture/${app}` }));
+  }
+  const dir = join(root, 'packages/protocol');
+  mkdirSync(join(dir, 'src'), { recursive: true });
+  const source = 'packages/protocol/src/index.mjs';
+  writeFileSync(join(root, source), 'export const value = "fresh";');
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@happier-dev/protocol', type: 'module',
+    main: './dist/index.js', scripts: { build: 'fixture-build' } }));
+  const pinOwner = new URL('../../apps/stack/bin/localToolingPackagePin.mjs', import.meta.url);
+  const { gitBlobId } = await import(pinOwner.href);
+  const old = Buffer.from('export const value = "stale";');
+  const id = gitBlobId(old);
+  const manifest = JSON.stringify({ version: 3, blobs: { [source]: id } });
+  const digest = createHash('sha256').update(manifest).digest('hex');
+  const pin = join(root, '.happier-tooling-pin');
+  mkdirSync(join(pin, 'blobs'), { recursive: true });
+  mkdirSync(join(pin, 'manifests'));
+  writeFileSync(join(pin, 'blobs', id), old);
+  writeFileSync(join(pin, 'manifests', `${digest}.json`), manifest);
+  writeFileSync(join(pin, 'manifest.json'), JSON.stringify({ version: 3, manifest: digest }));
+
+  const admitted = () => ensureWorkspacePackagesBuiltByName(root, ['@happier-dev/protocol'], {
+    env: { ...process.env, HAPPIER_STACK_TOOLING_PACKAGES: 'pinned' }, buildMode: 'qa-runtime',
+    workspaceBuildBoundary: {
+      prepareEnv: async (_dir, env) => env,
+      async runPackageBuild(packageDir, { env }) {
+        const entry = pathToFileURL(join(packageDir, 'src/index.mjs')).href;
+        const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e',
+          `import { registerToolingPackagePin } from ${JSON.stringify(pinOwner.href)};
+          registerToolingPackagePin({ repoDir: process.cwd() }).registerResolution();
+          process.stdout.write((await import(${JSON.stringify(entry)})).value);`], {
+          cwd: env.HAPPIER_STACK_REPO_DIR, env: { ...env, NODE_OPTIONS: '' },
+        });
+        writeFileSync(join(env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, 'index.js'), stdout);
+      },
+    },
+  });
+  await admitted();
+  assert.equal(readFileSync(join(dir, 'dist/index.js'), 'utf8'), 'fresh');
+  writeFileSync(join(root, source), 'export const value = "changed";');
+  await admitted();
+  assert.equal(readFileSync(join(dir, 'dist/index.js'), 'utf8'), 'changed');
+});
+
 test('source-dev entry points build captured inputs with coherent materialized readiness', async (t) => {
   for (const [surface, buildMode] of [
     ['server'], ['cli'], ['cli', 'qa-runtime'], ['cli', 'strict'], ['ui'],

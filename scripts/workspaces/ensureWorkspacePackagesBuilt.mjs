@@ -1322,6 +1322,9 @@ async function captureWorkspacePackage({ monorepoRoot, packageDir, dependencyDir
       await mkdir(target, { recursive: true });
       for (const entry of await readdir(source, { withFileTypes: true })) {
         if (['.git', '.project', '.happier', 'node_modules'].includes(entry.name) || entry.name.startsWith('.dist.')) continue;
+        // The capture's physical source is authoritative. A mirrored checkout pin
+        // can otherwise overlay older Protocol schemas onto the captured inputs.
+        if (source === monorepoRoot && entry.name === '.happier-tooling-pin') continue;
         const path = join(source, entry.name);
         const destination = join(target, entry.name);
         if (existsSync(destination)) {
