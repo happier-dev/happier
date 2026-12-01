@@ -2,11 +2,12 @@ import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+// This source-policy check runs before Protocol build or generated inputs exist.
 import {
   TERMINAL_LEGACY_STREAM_COMPATIBILITY,
   isTerminalLegacyCompatibilitySunsetReached,
   isTerminalLegacyClientFallbackAllowed,
-} from '@happier-dev/protocol';
+} from '../../../../protocol/src/terminal/compatibility.ts';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..');
 const CURRENT_APP_RELEASE = (JSON.parse(readFileSync(resolve(REPO_ROOT, 'apps/ui/package.json'), 'utf8')) as { version: string }).version;
