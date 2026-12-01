@@ -162,9 +162,10 @@ describe('phase-correct native platform image production', () => {
         }, { bakeFailure, bakeFailurePlatform: 'linux/arm64' });
     });
 
-    it('carries redacted buildx bake and build failure stderr into private receipt nativeCompose while keeping failureSummary structural', async () => {
+    it('keeps buildx bake and build receipt nativeCompose structural without stderrTail so unlabeled file-mounted secrets never persist', async () => {
+        const unlabeledFileSecret = 'unlabeled-buildkit-file-secret-value-9f8e7d6c';
         const stderr = [
-            '#6 1.134 QA70C_MISSING_BUILD_VALUE must be set',
+            `#6 1.134 ${unlabeledFileSecret}`,
             'https://fixture-user:fixture-password@registry.example.test/check',
             'native hint buildkit-only-fixture-secret',
             'ERROR: process "/bin/sh -c exit 42" did not complete successfully: exit code: 42',
@@ -174,12 +175,8 @@ describe('phase-correct native platform image production', () => {
                 platforms: ['linux/amd64'], build: { noCacheServices: [], secretVariableNames: ['BUILD_SECRET'] } }))
                 .catch((failure: unknown) => failure);
             const failure = projectDeploymentFailure('native_build_failed', error);
-            const expectedNativeCompose = {
-                subcommand: 'bake',
-                exitStatus: 42,
-                stderrTail: expect.stringContaining('QA70C_MISSING_BUILD_VALUE must be set'),
-            };
-            expect(failure).toMatchObject({ ok: false, errorCode: 'native_build_failed', details: { nativeCompose: expectedNativeCompose } });
+            expect(failure).toMatchObject({ ok: false, errorCode: 'native_build_failed',
+                details: { nativeCompose: { subcommand: 'bake', exitStatus: 42 } } });
             const child = readDeploymentChildResult(JSON.parse(JSON.stringify(failure)));
             const receipt = projectDeploymentReceiptFailure(
                 projectDeploymentFailure('native_build_failed', new Error('native_build_failed', { cause: child })),
@@ -189,9 +186,11 @@ describe('phase-correct native platform image production', () => {
                 code: 'native_build_failed',
                 phase: 'build',
                 effectAttempted: true,
-                nativeCompose: expectedNativeCompose,
+                nativeCompose: { subcommand: 'bake', exitStatus: 42 },
             });
-            expect(receipt.nativeCompose?.stderrTail).toContain('exit code: 42');
+            expect(receipt.nativeCompose).toEqual({ subcommand: 'bake', exitStatus: 42 });
+            expect(receipt.nativeCompose?.stderrTail).toBeUndefined();
+            expect(JSON.stringify({ failure, child, receipt })).not.toContain(unlabeledFileSecret);
             expect(JSON.stringify({ failure, child, receipt })).not.toContain('fixture-password');
             expect(JSON.stringify({ failure, child, receipt })).not.toContain('buildkit-only-fixture-secret');
             const summary = DeploymentReceiptFailureSummaryV1Schema.parse({
@@ -201,9 +200,27 @@ describe('phase-correct native platform image production', () => {
                 remedy: projectDeploymentFailureRecoveryV1(receipt, receipt.code).remedy,
             });
             expect(summary.remedy).toContain('The image build failed.');
-            expect(JSON.stringify(summary)).not.toContain('QA70C_MISSING_BUILD_VALUE');
+            expect(JSON.stringify(summary)).not.toContain(unlabeledFileSecret);
             expect(JSON.stringify(summary)).not.toContain('exit code: 42');
         }, { failureOutput: { command: 'bake', exitCode: 42, stderr } });
+
+        // Closed structured classification still reads private stderr in-process without persisting stderrTail.
+        const classifiedStderr = [
+            `#8 0.412 ${unlabeledFileSecret}`,
+            'ERR_PNPM_OUTDATED_LOCKFILE Cannot install with "frozen-lockfile" because pnpm-lock.yaml is not up to date',
+        ].join('\n');
+        await withBuilder(async ({ project }) => {
+            const error: unknown = await admitted(project, context => project.prepareImages({ context,
+                platforms: ['linux/amd64'], build: { noCacheServices: [], secretVariableNames: ['BUILD_SECRET'] } }))
+                .catch((failure: unknown) => failure);
+            const failure = projectDeploymentFailure('native_build_failed', error);
+            const receipt = projectDeploymentReceiptFailure(failure, 'build');
+            expect(receipt.failureCause?.errorCode).toBe('deployment_lockfile_mismatch');
+            expect(receipt.nativeCompose).toEqual({ subcommand: 'bake', exitStatus: 1 });
+            expect(receipt.nativeCompose?.stderrTail).toBeUndefined();
+            expect(readDeploymentFailureRecoveryV1(receipt.code, receipt).remedy).toContain('lockfile');
+            expect(JSON.stringify({ failure, receipt })).not.toContain(unlabeledFileSecret);
+        }, { failureOutput: { command: 'bake', exitCode: 1, stderr: classifiedStderr } });
 
         const buildFailure = readNativeComposeCommandFailure(
             ['buildx', 'build', '--progress=plain', '.'],
@@ -211,13 +228,9 @@ describe('phase-correct native platform image production', () => {
             stderr,
             value => value.replaceAll('buildkit-only-fixture-secret', '[REDACTED]'),
         );
-        expect(buildFailure).toMatchObject({
-            subcommand: 'build',
-            exitStatus: 42,
-            stderrTail: expect.stringContaining('QA70C_MISSING_BUILD_VALUE must be set'),
-        });
-        expect(buildFailure?.stderrTail).not.toContain('fixture-password');
-        expect(buildFailure?.stderrTail).not.toContain('buildkit-only-fixture-secret');
+        expect(buildFailure).toEqual({ subcommand: 'build', exitStatus: 42 });
+        expect(buildFailure?.stderrTail).toBeUndefined();
+        expect(JSON.stringify(buildFailure)).not.toContain(unlabeledFileSecret);
     });
     it.each(['image inspection', 'source build'] as const)('retains the missing Buildx remedy for %s without native output', async phase => {
         await withBuilder(async ({ project, requests }) => {

@@ -356,6 +356,57 @@ describe('Receipt → failed', () => {
       expect(description).toContain(readDeploymentFailureRecoveryV1(failure.code, failure).remedy);
     } finally { await screen.unmount(); controller.retire(); }
   });
+
+  it('displays the closed structured remedy and exit status when buildx nativeCompose omits stderrTail', async () => {
+    const base = createDeploymentReceiptDetailV1();
+    const failure = {
+      code: 'native_build_failed',
+      phase: 'build' as const,
+      failureCause: {
+        phase: 'deployment.native.build.build_failed',
+        errorClass: 'Error' as const,
+        errorCode: 'deployment_lockfile_mismatch',
+        httpStatus: null,
+      },
+      nativeCompose: {
+        subcommand: 'bake',
+        exitStatus: 42,
+      },
+    };
+    const content = DeploymentOwnServerContentV1Schema.parse({ ...base.content, buildMachineId: 'builder-c', failure });
+    const receipt = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ state: 'failed' }), content });
+    const detail = createDeploymentEnvironmentDetailV1();
+    const controller = createDeploymentReadControllerV1({ scope, transport: {
+      listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      readEnvironment: async () => ({ ok: true, value: detail }),
+      listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+      readReceipt: async () => ({ ok: true, value: receipt }),
+    } });
+    const screen = await renderScreen(
+      <AccountNoticeInvestigationBoundary>
+        <DeploymentReceiptDetail controller={controller} environmentId={detail.environment.id}
+          deploymentId={receipt.deployment.id} environmentName="Staging" demand={{ mounted: true, visible: true, focused: true }}
+          accountId={scope.accountId} serverId={scope.serverId} readLogs={null} onBack={() => {}} rollback={null}
+          cancel={null} deploy={null} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }}
+          onOpenReceipt={() => {}} />
+      </AccountNoticeInvestigationBoundary>,
+    );
+    try {
+      await act(async () => {
+        await Promise.race([
+          waitForTestEvent(screen.subscribe, () => screen.findByTestId('project-deployments.receipt.outcome.failed'), node => node !== null),
+          new Promise(resolve => setTimeout(resolve, 5_000)),
+        ]);
+      });
+      const banner = screen.findAll(node => node.props.testID === 'project-deployments.receipt.outcome.failed'
+        && node.props.description !== undefined)[0];
+      expect(banner).not.toBeNull();
+      expect(String(banner?.props.title)).toContain('The build failed');
+      const description = String(banner?.props.description);
+      expect(description).toContain('Build exited with code 42.');
+      expect(description).toContain(readDeploymentFailureRecoveryV1(failure.code, failure).remedy);
+    } finally { await screen.unmount(); controller.retire(); }
+  });
 });
 
 describe('Receipt → release cleaned up', () => {
