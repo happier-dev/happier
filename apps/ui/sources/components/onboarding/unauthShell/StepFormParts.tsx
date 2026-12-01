@@ -123,12 +123,15 @@ export function StepQuietActions(props: Readonly<{
     return (
         <View testID={props.testID} style={styles.quietLine}>
             {props.lead ? <Text style={styles.quietLead}>{props.lead}</Text> : null}
-            {props.actions.map((action, index) => (
-                <React.Fragment key={action.testID ?? action.label}>
-                    {index > 0 ? <Text style={styles.quietDot} accessibilityElementsHidden importantForAccessibility="no">·</Text> : null}
-                    <TextLinkButton testID={action.testID} label={action.label} onPress={action.onPress} disabled={action.disabled} />
-                </React.Fragment>
-            ))}
+            {/* The ways stay one group: a line too narrow for all of it breaks after the lead, never after a dot. */}
+            <View style={styles.quietLine}>
+                {props.actions.map((action, index) => (
+                    <React.Fragment key={action.testID ?? action.label}>
+                        {index > 0 ? <Text style={styles.quietDot} accessibilityElementsHidden importantForAccessibility="no">·</Text> : null}
+                        <TextLinkButton testID={action.testID} label={action.label} onPress={action.onPress} disabled={action.disabled} />
+                    </React.Fragment>
+                ))}
+            </View>
         </View>
     );
 }
@@ -164,6 +167,7 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
     },
     quietLine: {
+        maxWidth: '100%',
         flexDirection: 'row',
         flexWrap: 'wrap',
         justifyContent: 'center',
