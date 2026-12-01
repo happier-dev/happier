@@ -34,7 +34,7 @@ type Notice = Readonly<{
 
 /** Display-only payload shared by live Welcome and the opening window. */
 /** The facts about the Home a welcome is for: the focused Home's entry options, or one exact Home's catalog. */
-export type WelcomeHomeFacts = Pick<AuthEntryOptions, 'homeLabel' | 'serverAvailability' | 'showAuthActions'
+export type WelcomeHomeFacts = Pick<AuthEntryOptions, 'homeLabel' | 'homeName' | 'serverAvailability' | 'showAuthActions'
     | 'authenticationActions' | 'isPersonalHome' | 'retentionDisclosure' | 'authEntryUnavailable' | 'authEntryRefusal'>;
 
 export type WelcomeEntryViewModel = Readonly<{
@@ -178,7 +178,7 @@ export function projectWelcomeEntryViewModel(
         policy?: WelcomeEntryViewModel['policy'];
         /** A different sign-in service can be chosen (the way on when this one cannot sign in here). */
         canChooseService: boolean;
-        /** The Home's host and port, its name when it has no label. */
+        /** The Home's host and port: how a Home without a name is named when it can't be used. */
         homeAddress?: string;
         /** The Home's owner is checking again a Home it last could not use; `options` still carry that verdict. */
         retrying?: boolean;
@@ -186,7 +186,7 @@ export function projectWelcomeEntryViewModel(
 ): WelcomeEntryViewModel {
     const { options } = input;
     const retention = options.retentionDisclosure;
-    const home = options.homeLabel ?? input.homeAddress ?? t('settingsAccount.thisHomeTitle');
+    const home = options.homeLabel ?? t('settingsAccount.thisHomeTitle');
     const service = input.serviceName ?? t('welcome.yourSignInService');
     const returning = model.heading === 'returning';
     const status = model.showHomeStatus && input.hasHome ? options.serverAvailability : null;
@@ -223,7 +223,8 @@ export function projectWelcomeEntryViewModel(
         // One Home's own welcome (reached by address) keeps its notice: choosing another Home is the step before it.
         if (!input.place) {
             homeBlocked = {
-                title: refusal?.title ?? t(incompatible ? 'welcome.homeIncompatibleTitle' : 'welcome.homeUnreachableTitle', { home }),
+                title: refusal?.title ?? t(incompatible ? 'welcome.homeIncompatibleTitle' : 'welcome.homeUnreachableTitle',
+                    { home: options.homeName ?? input.homeAddress ?? home }),
                 reason: refusal ? refusal.reason : incompatible ? t('welcome.homeIncompatibleReason') : undefined,
                 retry: refusal ? undefined : { label: t('common.retry'), busy: input.retrying === true },
                 chooseHome: model.homeCorner ? { label: t('welcome.chooseAnotherHome') } : undefined,

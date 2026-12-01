@@ -144,6 +144,7 @@ const baseOptions: AuthEntryOptions = {
     homeTarget: { kind: 'saved_profile', profileRef: 'home-a' },
     requestedHomeTarget: { kind: 'saved_profile', profileRef: 'home-a' },
     homeLabel: 'Home A',
+    homeName: 'Home A',
     homePairingAvailable: true,
     authenticationActions: [{
         method: { id: 'key_challenge', enabledActions: [{ id: 'provision', mode: 'keyed' }] },
@@ -306,9 +307,10 @@ function promiseOf(screen: { findByTestId: (id: string) => { props: Record<strin
 describe('WelcomeDecisionPanel', () => {
     // A Home that can't be used leads the column by name (owner 2026-12-01): its label, else its address, never "This Home".
     it.each([
-        ['unavailable', 'Home A', { homeLabel: 'Home A' }, () => t('welcome.homeUnreachableTitle', { home: 'Home A' })],
-        ['unavailable', 'its address', { homeLabel: undefined }, () => t('welcome.homeUnreachableTitle', { home: 'relay.example.test' })],
-        ['incompatible', 'its address', { homeLabel: undefined }, () => t('welcome.homeIncompatibleTitle', { home: 'relay.example.test' })],
+        ['unavailable', 'its name', { homeName: 'Home A' }, () => t('welcome.homeUnreachableTitle', { home: 'Home A' })],
+        // The label owner calls the current unnamed Home "This Home"; as the subject of this page it is its address.
+        ['unavailable', 'its address', { homeName: undefined, homeLabel: t('settingsAccount.thisHomeTitle') }, () => t('welcome.homeUnreachableTitle', { home: 'relay.example.test' })],
+        ['incompatible', 'its address', { homeName: undefined, homeLabel: undefined }, () => t('welcome.homeIncompatibleTitle', { home: 'relay.example.test' })],
     ] as const)('names the %s default Home by %s', async (serverAvailability, _name, overrides, title) => {
         const { screenPromise } = renderPanel({ serverAvailability, requestedHomeTarget: undefined, authenticationActions: [], showAuthActions: false, ...overrides });
         const screen = await screenPromise;

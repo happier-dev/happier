@@ -32,7 +32,7 @@ import {
     projectAuthenticationMethodCapabilities,
     type HomeAuthenticationAction,
 } from '@/auth/capabilities/authMethodCapabilities';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayLabel, resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useAccountServiceEntryOptions, type AccountServiceEntryOptions } from './useAccountServiceEntryOptions';
 
@@ -48,6 +48,8 @@ export type AuthEntryOptions = Readonly<{
     requestedHomeTarget?: HomeTargetInput;
     homeTarget?: HomeTargetInput;
     homeLabel?: string;
+    /** The Home's own name; absent while it has none (`homeLabel` then calls the current Home "This Home"). */
+    homeName?: string;
     /** Identity-bound receipt that this target is this device's managed Personal Home. */
     isPersonalHome?: true;
     homeTransport?: AccountDirectoryAuthTransport;
@@ -249,6 +251,7 @@ export function useAuthEntryOptions(): AuthEntryOptions {
     const activeProfile = activeServerSnapshot.serverId
         ? getServerProfileById(activeServerSnapshot.serverId)
         : null;
+    const activeHomeName = resolveHomeDisplayName(activeProfile);
     const activeHomeCarrier = activeServerSnapshot.serverId ? getActiveServerHomeCarrier() : null;
     const enrollmentDescriptor = !activeServerSnapshot.runtimeOrigin && !activeHomeCarrier
         ? activeProfile?.homeConnectionDescriptor
@@ -544,6 +547,7 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                 ? { requestedHomeTarget: { kind: 'saved_profile', profileRef: activeServerSnapshot.serverId } as const }
                 : {}),
             homeLabel: resolveHomeDisplayLabel(activeProfile, activeServerSnapshot.serverId),
+            ...(activeHomeName ? { homeName: activeHomeName } : {}),
             ...(isServerProfilePersonalHomeBootstrapCompleted(activeProfile)
                 ? { isPersonalHome: true as const }
                 : {}),
