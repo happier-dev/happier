@@ -1248,7 +1248,9 @@ export function DeploymentPlatformTargetEditor(
               } } : {})} />}
           </>
         )}
-        {!createdBranchOutcome && disclosedProvider ? <DeploymentPlatformCredentialDisclosure principal={disclosedProvider.credentialPrincipal}
+        {/* Setup's place card names the connection in its Account field; the recorded provider ids are the linked
+            Environment's to show (its platform access section), never a group at rest in the card (R4 N6). */}
+        {!createdBranchOutcome && disclosedProvider && !card ? <DeploymentPlatformCredentialDisclosure principal={disclosedProvider.credentialPrincipal}
           provider={disclosedProvider.providerIdentity} platform={target?.title ?? t('projects.deployments.platformLink.platform')} scope={props.lifetime.scope}
           lifetime={props.lifetime} serverId={props.lifetime.scope.serverId} testIDPrefix="project-deployments.platform.access" /> : null}
         {unresolvedLink && recoveryReadRefused ? <SurfaceStateCard testID="project-deployments.platform.recoveryUnavailable" size="line" kind="error"

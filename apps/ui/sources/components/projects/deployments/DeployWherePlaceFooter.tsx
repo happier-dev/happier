@@ -5,6 +5,7 @@ import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/c
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { FieldValue } from '@/components/ui/lists/FieldRow';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { useQualifiedConnectedAccountQuota } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountQuota';
@@ -75,6 +76,49 @@ export function DeployWherePlatformFooter(
   );
 }
 
+/**
+ * The same account fact as a Details value (lab dt12 cf-details "Billing"): its mark and "name · plan" in the value's
+ * one treatment, or the way to connect one.
+ */
+export function DeployPlatformAccountValue(
+  props: Readonly<{
+    lifetime: ServerAccountScopeLifetime | null;
+    target: DeploymentPlatformTarget;
+    testID: string;
+  }>,
+) {
+  const account = useServiceAccount(props.lifetime, props.target.service);
+  if (account === undefined) return null;
+  return account ? (
+    <DeployPlatformAccountFieldValue account={account} target={props.target} testID={props.testID} />
+  ) : (
+    <DeployWhereConnect lifetime={props.lifetime} target={props.target} testID={props.testID} />
+  );
+}
+
+function DeployPlatformAccountFieldValue(
+  props: Readonly<{ account: QualifiedConnectedAccountProfileV4; target: DeploymentPlatformTarget; testID: string }>,
+) {
+  const { theme } = useUnistyles();
+  const label = useAccountPlanLabel(props.account, props.target);
+  return (
+    <View testID={`${props.testID}:account`}>
+      <FieldValue value={label} mark={<Icon name="user-circle" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />} />
+    </View>
+  );
+}
+
+/** "Lumen Studio · Free plan": the account named as its picker names it, with the plan it reports, when it reports one. */
+function useAccountPlanLabel(account: QualifiedConnectedAccountProfileV4, target: DeploymentPlatformTarget): string {
+  const quota = useQualifiedConnectedAccountQuota(account.ref);
+  const planLabel = quota.snapshot?.planLabel ?? null;
+  const plan =
+    matchAccountPlan(target.plans ?? [], planLabel)?.title ?? planLabel;
+  // Named as its Account picker names it, so the place card and Setup say one name (D4).
+  const name = useConnectedAccountTargetLabel(account) ?? '';
+  return plan ? `${name} · ${plan}` : name;
+}
+
 function DeployWhereAccountLine(
   props: Readonly<{
     account: QualifiedConnectedAccountProfileV4;
@@ -83,13 +127,7 @@ function DeployWhereAccountLine(
   }>,
 ) {
   const { theme } = useUnistyles();
-  const { account, target } = props;
-  const quota = useQualifiedConnectedAccountQuota(account.ref);
-  const planLabel = quota.snapshot?.planLabel ?? null;
-  const plan =
-    matchAccountPlan(target.plans ?? [], planLabel)?.title ?? planLabel;
-  // Named as its Account picker names it, so the place card and Setup say one name (D4).
-  const name = useConnectedAccountTargetLabel(account) ?? '';
+  const label = useAccountPlanLabel(props.account, props.target);
   return (
     <View testID={`${props.testID}:account`} style={styles.line}>
       <Icon
@@ -102,7 +140,7 @@ function DeployWhereAccountLine(
         numberOfLines={1}
         style={[styles.text, { color: theme.colors.text.secondary }]}
       >
-        {plan ? `${name} · ${plan}` : name}
+        {label}
       </Text>
     </View>
   );
@@ -151,24 +189,7 @@ export function DeployWhereMachineFooter(
   const { theme } = useUnistyles();
   return (
     <View testID={`${props.testID}:machine`} style={styles.line}>
-      <View>
-        <Icon
-          name="hard-drives"
-          size={ICON_SIZE.sm}
-          color={theme.colors.text.secondary}
-        />
-        {props.online ? (
-          <View
-            style={[
-              styles.presence,
-              {
-                backgroundColor: theme.colors.state.success.foreground,
-                borderColor: theme.colors.surface.base,
-              },
-            ]}
-          />
-        ) : null}
-      </View>
+      <DeployMachineGlyph online={props.online} />
       <Text
         variant="body"
         style={[styles.text, { color: theme.colors.text.secondary }]}
@@ -178,6 +199,31 @@ export function DeployWhereMachineFooter(
           presence: props.presence,
         })}
       </Text>
+    </View>
+  );
+}
+
+/** The Machine glyph with its presence dot when it answers; the Where footer and Setup's Details draw the same mark. */
+export function DeployMachineGlyph(props: Readonly<{ online: boolean }>) {
+  const { theme } = useUnistyles();
+  return (
+    <View>
+      <Icon
+        name="hard-drives"
+        size={ICON_SIZE.sm}
+        color={theme.colors.text.secondary}
+      />
+      {props.online ? (
+        <View
+          style={[
+            styles.presence,
+            {
+              backgroundColor: theme.colors.state.success.foreground,
+              borderColor: theme.colors.surface.base,
+            },
+          ]}
+        />
+      ) : null}
     </View>
   );
 }

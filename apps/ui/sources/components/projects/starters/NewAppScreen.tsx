@@ -618,6 +618,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const pageBack = usePageBackControl('newApp.back', back);
 
   const deployStep = step === 'deploy' ? deployFrame?.step ?? 'where' : null;
+  // The hand-off (deploying, or a stop after the press made something) has only the route line under the band
+  // (lab dt10): no step heading or dots repeat where it went (R4 N1).
+  const deployHandedOff = deployStep !== null && deployFrame?.handedOff === true;
   // The deploy steps count the source step first, then the draft's own (journey-deploy: four dots).
   // Describe your app is the source step's other way in: the same first dot of the same stepper.
   const stepIndex = deployStep ? 1 + DEPLOY_STEPS.indexOf(deployStep) : step === 'auto' ? 0 : STEPS.indexOf(step);
@@ -965,9 +968,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       <View testID="newApp.deploy">
         {dialog ? <>
           {header(bandTitle, '')}
-          {deployStep === 'deploying' ? null
+          {deployHandedOff ? null
             : <NewAppStepHeading testID="newApp.deploy.hero" title={title} description={heroDescription || null} />}
-        </> : header(deployStep === 'deploying' ? bandTitle : title, deployStep === 'deploying' ? '' : heroDescription)}
+        </> : header(deployHandedOff ? bandTitle : title, deployHandedOff ? '' : heroDescription)}
         <React.Suspense fallback={<SurfaceStateCard kind="loading" layout="inline" title={t('common.loading')} />}>
           <NewAppDeploySteps serverId={scope.serverId} source={deploySource} machineId={props.machine?.machineId ?? null}
             projectSourceId={props.projectSourceId ?? null} phone={phone} steps={deploySteps} setupActive={deployStep === 'configure'} onLeave={stepAside} />
@@ -1203,8 +1206,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
             scrollHost: fitsContent ? 'bounded' as const : 'body' as const,
             title: headingTitle,
             subtitle: headingDescription,
-            // The deploy card has no step of the flow left to count (lab dt10).
-            actions: deployStep === 'deploying' ? null : <WizardStepDots currentStepIndex={stepIndex} stepCount={stepCount} />,
+            // The hand-off has no step of the flow left to count (lab dt10).
+            actions: deployHandedOff ? null : <WizardStepDots currentStepIndex={stepIndex} stepCount={stepCount} />,
             footer: (
               <ModalCardFooterActions note={footerNote}>
                 {step === 'start' && !addingMachine ? (
@@ -1252,6 +1255,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       deploySecondary?.title,
       deploySecondary?.testID,
       deployStep,
+      deployHandedOff,
       footerNote,
       primary?.disabled,
       primary && 'loading' in primary ? primary.loading : false,

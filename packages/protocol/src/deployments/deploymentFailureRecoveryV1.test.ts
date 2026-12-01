@@ -180,7 +180,7 @@ const reachableFailures = [
     ['action_operation_unavailable', 'history'],
     ['volume_observation_unavailable', 'machines'],
     ['volume_removal_failed', 'settings'],
-    ['invalid_parameters', 'review'],
+    ['invalid_parameters', 'settings'],
     ['invalid_action_output', 'history'],
     ['invalid_action_transport_output', 'history'],
     ['invalid_destination_config', 'settings'],

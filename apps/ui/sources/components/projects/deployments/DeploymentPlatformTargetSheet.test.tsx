@@ -1575,6 +1575,9 @@ it('reads a chosen existing resource in Setup\'s card on its own: no Check press
     expect(screen.findByTestId('project-deployments.platform.check')).toBeNull();
     // The answer is the outcome line's to say; the card draws no second "ready" notice.
     expect(screen.findByTestId('project-deployments.platform.ready')).toBeNull();
+    // The card shows no "Deployment access" group with the provider's raw ids at rest (R4 N6): the Account field names
+    // the connection, and the linked Environment's access section keeps the recorded ids.
+    expect(screen.findByTestId('project-deployments.platform.access')).toBeNull();
     await screen.unmount();
   } finally {
     await receiver.dispose();

@@ -465,6 +465,13 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       expect(frame().step).toBe('configure');
       expect(frame().refused, 'the dialog says nothing was created').toBe(true);
       expect(frame().created).toBe(false);
+      // The stop is the shared state line every Setup stop uses (R4 N5), and it never points at a review the wizard
+      // does not have: its remedy names the choices on Setup itself.
+      const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+      const line = screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'project-deployments.draft.refused');
+      expect(line?.props.size).toBe('line');
+      const { readDeploymentRefusalRecoveryV1 } = await import('@happier-dev/protocol/deployments/deploymentFailureRecoveryV1');
+      expect(readDeploymentRefusalRecoveryV1('invalid_parameters')?.nextAction.destination).not.toBe('review');
       await screen.unmount();
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });

@@ -1901,6 +1901,8 @@ describe('Environment draft Machine Home', () => {
       // The Environment exists now; Setup says what refused it on the hand-off's one state line (R3 D4), or the
       // platform's own Git grant.
       await settle(() => expect(frame().created, screen.getTextContent()).toBe(true));
+      // The hand-off replaces Setup: the host draws only the route line under its title band (R4 N1).
+      expect(frame().handedOff).toBe(true);
       if (provisioned) {
         expect(screen.getTextContent()).toContain('acknowledged-project');
         expect(frame().primary.title).toBe(t('projects.deployments.platformLink.finishLinking'));
@@ -1975,8 +1977,12 @@ describe('Environment draft Machine Home', () => {
     const { t } = await import('@/text');
     await refusePlatformCreateAfterSave('draft-platform-create-taken',
       { phase: 'deployment.provider.link', errorClass: 'Error', errorCode: 'conflict', httpStatus: 409 }, async screen => {
-        // The cause is named once, where Setup shows it.
+        // The cause is named once, where Setup shows it, and the stop names the saved Environment (R4 D4).
         expect(screen.text()).toContain(t('newApp.deploy.plan.platformNameTaken', { name: 'taken-project', platform: 'Beta runtime' }));
+        expect(screen.banner()?.description).toBe([
+          t('newApp.deploy.plan.platformNameTaken', { name: 'taken-project', platform: 'Beta runtime' }),
+          t('projects.deployments.deployEnvironmentSaved', { name: t('newApp.deploy.defaultEnvironmentName') }),
+        ].join(' '));
       });
   });
 
@@ -1991,7 +1997,7 @@ describe('Environment draft Machine Home', () => {
     await refusePlatformCreateAfterSave('draft-platform-create-unauthorized', failureCause, async screen => {
       const banner = screen.banner();
       expect(banner?.title).toBe(t('newApp.deploy.plan.platformRefusedTitle', { name: 'taken-project', platform: 'Beta runtime' }));
-      expect(banner?.description).toBe(reason);
+      expect(banner?.description).toBe(`${reason} ${t('projects.deployments.deployEnvironmentSaved', { name: t('newApp.deploy.defaultEnvironmentName') })}`);
       expect(banner?.details).toEqual(expect.arrayContaining([
         `${t('approvals.failureTechnicalLabels.causeCode')}: unauthorized`,
       ]));
@@ -2008,6 +2014,9 @@ describe('Environment draft Machine Home', () => {
       await refusePlatformCreateAfterSave('draft-platform-create-git-grant',
         { phase: 'deployment.provider.link', errorClass: 'Error', errorCode: null, nativeErrorCode: '8000008', httpStatus: 404 },
         async screen => {
+          const { t } = await import('@/text');
+          // The Git access stop names what exists too (R4 D4).
+          expect(screen.text()).toContain(t('projects.deployments.deployEnvironmentSaved', { name: t('newApp.deploy.defaultEnvironmentName') }));
           await screen.press('project-deployments.platform.needsGitAccess-action');
           await waitForHomeGovernance(() => expect(browserOpen.mock.calls.map(call => call[0])).toEqual([grantUrl]));
         }, { code: 'needsGitAccess', details: { phase: 'link', grantUrl } });

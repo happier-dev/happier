@@ -79,6 +79,8 @@ export function FieldValue(
     code?: boolean;
     /** An identifier that keeps one line and ellipsizes; its exact value is shown where the caller keeps it whole. */
     singleLine?: boolean;
+    /** The value's own mark (a Machine, an account, a runtime) at the value's leading edge, on its first line. */
+    mark?: React.ReactNode;
   }>,
 ) {
   const [allNames, setAllNames] = React.useState(false);
@@ -94,6 +96,13 @@ export function FieldValue(
           ))}
           {collapsed ? <TextLinkButton size="meta" label={t('tools.common.more', { count: names.length - FIELD_NAMES_SHOWN })}
             onPress={() => setAllNames(true)} /> : null}
+        </View>
+      ) : props.mark ? (
+        <View style={styles.markedValue}>
+          <View style={styles.valueMark}>{props.mark}</View>
+          <Text style={[props.code ? styles.codeValueText : styles.valueText, styles.markedText]} numberOfLines={props.singleLine ? 1 : undefined}>
+            {props.singleLine ? props.value : withSeparatorBreaks(props.value)}
+          </Text>
         </View>
       ) : (
         <Text style={props.code ? styles.codeValueText : styles.valueText} numberOfLines={props.singleLine ? 1 : undefined}>
@@ -146,6 +155,20 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.mono(),
     ...WRAP_LONG_TOKENS,
     color: theme.colors.text.primary,
+  },
+  markedValue: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: theme.space.s8,
+  },
+  // The mark sits centred on the value's first line, so a wrapped value keeps it at its start.
+  valueMark: {
+    height: happierPageTextMetrics('rowTitle').lineHeight,
+    justifyContent: 'center',
+  },
+  markedText: {
+    flexShrink: 1,
+    minWidth: 0,
   },
   noteText: {
     ...happierPageTextMetrics('rowDescription'),

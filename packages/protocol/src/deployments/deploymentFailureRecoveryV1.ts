@@ -206,7 +206,8 @@ const recoveries = {
     action_operation_unavailable: recovery('The tracked action could not be opened. Check deployment history before submitting the same change again.', 'history', 'Find tracked change'),
     volume_observation_unavailable: recovery('The machine could not list the app data volumes. Reconnect it and reopen Stop and remove to review the data.', 'machines', 'Check data machine'),
     volume_removal_failed: recovery('Some app data volumes could not be removed. Review the remaining data before trying removal again.', 'settings', 'Review remaining volumes'),
-    invalid_parameters: recovery('Some deployment choices could not be accepted. Open the review and correct the highlighted inputs.', 'review', 'Correct deployment choices'),
+    // Fixed where the choices are made (the Environment's settings, or Setup itself in Deploy an app), not in a review.
+    invalid_parameters: recovery('Some deployment choices could not be accepted. Check them, then try again.', 'settings', 'Check deployment choices'),
     invalid_action_output: recovery('Happier could not read the result of the deployment step. Check history and the running app before repeating it.', 'history', 'Check recorded result'),
     invalid_action_transport_output: recovery('The machine returned an unreadable deployment result. Reconnect it and check history before repeating the change.', 'history', 'Check machine result'),
     invalid_destination_config: recovery('The deployment destination is not configured correctly. Review its target settings before continuing.', 'settings', 'Edit destination'),

@@ -32,7 +32,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { FieldLayout, FieldValue } from '@/components/ui/lists/FieldRow';
 import { ProjectRefSelect } from '@/components/projects/ProjectRefSelect';
 import { rememberDeployTargetLastUsed, useDeployTargetLastUsed } from '@/sync/domains/state/deployTargetUiState';
-import { DeployWhereMachineFooter, DeployWherePlatformFooter } from './DeployWherePlaceFooter';
+import { DeployMachineGlyph, DeployPlatformAccountValue, DeployWhereMachineFooter, DeployWherePlatformFooter } from './DeployWherePlaceFooter';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
 import { readProjectRepositoryIdentityV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
@@ -216,6 +216,8 @@ export type DeploymentDraftFrame = Readonly<{
   refused: boolean;
   /** The press already made something (an Environment, a platform resource) whose own notice says what. */
   created: boolean;
+  /** Setup is replaced by the hand-off: the route line and the stop say it all, so the host draws no step heading (R4 N1). */
+  handedOff: boolean;
   primary: Readonly<{ title: string; disabled: boolean; loading: boolean; testID: string }>;
   /** After the press (`deploying`): the Environment's deploy card is the step; live, it names the address it went live at. */
   handoff: Readonly<{ phase: DeploymentFirstDeployPhase; address: string | null }> | null;
@@ -920,6 +922,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       appName,
       refused: !partial && !createOutcomeUnknown && refusal?.kind === 'refused',
       created: partial !== undefined || createOutcomeUnknown,
+      handedOff: handoff !== null || (draftStep === 'configure' && partial !== undefined && refusal?.kind === 'refused'),
       primary: { title: primary.title, disabled: primary.disabled, loading: primary.loading, testID: primary.testID },
       handoff: handoff ? handoffPhase : null,
       // Live, the Environment page is the quieter way on (Done is the primary); while it deploys the card offers it.
@@ -997,6 +1000,10 @@ export const DeploymentEnvironmentDraft = React.memo(
       <SurfaceStateCard testID="project-deployments.draft.machineAwayNotice" kind="unavailable" size="line"
         title={machineName(awayMachine.id)} reason={t('errors.machineNotAnswering')} />
     ) : null;
+    // Every stop after the press made the Environment names it as saved, by its name (R4 D4), as DeploymentPartialProgress does.
+    const savedEnvironment = partial !== undefined
+      ? t('projects.deployments.deployEnvironmentSaved', { name: name.trim() || t('projects.deployments.newEnvironment') }) : null;
+    const withSaved = (reason: string | undefined) => [reason, savedEnvironment].filter(Boolean).join(' ') || undefined;
     const draftRefusal = refusal?.kind === 'refused' ? refusal : null;
     const refusalRecovery = draftRefusal ? readDeploymentRefusalRecovery(draftRefusal.code,
       draftRefusal.failure?.details, draftRefusal.request, draftRefusal.failure?.failureCause?.errorCode,
@@ -1018,7 +1025,8 @@ export const DeploymentEnvironmentDraft = React.memo(
               description={t('projects.deployments.createApprovalBody')}
             />
           ) : platformRefusal?.code === 'needsGitAccess' ? (
-            <DeploymentPlatformInspectState platform={platformTarget?.title ?? ''} outcome={null} refusal={{ code: platformRefusal.code, details: platformRefusal.failure?.details }} />
+            <DeploymentPlatformInspectState platform={platformTarget?.title ?? ''} outcome={null} refusal={{ code: platformRefusal.code, details: platformRefusal.failure?.details }}
+              saved={savedEnvironment} />
           ) : platformRefusal && platformRefusalCopy ? (
             // The hand-off's one anatomy (R3 D4): the shared state line, as the Git-access and deploy stops use.
             <SurfaceStateCard
@@ -1027,12 +1035,21 @@ export const DeploymentEnvironmentDraft = React.memo(
               kind="error"
               title={createdResourceName && platformTarget
                 ? t('newApp.deploy.setupTitle', { name: createdResourceName, target: platformTarget.title }) : platformRefusalCopy.title}
-              reason={linkRecovery ? platformOutcome?.reason ?? t('projects.deployments.platformLink.provisioned')
+              reason={withSaved(linkRecovery ? platformOutcome?.reason ?? t('projects.deployments.platformLink.provisioned')
                 : platformRefusalCopy.specific ? platformRefusalCopy.description
-                : platformOutcome?.reason ?? platformRefusalCopy.description}
+                : platformOutcome?.reason ?? platformRefusalCopy.description)}
               diagnosticCode={platformRefusal.code}
               diagnosticDetail={platformOutcome ? platformOutcome.technicalDetails.map(line => `${line.label}: ${line.value}`).join('\n') || null : null}
             />
+          ) : refusal && refusal.kind === 'refused' && stepped ? (
+            // Setup's one stop anatomy (R4 N5): the shared state line, its remedy, the code behind Details. The choices
+            // it names are the ones on Setup beneath it.
+            <SurfaceStateCard testID="project-deployments.draft.refused" size="line" kind="error"
+              title={t('projects.deployments.createFailedTitle')}
+              reason={withSaved(refusedVariableKey
+                ? t('session.actionsDraft.validation.requiredField', { field: refusedVariableKey })
+                : refusalRecovery?.remedy ?? deploymentActionRefusalRemedy(refusal.code, definition))}
+              diagnosticCode={refusal.code} />
           ) : refusal && refusal.kind === 'refused' ? (
             <AttentionBanner
               testID="project-deployments.draft.refused"
@@ -1541,19 +1558,23 @@ export const DeploymentEnvironmentDraft = React.memo(
       : platformSetup?.result ?? null;
     // Details (lab dt12 cf-details): the facts behind the line, one label column, values on one edge. The Machine a platform
     // is reached from and an upload's build Machine are named here, never as rows at rest on the cards.
+    // Every value takes one treatment (lab dt12 cf-details, R4 N7): its own mark, then the value in the row's ink.
+    const machineMark = <DeployMachineGlyph online={chosenPresence === 'online'} />;
     const detailRows: ReadonlyArray<Readonly<{ key: string; label: string; value: React.ReactNode }>> = [
       ...(reviewRuntime ? [{ key: 'runtime', label: t('newApp.deploy.detailsRuntime'), value: <FieldValue
+        mark={<Icon name="cube" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
         value={`${reviewRuntime.name} ${reviewRuntime.version}`} note={`${reviewRuntime.tool} ${reviewRuntime.toolVersion} · ${reviewRuntime.pin}`} /> }] : []),
       // The result line already names a Machine target's Machine; only an upload's build Machine is a fact here (R3 D9).
       ...(chosen && codeMachine ? [{ key: 'builtOn', label: t('newApp.deploy.detailsBuiltOn'),
-        value: <FieldValue value={machineName(chosen.id)} /> }] : []),
+        value: <FieldValue mark={machineMark} value={machineName(chosen.id)} /> }] : []),
       ...(onPlatform && platformTarget ? [{ key: 'billing', label: t('newApp.deploy.detailsBilling'),
-        value: <DeployWherePlatformFooter lifetime={props.lifetime} target={platformTarget} testID="project-deployments.draft.result.billing" /> }] : []),
+        value: <DeployPlatformAccountValue lifetime={props.lifetime} target={platformTarget} testID="project-deployments.draft.result.billing" /> }] : []),
       ...(onPlatform && chosen ? [{ key: 'deploysFrom', label: t('projects.deployments.platformLink.deploysFrom'),
-        value: <FieldValue value={machineName(chosen.id)} /> }] : []),
+        value: <FieldValue mark={machineMark} value={machineName(chosen.id)} /> }] : []),
       // The platform's own words on what making this resource means (a Pages source is final at creation).
-      ...(onPlatform && platformProvider?.reviewNotice ? [{ key: 'notice', label: platformTarget?.title ?? '',
-        value: <FieldValue value={platformProvider.reviewNotice} /> }] : []),
+      ...(onPlatform && platformProvider?.reviewNotice && platformTarget ? [{ key: 'notice', label: platformTarget.title,
+        value: <FieldValue mark={<PluginMark title={platformTarget.title} pluginId={platformTarget.pluginId} size="glyph" />}
+          value={platformProvider.reviewNotice} /> }] : []),
     ];
     const stepResult = stepped && resultLine ? (
       <ItemGroup surface="none" header="none" testID="project-deployments.draft.result">
@@ -1721,15 +1742,15 @@ export const DeploymentEnvironmentDraft = React.memo(
               <BareSectionContent>
                 <View style={styles.handoff}>
                   {/* The route folds to one line (lab dt10): what deploys, and where. */}
-                  <View style={styles.route}>
+                  <View style={[styles.route, props.phone ? styles.routeWrap : null]}>
                     {sourceIsRepository ? <Icon name="git-branch" size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> : null}
-                    <Text variant="body" numberOfLines={1} style={[styles.routeText, { color: theme.colors.text.secondary }]}>
+                    <Text variant="body" numberOfLines={props.phone ? undefined : 1} style={[styles.routeText, { color: theme.colors.text.secondary }]}>
                       {[sourceTitle, branch].filter(Boolean).join(' · ')}
                     </Text>
                     <Icon name="caret-right" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
                     {runsOnPluginId && runsOnTitle ? <PluginMark title={runsOnTitle} pluginId={runsOnPluginId} size="glyph" />
                       : <Icon name="hard-drives" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
-                    <Text variant="body" numberOfLines={1} style={[styles.routeText, { color: theme.colors.text.secondary }]}>
+                    <Text variant="body" numberOfLines={props.phone ? undefined : 1} style={[styles.routeText, { color: theme.colors.text.secondary }]}>
                       {resultResource && runsOnTitle ? t('newApp.deploy.setupTitle', { name: resultResource, target: runsOnTitle }) : runsOnTitle}
                     </Text>
                   </View>
@@ -1867,6 +1888,8 @@ const styles = StyleSheet.create((theme) => ({
   bridgeDownLine: { width: StyleSheet.hairlineWidth, height: theme.space.s8 },
   route: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0 },
   routeText: { flexShrink: 1, minWidth: 0 },
+  // A phone sets the place on its own line rather than cutting both halves (R4 N1, lab dt10 phone).
+  routeWrap: { flexWrap: 'wrap', rowGap: theme.space.s4 },
   resultText: { flex: 1, minWidth: 0 },
 }));
 

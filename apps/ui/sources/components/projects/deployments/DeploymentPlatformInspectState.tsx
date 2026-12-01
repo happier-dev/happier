@@ -10,7 +10,7 @@ import { readDeploymentRefusalRecovery } from './deploymentPresentation';
 import type { PlatformInspectOutcome } from './platformTargetLink';
 
 /** The sheet presents the plugin's settled inspection; it never decides prerequisites. */
-export function DeploymentPlatformInspectState({ platform, outcome, refusal, onOpenRecovery }: Readonly<{
+export function DeploymentPlatformInspectState({ platform, outcome, refusal, onOpenRecovery, saved }: Readonly<{
   /** The platform's name: Git access is granted to its own Git app, so the line names it (R3 D5). */
   platform: string;
   outcome: PlatformInspectOutcome | null;
@@ -18,6 +18,8 @@ export function DeploymentPlatformInspectState({ platform, outcome, refusal, onO
   refusal?: Readonly<{ code: string; details?: unknown }>;
   /** Opens a refusal's next step through the page's one recovery router. */
   onOpenRecovery?: (destination: DeploymentFailureRecoveryDestinationV1) => void;
+  /** After Create saved the Environment: what exists, by its name ("Staging is saved."), said after the way on (R4 D4). */
+  saved?: string | null;
 }>) {
   if (outcome?.kind === 'ready') return (
     <SurfaceStateCard testID="project-deployments.platform.ready" size="line" kind="success"
@@ -29,7 +31,7 @@ export function DeploymentPlatformInspectState({ platform, outcome, refusal, onO
   if (outcome?.kind === 'needsGitAccess' || gitRefusal) return (
     <SurfaceStateCard testID="project-deployments.platform.needsGitAccess" size="line" kind="warning"
       title={t('projects.deployments.platformLink.needsGit', { platform })}
-      reason={t('projects.deployments.platformLink.needsGitBody')}
+      reason={[t('projects.deployments.platformLink.needsGitBody'), saved].filter(Boolean).join(' ')}
       {...(gitRefusal ? { diagnosticCode: gitRefusal.code } : {})}
       {...(grantUrl ? { action: {
         label: t('projects.deployments.platformLink.grant'),
