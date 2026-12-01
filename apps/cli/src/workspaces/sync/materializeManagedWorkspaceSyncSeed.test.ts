@@ -130,6 +130,94 @@ describe.skipIf(process.platform === 'win32')('managed target workspace seed', (
     await expect(lstat(join(result.targetRoot, 'ignored.log'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('archives literal @-prefixed filenames without tar archive-list expansion and excludes out-of-manifest files and symlinks', async () => {
+    const f = await fixture();
+    const { create: createTarFile } = await import('tar');
+    const secretDir = join(f.root, 'outside-secret');
+    await mkdir(secretDir);
+    await writeFile(join(secretDir, 'leaked-from-excluded-archive.txt'), 'SECRET_ARCHIVE_ENTRY\n');
+    // Create an excluded tar archive inside hostRoot AND a manifest-selected file named @excluded.tar
+    await createTarFile(
+      { cwd: secretDir, file: join(f.source, 'excluded.tar'), portable: true },
+      ['leaked-from-excluded-archive.txt'],
+    );
+    await writeFile(join(f.source, '@excluded.tar'), 'literal-at-file-contents');
+    await writeFile(join(f.source, 'out-of-manifest.txt'), 'must-not-be-copied');
+    await symlink(join(secretDir, 'leaked-from-excluded-archive.txt'), join(f.source, 'out-of-manifest-link'));
+
+    const result = await materializeManagedWorkspaceSyncSeed({
+      ...f,
+      sourcePath: f.source,
+      activeServerDir: f.root,
+      registry: createScmBackendRegistry([]),
+      contentPolicy: {
+        selection: 'default',
+        extraIncludePatterns: [],
+        extraIgnorePatterns: ['excluded.tar', 'out-of-manifest.txt', 'out-of-manifest-link'],
+        contentOnly: true,
+      },
+    });
+
+    expect(await readFile(join(result.targetRoot, '@excluded.tar'), 'utf8')).toBe('literal-at-file-contents');
+    await expect(lstat(join(result.targetRoot, 'leaked-from-excluded-archive.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(lstat(join(result.targetRoot, 'excluded.tar'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(lstat(join(result.targetRoot, 'out-of-manifest.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(lstat(join(result.targetRoot, 'out-of-manifest-link'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('refuses a relative symlink escaping the workspace root before opening any guest channel', async () => {
+    const f = await fixture();
+    await writeFile(join(f.root, 'outside.txt'), 'outside-secret');
+    await symlink('../outside.txt', join(f.source, 'escape-link'));
+    let guestStreams = 0;
+    const target = { ...f.target, openChannel: (...args: Parameters<typeof f.target.openChannel>) => {
+      guestStreams++;
+      return f.target.openChannel(...args);
+    } };
+    const failure = await materializeManagedWorkspaceSyncSeed({
+      ...f,
+      target,
+      sourcePath: f.source,
+      activeServerDir: f.root,
+      registry: createScmBackendRegistry([]),
+    }).catch(error => error);
+    expect(failure).toMatchObject({ code: 'project_files_copy_failed' });
+    expect(guestStreams).toBe(0);
+    await expect(lstat(f.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('aborts publication without exposing mutated bytes if a manifest file changes on disk before streaming', async () => {
+    const f = await fixture();
+    const targetFile = join(f.source, 'mutable.txt');
+    await writeFile(targetFile, 'original');
+    const target = {
+      ...f.target,
+      openChannel: (argv: readonly string[], signal: AbortSignal) => {
+        // Mutate same-size bytes after manifest build, right before streaming begins.
+        void writeFile(targetFile, 'tampered');
+        return f.target.openChannel(argv, signal);
+      },
+    };
+    // Ensure mutation completes deterministically before streaming reads the file.
+    const { writeFileSync } = await import('node:fs');
+    const deterministicTarget = {
+      ...target,
+      openChannel: (argv: readonly string[], signal: AbortSignal) => {
+        writeFileSync(targetFile, 'tampered');
+        return f.target.openChannel(argv, signal);
+      },
+    };
+    const failure = await materializeManagedWorkspaceSyncSeed({
+      ...f,
+      target: deterministicTarget,
+      sourcePath: f.source,
+      activeServerDir: f.root,
+      registry: createScmBackendRegistry([]),
+    }).catch(error => error);
+    expect(failure).toMatchObject({ code: 'project_files_copy_failed' });
+    await expect(lstat(f.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('cleans a staged guest seed when its caller cancels before publication', async () => {
     const f = await fixture();
     const parent = dirname(f.targetPath);

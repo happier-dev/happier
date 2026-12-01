@@ -1,11 +1,12 @@
-import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
+import { mkdtemp, open, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, posix } from 'node:path';
+import { dirname, join, posix, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { text as readStreamText } from 'node:stream/consumers';
 import { pipeline } from 'node:stream/promises';
-import { create as createTar } from 'tar';
+import { Header, Pack, ReadEntry, create as createTar } from 'tar';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
@@ -32,6 +33,142 @@ import { resolveWorkspaceSyncSeedTransfer, WORKSPACE_SYNC_SEED_COPY_PROGRESS } f
 
 export type ManagedWorkspaceSyncSeedTarget = Pick<ManagedSessionTarget, 'exec' | 'openChannel'>
   & Partial<Pick<ManagedSessionTarget, 'transportKind'>>;
+
+function isContainedRealpath(canonicalRoot: string, candidate: string): boolean {
+  return candidate === canonicalRoot || candidate.startsWith(`${canonicalRoot}${sep}`);
+}
+
+/**
+ * Streams ONLY the validated manifest entries into a tar Pack without passing
+ * string paths to `tar` (preventing `@archive` expansion and host traversal)
+ * and binds every streamed file byte-for-byte to its manifest size and sha256.
+ */
+function createManifestBoundTarStream(input: Readonly<{
+  hostRoot: string;
+  manifest: WorkspaceManifest;
+  useGzip: boolean;
+  signal: AbortSignal;
+}>): Readable {
+  const pack = new Pack({
+    portable: true,
+    strict: true,
+    ...(input.useGzip ? { gzip: { level: 1 } } : {}),
+  });
+
+  const produce = async () => {
+    const canonicalHostRoot = await realpath(input.hostRoot);
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    const openFlags = constants.O_RDONLY | (typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0);
+
+    for (const entry of input.manifest.entries) {
+      input.signal.throwIfAborted();
+      const entryPath = resolveContainedWorkspaceMaterializationPath({
+        workspaceRoot: input.hostRoot,
+        candidatePath: entry.relativePath,
+        errorMessage: `Workspace transfer path escapes target: ${entry.relativePath}`,
+      });
+      if (entry.kind === 'directory') {
+        const readEntry = new ReadEntry(new Header({
+          path: entry.relativePath,
+          type: 'Directory',
+          mode: 0o755,
+          size: 0,
+        }));
+        pack.add(readEntry);
+        readEntry.end();
+        continue;
+      }
+      if (entry.kind === 'symlink') {
+        assertWorkspaceMaterializationSymlinkTarget({
+          workspaceRoot: input.hostRoot,
+          linkPath: entryPath,
+          target: entry.target,
+          installed: true,
+        });
+        const readEntry = new ReadEntry(new Header({
+          path: entry.relativePath,
+          type: 'SymbolicLink',
+          linkpath: entry.target,
+          mode: 0o777,
+          size: 0,
+        }));
+        pack.add(readEntry);
+        readEntry.end();
+        continue;
+      }
+
+      const parentReal = await realpath(dirname(entryPath));
+      if (!isContainedRealpath(canonicalHostRoot, parentReal)) {
+        throw new Error(`Workspace transfer path escapes target: ${entry.relativePath}`);
+      }
+      const handle = await open(entryPath, openFlags);
+      try {
+        const stat = await handle.stat();
+        if (!stat.isFile()) {
+          throw new Error(`Workspace transfer entry is no longer a regular file: ${entry.relativePath}`);
+        }
+        if (stat.size !== entry.sizeBytes) {
+          throw new Error(`Workspace transfer file size changed while streaming: ${entry.relativePath}`);
+        }
+        const readEntry = new ReadEntry(new Header({
+          path: entry.relativePath,
+          type: 'File',
+          mode: entry.executable ? 0o755 : 0o644,
+          size: entry.sizeBytes,
+        }));
+        pack.add(readEntry);
+        const hash = createHash('sha256');
+        let totalBytes = 0;
+        for (let position = 0; ;) {
+          input.signal.throwIfAborted();
+          const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
+          if (bytesRead === 0) break;
+          totalBytes += bytesRead;
+          if (totalBytes > entry.sizeBytes) {
+            throw new Error(`Workspace transfer file grew while streaming: ${entry.relativePath}`);
+          }
+          const slice = Buffer.from(chunk.subarray(0, bytesRead));
+          hash.update(slice);
+          if (!readEntry.write(slice)) {
+            await new Promise<void>((resolve, reject) => {
+              const onDrain = () => { cleanup(); resolve(); };
+              const onError = (err: unknown) => { cleanup(); reject(err); };
+              const onAbort = () => { cleanup(); reject(input.signal.reason ?? new Error('Aborted')); };
+              const cleanup = () => {
+                readEntry.off('drain', onDrain);
+                readEntry.off('error', onError);
+                input.signal.removeEventListener('abort', onAbort);
+              };
+              readEntry.once('drain', onDrain);
+              readEntry.once('error', onError);
+              input.signal.addEventListener('abort', onAbort, { once: true });
+            });
+          }
+          position += bytesRead;
+        }
+        if (totalBytes !== entry.sizeBytes || `sha256:${hash.digest('hex')}` !== entry.digest) {
+          throw new Error(`Workspace transfer file digest changed while streaming: ${entry.relativePath}`);
+        }
+        readEntry.end();
+      } finally {
+        await handle.close();
+      }
+    }
+    pack.end();
+  };
+
+  void produce().catch(error => {
+    if (input.signal.aborted) {
+      if (!pack.destroyed) pack.destroy();
+      return;
+    }
+    if (!pack.destroyed) {
+      pack.destroy(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
+
+  return Readable.from(pack);
+}
 
 /** Shared-kept targets keep their own work; source transport runs only for an empty target. */
 export async function inspectManagedWorkspaceSyncSeedTarget(input: Readonly<{
@@ -84,16 +221,14 @@ export async function materializeManagedWorkspaceSyncSeed(input: Readonly<{
         registry,
       });
       const manifest = built.workspaceExportArtifacts.manifest;
-      let tarCwd: string;
-      let tarEntries: string[];
-      let noDirRecurse: boolean;
+      let stagedSource: string | undefined;
       try {
         if (built.workspaceExportArtifacts.workspaceIntegrationMetadata) {
           // Git's portable export is reconciled by the same SCM materialization
           // owner as handoff before any bytes are delivered. Only this private,
           // independent tree is copied.
           directory = await mkdtemp(join(tmpdir(), 'happier-managed-seed-'));
-          const stagedSource = join(directory, 'workspace');
+          stagedSource = join(directory, 'workspace');
           const materialized = await materializeWorkspaceExportArtifactsWithScmWorkspace({
             workspaceExportArtifacts: built.workspaceExportArtifacts,
             targetPath: stagedSource,
@@ -108,9 +243,6 @@ export async function materializeManagedWorkspaceSyncSeed(input: Readonly<{
             sourcePath: input.sourcePath,
           });
           await materialized.custody.commit();
-          tarCwd = stagedSource;
-          tarEntries = ['.'];
-          noDirRecurse = false;
         } else {
           // Plain folders and content-only exports stream directly from the
           // validated host root without duplicating every byte to /tmp first.
@@ -132,11 +264,6 @@ export async function materializeManagedWorkspaceSyncSeed(input: Readonly<{
               installed: true,
             });
           }
-          tarCwd = hostRoot;
-          tarEntries = manifest.entries.length > 0
-            ? manifest.entries.map(entry => entry.relativePath)
-            : ['.'];
-          noDirRecurse = true;
         }
       } finally {
         await built.blobProvider?.dispose?.();
@@ -161,14 +288,20 @@ export async function materializeManagedWorkspaceSyncSeed(input: Readonly<{
       ].join('\n');
       const channel = input.target.openChannel(['sh', '-c', unpack], input.signal);
       try {
-        const archive = Readable.from(createTar({
-          cwd: tarCwd,
-          follow: false,
-          portable: true,
-          strict: true,
-          ...(noDirRecurse ? { noDirRecurse: true } : {}),
-          ...(useGzip ? { gzip: { level: 1 } } : {}),
-        }, tarEntries));
+        const archive = stagedSource
+          ? Readable.from(createTar({
+              cwd: stagedSource,
+              follow: false,
+              portable: true,
+              strict: true,
+              ...(useGzip ? { gzip: { level: 1 } } : {}),
+            }, ['.']))
+          : createManifestBoundTarStream({
+              hostRoot,
+              manifest,
+              useGzip,
+              signal: input.signal,
+            });
         const [reply] = await Promise.all([readStreamText(channel), pipeline(archive, channel, { signal: input.signal })]);
         if (reply !== 'published\n') throw new Error('Managed workspace archive did not finish unpacking');
       } finally {
