@@ -62,7 +62,7 @@ it('joins only admitted managed notices, keeps read unresolved conditions and fo
     const foreign = createAccountNoticeArtifactFixture({ id: 'foreign', ownerAccountId: 'other', header: { type: 'blocked' } });
     const unowned = { ...open, id: 'shared', access: 'view' as const };
     const usage = createUsageNoticeArtifactFixture({ id: 'usage', ownerAccountId: scope.accountId });
-    const project = (artifacts: readonly typeof open[]) => projectInboxArtifactItems(patchInboxArtifactOrder([], artifacts.flatMap(artifact => {
+    const project = (artifacts: readonly Parameters<typeof readInboxArtifactEntry>[0][]) => projectInboxArtifactItems(patchInboxArtifactOrder([], artifacts.flatMap(artifact => {
         const entry = readInboxArtifactEntry(artifact); return entry ? [{ next: entry }] : [];
     })), scope.accountId);
     const notices = project([open, independent, foreign, unowned, usage]);
