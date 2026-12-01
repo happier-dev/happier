@@ -1,6 +1,6 @@
 # DBW-PERF-R4-READS · PARTIAL
 
-Six FIX-B commits and the F4 follow-up landed. The E2EE scan reads page-sized issue bodies in server row order. Its shared PostgreSQL indexes are deployed and verified. F4 uses the reader's existing AccountChange cursor to certify coverage. The Cut 71 live baseline is captured. The carrying-cut replay is pending Cut 72's security hold. #2 still needs the shared Collection owner.
+Six FIX-B commits and the F4 follow-up landed. The E2EE scan reads page-sized issue bodies in server row order, and F4 uses the reader's AccountChange cursor to certify coverage. Its shared PostgreSQL indexes are deployed and verified. The matched Cut 71 → Cut 72b replay passed. #2 still needs the shared Collection owner.
 
 | Finding | Verdict | Commit | Observed fixture before → after |
 |---|---|---|---|
@@ -23,6 +23,22 @@ Six FIX-B commits and the F4 follow-up landed. The E2EE scan reads page-sized is
 - Cut 71 baseline on owned `agent-qa-dbw-perf-r4-reads`, nl3: `ad13cddeec44`, server `832e0abc0381cef7`, web `index-11d82c8d255120a357b6ccec9be5910a.js`. Created and verified a disposable Account, paired the QA daemon and approved Exceptions and Runtime metrics through the mounted UI. The real workload received HTTP 200 for traces and metrics. Replayed four Slowest Routes rows, Triage Load more, the Stack Trace after a tab round trip and ten selected Environment request-chart points. Evidence in `/tmp/dbw-perf-r4-reads-live-{setup,cut71-signal-replay,cut71-replay-v6}.log`.
 
 - The full Telemetry suite passed 242 tests and failed two collector assignments assertions. Commit `a97d79d332e` added `isAssigned` to the context used by tests that compare the whole record. Routed both failures to DBW-PERF-R4-INGEST at 18:37Z. Evidence in `/tmp/dbw-perf-r4-reads-telemetry-suite.log`.
+
+## Matched mounted replay
+
+Cut 72b `3538d50c0ebf33146d4c720ba27c2ae310380de5` carries all seven source commits. Systemic proved it on nl1 at 21:07Z. At 21:45Z the owned nl3 stack replayed that exact revision with server `40a1003a875470e3`, daemon `1830d4fad92ac0b6` and web `index-a486c3d005a795c4da2b6fecc2c06b81.js`. The official nl3 Session-open proof was pending at measurement time. The exact captures and matching selected/loaded identities are in `/tmp/dbw-perf-r4-reads-qa-cut72b-info.json`.
+
+| Mounted observation | Cut 71 → Cut 72b |
+|---|---|
+| Cold Home own issue bodies returned | 48 → 19. The server request switched from ordinary paging (limit 50) to recency (limit 19). |
+| Cold Home Environment caption GETs | 2 → 2. #26's mounted Retry measurement is in the focused contract above. |
+| Slowest Routes | 4 → 4 rows; `GET /qa-r4/route-119` remained first. |
+| Triage and Stack Trace | Load more worked on both cuts. The request trace stayed visible after the Stack Trace tab round trip on both. |
+| Selected Environment request chart | 10 → 10 points. |
+
+The original browser profile retired at reload. A fresh mounted browser restored the same disposable Account through the owned CLI's real pairing link, and the settings profile read matched the original Account before cleanup. The replay used DOM activation of the visible Triage controls after the pointer click timed out. The trace logs count request and response events. The findings table uses focused owner-boundary counts for SQL, decryptions and Action calls. Evidence in `/tmp/dbw-perf-r4-reads-live-{cut71-replay-v6,cut72b-replay-v8}.log`.
+
+The owned Environment and Project Source were removed, mounted Account deletion returned HTTP 200, the QA browser forward closed on readback, and the stack stop exited successfully. Evidence in `/tmp/dbw-perf-r4-reads-live-retire-{teardown,source,account,browser,stack}.log`.
 
 ## Security follow-up F4 · `a7bf89c9a17`
 
