@@ -23,7 +23,7 @@ import {
   cloneStrictPluginJsonValue,
   measurePluginJsonUtf8Bytes,
   measureSerializedValidatedStrictPluginJsonUtf8Bytes,
-  sealComposedStrictJsonRecord,
+  ComposedStrictJsonRecord,
 } from '../contributions/strictJsonValue.js';
 import type { JsonValue as StrictRuntimeJsonValue } from '../../json/strictJsonValue.js';
 import { sha256 } from '@noble/hashes/sha2';
@@ -986,12 +986,12 @@ export function defineProtocolObject<
       return createProtocolSingleFailure('invalid_object', 'Value must be a protocol object');
     }
     const values = input as Record<string, ProtocolJsonValue>;
-    const output: Record<string, unknown> = Object.create(null);
+    const output = new ComposedStrictJsonRecord();
     for (const [key, child] of Object.entries(children)) {
       const present = Object.hasOwn(values, key);
       const parsed = (purpose === 'stored' ? storedChildren[key] : child).safeParse(values[key]);
       if (!parsed.success) return prefixProtocolFailure(parsed, key);
-      if (present) output[key] = parsed.data;
+      if (present) output.set(key, parsed.data);
     }
     for (const key of Object.keys(values)) {
       if (Object.hasOwn(children, key)) continue;
@@ -1004,13 +1004,12 @@ export function defineProtocolObject<
       if (additionalSchema !== undefined) {
         const parsed = (purpose === 'stored' && storedAdditional !== undefined ? storedAdditional : additionalSchema).safeParse(value);
         if (!parsed.success) return prefixProtocolFailure(parsed, key);
-        output[key] = parsed.data;
+        output.set(key, parsed.data);
       } else {
-        output[key] = value;
+        output.set(key, value);
       }
     }
-    // Members are already admitted snapshots or scalars; seal the record rather than re-walk it.
-    return { success: true, data: (sealComposedStrictJsonRecord(output) ?? output) as ProtocolObjectOutput<TShape, TOptions> };
+    return { success: true, data: output.finish() as ProtocolObjectOutput<TShape, TOptions> };
   });
   const requiredRejections = required.flatMap(key => {
     const reject = unionMemberRejections.get(children[key]);

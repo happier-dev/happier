@@ -313,26 +313,28 @@ function walkStrictPluginJsonValue(
   return root;
 }
 
-/**
- * @internal For Protocol composers: a record the composer just built whose members are
- * scalars or admitted snapshots becomes an admitted snapshot without walking it again.
- * Returns undefined when any member lacks that proof, and the caller walks it as usual.
- */
-export function sealComposedStrictJsonRecord(members: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> | undefined {
-  const snapshot = createNullPrototypeSnapshotRecord();
-  for (const key of Object.keys(members)) {
-    const value = members[key];
-    if (value === null || typeof value === 'boolean' || typeof value === 'string'
+/** @internal Build the only output record and retain proof as each member is inserted. */
+export class ComposedStrictJsonRecord {
+  #members = createNullPrototypeSnapshotRecord();
+  #allMembersAdmitted = true;
+
+  set(key: string, value: unknown): void {
+    this.#members[key] = value;
+    if (!this.#allMembersAdmitted) return;
+    this.#allMembersAdmitted = value === null || typeof value === 'boolean' || typeof value === 'string'
       || (typeof value === 'number' && Number.isFinite(value))
-      || (typeof value === 'object' && normalizedStrictJsonObjects.has(value))) {
-      snapshot[key] = value;
-      continue;
-    }
-    return undefined;
+      || (typeof value === 'object' && normalizedStrictJsonObjects.has(value));
   }
-  Object.freeze(snapshot);
-  normalizedStrictJsonObjects.add(snapshot);
-  return snapshot;
+
+  finish(): Record<string, unknown> {
+    // Some composable schemas project native values. Those records retain
+    // their previous semantics and cannot confer a strict JSON proof.
+    if (this.#allMembersAdmitted) {
+      Object.freeze(this.#members);
+      normalizedStrictJsonObjects.add(this.#members);
+    }
+    return this.#members;
+  }
 }
 
 export function cloneStrictPluginJsonValue(

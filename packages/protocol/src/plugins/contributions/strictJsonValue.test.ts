@@ -1,5 +1,6 @@
 import v8 from 'node:v8';
 import { describe, expect, it, vi } from 'vitest';
+import { defineProtocolObject, defineProtocolString } from '../actions/protocolComposableSchema.js';
 
 import {
   assertStrictPluginJsonValue,
@@ -25,6 +26,29 @@ function serializedUtf8Bytes(value: unknown): number {
 }
 
 describe('cloneStrictPluginJsonValue', () => {
+
+  it('only enumerates the input record while composing an admitted record with a large member', () => {
+    const text = defineProtocolString({ minLength: 1 });
+    const schema = defineProtocolObject({ content: text }, { policy: 'additive-open/preserve' });
+    const input = { content: 'a'.repeat(256 * 1024), metadata: { origin: 'composer' } };
+    schema.safeParse(input);
+    const keys = vi.spyOn(Object, 'keys');
+    let enumerations: number;
+    let parsed: ReturnType<typeof schema.safeParse>;
+    try {
+      parsed = schema.safeParse(input);
+      enumerations = keys.mock.calls.filter(([record]) => Object.hasOwn(record, 'content')).length;
+    } finally { keys.mockRestore(); }
+    expect(parsed.success).toBe(true);
+    expect(enumerations).toBe(1);
+    if (!parsed.success) throw new Error('Expected the composed record');
+    expect(parsed.data).toEqual(input);
+    expect(Object.getPrototypeOf(parsed.data)).toBe(null);
+    expect(Object.isFrozen(parsed.data)).toBe(true);
+    expect(Object.isFrozen(parsed.data.metadata)).toBe(true);
+    expect(cloneStrictPluginJsonValue(parsed.data, 'composed')).toBe(parsed.data);
+  });
+
   it('walks external data once, then reuses its immutable proof through nested boundary checks', () => {
     const input = { identity: { pluginId: 'acme.count' }, values: [1, 2] };
     const descriptors = vi.spyOn(Object, 'getOwnPropertyDescriptors');
