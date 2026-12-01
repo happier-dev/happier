@@ -556,6 +556,7 @@ export function ServiceCheckDetail(
       </ItemGroup>
       {collectorTrend ? (
         <ServiceCheckKeyFlowSection scope={row.scope} trend={collectorTrend} collectorLabel={collectorLabel}
+          noTrafficInCheckWindow={shown?.result.measurements?.reasons?.includes('no_traffic') === true}
           limitTone={failing && facts.status === 'down' ? 'error' : 'warning'} />
       ) : null}
       {latencies.length >= 2 && !keyFlow ? (

@@ -167,6 +167,27 @@ it('shows Unknown and no response line when the collector recorded no requests',
   expect(screen.tree.root.findAllByType(StackedSeriesChart)).toHaveLength(0);
 });
 
+it('keeps historical errors in the graph and Routes when the saved check window has no traffic', async () => {
+  const config: TelemetryKeyFlowConfigV1 = { ...keyFlow,
+    measure: { ...keyFlow.measure, statistic: 'errorRate' } };
+  const check = row('keyFlow', config, { status: 'unknown', observedAt: NOW, evidence,
+    measurements: { measure: 'errorRate', unit: '1', basis: 'metric_points', producers: [],
+      window: { since: NOW - config.windowMs, until: NOW }, completeness: 'unknown', reasons: ['no_traffic'] } });
+  const history = { ...read, trend: [{ since: NOW - 5 * HOUR, until: NOW - 4 * HOUR,
+    unit: 'ms', p95: 310, errorRate: 1 / 3, count: 3 }] };
+  const screen = await renderScreen(
+    <ServiceCheckCollectorTrendReaderContext.Provider value={async () => history}>
+      <ItemList><ServiceCheckDetail row={check} nowMs={NOW} /></ItemList>
+    </ServiceCheckCollectorTrendReaderContext.Provider>,
+  );
+  const errors = screen.findHostByTestId('services.check.keyFlow.errors');
+  expect(errors).toBeTruthy();
+  const { TelemetryChartHead } = await import('./TelemetryChartHead');
+  expect(errors?.findByType(TelemetryChartHead).props.latest).toBeNull();
+  expect(errors?.findByType(StackedSeriesChart).props.series[0].points[0].y).toBe(1 / 3);
+  expect(screen.getTextContent()).toContain('2.4% errors');
+});
+
 it('Monitoring plots collector p95 intervals when the saved check reports only error rate', async () => {
   const config: TelemetryKeyFlowConfigV1 = { ...keyFlow,
     measure: { ...keyFlow.measure, statistic: 'errorRate' }, threshold: { operator: 'above', value: 0.01 } };
