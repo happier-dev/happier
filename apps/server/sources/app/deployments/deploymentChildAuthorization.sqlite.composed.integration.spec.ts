@@ -7909,6 +7909,40 @@ describe('deployment children retain their controller Action authority', () => {
         expect(await db.deploymentEnvironment.findUnique({ where: { id: f.environment.id } })).toMatchObject({ contentArtifactId: artifactId,
             referencedSavedSecretRevisions: body.referencedSavedSecretRevisions });
         expect(await db.machineSecretGrant.count({ where: { environmentId: f.environment.id, machineId: f.controller.id, resourceId } })).toBe(1);
+        // Team grant preparation reopens the published candidate under the root itself (a5b6e82bac8). That root
+        // reads only its own fixed candidate id, its grants and recipients; every other operand stays refused.
+        const foreign = await fixture('team', 'account', { contentMode });
+        const rootRequest = (active: typeof attach, method: string, url: string, routeInput?: unknown, payload?: unknown) =>
+            verifyExternalActionDomainExecutionRequest({ authorizationToken: active.token, effectActionId: ACTION_INVOKE_ACTION_ID_V1,
+                encodedTarget: encodeExternalActionResolvedTargetV1(target), method, path: url,
+                ...(payload === undefined ? {} : { body: payload }), ...(routeInput === undefined ? {} : { routeInput }),
+                machineSignature: signExternalActionMachineRequestV1({ authorizationToken: active.token,
+                    effectActionId: ACTION_INVOKE_ACTION_ID_V1, target, installationId: f.controller.installationId,
+                    requestId: active.binding.requestId, method, path: url, ...(payload === undefined ? {} : { body: payload }),
+                    privateKey: f.controller.keys.secretKey }) });
+        const artifactPath = (id: string, child = '') => `/v1/artifacts/${encodeURIComponent(id)}${child}`;
+        const candidateOf = (active: typeof attach, environmentId = f.environment.id) =>
+            createDeploymentEnvironmentContentArtifactIdV1({ ...active.binding, actionId: bindingAction, environmentId });
+        for (const child of ['', '/access/grants', '/access/recipients'])
+            expect(await rootRequest(attach, 'GET', artifactPath(artifactId, child), { id: artifactId })).not.toBeNull();
+        const terminalCandidate = candidateOf(terminalAttach);
+        expect(await rootRequest(terminalAttach, 'GET', artifactPath(terminalCandidate), { id: terminalCandidate })).not.toBeNull();
+        const teamGrant = { artifactId, principal: { kind: 'team', teamId: f.team!.id }, accessLevel: 'admin' };
+        const previewCandidate = candidateOf(preview), foreignCandidate = candidateOf(attach, foreign.environment.id);
+        for (const [active, method, url, routeInput, payload] of [
+            [attach, 'GET', artifactPath(terminalCandidate), { id: terminalCandidate }],
+            [attach, 'GET', artifactPath(foreignCandidate), { id: foreignCandidate }],
+            [attach, 'GET', artifactPath(foreign.environment.contentArtifactId), { id: foreign.environment.contentArtifactId }],
+            [preview, 'GET', artifactPath(previewCandidate), { id: previewCandidate }],
+            [attach, 'GET', artifactPath(artifactId, '/access/key-envelopes'), { id: artifactId }],
+            [attach, 'GET', artifactPath(artifactId, '/content'), { id: artifactId }],
+            [attach, 'DELETE', artifactPath(artifactId), { id: artifactId }],
+            [attach, 'PUT', artifactPath(artifactId, '/access/grants'), { id: artifactId, ...teamGrant }, teamGrant],
+        ] as const) {
+            await expectHttpRefusalWarning({ phase: 'deployment_native_read_purpose', method, path: url },
+                async () => expect(await rootRequest(active, method, url, routeInput, payload), `${method} ${url}`).toBeNull(),
+                [active.token]);
+        }
         await db.teamMembership.update({ where: { teamId_accountId: { teamId: f.team!.id, accountId: f.account.id } },
             data: { role: 'member' } });
         await expect(mint(DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, attachInput)).rejects.toMatchObject({ code: 'credential_scope_denied' });
