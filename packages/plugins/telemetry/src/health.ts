@@ -22,9 +22,10 @@ import { localCaptureBackground } from './background.js';
 import type { CaptureRuntime } from './runtime.js';
 import type { CaptureSummary } from './store/capture.js';
 import { telemetryPartition } from './telemetry/assignments.js';
-import { analyzeKeyFlow, evaluateKeyFlow, keyFlowRouteKey, type KeyFlowMeasurements } from './analysis/keyFlows.js';
-import { analyzeMetricWindow, type MetricInterval } from './analysis/metrics.js';
+import { analyzeKeyFlow, analyzeKeyFlowEvidence, evaluateKeyFlow, keyFlowRouteKey, selectKeyFlowHttpHistogram, type KeyFlowMeasurements } from './analysis/keyFlows.js';
+import type { MetricInterval } from './analysis/metrics.js';
 import { keyFlowConfigSchema, keyFlowReadInputSchema, keyFlowReadResultSchema, type KeyFlowReadInput } from './healthSchemas.js';
+import type { NormalizedMetricPoint } from './otlp/types.js';
 import { readCaptureCostWindow, loadCaptureCostPricingContext, type CaptureCostWindow, type CaptureCostPricingContext } from './costs.js';
 
 type TrafficReadInput = Omit<KeyFlowReadInput, 'serverId' | 'measure' | 'serviceName'> & { serviceName?: string;
@@ -51,9 +52,18 @@ function unknown(input: Pick<KeyFlowReadInput, 'measure' | 'since' | 'until'>, r
 /** One selected-window read. No stored check results or background analysis are involved. */
 export async function readKeyFlowWindow(runtime: CaptureRuntime, input: TrafficReadInput, includeTrend = true) {
     const worktree = telemetryPartition(input.environmentId);
-    const name = input.measure.kind === 'runtime' ? input.measure.metricName : 'http.server.request.duration';
+    const name = trafficMetricName(input.measure);
     const points = await runtime.store.metricPoints({ worktree, since: input.since, until: input.until, name,
         serviceName: input.serviceName, serviceVersion: input.serviceVersion });
+    return projectKeyFlowTraffic(runtime, input, worktree, points, includeTrend);
+}
+
+function trafficMetricName(measure: TrafficReadInput['measure']) {
+    return measure.kind === 'runtime' ? measure.metricName : 'http.server.request.duration';
+}
+
+async function projectKeyFlowTraffic(runtime: CaptureRuntime, input: TrafficReadInput, worktree: string,
+    points: readonly NormalizedMetricPoint[], includeTrend = true) {
     const wanted = input.measure.kind === 'route'
         ? new Set(input.measure.routes.map(route => keyFlowRouteKey(route.method, route.route))) : undefined;
     const selectedPoints = wanted ? points.filter(point => wanted.has(keyFlowRouteKey(
@@ -61,10 +71,11 @@ export async function readKeyFlowWindow(runtime: CaptureRuntime, input: TrafficR
     const spans: CaptureSummary[] = [];
     if (input.measure.kind !== 'runtime' && (selectedPoints.length === 0
         || input.serviceName === undefined && input.measure.kind === 'http' && input.measure.statistic === 'requests')) {
+        const excludeServiceNames = new Set(selectKeyFlowHttpHistogram({ ...input, points: selectedPoints }).map(point => point.serviceName));
         let before: Readonly<{ at: number; id: string }> | undefined;
         do {
             const page = await runtime.store.listPage({ worktree, kind: 'span', spanKind: 2,
-                serviceName: input.serviceName, serviceVersion: input.serviceVersion,
+                serviceName: input.serviceName, serviceVersion: input.serviceVersion, excludeServiceNames,
                 endpoints: input.measure.kind === 'route' ? input.measure.routes : undefined,
                 since: input.since, until: input.until,
                 limit: PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows, before });
@@ -77,7 +88,8 @@ export async function readKeyFlowWindow(runtime: CaptureRuntime, input: TrafficR
     const coverage = runtime.ingest.coverage(worktree);
     const withCoverage = (measurement: KeyFlowMeasurements): KeyFlowMeasurements => coverage.lostObservations > 0
         ? { ...measurement, completeness: 'unknown', reasons: ['capture_coverage_lost', ...measurement.reasons] } : measurement;
-    const measurements = withCoverage(analyzeKeyFlow({ ...selection, points: selectedPoints, spans }));
+    const analyzed = analyzeKeyFlowEvidence({ ...selection, points: selectedPoints, spans });
+    const measurements = withCoverage(analyzed.measurements);
     const routes: Array<{ method: string; route: string; measurements: KeyFlowMeasurements }> = [];
     if (!includeTrend) return { measurements, routes, trend: [] as MetricInterval[] };
     let trend: readonly MetricInterval[];
@@ -100,11 +112,7 @@ export async function readKeyFlowWindow(runtime: CaptureRuntime, input: TrafficR
                     points: pointGroups.get(key) ?? [], spans: spanGroups.get(key) ?? [] })) });
             }
         }
-        const selected = selectedPoints;
-        if (measurements.basis === 'mixed_telemetry') {
-            // Population intervals and individual sampled events do not share comparable count windows.
-            trend = [];
-        } else if (measurements.basis === 'sampled_spans') {
+        if (measurements.basis === 'sampled_spans') {
             const statistic = input.measure.statistic;
             trend = spans.filter(span => typeof span.durationMs === 'number').map(span => ({
                 since: span.at, until: span.at + (span.durationMs ?? 0),
@@ -113,16 +121,10 @@ export async function readKeyFlowWindow(runtime: CaptureRuntime, input: TrafficR
                 value: statistic === 'requests' ? 1 : statistic === 'errorRate'
                     ? Number(span.outcome === 'error' || (span.httpStatusCode ?? 0) >= 500) : span.durationMs ?? undefined,
             }));
-        } else {
-            const result = analyzeMetricWindow(selected, { ...window,
-                statistic: input.measure.statistic === 'errorRate' || input.measure.statistic === 'requests' ? 'count'
-                    : input.measure.statistic === 'p50' ? 'p50' : 'p95' });
-            const scale = result.unit === 's' ? 1000 : result.unit === 'ms' ? 1 : undefined;
-            const errors = selected.filter(point => Number(point.dimensions['http.response.status_code'] ?? point.dimensions['http.status_code']) >= 500);
-            const failed = analyzeMetricWindow(errors, { ...window, statistic: 'count' });
-            const failedIntervals = new Map(failed.intervals.map(interval => [JSON.stringify([interval.since, interval.until]), interval.count]));
-            const statusesKnown = selected.every(point => (point.dimensions['http.response.status_code'] ?? point.dimensions['http.status_code']) !== undefined);
-            const intervalErrorRate = (interval: MetricInterval) => statusesKnown && interval.count && (!errors.length || failed.status !== 'inconclusive')
+        } else if (analyzed.metric) {
+            const { summary: result, failed, hasStatuses, scale } = analyzed.metric;
+            const failedIntervals = new Map(failed?.intervals.map(interval => [JSON.stringify([interval.since, interval.until]), interval.count]));
+            const intervalErrorRate = (interval: MetricInterval) => hasStatuses && interval.count && failed?.status !== 'inconclusive'
                 ? (failedIntervals.get(JSON.stringify([interval.since, interval.until])) ?? 0) / interval.count : undefined;
             trend = result.intervals.map(interval => ({ ...interval, unit: scale === undefined ? interval.unit : 'ms',
                 ...(interval.value === undefined || scale === undefined ? {} : { value: interval.value * scale }),
@@ -137,11 +139,9 @@ export async function readKeyFlowWindow(runtime: CaptureRuntime, input: TrafficR
                     ...(statistic === 'requests' ? { value: interval.count }
                         : intervalErrorRate(interval) === undefined ? {} : { value: intervalErrorRate(interval) }) }));
             }
-        }
+        } else trend = []; // Population intervals and sampled events do not share comparable count windows.
     } else {
-        const dimensions = input.measure.dimensions ?? [];
-        trend = analyzeMetricWindow(points.filter(point => dimensions.every(item => point.dimensions[item.name] === item.value)),
-            { ...window, statistic: input.measure.statistic }).intervals;
+        trend = analyzed.metric?.summary.intervals ?? [];
     }
     return { measurements, routes, trend: [...trend].sort((left, right) => left.since - right.since || left.until - right.until) };
 }
@@ -221,25 +221,40 @@ export async function readTelemetryMetricsOverview(
     admitted: { capabilities?: TelemetryCapabilities; collectorMachineId?: string },
     now: number,
 ): Promise<TelemetryMetricsOverviewResultV1> {
-    const httpMeasure = { kind: 'http', statistic: 'p95' } as const;
-    const disabled = keyFlowCapabilityDisabledReason(httpMeasure, admitted.capabilities);
+    const measures = [
+        { kind: 'http', statistic: 'p95' },
+        { kind: 'runtime', metricName: 'v8js.memory.heap.used', statistic: 'latest' },
+        { kind: 'runtime', metricName: 'v8js.gc.duration', statistic: 'p95' },
+        { kind: 'runtime', metricName: 'http.server.active_requests', statistic: 'latest' },
+    ] as const satisfies readonly TrafficReadInput['measure'][];
+    const disabled = keyFlowCapabilityDisabledReason(measures[0], admitted.capabilities);
     if (disabled) throw new PluginError({ code: disabled });
     if (!runtime || !admitted.collectorMachineId) throw new PluginError({ code: 'collector_unavailable' });
     const collectorMachineId = admitted.collectorMachineId;
-    const services = await runtime.store.metricServices({
-        worktree: telemetryPartition(input.environmentId), since: input.since, until: input.until,
+    const worktree = telemetryPartition(input.environmentId);
+    const window = { worktree, since: input.since, until: input.until };
+    const servicesRead = runtime.store.metricServices(window);
+    const readPoints = (serviceName: string) => runtime.store.metricPoints({
+        ...window, serviceName, serviceVersion: input.serviceVersion, name: measures.map(trafficMetricName),
     });
+    const [services, points] = await Promise.all([
+        servicesRead,
+        input.serviceName === undefined
+            ? servicesRead.then(services => services[0] ? readPoints(services[0].serviceName) : [])
+            : readPoints(input.serviceName),
+    ]);
     const serviceName = input.serviceName ?? services[0]?.serviceName;
     if (!serviceName) return { view: 'overview', services, selected: null, metrics: null };
     const read = async (measure: TrafficReadInput['measure']) => {
-        const window = await readKeyFlowWindow(runtime, { ...input, serviceName, measure });
-        return { result: evaluateKeyFlowWindow(window, undefined, now, collectorMachineId), trend: [...window.trend] };
+        const selected = await projectKeyFlowTraffic(runtime, { ...input, serviceName, measure }, worktree,
+            points.filter(point => point.name === trafficMetricName(measure)));
+        return { result: evaluateKeyFlowWindow(selected, undefined, now, collectorMachineId), trend: [...selected.trend] };
     };
     const [http, heap, gc, activeRequests] = await Promise.all([
-        read(httpMeasure),
-        read({ kind: 'runtime', metricName: 'v8js.memory.heap.used', statistic: 'latest' }),
-        read({ kind: 'runtime', metricName: 'v8js.gc.duration', statistic: 'p95' }),
-        read({ kind: 'runtime', metricName: 'http.server.active_requests', statistic: 'latest' }),
+        read(measures[0]),
+        read(measures[1]),
+        read(measures[2]),
+        read(measures[3]),
     ]);
     return { view: 'overview', services, selected: { serviceName, serviceVersion: input.serviceVersion ?? null },
         metrics: { http, heap, gc, activeRequests } };

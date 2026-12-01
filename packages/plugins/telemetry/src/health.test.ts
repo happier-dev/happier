@@ -75,6 +75,7 @@ describe('published selected key-flow reads', () => {
             const readAt = fixture.queryRows.length;
             const result = await host.invokeAction(actionId, selection);
             const selectedRows = fixture.queryRows.slice(readAt);
+            expect(selectedRows).toHaveLength(3); // producers, one metric window, sampled HTTP fallback
             expect(result).toMatchObject({ view: 'overview', services: [{ serviceName: 'metrics-only', versions: ['v1', 'v2'] }],
                 selected: { serviceName: 'metrics-only', serviceVersion: 'v2' }, metrics: {
                     http: { result: { status: 'unknown' } }, heap: { result: { measurements: { value: 128 } } },
@@ -142,6 +143,8 @@ describe('published selected key-flow reads', () => {
                 { id: 'sampled-only', worktree: 'environment:app', kind: 'span', spanKind: 2, source: 'otlp',
                     serviceName: 'sampled-worker', durationMs: 1, at: 1500 },
             ]);
+            const spanReadsAt = fixture.statements.length;
+            const queryRowsAt = fixture.queryRows.length;
             const mixed = database.TelemetryEnvironmentMetricsReadResultV1Schema.parse(await host.invokeAction(
                 database.databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1), {
                     serverId: 'home', environmentIds: ['app'], since: 1000, until: 2000,
@@ -155,6 +158,9 @@ describe('published selected key-flow reads', () => {
             });
             // The sampled event lies inside the histogram interval; their counts cannot form one comparable line.
             expect(mixed.items[0]?.trend).toEqual([]);
+            const reads = fixture.statements.slice(spanReadsAt);
+            expect(reads.filter(statement => statement.includes('FROM captureSummaries'))).toHaveLength(1);
+            expect(fixture.queryRows.slice(queryRowsAt + reads.findIndex(statement => statement.includes('FROM captureSummaries')))).toEqual([1]);
         } finally { await host.dispose(); await lease.release(); fixture.close(); }
     });
 

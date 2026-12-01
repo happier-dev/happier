@@ -12,17 +12,18 @@ function environmentIssueDemand(options: PluginDynamicResourceInvocationOptionsV
     if (options.context.kind !== 'surface') throw new PluginError({ code: 'plugin_resource_demand_unavailable' });
     if (!options.accountStorage) throw new PluginError({ code: 'plugin_account_storage_unavailable' });
     const { environmentIds } = PluginServiceListFieldResourceInputV1Schema.parse(options.context.launchInput);
+    const ids = [...new Set(environmentIds)];
     return {
         issues: options.accountStorage.collection(TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1),
-        environmentIds: [...new Set(environmentIds)],
+        environmentIds: ids,
+        query: { index: TELEMETRY_EXCEPTION_ENVIRONMENT_INDEX, order: 'asc', prefixes: ids.map(id => [id]) } as const,
     };
 }
 
 const issueResource: PluginDynamicResourceRuntime = {
     async read(options) {
-        const { issues, environmentIds } = environmentIssueDemand(options);
+        const { issues, environmentIds, query } = environmentIssueDemand(options);
         if (!environmentIds.length) return JSON.stringify({ items: [] });
-        const query = { index: TELEMETRY_EXCEPTION_ENVIRONMENT_INDEX, order: 'asc', prefixes: environmentIds.map(id => [id]) } as const;
         const perEnvironment = new Map(environmentIds.map(id => [id, { open: new Set<string>(), latest: null as { at: number; rowId: string; ownerAccountId: string | null } | null }]));
         const cancellation = { signal: options.signal };
         const include = (row: ExceptionIssueRecord, ownerAccountId: string | null, rowId: string) => {
@@ -65,8 +66,9 @@ const issueResource: PluginDynamicResourceRuntime = {
         })) } satisfies PluginServiceListFieldResourceResultV1);
     },
     observe(invalidate, options) {
-        // Own and shared notifications use the same entitled Account Collection change channel.
-        return environmentIssueDemand(options).issues.watch({ kind: 'collection' }, invalidate);
+        // The Account Collection owner also delivers sharing resets to indexed watchers.
+        const { issues, environmentIds, query } = environmentIssueDemand(options);
+        return environmentIds.length ? issues.watch(query, invalidate) : { dispose() {} };
     },
 };
 

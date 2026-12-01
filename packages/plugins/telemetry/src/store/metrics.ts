@@ -23,7 +23,7 @@ export const metricRetention = [
  { table: 'metricBuckets', timeColumn: 'at', changeKeyColumn: 'worktree' },
  { table: 'metricPoints', timeColumn: 'at', changeKeyColumn: 'worktree' },
 ] as const;
-export type MetricPointsInput = Readonly<{worktree:string;since:number;until:number;name?:string;serviceName?:string;serviceVersion?:string}>;
+export type MetricPointsInput = Readonly<{worktree:string;since:number;until:number;name?:string | readonly string[];serviceName?:string;serviceVersion?:string}>;
 
 /** Bucket rows preserve full histograms within the host's per-statement bounds, without a detail preview. */
 export async function writeMetricPoint(tx: DaemonDatabaseTransaction, worktree: string, point: NormalizedMetricPoint): Promise<boolean> {
@@ -115,18 +115,30 @@ export function createMetricStore(queryPage: <T extends DaemonDatabaseRow>(state
   async metricPoints(input:MetricPointsInput):Promise<readonly NormalizedMetricPoint[]> {
    const filters=['worktree=?','at<=?','at>?'];
    const params:DaemonDatabaseValue[]=[input.worktree,input.until,input.since];
-   for(const [column,value] of [['name',input.name],['serviceName',input.serviceName],['serviceVersion',input.serviceVersion]] as const) {
+   if (typeof input.name === 'string') {
+    filters.push('name=?');params.push(input.name);
+   } else if (input.name !== undefined) {
+    filters.push('name IN (SELECT value FROM json_each(?))');params.push(JSON.stringify(input.name));
+   }
+   for(const [column,value] of [['serviceName',input.serviceName],['serviceVersion',input.serviceVersion]] as const) {
     if(value!==undefined){filters.push(`${column}=?`);params.push(value);}
    }
    const result:NormalizedMetricPoint[]=[];
    let cursor:{at:number;id:string}|undefined;
+   let requested: number = limits.maximumResultRows;
    while(true) {
-    const cursorFilter=cursor?'AND (at>? OR (at=? AND id>?))':'';
-    const args=[...params,input.since,...(cursor?[cursor.at,cursor.at,cursor.id]:[])];
-    const selected=await queryPage(`WITH current AS (SELECT * FROM metricPoints WHERE ${filters.join(' AND ')}),
+    const cursorFilter=cursor?'AND (at,id)>(?,?)':'';
+    const after=cursor?[cursor.at,cursor.id]:[];
+    // Predecessors sort before every window sample. Once the walk reaches a
+    // sample, continue directly on the indexed window.
+    const selected = cursor && cursor.at > input.since
+     ? await queryPage(`SELECT id,at,body FROM metricPoints WHERE ${filters.join(' AND ')} ${cursorFilter} ORDER BY at,id LIMIT ?`,
+      [...params,...after],requested)
+     : await queryPage(`WITH current AS (SELECT * FROM metricPoints WHERE ${filters.join(' AND ')}),
 prior AS (SELECT (SELECT previous.id FROM metricPoints previous WHERE previous.worktree=current.worktree AND previous.series=current.series AND previous.at<=? ORDER BY previous.at DESC,previous.id DESC LIMIT 1) AS id FROM current GROUP BY series),
-selected AS (SELECT id,at,body FROM current UNION SELECT id,at,body FROM metricPoints WHERE worktree=(SELECT worktree FROM current LIMIT 1) AND id IN(SELECT id FROM prior))
-SELECT id,at,body FROM selected WHERE 1=1 ${cursorFilter} ORDER BY at,id LIMIT ?`,args,limits.maximumResultRows);
+selected AS (SELECT id,at,body FROM current UNION ALL SELECT id,at,body FROM metricPoints WHERE worktree=(SELECT worktree FROM current LIMIT 1) AND id IN(SELECT id FROM prior))
+SELECT id,at,body FROM selected WHERE 1=1 ${cursorFilter} ORDER BY at,id LIMIT ?`,[...params,input.since,...after],requested);
+    requested=selected.pageSize;
     // These rows have one producer; JSON and SQLite are the persistence boundary.
     const points = selected.rows.map(row => JSON.parse(String(row.body)) as NormalizedMetricPoint);
     const bucketsByPoint = await readBuckets(input.worktree, points.flatMap((point,index) =>

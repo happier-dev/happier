@@ -2,7 +2,7 @@ import type { HealthCheckResultV1 } from '@happier-dev/plugin-sdk';
 import type { NormalizedMetricPoint } from '../otlp/types.js';
 import type { CaptureSummary } from '../store/capture.js';
 import type { KeyFlowConfig, KeyFlowReadInput } from '../healthSchemas.js';
-import { analyzeMetricWindow } from './metrics.js';
+import { analyzeMetricWindow, type MetricWindowAnalysis } from './metrics.js';
 
 export type KeyFlowMeasurements = NonNullable<HealthCheckResultV1['measurements']>;
 export type KeyFlowSelection = Readonly<{ serviceName?: string; serviceVersion?: string;
@@ -22,37 +22,48 @@ function empty(input: Pick<KeyFlowWindowInput, 'measure' | 'window'>, reasons: s
 }
 
 /** A metric population wins over samples for that producer; other emitted services remain included. */
-function selectKeyFlowHttpEvidence(input: KeyFlowWindowInput) {
+export function selectKeyFlowHttpHistogram(input: KeyFlowSelection & Pick<KeyFlowWindowInput, 'points'>) {
     const routes = input.measure.kind === 'route' ? new Set(input.measure.routes.map(item => keyFlowRouteKey(item.method, item.route))) : undefined;
-    const emittedRoute = (method: unknown, route: unknown) => !routes || routes.has(keyFlowRouteKey(method, route));
-    const histogram = input.points.filter(point => point.metricType === 'histogram' && point.name === 'http.server.request.duration'
+    return input.points.filter(point => point.metricType === 'histogram' && point.name === 'http.server.request.duration'
         && (input.serviceName === undefined || point.serviceName === input.serviceName)
         && (input.serviceVersion === undefined || point.serviceVersion === input.serviceVersion)
-        && emittedRoute(point.dimensions['http.request.method'] ?? point.dimensions['http.method'], point.dimensions['http.route']));
+        && (!routes || routes.has(keyFlowRouteKey(point.dimensions['http.request.method'] ?? point.dimensions['http.method'], point.dimensions['http.route']))));
+}
+
+function selectKeyFlowHttpEvidence(input: KeyFlowWindowInput) {
+    const histogram = selectKeyFlowHttpHistogram(input);
+    const routes = input.measure.kind === 'route' ? new Set(input.measure.routes.map(item => keyFlowRouteKey(item.method, item.route))) : undefined;
     const measuredServices = input.serviceName === undefined && input.measure.kind === 'http' && input.measure.statistic === 'requests'
         ? new Set(histogram.map(point => point.serviceName)) : undefined;
     const spans = input.spans.filter(span => span.kind === 'span' && span.spanKind === 2
         && (input.serviceName === undefined || span.serviceName === input.serviceName)
         && !measuredServices?.has(span.serviceName ?? undefined)
         && span.at >= input.window.since && span.at < input.window.until
-        && emittedRoute(span.endpointMethod, span.endpointRoute) && typeof span.durationMs === 'number');
+        && (!routes || routes.has(keyFlowRouteKey(span.endpointMethod, span.endpointRoute))) && typeof span.durationMs === 'number');
     return { histogram, spans };
 }
 
 /** Authored emitted identities only: no URL inference, learned routes or correlation engine. */
 export function analyzeKeyFlow(input: KeyFlowWindowInput): KeyFlowMeasurements {
-    const points = input.points.filter(point => (input.serviceName === undefined || point.serviceName === input.serviceName)
-        && (input.serviceVersion === undefined || point.serviceVersion === input.serviceVersion));
+    return analyzeKeyFlowEvidence(input).measurements;
+}
+
+export function analyzeKeyFlowEvidence(input: KeyFlowWindowInput): {
+    measurements: KeyFlowMeasurements;
+    metric?: { summary: MetricWindowAnalysis; failed?: MetricWindowAnalysis; hasStatuses?: boolean; scale?: number };
+} {
     if (input.measure.kind === 'runtime') {
         const metricName = input.measure.metricName;
         const dimensions = input.measure.dimensions ?? [];
-        const selected = points.filter(point => point.name === metricName
+        const selected = input.points.filter(point => point.name === metricName
+            && (input.serviceName === undefined || point.serviceName === input.serviceName)
+            && (input.serviceVersion === undefined || point.serviceVersion === input.serviceVersion)
             && dimensions.every(item => point.dimensions[item.name] === item.value));
         const result = analyzeMetricWindow(selected, { ...input.window, statistic: input.measure.statistic });
-        return { measure: metricName, ...(result.value === undefined ? {} : { value: result.value }), unit: result.unit,
+        return { metric: { summary: result }, measurements: { measure: metricName, ...(result.value === undefined ? {} : { value: result.value }), unit: result.unit,
             basis: 'metric_points', producers: [...result.producers], window: input.window,
             ...(result.observedWindow ? { observedWindow: result.observedWindow } : {}),
-            completeness: result.status === 'inconclusive' ? 'unknown' : result.status, reasons: [...result.reasons] };
+            completeness: result.status === 'inconclusive' ? 'unknown' : result.status, reasons: [...result.reasons] } };
     }
     const measure = input.measure;
     const { histogram, spans } = selectKeyFlowHttpEvidence(input);
@@ -87,15 +98,15 @@ export function analyzeKeyFlow(input: KeyFlowWindowInput): KeyFlowMeasurements {
         if (input.serviceName === undefined && measure.kind === 'http' && measure.statistic === 'requests' && spans.length) {
             const sampled = analyzeKeyFlow({ ...input, points: [], spans });
             const total = value === undefined || sampled.value === undefined ? undefined : value + sampled.value;
-            return { ...measurement, ...(total === undefined ? {} : { value: total, requestCount: total }),
+            return { measurements: { ...measurement, ...(total === undefined ? {} : { value: total, requestCount: total }),
                 basis: 'mixed_telemetry', producers: [...measurement.producers, ...sampled.producers],
                 completeness: measurement.completeness === 'unknown' ? 'unknown' : 'partial',
-                reasons: [...new Set([...measurement.reasons, ...sampled.reasons])] };
+                reasons: [...new Set([...measurement.reasons, ...sampled.reasons])] } };
         }
-        return measurement;
+        return { measurements: measurement, metric: { summary, failed, hasStatuses, scale } };
     }
     // Trace samples are observed traffic, never a claim about the full request population.
-    if (!spans.length) return empty(input, ['no_traffic']);
+    if (!spans.length) return { measurements: empty(input, ['no_traffic']) };
     const durations = spans.map(span => span.durationMs!).sort((left, right) => left - right);
     const percentile = (quantile: number) => durations[Math.max(0, Math.ceil(durations.length * quantile) - 1)]!;
     const p50Ms = percentile(0.5), p95Ms = percentile(0.95);
@@ -104,12 +115,12 @@ export function analyzeKeyFlow(input: KeyFlowWindowInput): KeyFlowMeasurements {
         const serviceName = span.serviceName ?? undefined;
         return [serviceName, serviceName === undefined ? {} : { serviceName }] as const;
     }));
-    return { measure: measure.statistic, value: measure.statistic === 'requests' ? spans.length
+    return { measurements: { measure: measure.statistic, value: measure.statistic === 'requests' ? spans.length
         : measure.statistic === 'errorRate' ? errorRate : measure.statistic === 'p50' ? p50Ms : p95Ms,
         unit: measure.statistic === 'requests' ? '{request}' : measure.statistic === 'errorRate' ? '1' : 'ms',
         p50Ms, p95Ms, errorRate, requestCount: spans.length,
         basis: 'sampled_spans', producers: [...producers.values()], window: input.window,
-        completeness: 'partial', reasons: ['sampled_traffic'] };
+        completeness: 'partial', reasons: ['sampled_traffic'] } };
 }
 
 /** Existing saved health lifecycle consumes this finite summary without telemetry-specific notices or state. */

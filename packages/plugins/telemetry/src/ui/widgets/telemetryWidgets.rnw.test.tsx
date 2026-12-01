@@ -216,11 +216,12 @@ describe('App vitals widget', () => {
   });
 
   it("shows the collector's typed refusal as the error block, with Retry", async () => {
-    const { page } = await mount(
+    let unavailable = true;
+    const { page, calls } = await mount(
       renderAppVitals,
       { environment: ENVIRONMENT },
       (localId, input) =>
-        localId === 'capture/endpoints/list'
+        unavailable && localId === 'capture/endpoints/list'
           ? {
               ok: false,
               code: 'collector_unreachable',
@@ -233,7 +234,12 @@ describe('App vitals widget', () => {
         page.getByText('Telemetry is unavailable'),
       ).resolves.toBeDefined();
     });
-    await expect(page.getByText('Retry')).resolves.toBeDefined();
+    unavailable = false;
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Retry' })); });
+    await vi.waitFor(() => {
+      expect(calls.filter(call => call.localId === 'capture/metrics/read')).toHaveLength(1);
+    });
+    expect(calls.filter(call => call.localId === 'deployments.environments.list')).toHaveLength(1);
   });
 });
 

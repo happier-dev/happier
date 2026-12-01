@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabaseRow, type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import { analyzeMetricWindow } from '../analysis/metrics.js';
 import type { NormalizedMetricPoint } from '../otlp/types.js';
 import { createCaptureSqliteFixture } from '../testing/sqlite.js';
@@ -15,6 +16,27 @@ function event(worktree:string,metric:NormalizedMetricPoint):CaptureEvent {
  return { worktree, kind: 'metric', metric };
 }
 describe('metric retained storage contracts',()=> {
+ it('negotiates the host byte envelope once across a multi-page window', async () => {
+  const f = await fixture();
+  try {
+   const points: NormalizedMetricPoint[] = Array.from({ length: 160 }, (_, index) => ({
+    metricType: 'gauge', name: 'queue.depth', unit: '1', dimensions: { queue: 'a'.repeat(360) },
+    timeUnixNano: String((index + 2) * 1e6), value: String(index),
+   }));
+   await f.store.write(points.map(point => event('environment', point)));
+   let refused = 0;
+   const store = createCaptureStore({ ...f.db, async query<T extends DaemonDatabaseRow>(statement: string, params?: readonly DaemonDatabaseValue[]) {
+    const rows = await f.db.query<T>(statement, params);
+    if (Buffer.byteLength(JSON.stringify(rows)) > limits.maximumResultBytes) {
+     refused += 1;
+     throw Object.assign(new Error('Host result envelope exceeded'), { code: 'daemon_database_result_too_large' });
+    }
+    return rows;
+   } }, () => {});
+   expect(await store.metricPoints({ worktree: 'environment', since: 1, until: 161 })).toEqual(points);
+   expect(refused).toBe(2);
+  } finally { f.close(); }
+ });
  it('reads a page of histograms without a bucket query per point',async()=> {
   const f=await fixture();
   try {
@@ -23,10 +45,22 @@ describe('metric retained storage contracts',()=> {
     startTimeUnixNano:'1000000',timeUnixNano:String((index+2)*1e6),count:'2',
     explicitBounds:[0.1],bucketCounts:[String(index%2),String(2-index%2)],
    }));
+   const writeStart=f.statements.length;
    await f.store.write(points.map(point=>event('environment',point)));
+   expect.soft(f.statements.length-writeStart).toBe(2);
    const before=f.statements.length;
    expect(await f.store.metricPoints({worktree:'environment',since:1,until:25})).toEqual(points);
    expect(f.statements.length-before).toBe(2);
+   const replayStart=f.statements.length;
+   await f.store.write(points.map(point=>event('environment',point)));
+   expect(f.statements.length-replayStart).toBe(4);
+   expect(f.publications).toEqual([['environment']]);
+   const first=points[0]!;
+   if (first.metricType !== 'histogram') throw new Error('Expected histogram fixture');
+   const corrected={...first,explicitBounds:[],bucketCounts:['2']};
+   await f.store.write([event('environment',corrected)]);
+   expect(await f.store.metricPoints({worktree:'environment',since:1,until:25})).toEqual([corrected,...points.slice(1)]);
+   expect(f.publications).toEqual([['environment'],['environment']]);
   } finally {f.close();}
  });
  it('can find expired rows through a leading time index on every retained table',async()=> {

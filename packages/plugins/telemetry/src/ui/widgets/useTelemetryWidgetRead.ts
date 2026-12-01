@@ -157,12 +157,28 @@ export function useTelemetryWidgetRead<T>(
   const [state, setState] = React.useState<TelemetryWidgetReadState<T>>({
     kind: 'loading',
   });
-  const [caption, setCaption] = React.useState<string | null>(null);
+  const [caption, setCaption] = React.useState<{
+    serverId: string; environmentId: string; value: string | null;
+  } | null>(null);
   const [attempt, setAttempt] = React.useState(0);
   const readRef = React.useRef(input.read);
   readRef.current = input.read;
   const serverId = input.environment?.serverId ?? null;
   const environmentId = input.environment?.environmentId ?? null;
+  const captionResolved = caption !== null && caption.serverId === serverId && caption.environmentId === environmentId;
+
+  React.useEffect(() => {
+    if (!active || serverId === null || environmentId === null || captionResolved) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void listEnvironments({ serverId, environmentIds: [environmentId] }, { signal }).then((execution) => {
+      if (signal.aborted || execution.status !== 'success') return;
+      setCaption({ serverId, environmentId, value: describeTelemetryEnvironment(execution.result, environmentId) });
+    });
+    return () => controller.abort();
+    // Action execution is stable for the mounted surface; Retry also recovers a failed caption read.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, serverId, environmentId, captionResolved, attempt]);
 
   // What is on screen belongs to one Environment and measure: a different one starts from loading,
   // while a re-read of the same one keeps the last answer until the new one lands.
@@ -174,7 +190,6 @@ export function useTelemetryWidgetRead<T>(
     if (shownSubject.current !== subject) {
       shownSubject.current = subject;
       setState({ kind: 'loading' });
-      setCaption(null);
     }
     const controller = new AbortController();
     const { signal } = controller;
@@ -203,13 +218,6 @@ export function useTelemetryWidgetRead<T>(
           ),
         ),
     };
-    void listEnvironments(
-      { serverId, environmentIds: [environmentId] },
-      { signal },
-    ).then((execution) => {
-      if (signal.aborted || execution.status !== 'success') return;
-      setCaption(describeTelemetryEnvironment(execution.result, environmentId));
-    });
     readRef.current(reader).then(
       (data) => {
         if (!signal.aborted)
@@ -244,7 +252,7 @@ export function useTelemetryWidgetRead<T>(
   const retry = React.useCallback(() => setAttempt((value) => value + 1), []);
   return {
     state: serverId === null ? { kind: 'unbound' } : state,
-    caption,
+    caption: captionResolved ? caption.value : null,
     retry,
   };
 }

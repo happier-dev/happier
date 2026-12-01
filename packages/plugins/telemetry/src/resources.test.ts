@@ -43,9 +43,12 @@ it('follows the issue count and last occurrence across the bounded own and Team 
             ? { rows: [sharedRow('other', 'same-id', 'view')] }
             : { rows: [sharedRow('own', 'same-id', 'owner'), sharedRow('other', 'same-id', 'view')], nextCursor: 'team-next' });
         const dispose = vi.fn();
-        let invalidated: (() => void) | undefined;
-        const watch = vi.fn((_query: unknown, callback: () => void) => {
-            invalidated = callback;
+        let notifyHost: ((environmentId?: string) => void) | undefined;
+        const watch = vi.fn((selection: { prefixes?: readonly (readonly string[])[] }, callback: () => void) => {
+            // The host filters indexed changes and still delivers sharing resets without index metadata.
+            notifyHost = environmentId => {
+                if (!environmentId || !selection.prefixes || selection.prefixes.some(([id]) => id === environmentId)) callback();
+            };
             return { dispose };
         });
         // The SDK Account Collection is the transport and envelope boundary.
@@ -71,10 +74,14 @@ it('follows the issue count and last occurrence across the bounded own and Team 
         expect(own.mock.calls.map(([query]) => query)).toEqual([index, { ...index, cursor: 'own-next' }]);
         expect(shared.mock.calls.map(([request]) => request)).toEqual([{ query: index }, { query: { ...index, cursor: 'team-next' } }]);
         resolvedLastSeenAtMs = 8;
-        invalidated?.();
+        notifyHost?.('another-environment');
+        expect(notify).toHaveBeenCalledTimes(0);
+        notifyHost?.('app');
         expect(notify).toHaveBeenCalledOnce();
         const refreshed = PluginServiceListFieldResourceResultV1Schema.parse(JSON.parse(String(await resource.read(options))));
         expect(refreshed.items[0]?.facts).toMatchObject({ 'open-issues': { value: 2 }, 'last-issue-seen': { value: 8 } });
+        notifyHost?.();
+        expect(notify).toHaveBeenCalledTimes(2);
         await observation.dispose();
         expect(dispose).toHaveBeenCalledOnce();
     } finally { await host.dispose(); }

@@ -209,14 +209,17 @@ export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) 
   const includeLogs = (input.kind === undefined || input.kind === 'log') && input.spanKind === undefined;
   const fields = input.appLlmCalls ? [...summaryFields, 'serviceVersion', 'genAi'] : summaryFields;
   // Look ahead one summary within this read, without projecting its body.
-  const pageLimit = `?${params.length + 1}`;
+  const statementFor = (excludeServices: boolean) => {
+  const pageLimit = `?${params.length + (excludeServices ? 2 : 1)}`;
+  const exclusion = excludeServices
+   ? ' AND NOT EXISTS (SELECT 1 FROM json_each(?) excluded WHERE excluded.value IS captureSummaries.serviceName)' : '';
   const candidates = `WITH candidates AS MATERIALIZED (
- SELECT ${fields.join(',')} FROM captureSummaries WHERE ${predicates.join(' AND ')}
+ SELECT ${fields.join(',')} FROM captureSummaries WHERE ${predicates.join(' AND ')}${exclusion}
  ORDER BY at DESC,id DESC LIMIT (${pageLimit} + 1)
  )`;
   // Only already-redacted retained bodies are projected, scoped by BOTH keys.
   // substr works in Unicode code points, so the prefix cannot split UTF-8.
-  const statement = includeLogs ? `${candidates}, selected AS (
+  return includeLogs ? `${candidates}, selected AS (
  SELECT *, EXISTS (SELECT 1 FROM candidates LIMIT 1 OFFSET ${pageLimit}) AS hasOlder
  FROM candidates ORDER BY at DESC,id DESC LIMIT ${pageLimit}
 ),
@@ -238,6 +241,21 @@ SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
 )
 SELECT ${fields.join(',')}, candidateCount > (SELECT count(*) FROM selected) AS hasOlder
 FROM selected ORDER BY at DESC,id DESC`;
+  };
+  let statement: string;
+  if (input.excludeServiceNames?.size) {
+   const encoded = JSON.stringify([...input.excludeServiceNames]);
+   const scoped = statementFor(true);
+   const boundBytes = params.reduce<number>((bytes, value) => bytes + (typeof value === 'string' ? Buffer.byteLength(value) : 8),
+    16); // page row limit and either the result byte budget or log prefix length
+   if (Buffer.byteLength(scoped) + Buffer.byteLength(encoded) + boundBytes <= limits.maximumInputBytes) {
+    params.push(encoded);
+    statement = scoped;
+   } else {
+    // The analysis also excludes measured producers when the set cannot fit in one host statement.
+    statement = statementFor(false);
+   }
+  } else statement = statementFor(false);
   // A JSON-escaped code point can occupy six bytes. The host measures the actual page, including metadata.
   const prefixLength = includeLogs ? Math.floor(limits.maximumResultBytes / 6) : undefined;
   const page = includeLogs
@@ -663,6 +681,7 @@ export type CaptureExceptionGroupsInput = Readonly<{ worktree: string; limit: nu
  after?: Readonly<{ lastAt: number; fingerprint: string }> }>;
 export type CaptureExceptionOccurrencesInput = Readonly<{ worktree: string; fingerprint: string; limit: number; before?: Readonly<{ at: number; id: string }> }>;
 export type CaptureListInput = Readonly<{worktree: string; databaseMember?: DatabaseWorktreeTargetV1; applicationEvidenceOnly?: boolean; appLlmCalls?: DatabaseCaptureTracesListInputV1['appLlmCalls']; kind?: CaptureSummary['kind']; traceId?: string; spanKind?: number; serviceName?: string; serviceVersion?: string;
+ excludeServiceNames?: ReadonlySet<string | undefined>;
  endpoints?: readonly Readonly<{ method: string; route: string }>[];
  severityNumber?: number; since?: number; until?: number; limit: number; before?: Readonly<{at:number; id:string}>}>;
 export type CaptureEndpointCursor = Readonly<{ serviceName: string; method: string; route: string }>;
