@@ -34,6 +34,8 @@ import type { PendingMessageWithdrawOutcomeV1 } from '@happier-dev/protocol/sess
 import type { PendingMessageRow, PendingMessageRowRaw } from "@/app/session/pending/mapPendingMessageRow";
 import { projectSessionMessageAccountActors } from "@/app/session/messages/projectSessionMessageAccountActors";
 import { db, getActivePrismaRuntime } from "@/storage/db";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { storageSql } from "@/storage/storageSql";
 import { afterTx, inReadSnapshot, inTx, isTransactionConflictExhaustedError, isTransactionAcquisitionUnavailableError, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/prisma";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
@@ -4999,12 +5001,12 @@ export async function reorderPendingMessages(params: {
             await acquireSessionAccountCursorLocksInTx(tx, [sessionId]);
             const queued = await tx.sessionPendingMessage.findMany({
                 where: { sessionId, targetExecutionRunId, status: "queued" },
-                select: { localId: true, deliveryState: true, deliveryBlockedReason: true, position: true },
+                select: { id: true, localId: true, deliveryState: true, deliveryBlockedReason: true, position: true },
                 orderBy: { position: "asc" },
             });
             if (queued.length !== orderedLocalIds.length) return { ok: false, error: "invalid-params" } as const;
             const orderedIndexByLocalId = new Map(orderedLocalIds.map((localId, index) => [localId, index]));
-            const moves: Array<{ localId: string; position: number }> = [];
+            const moves: Array<{ id: string; position: number }> = [];
             for (const [existingIndex, row] of queued.entries()) {
                 const nextIndex = orderedIndexByLocalId.get(row.localId);
                 if (nextIndex === undefined) return { ok: false, error: "invalid-params" } as const;
@@ -5016,17 +5018,24 @@ export async function reorderPendingMessages(params: {
                     return { ok: false, error: "invalid-params" } as const;
                 }
                 const position = queued[nextIndex].position;
-                if (position !== row.position) moves.push({ localId: row.localId, position });
+                if (position !== row.position) moves.push({ id: row.id, position });
             }
 
             if (moves.length === 0) {
                 return { ok: true, didWrite: false, ...(await readCurrentPendingMutationState(tx, sessionId)) } as const;
             }
-            for (const { localId, position } of moves) {
-                await tx.sessionPendingMessage.update({
-                    where: { sessionId_localId: { sessionId, localId } },
-                    data: { position },
-                });
+            const { sql, identifier } = storageSql();
+            const id = identifier("id");
+            const position = identifier("position");
+            const updatedAt = new Date();
+            for (const chunk of portableQueryChunks({ values: moves, bindingsPerValue: 3, fixedBindings: 2 })) {
+                const positions = sql.join(chunk.map(move => sql.sql`WHEN ${move.id} THEN ${move.position}`), " ");
+                await tx.$executeRaw(sql.sql`
+                    UPDATE ${identifier("SessionPendingMessage")}
+                    SET ${position} = CASE ${id} ${positions} ELSE ${position} END,
+                        ${identifier("updatedAt")} = ${updatedAt}
+                    WHERE ${identifier("sessionId")} = ${sessionId} AND ${id} IN (${sql.join(chunk.map(move => move.id))})
+                `);
             }
 
             return { ok: true, didWrite: true, ...(await applyPendingSessionStateChange({ tx, sessionId })) } as const;

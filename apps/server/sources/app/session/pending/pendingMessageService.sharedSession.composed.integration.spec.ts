@@ -5073,6 +5073,57 @@ describe("pendingMessageService (shared sessions)", () => {
         ]);
     });
 
+    it("reorders the changed Pending rows with one write to their positions", async () => {
+        const owner = await createAccount("pending-batch-reorder");
+        const session = await createSession(owner.id);
+        const input = { actorUserId: owner.id, sessionId: session.id };
+        const localIds = ["first", "second", "third", "fourth"];
+        for (const localId of localIds) {
+            expect(await enqueuePendingMessage({ ...input, localId, ciphertext: "queued" })).toMatchObject({ ok: true });
+        }
+        const original = db.$transaction;
+        let positionWrites = 0;
+        db.$transaction = ((...args: Parameters<typeof db.$transaction>) => {
+            const [callback, options] = args;
+            if (typeof callback !== "function") return original.apply(db, args);
+            return original.call(db, tx => callback(new Proxy(tx, {
+                get(target, key) {
+                    if (key === "$executeRaw") {
+                        return (query: { text?: string }, ...values: unknown[]) => {
+                            if (query.text?.includes("SessionPendingMessage")) positionWrites++;
+                            return Reflect.apply(target.$executeRaw, target, [query, ...values]);
+                        };
+                    }
+                    if (key === "sessionPendingMessage") {
+                        return new Proxy(target.sessionPendingMessage, {
+                            get(delegate, method) {
+                                if (method === "update" || method === "updateMany") {
+                                    return (...parameters: unknown[]) => {
+                                        positionWrites++;
+                                        return Reflect.apply(Reflect.get(delegate, method), delegate, parameters);
+                                    };
+                                }
+                                return Reflect.get(delegate, method);
+                            },
+                        });
+                    }
+                    return Reflect.get(target, key);
+                },
+            })), options);
+        }) as typeof db.$transaction;
+        const order = [...localIds].reverse();
+        try {
+            expect(await reorderPendingMessages({ ...input, orderedLocalIds: order })).toMatchObject({ ok: true, didWrite: true });
+            expect(positionWrites).toBe(1);
+            expect(await reorderPendingMessages({ ...input, orderedLocalIds: order })).toMatchObject({ ok: true, didWrite: false });
+            expect(positionWrites).toBe(1);
+            const rows = await db.sessionPendingMessage.findMany({
+                where: { sessionId: session.id }, select: { localId: true }, orderBy: { position: "asc" },
+            });
+            expect(rows.map(row => row.localId)).toEqual(order);
+        } finally { db.$transaction = original; }
+    });
+
     it("rejects reordering across an active external-handoff reservation", async () => {
         const owner = await createAccount("external-handoff-reorder-owner");
         const session = await createSession(owner.id);
