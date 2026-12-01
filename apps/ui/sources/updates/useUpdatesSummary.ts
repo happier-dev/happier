@@ -77,9 +77,26 @@ const UpdatesSummaryContext = React.createContext<UpdatesSummary>(NOTHING_TO_SHO
  * collapsed rail, phone header, Settings row, tray) reads it through `useSharedUpdatesSummary`
  * instead of rebuilding every machine's rows itself (the inbox summary pattern).
  */
-export function UpdatesSummaryProvider(props: Readonly<{ children: React.ReactNode }>) {
+export function UpdatesSummaryProvider(props: Readonly<{ children: React.ReactNode; enabled?: boolean }>) {
+    const enabled = props.enabled !== false;
+    const [summary, setSummary] = React.useState(NOTHING_TO_SHOW);
+    const publish = React.useCallback((next: UpdatesSummary) => {
+        setSummary(previous => isSameUpdatesSummary(previous, next) ? previous : next);
+    }, []);
+
+    // Own the subscriptions separately so a sign-in transition keeps the current route mounted.
+    return React.createElement(UpdatesSummaryContext.Provider, { value: enabled ? summary : NOTHING_TO_SHOW },
+        props.children,
+        enabled ? React.createElement(UpdatesSummaryRuntime, { publish }) : null,
+    );
+}
+
+function UpdatesSummaryRuntime(props: Readonly<{ publish: (summary: UpdatesSummary) => void }>) {
+    const { publish } = props;
     const summary = useUpdatesSummary();
-    return React.createElement(UpdatesSummaryContext.Provider, { value: summary }, props.children);
+    React.useLayoutEffect(() => { publish(summary); }, [publish, summary]);
+    React.useLayoutEffect(() => () => publish(NOTHING_TO_SHOW), [publish]);
+    return null;
 }
 
 export function useSharedUpdatesSummary(): UpdatesSummary {

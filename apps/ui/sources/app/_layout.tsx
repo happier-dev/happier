@@ -1028,6 +1028,7 @@ function RootShellChromeFrame(props: React.PropsWithChildren<Readonly<{
     fullChrome: boolean;
     isTerminalConnectRoute: boolean;
 }>>) {
+    const { isAuthenticated } = useAuth();
     const chromeSafeArea = useChromeSafeAreaInsets();
     const isTablet = useIsTablet();
     const desktopHost = isDesktopHost();
@@ -1044,7 +1045,7 @@ function RootShellChromeFrame(props: React.PropsWithChildren<Readonly<{
     return <DesktopMainContentDragSurface
         enabled={(chromeHost === 'unauth-shell' || chromeHost === 'narrow-desktop-fallback') && Platform.OS === 'web' && desktopHost}
         leftOffsetPx={0} style={{ flex: 1 }}>
-        {props.fullChrome ? <UpdatesSummaryProvider>{shell}</UpdatesSummaryProvider> : shell}
+        {props.fullChrome ? <UpdatesSummaryProvider enabled={isAuthenticated}>{shell}</UpdatesSummaryProvider> : shell}
     </DesktopMainContentDragSurface>;
 }
 
