@@ -773,6 +773,35 @@ describe('Sync Server/Account lifetime reset boundary', () => {
         expect(countReads('/v1/account/encryption/currentness')).toBe(1);
     });
 
+    it('borrows Account currentness for repeated saved Check content reads', async () => {
+        await connection!.dispose();
+        await restoreAccount('account-a', { connectSocket: true });
+        const { credentials, home } = connection!;
+        await vi.waitFor(() => expect(homeSocket?.connected).toBe(true));
+        const binding = sync.getAccountEncryptionObservationBinding(credentials, home.id);
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!binding || !lifetime) throw new Error('Expected the mounted Account witness');
+        const { openConfiguredCheckContentAccess } = await import('@/components/store/inventory/useConfiguredCheckDefinitions');
+        const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
+        const read = () => openConfiguredCheckContentAccess(lifetime, new AbortController().signal);
+        const repeatedRead = async () => {
+            await expect(Promise.all([read(), read()])).resolves.toEqual([{ mode: 'plain' }, { mode: 'plain' }]);
+            await expect(read()).resolves.toEqual({ mode: 'plain' });
+        };
+        const count = () => requests.filter(request => request.method === 'GET'
+            && request.path === '/v1/account/encryption/currentness').length;
+
+        await binding.readWitness();
+        const before = count();
+        await repeatedRead();
+        expect.soft(count() - before).toBe(0);
+
+        invalidateAccountEncryptionModeCache({ serverId: home.id });
+        const invalidated = count();
+        await repeatedRead();
+        expect(count() - invalidated).toBe(1);
+    });
+
     it('returns route-local currentness unavailability without writing private Run detail into the cache', async () => {
         answer(`${runPath()}/${eventRunDetail.id}`, eventRunDetail);
         replies.set('GET /v1/account/encryption/currentness', () => new Response('{}', { status: 503 }));

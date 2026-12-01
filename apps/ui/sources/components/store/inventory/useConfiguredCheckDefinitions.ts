@@ -4,7 +4,6 @@ import { isHealthCheckEventSourceV1 } from '@happier-dev/protocol/deployments/he
 import { readServiceCheckDefinitions, type ServiceCheckDefinitionFacts } from '@/components/projects/deployments/serviceCheckPresentation';
 import { useDeploymentAccountController } from '@/components/projects/deployments/useDeploymentProject';
 import { useDeploymentCollection, useDeploymentDomainPage } from '@/components/projects/deployments/useDeploymentReads';
-import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { resolveAutomationRunDetailAccountMaterial } from '@/sync/domains/automations/automationRunDetailInspection';
 import { retainAutomationDefinitionDetailsDemand } from '@/sync/domains/automations/automationReadDemand';
 import { readPluginEventAutomationPrivateDetail, type PluginEventAutomationStoredContentAccess } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
@@ -41,13 +40,12 @@ export function configuredCheckDefinitionKey(automationId: string, triggerId: st
 export async function openConfiguredCheckContentAccess(lifetime: ServerAccountScopeLifetime,
     signal: AbortSignal): Promise<PluginEventAutomationStoredContentAccess | null> {
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-    const account = await captureLazyActionAccountContext(lifetime.scope.serverId, signal);
+    if (!lifetime.isCurrent()) return null;
+    const account = await captureLazyActionAccountContext(lifetime.scope.serverId, signal, undefined, lifetime.scope);
     try {
-        const currentness = await fetchAccountEncryptionCurrentness(account.credentials, {
-            request: (path, init) => account.request(path, { ...init, signal }, { includeAuth: false }),
-            signal,
-        });
+        const currentness = await account.readBorrowedAccountEncryptionCurrentness(signal);
         account.assertCurrent();
+        if (!lifetime.isCurrent()) return null;
         const material = resolveAutomationRunDetailAccountMaterial({ credentials: account.credentials, accountCurrentness: currentness });
         return material.kind === 'available' ? { mode: currentness.mode, ...(material.material ? { material: material.material } : {}) } : null;
     } finally { account.dispose(); }
