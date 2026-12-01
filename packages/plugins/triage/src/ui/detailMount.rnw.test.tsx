@@ -16,7 +16,7 @@ import { Button, Text, defineUiSurface, usePluginTranslation } from '@happier-de
 import type { PluginUiDataClient, PluginUiAccountCollectionForDefinition } from '@happier-dev/plugin-ui/data';
 import type { PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
 import { useTriageEntryDetail, type TriageEntryDetailInputSourceV1 } from './detail/useTriageEntryDetail.js';
-import { filterMenuItem } from './shell/toolbarMenus.test-support.js';
+import { filterMenuItem, pressToolbarMenuItem, toolbarMenuItem } from './shell/toolbarMenus.test-support.js';
 import { useTriageFixPullRequests } from './detail/useTriageFixPullRequests.js';
 import { useTriageActions } from './actions/useTriageActions.js';
 import { useTriageSavedViews } from './views/useTriageSavedViews.js';
@@ -2639,13 +2639,13 @@ describe('opening a row into the source detail', () => {
         });
         await expect(shell.queryByText('The list could not be read')).resolves.toBeUndefined();
     });
-    it('keeps settled source attention and Retry with the retained results', async () => {
+    it('keeps settled source attention with retained results and reports a refused Retry from Review', async () => {
         let release!: () => void;
         const secondInitialScan = new Promise<void>(resolve => { release = resolve; });
-        const refusedHostReads = new Set(['ui/mounted-v1']);
+        const refusedHostReads = new Set<string>();
         const onNotification = vi.fn();
         const shell = await mountShell({ activeSurface: true, automaticDemandOnly: true, otherSourceEntry: true,
-            firstInstanceFails: true, secondInstance: true, secondInstanceFails: true, secondInitialScan,
+            accountData: true, firstInstanceFails: true, secondInstance: true, secondInstanceFails: true, secondInitialScan,
             refusedHostReads, onNotification });
         try {
             await vi.waitFor(() => expect(document.body.textContent).toContain('Reading your sources'));
@@ -2654,15 +2654,18 @@ describe('opening a row into the source detail', () => {
         } finally {
             await act(async () => { release(); });
         }
-        const attention = () => [...document.querySelectorAll('[role="status"]')]
-            .find(node => node.textContent?.includes('2 sources need attention.'));
-        await vi.waitFor(() => expect(attention()).toBeDefined());
+        const notices = () => [...document.querySelectorAll('[role="status"]')]
+            .filter(node => node.textContent?.includes('sources need attention'));
+        await vi.waitFor(() => expect(notices().map(node => node.textContent)).toEqual(['3 sources need attention']));
         await expect(shell.getByRole('button', { name: 'Another source matching entry' })).resolves.toBeDefined();
-        expect(attention()?.parentElement?.querySelector('[aria-label="Retry"]')).toBeTruthy();
+        expect(notices()[0]?.parentElement?.querySelector('[aria-label="Review"]')).toBeTruthy();
         expect(document.body.textContent).not.toMatch(/could not be (read|reached)|Reading your sources/);
 
-        // A host refusal of the mounted Action must reach the person pressing Retry.
-        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Retry' })); });
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Review' })); });
+        const retry = await shell.findByRole('button', { name: 'Retry Example account' });
+        // A host refusal of the mounted Action must reach the person retrying a connection.
+        refusedHostReads.add('ui/mounted-v1');
+        await act(async () => { await shell.press(retry); });
         await vi.waitFor(() => expect(onNotification).toHaveBeenCalledWith(expect.objectContaining({ severity: 'error' })));
     });
 
@@ -2671,7 +2674,7 @@ describe('opening a row into the source detail', () => {
         const nowMs = Date.now();
         const resetSeconds = Math.ceil(nowMs / 1_000) + 120;
         const shell = await mountShell({ activeSurface: true, automaticDemandOnly: true, otherSourceEntry: true,
-            secondInstance: true, secondInitialScan: delayed.promise, firstScanFailure: async () => {
+            accountData: true, secondInstance: true, secondInitialScan: delayed.promise, firstScanFailure: async () => {
                 const result = await executeSentryScanPage({ nowMs, organizationSlug: 'example-org',
                     configured: { deploymentOrigin: 'https://us.sentry.io', organizationId: '7701' },
                     page: { kind: 'initial', scanLimit: 10 },
@@ -2687,9 +2690,12 @@ describe('opening a row into the source detail', () => {
             } });
         try {
             await expect(shell.findByRole('button', { name: 'Another source matching entry' })).resolves.toBeDefined();
-            await vi.waitFor(() => expect(document.body.textContent).toContain('Example account asked us to wait · next read'));
+            const review = await shell.findByRole('button', { name: 'Review' });
             expect(document.body.textContent).toContain('Reading your sources');
             await expect(shell.queryByRole('button', { name: 'Retry' })).resolves.toBeUndefined();
+            await act(async () => { await shell.press(review); });
+            await vi.waitFor(() => expect(document.body.textContent).toContain('Try again at'));
+            await expect(shell.queryByRole('button', { name: 'Retry Example account' })).resolves.toBeUndefined();
         } finally {
             await act(async () => { delayed.resolve(); });
         }
@@ -2835,9 +2841,9 @@ describe('opening a row into the source detail', () => {
         await act(async () => {
             expect(await invoke()).toEqual({ status: 'applied' });
         });
-        expect(document.querySelector('[role="radio"][aria-label="Board"][aria-checked="true"]')).not.toBeNull();
-        await act(async () => { await shell.press(await shell.getByRole('radio', { name: 'List' })); });
-        expect(document.querySelector('[role="radio"][aria-label="List"][aria-checked="true"]')).not.toBeNull();
+        expect((await toolbarMenuItem(shell, 'View', 'menuitemradio', { name: 'Board' })).state?.checked).toBe(true);
+        await pressToolbarMenuItem(shell, 'View', 'menuitemradio', 'List');
+        expect((await toolbarMenuItem(shell, 'View', 'menuitemradio', { name: 'List' })).state?.checked).toBe(true);
         await act(async () => { await shell.dispose(); });
         await expect(invoke()).resolves.toEqual({ status: 'unavailable' });
     });
