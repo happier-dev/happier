@@ -6,6 +6,7 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { installReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
 import type { DesktopWindowState } from '@/utils/platform/desktopWindowBridge';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import { installNavigationShellCommonModuleMocks } from './navigationShellTestHelpers';
 
@@ -125,13 +126,19 @@ installNavigationShellCommonModuleMocks({
         // The route navigator stands in for the whole route tree; its render count is that tree's.
         const RouteStack = Object.assign(function Stack() {
             hoistedState.routeStackRenders += 1;
-            return null;
+            return <RoutePresentationProbe />;
         }, { Screen: module.Stack.Screen });
         return { ...module, Stack: RouteStack };
     },
     storage: async (importOriginal) => importOriginal<typeof import('@/sync/domains/state/storage')>(),
     appPaneProvider: async () => vi.importActual<typeof import('@/components/appShell/panes/AppPaneProvider')>('@/components/appShell/panes/AppPaneProvider'),
 });
+
+function RoutePresentationProbe() {
+    const presented = useLayoutPresentationActive();
+    const identity = React.useMemo(() => ({}), []);
+    return React.createElement('RoutePresentationProbe', { testID: 'route-presentation', presented, identity });
+}
 
 vi.mock('@/auth/context/AuthContext', () => ({
     useAuth: () => ({ isAuthenticated: true }),
@@ -226,6 +233,7 @@ const { ResizableDockedPane } = await import('@/components/ui/panels/ResizableDo
 const { act } = await import('react-test-renderer');
 const { WorkspaceNavigationProvider } = await import('@/components/appShell/workspace/WorkspaceNavigationContext');
 const { createWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
+const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
 const initialStorageState = storage.getState();
 
 beforeEach(() => {
@@ -263,7 +271,7 @@ describe('SidebarNavigator real sidebar render stability', () => {
         expect(dragSurface?.props.onPointerDownCapture).toBeUndefined();
     });
 
-    it('keeps the route tree when workspace navigation changes without changing whether it hosts the route', async () => {
+    it('keeps the route tree and withdraws its presentation while the workspace hosts the route', async () => {
         const noop = () => {};
         const inactive: import('@/components/appShell/workspace/WorkspaceNavigationContext').WorkspaceNavigationContextValue = {
             active: false, state: createWorkspaceState({ id: 'tab', target: { kind: 'newTab', params: {} }, pinned: false, preview: true }),
@@ -271,18 +279,29 @@ describe('SidebarNavigator real sidebar render stability', () => {
             dispatch: noop, navigationForTab: () => ({ push: noop, replace: noop, back: noop }), registerBackStep: () => noop,
             back: noop, forward: noop,
         };
-        const render = (value: typeof inactive) => <AppPaneProvider><WorkspaceNavigationProvider value={value}>
+        const render = (value: typeof inactive) => <AppPaneProvider><MainAppTabStateProvider><WorkspaceNavigationProvider value={value}>
             <SidebarNavigator />
-        </WorkspaceNavigationProvider></AppPaneProvider>;
+        </WorkspaceNavigationProvider></MainAppTabStateProvider></AppPaneProvider>;
         const screen = await renderScreen(render(inactive));
         const rail = () => screen.findByType(AppShellMaterialFrame)?.props.rail;
+        const presentation = () => screen.findByTestId('route-presentation')?.props;
         const routeTree = rail();
+        const identity = presentation()?.identity;
         expect(routeTree).toBeTruthy();
+        expect(presentation()?.presented).toBe(true);
 
         // A title publication or history step replaces the navigation value, not the route tree.
         await screen.update(render({ ...inactive, canGoBack: true }));
 
         expect(rail()).toBe(routeTree);
+
+        await screen.update(render({ ...inactive, active: true }));
+        expect(presentation()).toMatchObject({ presented: false });
+        expect(presentation()?.identity).toBe(identity);
+
+        await screen.update(render(inactive));
+        expect(presentation()?.presented).toBe(true);
+        expect(presentation()?.identity).toBe(identity);
     });
 
     it('follows a sidebar resize drag without re-rendering the route tree beside it', async () => {

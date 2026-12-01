@@ -44,6 +44,7 @@ import { useWindowFoldMetrics } from '@/utils/platform/useWindowFoldMetrics';
 import { NavigatorSafeAreaBleed, useHorizontalSafeArea } from '@/components/navigation/safeArea/HorizontalSafeArea';
 import { renderAppStackScreen } from '@/components/navigation/appStackScreenLayout';
 import { MobileBottomChromePortal } from '@/components/navigation/mobile/chrome/MobileBottomChromePortal';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 /** The title strip's trailing Voice node (Top bar mode); one element, so the strip's memo holds. */
 const VOICE_TOP_BAR_TRAILING = <VoiceTopBarPresenceMount />;
@@ -243,14 +244,18 @@ const FullSidebarNavigator = React.memo(() => {
 
     // A sidebar resize re-renders this navigator on every pointer move; the route tree and the
     // title strip keep their element identity so React stops here and the pages only reflow.
+    const routeStackPresented = !workspaceActive;
     const routes = React.useMemo(() => <>
-        <View style={[{ flex: 1, minWidth: 0, minHeight: 0 }, workspaceActive && { display: 'none' }]}>
-            <Stack screenOptions={ROUTE_STACK_OPTIONS} screenLayout={renderAppStackScreen} />
+        <View style={[{ flex: 1, minWidth: 0, minHeight: 0 }, !routeStackPresented && { display: 'none' }]}>
+            {/* Expo keeps this stack mounted to own route state while the workspace presents its body. */}
+            <PluginSurfaceFocusEligibilityProvider active={routeStackPresented} currentUiContextActive={routeStackPresented}>
+                <Stack screenOptions={ROUTE_STACK_OPTIONS} screenLayout={renderAppStackScreen} />
+            </PluginSurfaceFocusEligibilityProvider>
         </View>
-        {workspaceActive ? <WorkspaceShell catalog={catalog} /> : null}
+        {routeStackPresented ? null : <WorkspaceShell catalog={catalog} />}
         {/* The phone bar's one host mounts with whatever paints the page (the site rule is the portal's own). */}
         <MobileBottomChromePortal site="shell" />
-    </>, [catalog, workspaceActive]);
+    </>, [catalog, routeStackPresented]);
     const columnToggleAvailable = column.kind !== 'none';
     const titleStrip = React.useMemo(() => (showSidebar || workspaceActive ? (
         <ShellTitleStrip key="title-strip" columnVisible={columnShown}
