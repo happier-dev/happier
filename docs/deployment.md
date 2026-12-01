@@ -5997,7 +5997,8 @@ and restart the Home.
   policies or fall back to the public bucket. Only an explicit `NoSuchBucketPolicy`
   answer counts as "no policy"; a service that cannot report its policy
   (`NotImplemented`, such as OVHcloud) is refused, because ACLs could still grant
-  anonymous reads. Binary Artifact uploads return
+  anonymous reads. The check runs at startup only: making the bucket public
+  later exposes its objects until the next restart, which then refuses it. Binary Artifact uploads return
   HTTP 503 with `private_storage_unavailable` when the private store is unavailable.
   The reason `s3_private_bucket_missing` identifies an unset or blank bucket.
 - Pets imported to local storage keep their private disk paths. Keep the
