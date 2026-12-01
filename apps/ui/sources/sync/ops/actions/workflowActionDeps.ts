@@ -541,13 +541,14 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                         readPluginWorkflows: definitions.readPluginWorkflows,
                         readArtifact: (definitionId, signal) => definitions.get({ definitionId, ...(signal ? { signal } : {}) }),
                     });
-                    return resolved ? [ref, resolved] as const : null;
+                    if (!resolved) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
+                    return resolved;
                 }));
-                const resolvedMap = new Map<string, Awaited<ReturnType<WorkflowTriggerActionsDependencies['resolveWorkflow']>>>();
-                for (const entry of entries) {
-                    if (entry.status === 'fulfilled' && entry.value !== null) {
-                        resolvedMap.set(entry.value[0], entry.value[1]);
-                    }
+                const resolvedMap = new Map<string, PromiseSettledResult<Awaited<ReturnType<WorkflowTriggerActionsDependencies['resolveWorkflow']>>>>();
+                for (let index = 0; index < uniqueRefs.length; index++) {
+                    const ref = uniqueRefs[index]!;
+                    const entry = entries[index];
+                    if (entry) resolvedMap.set(ref, entry);
                 }
                 return resolvedMap;
             } finally {

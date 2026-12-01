@@ -3137,4 +3137,33 @@ describe('UI Workflow Action front door', () => {
             h.account.dispose();
         }
     });
+
+    it('preserves typed failures from batched resolveWorkflows in workflow.trigger.list instead of collapsing to source_unavailable (SEC47-M1)', async () => {
+        const h = await createHarness('plain');
+        try {
+            const definitionId = '00000000-0000-4000-8000-000000000047';
+            const project = { machineId: 'machine-a', directory: '/repo' };
+            const created = await h.execute('workflow.definition.create', { definitionId, definition, metadata: { title: 'Workflow' } }, h.context);
+            expect(created, JSON.stringify(created)).toMatchObject({ ok: true });
+            const added = await h.execute('workflow.trigger.add', { workflow: definitionId, project, trigger: scheduleTrigger }, h.context);
+            expect(added, JSON.stringify(added)).toMatchObject({ ok: true });
+
+            // Simulate a per-ref transient 503 failure from the batched /v1/artifacts/read HTTP boundary.
+            // resolveWorkflows must preserve that typed rejection instead of collapsing it into source_unavailable.
+            const request = runtimeFetch.getMockImplementation()!;
+            runtimeFetch.mockImplementation(async (url, init) => {
+                const target = new URL(String(url));
+                if (target.pathname === '/v1/artifacts/read' && init?.method === 'POST') {
+                    return createArtifactReadBatchHttpResponse(JSON.parse(String(init.body)), artifactId => ({
+                        artifactId, ok: false, status: 503, error: 'service_unavailable', retryable: true,
+                    }));
+                }
+                return request(url, init);
+            });
+            const listed = await h.execute('workflow.trigger.list', { scope: 'account_all' }, h.context);
+            expect(listed).toMatchObject({ ok: false });
+        } finally {
+            h.account.dispose();
+        }
+    });
 });

@@ -171,10 +171,10 @@ export type WorkflowTriggerActionsDependencies = Readonly<{
     savedBy?: WorkflowDefinitionSavedByV1; savedAt?: number;
   }>>;
   /** Optional batched current-definition read; list() prefers this for unique saved workflow refs. */
-  resolveWorkflows?: (refs: readonly string[]) => Promise<ReadonlyMap<string, Readonly<{
+  resolveWorkflows?: (refs: readonly string[]) => Promise<ReadonlyMap<string, PromiseSettledResult<Readonly<{
     definition: WorkflowDefinitionV1; revision?: Readonly<{ headerVersion: number; bodyVersion: number }>;
     savedBy?: WorkflowDefinitionSavedByV1; savedAt?: number;
-  }>>>;
+  }>>>>;
   /** Authorized header projection, in request order. An unavailable revision cannot prove currentness. */
   readWorkflowChildBodyVersions?: (artifactIds: readonly string[], signal?: AbortSignal) => Promise<readonly (number | undefined)[]>;
   /** Authorized Artifact grant transport; visibility policy remains shared with Run admission. */
@@ -1328,6 +1328,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const sessionAdmissions = new Map<string, ReturnType<typeof readSessionAdmission>>();
       const authorizeExactScopes = 'workflow' in input && isWorkflowTriggerAgentCallerV1(caller);
       const workflowCache = new Map<string, ReturnType<WorkflowTriggerActionsDependencies['resolveWorkflow']>>();
+      let batchedWorkflows: ReturnType<NonNullable<WorkflowTriggerActionsDependencies['resolveWorkflows']>> | null = null;
+      let batchedRefs: ReadonlySet<string> | null = null;
       if (!authorizeExactScopes && deps.resolveWorkflows) {
         const uniqueRefs = [...new Set(uniqueRows.flatMap(row => {
           if (!row.workflowDefinitionId) return [];
@@ -1335,20 +1337,24 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           return [row.workflowDefinitionId];
         }))];
         if (uniqueRefs.length > 0) {
-          const batched = deps.resolveWorkflows(uniqueRefs);
-          for (const ref of uniqueRefs) {
-            workflowCache.set(ref, batched.then(resolved => {
-              const value = resolved.get(ref);
-              if (!value) refuse('source_unavailable');
-              return value;
-            }));
-          }
+          batchedRefs = new Set(uniqueRefs);
+          batchedWorkflows = deps.resolveWorkflows(uniqueRefs);
+          // Prevent unhandled rejections if no row reaches resolveWorkflowForList
+          // (e.g. observationOnly, legacy review_required, or opened() failure).
+          batchedWorkflows.catch(() => undefined);
         }
       }
       const resolveWorkflowForList: WorkflowTriggerActionsDependencies['resolveWorkflow'] = (ref) => {
         let pending = workflowCache.get(ref);
         if (!pending) {
-          pending = deps.resolveWorkflow(ref);
+          pending = batchedWorkflows && batchedRefs?.has(ref)
+            ? batchedWorkflows.then(resolved => {
+              const settled = resolved.get(ref);
+              if (!settled) refuse('source_unavailable');
+              if (settled.status === 'rejected') throw settled.reason;
+              return settled.value;
+            })
+            : deps.resolveWorkflow(ref);
           workflowCache.set(ref, pending);
         }
         return pending;

@@ -2470,7 +2470,7 @@ describe('Automation attention through real HTTP and the shared Run store', () =
         }
         // Also verify a raw socket wake without pre-classified automationRunsAffect stays inert for automation-source-status.
         await act(async () => {
-            publishHomeAccountChange(serverId, ['automation-source-status'], { changeKinds: ['automation'] });
+            publishHomeAccountChange(serverId, ['automation-source-status'], { source: 'socket', changeKinds: ['automation'] });
         });
         expect(attentionReads()).toHaveLength(1);
 

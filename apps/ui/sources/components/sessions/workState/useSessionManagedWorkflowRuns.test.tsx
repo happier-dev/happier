@@ -203,12 +203,11 @@ it('discovers a composer Run creation pushed after the committed question initia
     await act(async () => { publishHomeAccountChange(serverId, [`workflow-run:${run.id}`], { changeKinds: ['account'] }); });
     await flushHookEffects({ cycles: 40 });
     expect(hook.getCurrent().runs.map(value => value.id)).toEqual([run.id]);
-    // The list owner checks the pushed identity, then restates the exact
-    // relation when that answer proves its membership changed.
+    // The list owner checks the pushed identity and patches the new member into
+    // the window at row level without re-reading the whole relation.
     expect(readPage.mock.calls.map(([request]) => request.filter)).toEqual([
         { originDiscussionId: origin.discussion.discussionId },
         { originDiscussionId: origin.discussion.discussionId, runIds: [run.id] },
-        { originDiscussionId: origin.discussion.discussionId },
     ]);
     expect(readStorage).not.toHaveBeenCalled();
 });
@@ -402,8 +401,8 @@ describe('useSessionManagedWorkflowRuns', () => {
         const later = createWorkflowRunSummaryFixture({ ...fresh, id: 'after-wake' });
         readPage.mockResolvedValue({ runs: [later], metadataByRunId: {}, nextCursor: undefined });
         await act(async () => publishHomeAccountChange(serverId, ['workflow-run:after-wake']));
-        await waitForTestEvent(hook.subscribe, () => expect(latest?.runs.map(run => run.id)).toEqual([later.id]));
-        expect(latest?.runs.map(run => run.id)).toEqual(['after-wake']);
+        await waitForTestEvent(hook.subscribe, () => expect(latest?.runs.map(run => run.id)).toEqual([fresh.id, later.id]));
+        expect(latest?.runs.map(run => run.id)).toEqual(['fresh', 'after-wake']);
     });
 
     it('loads the first bounded summary page immediately and appends held Runs via loadMore on demand', async () => {

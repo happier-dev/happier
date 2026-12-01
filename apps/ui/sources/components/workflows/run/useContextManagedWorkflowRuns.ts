@@ -137,6 +137,7 @@ export function useContextManagedWorkflowRuns(params: Readonly<{
         accountLifetime: accountScope === null ? null : lifetime,
         enabled: selected && (enabled || retainWhileResolving),
         demanded: selected && enabled,
+        ...(resourceKind === 'discussion' ? { readMode: 'complete' as const } : {}),
     });
     // Capability resolution releases demand without withdrawing already-proven rows.
     // Both selectors read the shared row owner; this hook owns no request or membership.

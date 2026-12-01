@@ -113,7 +113,9 @@ function createInMemoryHost(initialRows: AutomationDefinitionDetail[] = []) {
   const resolveEncryption = vi.fn(async () => e2eeEncryption);
   const resolveReadEncryption = vi.fn(async () => e2eeEncryption);
   const resolveWorkflow = vi.fn(async (_ref: string) => ({ definition }));
-  const resolveWorkflows = vi.fn(async (refs: readonly string[]) => new Map(refs.map(ref => [ref, { definition }] as const)));
+  const resolveWorkflows = vi.fn(async (refs: readonly string[]) => new Map(
+    refs.map(ref => [ref, { status: 'fulfilled' as const, value: { definition } }] as const),
+  ));
   const randomBytes = vi.fn((length: number) => new Uint8Array(length).fill(3));
   const list = vi.fn(async () => ({ automations: [...rows.values()].map(toSummary) as never, nextCursor: null }));
   const listDetails = vi.fn(async (input: Readonly<Record<string, unknown>>) => {
@@ -332,5 +334,59 @@ describe('workflowTriggerAccountHost perf contracts (W2-06)', () => {
     expect(listedFallback.sets).toHaveLength(4);
     expect(listedFallback.sets.every(set => set.health === 'available')).toBe(true);
     expect(spies.resolveWorkflow).toHaveBeenCalledTimes(3);
+  });
+
+  it('SEC47-M1/L2: list() preserves typed per-ref rejections from resolveWorkflows and avoids unhandled rejections', async () => {
+    const { createActionsWithOverrides } = createInMemoryHost();
+    const wfTypedError = '00000000-0000-4000-8000-000000000011';
+    const wfSourceMissing = '00000000-0000-4000-8000-000000000012';
+    const scheduleTrigger = {
+      kind: 'schedule' as const,
+      enabled: true,
+      schedule: { kind: 'interval' as const, everyMs: 60_000, scheduleExpr: null, timezone: null },
+    };
+
+    const seedActions = createActionsWithOverrides({});
+    await seedActions.add({
+      target: { kind: 'workflow', ref: wfTypedError },
+      project: { machineId: 'machine-one', directory: '/workspace-a' },
+      trigger: scheduleTrigger,
+    });
+
+    // 1) A typed error (e.g. content_unavailable) must rethrow unchanged instead of collapsing to source_unavailable.
+    const typedErrorActions = createActionsWithOverrides({
+      resolveWorkflows: async (refs) => new Map(refs.map(ref => [
+        ref,
+        { status: 'rejected' as const, reason: Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' }) },
+      ])),
+    });
+    await expect(typedErrorActions.list({ scope: 'account_all' })).rejects.toMatchObject({ code: 'content_unavailable' });
+
+    // 2) A source_unavailable rejection still projects health: 'source_unavailable'.
+    const missingActions = createActionsWithOverrides({
+      resolveWorkflows: async (refs) => new Map(refs.map(ref => [
+        ref,
+        { status: 'rejected' as const, reason: Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' }) },
+      ])),
+    });
+    const missingListed = await missingActions.list({ scope: 'account_all' });
+    expect(missingListed.sets).toHaveLength(1);
+    expect(missingListed.sets[0]?.health).toBe('source_unavailable');
+
+    // 3) Batch rejection with an unused ref (e.g. missing row filter) does not trigger unhandledRejection.
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const rejectingActions = createActionsWithOverrides({
+        resolveWorkflows: async () => Promise.reject(Object.assign(new Error('transport_down'), { code: 'transport_down' })),
+      });
+      await expect(rejectingActions.list({ scope: 'account_all' })).rejects.toMatchObject({ code: 'transport_down' });
+      await new Promise(resolve => setTimeout(resolve, 10));
+      expect(unhandled).toEqual([]);
+      expect(wfSourceMissing).toBeTruthy();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 });
