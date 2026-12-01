@@ -56,6 +56,8 @@ export async function loadEntryGraph(graph, { signal, repoDir = repo, env = proc
         env: { ...readerEnv, ...sourceEnv, HAPPIER_ENTRY_IMPORT_TRACE: traceImports ? join(home, 'imports.jsonl') : undefined,
           HAPPIER_ENTRY_IMPORT_FAILURE: traceImports ? join(home, 'failure.json') : undefined,
           HAPPIER_STACK_REPO_DIR: repoDir, HAPPIER_HOME_DIR: home, HAPPIER_STACK_CLI_HOME_DIR: home,
+          // A moving-source probe must resolve and load the same checkout's package bytes.
+          HAPPIER_STACK_TOOLING_PACKAGES: 'live',
           HAPPIER_SERVER_LIGHT_DATA_DIR: home, TSX_DISABLE_CACHE: '1',
           ...(graph.tsconfig ? { TSX_TSCONFIG_PATH: join(repoDir, graph.tsconfig) } : {}),
           HAPPIER_CLI_DIST_INTEGRITY_PROBE: '1', HAPPIER_CLI_RUNTIME_DISABLE: '1', HAPPIER_CLI_UPDATE_CHECK: '0' },

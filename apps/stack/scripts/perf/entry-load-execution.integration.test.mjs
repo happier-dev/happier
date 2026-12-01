@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdir, symlink, writeFile } from 'node:fs/promises';
-import { relative } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { copyFile, mkdir, rename, symlink, writeFile } from 'node:fs/promises';
+import { dirname, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { refreshToolingPin } from '../../bin/localToolingPackagePin.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { runNodeCapture } from '../testkit/core/run_node_capture.mjs';
 import { ENTRY_GRAPHS, loadEntryGraph } from './entry-load.mjs';
@@ -36,6 +38,44 @@ test('a symlinked native-child entry imports its requested graph instead of pass
   assert.match(result.stderr, /ENTRYGUARD_CHILD_REACHED/);
   assert.equal(graphResults(result.stdout).length, 0, 'the child must not run the parent graph suite');
   assert.doesNotMatch(result.stderr, /Entry loads incomplete/);
+});
+
+test('a moving-source CLI entry resolves aliases through the worker checkout rather than its tooling pin', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'entry-live-package-' });
+  const repo = new URL('../../../../', import.meta.url);
+  const write = async (path, text) => {
+    await mkdir(dirname(fixture.path(path)), { recursive: true });
+    await writeFile(fixture.path(path), text);
+  };
+  for (const path of ['apps/stack/bin/localToolingPackagePin.mjs', ...[
+    'registerSourceRuntime.mjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs',
+    'cliRuntimeSidecars.mjs', 'packageExportMatch.cjs',
+  ].map(name => `packages/cli-common/${name}`)]) {
+    await mkdir(dirname(fixture.path(path)), { recursive: true });
+    await copyFile(new URL(path, repo), fixture.path(path));
+  }
+  await symlink(fileURLToPath(new URL('node_modules', repo)), fixture.path('node_modules'), 'junction');
+  const manifest = 'apps/cli/package.json';
+  const importer = 'apps/cli/src/probe.ts';
+  const tsconfig = 'apps/cli/tsconfig.runtime.json';
+  const entrypoint = 'apps/stack/scripts/fixture-entry.mjs';
+  await write(manifest, JSON.stringify({ name: 'fixture-cli', type: 'module' }));
+  await write(tsconfig, JSON.stringify({ compilerOptions: { paths: { '@/*': ['./src/*'] } } }));
+  await write(importer, 'import "@/daemon/retired";\n');
+  await write(entrypoint, 'await import("../../cli/src/probe.ts");\n');
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args],
+    { cwd: fixture.root, stdio: 'pipe' });
+  git('init', '-q');
+  git('add', '--', manifest, importer, tsconfig);
+  git('commit', '-qm', 'Pinned worker baseline');
+  await write(importer, 'import "@/daemon/active";\n');
+  await write('apps/cli/src/daemon/active.ts', 'export {};\n');
+  refreshToolingPin({ repoDir: fixture.root });
+  await rename(fixture.path('.git'), fixture.path('controller-only-git'));
+
+  const result = await loadEntryGraph({ id: 'daemon', entry: entrypoint, args: [], cwd: 'apps/cli', tsconfig },
+    { repoDir: fixture.root, env: { ...process.env, NODE_OPTIONS: '', HAPPIER_STACK_TOOLING_PACKAGES: 'pinned' }, signal: t.signal });
+  assert.equal(result.status, 'passed', JSON.stringify(result));
 });
 
 test('an early successful process exit fails explicitly for zero or partial graph results', async t => {
