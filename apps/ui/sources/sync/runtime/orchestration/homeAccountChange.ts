@@ -1,4 +1,4 @@
-import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, changeRowsAlreadyHeld, isAccountCurrentnessEntityIdV1, type ChangeEntry, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
+import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, changeRowsAlreadyHeld, isAccountCurrentnessEntityIdV1, type ChangeEntry, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { isProviderAccountUsageChangeEntityIdV1, readProviderAccountUsageChangeRecordIdV1,
     type ProviderAccountUsageDayChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import type { EphemeralUpdate } from '@happier-dev/protocol/updates';
@@ -608,8 +608,29 @@ export function publishHomeAccountChangeForRouting(
     // a secondary Home have no detailed feed cursor to recover a mixed wake.
     const isUnscopedCatchUpRecovery = details?.source === 'catch-up-pending'
         && entityIds === undefined && rawKinds === undefined;
+    // Bounded mixed ['artifact', 'account'] wakes for targeted deployment
+    // receipt/environment/activity updates retain their exact kinds and
+    // entityIds so each subscriber scopes itself instead of triggering
+    // unrelated coarse refreshes. Any account-wide entityId ('self', 'teams',
+    // 'linked-identities', etc.) or non-artifact kind (e.g. 'session', 'share')
+    // stays coarse so syncEngine and workflowRunListInvalidation recover fully.
+    const isAccountWideEntityId = (id: string): boolean =>
+        isAccountCurrentnessEntityIdV1(id)
+        || id === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1
+        || id === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1
+        || id === 'public-profile'
+        || id === 'connected-services'
+        || id === 'connected-services-source'
+        || id.startsWith('connected-service:')
+        || id.startsWith('connected-service-source:');
+    const mixedKnownAccountWake = !unknownKinds
+        && rawKinds !== undefined && rawKinds.length === 2
+        && rawKinds.includes('account') && rawKinds.includes('artifact')
+        && entityIds !== undefined && entityIds.length > 0
+        && entityIds.some(id => readDeploymentAccountChangeV1({ kind: 'account', entityId: id }) !== null)
+        && !entityIds.some(isAccountWideEntityId);
     const coarse = unknownKinds || (advisory && (rawKinds === undefined
-        || (rawKinds.includes('account') && details?.sessionSystemRecords === undefined && !disclosureOnly && !scopedAccountPlan)));
+        || (rawKinds.includes('account') && details?.sessionSystemRecords === undefined && !disclosureOnly && !scopedAccountPlan && !mixedKnownAccountWake)));
     const changeKinds = coarse ? undefined : rawKinds;
     const admittedIds = coarse || (advisory && entityIds?.length === 0) ? undefined : entityIds;
     // Pair identities once at publication; consumers use these typed routing facts.
@@ -641,9 +662,10 @@ export function publishHomeAccountChangeForRouting(
         ...(admittedIds ? { entityIds: Object.freeze([...new Set(admittedIds)]) } : {}),
         ...(details?.deploymentReceiptCompletions ? { deploymentReceiptCompletions: details.deploymentReceiptCompletions } : {}),
         ...(sessionFollowSourceIds ? { sessionFollowSourceIds: Object.freeze([...sessionFollowSourceIds]) } : {}),
-        ...(admittedIds?.length && changeKinds?.length && changeKinds.every(kind => kind === 'artifact')
+        ...(admittedIds?.length && changeKinds?.includes('artifact')
             ? { changedWorkflowDefinitionIds: Object.freeze([...new Set(admittedIds)]
-                .filter(id => WorkflowDefinitionIdV1Schema.safeParse(id).success)) } : {}),
+                .filter(id => readDeploymentAccountChangeV1({ kind: 'account', entityId: id }) === null
+                    && WorkflowDefinitionIdV1Schema.safeParse(id).success)) } : {}),
         workflowSectionChanges: details?.workflowSectionChanges ?? accountWakePlan?.workflowSectionChanges,
         ...(details?.feedPageConsumed ? { feedPageConsumed: true as const } : {}),
         ...(details?.entityRevisions ? { entityRevisions: Object.freeze({ ...details.entityRevisions }) } : {}),

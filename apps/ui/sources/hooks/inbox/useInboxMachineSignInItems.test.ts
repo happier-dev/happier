@@ -42,6 +42,8 @@ describe('Inbox managed sign-in data', () => {
             })]));
             publishHomeAccountChangeWake(scope.serverId, { t: 'account-change', changeKinds: ['artifact'],
                 entityIds: ['different-domain'] }, 'socket');
+            publishHomeAccountChangeWake(scope.serverId, { t: 'account-change', changeKinds: ['artifact', 'account'],
+                entityIds: ['artifact-1', 'deployment-receipt:env-1:dep-1'] }, 'socket');
             expect(read).toHaveBeenCalledTimes(1);
             occurrences = [{ ...occurrence, state: 'expired' }];
             const wake = publishHomeAccountChangeWake(scope.serverId, { t: 'account-change', changeKinds: ['account'],

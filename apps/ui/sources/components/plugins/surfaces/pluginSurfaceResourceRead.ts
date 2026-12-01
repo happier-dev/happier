@@ -205,10 +205,10 @@ export function createPluginContextualResourceReadClient(input: Readonly<{
     resource: PluginContextualResourceBinding;
     isCurrent?: () => boolean;
 }>): Pick<PluginUiResourceClient, 'readResource' | 'delivery'> {
-    const runtimePages = 'hostResource' in input.resource && input.resource.hostResource.hostRead === 'deployments.logs'
-        && input.resource.hostResource.input.kind === 'runtime';
+    const logPages = 'hostResource' in input.resource && input.resource.hostResource.hostRead === 'deployments.logs'
+        && (input.resource.hostResource.input.kind === 'runtime' || input.resource.hostResource.input.kind === 'build');
     return Object.freeze({
-        ...(runtimePages ? { delivery: 'pages' as const } : {}),
+        ...(logPages ? { delivery: 'pages' as const } : {}),
         async readResource(resource, options) {
             if ('hostResource' in input.resource) {
                 const read = input.resource.read ?? machinePluginUiResourceRead;

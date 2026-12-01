@@ -1154,6 +1154,45 @@ describe('deployment demand read controller', () => {
         } finally { page.release(); controller.retire(); }
     });
 
+    it('skips collection re-fetches on intermediate receipt progress while refreshing immediately on terminal state transitions', async () => {
+        const { environment, receipt, transport } = networkBoundary();
+        let state: 'running' | 'succeeded' = 'running';
+        let revision = receipt.revision;
+        transport.listEnvironments.mockImplementation(async () => ({ ok: true, value: {
+            items: [{ environment, title: 'App', currentDeployment: { ...receipt, state, revision } }],
+            coverage: 'complete', nextCursor: null,
+        } }));
+        transport.readReceipt.mockImplementation(async () => ({ ok: true, value: {
+            deployment: { ...receipt, state, revision },
+            content: null,
+        } }));
+        const controller = createDeploymentReadControllerV1({ scope, transport });
+        const collection = controller.acquireCollection({}, active);
+        const receiptLease = controller.acquireReceipt(environment.id, receipt.id, active);
+        try {
+            await Promise.all([collection.refresh(), receiptLease.refresh()]);
+            transport.listEnvironments.mockClear();
+            transport.readReceipt.mockClear();
+
+            // 5 intermediate progress updates while still running: 0 collection re-fetches!
+            for (let step = 1; step <= 5; step++) {
+                revision += 1;
+                controller.invalidate({ environmentId: environment.id, deploymentId: receipt.id });
+                await receiptLease.refresh();
+            }
+            expect(transport.readReceipt).toHaveBeenCalledTimes(5);
+            expect(transport.listEnvironments).toHaveBeenCalledTimes(0);
+
+            // Terminal state transition running -> succeeded: immediately refreshes collection once!
+            state = 'succeeded';
+            revision += 1;
+            controller.invalidate({ environmentId: environment.id, deploymentId: receipt.id });
+            await receiptLease.refresh();
+            await vi.waitFor(() => expect(collection.getSnapshot().value?.items[0]?.currentDeployment?.state).toBe('succeeded'));
+            expect(transport.listEnvironments).toHaveBeenCalledTimes(1);
+        } finally { collection.release(); receiptLease.release(); controller.retire(); }
+    });
+
     it('coalesces exact owner header demand without refreshing it for unrelated Environments', async () => {
         const { transport } = networkBoundary();
         const environments = ['environment-a', 'environment-b'].map(id => createDeploymentEnvironmentHeaderV1({

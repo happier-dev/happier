@@ -256,7 +256,7 @@ describe('Machine Services exact demand cost', () => {
             phase = 'running';
             await handles[0]!.inspectCurrentOccurrence();
             expect(await next({ ...request, waitMs: DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS }, ingress))
-                .toMatchObject({ ok: true, status: 'event', event: { kind: 'invalidated' } });
+                .toMatchObject({ ok: true, status: 'event', event: { kind: 'pages' } });
             expect.soft(listReads(), 'a changed fact requires no speculative list read or full-list hash').toBe(baseline);
             const snapshot = DaemonPluginUiResourceReadResponseSchema.parse(await read(readRequest, ingress));
             expect(snapshot).toMatchObject({ ok: true });
@@ -277,7 +277,7 @@ describe('Machine Services exact demand cost', () => {
             }] } } };
             await runtime.reconcile();
             expect(await next({ ...request, waitMs: DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS }, ingress))
-                .toMatchObject({ ok: true, status: 'event', event: { kind: 'invalidated' } });
+                .toMatchObject({ ok: true, status: 'event', event: { kind: 'pages' } });
             expect(listReads(), 'a later intent change remains a producer fact, not a speculative read').toBe(baseline + 2);
             const changedIntent = DaemonPluginUiResourceReadResponseSchema.parse(await read(readRequest, ingress));
             expect(changedIntent).toMatchObject({ ok: true });
@@ -782,5 +782,203 @@ describe('Machine Services exact demand cost', () => {
             contentReady = true;
             expect(await detail()).toMatchObject({ kind: 'service', service: { name: 'Renamed worker' } });
         } finally { await runtime.dispose(); await fixture.dispose(); }
+    });
+
+    it('pushes updated machines.services.list snapshots via observation.emit with pages delivery instead of digest-only invalidations', async () => {
+        const fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
+        const target = { serverId: 'home', machineId: 'machine' };
+        const adapter = { pluginId: 'example.native', localId: 'service' };
+        const watch: MachineServiceWatchV1 = {
+            v: 1, watchId: 'web', name: 'Web', adapter, nativeResourceId: 'web', lifecyclePurpose: 'deployment',
+        };
+        let phase: 'stopped' | 'running' = 'stopped';
+        const metadata: MachineMetadataFieldReadV1 = { status: 'ready', metadataVersion: 1,
+            metadata: { serviceWatchesV1: { v: 1, watches: [watch] } } };
+        const runtime = createMachineServicesRuntime({ target, readMetadata: () => metadata,
+            captureMetadataPort: () => ({ read: async () => metadata,
+                compareAndSwap: async () => ({ status: 'unavailable' as const }) }) });
+        const handle = await fixture.registry.projectManagedServices.superviseMachine({
+            ...target, watch, isCurrent: () => true, releaseObservation: async () => {},
+            lifecycle: {
+                async inspect() { return { phase, readiness: 'not_reported', endpoint: null }; },
+                async stop() { return { status: 'stopped' }; },
+            },
+        });
+        const demand = new AbortController();
+        const invalidated: string[] = [];
+        const emitted: Array<{ value: unknown; delivery?: string }> = [];
+        let held: { dispose(): void | Promise<void> } | undefined;
+        try {
+            await handle.inspectCurrentOccurrence();
+            const initial = await runtime.execute({
+                actionId: 'machines.services.list',
+                input: target,
+                context: {
+                    surface: 'cli',
+                    authority: 'present_user',
+                    machineServicesListResource: {
+                        observation: {
+                            signal: demand.signal,
+                            invalidate(digest) { invalidated.push(digest); },
+                            emit(value: unknown, delivery?: 'pages') { emitted.push({ value, delivery }); },
+                            retire() { demand.abort(); },
+                            accept(subscription) { held = subscription; },
+                        },
+                    },
+                },
+            });
+            expect(initial).toMatchObject({ kind: 'snapshot', services: [expect.objectContaining({ serviceId: 'web', state: 'stopped' })] });
+            phase = 'running';
+            await handle.inspectCurrentOccurrence();
+            await vi.waitFor(() => expect(emitted).toHaveLength(1));
+            expect(emitted[0]).toMatchObject({
+                delivery: 'pages',
+                value: { kind: 'snapshot', services: [expect.objectContaining({ serviceId: 'web', state: 'running' })] },
+            });
+            expect(invalidated).toHaveLength(0);
+        } finally {
+            demand.abort();
+            await held?.dispose();
+            await runtime.dispose();
+            await fixture.dispose();
+        }
+    });
+
+    it('emits zero bogus unknown snapshots when runtime.dispose() or watch dispose() runs while a push is triggered or in flight', async () => {
+        const fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
+        const target = { serverId: 'home', machineId: 'machine' };
+        const adapter = { pluginId: 'example.native', localId: 'service' };
+        const watch: MachineServiceWatchV1 = {
+            v: 1, watchId: 'web', name: 'Web', adapter, nativeResourceId: 'web', lifecyclePurpose: 'deployment',
+        };
+        const metadata: MachineMetadataFieldReadV1 = { status: 'ready', metadataVersion: 1,
+            metadata: { serviceWatchesV1: { v: 1, watches: [watch] } } };
+        const runtime = createMachineServicesRuntime({ target, readMetadata: () => metadata,
+            captureMetadataPort: () => ({ read: async () => metadata,
+                compareAndSwap: async () => ({ status: 'unavailable' as const }) }) });
+        const handle = await fixture.registry.projectManagedServices.superviseMachine({
+            ...target, watch, isCurrent: () => true, releaseObservation: async () => {},
+            lifecycle: {
+                async inspect() { return { phase: 'running', readiness: 'not_reported', endpoint: null }; },
+                async stop() { return { status: 'stopped' }; },
+            },
+        });
+        const demand = new AbortController();
+        const emitted: unknown[] = [];
+        const invalidated: string[] = [];
+        let held: { dispose(): void | Promise<void> } | undefined;
+        try {
+            await handle.inspectCurrentOccurrence();
+            const initial = await runtime.execute({
+                actionId: 'machines.services.list',
+                input: target,
+                context: {
+                    surface: 'cli',
+                    authority: 'present_user',
+                    machineServicesListResource: {
+                        observation: {
+                            signal: demand.signal,
+                            invalidate(digest) { invalidated.push(digest); },
+                            emit(value: unknown) { emitted.push(value); },
+                            retire() { demand.abort(); },
+                            accept(subscription) { held = subscription; },
+                        },
+                    },
+                },
+            });
+            expect(initial).toMatchObject({ kind: 'snapshot', services: [expect.objectContaining({ serviceId: 'web', state: 'running' })] });
+            // runtime.dispose() retires the supervised handle without aborting the caller's demand signal;
+            // drainPush must exit cleanly without emitting a bogus state:'unknown' snapshot.
+            await runtime.dispose();
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(emitted).toEqual([]);
+            expect(invalidated).toEqual([]);
+            await held?.dispose();
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(emitted).toEqual([]);
+            expect(invalidated).toEqual([]);
+        } finally {
+            demand.abort();
+            await held?.dispose();
+            await runtime.dispose();
+            await fixture.dispose();
+        }
+    });
+
+    it.each(['requester', 'original'] as const)('stops forwarding pages pushes in daemonHostResourceRead when %s.isCurrent() is revoked', async revokedActor => {
+        const { createDaemonHostResourceRead } = await import('@/rpc/handlers/daemonHostResourceRead');
+        const { requesterActionContext } = await import('@/daemon/sessionEncryption/requesterAccountActionContext');
+        const { retainVerifiedExternalActionRequester } = await import('@/daemon/agentIsolation/verifiedExternalActionRequester');
+        let requesterCurrent = true;
+        let originalCurrent = true;
+        let capturedObservation: NonNullable<ActionExecutorContext['machineServicesListResource']>['observation'];
+        const reference = {
+            hostRead: 'machines.services.list' as const,
+            input: { serverId: 'home', machineId: 'machine' },
+        };
+        const hostRead = createDaemonHostResourceRead({
+            readAccountId: () => 'account',
+            resolveActionExecutor: async () => ({
+                execute: async (_actionId, _input, context) => {
+                    capturedObservation = context?.machineServicesListResource?.observation;
+                    capturedObservation?.accept({ dispose() {} });
+                    return { ok: true as const, result: { kind: 'snapshot' as const, services: [] } };
+                },
+            }),
+        });
+        const projection = {
+            [requesterActionContext]: {
+                isCurrent: async () => requesterCurrent,
+                retain: () => async () => {},
+                savedSecretOperationContext: undefined,
+            },
+        };
+        const baseAuthorization = {
+            v: 1 as const,
+            token: 'token',
+            binding: {
+                serverIdentityId: 'home',
+                accountId: 'account',
+                authentication: { kind: 'account' as const, tokenEpoch: 0 },
+                actionId: 'machines.services.list',
+                requestId: 'req-1',
+                target: { kind: 'machine' as const, machineId: 'machine' },
+                machineId: 'machine',
+                installationId: 'installation',
+                custodianAccountId: 'account',
+                accountEncryptionMode: 'plain' as const,
+                requestEnvelopeDigest: 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
+            },
+            requesterAccountProjection: projection,
+        } as unknown as NonNullable<RpcHandlerContext['callerInputAuthorization']>;
+        const authorization = retainVerifiedExternalActionRequester({
+            authorization: baseAuthorization,
+            isCurrent: async () => originalCurrent,
+        });
+        const controller = new AbortController();
+        const forwarded: Array<{ digest: string; pages: unknown }> = [];
+        let ended = 0;
+        const watch = await hostRead.observeAdmitted(
+            reference,
+            'machine',
+            { signal: controller.signal, callerInputAuthorization: authorization } as RpcHandlerContext,
+            controller.signal,
+            (digest, pages) => { forwarded.push({ digest, pages }); },
+            () => { ended++; },
+        );
+        try {
+            expect(capturedObservation?.emit).toBeDefined();
+            await capturedObservation!.emit!({ kind: 'snapshot', services: [] }, 'pages');
+            expect(forwarded).toHaveLength(1);
+            expect(ended).toBe(0);
+            if (revokedActor === 'requester') requesterCurrent = false;
+            else originalCurrent = false;
+            await capturedObservation!.emit!({ kind: 'snapshot', services: [] }, 'pages');
+            expect(forwarded).toHaveLength(1);
+            expect(ended).toBe(1);
+        } finally {
+            controller.abort();
+            await watch.dispose();
+        }
     });
 });

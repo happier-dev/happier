@@ -414,3 +414,20 @@ it('binds selected Resource reads to the mounted surface without replacing host 
         expect(defaultReads).toBe(0);
     } finally { adapter.dispose(); store.dispose(); }
 });
+
+it.each(['runtime', 'build'] as const)('uses pages delivery for deployments.logs (%s) contextual reads', (kind) => {
+    const client = createPluginContextualResourceReadClient({
+        resource: {
+            machineId: 'machine-1',
+            serverId: 'server-1',
+            hostResource: {
+                hostRead: 'deployments.logs',
+                sourceRevision: 'rev-1',
+                input: kind === 'build'
+                    ? { serverId: 'server-1', machineId: 'machine-1', installationId: 'inst-1', environmentId: 'env-1', deploymentId: 'dep-1', targetLinkId: 'target-1', kind: 'build', ref: 'build', tail: true }
+                    : { serverId: 'server-1', machineId: 'machine-1', installationId: 'inst-1', environmentId: 'env-1', deploymentId: 'dep-1', targetLinkId: 'target-1', kind: 'runtime' },
+            },
+        },
+    });
+    expect(client.delivery).toBe('pages');
+});

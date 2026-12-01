@@ -3,8 +3,8 @@ import { isPluginError, type Disposable } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { ManagedServiceNativeLogResultV1Schema } from '@happier-dev/protocol/local/services/nativeLogsV1';
-import { MachineServicesListResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
+import { ManagedServiceNativeLogResultV1Schema, type ManagedServiceNativeLogResultV1 } from '@happier-dev/protocol/local/services/nativeLogsV1';
+import { MachineServicesListResultV1Schema, type MachineServicesListResultV1 } from '@happier-dev/protocol/actions/specs/machine/services';
 import { DeploymentActionOutputSchemasV1, DeploymentHealthCurrentResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { resolvePluginUiHostReadActionIdV1 } from '@happier-dev/protocol/plugins/ui/subscriptions';
@@ -19,8 +19,11 @@ import { isManagedControllerCodecRootV1 } from '@happier-dev/protocol/sessions/c
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 
 type LogsReference = Extract<PluginUiHostReadReferenceV1, { hostRead: 'machines.services.logs' | 'machines.services.list' | 'deployments.logs' | 'deployments.health.edge' | 'database.connection' | 'telemetry.capture' | 'database.insightSource' }>;
-type ReadObservation = NonNullable<NonNullable<ActionExecutorContext['machineServiceLogsResource']>['observation']>
-    & Readonly<{ invalidate(digest: string): void }>;
+type ReadObservation = Omit<NonNullable<NonNullable<ActionExecutorContext['machineServiceLogsResource']>['observation']>, 'emit'>
+    & Readonly<{
+        invalidate(digest: string): void;
+        emit(result: ManagedServiceNativeLogResultV1 | MachineServicesListResultV1, delivery?: 'pages'): void | Promise<void>;
+    }>;
 
 /** Keep an Action's typed refusal inside its original invocation, including its carried native review. */
 export function readDaemonHostResourceActionFailure(error: unknown): ActionExecuteFailure | null {
@@ -105,7 +108,8 @@ export function createDaemonHostResourceRead(input: Readonly<{
         const actionId = resolvePluginUiHostReadActionIdV1(reference?.hostRead ?? 'machines.services.logs');
         const request = reference.input;
         getActionSpec(actionId).inputSchema.parse(request);
-        if (request.machineId !== machineId) throw new PluginError({ code: 'machine_target_mismatch' });
+        // A compact platform log input names no Machine; an explicit selector must be the answering one.
+        if (request.machineId !== undefined && request.machineId !== machineId) throw new PluginError({ code: 'machine_target_mismatch' });
         const resolver = input.resolveActionExecutor;
         const retained = context?.callerInputAuthorization?.requesterAccountExecutor;
         if (!retained && !resolver) throw new PluginError({ code: 'service_admission_unavailable' });
@@ -176,7 +180,16 @@ export function createDaemonHostResourceRead(input: Readonly<{
             };
             const retire = (error?: import('@happier-dev/protocol/plugins/errors').PluginErrorContract) => error ? unavailable(error) : end();
             let subscription: Disposable | undefined;
-            const release = readRequesterAccountActionContext(context?.callerInputAuthorization)?.retain();
+            const authorization = context?.callerInputAuthorization;
+            const requester = readRequesterAccountActionContext(authorization);
+            const original = readRetainedVerifiedExternalActionRequester(authorization);
+            const isAdmittedCurrent = async (): Promise<boolean> => {
+                if (signal.aborted || context?.signal.aborted) return false;
+                if (original && !await original.isCurrent()) return false;
+                if (requester && !await requester.isCurrent()) return false;
+                return true;
+            };
+            const release = requester?.retain();
             const cancelled = () => retire();
             context?.signal.addEventListener('abort', cancelled, { once: true });
             try {
@@ -192,7 +205,11 @@ export function createDaemonHostResourceRead(input: Readonly<{
                         // The retained admission remains local; pushed Machine
                         // access loss closes this watch through its owner.
                         try {
-
+                            if (!await isAdmittedCurrent()) {
+                                if (!signal.aborted) retire();
+                                return;
+                            }
+                            if (signal.aborted) return;
                             const bytes = Buffer.from(JSON.stringify(value), 'utf8');
                             const digest: `sha256:${string}` = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
                             await emit(digest, delivery === 'pages'

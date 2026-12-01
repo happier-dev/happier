@@ -6,7 +6,7 @@ import { ActionExecuteFailureSchema, projectActionFailureCauseV1, type ActionExe
 import { logger } from '@/ui/logger';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { createHash, randomUUID } from 'node:crypto';
-import { MACHINE_SERVICE_ACTION_INPUT_SCHEMAS, MACHINE_SERVICE_ACTION_OUTPUT_SCHEMAS, MachineServiceDiscoveryCandidateV1Schema, MachineServiceAccountingV1Schema, type MachineServiceRowV1, type MachineServiceActionOutput, type MachineServiceDiscoveryCandidateV1, type MachineServicesDiscoveryResultV1, type MachineServiceAccountingV1, type MachineServicesListInputV1 } from '@happier-dev/protocol/actions/specs/machine/services';
+import { MACHINE_SERVICE_ACTION_INPUT_SCHEMAS, MACHINE_SERVICE_ACTION_OUTPUT_SCHEMAS, MachineServiceDiscoveryCandidateV1Schema, MachineServiceAccountingV1Schema, type MachineServiceRowV1, type MachineServiceActionOutput, type MachineServiceDiscoveryCandidateV1, type MachineServicesDiscoveryResultV1, type MachineServiceAccountingV1, type MachineServicesListInputV1, type MachineServicesListResultV1 } from '@happier-dev/protocol/actions/specs/machine/services';
 import { MachineServiceWatchV1Schema, MachineServiceWatchesFieldV1, getMachineServiceWatchesV1, readMachineServiceWatchesV1, mutateMachineServiceWatchesV1, machineServiceNativeIdentityKeyV1, type MachineServiceWatchV1, type MachineServiceWatchesV1 } from '@happier-dev/protocol/machines/machineServiceWatchesV1';
 import type { MachineMetadataFieldPortV1, MachineMetadataFieldReadV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -382,6 +382,7 @@ export function createMachineServicesRuntime(input: Readonly<{
                 let environmentObservationUnavailable: ActionExecuteFailure | undefined;
                 const matchesPreflight = createMachineServicePreflightMatcher(preflight);
                 const observation = request.actionId === 'machines.services.list' ? request.context.machineServicesListResource?.observation : undefined;
+                let activatePush: (() => void) | undefined;
                 if (observation) {
                     const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
                     if (!lease || observation.signal.aborted) { await lease?.release();
@@ -389,7 +390,51 @@ export function createMachineServicesRuntime(input: Readonly<{
                     try {
                         const owner = lease.registry.projectManagedServices;
                         const homeServerIdentityId = await resolveServerProfileHomeIdentityId(target.serverId);
-                        const invalidate = (digest: string) => { if (!observation.signal.aborted) observation.invalidate(digest); };
+                        let released = false;
+                        let pushActive = false;
+                        let pushDirty = false;
+                        let pushing = false;
+                        let lastFallbackDigest = '';
+                        const isClosed = () => disposed || lifetime.signal.aborted || released || observation.signal.aborted;
+                        const pushSignal = AbortSignal.any([observation.signal, lifetime.signal]);
+                        const drainPush = async () => {
+                            if (!pushActive || pushing || isClosed() || !observation.emit) return;
+                            pushing = true;
+                            try {
+                                while (pushDirty && !isClosed()) {
+                                    pushDirty = false;
+                                    if (isClosed()) return;
+                                    const next = await projectServices({ ...request, signal: pushSignal }, serviceId, selection);
+                                    if (isClosed()) return;
+                                    projection = next;
+                                    const snapshot: MachineServicesListResultV1 = {
+                                        kind: 'snapshot',
+                                        services: next.rows,
+                                        ...(preflight ? { coverage: 'managed_services' as const } : {}),
+                                    };
+                                    await observation.emit(snapshot, 'pages');
+                                }
+                            } catch {
+                                if (!isClosed() && lastFallbackDigest) observation.invalidate(lastFallbackDigest);
+                            } finally {
+                                pushing = false;
+                            }
+                        };
+                        const invalidate = (digest: string) => {
+                            if (isClosed()) return;
+                            if (!observation.emit) {
+                                observation.invalidate(digest);
+                                return;
+                            }
+                            lastFallbackDigest = digest;
+                            pushDirty = true;
+                            if (pushActive) void drainPush();
+                        };
+                        activatePush = () => {
+                            if (isClosed()) return;
+                            pushActive = true;
+                            if (pushDirty) void drainPush();
+                        };
                         const selectedIntentRevision = (intent: Intent | null) => revision(preflight
                             ? (intent?.watches.watches ?? []).filter(watch => matchesPreflight(rows.unknown(watch, target.machineId)))
                             : intent?.watches ?? []);
@@ -426,7 +471,6 @@ export function createMachineServicesRuntime(input: Readonly<{
                             }
                         });
                         if (!environmentId) intentListeners.add(intentChanged);
-                        let released = false;
                         let accessSubscription: { dispose(): Promise<void> } | undefined;
                         const dispose = async () => {
                             if (released) return;
@@ -475,6 +519,7 @@ export function createMachineServicesRuntime(input: Readonly<{
                     } finally { await lease.release(); }
                 }
                 projection ??= await projectServices(request, serviceId, selection);
+                activatePush?.();
                 if (request.actionId === 'machines.services.list') result = { kind: 'snapshot', services: projection.rows,
                     ...(preflight ? { coverage: 'managed_services' as const } : {}) };
                 else {

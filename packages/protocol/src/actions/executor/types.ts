@@ -758,6 +758,7 @@ export type ActionExecutorContext = Readonly<{
       signal: AbortSignal;
       emit(result: import('../../local/services/nativeLogsV1.js').ManagedServiceNativeLogResultV1,
         delivery?: 'pages'): void | Promise<void>;
+      invalidate?(digest: string): void;
       retire(error?: import('../../plugins/errors.js').PluginErrorContract): void;
       accept(subscription: Readonly<{ dispose(): void | Promise<void> }>): void;
     }>;
@@ -768,6 +769,7 @@ export type ActionExecutorContext = Readonly<{
     observation?: Readonly<{
       signal: AbortSignal;
       invalidate(digest: string): void;
+      emit?(result: import('../specs/machine/services.js').MachineServicesListResultV1, delivery?: 'pages'): void | Promise<void>;
       retire(): void;
       accept(subscription: Readonly<{ dispose(): void | Promise<void> }>): void;
     }>;

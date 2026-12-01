@@ -59,7 +59,8 @@ export function createMachineServiceResourceEntry(input: MachineBinding) {
         if (selected?.store !== store) selected = { store, entry: store.getEntry(reference) };
         return selected.entry;
     };
-    const readAfterWatch = capture && readAllRetainedWorkbenchQueriesTarget(reference) !== null;
+    const readAfterWatch = (capture && readAllRetainedWorkbenchQueriesTarget(reference) !== null)
+        || reference.hostRead === 'machines.services.list';
     // Construction happens during render. Only committed mounts and subscriptions
     // retain an Account store or register its retirement.
     const retain = () => {

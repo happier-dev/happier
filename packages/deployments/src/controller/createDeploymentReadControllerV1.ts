@@ -276,7 +276,20 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         }
         entry.projection.publish({ status: 'ready', value, failure: null });
         syncHealthObservation(entry);
-        if (entry.resource.kind === 'receipt') refreshMemberVersions(entry.resource.environmentId!);
+        if (entry.resource.kind === 'receipt') {
+            const detail = value as DeploymentReceiptReadDetailV1;
+            refreshMemberVersions(entry.resource.environmentId!);
+            for (const candidate of entries.values()) {
+                if (candidate.resource.kind !== 'collection') continue;
+                const page = candidate.projection.getSnapshot().value as DeploymentEnvironmentReadCollectionV1 | null;
+                const row = page?.items.find(item => item.environment.id === detail.deployment.environmentId);
+                if (row?.currentDeployment?.id === detail.deployment.id
+                    && row.currentDeployment.state !== detail.deployment.state) {
+                    candidate.dirty = true;
+                    void revalidate(candidate);
+                }
+            }
+        }
     }
     function refresh(entry: Entry, supersede = false): Promise<void> {
         if (!active(entry)) return Promise.resolve();
@@ -612,19 +625,33 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                 scope.projectSourceId === undefined || hint.projectSourceId === undefined
                     || hint.projectSourceId === scope.projectSourceId);
             if (hints.length === 0) return;
+            const isTrackedActiveReceipt = (
+                hint: { environmentId: string; deploymentId?: string },
+                page: DeploymentEnvironmentReadCollectionV1 | null,
+            ): boolean => {
+                if (hint.deploymentId === undefined || page === null) return false;
+                const row = page.items.find(item => item.environment.id === hint.environmentId);
+                if (!row || row.currentDeployment?.id !== hint.deploymentId) return false;
+                const receiptEntry = entries.get(JSON.stringify(['receipt', hint.environmentId, hint.deploymentId]));
+                return receiptEntry !== undefined && active(receiptEntry);
+            };
             for (const entry of entries.values()) {
                 const resource = entry.resource;
                 const collection = resource.kind === 'collection'
                     ? entry.projection.getSnapshot().value as DeploymentEnvironmentReadCollectionV1 | null : null;
                 // Receipt stages also feed the collection's latest-attempt row.
-                // Only pages containing that Environment need the header refresh.
+                // Only pages containing that Environment need the header refresh,
+                // and an active receipt lease already observes intermediate
+                // progress and triggers collection refresh on state transitions.
                 const affected = hints.some(hint => resource.kind === 'activity' ? hint.activityChanged === true
                     : hint.activityChanged === true ? false : resource.kind === 'domainPage' || resource.kind === 'dataServicePage'
                         ? hint.deploymentId === undefined && (resource.environmentId === undefined || resource.environmentId === hint.environmentId)
                         : resource.kind === 'collection'
                     ? resource.environmentIds !== undefined
                         ? hint.deploymentId === undefined && resource.environmentIds.has(hint.environmentId)
-                        : hint.deploymentId === undefined || collection === null || collection.items.some(row => row.environment.id === hint.environmentId)
+                        : hint.deploymentId === undefined || collection === null
+                            || (!isTrackedActiveReceipt(hint, collection)
+                                && collection.items.some(row => row.environment.id === hint.environmentId))
                     : resource.environmentId === hint.environmentId && (hint.deploymentId === undefined
                         ? resource.kind === 'environment' || resource.kind === 'domains'
                         : resource.kind === 'history' || (resource.kind === 'receipt' && resource.deploymentId === hint.deploymentId)));

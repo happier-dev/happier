@@ -175,4 +175,143 @@ describe('native Machine logs Resource demand', () => {
         await reopened.unmount();
         expect(retirementCallbacks.size).toBe(0);
     });
+
+    it('defers the initial machines.services.list read until live watch open and applies pushed pages without extra reads', async () => {
+        const { createMachineServiceResourceEntry } = await import('./useMachineServiceResource');
+        const transport = await import('@/sync/api/externalActionAccountTransport');
+        const accountLifetime: ServerAccountScopeLifetime = {
+            scope: { serverId, accountId: 'account' },
+            isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }),
+        };
+        const reference: Extract<PluginUiHostReadReferenceV1, { hostRead: 'machines.services.list' }> = {
+            hostRead: 'machines.services.list',
+            input: { serverId, machineId: 'machine' },
+        };
+        let resolveOpen!: () => void;
+        const openGate = new Promise<void>(resolve => { resolveOpen = resolve; });
+        const methods: string[] = [];
+        const snapshot1 = Buffer.from(JSON.stringify({ kind: 'snapshot', services: [] }));
+        const digest1 = `sha256:${createHash('sha256').update(snapshot1).digest('hex')}`;
+        const snapshot2 = Buffer.from(JSON.stringify({ kind: 'snapshot', services: [{ serviceId: 'web', name: 'Web', state: 'running', readiness: 'not_reported', endpoint: null }] }));
+        const digest2 = `sha256:${createHash('sha256').update(snapshot2).digest('hex')}`;
+        let pushPages: ((bytes: Buffer, digest: `sha256:${string}`) => void) | undefined;
+        const original = vi.spyOn(transport, 'executeOriginalAccountMachineAction').mockImplementation(async request => {
+            const continuation = request.resourceContinuation;
+            if (!continuation) throw new Error('Expected resource continuation');
+            methods.push(continuation.method);
+            if (continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ) {
+                return { ok: true, result: { ok: true, resource: reference, contentType: 'application/json',
+                    bytesBase64: snapshot1.toString('base64'), digest: digest1 } };
+            }
+            if (continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN) {
+                const subscriptionId = continuation.params.subscriptionId;
+                await openGate;
+                const opened = { ok: true as const, subscriptionId, digest: digest1 };
+                request.onHostResourceFrame?.(opened);
+                pushPages = (bytes, digest) => request.onHostResourceFrame?.({
+                    ok: true, status: 'event',
+                    event: { version: 1, kind: 'pages', subscriptionId, pages: [{ contentType: 'application/json', bytesBase64: bytes.toString('base64'), digest }] },
+                });
+                const signal = request.signal!;
+                if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+                return { ok: true, result: opened };
+            }
+            return { ok: true, result: { ok: true, closed: true } };
+        });
+        const { entry } = createMachineServiceResourceEntry({ accountLifetime, reference });
+        const unsubscribe = entry.subscribe(() => {}, true);
+        try {
+            await vi.waitFor(() => expect(methods).toContain(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN));
+            // While watch open is still in flight, no parallel eager read should have fired.
+            expect(methods).not.toContain(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ);
+            resolveOpen();
+            await vi.waitFor(() => expect(methods.filter(m => m === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)).toHaveLength(1));
+            await vi.waitFor(() => expect(pushPages).toBeDefined());
+            pushPages!(snapshot2, digest2);
+            await vi.waitFor(() => expect(entry.getSnapshot().digest).toBe(digest2));
+            expect(methods.filter(m => m === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)).toHaveLength(1);
+        } finally {
+            unsubscribe();
+            original.mockRestore();
+        }
+    });
+
+    it('applies pushed build-log pages watch events incrementally without duplicating prior text or triggering extra reads', async () => {
+        const transport = await import('@/sync/api/externalActionAccountTransport');
+        const reference: Extract<PluginUiHostReadReferenceV1, { hostRead: 'deployments.logs' }> = {
+            hostRead: 'deployments.logs',
+            input: {
+                serverId, machineId: 'machine', installationId: 'installation',
+                environmentId: 'environment', deploymentId: 'deployment', targetLinkId: 'target',
+                kind: 'build', ref: 'build', tail: true,
+            },
+            sourceRevision: 'build-rev-1',
+        };
+        const accountLifetime: ServerAccountScopeLifetime = {
+            scope: { serverId, accountId: 'account' },
+            isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }),
+        };
+        const encode = (pageValue: ManagedServiceNativeLogResultV1) => {
+            const bytes = Buffer.from(JSON.stringify(pageValue));
+            return {
+                contentType: 'application/json',
+                bytesBase64: bytes.toString('base64'),
+                digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}` as `sha256:${string}`,
+            };
+        };
+        const initialPage: ManagedServiceNativeLogResultV1 = {
+            kind: 'page',
+            page: { sourceRevision: 'build-rev-1', text: 'line1\n', nextCursor: { sourceRevision: 'build-rev-1', token: '6' }, truncated: false },
+        };
+        const methods: string[] = [];
+        let deliverPage: ((page: ManagedServiceNativeLogResultV1) => void) | undefined;
+        const original = vi.spyOn(transport, 'executeOriginalAccountMachineAction').mockImplementation(async request => {
+            const continuation = request.resourceContinuation;
+            if (!continuation) throw new Error('Expected resource continuation');
+            methods.push(continuation.method);
+            if (continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ) {
+                return { ok: true, result: { ok: true, resource: reference, ...encode(initialPage) } };
+            }
+            if (continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN) {
+                const subscriptionId = continuation.params.subscriptionId;
+                const opened = { ok: true as const, subscriptionId, digest: encode(initialPage).digest };
+                request.onHostResourceFrame?.(opened);
+                deliverPage = nextPage => request.onHostResourceFrame?.({
+                    ok: true, status: 'event',
+                    event: { version: 1, kind: 'pages', subscriptionId, pages: [encode(nextPage)] },
+                });
+                const signal = request.signal!;
+                if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+                return { ok: true, result: opened };
+            }
+            return { ok: true, result: { ok: true, closed: true } };
+        });
+        const hook = await renderHook(() => useMachineServiceLogsResource({
+            reference, accountLifetime, active: true, follow: true,
+        }));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().value).toEqual(initialPage));
+            await vi.waitFor(() => expect(deliverPage).toBeDefined());
+            const delta1: ManagedServiceNativeLogResultV1 = {
+                kind: 'page',
+                page: { rowId: 'build-rev-1:6:12', sourceRevision: 'build-rev-1', text: 'line2\n', nextCursor: { sourceRevision: 'build-rev-1', token: '12' }, truncated: false },
+            };
+            await act(async () => { deliverPage!(delta1); });
+            await vi.waitFor(() => expect(hook.getCurrent().value).toMatchObject({ kind: 'page', page: { text: 'line1\nline2\n' } }));
+            // Replay of the same rowId must deduplicate without duplicating text.
+            await act(async () => { deliverPage!(delta1); });
+            const delta2: ManagedServiceNativeLogResultV1 = {
+                kind: 'page',
+                page: { rowId: 'build-rev-1:12:18', sourceRevision: 'build-rev-1', text: 'line3\n', nextCursor: { sourceRevision: 'build-rev-1', token: '18' }, truncated: false },
+            };
+            await act(async () => { deliverPage!(delta2); });
+            await vi.waitFor(() => expect(hook.getCurrent().value).toMatchObject({ kind: 'page', page: { text: 'line1\nline2\nline3\n' } }));
+            expect(methods.filter(m => m === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)).toHaveLength(1);
+        } finally {
+            await hook.unmount();
+            original.mockRestore();
+        }
+    });
 });

@@ -269,3 +269,53 @@ it.each(['socket', 'catch-up-pending'] as const)('keeps compact record accountin
     expect(publishHomeAccountChangeWake('compact-home', { ...wake, changeKinds: ['account', 'session'],
         entityIds: [...wake.entityIds, 'session-one'] }, source).usageAccountingAffects).not.toBe(false);
 });
+
+it('preserves changeKinds and entityIds only on bounded mixed artifact+account deployment receipt wakes without coarsening', () => {
+    const receiptEntityId = 'deployment-receipt:env-1:dep-1';
+    const event = publishHomeAccountChangeWake('deploy-home', {
+        t: 'account-change',
+        changeKinds: ['artifact', 'account'],
+        entityIds: ['artifact-1', receiptEntityId],
+    }, 'socket');
+    expect(event.changeKinds).toEqual(['artifact', 'account']);
+    expect(event.entityIds).toEqual(['artifact-1', receiptEntityId]);
+
+    // Unbounded / empty mixed wakes must still coarsen conservatively.
+    const emptyMixed = publishHomeAccountChangeWake('deploy-home', {
+        t: 'account-change',
+        changeKinds: ['artifact', 'account'],
+        entityIds: [],
+    }, 'socket');
+    expect(emptyMixed.changeKinds).toBeUndefined();
+    expect(emptyMixed.entityIds).toBeUndefined();
+
+    // Mixed session+account wakes with account-wide rows ('self' / 'teams') must stay coarse so syncEngine calls invalidateAll().
+    for (const accountRow of ['self', 'teams'] as const) {
+        const sessionMixed = publishHomeAccountChangeWake('deploy-home', {
+            t: 'account-change',
+            changeKinds: ['session', 'account'],
+            entityIds: ['session-1', accountRow],
+        }, 'socket');
+        expect(sessionMixed.changeKinds).toBeUndefined();
+        expect(sessionMixed.entityIds).toBeUndefined();
+    }
+
+    // Mixed artifact+account wakes with account-wide rows ('self' / 'teams') must stay coarse so workflowRunListInvalidation still invalidates.
+    for (const accountRow of ['self', 'teams'] as const) {
+        const artifactAccountWide = publishHomeAccountChangeWake('deploy-home', {
+            t: 'account-change',
+            changeKinds: ['artifact', 'account'],
+            entityIds: ['artifact-1', accountRow],
+        }, 'socket');
+        expect(artifactAccountWide.changeKinds).toBeUndefined();
+        expect(artifactAccountWide.entityIds).toBeUndefined();
+
+        const artifactDeploymentPlusAccountWide = publishHomeAccountChangeWake('deploy-home', {
+            t: 'account-change',
+            changeKinds: ['artifact', 'account'],
+            entityIds: ['artifact-1', receiptEntityId, accountRow],
+        }, 'socket');
+        expect(artifactDeploymentPlusAccountWide.changeKinds).toBeUndefined();
+        expect(artifactDeploymentPlusAccountWide.entityIds).toBeUndefined();
+    }
+});
