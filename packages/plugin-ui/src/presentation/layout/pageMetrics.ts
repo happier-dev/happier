@@ -47,6 +47,9 @@ export function resolveHappierRowTitleMetaPlacement(input: Readonly<{
   return titleNeeds + HAPPIER_ROW_TITLE_META_GAP_PX + input.metaNaturalWidthPx <= input.rowContentWidthPx ? 'inline' : 'beneath';
 }
 
+const SHEET_INSET_PX = 16;
+const HEADING_OPTICAL_INSET_PX = 4;
+
 /**
  * Geometry of the configuration-page anatomy, for Happier core and plugin pages.
  *
@@ -74,7 +77,8 @@ export const HAPPIER_PAGE_METRICS = Object.freeze({
   /** Shared plugin card anatomy: the internal rhythm used by cards, rows, headers and action groups. */
   cardContentGapPx: 8,
   cardSectionGapPx: 10,
-  cardRadiusPx: 12,
+  /** A card's corner: the `xl` step of the one radius base, as a sheet's. */
+  cardRadiusPx: HAPPIER_RADIUS_V1.xl,
   rowContentGapPx: 8,
   rowCompactGapPx: 6,
   rowInsetPx: 10,
@@ -87,8 +91,8 @@ export const HAPPIER_PAGE_METRICS = Object.freeze({
   pagePaddingBottomPx: 80,
   /**
    * The band a column opens with on a desktop: the session header and a side pane's header, read
-   * through `calculateHeaderHeight`. Unified-work lab `.uw-phd` and app-surfaces `.am-pin` (56); the
-   * app-surfaces main header `.am-head` (52) is a page title strip, not this band.
+   * through `calculateHeaderHeight` (unified-work lab `.uw-phd`, app-surfaces `.am-pin`). Every title in
+   * the shell centres on the middle of this band (`resolveHappierTitleRowInsetPx`).
    */
   paneHeaderHeightPx: 56,
   /** An iPhone's band (app-surfaces `.phone .am-phn`), the native navigation bar's height. */
@@ -102,7 +106,7 @@ export const HAPPIER_PAGE_METRICS = Object.freeze({
    * From the column's edge to a sheet's edge. On every platform Happier's
    * grouped list container padding plus its card margin sum to this.
    */
-  sheetInsetPx: 16,
+  sheetInsetPx: SHEET_INSET_PX,
   /**
    * A page beside a collection's list keeps this much between the list's edge and its column, so a page wider
    * than its pane (a `wide` home or account page in a settings detail at 1440) does not hug the list. Store lab
@@ -111,9 +115,13 @@ export const HAPPIER_PAGE_METRICS = Object.freeze({
    */
   detailSideInsetPx: 24,
   /** Added to the sheet inset so a heading sits just inside the sheet edge, not flush with it. */
-  headingOpticalInsetPx: 2,
-  /** From the column's edge to the page title, its purpose line and every section title. */
-  pageTextInsetPx: 18,
+  headingOpticalInsetPx: HEADING_OPTICAL_INSET_PX,
+  /**
+   * From the column's edge to the page title, its purpose line and every section title: the sheet inset plus the
+   * heading's optical inset. It is also a navigation column's text edge (`HAPPIER_COLLECTION_LIST_METRICS.contentInset`),
+   * so the sidebar and the page beside it start their text the same distance from their edges (owner, 2026-12-01).
+   */
+  pageTextInsetPx: SHEET_INSET_PX + HEADING_OPTICAL_INSET_PX,
   pageHeaderPaddingTopPx: 32,
   /** The header's top padding when navigation chrome (a native header) already shows the title. */
   pageHeaderUnderChromePaddingTopPx: 12,

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { HappierPressable, HappierThemeSurfaceScope } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, HappierThemeSurfaceScope, resolveHappierCollectionTreeChildIndentPx } from '@happier-dev/plugin-ui/presentation';
 import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -21,9 +21,6 @@ import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { appShellColumnPlaneColor } from '@/components/navigation/shell/appRail/appShellColumnSurface';
-
-/** The indent of each disclosed level. */
-const RAIL_INDENT_STEP_PX = 12;
 
 const stylesheet = StyleSheet.create(() => ({
     // The settings navigation lies on its host's plane (the app shell's column, or the settings
@@ -147,7 +144,9 @@ export const SettingsSidebar = React.memo(function SettingsSidebar() {
 
         const hasChildren = options?.expandable ?? childCount > 0;
         const expanded = byHand.get(node.id) ?? activePath.has(node.id);
-        const indentPx = RAIL_INDENT_STEP_PX * Math.max(0, level);
+        // A disclosed page's children indent one tree step, so each child's glyph stands under its parent's title;
+        // a section's rows keep their section's level (owner, 2026-12-01: sections do not indent, folders do).
+        const indentPx = resolveHappierCollectionTreeChildIndentPx() * Math.max(0, level);
         // On a search-only child's page, the page it opens from stays the selected row.
         const selected = resolved.activePageId === node.id
             || (node.children?.some((child) => child.searchOnly && child.id === resolved.activePageId) ?? false);

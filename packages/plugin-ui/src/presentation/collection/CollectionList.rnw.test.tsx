@@ -7,6 +7,7 @@ import { HappierUiPlatformProvider } from '../../environment/context.js';
 import { createHappierCollectionDraftTitleStore } from './collectionModel.js';
 import { readHitAreaReach } from '../interaction/hitArea.testSupport.js';
 import {
+  HAPPIER_COLLECTION_LIST_METRICS,
   HappierCollectionList,
   HappierCollectionListGroupLabel,
   useHappierCollectionDraftRowTitle,
@@ -115,9 +116,11 @@ describe('HappierCollectionList (list presentation)', () => {
       />
     );
     const column = mountThroughReactNativeWeb(tools());
-    expect(leftMargin(column.container.querySelector('[data-testid="search"]'))).toBe('10px');
+    // In a column the tools keep the rows' gutter.
+    const gutter = `${HAPPIER_COLLECTION_LIST_METRICS.toolsInset}px`;
+    expect(leftMargin(column.container.querySelector('[data-testid="search"]'))).toBe(gutter);
     const columnFilters = column.container.querySelector('[data-testid="switch"]')?.parentElement ?? null;
-    expect(leftMargin(columnFilters)).toBe('10px');
+    expect(leftMargin(columnFilters)).toBe(gutter);
     column.unmount();
     const page = mountThroughReactNativeWeb(tools(16));
     expect(leftMargin(page.container.querySelector('[data-testid="switch"]')?.parentElement ?? null)).toBe('16px');

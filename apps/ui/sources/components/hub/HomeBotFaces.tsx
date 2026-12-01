@@ -58,10 +58,17 @@ export type HomeBotFacesPresentation = 'home' | 'column' | 'phoneList';
 
 type FacesMetrics = Readonly<{ facePx: number; cellPx: number; nameLines: 1 | 2 }>;
 
-// Column: 24 px faces in 50 px cells. The phone list keeps 30 in 62 (`botsRailPhone`).
+// Column: 24 px faces in cells on the rows' gutter, as wide as puts the first face's edge on the column's text edge,
+// with the rows' glyphs and labels under it (owner, 2026-12-01: one set of sidebar lines). The phone list keeps 30 in
+// 62 (`botsRailPhone`).
+const COLUMN_FACE_PX = 24;
 const FACES_METRICS: Readonly<Record<HomeBotFacesPresentation, FacesMetrics>> = {
   home: { facePx: 44, cellPx: 60, nameLines: 1 },
-  column: { facePx: 24, cellPx: 50, nameLines: 2 },
+  column: {
+    facePx: COLUMN_FACE_PX,
+    cellPx: COLUMN_FACE_PX + 2 * (HAPPIER_COLLECTION_LIST_METRICS.contentInset - HAPPIER_COLLECTION_LIST_METRICS.rowInset),
+    nameLines: 2,
+  },
   phoneList: { facePx: 30, cellPx: 62, nameLines: 2 },
 };
 

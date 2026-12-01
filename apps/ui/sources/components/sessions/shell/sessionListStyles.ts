@@ -6,7 +6,7 @@ import {
 } from '@/components/ui/lists/itemGroupSpacing';
 import { Typography } from '@/constants/Typography';
 import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
-import { SESSION_LIST_COLUMN_METRICS } from './sessionListColumnMetrics';
+import { SESSION_LIST_COLUMN_METRICS, SESSION_LIST_HEADER_CONTROL } from './sessionListColumnMetrics';
 export { SESSION_LIST_COLUMN_METRICS } from './sessionListColumnMetrics';
 
 /**
@@ -21,13 +21,16 @@ const SESSION_LIST_TEXT_INSET_PX = HAPPIER_COLLECTION_LIST_METRICS.contentInset;
 /** The column's sheet edge: session rows, the Drafts sheet and the Browse row start here (the shared gutter). */
 export const SESSION_LIST_SHEET_INSET_PX = HAPPIER_COLLECTION_LIST_METRICS.rowInset;
 /**
- * The title row's trailing inset: the icon buttons' squares end just inside the sheet edge, so their
- * glyphs sit on the rows' trailing text edge (lab: glyph right edge on `R = W - 22`).
+ * The title row's trailing inset: the last icon button's glyph ends on the rows' trailing text edge (lab: glyph
+ * right edge on `R = W - contentInset`), as a column header's does.
  */
-const SESSION_LIST_HEADER_PADDING_RIGHT_PX = SESSION_LIST_SHEET_INSET_PX + 4;
+// Read when the sheet is built: the column metrics module imports back into this one, so its values are not yet
+// defined while this module evaluates.
+const sessionListHeaderPaddingRightPx = () => SESSION_LIST_TEXT_INSET_PX
+    - (SESSION_LIST_HEADER_CONTROL.sizePx - SESSION_LIST_HEADER_CONTROL.glyphPx) / 2;
 /** The search field stands on the list's tools edge (a phone's box edge): outset from the header's insets back to it. */
 const SESSION_LIST_FIELD_OUTSET_LEFT_PX = HAPPIER_COLLECTION_LIST_METRICS.toolsInset - SESSION_LIST_TEXT_INSET_PX;
-const SESSION_LIST_FIELD_OUTSET_RIGHT_PX = HAPPIER_COLLECTION_LIST_METRICS.toolsInset - SESSION_LIST_HEADER_PADDING_RIGHT_PX;
+const sessionListFieldOutsetRightPx = () => HAPPIER_COLLECTION_LIST_METRICS.toolsInset - sessionListHeaderPaddingRightPx();
 
 /**
  * The list paints no plane of its own: it lies transparent over its host, which owns one background
@@ -141,7 +144,7 @@ export const sessionListStyles = StyleSheet.create((theme) => ({
     },
     searchChrome: {
         paddingLeft: SESSION_LIST_TEXT_INSET_PX,
-        paddingRight: SESSION_LIST_HEADER_PADDING_RIGHT_PX,
+        paddingRight: sessionListHeaderPaddingRightPx(),
         // The title row sits on the shell's one title row, as every column's does.
         paddingTop: HAPPIER_COLLECTION_LIST_METRICS.headerPaddingTop,
     },
@@ -159,7 +162,7 @@ export const sessionListStyles = StyleSheet.create((theme) => ({
     searchChromeField: {
         marginTop: SESSION_LIST_COLUMN_METRICS.fieldGapPx,
         marginLeft: SESSION_LIST_FIELD_OUTSET_LEFT_PX,
-        marginRight: SESSION_LIST_FIELD_OUTSET_RIGHT_PX,
+        marginRight: sessionListFieldOutsetRightPx(),
         flexGrow: 1,
         flexShrink: 1,
     },

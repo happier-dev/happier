@@ -166,7 +166,7 @@ export const ColumnDestinationRows = React.memo(function ColumnDestinationRows(p
                     titleLines={1}
                     icon={<Icon name={row.icon} color={theme.colors.text.secondary} />}
                     rightElement={row.rightElement}
-                    density="tight"
+                    density="compact"
                     showChevron={false}
                     showDivider={false}
                     style={rowHeightStyle}
@@ -194,7 +194,7 @@ export const ColumnDestinationRows = React.memo(function ColumnDestinationRows(p
                         rightElement={destination.kind === 'plugin' && destination.badge ? (
                             <CompactAppDestinationBadge destination={destination} />
                         ) : undefined}
-                        density="tight"
+                        density="compact"
                         showChevron={false}
                         showDivider={false}
                         // `style` lands last on the row CONTAINER, so it beats the density minimum and

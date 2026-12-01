@@ -4,7 +4,7 @@ import { Platform, View, type ViewStyle } from 'react-native';
 
 import { happierPageRowDividerWidth, useHappierPageSection } from '../layout/PageSection.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
-import { HAPPIER_SHELL_RAIL_STEP_PX, resolveHappierTitleRowInsetPx } from '../layout/shellTitleRow.js';
+import { HAPPIER_SHELL_RAIL_STEP_PX, HAPPIER_SHELL_TITLE_ROW_GLYPH_PX, resolveHappierTitleRowInsetPx } from '../layout/shellTitleRow.js';
 import { HAPPIER_MENU_ROW_METRICS } from '../interaction/Menu.js';
 import { HappierPressable } from '../interaction/Pressable.js';
 import { useHappierPrecisePointer } from '../interaction/precisePointer.js';
@@ -189,6 +189,8 @@ const COLUMN_TITLE_ROW_HEIGHT_PX = 36;
 /** A navigation row's floor and a group label's row (see `rowMinHeight`, `groupLabelHeight`). */
 const COLUMN_ROW_MIN_HEIGHT_PX = 32;
 const COLUMN_GROUP_LABEL_HEIGHT_PX = 28;
+/** A column row's fill gutter (see `rowInset`). */
+const COLUMN_ROW_INSET_PX = 8;
 /**
  * The column's one gap rhythm: the rail's step, centre to centre (owner 2026-11-16, r2 item 3). The title row to the
  * first row, a row to the next group's label, and the title row to a group label directly under it are each one
@@ -224,22 +226,23 @@ export function resolveHappierColumnBandSlotStyle(followingGapPx = 0): Readonly<
 export const HAPPIER_COLLECTION_LIST_METRICS = Object.freeze({
   /**
    * The gutter: a row's sheet or pressable (its hover fill and selected chip) sits this far in from the list's
-   * edges. With `contentInset` it is the approved column frame (lab `.z-S1`: sheet 10, text 22). On the phone
-   * (the iOS column of the type scale) the list shares the page's text edge instead (phone-system lab: 8 / 18).
+   * edges, with the row's own padding (12, lab `.z-S1`) between it and `contentInset`: fill 8, text 20 on every
+   * platform (owner, 2026-12-01: one text edge).
    */
-  rowInset: PHONE_COLUMN ? 8 : 10,
+  rowInset: COLUMN_ROW_INSET_PX,
   /**
    * The list's tools (its search field and filters), from its outer edge. In a column they keep the rows' gutter;
    * on the phone a field is a box and stands on the page's box edge, with every sheet and card (phone-system lab:
-   * boxes 16, text 18), not on the rows' hover gutter.
+   * boxes 16, text 20), not on the rows' hover gutter.
    */
-  toolsInset: PHONE_COLUMN ? HAPPIER_PAGE_METRICS.sheetInsetPx : 10,
+  toolsInset: PHONE_COLUMN ? HAPPIER_PAGE_METRICS.sheetInsetPx : COLUMN_ROW_INSET_PX,
   /**
    * The list's text edge, from its outer edge: the title, every group label and each row's leading
-   * glyph start here, so a row's own horizontal padding is `contentInset - rowInset`. On the phone it is the
-   * page's `pageTextInsetPx`, so the list, its banners and a Settings page title share one left edge.
+   * glyph start here, so a row's own horizontal padding is `contentInset - rowInset`. It is the page's
+   * `pageTextInsetPx` on every platform, so a column, its banners and the page beside it start their text the
+   * same distance from their edges (owner, 2026-12-01: one text edge).
    */
-  contentInset: PHONE_COLUMN ? HAPPIER_PAGE_METRICS.pageTextInsetPx : 22,
+  contentInset: HAPPIER_PAGE_METRICS.pageTextInsetPx,
   /** A row: the `md` step of the one radius base. */
   rowRadius: HAPPIER_RADIUS_V1.md,
   /**
@@ -252,10 +255,10 @@ export const HAPPIER_COLLECTION_LIST_METRICS = Object.freeze({
   /**
    * A described row in a column (a Settings rail, a phone's collection page): the navigation row with its
    * description under the title, on the same glyph column, so every row of the column shares one icon axis
-   * and one title edge. Its natural height (6 + title 18 + description 16 + 6, lab `sfcols:*`) is also the
-   * floor of a title-only peer, so a described column keeps one row pitch (owner, 2026-10-30).
+   * and one title edge. Its height (title 18 + description 16, 7 above and below, on the 4 px grid; lab `sfcols:*`
+   * drew 46) is also the floor of a title-only peer, so a described column keeps one row pitch (owner, 2026-10-30).
    */
-  describedRowMinHeight: 46,
+  describedRowMinHeight: 48,
   /**
    * Described catalog records on a page (Store, Add, Installed, a page directory). In a column the same
    * row keeps its content (mark, name, one description line) on the column's geometry instead
@@ -592,8 +595,10 @@ const headerStyle: ViewStyle = {
   minHeight: M.titleRowHeight,
   marginTop: M.headerPaddingTop,
   paddingLeft: M.contentInset,
-  // The header action's squares end on the gutter, so their glyphs sit on the rows' trailing edge.
-  paddingRight: M.rowInset,
+  // The last header control's glyph ends on the rows' trailing text edge, as the first title-strip control's glyph
+  // starts on the leading one: ink on the text lines, boxes (a search field, a segmented band) on the gutter
+  // (owner, 2026-12-01: one set of sidebar lines). Header controls are small icon buttons around the title row's glyph.
+  paddingRight: M.contentInset - (HAPPIER_PAGE_METRICS.smallControlHeightPx - HAPPIER_SHELL_TITLE_ROW_GLYPH_PX) / 2,
   marginBottom: M.headerGap,
 };
 // Several actions (a filter and a "+") sit together at the row's end; the header's space-between would spread them.
@@ -669,12 +674,13 @@ const groupLabelMenuStyle: ViewStyle = {
 };
 const groupLabelLeadStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1, minWidth: 0 };
 /**
- * A group label's mark (a project's folder) and its gap to the label's text. On the phone the mark takes the
- * rows' glyph column, so the label's text starts on the session rows' title edge (lab `.gl`: 18 / 50) instead of
- * 42 (PHONE-GEOMETRY-1110). The lead's own `gap` is the first part of that gap.
+ * A group label's mark (a project's folder) and its gap to the label's text: the rows' glyph column on every
+ * platform, so the label's text starts on the rows' title edge (PHONE-GEOMETRY-1110 on the phone; owner, 2026-12-01
+ * on the desktop) and a folder's children, one tree step in, stand their glyphs under its name. The lead's own `gap`
+ * is the first part of that gap.
  */
-const GROUP_LABEL_MARK_PX = PHONE_COLUMN ? M.rowGlyphBox : 16;
-const GROUP_LABEL_MARK_GAP_PX = PHONE_COLUMN ? M.rowGlyphGap : 8;
+const GROUP_LABEL_MARK_PX = M.rowGlyphBox;
+const GROUP_LABEL_MARK_GAP_PX = M.rowGlyphGap;
 const groupLabelMarkStyle: ViewStyle = {
   width: GROUP_LABEL_MARK_PX,
   height: 16,

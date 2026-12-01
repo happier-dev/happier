@@ -335,7 +335,9 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
   concentric. A radius chosen per surface is a defect.
 - **Spacing runs on one rhythm.** Card insets, header heights, row heights and gaps are steps of the
   same grid. Dense desktop rows are compact; a row's hit area is the whole row, and its drawn height follows
-  the design, not a touch-target number.
+  the design, not a touch-target number. Row heights sit on the 4 px grid (owner, 2026-12-01): a one-line
+  column row is 32 and each detail line adds 20 (52, 72), the same pitch for Sessions, Runs and every work
+  row; a described column row is 48; a catalog row 60. Cards take the radius scale's card step, as sheets do.
 - **Shell grid.** On the desktop, every column's title (a sidebar, a list column) and the page title sit
   on one title row: the centre of the pane band, level with the rail's first icon. A column title's
   top margin equals its left margin. A column title's capitals start on the line of the rail's first
@@ -819,7 +821,15 @@ live in the page-presentation owners in code.
     the rest go under the sentence or into its "…" menu.
   - **Tree indent from one token.** A nested row indents by its tree owner's step and nothing local:
     disclosure trees (files, folders) by `resolveHappierTreeRowIndentPx`; column trees (collection
-    columns, the Sessions list's reporting rows) by `resolveHappierCollectionTreeChildIndentPx`.
+    columns, the Settings column's disclosed pages, the Sessions list's reporting rows) by
+    `resolveHappierCollectionTreeChildIndentPx`. A section label (Sessions, Library, Shared with you,
+    Built-in) does not indent its rows; a folder (a Project group, a subfolder) indents its children one
+    step, so each child's glyph stands under the folder's name (owner, 2026-12-01).
+  - **One set of column lines.** Every element in a column stands on the same vertical lines: the text
+    edge (title, group labels, each row's glyph box, a bot face's edge, the title strip's first glyph),
+    the row text edge one glyph column in (row titles, a group label's name after its mark), the gutter
+    (row fills, search fields, segmented bands) and the trailing text edge (a row's end mark, the header's
+    last control glyph). Owners: `HAPPIER_COLLECTION_LIST_METRICS` and the column header styles.
 - **A phone has one way around.** The tab bar holds the four tabs and More, and it does not move between
   tabs. Every tab opens on one head: the Home line, Activity and the avatar, with the page's large title
   under them on the page edge. A destination More opens keeps the tab bar and, while it is open, shows as a tab
@@ -832,7 +842,10 @@ live in the page-presentation owners in code.
   something blocks use, and it carries the next action. A dashed border means "add something here".
 - **Every page shares one set of measures.** The content column, the title block, the space between
   sections and the sheet insets have one owner, so the page title, its purpose line, section titles
-  and sheets line up on the same edge on every page, inside Settings and out.
+  and sheets line up on the same edge on every page, inside Settings and out. The page's text edge
+  (`pageTextInsetPx`, 20: the sheet inset plus a heading's optical inset) is also every column's text
+  edge, so a sidebar and the page beside it start their text the same distance from their edges
+  (owner, 2026-12-01).
 - **The paper runs to the window's edge unless something stands beside it.** A right rail with no
   action on it, no open panel and nothing to signal takes no column. Its More moves to the title bar's
   trailing controls, so its panels and Customize stay one click away, and the rail returns when it has

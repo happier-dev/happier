@@ -47,7 +47,9 @@ const CONTENT_PADDING_PX =
   HAPPIER_COLLECTION_LIST_METRICS.rowInset;
 
 /**
- * The one geometry owner of collection work rows. Compact is the dense pointer row (32, lab `clflat`); a
+ * The one geometry owner of collection work rows, on the 4 px grid (owner, 2026-12-01). Compact is the dense pointer
+ * row (32, lab `clflat`); comfortable and detailed are one and two detail-line pitches taller (52, 72), the heights a
+ * compact row reaches with one or two detail lines, so a list mixing both reads one pitch; a
  * touch-first compact row (`touchCompact`) is the phone's flat list row: its row-title line in the same breathing
  * room, so it is only as tall as that line needs — never the finger's target, whose hit area reaches past the drawn
  * row invisibly (owner 11-10). Text scaling may grow a row.
@@ -55,14 +57,16 @@ const CONTENT_PADDING_PX =
 export const HAPPIER_COLLECTION_ROW_METRICS = Object.freeze({
   height: Object.freeze({
     compact: 32,
-    comfortable: 58,
-    detailed: 84,
+    comfortable: 52,
+    detailed: 72,
     // The phone's flat row: its title line with a little air, closer than a sheet row (owner 1250 #03: too spread).
     touchCompact: 32,
   }),
   /** The leading identity column and the mark inside it. */
   identity: Object.freeze({
-    compact: Object.freeze({ slotSize: 16, markSize: 15 }),
+    // The column's glyph box, so a work row's title starts on the same line as every navigation row's and group
+    // label's beside it (owner, 2026-12-01: one set of sidebar lines).
+    compact: Object.freeze({ slotSize: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox, markSize: 15 }),
     comfortable: Object.freeze({ slotSize: 30, markSize: 23 }),
     detailed: Object.freeze({ slotSize: 48, markSize: 37 }),
     // A phone row's identity column is the page row's leading column, so its title shares one edge with group
@@ -97,9 +101,10 @@ export const HAPPIER_COLLECTION_ROW_METRICS = Object.freeze({
   radius: HAPPIER_COLLECTION_LIST_METRICS.rowRadius,
   /**
    * Detail lines under the title line (lab ideas-1118-shell scene 7): each a meta line at least this tall (a 12 px
-   * progress ring beside meta text), one `gap` below the line before it; the row closes `bottomPad` under the last.
+   * progress ring beside meta text), one `gap` below the line before it. The row closes under the last as it does
+   * under its title line alone, so each line adds exactly one pitch (32, 52, 72 at 100% text).
    */
-  detailLine: Object.freeze({ minHeight: 18, gap: 2, bottomPad: 8, role: 'meta' as const }),
+  detailLine: Object.freeze({ minHeight: 18, gap: 2, role: 'meta' as const }),
 });
 
 const TITLE_ROLES: Readonly<
@@ -523,8 +528,8 @@ export function HappierCollectionRowContent(
         style={[rowBase, linedRow, {
           paddingHorizontal: M.padding[props.density],
           paddingTop: topPad,
-          // With no line to say, the row is exactly the one-line row.
-          paddingBottom: lines.length > 0 ? M.detailLine.bottomPad : Math.max(0, height - titleLinePx - topPad),
+          // The title line keeps the one-line row's air above and below it; each detail line adds its pitch.
+          paddingBottom: Math.max(0, height - titleLinePx - topPad),
         }, fill ? { backgroundColor: paintColor(fill) } : null, props.style]}
         onLayout={props.onLayout}
       >
