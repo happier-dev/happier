@@ -28,5 +28,6 @@ export function applyUsageSocketUpdate(
         ...(update.type === 'usage-sources-invalidated' ? { usageSourcesMachineIds: [update.machineId] } : {}),
         machineResourcesAffect: false,
         accountSettingsAffects: false, profileCatalogAffects: false, publicProfileAffects: false, sessionListQueryAffects: false,
-        discussionAffects: false, savedSecretCatalogAffects: false });
+        discussionAffects: false, savedSecretCatalogAffects: false,
+        workflowTriggersAffect: false, workflowDefinitionsAffect: false, workflowPluginSourcesAffect: false, automationRunsAffect: false });
 }

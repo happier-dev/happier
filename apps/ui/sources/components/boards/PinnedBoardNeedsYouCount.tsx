@@ -21,7 +21,7 @@ export const PinnedBoardNeedsYouCount = React.memo(function PinnedBoardNeedsYouC
 });
 
 const PinnedBoardLiveCount = React.memo(function PinnedBoardLiveCount(props: Readonly<{ board: WorkBoardV1 }>) {
-    const { needYou: count, undetermined } = useBoardLiveSummary(props.board);
+    const { needYou: count, undetermined } = useBoardLiveSummary(props.board, { needsYouOnly: true });
     if (count === null || count === 0) return null;
     // Unresolved candidates make the proven count a floor: "3+", never an exhaustive "3".
     const atLeast = undetermined !== null && undetermined.count > 0;

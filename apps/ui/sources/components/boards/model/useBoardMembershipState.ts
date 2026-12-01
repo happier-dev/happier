@@ -97,18 +97,19 @@ function accountStates(lifetime: ActiveServerAccountScopeLifetime): AccountState
 }
 
 /** Scope changes replace the fact; a view mounting or unmounting does not. */
-export function useBoardMembershipState(board: WorkBoardV1, homes: BoardHomes, enabled: boolean) {
+export function useBoardMembershipState(board: WorkBoardV1, homes: BoardHomes, enabled: boolean, needsYouOnly = false) {
     const lifetime = useActiveServerAccountScopeLifetime();
-    const key = React.useMemo(() => stableJsonStringify([board.source, homes.activeServerId, homes.mountedServerIds]),
-        [board.source, homes.activeServerId, homes.mountedServerIds]);
+    const stateId = needsYouOnly ? `${board.id}:needs-you` : board.id;
+    const key = React.useMemo(() => stableJsonStringify([board.source, homes.activeServerId, homes.mountedServerIds, needsYouOnly]),
+        [board.source, homes.activeServerId, homes.mountedServerIds, needsYouOnly]);
     const states = lifetime?.isCurrent() ? accountStates(lifetime) : null;
-    const entry = states?.get(board.id);
+    const entry = states?.get(stateId);
     const state = React.useMemo(() => {
         if (entry?.key === key && !entry.state.retired) return entry.state;
         const state = createMembershipState(board, homes);
-        states?.set(board.id, { key, homes: homes.mountedServerIds, state });
+        states?.set(stateId, { key, homes: homes.mountedServerIds, state });
         return state;
-    }, [board.id, key, lifetime, states, entry]);
+    }, [stateId, key, lifetime, states, entry]);
     const reader = React.useMemo(() => Symbol('board-source-reader'), [state]);
     const snapshot = React.useSyncExternalStore(state.subscribe, state.getSnapshot, state.getSnapshot);
     React.useLayoutEffect(() => enabled ? state.retain(reader) : undefined, [enabled, reader, state]);

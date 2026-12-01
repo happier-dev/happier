@@ -123,9 +123,11 @@ function useBoardStore(bodyDemand = 'headers') {
                             if (next !== old && (next?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1 || old?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1)) {
                                 const membershipChanged = (next?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1) !== (old?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1);
                                 structural ||= membershipChanged;
-                                if (!membershipChanged && next?.headerVersion === old?.headerVersion && next?.bodyVersion === old?.bodyVersion) continue;
+                                if (!membershipChanged && next?.headerVersion === old?.headerVersion
+                                    && (next?.bodyVersion === old?.bodyVersion || next?.bodyVersion === undefined)) continue;
                                 changedBoards.push(id);
                                 if (next && next.bodyVersion !== undefined) observed.set(id, { headerVersion: next.headerVersion, bodyVersion: next.bodyVersion });
+                                else if (next) observed.set(id, { headerVersion: next.headerVersion, bodyVersion: 0 });
                                 if (next?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1) changedHeaders.push({ artifactId: id,
                                     header: next.rawHeader ?? next.header, headerVersion: next.headerVersion });
                             }

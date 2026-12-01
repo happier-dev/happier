@@ -292,7 +292,7 @@ function projectBoardSessionFilter(input: Readonly<{
     return { addresses, rows, context, delta, candidates, withheld: input.withheld, answer };
 }
 
-function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boolean): Readonly<{
+function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boolean, needsYouOnly = false): Readonly<{
     refs: readonly BoardItemRefV1[] | null | undefined;
     complete: boolean;
     settled: boolean;
@@ -306,9 +306,12 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
     const includesRuns = filter !== null && canSessionListFilterIncludeRunsV1(filter);
     const readsRuns = includesRuns && homes.activeServerId !== null
         && filter.homeServerIds.some((home) => areServerProfileIdentifiersEquivalent(home, homes.activeServerId));
-    // A Board filter, including its pinned summary, demands the whole relation.
-    // The shared Run owner completes byte-bounded pages before any queued refresh.
-    const window = useWorkflowRunWindow(filter?.underSessionId ? `under:${filter.underSessionId}` : 'all', { enabled: readsRuns, readMode: 'complete' });
+    // A Board filter demands the whole relation; a pinned needs-you badge only counts attention-requiring
+    // workflow runs and reads the server's indexed `attention` window instead of draining every completed run page.
+    const runWindowId = filter?.underSessionId
+        ? (`under:${filter.underSessionId}` as const)
+        : needsYouOnly ? ('attention' as const) : ('all' as const);
+    const window = useWorkflowRunWindow(runWindowId, { enabled: readsRuns, readMode: 'complete' });
     // A Board's Project facet asks its Home for every key the Project's Sessions may carry (owner 11-08).
     const queryWorkspaceRefs = useWorkspaceRefs();
     const projectRefs = filter?.projects?.include.length || filter?.projects?.exclude.length ? queryWorkspaceRefs : undefined;
@@ -482,15 +485,17 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
 }
 
 /** What is on the board now. Sources a board does not use issue no read. */
-export function useBoardMembership(board: WorkBoardV1, homes: BoardHomes, enabled = true): ReturnType<ReturnType<typeof createBoardMembershipProjection>> {
-    const shared = useBoardMembershipState(board, homes, enabled);
+export function useBoardMembership(board: WorkBoardV1, homes: BoardHomes, enabled = true,
+    options?: Readonly<{ needsYouOnly?: boolean }>): ReturnType<ReturnType<typeof createBoardMembershipProjection>> {
+    const needsYouOnly = options?.needsYouOnly === true;
+    const shared = useBoardMembershipState(board, homes, enabled, needsYouOnly);
     const readsSources = shared.readsSources;
     const sections = new Set(board.source.sections ?? []);
     const machineLists = useBoardMachineLists(readsSources && sections.has('my_machines'));
     const needsYou = useNeedsYouRefs(readsSources && boardReadsNeedsYou(board), homes.activeServerId);
     const running = useRunningRefs(readsSources && sections.has('running'), homes.activeServerId);
     const myMachines = useMachineRefs(readsSources && sections.has('my_machines'), homes, machineLists);
-    const filtered = useFilteredWorkRefs(board, homes, readsSources);
+    const filtered = useFilteredWorkRefs(board, homes, readsSources, needsYouOnly);
     const tasks = useBoardTaskItems(homes.activeServerId, board.source.picked, filtered.refs, readsSources);
     const sources = React.useMemo<BoardMembershipSources>(() => ({
         isHomeMounted: homes.isHomeMounted,
@@ -771,9 +776,9 @@ export function useBoardCards(membership: BoardMembership, homes: BoardHomes, op
 }
 
 /** Count/line chrome shares membership and classification, with no card or widget projections. */
-export function useBoardLiveSummary(board: WorkBoardV1) {
+export function useBoardLiveSummary(board: WorkBoardV1, options?: Readonly<{ needsYouOnly?: boolean }>) {
     const homes = useBoardHomes();
-    const membership = useBoardMembership(board, homes);
+    const membership = useBoardMembership(board, homes, true, options);
     const facts = useBoardFacts(membership, homes, membership.settled, false);
     const project = React.useMemo(() => createBoardSummaryProjection(), []);
     return React.useMemo(() => project(membership.members, facts, board.widgets?.length ?? 0, membership.settled, membership.undetermined),

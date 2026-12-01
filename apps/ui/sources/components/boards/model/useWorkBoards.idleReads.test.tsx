@@ -211,4 +211,37 @@ describe('Board body reads', () => {
                 .toEqual({ reads: 1, grants: 1, writes: 1 });
         } finally { await hook.unmount(); }
     });
+
+    it('does not re-read an already-loaded Board body when initial header-only Artifact hydration arrives (W8-FIN-04)', async () => {
+        const id = '22222222-2222-4222-8222-222222222225';
+        const executor = createDefaultActionExecutor();
+        const context = { serverId: runtime.serverId, surface: 'ui', bypassApprovals: true } as const;
+        expect(await executor.execute('boards.apply', { intent: { kind: 'create', board: { id, name: 'Pinned Board' } } }, context))
+            .toMatchObject({ ok: true });
+        // Simulate cold boot: storage.artifacts has not hydrated yet when useWorkBoard mounts.
+        const hydratedRow = storage.getState().artifacts[id]!;
+        expect(hydratedRow).toBeDefined();
+        await act(async () => {
+            const { [id]: _removed, ...rest } = storage.getState().artifacts;
+            storage.setState({ artifacts: rest });
+        });
+        requests.length = 0;
+
+        const hook = await renderHook(() => useWorkBoard(id), { wrapper: runtime.Wrapper });
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent()?.name).toBe('Pinned Board'));
+            const exact = `/v1/artifacts/${id}`;
+            const bodyReads = () => requests.filter(request => request === `GET ${exact}` || request === 'POST /v1/artifacts/read');
+            expect(bodyReads()).toHaveLength(1);
+            requests.length = 0;
+
+            // Initial GET /v1/artifacts header-only hydration populates storage.artifacts without bodyVersion.
+            await act(async () => {
+                storage.getState().applyArtifacts([{ ...hydratedRow, bodyVersion: undefined, body: undefined }]);
+            });
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 400)); });
+
+            expect(bodyReads(), requests.join(' | ')).toEqual([]);
+        } finally { await hook.unmount(); }
+    });
 });

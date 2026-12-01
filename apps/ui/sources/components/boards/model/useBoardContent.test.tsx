@@ -28,7 +28,7 @@ const { workflowRunRowFromSummary, workflowRunStoreKey } = await import('@/sync/
 const { formatWorkflowDefinitionContentUnavailableReason } = await import('@/components/workflows/presentation/workflowProblemPresentation');
 const { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, recordMachineRequestSucceeded } = await import('@/sync/domains/machines/reachability/machineReachability');
 const { storage } = await import('@/sync/domains/state/storageStore');
-const { useBoardCards, useBoardMembership, useBoardWidgets } = await import('./useBoardContent');
+const { useBoardCards, useBoardLiveSummary, useBoardMembership, useBoardWidgets } = await import('./useBoardContent');
 const { resolveBoardPruneMembership } = await import('./boardMembership');
 const { buildBoardCards } = await import('./boardCards');
 const { BoardCardBodyContent } = await import('../cards/BoardCardView');
@@ -1119,5 +1119,33 @@ describe('Board shared Run filter membership', () => {
         expect(hook.getCurrent().complete).toBe(false);
         await act(async () => { pending.resolve(); await pending.promise; });
         await waitForHomeGovernance(() => expect(hook.getCurrent().complete).toBe(true));
+    });
+
+    it('reads only attention workflow runs for needsYouOnly summaries without draining all workflow-storage pages (W8-FIN-01)', async () => {
+        const waiting = createWorkflowRunSummaryFixture({ id: 'waiting-you', startedBy: 'user',
+            invocationAttentionRequired: true, attentionRequired: true });
+        const agentWaiting = createWorkflowRunSummaryFixture({ id: 'waiting-agent', startedBy: 'agent',
+            invocationAttentionRequired: true, attentionRequired: true });
+        const finished = createWorkflowRunSummaryFixture({ id: 'finished-you', startedBy: 'user', state: 'succeeded' });
+        const attentionPage = await boardRunStoragePage([waiting, agentWaiting]);
+        const allPage = await boardRunStoragePage([waiting, agentWaiting, finished]);
+        const requestedFilters: Array<Record<string, unknown>> = [];
+        runAnswer.mockImplementation(input => {
+            const req = (input && typeof input === 'object' && 'request' in input
+                ? (input as { request?: Record<string, unknown> }).request : undefined) ?? {};
+            requestedFilters.push(req);
+            return { body: req.attention === 'required' ? attentionPage : allPage };
+        });
+        const board = runsBoard(['you']);
+        const pinnedHook = await renderHook(() => useBoardLiveSummary(board, { needsYouOnly: true }));
+        await waitForHomeGovernance(() => expect(pinnedHook.getCurrent().needYou).toBe(2));
+        expect(requestedFilters.length).toBeGreaterThan(0);
+        expect(requestedFilters.every(req => req.attention === 'required')).toBe(true);
+
+        // Opening the full board afterwards still loads complete membership without colliding with needsYouOnly.
+        const fullHook = await renderHook(() => useBoardMembership(board, homes));
+        await waitForHomeGovernance(() => expect(fullHook.getCurrent().members.map(member => member.ref.qualifiedId.id))
+            .toEqual(['waiting-you', 'waiting-agent', 'finished-you']));
+        expect(fullHook.getCurrent().complete).toBe(true);
     });
 });
