@@ -257,4 +257,48 @@ describe('useWorkflowTriggerSets perf contracts (W2-10)', () => {
         addressedBinding.retire();
         expect(mocks.homeAccountChangeListeners.size).toBe(0);
     });
+
+    it('keeps a shared account_all walk alive for a second binding when the creator binding unmounts and retires mid-walk (W8-FIN-02)', async () => {
+        const activeLifetime = createLifetime('home-1', 'acc-1');
+        const creatorBinding = createLifetime('home-1', 'acc-1');
+        const joinerBinding = createLifetime('home-1', 'acc-1');
+        mocks.activeLifetime = activeLifetime;
+        mocks.settledFocusedRead = false;
+        let resolveFetch!: (value: unknown) => void;
+        let capturedSignal: AbortSignal | undefined;
+        mocks.listWorkflowTriggerPage.mockImplementation((_req: unknown, opts?: { signal?: AbortSignal }) => {
+            capturedSignal = opts?.signal;
+            return new Promise((resolve, reject) => {
+                opts?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+                resolveFetch = resolve;
+            });
+        });
+
+        const creator = await renderHook(() => useWorkflowTriggerSets({ scope: 'account_all' }, creatorBinding, { demanded: true }));
+        await flushHookEffects({ cycles: 2 });
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
+
+        const joiner = await renderHook(() => useWorkflowTriggerSets({ scope: 'account_all' }, joinerBinding, { demanded: true }));
+        await flushHookEffects({ cycles: 2 });
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
+
+        // Creator unmounts and its component-local binding retires mid-walk.
+        await creator.unmount();
+        creatorBinding.retire();
+        await flushHookEffects({ cycles: 2 });
+
+        // The shared in-flight walk must remain alive for the still-mounted joiner.
+        expect(capturedSignal?.aborted).toBe(false);
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
+
+        resolveFetch({ sets: [] });
+        await flushHookEffects({ cycles: 4 });
+        expect(joiner.getCurrent().status).toBe('ready');
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
+
+        await joiner.unmount();
+        activeLifetime.retire();
+        joinerBinding.retire();
+        expect(mocks.homeAccountChangeListeners.size).toBe(0);
+    });
 });
