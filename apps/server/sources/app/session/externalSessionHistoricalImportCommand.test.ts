@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { makeExternalSessionHistoricalImportBatchIdV1 } from "@happier-dev/protocol";
+import type { readCurrentSessionScopedMachineAccessFactsInTx } from "@/app/api/socket/sessionScopedBinding";
 import type { Tx } from "@/storage/inTx";
 
 const transaction = vi.hoisted(() => vi.fn());
@@ -303,6 +304,8 @@ describe("external Session historical import create-race settlement", () => {
     });
 
     it("refuses to overwrite a present-but-unparseable external-linked takeover admission", async () => {
+        // This fixture models the guarded SQLite publisher write.
+        vi.stubEnv("HAPPIER_DB_PROVIDER", "sqlite");
         const admissionCommand = {
             v: 1 as const,
             kind: "admit_persisted_takeover" as const,
@@ -334,9 +337,37 @@ describe("external Session historical import create-race settlement", () => {
             // it exists to prove.
             accessKey: {
                 findUnique: vi.fn().mockResolvedValue({
-                    machine: { revokedAt: null, replacedByMachineId: null },
-                    session: { accountId: "account-race" },
-                }),
+                    machine: {
+                        id: "machine-race",
+                        kind: "persistent",
+                        accountId: "account-race",
+                        account: {
+                            id: "account-race",
+                            name: null,
+                            firstName: null,
+                            lastName: null,
+                            username: null,
+                            avatar: null,
+                            encryptionMode: "e2ee",
+                            status: "active",
+                        },
+                        managedResource: null,
+                        metadata: "encrypted-metadata",
+                        metadataVersion: 0,
+                        daemonState: null,
+                        daemonStateVersion: 0,
+                        dataEncryptionKey: null,
+                        installationId: "installation-race",
+                        active: true,
+                        lastActiveAt: committedFence,
+                        revokedAt: null,
+                        replacedByMachineId: null,
+                        operationProtocolCapabilities: null,
+                        operationProtocolCapabilitiesRevision: null,
+                        grants: [],
+                    },
+                    session: { accountId: "account-race", originKind: "none", originRunId: null },
+                } satisfies NonNullable<Awaited<ReturnType<typeof readCurrentSessionScopedMachineAccessFactsInTx>>>),
             },
             session: {
                 findFirst: vi.fn().mockResolvedValue({
@@ -345,6 +376,7 @@ describe("external Session historical import create-race settlement", () => {
                     thinking: false,
                 }),
                 findUnique: vi.fn().mockResolvedValue({
+                    accountId: "account-race",
                     active: true,
                     archivedAt: null,
                     lastActiveAt: committedFence,
@@ -383,8 +415,14 @@ describe("external Session historical import create-race settlement", () => {
             kind: "error",
             errorCode: "upgrade_required",
         });
-        // Proves the fence really ran: without it the parser gate below is unreachable.
         expect(sessionUpdateMany).toHaveBeenCalledTimes(1);
+        expect(tx.sessionSystemRecord.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+            where: {
+                accountId: "account-race",
+                sessionId: claim.sessionId,
+                recordAddressKey: admissionAddressKeys.recordAddressKey,
+            },
+        }));
         expect(update).not.toHaveBeenCalled();
         expect(tx.sessionSystemRecord.create).not.toHaveBeenCalled();
     });
