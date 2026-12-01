@@ -14,7 +14,8 @@ import {
     useSetting,
     storage,
 } from '@/sync/domains/state/storage';
-import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { buildSessionListIndexWithServerScope } from '@/sync/store/sessionListIndex/buildSessionListIndexWithServerScope';
 import type { buildMachineDisplaysByIdFromMachineList } from '@/sync/store/sessionListIndex/buildMachineDisplaysByIdFromMachineList';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
@@ -395,6 +396,49 @@ export function useSessionListQueryHomeStates(input: SessionListQueryInput): Ses
     ]);
 }
 
+type ControllerUpdateInput = Parameters<SessionListQueryHomeController['update']>[0];
+type ParkedSessionListQueryController = Readonly<{
+    controller: SessionListQueryHomeController;
+    serverId: string;
+    accountId: string;
+    bindingRevision: number;
+}>;
+
+/**
+ * Settled corpora a closed surface left behind, by Home, Account, query and read mode (P03 ORCH ruling 2026-12-01: a
+ * second open reads nothing unless something changed). A parked controller is covered, as when its Home is deselected:
+ * no request, subscription or timer stays active. A reopening surface adopts it, and the controller's own cover check
+ * decides at the next update; an unchanged corpus revision publishes it without a read, and any Account wake or list
+ * read epoch since then reads again. A credential change on its Home disposes it (one subscription while any is parked;
+ * a surface's own scope binding ends with the surface, so it cannot carry this); a newer park of the same key replaces it.
+ */
+const parkedSessionListQueryControllers = new Map<string, ParkedSessionListQueryController>();
+let unsubscribeParkedCredentials: (() => void) | null = null;
+
+function watchParkedSessionListQueryCredentials(): void {
+    if (unsubscribeParkedCredentials) return;
+    unsubscribeParkedCredentials = subscribeHomeCredentialChange((event) => {
+        for (const [key, parked] of [...parkedSessionListQueryControllers]) {
+            if (areServerProfileIdentifiersEquivalent(parked.serverId, event.serverId)) releaseParkedSessionListQueryController(key)?.controller.dispose();
+        }
+    });
+}
+
+function sessionListQueryParkingKey(accountId: string, home: NormalizedQueryHome): string | null {
+    return home.selectSession ? null : JSON.stringify([home.serverId, accountId, home.queryKey, home.readMode ?? null]);
+}
+
+function releaseParkedSessionListQueryController(key: string, expected?: SessionListQueryHomeController): ParkedSessionListQueryController | null {
+    const parked = parkedSessionListQueryControllers.get(key);
+    if (!parked || (expected && parked.controller !== expected)) return null;
+    parkedSessionListQueryControllers.delete(key);
+    if (parkedSessionListQueryControllers.size === 0) {
+        unsubscribeParkedCredentials?.();
+        unsubscribeParkedCredentials = null;
+    }
+    return parked;
+}
+
 function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): SessionListQueryHomeStatesLayer {
     const homes = React.useMemo(() => normalizeHomes(input.homes), [input.homes]);
     const readableHomes = React.useMemo(() => homes.filter((home) => !home.deferRead), [homes]);
@@ -436,6 +480,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
     const controllersRef = React.useRef(new Map<string, SessionListQueryHomeController>());
     const controllerAccountScopesRef = React.useRef(new Map<string, ServerCredentialAccountScopeBinding>());
     const controllerRetirementsRef = React.useRef(new Map<string, Readonly<{ dispose(): void }>>());
+    const controllerInputsRef = React.useRef(new Map<string, Readonly<{ home: NormalizedQueryHome; input: ControllerUpdateInput }>>());
     const [controllerRevision, forceRender] = React.useReducer((value) => value + 1, 0);
     const disposeController = React.useCallback((
         serverId: string,
@@ -480,7 +525,12 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
             let controller = controllersRef.current.get(home.serverId);
             if (!controller) {
                 const accountId = binding.accountId;
-                controller = createSessionListQueryHomeController({
+                const parkingKey = sessionListQueryParkingKey(accountId, home);
+                const parked = parkingKey ? releaseParkedSessionListQueryController(parkingKey) : null;
+                if (parked && (parked.accountId !== accountId || parked.bindingRevision !== binding.revision)) parked.controller.dispose();
+                controller = parked && parked.accountId === accountId && parked.bindingRevision === binding.revision
+                    ? parked.controller
+                    : createSessionListQueryHomeController({
                     serverId: home.serverId,
                     fetchPage: (page) => fetchSessionListQueryPageForHome(home.serverId, page),
                     readCorpusRevision: () => readSessionListQueryCorpusRevision(home.serverId),
@@ -530,7 +580,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
             const controller = controllersRef.current.get(home.serverId);
             if (!controller) continue;
             const availability = getSessionListQueryHomeAvailability(home.serverId);
-            void controller.update({
+            const update: ControllerUpdateInput = {
                 query: home.query,
                 readMode: home.readMode,
                 selectSession: home.selectSession,
@@ -545,14 +595,36 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
                 ),
                 queryMembership: home.queryMembership,
                 ordinaryAdapter: home.ordinaryAdapter ?? null,
-            });
+            };
+            controllerInputsRef.current.set(home.serverId, { home, input: update });
+            void controller.update(update);
         }
     }, [accountScopesByServerId, followingSupportByServerId, homes, input.enabled, machineStatusesByServerId, appliedSocketOnline, supportByServerId]);
 
     React.useLayoutEffect(() => () => {
         for (const [serverId, controller] of [...controllersRef.current]) {
-            disposeController(serverId, controller);
+            // A settled answer outlives the surface that read it; anything else is disposed.
+            const last = controllerInputsRef.current.get(serverId);
+            const binding = controllerAccountScopesRef.current.get(serverId);
+            const parkingKey = last && binding ? sessionListQueryParkingKey(binding.accountId, last.home) : null;
+            const snapshot = controller.getSnapshot();
+            if (!parkingKey || !last || !binding?.isCurrent() || last.input.selected !== true || last.input.online !== true
+                || snapshot.phase !== 'ready' || snapshot.appliedQueryKey !== last.home.queryKey) {
+                disposeController(serverId, controller);
+                continue;
+            }
+            controllerRetirementsRef.current.get(serverId)?.dispose();
+            controllerRetirementsRef.current.delete(serverId);
+            controllerAccountScopesRef.current.delete(serverId);
+            controllersRef.current.delete(serverId);
+            void controller.update({ ...last.input, selected: false });
+            releaseParkedSessionListQueryController(parkingKey)?.controller.dispose();
+            parkedSessionListQueryControllers.set(parkingKey, {
+                controller, serverId, accountId: binding.accountId, bindingRevision: binding.revision,
+            });
+            watchParkedSessionListQueryCredentials();
         }
+        controllerInputsRef.current.clear();
     }, [disposeController]);
 
     const readHomeState = React.useCallback((home: NormalizedQueryHome): SessionListQueryHomeState | undefined => {

@@ -670,4 +670,65 @@ it('batches the cold Follow candidate census on a 665-Machine Home and stays qui
     await vi.waitFor(() => expect(candidateIds()).toHaveLength(rows.length - 1));
     expect(candidateIds()).toEqual(rows.filter(row => row.archivedAt == null).map(row => row.id));
     expect(candidateReads() - coldReads).toBe(coldReads);
+
+});
+
+it('reads the Follow candidate census once, and a second open of Activity reads none', async () => {
+    const serverId = await homes.addHome({ name: 'Census Home', serverUrl, accountId: 'alice', currentAccount: true });
+    const features = createRootLayoutFeaturesResponse();
+    expect(tryWriteServerEnabledBitInPlace(features, 'sessions.filteredListing', true)).toBe(true);
+    homes.answer(serverId, '/v1/features', { body: features });
+    homes.answer(serverId, '/v1/features/authenticated', { body: features });
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    const machines = [createPlainMachineRowFixture({ id: 'machine-0', accountId: 'alice' })];
+    const rows = Array.from({ length: 120 }, (_, index) => createSessionFixture({
+        id: `census-${index}`, serverId, ownerAccountId: 'alice', metadata: { machineId: 'machine-0' }, encryptionMode: 'plain',
+        access: createSessionAccessFixture('owner'), viewer: createSessionViewerFixture(),
+    })).map(session => ({ ...createPlainSessionByIdResponseFixture(session).session, ownerAccountId: 'alice', viewer: session.viewer }));
+    for (const row of rows) homes.answer(serverId, `/v2/sessions/${row.id}`, { body: { session: row } });
+    homes.answer(serverId, '/v1/machines', { body: machines });
+    const emptySessionPage = { sessions: [], hasNext: false, nextCursor: null };
+    homes.answer(serverId, '/v2/sessions', { body: emptySessionPage });
+    homes.answer(serverId, '/v2/sessions/active', { body: emptySessionPage });
+    homes.answer(serverId, '/v2/cursor', { body: { cursor: 0, changesFloor: 0 } });
+    homes.answer(serverId, '/v2/changes', { body: { changes: [], nextCursor: 0 } });
+    homes.answer(serverId, '/v2/sessions/query', { select: input => {
+        const query = SessionListQueryV1Schema.parse(input);
+        const corpus = query.scope === 'all_accessible' && query.storage !== 'archived' ? rows : [];
+        const previousId = query.cursor ? decodeV2SessionListCursorV1(query.cursor) : null;
+        const offset = previousId ? corpus.findIndex(row => row.id === previousId) + 1 : 0;
+        const page = corpus.slice(offset, offset + (query.limit ?? SESSION_LIST_PAGE_DEFAULT_LIMIT));
+        const hasNext = offset + page.length < corpus.length;
+        return { body: createSessionListSourceFixture({ sessions: page, hasNext,
+            nextCursor: hasNext ? encodeV2SessionListCursorV1(page.at(-1)!.id) : null, attentionHasNext: false, attentionNextCursor: null }) };
+    } });
+    homes.answer(serverId, '/v2/account/session-follow-rules', { body: { rules: [{
+        ruleId: 'census-rule', receiver: { kind: 'account' }, version: 0, inception: { createdAt: 1 }, sources: [],
+        content: { t: 'plain', v: { v: 1, enabled: true, policy: { preset: 'everything' },
+            filter: normalizeSessionListFilterV1({ show: 'sessions', homeServerIds: [serverId],
+                scope: 'all_accessible', startedBy: ['you', 'agents', 'triggers'] }) } },
+    }] } });
+    homes.answer(serverId, '/v2/account/session-follow-preferences', { body: { assigned: false, direct: false, team: false, group: false } });
+    homes.answer(serverId, mutePath, { body: { scopes: [] } });
+    restored = await restoreServerAccountForTest({ serverUrl, accountId: 'alice',
+        credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }) },
+        configureSocket: configureConnectedServerSocketBoundary, request: createSessionReadBatchFetchBoundary(homes.request) });
+    await vi.waitFor(() => expect(getStorage().getState().isDataReady).toBe(true));
+    const mount = () => renderHook(() => useActivityPersonalSessionMembership(), {
+        wrapper: ({ children }) => <ActivityPersonalSessionMembershipProvider enabled>{children}</ActivityPersonalSessionMembershipProvider>,
+    });
+    const candidateReads = () => homes.requests.filter(request => request.path === '/v2/sessions/query'
+        && (request.input as { scope?: string } | undefined)?.scope === 'all_accessible').length;
+    const first = await mount();
+    await vi.waitFor(() => expect(first.getCurrent().ruleSessionMembershipByServerId?.[serverId]).toHaveLength(rows.length), { timeout: 10_000 });
+    const coldReads = candidateReads();
+    expect(coldReads).toBe(Math.ceil(rows.length / SESSION_LIST_PAGE_MAX_LIMIT));
+    await first.unmount();
+
+    // Activity opens again on the same device and Account, with nothing changed on the Home.
+    const second = await mount();
+    await vi.waitFor(() => expect(second.getCurrent().ruleSessionMembershipByServerId?.[serverId]).toHaveLength(rows.length), { timeout: 10_000 });
+    expect(candidateReads() - coldReads).toBe(0);
+    await second.unmount();
 });
