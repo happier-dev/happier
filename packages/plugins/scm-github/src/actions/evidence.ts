@@ -43,6 +43,7 @@ export async function readGithubFailureContext(client: GithubApiMediaClientV1, i
   const run = mapGithubRun(raw, input.repository);
   const selection = githubRunSelection(input.repository, ref.runId, String(raw.run_attempt));
   const jobs: ForgeCiJobV1[] = [];
+  const remainingJobIds = input.jobs === undefined ? undefined : new Set(input.jobs);
   let cursor: string | undefined;
   do {
     const page = await readGithubCiPage(client, new URL(githubCiRepositoryUrl(input.repository, 'actions', 'runs', ref.runId, 'attempts', String(raw.run_attempt), 'jobs')), { cursor }, 'jobs', (value, requestId) => {
@@ -51,12 +52,13 @@ export async function readGithubFailureContext(client: GithubApiMediaClientV1, i
       return job;
     }, false, repositoryId);
     if (page.kind !== 'value') return page;
-    jobs.push(...page.value.rows.filter(job => input.jobs === undefined
-      ? job.state.outcomeBucket === 'failed' || job.state.outcomeBucket === 'unknown' : input.jobs.includes(job.ref.jobId)));
     if (page.value.omittedRowCount > 0 || page.value.incomplete !== null) return githubCiUnavailable('github_failure_jobs_incomplete');
+    jobs.push(...page.value.rows.filter(job => remainingJobIds === undefined
+      ? job.state.outcomeBucket === 'failed' || job.state.outcomeBucket === 'unknown' : remainingJobIds.delete(job.ref.jobId)));
+    if (remainingJobIds?.size === 0) break;
     cursor = page.value.continuation ?? undefined;
   } while (cursor !== undefined);
-  if (input.jobs?.some(id => !jobs.some(job => job.ref.jobId === id))) return githubCiUnavailable('github_failure_job_selection_invalid');
+  if (remainingJobIds?.size) return githubCiUnavailable('github_failure_job_selection_invalid');
   const jobEvidence = await Promise.all(jobs.map(async job => {
     const readLog = async () => {
       try {

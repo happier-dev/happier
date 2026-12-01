@@ -65,6 +65,35 @@ it('reads selected failed and unknown evidence without caller limits through the
   expect(explicit.transport.requests.filter(request => request.url.endsWith('/logs'))).toHaveLength(1);
 });
 
+it('stops reading native job pages when every explicitly selected job has been validated', async () => {
+  const jobsPath = '/repos/octo-org/example-app/actions/runs/81/attempts/2/jobs';
+  const pageUrl = (page: number) => `https://api.github.com${jobsPath}?per_page=100&page=${page}`;
+  const respond: Parameters<typeof createStubGithubTransport>[0]['respond'] = request => {
+    const url = new URL(request.url);
+    if (url.pathname.endsWith('/actions/runs/81/attempts/2')) return { status: 200, body: nativeRun };
+    if (url.pathname === jobsPath) {
+      const page = Number(url.searchParams.get('page') ?? '1');
+      const headers = page < 3 ? { link: `<${pageUrl(page + 1)}>; rel="next"` } : undefined;
+      return { status: 200, headers, body: { jobs: [{ id: 90 + page, run_id: 81, run_attempt: 2,
+        head_sha: sha, name: `job-${page}`, status: 'completed', conclusion: 'failure', steps: [] }] } };
+    }
+    if (url.pathname.endsWith('/logs')) return { status: 200, rawBody: new TextEncoder().encode('failed\n') };
+    return undefined;
+  };
+  const requestedPages = (transport: Awaited<ReturnType<typeof registeredFailureContext>>['transport']) =>
+    transport.requests.filter(request => new URL(request.url).pathname === jobsPath).length;
+  const selected = await registeredFailureContext(createForgeCiFailureContextReadRequestV1({ repository,
+    selection: selectedAttempt, jobs: ['91', '92'] }), respond);
+  expect(selected.result).toMatchObject({ kind: 'value', value: { jobs: [{ job: { jobId: '91' } }, { job: { jobId: '92' } }] } });
+  expect(requestedPages(selected.transport)).toBe(2);
+
+  const missing = await registeredFailureContext(createForgeCiFailureContextReadRequestV1({ repository,
+    selection: selectedAttempt, jobs: ['91', '99'] }), respond);
+  expect(missing.result).toMatchObject({ kind: 'unavailable', failure: { code: 'github_failure_job_selection_invalid' } });
+  expect(requestedPages(missing.transport)).toBe(3);
+  expect(missing.transport.requests.some(request => request.url.endsWith('/logs'))).toBe(false);
+});
+
 it.each([undefined, EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES * 2])('fits the full native Action carrier with annotation missing facts before fitting (summary budget %s)', async maxSerializedBytes => {
   const { result } = await registeredFailureContext(createForgeCiFailureContextReadRequestV1({ repository, selection: selectedAttempt,
     ...(maxSerializedBytes === undefined ? {} : { maxSerializedBytes, excerpt: { contextLines: 0, tailLines: 0, failedOnly: true } }) }), request => {
