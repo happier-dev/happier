@@ -7,7 +7,8 @@ import { buildPluginContributionRegistry } from '@/plugins/projection/registry/n
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import type { ResolvedActionContribution } from '@/plugins/projection/registry/types';
-import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { createConnectedAccountPurposeBindingOwner, type ConnectedAccountPurposeBindingOwnerDependencies } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import type { PluginTargetActivationFact } from '../lifecycle/activation/facts';
 import { buildTargetActionInvocationRegistry } from './buildTargetActionRegistry';
 import { createProductionPluginInvocationServiceOwners } from './services/production';
@@ -16,7 +17,7 @@ describe('buildTargetActionInvocationRegistry connected_account.bind count contr
     it('resolves connected-account targets once per Action admission across preDispatch and connected_account.bind', async () => {
         const pluginId = 'acme.perf.connected';
         const localId = 'read-item';
-        const occurrenceId = 'occ-perf-1';
+        const occurrenceId = createPluginRuntimeOccurrenceId(pluginId);
         const manifest = readCanonicalPluginManifest(createPluginManifestV2Fixture({
             id: pluginId,
             hostAccess: {
@@ -109,27 +110,33 @@ describe('buildTargetActionInvocationRegistry connected_account.bind count contr
         };
         const contributions = buildPluginContributionRegistry({ loadedPlugins: [loaded] });
         const contributes = createResolvedContributionRegistry({
-            ...contributions,
             actions: contributions.actions.map((action): ResolvedActionContribution => ({
                 ...action,
                 provenance: 'external',
                 source: { kind: 'path' },
             })),
+            activationTargets: [{
+                provenance: 'external', source: { kind: 'path' }, pluginId,
+                manifestPath: loaded.manifestPath, daemonEntryPath: loaded.daemonEntryPath,
+                sourceSpec: loaded.sourceSpec, manifest: loaded.manifest,
+            }],
+            occurrenceIdsByPluginId: { [pluginId]: occurrenceId },
         });
-        const resolveTarget = vi.fn(async (target: { kind: string; account?: { service: { pluginId: string; localId: string }; accountId: string } }) => {
+        const resolveTarget = vi.fn(async (target: Parameters<ConnectedAccountPurposeBindingOwnerDependencies['resolveTarget']>[0]) => {
             if (target.kind !== 'account' || !target.account) return null;
             return {
                 account: target.account,
-                label: target.account.accountId,
-                serviceTitle: 'Acme Account',
+                displayName: target.account.accountId,
             };
         });
+        const unavailable = async (): Promise<never> => { throw new Error('Action fixture does not select or materialize Accounts'); };
         const purposeOwner = createConnectedAccountPurposeBindingOwner({
-            resolveTarget: resolveTarget as never,
-            readStoredSelection: async () => null,
-            writeStoredSelection: async () => {},
-            selectTarget: async () => { throw new Error('unused'); },
-            acquireMaterial: async () => { throw new Error('unused'); },
+            store: { read: async () => ({ v: 1, bindings: [] }), update: unavailable, subscribe: () => ({ dispose() {} }) },
+            selectTarget: unavailable,
+            resolveTarget,
+            materializeAccount: unavailable,
+            projectTargetAccounts: unavailable,
+            assertTargetAccountMaterializable: unavailable,
         });
         const facts: PluginTargetActivationFact = {
             pluginId,
@@ -168,7 +175,6 @@ describe('buildTargetActionInvocationRegistry connected_account.bind count contr
                 operatingSystemAuthorization: [],
             }),
             actionFormConnectedAccounts: {
-                listOptions: async () => [],
                 resolveBindingIntent: purposeOwner.resolveBindingIntent,
                 resolveBindingIntentSelection: purposeOwner.resolveBindingIntentSelection,
                 activatePurposeBindings: purposeOwner.activatePurposeBindings,

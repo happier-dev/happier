@@ -177,8 +177,9 @@ describe('target action invocation registry', () => {
         const input = { value: JSON.stringify({ accountId: 'bob', machineId: 'other-machine', installationId: 'other-installation' }) };
         try {
             await expect(registry.invoke({ pluginId: 'acme.alpha', localId: 'run', surface: 'cli', input,
-                approvalContext: { surface: 'cli', actionCaller: { kind: 'session', sessionId: 'source-session' }, runtimeAccountId: 'alice', machineAdmission: {
-                    actorAccountId: 'alice', machineId: 'chosen-machine', installationId: 'chosen-installation',
+                approvalContext: { surface: 'cli', actionCaller: { kind: 'session', sessionId: 'source-session', starterDepth: 0, turnDepth: 0 }, runtimeAccountId: 'alice', machineAdmission: {
+                    actorAccountId: 'alice', custodianAccountId: 'alice', machineId: 'chosen-machine', installationId: 'chosen-installation',
+                    role: 'manage', encryptionMode: 'plain',
                 } },
             })).resolves.toMatchObject({ status: 'executed', value: { echoed: JSON.stringify({
                 account: { accountId: 'alice' }, machine: { machineId: 'chosen-machine', installationId: 'chosen-installation' },
@@ -221,7 +222,7 @@ describe('target action invocation registry', () => {
     it('keeps provider deployment contributions data-only after the generic database Action migration', () => {
         const manifest = normalizePluginManifestV2(supabaseQueryPlugin.manifest);
         const dataTarget = manifest.contributes.deploymentTargets.find(target => target.role === 'data');
-        expect(dataTarget?.dataV1?.query).toBeUndefined();
+        expect(dataTarget?.dataV1).not.toHaveProperty('query');
         expect(manifest.contributes.actions.some(candidate => candidate.id.includes('query'))).toBe(false);
     });
 

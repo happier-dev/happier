@@ -35,7 +35,8 @@ it.each([false, true])('keeps input-sensitive plugin effects discoverable and se
   vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
   const common = { title: 'Catalog effect fixture', dangerLevel: 'safe', scopes: ['global'],
     surfaces: ['cli'], inputSchema: { type: 'object', properties: { mode: { type: 'string' } },
-      additionalProperties: false }, run: (input: unknown) => input } as const;
+      additionalProperties: false }, run: (input: Readonly<{ mode?: string }>) =>
+        input.mode === undefined ? {} : { mode: input.mode } } as const;
   const authored = definePlugin({ id: 'example.committed-effect-catalog', version: '1.0.0',
     entrypoints: { daemon: './daemon.mjs' }, actions: {
       conditional: { ...common, readOnly: { op: 'eq', path: 'mode', value: 'preview' } },

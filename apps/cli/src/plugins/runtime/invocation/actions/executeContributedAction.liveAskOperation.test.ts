@@ -5,6 +5,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
 import { createExternalActionRuntime } from '@/daemon/externalActions/externalActionRuntime.testkit';
@@ -111,14 +112,14 @@ it.each([
       approvalContext,
       requestCurrentIntent,
       daemonHoldsApprovalWaiter: true,
-      actionsSettings: {
+      actionsSettings: normalizeActionsSettingsV1({
         v: 1,
         actions: {
           'acme.held-operation/actions/inspect': {
             approvalRequiredSurfaces: ['agent'],
           },
         },
-      },
+      }),
     }).then((result) => {
       admission = result;
       return result;

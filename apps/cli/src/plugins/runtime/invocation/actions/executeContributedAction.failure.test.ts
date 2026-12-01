@@ -9,6 +9,7 @@ import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { projectPluginFailureText } from '@/plugins/runtime/lifecycle/utils';
 import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createDeferred } from '@/testkit/async/deferred';
 
 import { executeContributedAction } from './executeContributedAction';
 
@@ -399,8 +400,8 @@ describe('executeContributedAction lazy activation failures', () => {
     });
 
     it('retains real handler settlement after cancellation and refuses cancellation before entry', async () => {
-        let entered = Promise.withResolvers<void>();
-        let settlement = Promise.withResolvers<void>();
+        let entered = createDeferred<void>();
+        let settlement = createDeferred<void>();
         const effects: string[] = [];
         const plugin = definePlugin({ id: 'example.cancellation-settlement', version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
             actions: { commit: { title: 'Commit', dangerLevel: 'safe', surfaces: ['cli'], scopes: ['global'],
@@ -418,8 +419,8 @@ describe('executeContributedAction lazy activation failures', () => {
             actionId: 'example.cancellation-settlement/commit', input, context: { surface: 'cli', signal } });
         try {
             for (const input of ['commit', 'fail']) {
-                entered = Promise.withResolvers<void>();
-                settlement = Promise.withResolvers<void>();
+                entered = createDeferred<void>();
+                settlement = createDeferred<void>();
                 const controller = new AbortController();
                 const attempt = invoke(input, controller.signal);
                 await entered.promise;

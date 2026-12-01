@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { Server } from 'socket.io';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { createDeferred } from '@/testkit/async/deferred';
+import { createManagedPluginSourceCustody } from '@/plugins/runtime/lifecycle/contributions/runtimeIdentity.testkit';
 
 // HTTP is the system boundary; exact-Machine admission and RPC disposition remain real.
 const httpGet = vi.hoisted(() => vi.fn());
@@ -24,7 +26,7 @@ describe('Account Machine Action failure cause', () => {
         storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } }));
     });
     const home = new Server(http, { path: '/v1/updates' });
-    const homeResponded = Promise.withResolvers<void>();
+    const homeResponded = createDeferred<void>();
     home.use((socket, next) => {
       if (outcome === 'ready') return next();
       if (outcome === 'closed') socket.conn.close();
@@ -83,7 +85,7 @@ describe('Account Machine Action failure cause', () => {
       } else { response.writeHead(404).end(); }
     });
     const home = new Server(http, { path: '/v1/updates' });
-    const issued = Promise.withResolvers<void>();
+    const issued = createDeferred<void>();
     let acknowledged = false;
     let finish: (() => void) | undefined;
     home.on('connection', socket => {
@@ -126,14 +128,14 @@ describe('Account Machine Action failure cause', () => {
   it('retains a typed pre-dispatch transport failure as a not-started result', async () => {
     httpGet.mockRejectedValue(Object.assign(new Error('private connection detail'), { code: 'ECONNRESET' }));
     const manifest = normalizePluginManifestV2(PLUGIN_MANIFEST);
-    const sourceCustody = { kind: 'managed' as const, immutableGenerationId: 'transport-fixture', installSource: 'archive' as const };
+    const sourceCustody = createManagedPluginSourceCustody('transport-fixture', 'archive');
     const result = await invokeAccountMachineSourceAction({
       credentials: { token: 'transport-fixture', encryption: null }, serverUrl: 'https://transport.example.test', machineId: 'machine-fixture',
       callerManifest: manifest, callerSourceCustody: sourceCustody,
       source: { manifest, occurrenceId: 'source-occurrence', sourceCustody },
       request: { action: { pluginId: manifest.id, localId: 'fixture' }, input: {},
         caller: { kind: 'plugin', pluginId: manifest.id, occurrenceId: 'caller-occurrence',
-          contribution: { id: 'fixture', qualifiedId: `${manifest.id}/actions/fixture` }, originSurface: 'cli' },
+          contribution: { id: 'fixture', qualifiedId: `${manifest.id}/actions/fixture` }, sourceCustody, originSurface: 'cli' },
         originSurface: 'cli', signal: new AbortController().signal },
     });
     expect(result).toMatchObject({ status: 'unavailable', actionHandlerInvocation: 'notStarted' });

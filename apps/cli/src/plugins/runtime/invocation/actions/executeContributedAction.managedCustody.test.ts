@@ -50,11 +50,11 @@ describe('managed native-role custody at contributed dispatch', () => {
             bundled: createPluginAccountBundledSelectionV1({ packageName: '@fixture/preparation', manifest }) });
         if (selected.kind !== 'available') throw new Error('Expected bundled preparation');
         const provisioner = manifest.contributes.machineProvisioners[0]!;
+        const unavailable = async (): Promise<never> => { throw new Error('Credential-free preparation'); };
         const owner = createConnectedAccountPurposeBindingOwner({
             store: { read: async () => ({ v: 1, bindings: [] }), update: async mutate => mutate({ v: 1, bindings: [] }), subscribe: () => ({ dispose() {} }) },
-            selectTarget: async () => null, resolveTarget: async () => null,
-            materializeAccount: async () => { throw new Error('Credential-free preparation'); },
-            projectTargetAccounts: async () => [], assertTargetAccountMaterializable: async () => {},
+            selectTarget: unavailable, resolveTarget: unavailable, materializeAccount: unavailable,
+            projectTargetAccounts: unavailable, assertTargetAccountMaterializable: unavailable,
         });
         const invoke = createCommittedContributedActionInvoker({ acquireRuntimeRegistryLease: async () => ({ registry: f.runtimeRegistry,
             source: 'ephemeral', durableRevision: -1, release: async () => {} }),
@@ -161,7 +161,7 @@ describe('managed native-role custody at contributed dispatch', () => {
             input: { homeId: 'home', id: 'preset', expectedRevision: 0 }, context, reviewAdmitted: true,
             plan: { children: [{ action, role: 'preparationBuild' }] },
             policies: [{ action, role: 'preparationBuild', surface: 'cli' }],
-            execute: async (body, childContext) => {
+            execute: async (body, childContext, _actionId) => {
                 if (!body || typeof body !== 'object' || !('input' in body)) throw new Error('Expected provider envelope');
                 const result = await executeContributedAction({ runtimeRegistry: f.runtimeRegistry,
                     actionId: `${manifest.id}/prepare-build`, input: body.input,

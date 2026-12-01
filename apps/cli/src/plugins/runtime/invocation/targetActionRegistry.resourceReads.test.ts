@@ -106,7 +106,8 @@ describe('Resource read admission through an external authored Action', () => {
                     approvalContext: { serverId: 'home', authority: received.authority, defaultSessionId: received.defaultSessionId,
                         sessionListAccess: received.sessionListAccess } });
                 return result.status === 'executed' ? { ok: true, result: result.value }
-                    : { ok: false, errorCode: result.code, error: result.message };
+                    : result.status === 'deferred' ? { ok: false, errorCode: 'approval_pending', error: 'approval_pending' }
+                        : { ok: false, errorCode: result.code, error: result.message };
             },
         } as Parameters<typeof createActionExecutor>[0]);
         const refused = { ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable' };

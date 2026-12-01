@@ -11,6 +11,7 @@ import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalP
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { MachineSetupApplyInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { isJsonObject, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
@@ -176,11 +177,13 @@ async function fixture(options: Readonly<{
         runtimeAccountId: 'parent-consent-account', serverId: configuration.activeServerId, serverIdentityId: 'srv_parent-consent',
         ...(profile ? { approvalProfileId: profile.id, approvalProfile: { profile,
             resolution: { status: 'available' as const, requestedId: profile.id } } } : {}) };
-    const parent = { actionId: 'machines.setup.apply', input: MachineSetupApplyInputV1Schema.parse({
+    const parentInput = projectNativeJsonValueForTransport(MachineSetupApplyInputV1Schema.parse({
         homeId: configuration.activeServerId, machineId: 'machine',
         targets: [{ homeId: configuration.activeServerId, machineId: 'machine',
             sources: [{ kind: 'direct', setup: {} }], desiredRevision: 0, recipePlans: [] }],
-    }) };
+    }));
+    if (!isJsonObject(parentInput)) throw new Error('Machine setup parent fixture requires object input');
+    const parent = { actionId: 'machines.setup.apply', input: parentInput };
     const invoke = (reviewed: boolean) => {
         const execute = (approvalContext?: import('@happier-dev/protocol').ActionExecutorContext) => executeContributedAction({
             runtimeRegistry: runtime.registry, actionId: `${action.pluginId}/${action.localId}`, input: {}, context,

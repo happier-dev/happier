@@ -2,12 +2,13 @@ import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plug
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { awaitCliActionResult } from '@/session/actions/awaitCliActionResult';
+import { createManagedPluginSourceCustody } from '@/plugins/runtime/lifecycle/contributions/runtimeIdentity.testkit';
 import { invokeAccountMachineSourceAction } from './accountMachineActionTransport';
 
 const serverUrl = process.argv[2];
 if (!serverUrl) throw new Error('Missing fixture Home');
 const manifest = normalizePluginManifestV2(createPluginManifestV2Fixture({ id: 'acme.cancel-read' }));
-const sourceCustody = { kind: 'managed', immutableGenerationId: 'cancel-fixture', installSource: 'archive' } as const;
+const sourceCustody = createManagedPluginSourceCustody('cancel-fixture', 'archive');
 const caller = new AbortController();
 const onInterrupt = () => caller.abort();
 process.once('SIGINT', onInterrupt);
@@ -20,7 +21,7 @@ try {
             request: { action: { pluginId: manifest.id, localId: 'read' }, input: {},
                 ...(process.argv[3] === 'observation' ? { readObservation: { accept: () => {}, invalidate: () => {} } } : {}),
                 caller: { kind: 'plugin', pluginId: manifest.id, occurrenceId: 'caller-occurrence',
-                    contribution: { id: 'read', qualifiedId: `${manifest.id}/actions/read` }, originSurface: 'cli' },
+                    contribution: { id: 'read', qualifiedId: `${manifest.id}/actions/read` }, sourceCustody, originSurface: 'cli' },
                 originSurface: 'cli', signal: caller.signal },
         });
         return execution.status === 'executed' ? { ok: true, result: execution.value }
