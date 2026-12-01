@@ -543,6 +543,26 @@ export async function retainArtifactBodyRevisionInTx(tx: Tx, input: Readonly<{
     if (revisionRetentionCount > 0) {
         await tx.artifactRevision.create({ data: { ...revision, body: Buffer.from(input.body), provenance: input.provenance ? Buffer.from(input.provenance) : null } });
     }
+    if (revisionRetentionCount === 0) {
+        await tx.artifactRevision.deleteMany({ where: { artifactId: input.artifactId } });
+        return;
+    }
+    if (getDbProviderFromEnv(process.env, "postgres") === "postgres") {
+        // Keep the retained set on the database connection holding the Artifact write.
+        const { sql, identifier } = storageSql();
+        const table = identifier("ArtifactRevision");
+        const artifactId = identifier("artifactId");
+        const bodyVersion = identifier("bodyVersion");
+        await tx.$executeRaw(sql.sql`
+            DELETE FROM ${table}
+            WHERE ${artifactId} = ${input.artifactId}
+              AND ${bodyVersion} NOT IN (
+                SELECT ${bodyVersion} FROM ${table}
+                WHERE ${artifactId} = ${input.artifactId}
+                ORDER BY ${bodyVersion} DESC LIMIT ${revisionRetentionCount}
+              )`);
+        return;
+    }
     const retained = await tx.artifactRevision.findMany({ where: { artifactId: input.artifactId },
         orderBy: { bodyVersion: "desc" }, take: revisionRetentionCount, select: { bodyVersion: true } });
     await tx.artifactRevision.deleteMany({ where: { artifactId: input.artifactId,
