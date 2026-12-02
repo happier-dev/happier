@@ -36,7 +36,7 @@ import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFAC
     DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { DeploymentContentV1Schema, DeploymentEnvironmentContentV1Schema, DeploymentProviderTeardownContentV1Schema, DeploymentPlatformContentV1Schema, OwnServerDeploymentInputBasisV1Schema, DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_TEARDOWN_STEPS_V1 } from '@happier-dev/protocol/deployments/deploymentTeardownContentV1';
-import { readDeploymentEnvironmentArtifactHeaderV1, readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
+import { projectDeploymentReceiptFactsV1, readDeploymentEnvironmentArtifactHeaderV1, readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { ArtifactJsonUpdateHttpInputV1Schema, DeploymentTransitionInputV1Schema, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema,
     DeploymentReceiptListResultV1Schema, DeploymentReceiptResultV1Schema, DeploymentPendingDeployV1Schema,
     doesDeploymentChildInputMatchRootV1 } from '@happier-dev/protocol';
@@ -1540,7 +1540,9 @@ describe('installed deployment storage and target composition', () => {
         const providerDestinations = new Map<string, { name: string; slug: string; enabled: boolean;
             scripts: string[]; configuration: Record<string, unknown> }>();
         const collectorBearer = 'fixture-worker-collector-bearer';
-        const targetKind = workerDestination || scenario === 'upload source' ? 'cloudflare-workers' : vercelTelemetryOn ? 'vercel' : 'platform';
+        const controllerBuildFailure = scenario === 'controller build failure';
+        const materializesUploadSource = controllerBuildFailure || scenario === 'upload source';
+        const targetKind = workerDestination || materializesUploadSource ? 'cloudflare-workers' : vercelTelemetryOn ? 'vercel' : 'platform';
         const nativeVariableRequests: { method: string | undefined; path: string; body?: unknown }[] = [];
         let nativeVariableSecretReads = 0;
         let telemetryRuntimeLinkReads = 0;
@@ -1569,7 +1571,6 @@ describe('installed deployment storage and target composition', () => {
         const sourceRequesters: { identity: Awaited<ReturnType<typeof resolveOwnerRequesterIdentity>>; hasAccountContext: boolean; sameHomeUrl: boolean }[] = [];
         const rootSourceIntent = createDeploymentReceiptDetailV1().content.sourceIntent;
         if (rootSourceIntent.kind !== 'repository') throw new Error('Repository source fixture required');
-        const controllerBuildFailure = scenario === 'controller build failure';
         const controllerLogWriteFailure = scenario === 'controller build log write failure';
         const controllerBuildOutput = controllerBuildFailure || scenario === 'controller build success' || controllerLogWriteFailure;
         const sourceAdmissionFailure = scenario === 'source admission failure';
@@ -1722,7 +1723,7 @@ describe('installed deployment storage and target composition', () => {
                 projectLoadedPluginContributes({ loadResult: await loadInstalledPlugins({ happyHomeDir }),
                     provenance: 'external' })) } : {}),
             // SCM materialization consumes the real daemon-applied registry owner.
-            ...(scenario === 'upload source' ? { controller: pluginReloadController } : {}),
+            ...(materializesUploadSource ? { controller: pluginReloadController } : {}),
             runtimeOptions: { resolveCurrentMachineId: () => 'machine-a', connectedAccounts,
                 ...(scenario === 'build logs' || runtimeLogs || variableScenario || domainScenario || providerTeardown ? { deploymentAccountExecution: { credentials, serverUrl: sdkHomeUrl,
                     serverId: 'home', serverIdentityId: 'home', machineId: 'machine-a', isCurrent: async () => true } } : {}),
@@ -1827,7 +1828,7 @@ describe('installed deployment storage and target composition', () => {
                     ${rootApproval && role === 'uploadDeploy' ? `
                     await context.services.deploymentSource.materialize({ environmentId: input.environmentId, deploymentId: input.deploymentId });
                     ` : ''}
-                    ${scenario === 'upload source' && role === 'uploadDeploy' ? `
+                    ${materializesUploadSource && role === 'uploadDeploy' ? `
                     const request = { environmentId: input.environmentId, deploymentId: input.deploymentId };
                     const refused = async (effect, code) => { try { await effect(); } catch (error) {
                         if (error.code === code) return; throw error;
@@ -1839,12 +1840,12 @@ describe('installed deployment storage and target composition', () => {
                         || retainedSource.machineId !== 'machine-a' || retainedSource.installationId !== 'installation-a'
                         || !retainedSource.manifestFingerprint) throw new Error('Wrong exact source');
                     await retainedSource.assertCurrent();
-                    await retainedSource.commit();
+                    ${controllerBuildFailure ? '' : 'await retainedSource.commit();'}
                     ` : ''}
                     ${controllerBuildOutput && role === 'uploadDeploy' ? `
                     const tool = await context.services.exec.systemTools.resolve({ toolId: 'build-fixture', purpose: 'Reproduce controller build output' });
                     const child = await context.services.exec.spawn({ executable: tool.executable, cwd: ${JSON.stringify(configuration.happyHomeDir)},
-                        args: ['-c', 'alias.controller-build=!echo controller build stdout; echo controller build stderr >&2; exit ${controllerBuildFailure ? 1 : 0}', 'controller-build'] },
+                        args: ['-c', 'alias.controller-build=!echo controller build stdout; echo "${controllerBuildFailure ? '[ERROR] Missing entry-point to Worker script' : 'controller build stderr'}" >&2; exit ${controllerBuildFailure ? 1 : 0}', 'controller-build'] },
                         { outputDelivery: 'invocation', signal: context.signal });
                     try { const result = await child.wait();
                         if (result.termination.observed.kind !== 'exit' || result.termination.observed.exitCode !== ${controllerBuildFailure ? 1 : 0})
@@ -3056,7 +3057,7 @@ describe('installed deployment storage and target composition', () => {
                 return;
             }
             const requestHttp = vi.mocked(axios.request).getMockImplementation()!;
-            const uploadProgress: Array<z.output<typeof DeploymentPlatformContentV1Schema>['steps']> = [];
+            const uploadProgress: Array<z.output<typeof DeploymentPlatformContentV1Schema>> = [];
             vi.mocked(axios.request).mockImplementation(async request => {
                 const path = new URL(request.url!).pathname;
                 if (request.method === 'POST' && path.endsWith('/deploy')) {
@@ -3098,13 +3099,13 @@ describe('installed deployment storage and target composition', () => {
                         headerVersion: transition.contentUpdate.expectedHeaderVersion + 1,
                         bodyVersion: transition.contentUpdate.expectedBodyVersion + 1 });
                     transitionWrites++;
-                    if (scenario === 'upload source' && transition.state === 'running') {
+                    if (materializesUploadSource && transition.state === 'running') {
                         expect(transition.expectedRevision).toBe(receipt.revision);
                         const body = decodePlainArtifactStoredContent(String(transition.contentUpdate.body));
                         if (!body || typeof body !== 'object' || !('body' in body) || typeof body.body !== 'string') {
                             throw new Error('Expected the running upload receipt body');
                         }
-                        uploadProgress.push(DeploymentPlatformContentV1Schema.parse(JSON.parse(body.body)).steps);
+                        uploadProgress.push(DeploymentPlatformContentV1Schema.parse(JSON.parse(body.body)));
                     }
                     if (backgroundObservation || controllerBuildOutput || scenario === 'upload source') {
                         expect(transition.actionOperationId).toBe('platform-operation');
@@ -3116,7 +3117,7 @@ describe('installed deployment storage and target composition', () => {
                     }
                     return { status: 200, data: DeploymentReceiptResultV1Schema.parse({ ok: true, environmentId: receipt.environmentId,
                         deploymentId: receipt.id, revision: environment.environment.revision + 1,
-                        deploymentRevision: scenario === 'upload source' ? receipt.revision : receipt.revision + 1,
+                        deploymentRevision: materializesUploadSource ? receipt.revision : receipt.revision + 1,
                         state: backgroundObservation || controllerBuildOutput || scenario === 'upload source' ? transition.state
                             : scenario === 'reviewed child' || scenario === 'retained receipt observe' ? 'succeeded' : 'failed' }) };
                 }
@@ -3643,14 +3644,26 @@ describe('installed deployment storage and target composition', () => {
                 expect(persisted.platform.stageLogs?.[0]?.excerpt).toBeUndefined();
                 expect(JSON.stringify(persisted)).not.toContain('controller build stdout');
                 expect(JSON.stringify(persisted)).not.toContain('controller build stderr');
-                const readInput = { serverId: 'home', environmentId: receipt.environmentId, deploymentId: receipt.id,
+                const operationLogInput = { serverId: 'home', environmentId: receipt.environmentId, deploymentId: receipt.id,
                     targetLinkId: receipt.targetLinkId, kind: 'build' as const, machineId: 'machine-a', installationId: 'installation-a' };
+                const build = projectDeploymentReceiptFactsV1({ deployment: receipt, content: persisted }).steps.find(step => step.id === 'build');
+                if (controllerBuildFailure) {
+                    expect.soft(uploadProgress.at(-1)?.platform.stageLogs?.[0]).toMatchObject({
+                        steps: [{ ref: 'build', range: { start: 0, end: null } }],
+                    });
+                    expect.soft(build).toMatchObject({ state: 'failed', settledAtMs: expect.any(Number) });
+                    expect.soft(receipt.state).toBe('failed');
+                    expect.soft(transitionWrites).toBe(3);
+                    expect.soft(JSON.stringify(persisted)).not.toContain('Missing entry-point to Worker script');
+                }
+                const readInput = controllerBuildFailure ? { serverId: 'home', ...build?.stageLogs[0]?.reference, tail: true }
+                    : operationLogInput;
                 const page = await executor.execute('deployments.logs.read', readInput, { ...ownerContext, surface: 'cli', authority: 'present_user',
                     actionCaller: { kind: 'host' }, runtimeAccountId: 'owner', serverId: 'home', serverIdentityId: 'home' });
                 expect(page, JSON.stringify(page)).toMatchObject({ ok: true, result: { logs: { kind: 'page', page: {
                     text: expect.stringContaining('controller build stdout\n'),
                 } } } });
-                expect(JSON.stringify(page)).toContain('controller build stderr\\n');
+                expect(JSON.stringify(page)).toContain(controllerBuildFailure ? '[ERROR] Missing entry-point to Worker script\\n' : 'controller build stderr\\n');
                 expect(childInvocations).toBe(1);
                 expect(providerSends).toBe(0);
                 return;
@@ -3707,7 +3720,7 @@ describe('installed deployment storage and target composition', () => {
             const childSucceeds = scenario === 'reviewed child' || scenario === 'upload source' || scenario === 'retained receipt observe';
             if (scenario === 'upload source') {
                 expect(childResult, JSON.stringify(childResult)).toMatchObject({ ok: true });
-                expect(uploadProgress).toEqual([
+                expect(uploadProgress.map(progress => progress.steps)).toEqual([
                     [expect.objectContaining({ id: 'source', label: 'Clone', state: 'running', startedAtMs: expect.any(Number) }),
                         expect.objectContaining({ id: 'build', label: 'Build', state: 'pending' })],
                     [expect.objectContaining({ id: 'source', state: 'succeeded' }),

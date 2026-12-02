@@ -88,7 +88,11 @@ const deployRole = (method: 'gitIntegration' | 'upload'): Role => method === 'up
 
 function receiptFailureContent(content: ContributedReceiptContent, result: ActionExecuteFailure,
     fallbackPhase: DeploymentReceiptFailureV1['phase']): ContributedReceiptContent & { failure: DeploymentReceiptFailureV1 } {
-    return { ...content, failure: projectDeploymentReceiptFailure(result, fallbackPhase) };
+    const failure = projectDeploymentReceiptFailure(result, fallbackPhase);
+    if (failure.phase !== 'build') return { ...content, failure };
+    const settledAtMs = Date.now();
+    return { ...content, failure, steps: content.steps.map(step => step.id === 'build' && step.state === 'running'
+        ? { ...step, state: 'failed', settledAtMs } : step) };
 }
 
 function observedReceiptContent(content: ContributedReceiptContent,
@@ -105,8 +109,10 @@ function observedReceiptContent(content: ContributedReceiptContent,
         : observed;
 }
 
-function captureControllerBuildLog(content: ContributedReceiptContent, output: DeploymentStageLogWriter | undefined): ContributedReceiptContent {
-    return output?.hasOutput ? { ...content, platform: { ...content.platform, stageLogs: [output.provenance] } } : content;
+function captureControllerBuildLog(content: ContributedReceiptContent, output: DeploymentStageLogWriter | undefined,
+    includeEmpty = false): ContributedReceiptContent {
+    return output && (includeEmpty || output.hasOutput)
+        ? { ...content, platform: { ...content.platform, stageLogs: [output.provenance] } } : content;
 }
 
 /** The deployment factory consumes declared Actions; their existing executor owns placement and policy. */
@@ -691,7 +697,8 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                         : content.steps.map(step => step.id === 'source'
                             ? { ...step, state: 'succeeded', settledAtMs: now }
                             : { ...step, state: 'running', startedAtMs: now });
-                    const next = { ...content, steps };
+                    const next = phase === 'build'
+                        ? captureControllerBuildLog({ ...content, steps }, buildOutput, true) : { ...content, steps };
                     const written = await host.writeTransition({ environmentId: current.deployment.environmentId,
                         deploymentId: current.deployment.id, receiptHeader: current.deployment,
                         expectedRevision: current.deployment.revision, state: 'running', content: next, context: request.context });
