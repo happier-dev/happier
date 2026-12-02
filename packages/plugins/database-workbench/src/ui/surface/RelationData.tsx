@@ -790,9 +790,9 @@ export function RelationData(
         />
       }
       footer={<Stack gap="small">{selectionBar}{footer}</Stack>}
-      // The grid scrolls sideways, so it needs room only for its key and a value or two: beside a row's detail it
-      // keeps its columns in a 600 px details pane (lab dbRail/table); a phone still reads it as named rows.
-      minListWidth={280}
+      // Below a phone's widest page (430 px less its gutters) and in a narrow Session details pane, a row reads as a
+      // named record with its values in one line (lab dbBrowse/gridp); wider, the grid scrolls sideways.
+      minListWidth={400}
       minDetailWidth={320}
       preferredListRatio={0.66}
       detailHeader={detailHeader}

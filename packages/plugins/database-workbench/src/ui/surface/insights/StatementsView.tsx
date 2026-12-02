@@ -26,24 +26,23 @@ import { summarizeChanges, type StatementView } from './statements.js';
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const statementKey = (view: StatementView) => view.row.key;
 
-/** The quiet second line: rows per call, then what changed since your last look. */
+/**
+ * A list row's quiet second line (a phone, or a list beside an opened statement). It draws no Calls or Mean column, so
+ * it says them first, then what changed since your last look (lab dbInsights/statementsp "18,420 calls · 41.2 ms").
+ */
 export function statementByline(
   view: StatementView,
   translate: PluginTranslate,
 ): string {
   const parts: string[] = [];
-  if (view.rowsPerCall !== null) {
-    const rows = Math.round(view.rowsPerCall);
-    parts.push(
-      rows === 1
-        ? translate('plugins.database.insights.oneRowPerCall', '1 row per call')
-        : translate(
-            'plugins.database.insights.rowsPerCallLine',
-            '{rows} rows per call',
-            { rows: formatCount(rows) ?? String(rows) },
-          ),
-    );
-  }
+  const calls = formatCount(view.row.calls) ?? view.row.calls;
+  parts.push(
+    view.row.calls === '1'
+      ? translate('plugins.database.insights.oneCallLine', '1 call')
+      : translate('plugins.database.insights.callsLine', '{calls} calls', { calls }),
+  );
+  const mean = formatDuration(view.meanMs);
+  if (mean !== null) parts.push(mean);
   if (view.change && view.change.meanTimeMs !== null) {
     parts.push(
       translate(

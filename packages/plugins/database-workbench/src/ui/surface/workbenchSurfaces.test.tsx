@@ -3504,25 +3504,37 @@ describe('Database workbench surfaces', () => {
       await fixture.dispose();
     }
   });
-  it('keeps a table opened from the Session rail a grid in a 600 px details tab (lab dbRail/table)', async () => {
-    // DBW-FINAL-VISUAL cut 74: the details tab at 600 px dropped the grid to phone rows (key over a byline).
-    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(600);
-    const fixture = await createPluginUiTestkit({
-      identity: { instanceId: 'details-grid', mountNonce: 'details-grid' }, authorPlugin: { id: 'happier.database', version: '0.0.0' },
-      surface: renderRail,
-      launchInput: projectNativeJsonValueForTransport({ scope, descriptor, place: 'data/public/invoices' }),
-      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-session-details' }, container: 'detailsTab' },
-        target: { kind: 'session', sessionId: 'session-details-grid' } }),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter(), handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor]) },
-    });
-    try {
-      await settle(20);
-      expect(await fixture.getByText('48212')).toBeTruthy();
-      // A grid row says its values in their columns; a phone row says them in one line under its key.
-      expect(await fixture.queryByText('INV-2026-04812 · open')).toBeUndefined();
-    } finally {
-      await fixture.dispose();
-      width.mockRestore();
+  it('reads a table as named rows on a phone and in a narrow Session details pane (lab dbBrowse/gridp)', async () => {
+    // DBW-75-VISUAL cut 75: a 280 px list minimum drew a phone's 358 px page as a squeezed grid of keys.
+    const phoneHost = createPluginUiRnwSemanticSurfaceAdapter({ detailsPane: { available: false } });
+    for (const [width, surface, mount, adapter] of [
+      [358, renderPage, { kind: 'destination', destination: { pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID },
+        container: 'appPage' }, phoneHost],
+      [600, renderRail, { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-session-details' },
+        container: 'detailsTab' }, createPluginUiRnwSemanticSurfaceAdapter()],
+    ] as const) {
+      const measured = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(width);
+      const fixture = await createPluginUiTestkit({
+        identity: { instanceId: `named-rows-${width}`, mountNonce: `named-rows-${width}` },
+        authorPlugin: { id: 'happier.database', version: '0.0.0' },
+        surface,
+        ...(width === 600
+          ? { launchInput: projectNativeJsonValueForTransport({ scope, descriptor, place: 'data/public/invoices' }) }
+          : { launchInput: projectNativeJsonValueForTransport({ scope, descriptor }), subPath: 'data/public/invoices' }),
+        surfaceContext: createSurfaceContextFixture({ mount,
+          target: width === 600 ? { kind: 'session', sessionId: 'session-details-rows' } : { kind: 'app' } }),
+        adapter,
+        handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor]),
+          setUnsavedChanges: async () => {}, replacePageLocation: async ({ subPath }) => subPath },
+      });
+      try {
+        await settle(20);
+        // A phone row says its values in one line under its key; a grid would set them in columns.
+        expect({ width, line: await fixture.queryByText('INV-2026-04812 · open') }).toEqual({ width, line: expect.anything() });
+      } finally {
+        await fixture.dispose();
+        measured.mockRestore();
+      }
     }
   });
   it('says a database without row estimates or table sizes lists its tables by name, never "biggest first"', async () => {
