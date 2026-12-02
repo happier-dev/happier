@@ -1040,6 +1040,11 @@ export async function executeContributedAction(params: Readonly<{
     const reviewAdmitted = params.reviewedChild && contributedActionSettingsId !== null
       ? isHostAdmittedReviewedChildPolicyV1(admittedReviewOperation, contributedActionSettingsId, reviewedInput)
       : hasAdmittedReview;
+    const declarationCaller = params.approvalContext?.actionCaller;
+    const declarationAuthority = accountTarget && invocationSurface === 'ui'
+      && params.approvalContext?.mountedHostedUiAction
+      && declarationCaller?.kind === 'plugin' && declarationCaller.pluginId === pluginId
+      ? 'present_user' : params.approvalContext?.authority ?? 'account_automation';
     const targetInvocation = {
       ...(requestId === undefined ? {} : { requestId }),
       ...(executeBrokeredAction ? { executeBrokeredAction } : {}),
@@ -1051,7 +1056,7 @@ export async function executeContributedAction(params: Readonly<{
       ...(params.readObservation ? { readObservation: params.readObservation } : {}),
       surface: actionSurface,
       invocationSurface: ownPressChild ? 'ui' as const : invocationSurface,
-      invocationAuthority: params.approvalContext?.authority ?? 'account_automation',
+      invocationAuthority: declarationAuthority,
       ...(params.approvalContext ? { approvalContext: params.approvalContext } : {}),
       ...(beforeApprovalReplayPlacement?.status === 'resolved' && params.approvalReplayInstallationId
         ? { approvalReplayMachine: { machineId: beforeApprovalReplayPlacement.placement.machineId,
@@ -1150,7 +1155,7 @@ export async function executeContributedAction(params: Readonly<{
               defaultSafety: action.definition.safety, input: admittedReviewOperation ? reviewedInput : parsedInput,
               defaultUiConfirmation: manifestDefault,
               defaultConfirmation: manifestDefault || sharedRequester && action.definition.dangerLevel === 'writesRemote'
-                && pluginActionDeclarationRequiresConfirmationForInput(action.definition, invocationSurface, parsedInput, params.approvalContext?.authority),
+                && pluginActionDeclarationRequiresConfirmationForInput(action.definition, invocationSurface, parsedInput, declarationAuthority),
               reviewAdmitted,
               approvedOperation: admittedReviewOperation,
               context: { ...reviewContext,

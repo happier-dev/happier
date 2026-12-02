@@ -50,6 +50,8 @@ export async function resolvesAccountActionLocally(params: AccountActionRuntimeP
 /** The dispatcher places whole Account Actions; provider HTTP and credentials stay together. */
 export function executeAccountActionAtRuntimeHost(params: AccountActionRuntimePlacement & Readonly<{
     expectedContributorOccurrenceId?: string;
+    /** The installed hosted-web bridge admitted the action in its own active UI. */
+    activeOwnHostedUi?: boolean;
     /** The mounted declaration admits these operands as a read. */
     readOnly?: boolean;
     signal: AbortSignal;
@@ -100,6 +102,7 @@ export function executeAccountActionAtRuntimeHost(params: AccountActionRuntimePl
                 ...(account.serverIdentityId ? { serverIdentityId: account.serverIdentityId } : {}),
                 runtimeAccountId: params.accountScope.accountId, externalActionTarget: target,
                 actionCaller: params.context.actionCaller ?? { kind: 'host' }, signal: params.signal,
+                mountedHostedUiAction: params.activeOwnHostedUi && account.credentialAuthorityKind === 'account' ? true : undefined,
             };
             const execute = createUiAccountAction({ account });
             // The Account carrier already unwraps successful execution results.

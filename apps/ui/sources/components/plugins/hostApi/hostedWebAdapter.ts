@@ -215,6 +215,7 @@ type MountedRequestSettlement = Readonly<{
 }>;
 
 type HostedFrameMountedRequestHandler = (input: Readonly<{
+    activeUi?: true;
     requestId: string;
     method: PluginUiHostApiRequestMethodV1;
     payload?: PluginUiJsonValueV1;
@@ -460,6 +461,7 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
     }
 
     async function settleMountedRequest(input: Readonly<{
+        activeUi?: true;
         requestId: string;
         method: PluginUiHostApiRequestMethodV1;
         payload?: PluginUiJsonValueV1;
@@ -890,6 +892,7 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
         try {
             const response = await settleMountedRequest({
                 requestId: `${params.requestIdPrefix}:canonical:${message.requestId}`,
+                ...(currentActivity.active ? { activeUi: true } : {}),
                 method: message.method,
                 ...(message.payload === undefined ? {} : { payload: message.payload }),
                 options: {
@@ -1278,11 +1281,12 @@ export function createPluginHostedWebHostApiBridgeHandler(
                 if (!request.success) {
                     return { kind: 'error', payload: { code: 'invalid_payload', diagnostics: [] } };
                 }
+                const options = input.activeUi && request.data.method === 'executeAction'
+                    ? { ...input.options, activeHostedWebUi: true as const }
+                    : input.options;
                 const settled = await settlePluginSurfaceHostApiRequest(
                     request.data,
-                    () => input.options === undefined
-                        ? handleRequest(request.data)
-                        : handleRequest(request.data, input.options),
+                    () => options === undefined ? handleRequest(request.data) : handleRequest(request.data, options),
                 );
                 return settled.kind === 'error'
                     ? { kind: 'error', payload: settled.payload }

@@ -58,6 +58,8 @@ export type PluginSurfaceHostApiRequestOptions = Readonly<{
     expectedContributedAction?: PluginUiActionProjection;
     /** Physical iframe/WebView embedding, measured by its host rather than authored JSON. */
     getHostedFrameBounds?: () => Promise<import('@/components/ui/treeDragDrop/treeDragDropTypes').WindowBounds | null>;
+    /** Host-private activity stamp from the installed hosted-web bridge. */
+    activeHostedWebUi?: true;
     /** Host-private one-use proof minted by the exact physical frame. */
     consumeHostTransientActivation?: () => boolean;
     /**

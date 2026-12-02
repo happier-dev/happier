@@ -352,6 +352,8 @@ export type DispatchPluginSurfaceActionInput = Readonly<{
     /** Existing host-admitted role selection; never supplied by a public Action operand. */
     connectedAccountPurposeBinding?: ConnectedAccountInvocationPurposeBinding;
     managedBootstrapCredential?: import('@happier-dev/protocol/actions/executor/types').ManagedBootstrapCredentialInvocationBinding;
+    /** Installed hosted-web bridge activity, carried only by this finite request. */
+    activeHostedWebUi?: true;
     /** Host-owned dynamic Resource identity, never a mounted surface or Action. */
     resourceCaller?: Readonly<{
         pluginId: string;
@@ -1114,9 +1116,10 @@ function requiresContributedActionCurrentIntent(
     context?: ActionExecutorContext,
     environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1,
     reviewRequired = false,
+    declarationAuthority = invocationAuthority,
 ): boolean {
     try {
-        const declarationDefault = pluginActionRequiresPresentUserIntent(action, invocationSurface, normalizedInput, invocationAuthority);
+        const declarationDefault = pluginActionRequiresPresentUserIntent(action, invocationSurface, normalizedInput, declarationAuthority);
         const routing = resolveActionApprovalRouting({
             actionId: 'action.invoke',
             profileActionId: formatQualifiedPluginActionId(identity),
@@ -1146,6 +1149,22 @@ function isContributedActionEnabled(
         context?.actionsSettings ?? resolveActionsSettingsV1FromState(getStorage().getState()),
         { surface, callerSurface: context?.callerSurface },
     );
+}
+
+function isActiveOwnHostedAccountAction(
+    input: DispatchPluginSurfaceActionInput,
+    identity: PluginContributionIdentityV1,
+    context: ActionExecutorContext | undefined,
+    action: PluginUiActionProjection,
+): boolean {
+    return action.execution.target === 'account'
+        && action.confirmationWhen !== undefined && 'presentUserUi' in action.confirmationWhen
+        && input.activeHostedWebUi === true
+        && (input.invocationSurface ?? 'ui') === 'ui'
+        && readActionOriginSurface(input) === 'ui'
+        && !input.resourceCaller && !input.invocation
+        && resolveMountedPluginActionCaller(input)?.pluginId === identity.pluginId
+        && isPresentUserHostInvocation({ ...context, surface: 'ui', authority: context?.authority ?? 'present_user' });
 }
 
 async function contributedInvocationAuthority(
@@ -1613,6 +1632,7 @@ async function executeClientContributedAction(
     // Browser Account Actions prefer an own Machine through the incumbent relay;
     // otherwise execution stays local, including native HTTP hosts.
     const hostContext = input.hostAction?.context;
+    const activeOwnHostedUi = isActiveOwnHostedAccountAction(input, identity, hostContext, projectedAction);
     const hostTarget = hostContext?.externalActionTarget;
     const explicitMachine = input.contributedAction !== undefined || hostTarget?.kind === 'machine'
         || hostContext?.executionRunTargetMachineId !== undefined;
@@ -1661,11 +1681,15 @@ async function executeClientContributedAction(
     input = { ...input, actionRequestId: automationContext.actionRequestId ?? undefined,
         ...(input.hostAction ? { hostAction: { ...input.hostAction, context: automationContext } } : {}) };
     let automationAccount: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | undefined;
+    let declarationAuthority = invocationAuthority;
     try {
         if (!preparedInput.isReadOnly && !input.readObservation && !automationInvocation) {
             let port = automationContext.actionAutomationPort;
             if (!port) {
                 automationAccount = await captureLazyActionAccountContext(authority.serverId, input.signal);
+                if (activeOwnHostedUi && automationAccount.accountId === initial.registration.accountLifetime?.scope.accountId) {
+                    declarationAuthority = resolveInvocationAuthority({ credential: automationAccount.credentialAuthorityKind, surface: 'ui' });
+                }
                 port = createUiActionAutomationPortV1(automationAccount);
                 automationContext.serverIdentityId = automationAccount.serverIdentityId;
                 automationContext.runtimeAccountId = automationAccount.accountId;
@@ -1740,7 +1764,8 @@ async function executeClientContributedAction(
                         ? {}
                         : { confirmation: current.action.confirmation }),
                     ...(current.action.confirmationWhen === undefined ? {} : { confirmationWhen: current.action.confirmationWhen }),
-                    approvalRequiredByActionSettings: requiresContributedActionCurrentIntent(identity, invocationSurface, current.action, normalizedInput, invocationAuthority, input.hostAction?.context, environmentAdmission),
+                    approvalRequiredByActionSettings: requiresContributedActionCurrentIntent(identity, invocationSurface, current.action,
+                        normalizedInput, invocationAuthority, input.hostAction?.context, environmentAdmission, false, declarationAuthority),
                     authorization: current.authorization,
                     ...(accountAvailability ? { availability: {
                         status: accountAvailability.outcome === 'hidden' ? 'unavailable' as const : accountAvailability.outcome,
@@ -2159,6 +2184,7 @@ async function executeClientContributedAction(
                 const context = mountedHostActionContext(input, caller, clientCaller, 'action.invoke');
                 return executeAccountActionAtRuntimeHost({ accountScope: accountLifetime.scope,
                     action: identity, execution: current.action.execution, input: actionInput, signal,
+                    activeOwnHostedUi,
                     ...(confirmedInvocation ? { confirmedInvocation } : {}),
                     context: { ...context, presentUserConfirmation: undefined, surface: invocationSurface,
                         ...(context.actionCaller?.kind === 'plugin' ? {} : { authority: invocationAuthority }) },
@@ -2706,6 +2732,7 @@ async function executeContributedAction(
                 input.onInvocationAdmitted?.();
                 const result = await executeAccountActionAtRuntimeHost({ accountScope, action: identity, execution,
                     input: value, sourceMachineId, readOnly,
+                    activeOwnHostedUi: isActiveOwnHostedAccountAction(input, identity, input.hostAction?.context, action),
                     // A portable Account custody id is outside the admitting Machine's occurrence namespace.
                     expectedContributorOccurrenceId: portableMachinePlacement ? undefined : action.occurrenceId,
                     ...(portableMachinePlacement || isActionSessionReadSetV1(action.sessionTarget) ? { useSelectedHost: true as const } : {}),
@@ -3042,6 +3069,7 @@ export function createPluginSurfaceActionDispatchHandler(
         let connectionPendingEligible = false;
         const outcome = await dispatchPluginSurfaceAction({
             actionRequestId: request.requestId,
+            ...(options?.activeHostedWebUi ? { activeHostedWebUi: options.activeHostedWebUi } : {}),
             ...(options?.onDaemonActionOperationAdmitted ? {
                 onDaemonActionOperationAdmitted: (_operation, requestId) => options.onDaemonActionOperationAdmitted?.(requestId),
             } : {}),

@@ -128,6 +128,7 @@ const RequesterAccountContextPurposeV1Schema = lazyZodSchema(() => z.union([
 type ExternalActionRequesterInvocationV1Shape = {
   selectedActionInput: z.ZodMiniOptional<typeof PrivateMountedSelectedActionInputV1Schema>;
   presentUserSessionSend: z.ZodMiniOptional<z.ZodMiniString>;
+  mountedHostedUiAction: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
   sessionListAccess: z.ZodMiniOptional<z.ZodMiniEnum<{
     [Access in Exclude<ActionExecutorContext['sessionListAccess'], 'mounted_ui' | undefined>]: Access;
   }>>;
@@ -171,6 +172,7 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
 >> = lazyZodSchema(() => z.extend(ExternalActionRequesterInvocationBaseV1Schema, {
   /** Transient mounted selection. The receiver verifies its signed commitment before use. */
   selectedActionInput: z.optional(PrivateMountedSelectedActionInputV1Schema),
+  mountedHostedUiAction: z.optional(z.literal(true)),
   presentUserSessionSend: z.optional(z.string().check(z.trim(), z.minLength(1))),
   sessionListAccess: z.optional(z.enum(['current_session', 'led_subtree', 'unavailable'])),
   actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
@@ -209,6 +211,8 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
   message: 'A Plugin invocation cannot carry present-user authority.',
 }), z.refine(value => value.presentUserSessionSend === undefined || value.caller.kind === 'plugin' && value.surface === 'plugin', {
   message: 'A relayed Session Send press belongs to a Plugin host dispatch.',
+}), z.refine(value => !value.mountedHostedUiAction || value.caller.kind === 'plugin' && value.surface === 'ui', {
+  message: 'Hosted UI confirmation scope belongs to a UI plugin invocation.',
 }), z.refine(value => !value.reviewedParent || value.caller.kind === 'host', {
   message: 'A reviewed parent belongs to a host invocation.',
 }), z.refine(value => !value.presentUserConfirmation
@@ -230,7 +234,7 @@ export function projectExternalActionRequesterCallerV1(caller: ActionExecutorCon
 /** Project process-local context without inventing a Session or admitting a review. */
 export function projectExternalActionRequesterInvocationContextV1(
   context: ActionExecutorContext,
-  retained: Readonly<Pick<ExternalActionRequesterInvocationV1, 'actionRequestAttributionV1' | 'reviewedParent' | 'presentUserSessionSend' | 'sessionListAccess'>
+  retained: Readonly<Pick<ExternalActionRequesterInvocationV1, 'actionRequestAttributionV1' | 'reviewedParent' | 'presentUserSessionSend' | 'mountedHostedUiAction' | 'sessionListAccess'>
     & Pick<ActionExecutorContext, 'presentUserConfirmation'>> = {},
 ): ExternalActionRequesterInvocationV1 | null {
   const workspaceWrites = context.workspaceWrites === 'deny' || context.agentStartWorkspaceWrites === 'deny'
@@ -277,6 +281,8 @@ export function projectExternalActionRequesterInvocationV1(args: Readonly<{
       ...(reviewedParent ? { reviewedParent } : {}),
       ...(args.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && args.context.presentUserSessionSend
         ? { presentUserSessionSend: args.context.presentUserSessionSend } : {}),
+      ...(args.actionId === ACTION_INVOKE_ACTION_ID_V1 && args.context.mountedHostedUiAction
+        && (args.authentication?.kind ?? 'account') === 'account' ? { mountedHostedUiAction: true } : {}),
       ...(args.actionId === ACTION_INVOKE_ACTION_ID_V1 && args.context.sessionListAccess && args.context.sessionListAccess !== 'mounted_ui'
         ? { sessionListAccess: args.context.sessionListAccess } : {}),
     }) : null;

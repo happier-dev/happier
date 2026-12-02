@@ -1141,6 +1141,10 @@ async function executeExternalActionRequest(input: Readonly<{
     ...(pressedSend && actionId.data === SESSION_MESSAGE_SEND_ACTION_ID_V1 && accountPrincipal?.authentication.kind === 'account'
       && !sessionActionOrigin && !workflowActionOrigin && pressedSend === readRecord(decodedInput).sessionId
       ? { presentUserSessionSend: pressedSend } : {}),
+    ...(actionId.data === ACTION_INVOKE_ACTION_ID_V1 && requesterContext?.invocation?.mountedHostedUiAction
+      && admittedAuthorization?.binding.actionId === ACTION_INVOKE_ACTION_ID_V1
+      && actionSurface === 'ui' && accountPrincipal?.authentication.kind === 'account'
+      && !sessionActionOrigin && !workflowActionOrigin ? { mountedHostedUiAction: true as const } : {}),
     ...(actionId.data === ACTION_INVOKE_ACTION_ID_V1 && ownInvocation?.sessionListAccess
       ? { sessionListAccess: ownInvocation.sessionListAccess } : {}),
     ...(invocation ? { callerPermissionMode: invocation.callerPermissionMode,

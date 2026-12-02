@@ -1,3 +1,4 @@
+import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import * as React from 'react';
@@ -1435,6 +1436,7 @@ describe('mounted picker approval through the Account relay to the daemon', () =
     it.each([
         { name: 'executes the exact approved mutation once without another approval Artifact', change: 'none' },
         { name: 'executes the exact bundled approved mutation once', change: 'bundled' },
+        { name: 'honors the hosted UI confirmation default through the Account relay', change: 'hosted-web' },
         { name: 'prompts for a contributed control whose Action does not declare a mounted review', change: 'contributed-control' },
         { name: 'runs a contributed Action with its declared exact mounted review and no second prompt', change: 'reviewed-control' },
         { name: 'refuses a declared mounted review when preparation changes the reviewed input', change: 'changed-control' },
@@ -1490,7 +1492,7 @@ describe('mounted picker approval through the Account relay to the daemon', () =
             ...(mountedReview ? { confirmation: { title: 'Assign reviewer?', mountedReview: 'exact_input' as const } } : {}),
             ...(askStop ? { operation: { version: 1 as const, cancellation: 'supported' as const, visibility: 'activity' as const,
                     progress: 'indeterminate' as const, presentation: { onStart: 'activity' as const } } } : {}),
-            ...(carriedReview ? { confirmationWhen: { presentUserUi: false } } : {}),
+            ...(carriedReview || change === 'hosted-web' ? { confirmationWhen: { presentUserUi: false } } : {}),
         };
         const stop = new AbortController();
         const nativeCompletion = new AbortController();
@@ -1753,6 +1755,26 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         const { Action, PropertyList, useExecutePluginAction } = await import('@happier-dev/plugin-ui');
         const { PluginUiProvider } = await import('@happier-dev/plugin-ui/advanced');
         const controller = hook.getCurrent();
+        if (change === 'hosted-web') {
+            const carrier = await physicalHostApiCarrier('hosted-web', controller.hostApi, lifetime.isCurrent,
+                'plain', controller.surfaceContext, true);
+            try {
+                await carrier.api.executeAction({ pluginId, localId }, input);
+                expect({ confirmations, effects, dispatches, secondArtifacts }).toEqual({
+                    confirmations: 0, effects: 1, dispatches: 1, secondArtifacts: 0,
+                });
+                expect(receivedAuthority).toBe('account_automation');
+            } finally {
+                await carrier.dispose();
+                accountBrowserRelay.enabled = false;
+                nestedActionConfirmation.onShow = null;
+                await hook.unmount();
+                await activation?.composition.unload();
+                lifetime.retire();
+                getStorage().setState(previous, true);
+            }
+            return;
+        }
         const surface = createPluginSurfaceContextFixture({ mount: { kind: 'destination',
             destination: { pluginId, localId: 'issue-assignee-picker' }, container: 'rightPane' }, target: { kind: 'app' } });
         const facade = createCanonicalPluginReactNativeHostApiAdapter({ surface, requestSurface: controller.surfaceContext,
@@ -12468,7 +12490,7 @@ describe('composed React Native host API to canonical plugin-surface dispatcher'
 async function physicalHostApiCarrier(transport: 'hosted-web' | 'react-native',
     host: ReturnType<typeof createPluginSurfaceActionHostApi>, isCurrent: () => boolean, mode: 'plain' | 'e2ee',
     requestSurface: PluginUiSurfaceContextV1 = { ...COMPOSED_SURFACE, pluginId: externalAuthoringPlugin.manifest.id,
-        contributionId: 'external-authoring-semantic' }) {
+        contributionId: 'external-authoring-semantic' }, active = false) {
     const pluginId = requestSurface.pluginId;
     const surface = createPluginSurfaceContextFixture({ accountEncryptionMode: mode, target: { kind: 'app' },
         mount: { kind: 'destination', destination: { pluginId, localId: requestSurface.contributionId }, container: 'appPage' },
@@ -12493,7 +12515,7 @@ async function physicalHostApiCarrier(transport: 'hosted-web' | 'react-native',
     bridge = createPluginHostedWebHostApiBridgeHandler({ surface: requestSurface, identity: COMPOSED_IDENTITY,
         requestIdPrefix: 'external-doc-hosted', handleRequest: host.handleRequest, isCurrent,
         canonicalHostApi: { identity: COMPOSED_IDENTITY, surface: PluginUiJsonValueV1Schema.parse(surface),
-            methods: host.installedMethods }, postToFrame: deliver,
+            methods: host.installedMethods, activity: { active } }, postToFrame: deliver,
         bootstrap: { frameOrigin: new URL(composedRealmHref()).origin } });
     // A real frame has its own realm. The SDK retains its bootstrap on that realm,
     // so reusing globalThis here would acquire another test frame's retired client.
@@ -12508,6 +12530,70 @@ async function physicalHostApiCarrier(transport: 'hosted-web' | 'react-native',
         else Reflect.set(globalThis, 'window', previousWindow);
     } };
 }
+
+describe('mounted Design hosted-web confirmation', () => {
+    it.each(['person', 'agent', 'mcp', 'cli', 'automation', 'cross-plugin', 'inactive', 'destructive', 'explicit Ask'] as const)(
+        'applies the Design write policy for %s', async mode => {
+            const { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } = await import('../../../../../../packages/plugins/design/src/actions/designActionIds');
+            const { plugin } = await import('../../../../../../packages/plugins/design/src/manifest');
+            const localId = DESIGN_ACTION_IDS.create;
+            const authored = plugin.manifest.contributes?.actions?.find(action => action.id === localId);
+            expect(authored).toBeDefined();
+            const declaration = PluginActionContributionV2Schema.parse({ ...authored, id: localId,
+                ...(mode === 'destructive' ? { dangerLevel: 'destructive', confirmationWhen: undefined } : {}) });
+            const lifetime = clientAccountLifetime(rpcHomes.get('server-client-action')!.id);
+            const pluginId = DESIGN_PLUGIN_ID;
+            const effects = vi.fn(async () => ({ artifactId: 'new-design' }));
+            const activation = createClientActionActivation({ pluginId, localId, accountPlacement: true, accountLifetime: lifetime,
+                accountActionDeclaration: declaration, confirmationWhen: declaration.confirmationWhen, accountHandler: effects,
+                dangerLevel: declaration.dangerLevel, inputSchema: declaration.inputSchema, readOnly: declaration.readOnly,
+                artifactGraph: PluginUiArtifactsManifestEntryV2Schema.parse({
+                    ...CLIENT_ACTION_ARTIFACT_GRAPH, artifactId: 'account-runtime', executable: { exports: ['activateAccount'] },
+                    entry: 'react-native/account-runtime/entry.cjs.bundle',
+                    files: CLIENT_ACTION_ARTIFACT_GRAPH.files.map(file => ({ ...file, relativePath: 'react-native/account-runtime/entry.cjs.bundle' })),
+                }),
+            });
+            const previous = getStorage().getState();
+            getStorage().setState(state => ({ ...state, settings: { ...state.settings,
+                actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: mode === 'explicit Ask'
+                    ? { [formatQualifiedPluginActionId({ pluginId, localId })]: { approvalRequiredSurfaces: ['ui'] } } : {} }),
+            } }));
+            const prompts = vi.fn((approve: () => void) => approve());
+            nestedActionConfirmation.onShow = prompts;
+            const authority = mode === 'automation' || mode === 'agent' || mode === 'mcp' || mode === 'cli'
+                ? 'account_automation' as const : 'present_user' as const;
+            const hostAction = { execute: vi.fn(), context: { serverId: lifetime.scope.serverId, authority } };
+            const target = { pluginId, localId };
+            const input = { title: 'New design' };
+            const resolveContributedAction = resolveExactClientAction(activation.action);
+            try {
+                expect((await activation.composition.reconcile([activation.activation])).map(attempt => attempt.result))
+                    .toEqual([{ ok: true }]);
+                if (mode === 'agent' || mode === 'mcp' || mode === 'cli') {
+                    expect(await dispatchPluginSurfaceAction({ action: target, input, invocationSurface: mode,
+                        hostAction, clientAction: {}, resolveContributedAction })).toEqual({ ok: true, result: { artifactId: 'new-design' } });
+                } else {
+                    const callerId = mode === 'cross-plugin' ? 'acme.other-plugin' : pluginId;
+                    const requestSurface = { ...COMPOSED_SURFACE, pluginId: callerId, contributionId: 'design-page' };
+                    const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface, hostAction,
+                        callerBinding: { pluginId: callerId, contributionLocalId: requestSurface.contributionId,
+                            occurrenceId: activation.action.occurrenceId, pluginVersion: '1.2.3' },
+                        actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction,
+                    });
+                    const carrier = await physicalHostApiCarrier('hosted-web', host, () => true, 'plain', requestSurface, mode !== 'inactive');
+                    try {
+                        await expect(carrier.api.executeAction(target, input)).resolves.toEqual({ artifactId: 'new-design' });
+                    } finally { await carrier.dispose(); host.dispose?.(); }
+                }
+                expect(effects).toHaveBeenCalledOnce();
+                expect(prompts).toHaveBeenCalledTimes(mode === 'person' ? 0 : 1);
+            } finally {
+                nestedActionConfirmation.onShow = null;
+                getStorage().setState(previous);
+                await activation.composition.unload();
+            }
+        });
+});
 
 describe('external author Doc collaboration through physical SDK carriers', () => {
     it.each([['hosted-web', 'plain'], ['react-native', 'e2ee']] as const)(

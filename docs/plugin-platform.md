@@ -3446,9 +3446,14 @@ development requests.
 The same `confirmationWhen` declaration accepts
 `{ presentUserUi: false }` for a uniformly reversible own-UI operation such as
 completing or reopening a review. That scoped value also accepts an input
-predicate for input-dependent UI consequences. It applies only with
-host-stamped present-user authority on the UI surface; other requesters retain
-their surface default. On CLI, `writesLocal` defaults to Direct unless an
+predicate for input-dependent UI consequences. It applies to present-person
+host invocations on the UI surface and to an active, installed hosted-web
+surface invoking its own Account Action on behalf of the signed-in person.
+The hosted plugin retains its usual execution authority, including when a
+Machine runs the Action through the Account relay. That path uses matching
+0.3 development clients and daemons to carry the scope in the private
+requester envelope. Other requesters retain their surface default.
+On CLI, `writesLocal` defaults to Direct unless an
 applicable `cli`, `default`, or flat input predicate declares confirmation.
 Destructive and outward operations, and confidential reads with confirmation
 metadata, retain Ask. Explicit user Ask

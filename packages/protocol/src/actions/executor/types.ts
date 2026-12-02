@@ -953,6 +953,8 @@ export type ActionExecutorContext = Readonly<{
   authority?: ActionRequiredAuthority;
   /** Exact Session of a host-admitted person press spent by the built-in plugin Send. */
   presentUserSessionSend?: string;
+  /** Host-stamped scope for an Account Action declaration's presentUserUi default. */
+  mountedHostedUiAction?: true;
   /** The Account surface selected its local executor before Session read admission. */
   localAccountSessionReadSet?: true;
 
