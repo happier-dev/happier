@@ -17,8 +17,8 @@ const D = {
 
   /* Act 1 · understand it */
   model: {
-    title: 'From a slow request to a reviewed change',
-    note: 'Five steps, about thirty seconds. Pick a step, or choose what an agent may change on its own.',
+    title: 'Follow a database finding and control changes',
+    note: 'Pick a step to see the investigation, or choose when an agent needs approval to make changes.',
     disc: '0.3,0.97,1.3',
     narrow: { w: 360, h: 520 },
     modes: [{ id: 'auto', label: 'On its own' }, { id: 'ask', label: 'Ask me first' }],
@@ -46,7 +46,7 @@ const D = {
       { id: 'spot', label: 'Spot', icon: 'search', title: 'Insights shows a repeated statement',
         say: 'Database Insights shows 12 calls to a normalized statement and 0.04 ms of total database time. The finding is available to investigate from the Workbench.',
         focus: ['app', 'db', 'insights'],
-        flows: [{ link: 'ld', dir: 1, kind: 'evidence', at: 0.9, label: '12 statement calls', labelN: '12 calls' }],
+        flows: [{ link: 'la', dir: 1, kind: 'evidence', at: 0.2, label: 'billing-api', labelN: '' }, { link: 'ld', dir: 1, kind: 'evidence', at: 0.9, label: '12 statement calls', labelN: '12 calls' }],
         states: [{ at: 2.0, actor: 'insights', set: { chip: 'Statement finding', chipN: 'Finding' } }],
         shot: { lab: 'databases/dbAgent-handoff', size: [2880, 1880], crop: '1220,1130,1540,550', alt: 'Database Insights shows a statement with 12 calls and offers Ask for investigation.' },
         cap: 'The statement, its call count, and the action to investigate.' },
@@ -74,8 +74,8 @@ const D = {
         ],
         shot: { lab: 'databases/dbAgent-transcript', size: [2880, 1880], crop: '900,510,1720,1260', alt: 'The read-only Codex conversation from step 1 of Investigate database findings, still visible after the Machine went offline.' },
         cap: 'The step conversation shows what the agent did before the interruption.' },
-      { id: 'change', label: 'Change', icon: 'database', title: 'It adds the index, as you allowed',
-        say: 'It also wants an index on invoices. Agents may read and write billing_dev and their changes are allowed there, so it applies it and records what it did.',
+      { id: 'change', label: 'Change', icon: 'database', title: 'Choose what agents may change',
+        say: 'When an agent proposes an index, your database access settings decide whether it can apply the change directly or needs your review.',
         focus: ['agent', 'db', 'you'],
         flows: [{ link: 'lchg', dir: 1, kind: 'fix', at: 0.3, label: 'add an index', shift: 0.2 }, { link: 'lya', dir: -1, kind: 'talk', at: 2.0, label: 'what it did' }],
         states: [{ at: 1.8, actor: 'db', set: { chip: 'Index added', chipN: 'Indexed', tone: 'ok' } }, { at: 3.0, actor: 'you', set: { chip: 'Read later' } }, { at: 3.0, actor: 'agent', set: { chip: 'Done' } }],
@@ -105,7 +105,7 @@ const D = {
         cap: 'Old against new, applied together.' },
     ],
   },
-  recap: 'In one breath: Workbench opens the database behind your app and Insights finds what is slow. <span>A finding reaches an agent with its proof, the fix is checked against the same evidence, and every change goes through the review you chose.</span>',
+  recap: 'Workbench shows how statements run and lets you hand a finding to an agent. <span>The run keeps the trigger and the agent’s conversation, and you choose when database changes need review.</span>',
 
   /* Act 2 · watch it happen once */
   story: {
