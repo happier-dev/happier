@@ -45,6 +45,23 @@ test('shared source contracts consume matching proof and run each missing select
     assert.equal(readFileSync(log, 'utf8'), calls);
     assert.equal(readFileSync(output, 'utf8'), 'source_contracts_preview=success\nsource_contracts_production=success\n');
   }
+  writeFileSync(join(scratch, 'node'), '#!/bin/sh\nprintf "%s\\n" "$HAPPIER_EMBEDDED_POLICY_ENV:control" >> "$CALL_LOG"\nexit "${CONTROL_EXIT:-0}"\n');
+  chmodSync(join(scratch, 'node'), 0o755);
+  for (const exit of ['0', '1']) {
+    const log = join(scratch, 'control-calls'); const output = join(scratch, 'control-output');
+    writeFileSync(log, ''); writeFileSync(output, '');
+    const env = { ...process.env, PATH: scratch + ':' + process.env.PATH, CALL_LOG: log, GITHUB_OUTPUT: output,
+      BASE_REFS: 'preview,main', PREVIEW_RESULT: '', PRODUCTION_RESULT: '',
+      CONTROL_PREVIEW_RESULT: 'success', CONTROL_PRODUCTION_RESULT: '', CONTROL_EXIT: exit };
+    if (exit === '0') {
+      execFileSync('bash', ['-c', step.run], { cwd: root, env });
+      assert.equal(readFileSync(log, 'utf8'), 'preview:control\nproduction\n');
+      assert.equal(readFileSync(output, 'utf8'), 'source_contracts_preview=success\nsource_contracts_production=success\n');
+    } else {
+      assert.throws(() => execFileSync('bash', ['-c', step.run], { cwd: root, env }));
+      assert.equal(readFileSync(output, 'utf8'), '', 'failed refreshed workflow contracts cannot produce proof');
+    }
+  }
 });
 
 test('publisher proof is available only to reusable calls and is projected by channel without cross-policy fallback', async () => {

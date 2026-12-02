@@ -97,7 +97,7 @@ jobs:
           repository: ${{ github.repository }}
           ref: ${{ inputs.source_sha }}
           path: release-source
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -209,6 +209,7 @@ jobs:
     if: ${{ always() && inputs.dry_run != true && needs.source_plan.result == 'success' && (needs.ci.result == 'success' || inputs.waive_ci == true) }}
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: read
     outputs:
       source_contracts_preview: ${{ steps.contracts.outputs.source_contracts_preview }}
@@ -217,10 +218,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ needs.source_plan.outputs.source_sha }}
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
+      - name: Resolve control-only ancestor contract proof
+        id: control_proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.source_plan.outputs.source_sha }}
+          SOURCE_BRANCH: ${{ inputs.source_branch }}
+          SOURCE_PROFILE: ${{ inputs.validation_profile }}
+        run: node scripts/ci/classify-source-ci-paths.mjs --source-contract-reuse --github-output "$GITHUB_OUTPUT"
       - uses: ./.github/actions/enable-corepack-yarn
       - uses: ./.github/actions/install-yarn-dependencies
         if: ${{ (contains(inputs.base_refs, 'main') && needs.ci.outputs.source_contracts_production != 'success') || ((contains(inputs.base_refs, 'preview') || contains(inputs.base_refs, 'dev') || contains(inputs.base_refs, 'v0.3')) && needs.ci.outputs.source_contracts_preview != 'success') }}
@@ -233,6 +243,8 @@ jobs:
           SOURCE_PROFILE: ${{ inputs.validation_profile }}
           PREVIEW_RESULT: ${{ needs.ci.outputs.source_contracts_preview }}
           PRODUCTION_RESULT: ${{ needs.ci.outputs.source_contracts_production }}
+          CONTROL_PREVIEW_RESULT: ${{ steps.control_proof.outputs.source_contracts_preview }}
+          CONTROL_PRODUCTION_RESULT: ${{ steps.control_proof.outputs.source_contracts_production }}
         run: |
           set -euo pipefail
           preview=false
@@ -249,7 +261,12 @@ jobs:
             if [ "$policy" = preview ]; then selected="$preview"; result="$PREVIEW_RESULT"; else selected="$production"; result="$PRODUCTION_RESULT"; fi
             if [ "$selected" != true ]; then continue; fi
             if [ "$result" != success ]; then
-              HAPPIER_EMBEDDED_POLICY_ENV="$policy" yarn test:release:contracts
+              if [ "$policy" = preview ]; then control_result="${CONTROL_PREVIEW_RESULT:-}"; else control_result="${CONTROL_PRODUCTION_RESULT:-}"; fi
+              if [ "$control_result" = success ]; then
+                HAPPIER_FEATURE_POLICY_ENV= HAPPIER_EMBEDDED_POLICY_ENV="$policy" node --test --test-concurrency=1 scripts/release/*.test.mjs scripts/release/*/*.test.mjs scripts/pipeline/ci/workflow_yarn_install_action.contract.test.mjs
+              else
+                HAPPIER_EMBEDDED_POLICY_ENV="$policy" yarn test:release:contracts
+              fi
             fi
             echo "source_contracts_${policy}=success" >> "$GITHUB_OUTPUT"
           done
