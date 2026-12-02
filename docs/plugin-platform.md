@@ -15194,6 +15194,13 @@ picker and name. The target's reviewed Create Action receives the parent and
 child operands together. [Deployment target authoring](../apps/docs/content/docs/plugins/manifest/contributions.mdx#deployment-target-declarations-03-development-source)
 describes the field contract.
 
+The Inspect Action can declare a separate read-only draft arm that returns only
+`preparedNative.reviewNotice` before the provider resource exists. Link admission
+still consumes the existing-resource preparation coordinates or the reviewed
+Create operands. The host owns the `alreadyLinked` result and projects it from
+the provider identity, so plugins return the identity on the ordinary Inspect
+arm. See the [Inspect review notice example](../apps/docs/content/docs/plugins/manifest/contributions.mdx#explain-what-create-will-do).
+
 ### Deployment target plan facts (unreleased 0.3)
 
 A `deploymentTargets` descriptor may declare `plans`, an ordered array of

@@ -401,6 +401,24 @@ The preparation base supports product-specific composition; retain the
 coordinate check after composing it. Public role input, result, preparation,
 credential-principal and provider-identity types use the same SDK root.
 
+#### Explain what Create will do
+
+Include `preparedNative.reviewNotice` in the Inspect result when the provider
+has a consequence the person needs to see before approving Create or Deploy.
+Keep the text free of credentials. If the person has chosen how to deploy and
+has yet to select an existing resource, Setup can call Inspect with the draft's
+`sourceMethod` and any staged `providerEnvironment`. To support this read,
+declare a closed draft input alongside the existing-resource input and a closed
+notice-only result alongside the ordinary Inspect result. For example, the
+draft result can be `{ preparedNative: { reviewNotice: 'The provider builds the
+configured production branch.' } }`. Keep the same consequence in the ordinary
+preparation result when it still applies at approval. Cloudflare's deployment
+target uses these two Inspect arms.
+
+Return the provider identity and native selection on the existing-resource arm.
+Happier checks that identity for an existing Environment link and offers the
+person that Environment when it finds one.
+
 In unreleased 0.3 source, deployment outcomes use the Machine-services
 `deployment-failed` and `deployment-succeeded` Events for every target, including
 Cloudflare. Runtime target declarations do not name a separate transition Event
