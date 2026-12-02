@@ -4,7 +4,7 @@ import { Island } from '../islands';
 import { R11Layout } from '../r11/components/R11Layout';
 import { R11AgentsIsland } from '../r11/components/R11AgentsIsland';
 import { USE_CASES, type UseCaseRecord, type UseCaseShot } from '../r11/useCases';
-import { walkHTML } from '../r11/editorialRenderer';
+import { fitted, shot, walkHTML } from '../r11/editorialRenderer';
 
 function resolveRoute(slug: string): string {
     return slug.startsWith('/') ? slug : `/features/${slug}`;
@@ -12,13 +12,12 @@ function resolveRoute(slug: string): string {
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 
-/** A use-case shot as the editorial renderer's picture: real captures, lab exports and media exports keep their crops. */
-function picOf(shot: UseCaseShot) {
-    // On phones the walk shows `mcrop`, else the whole `crop` (already the panel the step is about).
-    const mcrop = shot.mcrop ?? shot.crop;
-    if (shot.kind === 'real') return { real: shot.id, crop: shot.crop, mcrop, alt: shot.alt };
-    const src = shot.kind === 'lab' ? { lab: shot.id } : { r11: shot.id };
-    return { ...src, size: shot.size, crop: shot.crop, mcrop, density: shot.density, alt: shot.alt };
+/** A use-case shot as the editorial renderer's picture: real captures, lab exports and media exports keep their crops.
+ *  `mcrop` is the phone framing (editorialRenderer `shot()`); without one the shot keeps its desktop crop on phones. */
+function picOf(s: UseCaseShot, mcrop = s.mcrop) {
+    if (s.kind === 'real') return { real: s.id, crop: s.crop, mcrop, alt: s.alt };
+    const src = s.kind === 'lab' ? { lab: s.id } : { r11: s.id };
+    return { ...src, size: s.size, crop: s.crop, mcrop, density: s.density, alt: s.alt };
 }
 
 /** #journey: the site's one walkthrough (step rail, screen, caption), the same one feature pages' `walk` sections use. */
@@ -35,7 +34,8 @@ function journeyHTML(useCase: UseCaseRecord): string {
                 time: step.time,
                 title: esc(step.title),
                 text: esc(step.detail),
-                pic: picOf(step.shot),
+                // On phones the walk shows `mcrop`, else the whole `crop` (already the panel the step is about).
+                pic: picOf(step.shot, step.shot.mcrop ?? step.shot.crop),
                 link: { href: resolveRoute(step.featureSlug), label: step.featureLabel },
             })),
         },
@@ -43,67 +43,9 @@ function journeyHTML(useCase: UseCaseRecord): string {
     );
 }
 
-function getShotMeta(shot: UseCaseShot) {
-    // Real captures default to the app window (editorialRenderer.ts WIN = [318, 222, 2244, 1400] on 2880x1800);
-    // lab and media exports default to the whole image. `crop` narrows either to the part the text is about.
-    const dir = shot.kind === 'real' ? '/r11/real/' : shot.kind === 'media' ? '/r11/media/' : '/r11/assets/lab/';
-    const [sw, sh] = shot.kind === 'real' ? [2880, 1800] : shot.size;
-    const [x, y, w, h] = shot.crop ?? (shot.kind === 'real' ? [318, 222, 2244, 1400] : [0, 0, sw, sh]);
-    return {
-        darkSrc: `${dir}${shot.id}-dark.webp`,
-        lightSrc: `${dir}${shot.id}-light.webp`,
-        width: sw,
-        height: sh,
-        ar: w / h,
-        natW: Math.round(w / (shot.kind === 'real' ? 2 : shot.density ?? 2)),
-        dataCap: shot.kind === 'real' ? shot.id : 'lab',
-        style: {
-            '--ar': (w / h).toFixed(4),
-            '--cw': (w / sw).toFixed(5),
-            '--ch': (h / sh).toFixed(5),
-            '--cx': (x / sw).toFixed(5),
-            '--cy': (y / sh).toFixed(5),
-        } as React.CSSProperties,
-        isLab: shot.kind === 'lab',
-    };
-}
-
-function ShotFrame({ shot, eager = false }: { shot: UseCaseShot; eager?: boolean }) {
-    const meta = getShotMeta(shot);
-    return (
-        <div
-            className="cap win ed-shot"
-            data-cap={meta.dataCap}
-            data-armed=""
-            role="img"
-            aria-label={shot.alt}
-            style={meta.style}
-        >
-            <img
-                className="t-dark"
-                src={meta.darkSrc}
-                alt=""
-                width={meta.width}
-                height={meta.height}
-                decoding="async"
-                loading={eager ? 'eager' : 'lazy'}
-            />
-            <img
-                className="t-light"
-                src={meta.lightSrc}
-                alt=""
-                width={meta.width}
-                height={meta.height}
-                decoding="async"
-                loading={eager ? 'eager' : 'lazy'}
-            />
-        </div>
-    );
-}
-
 export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
     const siblings = USE_CASES.filter((item) => item.slug !== useCase.slug);
-    const heroMeta = getShotMeta(useCase.heroShot);
+    const hero = shot(picOf(useCase.heroShot), { eager: true });
 
     return (
         <R11Layout activeSlug={`use-cases/${useCase.slug}`} mood={useCase.mood}>
@@ -155,14 +97,13 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
                                 <canvas className="art" aria-hidden="true" />
                                 <div
                                     className="ed-hero__desk"
-                                    style={{ '--har': heroMeta.ar.toFixed(4) } as React.CSSProperties}
-                                >
-                                    <ShotFrame shot={useCase.heroShot} eager />
-                                </div>
+                                    style={{ '--har': hero.ar.toFixed(4) } as React.CSSProperties}
+                                    dangerouslySetInnerHTML={{ __html: hero.html }}
+                                />
                             </div>
                             <figcaption className="ed-cap">
                                 <span>{useCase.heroCaption}</span>
-                                {heroMeta.isLab ? <span className="ed-labtag">0.3 design preview</span> : null}
+                                {useCase.heroShot.kind === 'lab' ? <span className="ed-labtag">0.3 design preview</span> : null}
                             </figcaption>
                         </figure>
                     </div>
@@ -174,7 +115,6 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
                     <div className="wrap">
                         <div className="ed-spots">
                             {useCase.spotlights.map((spot, idx) => {
-                                const meta = getShotMeta(spot.shot);
                                 const flip = idx % 2 === 1;
                                 return (
                                     <article
@@ -203,23 +143,14 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
                                                 data-disc={spot.disc || '0.5,0.2,1'}
                                             >
                                                 <canvas className="art" aria-hidden="true" />
-                                                <div className="ed-spot__pic">
-                                                    <div
-                                                        className="ed-fit"
-                                                        style={
-                                                            {
-                                                                '--ar': meta.ar.toFixed(4),
-                                                                '--nat-w': String(meta.natW),
-                                                            } as React.CSSProperties
-                                                        }
-                                                    >
-                                                        <ShotFrame shot={spot.shot} />
-                                                    </div>
-                                                </div>
+                                                <div
+                                                    className="ed-spot__pic"
+                                                    dangerouslySetInnerHTML={{ __html: fitted(picOf(spot.shot)) }}
+                                                />
                                             </div>
                                             <figcaption className="ed-cap">
                                                 <span>{spot.caption}</span>
-                                                {meta.isLab ? <span className="ed-labtag">0.3 design preview</span> : null}
+                                                {spot.shot.kind === 'lab' ? <span className="ed-labtag">0.3 design preview</span> : null}
                                             </figcaption>
                                         </figure>
                                     </article>

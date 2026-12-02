@@ -40,13 +40,14 @@ const plateAttrs = (palette: string, disc: string) => `data-palette="${esc(palet
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyRec = Record<string, any>;
 
-export function shot(p: AnyRec, { alt = p.alt || '' } = {}) {
+export function shot(p: AnyRec, { alt = p.alt || '', eager = false } = {}) {
     const lab = !!(p.lab || p.r11);
     // A real capture is 2880 x 1800 unless it gives its own `size` (a phone sheet or a 1x export).
     const [SW, SH] = p.size || [2880, 1800];
     const [x, y, w, h] = p.crop === 'win' || (!p.crop && !lab) ? WIN : p.crop || [0, 0, SW, SH];
     const src = (t: string) => (p.r11 ? `${R11}${p.r11}-${t}.webp` : p.lab ? `${LAB}${p.lab}-${t}.webp` : `${REAL}${p.real}-${t}.webp`);
-    const img = (t: string) => `<img class="t-${t}" src="${src(t)}" alt="" decoding="async" loading="lazy" width="${SW}" height="${SH}">`;
+    // `eager` for the first screen (a page hero); every other capture loads as it nears the viewport.
+    const img = (t: string) => `<img class="t-${t}" src="${src(t)}" alt="" decoding="async" loading="${eager ? 'eager' : 'lazy'}" width="${SW}" height="${SH}">`;
     // `mcrop: [x, y, w, h]` is an optional tighter crop used on phones (editorial.css `[data-mcrop]`), so a figure that needs context on desktop still shows the element itself at readable size on a 390px screen.
     const m = Array.isArray(p.mcrop) ? p.mcrop : null;
     const mStyle = m ? `;--mar:${(m[2] / m[3]).toFixed(4)};--mcw:${(m[2] / SW).toFixed(5)};--mch:${(m[3] / SH).toFixed(5)};--mcx:${(m[0] / SW).toFixed(5)};--mcy:${(m[1] / SH).toFixed(5)}` : '';

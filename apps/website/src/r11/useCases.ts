@@ -17,7 +17,8 @@ export type UseCaseShot =
           id: string;
           alt: string;
           crop?: [number, number, number, number];
-          /** The journey's phone framing (editorialRenderer shot `mcrop`); defaults to `crop`. */
+          /** The phone framing (editorialRenderer shot `mcrop`). The journey defaults it to `crop`; the hero and spotlights keep
+           *  their desktop crop without one. */
           mcrop?: [number, number, number, number];
       }
     | {
@@ -118,6 +119,7 @@ export const USE_CASES: UseCaseRecord[] = [
             kind: 'media',
             id: 'agents/work-W2-top',
             size: [2880, 1840],
+            mcrop: [740, 700, 1120, 880],
             alt: 'A Happier session showing the progress of four delegated tasks.',
         },
         heroCaption: 'Track the progress of parallel tasks from the session that started them.',
@@ -144,6 +146,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     kind: 'real',
                     id: 'delegated-work.hero',
             crop: [1140, 222, 1422, 1250],
+                    mcrop: [1152, 450, 1368, 900],
                     alt: 'Happier session delegating work to several coding agents running side by side.',
                 },
             },
@@ -160,6 +163,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     kind: 'real',
                     id: 'sessions-list.hero',
             crop: [329, 300, 1399, 1060],
+                    mcrop: [420, 610, 620, 740],
                     alt: 'Happier sessions list showing active, waiting, and completed coding agent runs.',
                 },
             },
@@ -234,6 +238,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     size: [1440, 940],
                     density: 1,
                     crop: [455, 24, 784, 900],
+                    mcrop: [470, 105, 520, 275],
                     alt: 'Agent and model choices above the composer, with Sonnet running through OpenRouter.',
                 },
                 href: '/features/agents',
@@ -255,6 +260,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     kind: 'real',
                     id: 'deployments.hero',
             crop: [820, 330, 1260, 920],
+                    mcrop: [840, 350, 1100, 650],
                     alt: 'Happier deployments overview showing live environments, release status, and rollback controls.',
                 },
                 href: '/features/deployments',
@@ -347,6 +353,7 @@ export const USE_CASES: UseCaseRecord[] = [
         heroShot: {
             kind: 'real',
             id: 'team-members',
+            mcrop: [1060, 340, 1100, 880],
             alt: 'A Team’s members in Happier’s Settings: Maya Park the owner, Alex Rivera an admin, Jules Chen a member and Sam Taylor a guest.',
         },
         heroCaption: 'Shared sessions, role-scoped permissions, and end-to-end encrypted collaboration across your engineering team.',
@@ -462,6 +469,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     kind: 'real',
                     id: 'channels.hero',
             crop: [329, 370, 2222, 1160],
+                    mcrop: [342, 369, 918, 891],
                     alt: 'Happier Channels configuration screen connecting Slack, Discord, and GitHub.',
                 },
                 href: '/features/channels',
@@ -483,6 +491,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 shot: {
                     kind: 'real',
                     id: 'team.credential-usage',
+                    mcrop: [846, 342, 1206, 1026],
                     alt: 'Happier team credential usage audit view showing scoped secret access history.',
                 },
                 href: '/features/secrets',
@@ -575,6 +584,7 @@ export const USE_CASES: UseCaseRecord[] = [
         heroShot: {
             kind: 'real',
             id: 'workflow-run.hero',
+            mcrop: [792, 360, 1386, 1224],
             alt: 'Happier workflow run showing staged implementation, independent code review, and preview deployment.',
         },
         heroCaption: 'Deterministic multi-stage runs on your own machines. Every merge and production release still waits for you.',
@@ -691,6 +701,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     kind: 'real',
                     id: 'delegated-work.hero',
             crop: [1140, 222, 1422, 1250],
+                    mcrop: [1152, 450, 1368, 900],
                     alt: 'Happier delegated work view showing parallel subagent workers and status.',
                 },
                 href: '/features/software-factory',
@@ -713,6 +724,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     kind: 'lab',
                     id: 'monitoring/inv-rolled',
                     size: [2880, 1880],
+                    mcrop: [1020, 940, 1430, 780],
                     alt: 'Happier monitoring investigation screen confirming a safe rollback after an alert.',
                 },
                 href: '/features/monitoring',
@@ -806,6 +818,7 @@ export const USE_CASES: UseCaseRecord[] = [
             kind: 'lab',
             id: 'remote-workspaces/project-ok',
             size: [2880, 1880],
+            mcrop: [760, 90, 1240, 980],
             alt: 'Happier connected to a remote SSH workspace with live repository health and agent controls.',
         },
         heroCaption: 'Zero-install remote workspace attached over SSH. Your laptop stays cool while heavy compute runs remotely.',
@@ -904,6 +917,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 shot: {
                     kind: 'real',
                     id: 'machines-settings.hero',
+                    mcrop: [621, 351, 1539, 1143],
                     alt: 'Happier Machines settings showing connected local and remote compute hosts.',
                 },
                 href: '/features/machines',
@@ -926,6 +940,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     kind: 'lab',
                     id: 'browser/local-services',
                     size: [2882, 1880],
+                    mcrop: [2120, 20, 640, 760],
                     alt: 'Happier built-in browser preview connected to remote local services.',
                 },
                 href: '/features/browser',
@@ -1116,6 +1131,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     kind: 'real',
                     id: 'session-handoff.hero',
             crop: [1140, 222, 1422, 1250],
+                    mcrop: [1170, 810, 1368, 612],
                     alt: 'Happier session handoff interface transferring live control across devices.',
                 },
                 href: '/features/mobile',
@@ -1138,6 +1154,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     kind: 'lab',
                     id: 'voice/transcript',
                     size: [2880, 1880],
+                    mcrop: [1060, 220, 1320, 880],
                     alt: 'Happier Voice transcript showing spoken instructions translated into live session turns.',
                 },
                 href: '/features/voice',
@@ -1230,6 +1247,7 @@ export const USE_CASES: UseCaseRecord[] = [
         heroShot: {
             kind: 'real',
             id: 'relay-settings.hero',
+            mcrop: [800, 300, 1300, 540],
             alt: 'Happier self-hosted relay configuration showing private server profiles and encryption status.',
         },
         heroCaption: 'Point every device to your own MIT-licensed relay, with end-to-end encryption on by default.',
@@ -1330,6 +1348,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     id: 'providers/crProv-home',
                     size: [2880, 2600],
                     crop: [593, 0, 2287, 1400],
+                    mcrop: [590, 380, 600, 600],
                     alt: 'Providers: OpenRouter, DeepSeek, a custom internal gateway and Ollama on a machine, plus a gateway and a team provider.',
                 },
                 href: '/features/providers',
@@ -1445,6 +1464,7 @@ export const USE_CASES: UseCaseRecord[] = [
         heroShot: {
             kind: 'real',
             id: 'sessions-list.hero',
+            mcrop: [420, 610, 620, 740],
             alt: 'Happier sessions list showing active, waiting, and finished agent sessions side by side.',
         },
         heroCaption: 'A computer you are helping shows up as an ordinary session in your list, right beside your own work.',
@@ -1584,6 +1604,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     kind: 'real',
                     id: 'computer.hero',
             crop: [1140, 222, 1422, 1250],
+                    mcrop: [774, 486, 1314, 1080],
                     alt: 'Happier remote screen view of a checkout page on a MacBook Pro, with Claude allowed to use the app and a Take control button.',
                 },
                 href: '/features/computer-use',
