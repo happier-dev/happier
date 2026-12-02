@@ -4,6 +4,8 @@ import type { PluginUiPolicyEvaluationContext } from '@/sync/domains/plugins/ui/
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { selectRenderablePluginInlineSurfacePlacementsForRole } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 
+const SCM_PULL_REQUEST_INLINE_MOUNT = Object.freeze({ role: 'scmPullRequest', presentation: 'content' } as const);
+
 /**
  * Bind branch discovery to the admitted Session PR presentation. The plugin
  * owns explicit-link matching, status and attach; SCM never interprets those
@@ -24,7 +26,7 @@ export function resolveScmPullRequestSurfaceBinding(input: Readonly<{
     if (placements.length !== 1) return null;
     return {
         placement: placements[0]!,
-        inlineMount: { role: 'scmPullRequest', presentation: 'content' } as const,
+        inlineMount: SCM_PULL_REQUEST_INLINE_MOUNT,
         launchInput: { ...(input.pullRequest ? { pullRequest: input.pullRequest } : {}), ...(input.origin ? { origin: input.origin } : {}) },
     };
 }

@@ -86,4 +86,10 @@ describe('SCM pull request surface binding', () => {
         expect(mount?.placement.binding.targetKind).toBe('app');
         expect(mount?.launchInput).not.toHaveProperty('sessionId');
     });
+
+    it('reuses a referentially stable inlineMount identity across unrelated projection rebuilds', () => {
+        const first = resolveScmPullRequestSurfaceBinding({ projection: projection(['acme.pr']), pullRequest: detected, targetKind: 'session' });
+        const second = resolveScmPullRequestSurfaceBinding({ projection: projection(['acme.pr']), pullRequest: detected, targetKind: 'session' });
+        expect(first?.inlineMount).toBe(second?.inlineMount);
+    });
 });

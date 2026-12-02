@@ -56,10 +56,15 @@ export function ScmPullRequestSurfaceBinding(props: Readonly<{
         projection: runtime.pluginUiProjection, pullRequest: props.pullRequest, origin: props.origin, targetKind: props.targetKind,
     }), [props.origin, props.pullRequest, props.targetKind, runtime.pluginUiProjection]);
     // This is the existing physical surface transport's JSON/byte boundary,
-    // not another SCM or relationship parser.
-    const input = React.useMemo(() => mount && runtime.serverId
-        ? PluginUiLaunchInputV1Schema.safeParse({ ...mount.launchInput, homeServerId: runtime.serverId })
-        : null, [mount, runtime.serverId]);
+    // not another SCM or relationship parser. Memoize on the launch payload fields
+    // so unrelated pluginUiProjection updates keep a stable launchInput identity.
+    const input = React.useMemo(() => runtime.serverId
+        ? PluginUiLaunchInputV1Schema.safeParse({
+            ...(props.pullRequest ? { pullRequest: props.pullRequest } : {}),
+            ...(props.origin ? { origin: props.origin } : {}),
+            homeServerId: runtime.serverId,
+        })
+        : null, [props.origin, props.pullRequest, runtime.serverId]);
     if (!mount || !input?.success) return props.fallback;
     // The PR slot sits in a pane's flow above its own list: it takes its content's height (none when the
     // card draws nothing) and never grows into the pane's free room, so the list follows it directly (P03 W4).

@@ -76,6 +76,49 @@ describe('presented Git pane PR discovery', () => {
         expect(listRequests()).toHaveLength(1);
     });
 
+    it('skips redundant scm.status.snapshot refresh when PR discovery finds no change or fails, and refreshes on real PR changes', async () => {
+        const snapshotRequests = () => harness.network.requests.filter(request => request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT);
+        // 1. Empty list when snapshot already has no openPullRequest -> 0 snapshot refreshes
+        const input = { sessionId: 's1', serverId: harness.serverId, snapshot, machineReachable: true, lastPushedAt: null as number | null };
+        const hook = await renderHook(useGitPullRequestDiscovery, { initialProps: input });
+        expect(listRequests()).toHaveLength(1);
+        await act(async () => { await Promise.resolve(); });
+        expect(snapshotRequests()).toHaveLength(0);
+
+        // 2. Failed list RPC -> 0 snapshot refreshes
+        harness.network.setRpcResponder(async request => request.method === RPC_METHODS.SCM_PULL_REQUEST_LIST
+            ? { success: false, error: 'gh unavailable' }
+            : { success: true, snapshot });
+        await hook.rerender({ ...input, lastPushedAt: 100 });
+        expect(listRequests()).toHaveLength(2);
+        await act(async () => { await Promise.resolve(); });
+        expect(snapshotRequests()).toHaveLength(0);
+
+        // 3. Unchanged open PR already in snapshot -> 0 snapshot refreshes
+        const withOpenPr = {
+            ...snapshot,
+            pullRequestStatus: {
+                provider: snapshot.hostingProvider, headBranch: 'main', baseBranch: 'dev',
+                authState: 'authenticated' as const, checkedAt: 1, openPullRequest: pullRequest,
+            },
+        };
+        harness.network.setRpcResponder(async request => request.method === RPC_METHODS.SCM_PULL_REQUEST_LIST
+            ? { success: true, pullRequests: [pullRequest] }
+            : { success: true, snapshot: withOpenPr });
+        await hook.rerender({ ...input, snapshot: withOpenPr, lastPushedAt: 200 });
+        expect(listRequests()).toHaveLength(3);
+        await act(async () => { await Promise.resolve(); });
+        expect(snapshotRequests()).toHaveLength(0);
+
+        // 4. Real change: previously open PR is now closed/absent -> 1 snapshot refresh
+        harness.network.setRpcResponder(async request => request.method === RPC_METHODS.SCM_PULL_REQUEST_LIST
+            ? { success: true, pullRequests: [] }
+            : { success: true, snapshot });
+        await hook.rerender({ ...input, snapshot: withOpenPr, lastPushedAt: 300 });
+        await vi.waitFor(() => expect(snapshotRequests()).toHaveLength(1));
+        await hook.unmount();
+    });
+
     it('publishes the created PR to the snapshot used by the plugin-disabled generic card', async () => {
         harness.network.setRpcResponder(async request => request.method === RPC_METHODS.SCM_PULL_REQUEST_OPEN_OR_REUSE
             ? { success: true, reused: false, pullRequest, nextAction: { kind: 'none' } }

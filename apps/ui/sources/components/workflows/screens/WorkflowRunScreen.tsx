@@ -1087,11 +1087,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
     const runMachineReachability = runMachinePresence.reachability;
     const runMachineReachable = runMachineReachability === 'unknown' ? undefined : runMachineReachability === 'reachable';
     const runMachineLastSeenAt = runMachinePresence.lastSeenAt ?? null;
-    // The managed-machine inventory belongs to the Home, not to the Run: it is demanded while a Run page on this
-    // Home is viewed, and a switch to another Run (whose summary is briefly absent) keeps the read.
-    const managedHomeId = activelyViewed ? activeAccountScope?.serverId ?? null : null;
+    // Scope the managed-machine inventory read to this Run's enrolled machineId (and skip when null).
+    const managedHomeId = activelyViewed && runMachineId !== null ? activeAccountScope?.serverId ?? null : null;
     const managedHomes = React.useMemo(() => managedHomeId ? [managedHomeId] : [], [managedHomeId]);
-    const managedInventory = useManagedMachineInventory(managedHomes);
+    const managedInventory = useManagedMachineInventory(managedHomes, undefined, undefined, false, runMachineId ?? undefined);
     const runMachineStatus = runMachineId !== null && activeAccountScope ? resolveManagedMachineWorkStatus({
         machineId: runMachineId, revokedAt: runMachineRevokedAt, online: runMachineReachable ?? null,
         nativeState: runMachinePresence.nativeState, machineName: runMachineName ?? '',
