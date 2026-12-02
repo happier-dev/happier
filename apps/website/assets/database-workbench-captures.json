@@ -208,7 +208,7 @@
         2880,
         1880
       ],
-      "scene": "Brokered Codex answer from the Workbench handoff, comparing two read-only observations of the Billing statement"
+      "scene": "Read-only brokered Codex conversation from step 1 of the database-finding Workflow run, visible after interruption"
     },
     {
       "path": "r11/assets/lab/monitoring/inv-start-{dark,light}.webp",
@@ -217,6 +217,14 @@
         1880
       ],
       "scene": "Telemetry Send to agent opens a Codex Session draft with the Suspected N+1 queries finding from GET /orders attached"
+    },
+    {
+      "path": "r11/assets/lab/databases/dbAuto-fired-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Workflow run started by a database finding, with the original cause and interrupted agent step visible"
     }
   ]
 }
