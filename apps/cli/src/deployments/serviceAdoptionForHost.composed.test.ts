@@ -20,6 +20,7 @@ import * as installationStore from '@/daemon/identity/store';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
@@ -120,7 +121,7 @@ else process.exit(23);
                 credentials, serverHttpBaseUrl, isCurrent: async () => true,
                 snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
                     scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [] } }));
-            const documents = new Map<string, Record<string, unknown>>();
+            const documents = new Map<string, { id: string } & Record<string, unknown>>();
             const environment = createDeploymentEnvironmentDetailV1();
             environment.environment.id = 'adopted-environment';
             environment.environment.projectSourceId = 'source';
@@ -139,6 +140,9 @@ else process.exit(23);
                 throw new Error(`Unexpected HTTP read ${path}`);
             });
             vi.spyOn(axios, 'post').mockImplementation(async (url, value) => {
+                if (url === `${serverHttpBaseUrl}/v1/artifacts/read`) {
+                    return artifactReadResponse(value, id => documents.get(id) ?? null);
+                }
                 expect(url).toBe(`${serverHttpBaseUrl}/v1/artifacts`);
                 const mutation = readCarrierMutation(value); const id = String(mutation.id);
                 documents.set(id, { ...mutation, id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
