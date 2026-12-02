@@ -257,9 +257,11 @@ jobs:
               *) echo 'Unsupported source validation policy.' >&2; exit 1 ;;
             esac
           done
+          pids=()
           for policy in preview production; do
             if [ "$policy" = preview ]; then selected="$preview"; result="$PREVIEW_RESULT"; else selected="$production"; result="$PRODUCTION_RESULT"; fi
             if [ "$selected" != true ]; then continue; fi
+            (
             if [ "$result" != success ]; then
               if [ "$policy" = preview ]; then control_result="${CONTROL_PREVIEW_RESULT:-}"; else control_result="${CONTROL_PRODUCTION_RESULT:-}"; fi
               if [ "$control_result" = success ]; then
@@ -268,8 +270,14 @@ jobs:
                 HAPPIER_EMBEDDED_POLICY_ENV="$policy" yarn test:release:contracts
               fi
             fi
-            echo "source_contracts_${policy}=success" >> "$GITHUB_OUTPUT"
+            ) &
+            pids+=("$!")
           done
+          status=0
+          for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+          if [ "$status" != 0 ]; then exit "$status"; fi
+          if [ "$preview" = true ]; then echo source_contracts_preview=success >> "$GITHUB_OUTPUT"; fi
+          if [ "$production" = true ]; then echo source_contracts_production=success >> "$GITHUB_OUTPUT"; fi
 
   mysql:
     name: Server DB Contract (MySQL 8)
