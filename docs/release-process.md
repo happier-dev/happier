@@ -509,12 +509,22 @@ verifier and rolling publication, contributes its own status, and must finish
 before the channel branch moves. An unconfigured tap remains unselected.
 
 Linux Tauri jobs acquire prerequisites through
-`.github/actions/install-tauri-linux-dependencies`. Bundled WebKit restores only
-the exact SDK cache key. A valid hit skips the LLVM repository/toolchain setup
-and SDK compilation; the job still installs the native, packaging, and runtime
-libraries needed to build and execute its packages. A miss builds the pinned SDK
-before installing and validating it. Keep those runtime dependencies on warm
-jobs; restoring the SDK does not install its system dependencies.
+`.github/actions/install-tauri-linux-dependencies`. Bundled WebKit downloads the
+exact content-addressed SDK release asset and verifies its SHA-256 before
+extraction, installation and the existing ABI/runtime validation. There is no
+cache fallback or source compilation in a release finalizer. System runtime and
+packaging dependencies remain installed on every job.
+
+Before the first release using this path, enable GitHub release immutability for
+the repository and explicitly run `build-webkit-sdk.yml` on its approved control
+ref. That separate workflow builds and validates Ubuntu 22.04 x86_64 once per
+recipe (builder workflow, dependency action, source build script and runtime
+validator), uploads the archive and checksum to a draft, then publishes it. An
+existing version is never overwritten. Run it again only when those inputs
+change; a missing asset fails visibly and requires publishing that exact SDK.
+GitHub's [immutable releases](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
+lock published assets and tags. Enabling this repository setting and publishing
+the initial SDK are operator prerequisites, not actions performed by source CI.
 
 ### Release authority and binary integrity
 

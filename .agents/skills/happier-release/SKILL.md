@@ -77,11 +77,12 @@ Keep hosted runner image versions explicit, including matrix and dynamic runner
 mappings. An image upgrade is a deliberate workflow change; validate it with
 `node --test scripts/release/workflow_runner_images.contract.test.mjs`.
 
-Linux Tauri prerequisites belong to the existing install action. Preserve its
-exact bundled-WebKit SDK cache: warm hits skip compiler acquisition and SDK
-compilation, while retaining required system runtime and packaging libraries.
-Do not substitute a broad cache restore or remove dependencies merely because
-the SDK was restored; see [release process](../../../docs/release-process.md).
+Linux Tauri prerequisites belong to the existing install action. Consume the
+exact versioned WebKit SDK release asset with checksum verification; never
+restore a cache or compile WebKit in a release finalizer. Enable repository
+release immutability and publish the exact SDK with the explicit
+`build-webkit-sdk.yml` workflow before releasing after recipe changes. Keep
+system runtime and packaging dependencies; see [release process](../../../docs/release-process.md).
 
 Before expensive candidate work, run the repository's cheap, non-mutating release preflight. It validates operation-specific inputs such as source/channel identity, version and notes projection, maintainer protocol compatibility, tools, credentials, external configuration, and selected runner/platform prerequisites. It must call canonical owners and must not repeat unit, typecheck, integration, or E2E work from source CI.
 
