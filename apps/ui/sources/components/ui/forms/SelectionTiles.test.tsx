@@ -713,6 +713,23 @@ describe('SelectionTiles', () => {
     expect(frameStyle.flexShrink).toBe(0);
   });
 
+  it('keeps a lone card at its column width when the group asks for two columns, so sibling groups share one tile width (Deploy an app step 1)', async () => {
+    const { SelectionTiles } = await import('./SelectionTiles');
+    const screen = await renderScreen(
+      <SelectionTiles options={[{ id: 'a', title: 'A', subtitle: 'only' }]} density="compact" value={null} onChange={vi.fn()}
+        minimumColumns={2} maximumColumns={2} testIdPrefix="lone" />,
+    );
+    const grid = screen.tree.findByType('View' as never);
+    await act(async () => {
+      grid.props.onLayout?.({ nativeEvent: { layout: { width: 400, height: 120, x: 0, y: 0 } } });
+    });
+    const pressable = screen.tree.findAll((node) => node.props?.testID === 'lone:a' && typeof node.props?.style === 'function')[0]!;
+    const resolved = pressable.props.style({ pressed: false });
+    const style = Object.assign({}, ...(Array.isArray(resolved) ? resolved.filter(Boolean) : [resolved]));
+    expect(style.width).toBe(195);
+    await screen.unmount();
+  });
+
   it('keeps a forced two-column compact layout at narrower measured widths for popover model grids', async () => {
     const onChange = vi.fn();
     const { SelectionTiles } = await import('./SelectionTiles');

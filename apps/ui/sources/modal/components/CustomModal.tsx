@@ -1,4 +1,5 @@
 import React from 'react';
+import { Platform } from 'react-native';
 import { BaseModal } from './BaseModal';
 import { RetainedModalFrame } from './RetainedModalFrame';
 import {
@@ -28,6 +29,8 @@ interface CustomModalProps {
     showBackdrop?: boolean;
     visible: boolean;
     zIndexBase?: number;
+    /** A top-placed card (`webPlacement: 'top'`): how many visible top-placed cards lie under it. */
+    topPlacementDepth?: number;
     /** Hears the modal leave the screen once its exit has played, so its host drops it then. */
     onExited?: () => void;
 }
@@ -40,7 +43,7 @@ function isPromiseLikeDismissDecision(value: unknown): value is PromiseLike<bool
 }
 
 
-export function CustomModal({ config, onClose, showBackdrop = true, visible, zIndexBase, onExited }: CustomModalProps) {
+export function CustomModal({ config, onClose, showBackdrop = true, visible, zIndexBase, topPlacementDepth = 0, onExited }: CustomModalProps) {
     const suspended = React.useContext(ModalRoutePresentationContext)?.suspended === true;
     const Component = config.component;
     const dismissible = config.dismissible !== false;
@@ -178,6 +181,7 @@ export function CustomModal({ config, onClose, showBackdrop = true, visible, zIn
             screenKey={chrome?.screenKey}
             bodyScroll={chrome?.bodyScroll ?? 'none'}
             dimensions={chrome?.dimensions}
+            topPlacementDepth={Platform.OS === 'web' && config.webPlacement === 'top' && !presentation.anchor ? topPlacementDepth : undefined}
             presentation={phoneFullscreen ? 'fullscreen' : phoneSheet ? 'sheet' : 'card'}
             safeAreaInsets={phoneFullscreen ? insets : undefined}
             sheetBottomInset={phoneSheet ? insets.bottom : undefined}
@@ -208,6 +212,7 @@ export function CustomModal({ config, onClose, showBackdrop = true, visible, zIn
                     zIndexBase={zIndexBase}
                     webPortalTarget={config.webPortalTarget ?? null}
                     webPlacement={config.webPlacement}
+                    topPlacementDepth={topPlacementDepth}
                     placement={presentation.placement}
                     scrollHost={presentation.scrollHost}
                 >

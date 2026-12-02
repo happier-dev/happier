@@ -20,7 +20,7 @@ import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect
 import type { DeploymentPlatformTarget } from './platformTargetLink';
 import { PluginMark } from '@/components/settings/plugins/PluginMark';
 import { Modal } from '@/modal';
-import { FLOW_CARD_DIMENSIONS } from '@/modal/components/card/commandSurfaceCard';
+import { COMMAND_SURFACE_WEB_PLACEMENT, FLOW_CARD_DIMENSIONS } from '@/modal/components/card/commandSurfaceCard';
 import type { CustomModalInjectedProps } from '@/modal/types';
 
 type Plans = NonNullable<DeploymentPlatformTarget['plans']>;
@@ -168,10 +168,12 @@ export function DeploymentComparePlansLine(props: Readonly<{ places: readonly Co
 export function showDeploymentComparePlans(places: readonly ComparedPlace[], testID: string): void {
   const compared = places.filter((place) => place.plans.length > 0);
   if (compared.length === 0) return;
+  // The flow card's frame and placement, so over Deploy an app it stacks a step below the wizard's title and scrolls
+  // within the window instead of covering the wizard edge to edge (lab dt13; R6 D3).
   Modal.show({ component: DeploymentComparePlansSheet, props: { places: compared },
-    closeOnBackdrop: true, chrome: { kind: 'card', title: t('newApp.deploy.comparePlans'),
+    closeOnBackdrop: true, webPlacement: COMMAND_SURFACE_WEB_PLACEMENT, chrome: { kind: 'card', title: t('newApp.deploy.comparePlans'),
       subtitle: t('newApp.deploy.comparePlansHint'), testID: `${testID}:sheet`, phonePresentation: 'sheet',
-      dimensions: FLOW_CARD_DIMENSIONS } });
+      scrollHost: 'bounded', dimensions: FLOW_CARD_DIMENSIONS } });
 }
 
 function DeploymentComparePlansSheet(props: Readonly<{ places: readonly ComparedPlace[] }> & CustomModalInjectedProps) {

@@ -67,6 +67,11 @@ type ModalCardFrameProps = Readonly<{
     bodyStyle?: StyleProp<ViewStyle>;
     footerStyle?: StyleProp<ViewStyle>;
     dimensions?: ModalCardDimensionOptions;
+    /**
+     * The shell holds this card's top edge high in the window (`webPlacement: 'top'`): how many top-placed cards lie
+     * under it. Its bound is what remains below that edge.
+     */
+    topPlacementDepth?: number;
     /** `sheet`: a phone bottom sheet — full width, top corners only, the safe area inside its body. */
     presentation?: 'card' | 'sheet' | 'fullscreen';
     /** Full-page chrome paints to the edge and keeps its controls inside the safe area. */
@@ -195,6 +200,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
         ...props.dimensions,
         size: props.size ?? props.dimensions?.size,
         fullscreen,
+        ...(props.topPlacementDepth !== undefined && !sheet ? { topPlacementDepth: props.topPlacementDepth } : null),
     });
 
     // A sheet its modal can dismiss draws the grabber and follows a downward drag (lab A2p).

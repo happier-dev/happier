@@ -344,6 +344,11 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
                     const suspended = isSuspended(modal, routeHref);
                     const showBackdrop = !suspended && (index === topScrimIndex || (!modal.visible && index === state.modals.length - 1));
                     const modalZIndexBase = zIndexBase + index * zIndexStep;
+                    // A top-placed card opened over others (Compare plans over Deploy an app) sits a step lower, so each
+                    // card beneath keeps its title band in view (lab deploy-target-step-1129 dt13).
+                    const topPlacementDepth = modal.type !== 'custom' || modal.webPlacement !== 'top' ? 0
+                        : state.modals.slice(0, index).filter((under) => under.type === 'custom' && under.webPlacement === 'top'
+                            && under.visible && !isSuspended(under, routeHref)).length;
 
                     const renderModal = () => {
                         if (modal.type === 'alert') {
@@ -420,6 +425,7 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
                                     visible={modal.visible}
                                     onExited={() => removeModalNow(modal.id)}
                                     zIndexBase={modalZIndexBase}
+                                    topPlacementDepth={topPlacementDepth}
                                 />
                                 </PluginSurfaceFocusEligibilityProvider>
                             );

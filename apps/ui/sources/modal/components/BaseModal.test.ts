@@ -85,6 +85,13 @@ describe('BaseModal (web)', () => {
         expect(contentStyle.alignItems).toBe('stretch');
     });
 
+    it('steps a top-placed card opened over another one down, so the card beneath keeps its title in view (R6 D3, lab dt13)', async () => {
+        const { BaseModal } = await import('./BaseModal');
+        const screen = await renderBaseModalScreen(BaseModal, { webPlacement: 'top', topPlacementDepth: 1 });
+        const container = findNodeWithStyle(screen, (style) => style.minHeight === '100%');
+        expect(flattenStyleProp(container?.props?.style).paddingTop).toBe('calc(max(48px, 12vh) + 40px)');
+    });
+
     // R3 D3: a flow that keeps its top edge on a computer (Deploy an app) is still a bottom sheet on a phone: a short
     // step (a hand-off) sits on the bottom edge like every other step, never hanging from the top over the tab bar.
     it('keeps a phone sheet on the bottom edge when the same flow asks for the top placement on wide screens', async () => {

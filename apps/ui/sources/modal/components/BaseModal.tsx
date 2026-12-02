@@ -27,6 +27,7 @@ import { ESCAPE_LAYER_PRIORITIES, EscapeLayerProvider, useEscapeLayer } from '@/
 import { type FocusReturnRef, useRestoreFocusToTrigger } from '@/keyboard/focusReturn';
 import { visuallyHiddenDomStyle } from '@/components/ui/accessibility/visuallyHiddenStyle';
 import { SheetDismissProvider } from './card/sheetDragDismiss';
+import { MODAL_CARD_TOP_PLACEMENT_GAP_PX, MODAL_CARD_TOP_PLACEMENT_SHARE, MODAL_CARD_TOP_PLACEMENT_STACK_STEP_PX } from './card/useModalCardDimensions';
 import { MODAL_Z_INDEX, resolveModalWebPortalTarget } from '@/components/ui/overlays/overlayLayers';
 
 const BASE_MODAL_FOCUS_RETURN = { kind: 'activation-time' } as const;
@@ -41,7 +42,7 @@ const WEB_MODAL_CARD_BOUNDARY_SELECTOR = '[data-happy-modal-card-boundary]';
 // On web, stop events from propagating to expo-router's modal overlay
 // which intercepts clicks when it applies pointer-events: none to body
 /** How far down the window a top-placed command surface starts (lab `.am-card.pal`: about an eighth). */
-const COMMAND_SURFACE_TOP_SHARE_VH = 12;
+const COMMAND_SURFACE_TOP_SHARE_VH = MODAL_CARD_TOP_PLACEMENT_SHARE * 100;
 const stopPropagation = (e: { stopPropagation: () => void }) => e.stopPropagation();
 const webEventHandlers = isWeb
     ? { onClick: stopPropagation, onPointerDown: stopPropagation, onTouchStart: stopPropagation }
@@ -87,6 +88,8 @@ interface BaseModalProps {
     showBackdrop?: boolean;
     zIndexBase?: number;
     webPlacement?: 'auto' | 'top';
+    /** With `webPlacement: 'top'`: how many top-placed cards lie under this one; each steps it down. */
+    topPlacementDepth?: number;
     /** `bottom` anchors the content to the bottom edge (a phone sheet) on every platform. */
     placement?: 'center' | 'bottom' | 'fullscreen';
     /** A stage supplies its own entrance and exit while the modal keeps input custody. */
@@ -119,6 +122,7 @@ export function BaseModal({
     showBackdrop = true,
     zIndexBase,
     webPlacement = 'auto',
+    topPlacementDepth = 0,
     placement = 'center',
     motion,
     scrollHost = 'overlay',
@@ -309,7 +313,11 @@ export function BaseModal({
             overflow: 'visible',
         };
 
-        const topPlacementGap = theme.space.s24 * 2;
+        const topPlacementGap = MODAL_CARD_TOP_PLACEMENT_GAP_PX;
+        // A card opened over another top-placed card sits a step lower (`resolveModalCardTopPlacementOffset` bounds it).
+        const topPlacementBase = `max(${Math.max(insets.top, topPlacementGap)}px, ${COMMAND_SURFACE_TOP_SHARE_VH}vh)`;
+        const topPlacementOffset = topPlacementDepth > 0
+            ? `calc(${topPlacementBase} + ${topPlacementDepth * MODAL_CARD_TOP_PLACEMENT_STACK_STEP_PX}px)` : topPlacementBase;
         const autoPlacementContainerStyle = {
             // Auto-placement:
             // - content <= viewport ⇒ container height is 100% ⇒ centered
@@ -321,7 +329,7 @@ export function BaseModal({
             alignItems: placement !== 'center' ? 'stretch' : 'center',
             // A command surface (⌘K, Browse) floats in the upper third, Spotlight-style, not under the title strip:
             // a share of the window's height, never less than the fixed gap.
-            paddingTop: placement === 'fullscreen' ? 0 : webPlacement === 'top' ? `max(${Math.max(insets.top, topPlacementGap)}px, ${COMMAND_SURFACE_TOP_SHARE_VH}vh)` : insets.top,
+            paddingTop: placement === 'fullscreen' ? 0 : webPlacement === 'top' ? topPlacementOffset : insets.top,
             // A bottom sheet reaches the edge; it pads the safe area inside itself.
             paddingBottom: placement !== 'center' ? 0 : webPlacement === 'top' ? Math.max(insets.bottom, topPlacementGap) : insets.bottom,
             paddingLeft: placement === 'fullscreen' ? 0 : insets.left,

@@ -343,6 +343,22 @@ describe('ItemGroup page sections render through the shared page sheet', () => {
         }).toEqual({ row: -rowInsetPx, contentRow: -rowInsetPx, tiles: 0, note: 0 });
     });
 
+    it('stands a state line in a contained bare section on its rows\' text edge, taking their bleed (Deploy an app Setup stops, R6 D10)', async () => {
+        const { ItemGroup, Item, ListPresentationProvider, presentation } = await loadModules();
+        const { View } = await import('react-native');
+        const { BareSectionLineEdge } = await import('./listPresentation');
+        const screen = await renderScreen(
+            <ListPresentationProvider value="page" pageInsets="contained">
+                <ItemGroup header="none" surface="none">
+                    <Item testID="row" title="Open environment" />
+                    <BareSectionLineEdge><View testID="line" /></BareSectionLineEdge>
+                </ItemGroup>
+            </ListPresentationProvider>,
+        );
+        const rowInsetPx = presentation.HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx;
+        expect({ row: leadingOffsetPx(screen, 'row'), line: leadingOffsetPx(screen, 'line') }).toEqual({ row: -rowInsetPx, line: -rowInsetPx });
+    });
+
     it('keeps a widget body\'s bare section rows on the body edge: those rows carry no inset to bleed by (ACCEPT-B fix 12)', async () => {
         const { ItemGroup, Item, ListPresentationProvider, presentation } = await loadModules();
         const { View } = await import('react-native');

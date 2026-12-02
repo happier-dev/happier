@@ -26,6 +26,11 @@ export function Tooltip(props: Readonly<{
     onPress?: () => void;
     /** Off when this wraps a control: that control is the tab stop, and its focus still shows the tooltip. */
     focusable?: boolean;
+    /**
+     * Off when this wraps an editable field: its caret is the focus feedback, and help text dropped over the line beneath
+     * would cover what the person reads next while they type. A pointer still shows it.
+     */
+    showOnFocus?: boolean;
     /** Hide the help text for now (for example while the wrapped control's own popover is open). */
     hidden?: boolean;
 }>) {
@@ -73,7 +78,7 @@ export function Tooltip(props: Readonly<{
                 onPointerLeave: () => { setHovered(false); resetSuppression(); },
                 onPointerDown: suppress,
             } : {})}
-            onFocus={() => setFocused(true)}
+            onFocus={props.showOnFocus === false ? undefined : () => setFocused(true)}
             onBlur={() => { setFocused(false); resetSuppression(); }}
             onLongPress={touchReadout ? () => setHeld(true) : undefined}
             onPressOut={touchReadout ? () => setHeld(false) : undefined}

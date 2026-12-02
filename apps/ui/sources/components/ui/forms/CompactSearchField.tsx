@@ -203,11 +203,13 @@ const CompactSearchFieldFrame = React.memo(function CompactSearchFieldFrame(prop
     );
     return (
         <View ref={props.anchorRef} collapsable={false} testID={props.testID ? `${props.testID}.layout` : undefined} style={props.style}>
-            {props.menuSearch ? field : (
-                <Tooltip label={props.accessibilityLabel ?? props.placeholder} shortcutCommandId={pageFindEnabled ? 'find.open' : undefined} focusable={false}>
+            {/* The placeholder already says what the field is for: its help adds only the Find shortcut, on a pointer. */}
+            {pageFindEnabled ? (
+                <Tooltip testID={props.testID ? `${props.testID}.help` : undefined} label={props.accessibilityLabel ?? props.placeholder}
+                    shortcutCommandId="find.open" focusable={false} showOnFocus={false}>
                     {field}
                 </Tooltip>
-            )}
+            ) : field}
         </View>
     );
 });

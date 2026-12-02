@@ -138,6 +138,11 @@ export function ActionInputFields(props: Readonly<{
     resolveFieldTestID?: (field: EffectiveActionInputField) => string | undefined;
     /** The form owner's validation for one field, said under that field. */
     resolveFieldIssue?: (field: EffectiveActionInputField) => string | undefined;
+    /**
+     * The choice above that this field waits on, by its drawn label, when the form owner holds the field back until it
+     * is made (Setup's Project before an account is chosen): the field stays closed and says what to choose first.
+     */
+    resolveFieldWaitsOn?: (field: EffectiveActionInputField) => string | undefined;
     /** `none`: an enclosing row already names the field, so the control draws no label of its own. */
     frame?: 'field' | 'none';
     getChipAccessibilityLabel?: (args: Readonly<{
@@ -169,9 +174,9 @@ export function ActionInputFields(props: Readonly<{
                 // first, rather than reporting the owner's dependency refusal as a failed read.
                 const waitsOn = optionState?.status === 'failed' && optionState.errorCode === 'missing_option_dependency'
                     ? props.fields.find(candidate => candidate.path === optionState.requiredDraftPath) : undefined;
-                const waitingReading = waitsOn
-                    ? t('workflows.start.choicesNeedField', { field: typeof waitsOn.title === 'string' ? waitsOn.title : waitsOn.path })
-                    : undefined;
+                const waitsOnLabel = props.resolveFieldWaitsOn?.(field)
+                    ?? (waitsOn ? (typeof waitsOn.title === 'string' ? waitsOn.title : waitsOn.path) : undefined);
+                const waitingReading = waitsOnLabel === undefined ? undefined : t('workflows.start.choicesNeedField', { field: waitsOnLabel });
                 const selectedValues = widget === 'multiselect' && Array.isArray(selection)
                     ? selection : (selection === undefined ? [] : [selection]);
                 const choiceAction = widget === 'select' && !field.allowCustomValue
@@ -200,8 +205,8 @@ export function ActionInputFields(props: Readonly<{
                         && (choiceAction?.presentation === 'dropdown' || mark !== undefined
                             || (props.presentMarkedOptions && options.some(option => option.icon !== undefined)))))) {
                     return <MarkedActionChoice key={path} label={label} frame={props.frame} value={selection}
-                        mark={mark} placeholder={markedChoiceLoading ? t('common.loading') : undefined}
-                        options={options} disabled={markedChoiceLoading || !props.editable || field.disabled || props.busy === true}
+                        mark={mark} placeholder={waitingReading ?? (markedChoiceLoading ? t('common.loading') : undefined)}
+                        options={options} disabled={waitingReading !== undefined || markedChoiceLoading || !props.editable || field.disabled || props.busy === true}
                         testID={props.resolveFieldTestID?.(field)} onChange={onChange} />;
                 }
                 const hostEmptyAction = choices && !optionState?.emptyAction ? props.resolveOptionsEmptyAction?.(field) : undefined;
@@ -218,8 +223,10 @@ export function ActionInputFields(props: Readonly<{
                         field={{ ...field, title: label }}
                         value={value}
                         selection={selection}
-                        options={options}
-                        {...(optionState === undefined ? {} : { optionsStatus: waitingReading === undefined ? optionState.status : 'loading' })}
+                        // A field that waits on another has nothing to read yet: it says what to choose first, with no list
+                        // and no "Loading" under it (nothing is loading until that choice is made).
+                        {...(waitingReading === undefined ? { options } : {})}
+                        {...(optionState === undefined || waitingReading !== undefined ? {} : { optionsStatus: optionState.status })}
                         {...(waitingReading === undefined ? {} : { valueLabel: waitingReading })}
                         optionsNotice={optionState?.status === 'failed' && waitingReading === undefined
                             ? <ActionInputOptionsNotice state={optionState} retry={props.resolveFieldOptions.retry} /> : null}

@@ -16,6 +16,12 @@ export type ModalCardDimensionOptions = Readonly<{
     width?: number;
     maxHeightRatio?: number;
     viewportMargin?: number | Readonly<{ horizontal?: number; vertical?: number }>;
+    /**
+     * The shell holds the card's top edge in the upper part of the window (`webPlacement: 'top'`, a flow or a command
+     * surface): its bound is what remains under that top edge, less the gap it keeps at the bottom. The value is how
+     * many top-placed cards lie under this one (0 for the first); each steps it down so the one beneath keeps its title.
+     */
+    topPlacementDepth?: number;
 }>;
 
 type ModalCardDimensionPreset = Readonly<{
@@ -32,6 +38,21 @@ const DEFAULT_MODAL_CARD_VIEWPORT_MARGIN = {
 } as const;
 
 const MODAL_CARD_MIN_VERTICAL_VIEWPORT_MARGIN = DEFAULT_MODAL_CARD_VIEWPORT_MARGIN.vertical;
+
+/**
+ * Where a top-placed card's top edge sits: this share of the window height, never closer to the top than the shell's
+ * gap (`BaseModal` places it; this bound keeps the card's bottom inside the window by the same gap).
+ */
+export const MODAL_CARD_TOP_PLACEMENT_SHARE = 0.12;
+export const MODAL_CARD_TOP_PLACEMENT_GAP_PX = 48;
+/** How far a top-placed card opened over another sits below it: the card beneath keeps its title band in view (lab dt13). */
+export const MODAL_CARD_TOP_PLACEMENT_STACK_STEP_PX = 40;
+
+/** The top edge of a top-placed card in a window of this height, `depth` top-placed cards over the first. */
+export function resolveModalCardTopPlacementOffset(windowHeight: number, depth: number): number {
+    return Math.max(MODAL_CARD_TOP_PLACEMENT_GAP_PX, Math.round(windowHeight * MODAL_CARD_TOP_PLACEMENT_SHARE))
+        + depth * MODAL_CARD_TOP_PLACEMENT_STACK_STEP_PX;
+}
 
 /** A dialog's share of the window height: a short alert or prompt, and a value picker hung from its field. */
 export const MODAL_CARD_DIALOG_HEIGHT_RATIO = 0.48;
@@ -111,9 +132,12 @@ export function resolveModalCardDimensions(
             : clamp(options.width, preset.minWidth, preset.maxWidth))
         : fittedWidth;
 
+    const verticalReserve = options.topPlacementDepth !== undefined
+        ? resolveModalCardTopPlacementOffset(windowDimensions.height, options.topPlacementDepth) + MODAL_CARD_TOP_PLACEMENT_GAP_PX
+        : viewportMargin.vertical * 2;
     const availableHeight = hasWindowHeight
         ? Math.min(
-            Math.max(0, Math.floor(windowDimensions.height - viewportMargin.vertical * 2)),
+            Math.max(0, Math.floor(windowDimensions.height - verticalReserve)),
             Math.floor(windowDimensions.height * (options.maxHeightRatio ?? preset.heightRatio)),
         )
         : (preset.maxHeight ?? preset.minHeight);

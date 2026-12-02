@@ -190,7 +190,9 @@ export function BareSectionLineEdge(props: Readonly<{ children: React.ReactNode;
     const bare = useBareSectionRowEdge();
     // The line takes its section's row bleed, so its glyph stands where the rows' glyphs stand.
     const bleed = useSectionRowBleedStyle();
-    if (!bare || props.enabled === false) return <>{props.children}</>;
+    // A contained bare section bleeds its rows by their inset (a dialog's Setup): its line takes the same edge, so its
+    // glyph and words stand on the rows' text edge there too, not a line inset further in (R6 D10).
+    if ((!bare && !bleed) || props.enabled === false) return <>{props.children}</>;
     return <View style={bleed ? [BARE_SECTION_LINE_STYLE, bleed] : BARE_SECTION_LINE_STYLE}><HappierBodyEdgeContext.Provider value>{props.children}</HappierBodyEdgeContext.Provider></View>;
 }
 

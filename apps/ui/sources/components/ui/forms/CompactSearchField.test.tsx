@@ -35,6 +35,11 @@ vi.mock('@/components/ui/icons/Icon', () => ({
     ICON_SIZE: { xs: 14 },
 }));
 
+// The anchored surface portals into the DOM, which the test renderer cannot host; its geometry is the DOM suite's.
+vi.mock('@/components/ui/overlays/AnchoredTooltip', () => ({
+    default: (props: { testID?: string; label: string }) => React.createElement('View', { testID: props.testID }, props.label),
+}));
+
 // Resolve the source dependency closure during collection, outside each interaction test's clock.
 await import('./CompactSearchField');
 
@@ -75,6 +80,24 @@ describe('CompactSearchField', () => {
             expect(hasFallback()).toBe(false);
             expect(execute?.('find.open')).toBe(false);
             expect(inputFocus.calls).toBe(before + 1);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('keeps its help to a pointer: focus, typing and an opened step never lay the placeholder again over the line beneath (R6 D2)', async () => {
+        const { CompactSearchField } = await import('./CompactSearchField');
+        const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}>
+            <CompactSearchField testID="search" value="" onChangeText={() => {}} placeholder="Search the catalog" autoFocus />
+        </KeyboardShortcutProvider>);
+        try {
+            const help = () => screen.findAllHostsByTestId('search.help-tooltip');
+            await act(async () => { screen.findHostByTestId('search.help')?.props.onFocus?.({}); });
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            expect(help()).toHaveLength(0);
+            await act(async () => { screen.findHostByTestId('search.help')?.props.onPointerEnter?.({ nativeEvent: { pointerType: 'mouse' } }); });
+            await vi.waitFor(() => expect(help()).toHaveLength(1));
         } finally {
             await screen.unmount();
         }

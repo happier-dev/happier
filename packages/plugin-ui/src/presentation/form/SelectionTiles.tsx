@@ -253,6 +253,7 @@ type HappierChoiceTilesBaseProps<T extends string, I extends string> = HappierSe
    */
   selectionMark?: 'check' | 'outline';
   density?: 'regular' | 'compact';
+  /** Card variant: at least this many columns when the width allows, even with fewer options (a lone tile keeps its column width). */
   minimumColumns?: number;
   maximumColumns?: number;
   /**
@@ -1044,17 +1045,16 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
   const gap = sheet ? 0 : props.tileGap === 'tight' ? CARD_GAP_TIGHT_PX : CARD_GAP_PX;
   const density = props.density ?? 'regular';
   const compact = density === 'compact';
-  const minimumColumns = useMemo(
-    () => Math.max(1, Math.min(props.minimumColumns ?? 1, Math.max(1, props.options.length))),
-    [props.minimumColumns, props.options.length],
-  );
+  // The asked minimum holds even with fewer options: a lone tile keeps its column's width, so groups stacked in one
+  // flow (Deploy an app's sections) share one tile width instead of a short group stretching across the row.
+  const minimumColumns = Math.max(1, props.minimumColumns ?? 1);
 
   const columns = useMemo(() => {
     const ensureMinimumColumns = (computed: number, availableWidth: number): number => {
       if (minimumColumns <= 1) {
         return computed;
       }
-      const enforcedColumns = Math.min(minimumColumns, props.options.length);
+      const enforcedColumns = minimumColumns;
       const minimumTileWidth = compact ? 108 : 144;
       const minimumRequiredWidth =
         enforcedColumns * minimumTileWidth + gap * Math.max(0, enforcedColumns - 1);
