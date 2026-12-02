@@ -123,6 +123,12 @@ export const RELEASE_VALIDATION_PROFILES = Object.freeze([
     automaticSuiteIds: STABLE_AUTOMATIC_RELEASE_VALIDATION_SUITE_IDS,
   }),
   Object.freeze({
+    id: 'hotfix',
+    normalRelease: true,
+    checksProfile: 'full',
+    automaticSuiteIds: STABLE_AUTOMATIC_RELEASE_VALIDATION_SUITE_IDS,
+  }),
+  Object.freeze({
     id: 'deep',
     normalRelease: false,
     checksProfile: null,
