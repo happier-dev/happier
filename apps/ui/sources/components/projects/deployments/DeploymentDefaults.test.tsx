@@ -50,6 +50,40 @@ it('reads an off-focus Home’s runner preference for deployments instead of the
     } finally { await screen.unmount(); scope.dispose(); await home.dispose(); }
 });
 
+it('selects an online owned remote Machine on the Settings Home when no local daemon Machine is available', async () => {
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
+    const { DeploySuggestionRunnerSetting } = await import('@/components/settings/deployments/DeploySuggestionRunnerSetting');
+    const { LlmTaskRunnerPicker } = await import('@/components/settings/llmTasks/LlmTaskRunnerPicker');
+    const home = await createSecretSettingsTestHarness({ mode: 'plain', settings: settingsParse({ deploySuggestionRunnerV1: null }) });
+    const scope = (await captureLazyActionAccountContext(home.scope.serverId));
+    const remoteMachine = {
+        id: 'remote-online-1',
+        seq: 1,
+        createdAt: 1,
+        updatedAt: 1,
+        active: true,
+        activeAt: Date.now(),
+        revokedAt: null,
+        metadata: { host: 'remote.local', platform: 'linux', happyCliVersion: '0.3.0', homeDir: '/home/u', happyHomeDir: '/home/u/.happier', happyLibDir: '/home/u/.happier/lib' },
+        metadataVersion: 1,
+        daemonState: null,
+        daemonStateVersion: 0,
+    };
+    storage.setState({
+        machineListByServerId: { [home.scope.serverId]: [remoteMachine] },
+        machineListStatusByServerId: { [home.scope.serverId]: 'idle' },
+    });
+    function Harness() {
+        const execution = useMountedActionExecution(scope.accountLifetime.scope);
+        return <DeploySuggestionRunnerSetting serverId={scope.serverId} execution={execution} testIDPrefix="remote-runner" />;
+    }
+    const screen = await renderSettingsView(<InjectedAuthProvider credentials={home.credentials}><Harness /></InjectedAuthProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.findAllByType(LlmTaskRunnerPicker)[0]?.props.machineId).toBe('remote-online-1'));
+    } finally { await screen.unmount(); scope.dispose(); await home.dispose(); }
+});
+
 describe('deployment defaults pages', () => {
     it.each(['plain', 'e2ee'] as const)('opens the searchable Account preference and saves through Settings Actions (%s)', async mode => {
         const pages = SETTINGS_PAGE_CATALOG.flatMap(root => root.children?.flatMap(group => group.children ?? []) ?? []);

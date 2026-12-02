@@ -3,11 +3,15 @@ import * as React from 'react';
 import type { LlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
 import type { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
+import { resolvePreferredLaunchMachineId } from '@/components/settings/pickers/resolvePreferredMachineId';
 import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 import { LlmTaskRunnerPicker } from '@/components/settings/llmTasks/LlmTaskRunnerPicker';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useAuthoringMemoryField } from '@/sync/domains/state/storage';
 import { subscribeScopedAccountSettings } from '@/sync/ops/account/scopedAccountSettings';
+import { useMachineListForServer } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 import { DEPLOYMENTS_SETTINGS } from './deploymentsSettings';
@@ -49,6 +53,16 @@ export function DeploySuggestionRunnerSetting(props: Readonly<{
 }>) {
     const stored = useDeploymentSuggestionRunner(props.execution.binding ?? null);
     const thisComputer = useThisComputerMachineId();
+    const machines = useMachineListForServer(props.serverId);
+    const reachabilityRevision = useMachineReachabilityRevision();
+    const recentMachinePaths = useAuthoringMemoryField('recentMachinePaths');
+    const scope = props.execution.binding?.scope ?? null;
+    const machineId = React.useMemo(() => resolvePreferredLaunchMachineId({
+        machines: machines ?? [],
+        scope,
+        recentMachinePaths: Array.isArray(recentMachinePaths) ? recentMachinePaths : [],
+        preferredMachineId: thisComputer,
+    }) ?? thisComputer, [machines, reachabilityRevision, recentMachinePaths, scope, thisComputer]);
     const { execution } = props;
     const write = React.useCallback((value: LlmTaskRunnerChoiceV1) => { void (async () => {
         try {
@@ -56,6 +70,6 @@ export function DeploySuggestionRunnerSetting(props: Readonly<{
             if (!result.ok) presentSettingWriteFailure(result);
         } catch (error) { presentSettingWriteFailure(error); }
     })(); }, [execution]);
-    return <DeploySuggestionRunnerField serverId={props.serverId} machineId={thisComputer} value={stored}
+    return <DeploySuggestionRunnerField serverId={props.serverId} machineId={machineId} value={stored}
         disabled={!execution.ready || stored === undefined} testIDPrefix={props.testIDPrefix} onChange={write} />;
 }
