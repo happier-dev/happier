@@ -7,7 +7,7 @@ import {
   type DeploymentSourceMethodV1,
 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { DeploymentTargetRoleCommonInputV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
-import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { isRecord, readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import { readApprovalIncludedSteps } from '@/components/approvals/ApprovalIncludedSteps';
 
@@ -97,7 +97,8 @@ export function readDeployReviewNews(
   if (request.actionId !== DEPLOYMENT_DEPLOY_ACTION_ID_V1) return [{ kind: 'other' }];
   const input = readRecord(request.input);
   if (input.environmentId !== shown.environmentId || input.targetLinkId !== shown.targetLinkId) return [{ kind: 'other' }];
-  const preview = readRecord(request.preview);
+  const { preview } = request;
+  if (!isRecord(preview)) return [{ kind: 'other' }];
   if (Object.keys(preview).some(key => !DEPLOY_PREVIEW_KEYS.has(key))) return [{ kind: 'other' }];
   const facts: DeployReviewFact[] = [];
   if (Array.isArray(preview.teamCredentialSources) && preview.teamCredentialSources.length > 0) {

@@ -102,6 +102,12 @@ const ask = (preview: unknown, actionInput: unknown = input) =>
   );
 
 describe('setupShowedDeployReview (Deploy an app: Setup is the review, R6 D4)', () => {
+  it.each([null, undefined, 'deploy', 1, false, []].map(preview => ({ preview })))('asks about a non-object preview ($preview)', ({ preview }) => {
+    const request = { actionId: 'deployments.deploy', input, preview };
+    expect(readDeployReviewNews(request, SHOWN)).toEqual([{ kind: 'other' }]);
+    expect(setupShowedDeployReview(request, SHOWN)).toBe(false);
+  });
+
   it('accepts only the exact provider notice rendered before this press', () => {
     const notice = 'Uploads build on the controller using the pinned toolchain.';
     const preview = (reviewNotice: string) => platformPreview({
