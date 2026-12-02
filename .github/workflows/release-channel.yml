@@ -1170,6 +1170,7 @@ jobs:
     uses: ./.github/workflows/publish-server-runtime.yml
     secrets: inherit
     with:
+      trust_roots_result: ${{ inputs.shared_trust_roots_result }}
       source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', inputs.environment == 'production' && 'production' || 'preview')] }}
       channel: ${{ inputs.environment == 'production' && 'stable' || 'preview' }}
       source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
@@ -1187,6 +1188,7 @@ jobs:
     uses: ./.github/workflows/publish-ui-web.yml
     secrets: inherit
     with:
+      trust_roots_result: ${{ inputs.shared_trust_roots_result }}
       source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', inputs.environment == 'production' && 'production' || 'preview')] }}
       channel: ${{ inputs.environment == 'production' && 'stable' || 'preview' }}
       source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
@@ -1208,6 +1210,7 @@ jobs:
     uses: ./.github/workflows/publish-cli-binaries.yml
     secrets: inherit
     with:
+      trust_roots_result: ${{ inputs.shared_trust_roots_result }}
       source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', inputs.environment == 'production' && 'production' || 'preview')] }}
       channel: ${{ inputs.environment == 'production' && 'stable' || 'preview' }}
       source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
@@ -1228,6 +1231,7 @@ jobs:
     uses: ./.github/workflows/publish-hstack-binaries.yml
     secrets: inherit
     with:
+      trust_roots_result: ${{ inputs.shared_trust_roots_result }}
       source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', inputs.environment == 'production' && 'production' || 'preview')] }}
       channel: ${{ inputs.environment == 'production' && 'stable' || 'preview' }}
       source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
@@ -1245,6 +1249,7 @@ jobs:
     uses: ./.github/workflows/publish-runner-binaries.yml
     secrets: inherit
     with:
+      trust_roots_result: ${{ inputs.shared_trust_roots_result }}
       source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', inputs.environment == 'production' && 'production' || 'preview')] }}
       channel: ${{ inputs.environment == 'production' && 'stable' || 'preview' }}
       source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
@@ -1430,6 +1435,7 @@ jobs:
     uses: ./.github/workflows/publish-server-runtime.yml
     secrets: inherit
     with:
+      trust_roots_result: ${{ inputs.shared_trust_roots_result }}
       source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', inputs.environment == 'production' && 'production' || 'preview')] }}
       channel: ${{ inputs.environment == 'production' && 'stable' || 'preview' }}
       source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
@@ -1446,6 +1452,7 @@ jobs:
     uses: ./.github/workflows/publish-ui-web.yml
     secrets: inherit
     with:
+      trust_roots_result: ${{ inputs.shared_trust_roots_result }}
       source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', inputs.environment == 'production' && 'production' || 'preview')] }}
       channel: ${{ inputs.environment == 'production' && 'stable' || 'preview' }}
       source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
@@ -1466,6 +1473,7 @@ jobs:
     uses: ./.github/workflows/publish-cli-binaries.yml
     secrets: inherit
     with:
+      trust_roots_result: ${{ inputs.shared_trust_roots_result }}
       source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', inputs.environment == 'production' && 'production' || 'preview')] }}
       channel: ${{ inputs.environment == 'production' && 'stable' || 'preview' }}
       source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
@@ -1482,6 +1490,7 @@ jobs:
     uses: ./.github/workflows/publish-hstack-binaries.yml
     secrets: inherit
     with:
+      trust_roots_result: ${{ inputs.shared_trust_roots_result }}
       source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', inputs.environment == 'production' && 'production' || 'preview')] }}
       channel: ${{ inputs.environment == 'production' && 'stable' || 'preview' }}
       source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
@@ -1498,6 +1507,7 @@ jobs:
     uses: ./.github/workflows/publish-runner-binaries.yml
     secrets: inherit
     with:
+      trust_roots_result: ${{ inputs.shared_trust_roots_result }}
       source_contracts_result: ${{ inputs[format('shared_source_contracts_{0}', inputs.environment == 'production' && 'production' || 'preview')] }}
       channel: ${{ inputs.environment == 'production' && 'stable' || 'preview' }}
       source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}

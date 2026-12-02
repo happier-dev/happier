@@ -88,3 +88,45 @@ test('missing policies overlap and a failed policy cannot publish aggregate proo
     assert.equal(readFileSync(output, 'utf8').includes('success'), failure === '0');
   }
 });
+
+for (const [script, product, build] of [
+  ['scripts/pipeline/release/publish-ui-web.mjs', [], /build-ui-web-bundle\.mjs/],
+  ['scripts/pipeline/release/publishing/publish-binary-release.mjs', ['--product', 'cli'], /build-cli-binaries\.mjs/],
+]) {
+  test(`${script}: only admitted trust roots suppress installer source checks while preserving candidate checks`, () => {
+    for (const [proof, enabled] of [['', true], ['skipped', true], ['failure', true], ['success', false]]) {
+      const output = execFileSync(process.execPath, [script, ...product,
+        '--channel', 'stable', '--allow-stable', 'true', '--version', '0.3.0', '--base-version', '0.3.0',
+        '--run-contracts', 'false', '--check-installers', 'true', '--dry-run'], {
+        cwd: root, encoding: 'utf8', env: { ...process.env,
+          GH_REPO: 'happier-dev/happier', GH_TOKEN: '',
+          HAPPIER_RELEASE_SOURCE_CONTRACTS_RESULT: 'success',
+          HAPPIER_RELEASE_TRUST_ROOTS_RESULT: proof,
+          HAPPIER_RELEASE_PUBLISHED_VERSIONS_JSON: JSON.stringify({ github: {}, npm: {} }) },
+      });
+      assert.equal(/sync-installers\.mjs --check/.test(output), enabled, `trust roots: ${proof || 'absent'}`);
+      assert.match(output, build, 'source proof must retain the candidate build');
+      assert.match(output, /verify-artifacts\.mjs/, 'source proof must retain candidate verification');
+    }
+  });
+}
+
+test('publisher trust-root admission follows the exact admitted source through reusable calls only', async () => {
+  const { readFileSync, readdirSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { parse } = await import('yaml');
+  const workflows = join(root, '.github/workflows');
+  const publisher = /^publish-(cli-binaries|hstack-binaries|server-runtime|runner-binaries|ui-web)\.yml$/;
+  const channel = parse(readFileSync(join(workflows, 'release-channel.yml'), 'utf8'));
+  for (const job of Object.values(channel.jobs)) {
+    if (!publisher.test((job.uses ?? '').split('/').at(-1))) continue;
+    assert.equal(job.with.trust_roots_result, '${{ inputs.shared_trust_roots_result }}');
+    assert.equal(job.with.authorized_sha, '${{ needs.prepare_release_candidate.outputs.source_sha }}');
+  }
+  for (const name of readdirSync(workflows).filter(name => publisher.test(name))) {
+    const workflow = parse(readFileSync(join(workflows, name), 'utf8'));
+    assert.equal(workflow.on.workflow_dispatch.inputs.trust_roots_result, undefined);
+    assert.equal(workflow.on.workflow_call.inputs.trust_roots_result.default, '');
+    assert.equal(workflow.env.HAPPIER_RELEASE_TRUST_ROOTS_RESULT, '${{ inputs.trust_roots_result }}');
+  }
+});
