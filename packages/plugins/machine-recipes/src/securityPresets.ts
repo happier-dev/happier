@@ -15,7 +15,7 @@ function recipeSetup(recipeIds: readonly string[], inputs: Readonly<Record<strin
 export const securityPresets: Readonly<Record<string, SecurityPreset>> = {
   'secure-web-host-v1': {
     revision: '1', title: 'Secure web host',
-    description: 'Security updates, SSH hardening, bounded logs, Docker, Caddy and a firewall. Review the setup options before applying.',
+    description: 'Security updates, key-only SSH with bans, audit and bounded logs, Docker, Caddy, and a firewall open for SSH and the web.',
     setup: recipeSetup([
       'automatic-security-updates', 'ssh-hardening', 'ssh-fail2ban', 'audit-logging',
       'bounded-journal', 'docker-engine', 'caddy', 'firewall',
@@ -23,7 +23,7 @@ export const securityPresets: Readonly<Record<string, SecurityPreset>> = {
   },
   'private-box-v1': {
     revision: '1', title: 'Private box',
-    description: 'Security updates, SSH hardening, bounded logs, Tailscale and a firewall. Review the setup options and choose a saved Tailscale key before applying.',
+    description: 'Security updates, key-only SSH, bounded logs, Tailscale with a saved key you choose, and a firewall open only for SSH.',
     setup: recipeSetup(['automatic-security-updates', 'ssh-hardening', 'bounded-journal', 'tailscale-server', 'firewall']),
   },
 };

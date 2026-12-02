@@ -395,7 +395,7 @@ function MachineSetupRoot(
               title={t('machinePresets.setup.tab.startFromPreset')}
               testID="machine-setup-presets"
             >
-              {presetList.map((entry, index) => (
+              {presetList.map((entry) => (
                 <Item
                   key={entry.id}
                   testID={`machine-setup-preset:${entry.id}`}
@@ -410,7 +410,8 @@ function MachineSetupRoot(
                         <RoundButton
                           testID={`machine-setup-preset-review:${entry.id}`}
                           size="small"
-                          display={index === 0 ? 'default' : 'secondary'}
+                          // No preset is the obvious one, so none is filled: each is a peer choice.
+                          display="secondary"
                           title={t('machinePresets.setup.review.reviewRun')}
                           disabled={setup.pending !== null}
                           onPress={() => {
@@ -1082,7 +1083,9 @@ function ToolsRow(
 }
 
 /** A preset's one line: what it sets up, in the receipt's own words. */
+/** What a preset does, in its own words when it has them; a saved preset without a description lists what it holds. */
 function describePreset(preset: MachineSetupPresetChoice): string {
+    if ('description' in preset && preset.description) return preset.description;
     return describeMachineSetup(preset.setup).map(fact => t('machinePresets.setup.fact', { label: fact.label, value: fact.value })).join(' · ');
 }
 
