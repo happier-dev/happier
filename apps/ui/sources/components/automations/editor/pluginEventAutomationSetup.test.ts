@@ -698,6 +698,80 @@ describe('Plugin Event Automation setup orchestration', () => {
             remediation: { kind: 'openSettings', path: SETTINGS_ROUTES.machines } });
         expect(dispatch).not.toHaveBeenCalled();
     });
+    it('admits two online sourceRef Machines with distinct current occurrences while failing closed on stale, wrong-machine, establishing and offline candidates', () => {
+        const base = eligibleEvent();
+        const originA = {
+            serverIdentityId: SERVER_IDENTITY_ID,
+            sourceRef: { machineId: MACHINE_ID, pluginId: PLUGIN_ID,
+                sourceCustody: { kind: 'development', registeredRootId: 'github-root-a' } },
+        } as const;
+        const originB = {
+            serverIdentityId: SERVER_IDENTITY_ID,
+            sourceRef: { machineId: 'machine-b', pluginId: PLUGIN_ID,
+                sourceCustody: { kind: 'development', registeredRootId: 'github-root-b' } },
+        } as const;
+        const originOffline = {
+            serverIdentityId: SERVER_IDENTITY_ID,
+            sourceRef: { machineId: 'machine-offline', pluginId: PLUGIN_ID,
+                sourceCustody: { kind: 'development', registeredRootId: 'github-root-offline' } },
+        } as const;
+        const event = {
+            ...base,
+            event: { ...base.event, occurrenceId: 'occ-machine-a', sourceCustody: originA.sourceRef.sourceCustody },
+            observationBinding: {
+                executionOrigin: originA,
+                materializationRef: { machineId: MACHINE_ID, pluginId: PLUGIN_ID, materializationId: MATERIALIZATION_ID },
+            },
+        };
+        const candidateA = {
+            source: { origin: originA, version: '1.0.0', occurrenceId: 'occ-machine-a', serverId: SERVER_ID },
+            releaseContent: 'matched' as const, validation: { kind: 'admitted' as const },
+        };
+        const candidateB = {
+            source: { origin: originB, version: '1.0.0', occurrenceId: 'occ-machine-b', serverId: SERVER_ID },
+            releaseContent: 'matched' as const, validation: { kind: 'admitted' as const },
+        };
+        // Both online dev-custody Machines are selectable once current.
+        expect(readPluginEventAutomationWatcherFailure(candidateA, event)).toBeNull();
+        expect(readPluginEventAutomationWatcherFailure(candidateB, event)).toBeNull();
+        // Stale occurrence on its own Machine fails closed as stale.
+        expect(readPluginEventAutomationWatcherFailure({
+            ...candidateA, source: { ...candidateA.source, occurrenceId: 'occ-machine-a-stale' },
+        }, event)).toMatchObject({ code: 'event_observer_unavailable', reason: 'stale', retryable: false });
+        expect(readPluginEventAutomationWatcherFailure(
+            { ...candidateB, source: { ...candidateB.source, occurrenceId: 'occ-machine-b-stale' } },
+            event,
+            { currentOccurrenceId: 'occ-machine-b' },
+        )).toMatchObject({ code: 'event_observer_unavailable', reason: 'stale', retryable: false });
+        // Wrong-plugin and wrong-machine corrupted observation bindings still fail closed.
+        expect(readPluginEventAutomationWatcherFailure({
+            source: {
+                origin: { serverIdentityId: SERVER_IDENTITY_ID, sourceRef: { machineId: 'machine-b', pluginId: 'acme.other',
+                    sourceCustody: originB.sourceRef.sourceCustody } },
+                version: '1.0.0', occurrenceId: 'occ-other', serverId: SERVER_ID,
+            },
+            releaseContent: 'matched', validation: { kind: 'admitted' },
+        }, event)).toMatchObject({ code: 'event_observer_unavailable', reason: 'observer_binding_unavailable' });
+        const wrongHostEvent = {
+            ...event,
+            observationBinding: {
+                executionOrigin: originA,
+                materializationRef: { machineId: 'machine-b', pluginId: PLUGIN_ID, materializationId: MATERIALIZATION_ID },
+            },
+        };
+        expect(readPluginEventAutomationWatcherFailure(candidateA, wrongHostEvent))
+            .toMatchObject({ code: 'event_observer_unavailable', reason: 'observer_binding_unavailable' });
+        expect(readPluginEventAutomationWatcherFailure(candidateB, wrongHostEvent))
+            .toMatchObject({ code: 'event_observer_unavailable', reason: 'observer_binding_unavailable' });
+        // Establishing supply is connecting/not-ready (retryable, NOT stale/offline); offline stays offline.
+        expect(readPluginEventAutomationWatcherFailure({
+            ...candidateB, validation: { kind: 'rejected', reason: 'source_not_ready' },
+        }, event)).toMatchObject({ code: 'event_observer_unavailable', reason: 'source_not_ready', retryable: true, remediation: { kind: 'retry' } });
+        expect(readPluginEventAutomationWatcherFailure({
+            source: { origin: originOffline, version: '1.0.0', occurrenceId: 'occ-offline', serverId: SERVER_ID },
+            releaseContent: 'matched', validation: { kind: 'rejected', reason: 'stale' },
+        }, event)).toMatchObject({ code: 'event_observer_unavailable', reason: 'stale', retryable: false });
+    });
     it('carries observation-only setup intent through the canonical Event draft without execution inputs', async () => {
         const event = eligibleEvent();
         const params = durablePushSetupParams(event);

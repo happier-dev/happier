@@ -71,7 +71,8 @@ export function derivePluginUiExecutionOriginCandidateFacts(
                     releaseContent: 'matched',
                     validation: reason ? { kind: 'rejected' as const, reason }
                         : supply.phase === 'current' && supply.interactionEnabled ? { kind: 'admitted' as const }
-                            : { kind: 'rejected' as const, reason: 'stale' as const },
+                            : supply.phase === 'establishing' ? { kind: 'rejected' as const, reason: 'source_not_ready' as const }
+                                : { kind: 'rejected' as const, reason: 'stale' as const },
                 });
                 sourceCandidatesBySupply.set(supply, candidate);
             }

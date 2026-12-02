@@ -43,6 +43,10 @@ describe('pending establishing targets are a union fact, not a declaration-model
         const pending = publish({ ...current, phase: 'establishing', interactionEnabled: false });
         expect(pending.establishingTargets).toEqual([{ serverIdentityId: 'srv_identity', machineId: 'machine-a' }]);
         expect(pending.machineRejections).toEqual([]);
+        expect(pending.sourceCandidates[0]?.validation).toEqual({ kind: 'rejected', reason: 'source_not_ready' });
+        const retainedOffline = publish({ ...current, phase: 'retainedOffline', interactionEnabled: false });
+        expect(retainedOffline.establishingTargets).toEqual([]);
+        expect(retainedOffline.sourceCandidates[0]?.validation).toEqual({ kind: 'rejected', reason: 'stale' });
         const settled = publish(current);
         expect(settled.establishingTargets).toEqual([]);
         expect(settled.sourceCandidates[0]?.validation).toEqual({ kind: 'admitted' });

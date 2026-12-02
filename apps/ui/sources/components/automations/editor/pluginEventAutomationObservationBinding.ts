@@ -107,13 +107,34 @@ export function resolvePluginEventAutomationObserverMaterialization(
 export function readPluginEventAutomationWatcherFailure(
     candidate: PluginExecutionOriginCandidateV1,
     event: DaemonContributionRegistryProjectionAutomationEligibleEventV1 | null,
+    options?: Readonly<{ currentOccurrenceId?: string | null }>,
 ): PluginEventAutomationWatcherFailure | null {
     const rejection = readPluginMachineExecutionOriginCandidateRejection(candidate);
     if (rejection !== null) return watcherFailure(rejection);
     if (!event) return null; // Explicit placement bootstraps the current Event catalog.
     const origin = getPluginExecutionOriginCandidateOrigin(candidate);
-    if ('source' in candidate && candidate.source.occurrenceId !== event.event.occurrenceId) {
+    const ref = getPluginMachineExecutionOriginRef(origin);
+    if (ref.pluginId !== event.event.identity.pluginId) return EVENT_OBSERVER_BINDING_UNAVAILABLE;
+    const binding = event.observationBinding;
+    const bindingRef = binding ? getPluginMachineExecutionOriginRef(binding.executionOrigin) : null;
+    const sameMachine = !binding
+        || (binding.executionOrigin.serverIdentityId === origin.serverIdentityId
+            && (bindingRef!.machineId === ref.machineId || binding.materializationRef.machineId === ref.machineId));
+    if (sameMachine) {
+        if (!resolvePluginEventAutomationObserverMaterialization(event, origin)) {
+            return EVENT_OBSERVER_BINDING_UNAVAILABLE;
+        }
+        const expectedOccurrenceId = options?.currentOccurrenceId !== undefined
+            ? options.currentOccurrenceId
+            : event.event.occurrenceId;
+        if ('source' in candidate && candidate.source.occurrenceId !== expectedOccurrenceId) {
+            return watcherFailure('stale');
+        }
+        return null;
+    }
+    if (options?.currentOccurrenceId !== undefined
+        && 'source' in candidate && candidate.source.occurrenceId !== options.currentOccurrenceId) {
         return watcherFailure('stale');
     }
-    return resolvePluginEventAutomationObserverMaterialization(event, origin) ? null : EVENT_OBSERVER_BINDING_UNAVAILABLE;
+    return null;
 }

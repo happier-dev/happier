@@ -413,4 +413,88 @@ describe('PluginEventAutomationComposerContent unavailable watchers', () => {
         expect(screen.getTextContent()).toContain('settingsProviders.detail.machineOffline');
         expect(screen.findByTestId('automation-event-watcher-remedies')).toBeNull();
     });
+
+    it('renders establishing sourceRef watchers as not-ready (not offline) until current, admits a second online sourceRef Machine, and keeps offline watchers stale', async () => {
+        requireSelectionListLegendState().reset();
+        const originA = {
+            serverIdentityId: 'srv_account_a',
+            sourceRef: { machineId: 'machine-a', pluginId: 'acme.github',
+                sourceCustody: { kind: 'development' as const, registeredRootId: '/root-a' } },
+        };
+        const originB = {
+            serverIdentityId: 'srv_account_a',
+            sourceRef: { machineId: 'machine-b', pluginId: 'acme.github',
+                sourceCustody: { kind: 'development' as const, registeredRootId: '/root-b' } },
+        };
+        const originOffline = {
+            serverIdentityId: 'srv_account_a',
+            sourceRef: { machineId: 'machine-offline', pluginId: 'acme.github',
+                sourceCustody: { kind: 'development' as const, registeredRootId: '/root-offline' } },
+        };
+        const baseEvent = createEvent();
+        const event = {
+            ...baseEvent,
+            event: { ...baseEvent.event, occurrenceId: 'occ-a', sourceCustody: originA.sourceRef.sourceCustody },
+            observationBinding: {
+                executionOrigin: originA,
+                materializationRef: { machineId: 'machine-a', pluginId: 'acme.github', materializationId: 'mat-a' },
+            },
+        };
+        const selectWatcher = vi.fn();
+        const buildModel = (bPhase: 'establishing' | 'current'): PluginEventAutomationComposerModel => {
+            const candidateA = {
+                source: { origin: originA, version: '0.0.0', occurrenceId: 'occ-a', serverId: 'server-a' },
+                releaseContent: 'matched' as const, validation: { kind: 'admitted' as const },
+            };
+            const candidateB = {
+                source: { origin: originB, version: '0.0.0', occurrenceId: 'occ-b', serverId: 'server-a' },
+                releaseContent: 'matched' as const,
+                validation: bPhase === 'current'
+                    ? { kind: 'admitted' as const }
+                    : { kind: 'rejected' as const, reason: 'source_not_ready' as const },
+            };
+            const candidateOffline = {
+                source: { origin: originOffline, version: '0.0.0', occurrenceId: 'occ-offline', serverId: 'server-a' },
+                releaseContent: 'matched' as const, validation: { kind: 'rejected' as const, reason: 'stale' as const },
+            };
+            const candidates = [candidateA, candidateB, candidateOffline];
+            return {
+                ...createModel(event),
+                selectedWatcherOrigin: originA,
+                selectWatcher,
+                watcherCandidates: candidates,
+                watcherFailures: candidates.flatMap(candidate => {
+                    const failure = readPluginEventAutomationWatcherFailure(candidate, event);
+                    return failure ? [{ ...failure, origin: getPluginExecutionOriginCandidateOrigin(candidate) }] : [];
+                }),
+            };
+        };
+
+        const screen = await renderScreen(<PluginEventAutomationComposerContent model={buildModel('establishing')} />);
+        await act(async () => {
+            screen.findByProps({ testID: 'automation-event-watcher-picker' }).props.onPress();
+        });
+        const rowB = `automation-event-watcher-option-${JSON.stringify(originB)}`;
+        const rowOffline = `automation-event-watcher-option-${JSON.stringify(originOffline)}`;
+        const textEstablishing = screen.getTextContent();
+        expect(textEstablishing).toContain('pluginSurfaces.originReason.source_not_ready');
+        expect(textEstablishing).toContain('settingsPlugins.machineMatrix.state.staleOffline');
+        await act(async () => {
+            screen.findByProps({ testID: rowB }).props.onPress?.();
+            screen.findByProps({ testID: rowOffline }).props.onPress?.();
+        });
+        expect(selectWatcher).not.toHaveBeenCalled();
+
+        await screen.update(<PluginEventAutomationComposerContent model={buildModel('current')} />);
+        const textCurrent = screen.getTextContent();
+        expect(textCurrent).not.toContain('pluginSurfaces.originReason.source_not_ready');
+        expect(textCurrent).toContain('settingsPlugins.machineMatrix.state.staleOffline');
+        await act(async () => {
+            screen.findByProps({ testID: rowB }).props.onPress?.();
+        });
+        expect(selectWatcher).toHaveBeenCalledTimes(1);
+        expect(selectWatcher).toHaveBeenCalledWith(expect.objectContaining({
+            source: expect.objectContaining({ origin: originB, occurrenceId: 'occ-b' }),
+        }));
+    });
 });
