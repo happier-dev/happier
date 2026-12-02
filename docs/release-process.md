@@ -9,6 +9,19 @@ This repo uses a simple three-branch model:
 
 Source-suite reuse is additive metadata in the existing CI lane summary: the successful suite must match the exact source SHA, validation profile, and embedded policy. Shared source validation consumes that proof and runs each missing selected policy once before publishers consume its result. A standalone publisher without admitted proof runs its source contracts even when `--run-contracts=false`. `HAPPIER_RELEASE_SOURCE_CONTRACTS_RESULT=success` is the trusted same-host/reusable-workflow admission result, not a cryptographic proof token; only controlled callers project the validator’s result, and manual dispatch exposes no proof override. Local candidate batches pass the result to later products only after the first immutable publisher succeeds for that same fixed source and channel. Source Binary Smoke currently proves preview policy only; production and missing/mismatched evidence retain Binary Smoke. Signed candidate checks, artifact verification, and publication approvals remain required.
 
+Development control-only reuse is decided by the existing source-CI classifier.
+When the immediate parent's canonical successful push CI carries an actual
+release-contract suite attestation for the selected profile and policy, a child
+changing only `.github/workflows/release-channel.yml` or flat
+`scripts/release/*.test.mjs` files may reuse the unchanged pipeline tests.
+Shared source validation reruns all release contract tests and the pipeline
+workflow dependency-install contract before reporting success for that policy.
+Other workflows, runtime source, manifests, dependencies, notes/version changes,
+missing Git history, and missing or expired evidence retain the full suite.
+This does not waive child CI or reuse Binary Smoke. Prior release runs' inline
+jobs have no matching suite attestation and are not accepted as proof.
+Candidate resume still requires verified immutable candidates; start a fresh
+release operation when there are none. No maintainer-tool change is required.
 
 ## Release-only source checks
 
