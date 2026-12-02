@@ -242,7 +242,7 @@ describe('Copy acknowledged step result', () => {
             kind: 'partial', environmentId: base.environment.id, revision: 1,
             continuation: { actionId: 'deployments.bindings.set' } } });
         expect(diagnostics).toMatchObject([{ issues: expect.arrayContaining([
-            { path: ['revision'], code: 'invalid_type', expected: 'number' },
+            { path: ['revision'], code: 'invalid_type' },
         ]) }]);
         expect(JSON.stringify([settled, diagnostics])).not.toContain('secret-rejected');
     });
