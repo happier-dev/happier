@@ -508,6 +508,10 @@ A configured Homebrew tap is a selected CLI distribution: it waits for the CLI
 verifier and rolling publication, contributes its own status, and must finish
 before the channel branch moves. An unconfigured tap remains unselected.
 
+A verified resume origin with no built immutable candidates restarts builds under
+the same prepared operation, with one message from the resume resolver. Origins
+with candidates continue reusing those candidates.
+
 Linux Tauri jobs acquire prerequisites through
 `.github/actions/install-tauri-linux-dependencies`. Bundled WebKit downloads the
 exact content-addressed SDK release asset and verifies its SHA-256 before
