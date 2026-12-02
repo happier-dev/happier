@@ -44,6 +44,12 @@ describe('MachineRpcRoutePolicyV1', () => {
     expect(resolve(describe, { ...foreign, actionId: 'providers.connections.describe' })).toBeNull();
     expect(resolve(RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE,
       { ...foreign, actionId: 'providers.connections.enabled.set' })).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_PROVIDERS_MODELS,
+      { ...foreign, actionId: 'providers.models.list' })).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_PROVIDERS_PROBE,
+      { ...foreign, actionId: 'providers.probe' })).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_PROVIDERS_BINDING_STATUS,
+      { ...foreign, actionId: 'providers.binding.status' })).toBeNull();
     expect(resolve(RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE, binding)).toBe(binding.actionId);
     expect(resolve(RPC_METHODS.DAEMON_PROVIDERS_PROBE, binding)).toBeNull();
     expect(resolve(describe, binding, { machineId: 'machine', installationId: 'other' })).toBeNull();

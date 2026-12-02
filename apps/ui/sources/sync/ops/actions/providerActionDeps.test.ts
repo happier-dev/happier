@@ -133,7 +133,7 @@ describe('Provider Account source visibility Action', () => {
                 providerBindingSecurityChangeConfirmationV1: { v: 1, sessionId: session.id, connectionId: 'pc_a',
                     previousBindingSecurityFingerprint: 'old-ui-binding', nextBindingSecurityFingerprint: 'new-ui-binding' } } });
         } else {
-            expect(result).toEqual({ ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable' });
+            expect(result).toEqual({ ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable', requestId: expect.any(String) });
             expect(paired).toEqual([]);
         }
     });
@@ -161,13 +161,13 @@ describe('Provider Account source visibility Action', () => {
         expect(rowWrites).toBe(0);
         expect(account.home.requestsFor('/v1/account/saved-secrets/resources/materials')).toHaveLength(1);
     });
-    it.each(['providers.connections.describe', 'providers.models.list', 'providers.connections.enabled.set'] as const)('uses the requester Account Provider catalog on a shared worker (%s)', async actionId => {
+    it.each(['providers.connections.describe', 'providers.models.list', 'providers.connections.enabled.set', 'providers.probe'] as const)('uses the requester Account Provider catalog on a shared worker (%s)', async actionId => {
         const enabling = actionId === 'providers.connections.enabled.set';
         const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
         const machine = createMachineFixture({ id: 'foreign-worker', activeAt: Date.now(),
             installationId: 'foreign-installation', installationPublicKey: encodeBase64(installation.publicKey),
             access: { custodian: { accountId: 'worker-custodian', displayName: 'Worker owner' },
-                role: enabling ? 'use' : 'manage', resourceMode: 'plain', accessState: 'ready' },
+                role: 'use', resourceMode: 'plain', accessState: 'ready' },
         });
         const serverIdentityId = 'srv_requester_describe';
         const { serverId, accountId } = await account.restore({ catalog: catalogFixture(), machines: [machine],
@@ -178,7 +178,8 @@ describe('Provider Account source visibility Action', () => {
         const describeConnection = () => createProviderConnectionViewFixture({ connectionId: 'pc_a', displayName: 'Main',
             grants: { enabledMachineIds: enabled ? [machine.id] : [], machineState: enabled ? 'valid' : 'absent' } });
         const rpcMethod = actionId === 'providers.models.list' ? RPC_METHODS.DAEMON_PROVIDERS_MODELS
-            : enabling ? RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE : RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE;
+            : actionId === 'providers.probe' ? RPC_METHODS.DAEMON_PROVIDERS_PROBE
+                : enabling ? RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE : RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE;
         // HTTP/Socket are real system boundaries. A shared grant cannot read the custodian's private catalog.
         providerHarness.intercept(rpcMethod, () => ({ error: 'Forbidden', errorCode: 'RPC_FORBIDDEN' }));
         for (const id of new Set([actionId, 'providers.connections.describe' as const])) {
@@ -204,7 +205,8 @@ describe('Provider Account source visibility Action', () => {
                 }
                 const result = id === 'providers.models.list' ? createProviderModelsFixture()
                     : id === 'providers.connections.enabled.set' ? { status: 'success', action: 'setEnabled', connection: describeConnection() }
-                      : createProviderConnectionsDescribeFixture({ connections: [describeConnection()] });
+                      : id === 'providers.probe' ? { status: 'not_supported' }
+                          : createProviderConnectionsDescribeFixture({ connections: [describeConnection()] });
                 return { body: { v: 1, actionId: id, requestId: request.envelope.requestId,
                     execution: { ok: true, result } } };
             } });
@@ -222,7 +224,8 @@ describe('Provider Account source visibility Action', () => {
         } else {
             await expect(executor.execute(actionId, target, context)).resolves.toEqual({ ok: true,
                 result: actionId === 'providers.models.list' ? createProviderModelsFixture()
-                    : createProviderConnectionsDescribeFixture({ connections: [describeConnection()] }) });
+                    : actionId === 'providers.probe' ? { status: 'not_supported' }
+                        : createProviderConnectionsDescribeFixture({ connections: [describeConnection()] }) });
         }
         expect(providerHarness.state.requests.filter(request => request.method === rpcMethod)).toHaveLength(0);
     });

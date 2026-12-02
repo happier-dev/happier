@@ -1,4 +1,5 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { randomUUID } from 'node:crypto';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
 import { readRequesterProviderMachineActionRoleV1, resolveProviderActionRpcEffectV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
@@ -18,6 +19,8 @@ import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { dispatchOriginalAccountAction, readExternalActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 /** Provider Actions share admitted Account custody; only machine effects use exact-Machine RPC. */
 export function createCliProviderActionExecuteV1(params: Readonly<{
@@ -51,26 +54,68 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
         accountEncryptionMode: target.accountEncryptionCurrentness.mode, rawSession: target.rawSession });
     },
     rpc: async ({ machineId, method, request, context, operationTimeoutMs }) => {
+      const requesterActionRole = readRequesterProviderMachineActionRoleV1(request.actionId);
+      const originalCliSavedVerificationLeaf = requesterActionRole
+        && (method === RPC_METHODS.DAEMON_PROVIDERS_PROBE
+          || method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE)
+        && !(request.actionId === 'providers.probe' && 'kind' in request.input)
+        && params.operationContext
+        && !params.executeProviderForAccount
+        && !context.externalActionExecutionAuthorization
+        && !context.externalActionCredential
+        && !context.rpcSessionAuthorization
+        && !context.causalPermissionAuthority
+        && context.surface === 'cli'
+        && context.authority === 'present_user'
+        && (!context.actionCaller || context.actionCaller.kind === 'host');
+      if (originalCliSavedVerificationLeaf) {
+        const dispatched = await dispatchOriginalAccountAction({
+          actionId: request.actionId, input: request.input, requestId: randomUUID(),
+          target: { kind: 'machine', machineId }, credentials: params.credentials,
+          serverHttpBaseUrl: params.serverHttpBaseUrl, authority: context.authority,
+          invocation: readExternalActionRequesterInvocation(context),
+          foreignTargetOnly: true,
+          ...(context.serverIdentityId ? { serverIdentityId: context.serverIdentityId } : {}),
+          ...(context.signal ? { signal: context.signal } : {}),
+        });
+        if (dispatched) {
+          if (!dispatched.ok) throw createActionExecuteFailureError(dispatched);
+          return dispatched.result;
+        }
+      }
       const requesterProjection = params.projectModelsForAccount
         && (request.actionId === 'providers.models.projection' || request.actionId === 'providers.models.refresh')
         && !('connectionId' in request.input) && request.input.teamCredentialResources === undefined;
       const proof = context.externalActionExecutionAuthorization?.binding;
-      const requesterActionRole = readRequesterProviderMachineActionRoleV1(request.actionId);
       const foreignRoot = proof && proof.accountId !== proof.custodianAccountId;
+      const admittedRootEffect = proof ? resolveProviderActionRpcEffectV1(method, proof.actionId) : null;
+      if (foreignRoot && request.actionId === 'providers.probe' && 'kind' in request.input) {
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'custodian_only', error: 'custodian_only', effectAttempted: false });
+      }
       if (foreignRoot && requesterActionRole
-        && (proof.actionId !== request.actionId || !params.operationContext || !params.executeProviderForAccount)) {
-        return { status: 'error', error: createProviderErrorV1('provider_authorization_changed', { machineId }) };
+        && (!admittedRootEffect || !params.operationContext || !params.executeProviderForAccount)) {
+        const error = createProviderErrorV1('provider_authorization_changed', { machineId });
+        return request.actionId === 'providers.binding.status'
+          ? { status: 'grant_stale', error }
+          : { status: 'error', error };
       }
       const requesterAction = params.executeProviderForAccount
-        && (requesterActionRole || request.actionId === 'providers.models.list'
-          || request.actionId === 'providers.models.refresh' && 'connectionId' in request.input);
+        && !(request.actionId === 'providers.probe' && 'kind' in request.input)
+        && (requesterActionRole || request.actionId === 'providers.models.refresh' && 'connectionId' in request.input);
       if (params.operationContext && (requesterProjection || requesterAction)) {
         const catalog = await prepareProviderConnectionsCatalogForCli({ expectedScopeKey: scopeKey,
           operationContext: params.operationContext, signal: context.signal });
-        if (catalog.status !== 'ready') return { status: 'error', error: createProviderErrorV1('provider_catalog_unavailable', { machineId }) };
+        if (catalog.status !== 'ready') {
+          const error = createProviderErrorV1('provider_catalog_unavailable', { machineId });
+          return request.actionId === 'providers.binding.status'
+            ? { status: 'incompatible', error }
+            : { status: 'error', error };
+        }
         // The dispatch owner routes here only with the operand's exact Machine.
         if (request.actionId === 'providers.connections.describe' || request.actionId === 'providers.connections.enabled.set'
-          || request.actionId === 'providers.models.list') {
+          || request.actionId === 'providers.models.list'
+          || request.actionId === 'providers.probe' && !('kind' in request.input)
+          || request.actionId === 'providers.binding.status' && 'selection' in request.input) {
           return params.executeProviderForAccount!(request, context);
         }
         if (request.actionId === 'providers.models.refresh' && 'connectionId' in request.input) {

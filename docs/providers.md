@@ -2033,11 +2033,12 @@ a Connected Account scope refusal. It uses the existing Provider and Connected
 Services guidance. Technical details retain the typed cause and any request ID
 provided by the Action.
 
-In 0.3 development, Can use lets a requester describe their Provider catalog
-and change Machine enablement for their own Machine-scoped connection on a
-shared Machine. Home admits the signed Action for the selected installation.
-The receiving daemon computes the grant from its Provider declaration and
-writes it to the requester’s Account catalog. An enrolled managed guest needs
+In 0.3 development, Can use lets a requester describe their Provider catalog,
+list models, test a saved connection, check a Session's Provider binding, and
+change Machine enablement for their own Machine-scoped connection on a shared
+Machine. Home admits the signed Action for the selected installation. The
+receiving daemon resolves saved connections in the admitted requester’s Account
+catalog and writes Machine enablement there. An enrolled managed guest needs
 an available daemon to validate the grant, and administrator access may remain
 set to None. The gateway switch waits for the selected Machine to become
 addressable.

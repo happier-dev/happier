@@ -1483,9 +1483,6 @@ describe('Machine current access (real SQLite)', () => {
 
     it.each([
         ['providers.legacy.prepare', RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREPARE_SOURCE],
-        ['providers.models.list', RPC_METHODS.DAEMON_PROVIDERS_MODELS],
-        ['providers.probe', RPC_METHODS.DAEMON_PROVIDERS_PROBE],
-        ['providers.binding.status', RPC_METHODS.DAEMON_PROVIDERS_BINDING_STATUS],
         ['providers.models.load', RPC_METHODS.DAEMON_PROVIDERS_MODEL_LOAD],
         ['providers.models.experimental.confirm', RPC_METHODS.DAEMON_PROVIDERS_MODEL_SETTINGS_MUTATE],
     ])('keeps private Provider %s with its custodian for both Use and Manage grants', async (actionId, rpcMethod) => {
@@ -1504,6 +1501,19 @@ describe('Machine current access (real SQLite)', () => {
             .toMatchObject({ kind: 'admitted', role: 'manage' });
         expect(await access.resolveMachineAdmission({ ...owner, rpcMethod }))
             .toMatchObject({ kind: 'admitted', role: 'manage' });
+    });
+
+    it.each([
+        ['providers.models.list', RPC_METHODS.DAEMON_PROVIDERS_MODELS],
+        ['providers.probe', RPC_METHODS.DAEMON_PROVIDERS_PROBE],
+        ['providers.binding.status', RPC_METHODS.DAEMON_PROVIDERS_BINDING_STATUS],
+    ])('admits %s with Use and keeps its raw Provider RPC private', async (actionId, rpcMethod) => {
+        const f = await fixture();
+        const requester = await account();
+        await grant(f.owner.id, f.machine.id, requester.id, 'view');
+        const actor = { actorAccountId: requester.id, machineId: f.machine.id };
+        expect(await access.resolveMachineAdmission({ ...actor, actionId })).toMatchObject({ kind: 'admitted', role: 'use' });
+        expect(await access.resolveMachineAdmission({ ...actor, rpcMethod })).toEqual({ kind: 'denied', code: 'custodian_only' });
     });
 
     it.each([

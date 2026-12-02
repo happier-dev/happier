@@ -17,7 +17,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributio
 import type { ProviderCatalogDeclarationV1, ProviderBoundModelRef, ProviderConnectionId, ProviderCredentialTransportV1, ProviderBrokerApplicationBindingV1, ProviderModelDescriptorV1, ProviderWireProtocol, PersistedBackendTargetRefV2, ProviderRuntimeStateFileV1, ProviderSettingsV1 } from '@happier-dev/protocol';
 import { projectProviderConnectionBrokerApplication, readProviderConnectionBrokerImplementation } from '@/providers/broker/providerConnectionBrokerApplication';
 import { isRemoteProviderGatewayPlacement } from '@/providers/managed/gatewayPlacement';
-import type { DaemonProviderBindingStatusRequestV1, DaemonProviderBindingStatusResponseV1, DaemonProviderModelProjectionRefreshFailureV1, DaemonProviderModelProjectionRequestV1, DaemonProviderModelProjectionResponseV1, DaemonProviderTeamCredentialRequestPolicySupportV1, DaemonProviderTeamCredentialRequestPolicySupportRequestV1, DaemonProviderTeamCredentialRequestPolicySupportResponseV1, DaemonProviderModelSettingsMutationRequestV1, DaemonProviderModelSettingsMutationResponseV1, DaemonProviderTeamCredentialResourceTestCandidateRequestV1, DaemonProviderTeamCredentialResourceTestCandidateResponseV1, DaemonProviderTeamCredentialBrokerEligibilityRequestV1, DaemonProviderTeamCredentialBrokerEligibilityResponseV1 } from '@happier-dev/protocol/rpc/providers';
+import type { DaemonProviderBindingStatusRequestV1, DaemonProviderBindingStatusResponseV1, DaemonProviderModelProjectionRefreshFailureV1, DaemonProviderModelProjectionRequestV1, DaemonProviderModelProjectionResponseV1, DaemonProviderProbeResponseV1, DaemonProviderTeamCredentialRequestPolicySupportV1, DaemonProviderTeamCredentialRequestPolicySupportRequestV1, DaemonProviderTeamCredentialRequestPolicySupportResponseV1, DaemonProviderModelSettingsMutationRequestV1, DaemonProviderModelSettingsMutationResponseV1, DaemonProviderTeamCredentialResourceTestCandidateRequestV1, DaemonProviderTeamCredentialResourceTestCandidateResponseV1, DaemonProviderTeamCredentialBrokerEligibilityRequestV1, DaemonProviderTeamCredentialBrokerEligibilityResponseV1 } from '@happier-dev/protocol/rpc/providers';
 import type { TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams';
 import { DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema, DaemonProviderTeamCredentialResourceTestCandidateResponseV1Schema, DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import type { ProviderContributionRegistryView, ProviderEndpointDnsEvidence } from '@/providers/registry';
@@ -112,7 +112,7 @@ import { readProviderConnectionSourceCatalog, projectProviderConnectionSourceCat
 import type { ProviderSourceModelCatalogRequest, ProviderSourceModelCatalogResult } from './sourceCatalog';
 import { createProviderSourceCatalogRevision, projectCurrentProviderSourceModelCatalogs } from './sourceCatalog';
 import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
-import type { AccountScopedProviderReadInput } from './remoteProjection';
+import { createAccountScopedProviderModelProjectionReader, type AccountScopedProviderReadInput } from './remoteProjection';
 import { createConnectedAccountModelObserver, type InvokeConnectedAccountNativeModels, type ObserveConnectedAccountSourceModels } from './connectedAccountModelObservation';
 import { createTeamCredentialNativeSourceServices, type TeamCredentialNativeSourceContext } from './nativeProviderSource';
 import type { PrepareTeamCredentialNativeProviderSourceResult } from '@/providers/broker/teamCredentialNativeProviderSource';
@@ -217,6 +217,10 @@ export function createProviderAccountOperationScope(context: RuntimeProviderAcco
 
 export type RuntimeProviderModelManagementServices = Readonly<{
   probe: RuntimeProviderServices['probe'];
+  probeForAccount(
+    request: Readonly<{ connectionId: string; machineId: string }>,
+    context: RuntimeProviderAccountModelProjectionContext,
+  ): Promise<DaemonProviderProbeResponseV1>;
   refreshUsage: RuntimeProviderServices['refreshUsage'];
   probeDraft: RuntimeProviderServices['probeDraft'];
   models: RuntimeProviderServices['models'];
@@ -271,6 +275,10 @@ export type RuntimeProviderModelManagementServices = Readonly<{
   resolveBindingStatus(
     request: DaemonProviderBindingStatusRequestV1,
     context?: Pick<RpcHandlerContext, 'signal' | 'reportOperationDiagnostics'>,
+  ): Promise<DaemonProviderBindingStatusResponseV1>;
+  resolveBindingStatusForAccount(
+    request: DaemonProviderBindingStatusRequestV1,
+    context: RuntimeProviderAccountModelProjectionContext,
   ): Promise<DaemonProviderBindingStatusResponseV1>;
   runtimeStore: ProviderRuntimeStateStore;
   probeInfrastructure: RuntimeProviderServices['probeInfrastructure'];
@@ -1622,6 +1630,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
   const resolveBindingStatus = async (
     request: DaemonProviderBindingStatusRequestV1,
     context?: Pick<RpcHandlerContext, 'signal' | 'reportOperationDiagnostics'>,
+    accountContext?: RuntimeProviderAccountModelProjectionContext,
   ): Promise<DaemonProviderBindingStatusResponseV1> => {
     const connectionId = request.selection.ref.providerConnectionId;
     const errorContext = { ...(connectionId ? { connectionId } : {}), machineId: request.machineId };
@@ -1638,12 +1647,12 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       };
     }
     const diagnostics = createProviderOperationPhaseObserver(context?.reportOperationDiagnostics);
-    const lifetime = { ...createProviderOperationLifetime({ signal: context?.signal }), diagnostics };
+    const lifetime = { ...createProviderOperationLifetime({ signal: accountContext?.signal ?? context?.signal }), diagnostics };
     try {
       return await awaitAbortableWithinProviderOperation(async (signal): Promise<DaemonProviderBindingStatusResponseV1> => {
         const operationLifetime = { ...lifetime, signal };
         let snapshot = await observeProviderOperationPhase(operationLifetime, 'catalog', () =>
-          awaitWithinProviderOperation(readAdmittedSnapshot(undefined, signal), operationLifetime));
+          awaitWithinProviderOperation(readAdmittedSnapshot(accountContext, signal), operationLifetime));
         if (!snapshot) {
           return {
             status: 'connection_missing',
@@ -1707,6 +1716,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
           if (connectionResolution.status === 'resolved'
             && connectionResolution.record.deployment.kind === 'external') {
             const scope = {
+              ...(accountContext ? createProviderAccountOperationScope(accountContext) : {}),
               lifetime: operationLifetime, registry,
               dnsEvidenceByConnectionId: new Map([[connectionId, dnsEvidenceByEndpointUrl]]),
             };
@@ -1716,7 +1726,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             if (presented.status === 'error' && presented.error.savedSecretReason !== undefined) {
               const admitted = await sharedRuntime.resolveCatalogContext({ connectionId, machineId: request.machineId }, undefined, scope);
               if (admitted.status === 'error') return { status: 'incompatible', error: admitted.error };
-              const current = await readAdmittedSnapshot(undefined, signal, false);
+              const current = await readAdmittedSnapshot(accountContext, signal, false);
               if (!current) return { status: 'connection_missing',
                 error: createProviderErrorV1('provider_connection_not_found', errorContext) };
               snapshot = current;
@@ -1729,12 +1739,14 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             import('@/plugins/projection/registry/types')
               .ResolvedManagedProviderRuntime
             | undefined;
+          const resolveBindingIntent = accountContext
+            ? accountContext.resolveManagedPurposeBindingIntent
+            : input.resolveManagedPurposeBindingIntent;
           if (
             connectionResolution.status === 'resolved'
             && connectionResolution.record.deployment.kind === 'managedLocal'
           ) {
             const { deployment } = connectionResolution.record;
-            const resolveBindingIntent = input.resolveManagedPurposeBindingIntent;
             if (!resolveBindingIntent) {
               const error = createProviderErrorV1(
                 'provider_connection_invalid',
@@ -1778,10 +1790,12 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
                 registry,
                 dnsEvidenceByEndpointUrl,
                 runtimeStateStore: sharedRuntime.runtimeStore,
-                ...(input.readModelProjection ? { readModelProjection: input.readModelProjection } : {}),
+                ...(accountContext?.accountReadScope
+                  ? { readModelProjection: createAccountScopedProviderModelProjectionReader(accountContext.accountReadScope) }
+                  : !accountContext && input.readModelProjection ? { readModelProjection: input.readModelProjection } : {}),
                 signal,
-                ...(input.resolveManagedPurposeBindingIntent
-                  ? { resolveManagedPurposeBindingIntent: input.resolveManagedPurposeBindingIntent }
+                ...(resolveBindingIntent
+                  ? { resolveManagedPurposeBindingIntent: resolveBindingIntent }
                   : {}),
                 ...(managedPurposeBindingSnapshot ? { managedPurposeBindingSnapshot } : {}),
               }), operationLifetime));
@@ -1822,8 +1836,11 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             const selected = resolveProviderSpawnSelection(authorizationInput);
             if (selected.ok) {
               const admitted = await admitRuntimeProviderSavedSecret({ connection: selected.selection.record,
-                providerSettings, snapshot, getAccountSettingsSnapshot: input.getAccountSettingsSnapshot ?? getActiveAccountSettingsSnapshot,
-                lifetime: operationLifetime, additionalCredentials: selected.selection.selectedCredentialTransport?.additionalCredentials });
+                providerSettings, snapshot, getAccountSettingsSnapshot: accountContext
+                  ? accountContext.getAccountSettingsSnapshot
+                  : input.getAccountSettingsSnapshot ?? getActiveAccountSettingsSnapshot,
+                lifetime: operationLifetime, additionalCredentials: selected.selection.selectedCredentialTransport?.additionalCredentials,
+                ...(accountContext ? { operationContext: accountContext.savedSecretOperationContext ?? null } : {}) });
               resolved = admitted.ok ? resolveProviderSpawnAuthorization({ ...authorizationInput,
                 accountSettings: admitted.snapshot.settings, savedSecretResources: admitted.snapshot.savedSecretResources,
                 savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(admitted.snapshot, {
@@ -1871,6 +1888,10 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     } finally { diagnostics.finish(); }
   };
 
+  const probeForAccount: RuntimeProviderModelManagementServices['probeForAccount'] = (request, context) =>
+    sharedRuntime.probeForAccount(request, createProviderAccountOperationScope(context), { signal: context.signal });
+  const resolveBindingStatusForAccount: RuntimeProviderModelManagementServices['resolveBindingStatusForAccount'] =
+    (request, context) => resolveBindingStatus(request, undefined, context);
   const projectModelsForAccount: RuntimeProviderModelManagementServices['projectModelsForAccount'] =
     (request, context) => projectModels({ ...request, refreshPolicy: request.forceRefresh ? undefined : 'current_only' }, context);
   const nativeSourceServices = createTeamCredentialNativeSourceServices({ machineId: input.machineId,
@@ -1884,6 +1905,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
   });
   return Object.freeze({
     probe: sharedRuntime.probe,
+    probeForAccount,
     refreshUsage: sharedRuntime.refreshUsage,
     probeDraft: sharedRuntime.probeDraft,
     models: sharedRuntime.models,
@@ -1900,6 +1922,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     resolveTeamCredentialBrokerSourceSelection: resolveBrokerSourceSelection,
     mutateModelSettings,
     resolveBindingStatus,
+    resolveBindingStatusForAccount,
     runtimeStore: sharedRuntime.runtimeStore,
     probeInfrastructure: sharedRuntime.probeInfrastructure,
     observeConnectedAccountSourceModels: input.observeConnectedAccountSourceModels,

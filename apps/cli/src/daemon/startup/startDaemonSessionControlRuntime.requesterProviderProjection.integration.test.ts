@@ -2,24 +2,29 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import axios from 'axios';
-import { AccountSettingsSchema, FeaturesResponseSchema, ProviderSettingsV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
+import { AccountSettingsSchema, FeaturesResponseSchema, ProviderSettingsV1Schema, SessionModelSelectionV1Schema,
+  splitProviderSettingsV1, type SessionProviderBindingMetadataV1 } from '@happier-dev/protocol';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthorizationV1Schema,
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
-import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowMutationV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { DaemonProviderBindingStatusResponseV1Schema, DaemonProviderModelProjectionResponseV1Schema,
+  DaemonProviderModelsResponseV1Schema, DaemonProviderProbeResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
+  ProviderConnectionsRowMutationV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { createRuntimeProviderModelManagementServices, createProviderAccountOperationScope } from '@/providers/modelManagement/runtimeServices';
 import { createRuntimeProviderConnectionServices } from '@/providers/connections/runtimeServices';
+import { resolveProviderSpawnAuthorization } from '@/providers/spawn/resolve';
 import { resolveProviderContributionRegistryView } from '@/providers/registry';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
+import { withSavedSecretMaterializer } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
@@ -36,10 +41,16 @@ it.each([
   ['providers.connections.enabled.set', 'requester'],
   ['providers.connections.enabled.set', 'custodian only'],
   ['providers.models.list', 'requester'],
+  ['providers.models.list', 'custodian only'],
+  ['providers.probe', 'requester'],
+  ['providers.probe', 'custodian only'],
+  ['providers.binding.status', 'requester'],
+  ['providers.binding.status', 'custodian only'],
   ['sessions.spawn.connected_services.list', 'requester'],
 ] as const)('uses requester Account policy through the real daemon factory (%s, %s)', async (actionId, catalogOwner) => {
   const inventory = actionId === 'sessions.spawn.connected_services.list';
   const enable = actionId === 'providers.connections.enabled.set';
+  const bindingStatus = actionId === 'providers.binding.status';
   // Inventory consumes the executing daemon's active Agent declaration.
   const controller = inventory ? pluginReloadController : createPluginReloadController();
   const fixture = await createManagedRunLaunchFixture({ controller, physicalGateway: true,
@@ -48,24 +59,27 @@ it.each([
   const endpoint = 'https://requester-provider.test';
   const features = FeaturesResponseSchema.parse({ features: { providers: { enabled: true } },
     capabilities: { serverIdentity: { serverIdentityId: homeId } } });
-  // This requester Account explicitly waives the UI Refresh approval. The
-  // worker Account below does not; production approval routing stays real.
+  // This requester Account explicitly waives approval for these direct UI
+  // actions. The worker Account below does not; production routing stays real.
   const requesterSettings = AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1, actions: {},
-    approvalWaivedSurfaces: { 'providers.models.refresh': ['ui'], 'providers.connections.enabled.set': ['ui'] } } });
+    approvalWaivedSurfaces: { 'providers.models.refresh': ['ui'], 'providers.connections.enabled.set': ['ui'],
+      'providers.probe': ['ui'] } } });
   const requesterToken = `e30.${Buffer.from(JSON.stringify({ sub: 'requester-a', tokenEpoch: 0,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
   const custodianToken = `e30.${Buffer.from(JSON.stringify({ sub: 'worker-b' })).toString('base64url')}.signature`;
   let authorizationAccepted = true;
   let purposeReachable = true;
   let privateCustodianReads = 0;
+  let requesterCatalogReads = 0;
   let requesterSourceReads = 0;
   let providerDispatches = 0;
   const snapshot = fixture.snapshot.providerConnectionsCatalog;
   if (snapshot?.status !== 'ready') throw new Error('Expected fixture catalog');
-  let requesterCatalog = { ...snapshot.catalog,
-    connections: catalogOwner === 'custodian only' ? [] : snapshot.catalog.connections,
-    machineGrants: enable ? [] : snapshot.catalog.machineGrants,
-  };
+  // A requester without this connection still owns a valid empty catalog. Do
+  // not retain grants or other rows that reference the removed fixture row.
+  let requesterCatalog = catalogOwner === 'custodian only'
+    ? DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1
+    : { ...snapshot.catalog, machineGrants: enable ? [] : snapshot.catalog.machineGrants };
   let catalogRevision = 1;
   const ambient = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(custodianToken),
     providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog: splitProviderSettingsV1(ProviderSettingsV1Schema.parse({
@@ -88,8 +102,11 @@ it.each([
       signingKeyFingerprint: null, contentKeyFingerprint: null, settingsVersion: 1, updatedAt: 1,
       recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
     if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: requesterSettings } } };
-    if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) return { status: 200, data: { status: 'present', revision: catalogRevision,
-      content: { t: 'plain', v: requesterCatalog } } };
+    if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) {
+      requesterCatalogReads++;
+      return { status: 200, data: { status: 'present', revision: catalogRevision,
+        content: { t: 'plain', v: requesterCatalog } } };
+    }
     if (path === '/v1/account/entity-rows/connected-accounts/purposes') {
       if (inventory) expect(options?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe('admitted-provider-root');
       else expect(options?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
@@ -163,6 +180,12 @@ it.each([
           })).toBeNull();
           return services.models(request.input, context.signal, scope);
         }
+        if (request.actionId === 'providers.probe') {
+          return services.probeForAccount(request.input, context);
+        }
+        if (request.actionId === 'providers.binding.status') {
+          return services.resolveBindingStatusForAccount(request.input, context);
+        }
         if (!context.savedSecretOperationContext) throw new Error('Expected admitted requester custody');
         const connections = createRuntimeProviderConnectionServices({ machineId: fixture.machineId,
           happyHomeDir: fixture.happyHomeDir, credentials: context.savedSecretOperationContext.credentials,
@@ -192,11 +215,37 @@ it.each([
     if (!installation || !prepare) throw new Error('Expected real daemon Account ingress');
     const input = { machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey, mode: 'management',
       sourceConnectionId: 'run-gateway' } as const;
+    const bindingSelection = SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 1,
+      ref: { agentTargetKey: fixture.agentTargetKey, providerConnectionId: 'run-gateway', modelId: 'example' } });
+    let launchBinding: SessionProviderBindingMetadataV1 | undefined;
+    if (bindingStatus) {
+      if (fixture.record.deployment.kind !== 'managedLocal' || !fixture.gateway) throw new Error('Expected managed Gateway fixture');
+      const managedProviderRuntime = await fixture.lease.registry.acquireManagedProviderRuntime?.(
+        fixture.record.deployment.implementationIdentity,
+      );
+      const authorization = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
+        selection: bindingSelection,
+        machineId: fixture.machineId,
+        agentTargetKey: fixture.agentTargetKey,
+        agentId: fixture.agentId,
+        accountSettings: fixture.snapshot.settings,
+        providerSettings: fixture.providerSettings,
+        registry: fixture.contributes,
+        dnsEvidenceByEndpointUrl: new Map(),
+        lease: fixture.lease,
+        managedPurposeBindingSnapshot: fixture.gateway.purposeBindings,
+        ...(managedProviderRuntime ? { managedProviderRuntime } : {}),
+      }));
+      if (!authorization.ok) throw new Error(`Expected fixture launch binding: ${JSON.stringify(authorization)}`);
+      launchBinding = authorization.authorization.sessionBindingMetadata;
+    }
     const target = { kind: 'machine', machineId: fixture.machineId } as const;
     {
       const actionInput = inventory ? { machineId: fixture.machineId, agentId: fixture.agentId, includeDefaults: true }
         : actionId === 'providers.models.refresh' ? { ...input, forceRefresh: true as const }
         : enable ? { action: 'setEnabled', enabled: true, scope: 'machine', machineId: fixture.machineId, connectionId: 'run-gateway' }
+        : bindingStatus ? { machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey,
+          selection: bindingSelection, launchBinding }
         : actionId === 'providers.models.projection' ? input : { machineId: fixture.machineId, connectionId: 'run-gateway' };
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: actionId, target, input: actionInput });
       const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-provider-root', binding: {
@@ -225,9 +274,12 @@ it.each([
           externalActionExecutionAuthorization: admitted.authorization, externalActionTarget: target, signal: operation.signal });
         const result = await execute();
         if (catalogOwner === 'custodian only') {
-          expect(result).toMatchObject({ ok: true, result: { status: 'error', error: { code: 'provider_connection_not_found' } } });
+          expect(result).toMatchObject({ ok: true, result: {
+            status: bindingStatus ? 'connection_missing' : 'error', error: { code: 'provider_connection_not_found' },
+          } });
           expect(catalogRevision).toBe(1);
           expect(privateCustodianReads).toBe(0);
+          expect(requesterCatalogReads).toBeGreaterThan(0);
           return;
         }
         const expected = inventory ? { supportedServiceIds: ['acme.managed-run/accounts'], items: [] }
@@ -236,19 +288,29 @@ it.each([
             grants: { enabledMachineIds: [fixture.machineId], machineState: 'valid' } } }
           : actionId === 'providers.models.list' ? { connectionId: 'run-gateway', models: [{ id: 'example', source: 'static' }],
             sourceCatalogs: [{ purpose: 'upstream', catalogObserved: false, models: [] }] }
+          : actionId === 'providers.probe' ? {}
+          : bindingStatus ? {}
           : { groups: [{ connectionName: 'Gateway', rows: [{ descriptor: { id: 'example' } }] }] };
         expect(result, JSON.stringify({ actionId, result })).toMatchObject({ ok: true,
-          result: { ...(inventory ? {} : { status: 'success' }), ...expected } });
+          result: { ...(inventory ? {} : { status: bindingStatus ? 'current'
+            : actionId === 'providers.probe' ? 'not_supported' : 'success' }), ...expected } });
         if (!result.ok) throw new Error('Expected successful Provider Action');
         if (actionId === 'providers.models.projection' || actionId === 'providers.models.refresh') {
           DaemonProviderModelProjectionResponseV1Schema.parse(result.result);
+        } else if (actionId === 'providers.models.list') {
+          DaemonProviderModelsResponseV1Schema.parse(result.result);
+        } else if (actionId === 'providers.probe') {
+          DaemonProviderProbeResponseV1Schema.parse(result.result);
+        } else if (bindingStatus) {
+          DaemonProviderBindingStatusResponseV1Schema.parse(result.result);
         }
         expect(privateCustodianReads).toBe(0);
+        if (!inventory) expect(requesterCatalogReads).toBeGreaterThan(0);
         if (enable) {
           expect(catalogRevision).toBe(2);
           expect(requesterCatalog.machineGrants).toEqual([expect.objectContaining({ connectionId: 'run-gateway', machineId: fixture.machineId,
             connectionSecurityFingerprint: fixture.record.connectionSecurityFingerprint, endpointSetFingerprint: fixture.record.endpointSetFingerprint })]);
-        } else {
+        } else if (actionId !== 'providers.probe') {
           expect(requesterSourceReads).toBeGreaterThan(0);
         }
         if (inventory) {

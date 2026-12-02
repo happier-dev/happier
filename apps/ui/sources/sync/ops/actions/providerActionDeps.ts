@@ -33,7 +33,7 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
     rpc: ({ machineId, method, request, context, operationTimeoutMs }) => withActionAccountRequestSignal(account, context.signal, async signal => {
       // Provider reads and grants on a shared worker use the requester's Account custody.
       if ((request.actionId === 'providers.models.projection' || request.actionId === 'providers.models.refresh'
-        || request.actionId === 'providers.models.list' || readRequesterProviderMachineActionRoleV1(request.actionId))
+        || readRequesterProviderMachineActionRoleV1(request.actionId))
         && (!('teamCredentialResources' in request.input) || request.input.teamCredentialResources === undefined) && !context.externalActionCredential
         && !context.externalActionExecutionAuthorization && !context.rpcSessionAuthorization) {
         if (!context.actionRequestId) throw createRpcCallError({ error: 'admission_unavailable', errorCode: 'admission_unavailable' });

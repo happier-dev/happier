@@ -639,24 +639,35 @@ describe('ordinary Account managed Action origination', () => {
         },
     );
 
-    it.each(['Account', 'agent Session'] as const)(
-        'admits %s requester enablement for their Provider on a shared Use Machine', async requesterKind => {
+    it.each([
+        ['Account', 'providers.connections.enabled.set'],
+        ['agent Session', 'providers.connections.enabled.set'],
+        ['Account', 'providers.models.list'],
+        ['agent Session', 'providers.models.list'],
+        ['Account', 'providers.probe'],
+        ['agent Session', 'providers.probe'],
+        ['Account', 'providers.binding.status'],
+        ['agent Session', 'providers.binding.status'],
+    ] as const)(
+        'admits %s requester %s for their Provider on a shared Use Machine', async (requesterKind, actionId) => {
         const selected = await fixture(true);
         const requester = await fixture(true);
         const source = requesterKind === 'agent Session' ? await sourceFixture(requester) : undefined;
-        const actionId = 'providers.connections.enabled.set';
+        const ownedSession = actionId === 'providers.binding.status' ? source ?? await sourceFixture(requester) : undefined;
         const target = { kind: 'machine' as const, machineId: selected.controller.machineId };
         const principal = { kind: 'account' as const, accountId: requester.account.id };
         const grantTarget = { actorAccountId: selected.account.id, machineId: target.machineId, principal };
         const instance = await app(async () => { throw new Error('Minting cannot run the effect'); }, undefined, source);
         const mint = async () => {
             const requestId = crypto.randomUUID();
-            const envelope = { v: 1 as const, requestId, target,
-                input: { action: 'setEnabled', connectionId: 'pc_main', enabled: true, scope: 'machine',
-                    machineId: target.machineId } };
+            const operand = { machineId: target.machineId, connectionId: 'pc_main' };
+            const input = actionId === 'providers.connections.enabled.set'
+                ? { ...operand, action: 'setEnabled', enabled: true, scope: 'machine' }
+                : ownedSession ? { machineId: target.machineId, sessionId: ownedSession.session.id } : operand;
+            const envelope = { v: 1 as const, requestId, target, input };
             const origin = source && SessionActionRpcOriginV1Schema.parse({ v: 1,
                 caller: { kind: 'session', sessionId: source.session.id, starterDepth: 0, turnDepth: 1 },
-                sourceTurnId: 'provider-enable-turn', callerPermissionMode: 'default', requestId });
+                sourceTurnId: 'provider-action-turn', callerPermissionMode: 'default', requestId });
             const installationProof = origin && signMachineInstallationProof({ privateKey: requester.keys.secretKey,
                 payload: { version: 1, accountId: requester.account.id, ...requester.controller,
                     externalActionOrigin: { homeId, actionId, requestId,

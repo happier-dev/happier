@@ -26,7 +26,10 @@ export function isProviderActionIdV1(value: string): value is ProviderActionIdV1
 export function readRequesterProviderMachineActionRoleV1(actionId: string | undefined): 'use' | 'manage' | undefined {
   switch (actionId) {
     case 'providers.connections.describe':
-    case 'providers.connections.enabled.set': return 'use';
+    case 'providers.connections.enabled.set':
+    case 'providers.models.list':
+    case 'providers.probe':
+    case 'providers.binding.status': return 'use';
     default: return undefined;
   }
 }

@@ -203,6 +203,11 @@ export type RuntimeProviderServices = Readonly<{
     trigger?: 'manual_refresh' | 'enable',
     waiterLifetime?: ProviderProbeWaiterLifetime,
   ): Promise<ProviderCatalogRefreshResult>;
+  probeForAccount(
+    request: Readonly<{ connectionId: string; machineId: string }>,
+    scope: Omit<RuntimeProviderOperationScope, 'lifetime'>,
+    waiterLifetime?: ProviderProbeWaiterLifetime,
+  ): Promise<ProviderCatalogRefreshResult>;
   probeDraft(
     request: DaemonProviderDraftProbeRequestV1,
     waiterLifetime?: ProviderProbeWaiterLifetime,
@@ -1373,14 +1378,17 @@ export function createRuntimeProviderServices(input: Readonly<{
     identity: RuntimeProviderIdentity,
     trigger: 'manual_refresh' | 'enable',
     waiterLifetime?: ProviderProbeWaiterLifetime,
+    accountScope?: Omit<RuntimeProviderOperationScope, 'lifetime'>,
   ): Promise<ProviderCatalogRefreshResult> {
     if (!isProviderFeatureEnabled()) return providerFeatureDisabled(identity);
     const diagnostics = createProviderOperationPhaseObserver(waiterLifetime?.reportOperationDiagnostics);
     const operation = withOperationLifetime(undefined, waiterLifetime?.signal);
-    const scope = { ...operation, lifetime: { ...operation.lifetime, diagnostics } };
+    const scope = { ...operation, ...accountScope, lifetime: { ...operation.lifetime, diagnostics } };
     try {
       return await observeProviderOperationPhase(scope.lifetime, 'catalog', async () => {
-        const unavailable = await refreshAmbientCatalog(identity, scope.lifetime);
+        const unavailable = scope.getAccountSettingsSnapshot
+          ? null
+          : await refreshAmbientCatalog(identity, scope.lifetime);
         if (unavailable) return { status: 'error', error: unavailable };
         const context = await resolveConnectionContext(identity, scope);
         if (!isProviderFeatureEnabled()) return providerFeatureDisabled(identity);
@@ -1423,6 +1431,12 @@ export function createRuntimeProviderServices(input: Readonly<{
   ) => trigger === 'enable'
     ? enableProbe(rawInput, waiterLifetime)
     : manualProbe(rawInput, waiterLifetime);
+  const probeForAccount: RuntimeProviderServices['probeForAccount'] = (request, scope, waiterLifetime) => {
+    if (request.machineId !== input.machineId) return Promise.resolve({
+      status: 'error', error: createProviderErrorV1('provider_not_enabled_on_machine', request),
+    });
+    return probeSaved(request, 'manual_refresh', waiterLifetime, scope);
+  };
 
   /**
    * Runs one admitted demand refresh and reports its typed outcome: `null`
@@ -1803,7 +1817,7 @@ export function createRuntimeProviderServices(input: Readonly<{
   };
 
   return Object.freeze({
-    probe, probeDraft, refreshUsage, models, summary, modelLoadCatalog, modelLoadAuthorization,
+    probe, probeForAccount, probeDraft, refreshUsage, models, summary, modelLoadCatalog, modelLoadAuthorization,
     resolveCatalogContext, resolvePresentationCatalogContext, readPlacedModelProjection, scheduleDemandRefresh, runtimeStore,
     probeInfrastructure: Object.freeze({ client, scheduler }),
   });

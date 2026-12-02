@@ -1275,6 +1275,12 @@ export async function bootstrapMachineSyncRuntime(
           return await providerRuntimeServices.models({ ...request.input, machineId: params.machineId }, context.signal,
             { ...createProviderAccountOperationScope(context), ...(request.actionId === 'providers.models.refresh' ? { forceRefresh: true } : {}) });
         }
+        if (request.actionId === 'providers.probe') {
+          return await providerRuntimeServices.probeForAccount({ ...request.input, machineId: params.machineId }, context);
+        }
+        if (request.actionId === 'providers.binding.status') {
+          return await providerRuntimeServices.resolveBindingStatusForAccount({ ...request.input, machineId: params.machineId }, context);
+        }
         const services = createConnectionRuntimeServices(context);
         // Account-scoped operands may omit machineId; this daemon answers for its own Machine, as models does above.
         if (!services) return { status: 'error', error: createProviderErrorV1('provider_authorization_changed', { machineId: params.machineId }) };
