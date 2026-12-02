@@ -31,7 +31,9 @@ function projectInput(input: Pick<import('@happier-dev/protocol').DeploymentTear
     platform: DeploymentProviderTeardownContentV1['platform']) {
     const principal = platform.credentialPrincipal;
     const credentialRef = principal.kind === 'account' && principal.target.kind === 'account' ? principal.target.account
-        : principal.kind === 'team' && principal.selection.deliveryMode === 'direct' ? principal.selection.disclosedMember : undefined;
+        : principal.kind === 'team' && principal.selection.deliveryMode === 'direct' ? principal.selection.disclosedMember
+            : principal.kind === 'team' && principal.selection.deliveryMode === 'brokered'
+                ? { teamId: principal.teamId, selection: principal.selection } : undefined;
     if (!credentialRef) return refuse('deployment_target_role_unavailable');
     return normalizeStrictJsonValue(DeploymentTargetDataInputV1Schema.parse({ v: 1,
         serverId: input.serverId, environmentId: input.environmentId, expectedRevision: input.expectedRevision,

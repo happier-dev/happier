@@ -4,6 +4,7 @@ import {
   isSameActionInputOptionValue, readActionInputOptionValue, type ActionInputOption,
 } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import type { AgentConnectedAccountPurposeTeamResourceDefault } from '@happier-dev/protocol/account/settings/connected-services';
 import type { EffectiveInputField } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { readInputPath } from '@happier-dev/protocol/inputs/inputPredicates';
 import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
@@ -12,6 +13,7 @@ import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plug
 import { patchHappierActionInputPath } from '@happier-dev/plugin-ui/presentation';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { connectedAccountPurposeTargetChoiceId } from '@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices';
 import { createActionInputForm } from '@/components/plugins/actions/actionInputForm';
 import { presentActionInputForm } from '@/components/plugins/actions/presentActionInputForm';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
@@ -33,6 +35,7 @@ export function useActionFieldCreation(params: Readonly<{
   lifetime: ServerAccountScopeLifetime;
   enabled: boolean;
   account: QualifiedConnectedAccountRef | null;
+  teamResource?: AgentConnectedAccountPurposeTeamResourceDefault | null;
   fields: readonly EffectiveInputField[];
   values: Readonly<Record<string, unknown>>;
   onCreated: (patch: Record<string, unknown>) => void;
@@ -41,8 +44,12 @@ export function useActionFieldCreation(params: Readonly<{
   const execution = useMountedActionExecution(enabled ? params.lifetime.scope : null);
   const projection = params.pickerContext?.fieldCreationProjection ?? params.pickerContext?.pluginUiProjection;
   const localize = usePluginLocalizedTextResolver({ projection });
+  const credentialKey = connectedAccountPurposeTargetChoiceId(
+    params.account ? { kind: 'account', account: params.account } : null,
+    params.teamResource ?? null,
+  );
   const [selection, setSelection] = React.useState<Readonly<{
-    account: QualifiedConnectedAccountRef | null;
+    credentialKey: string;
     lifetime: ServerAccountScopeLifetime;
     choices: CreatedChoices;
   }> | null>(null);
@@ -62,6 +69,7 @@ export function useActionFieldCreation(params: Readonly<{
     const hints = normalizePluginActionInputHintsV2(creator.inputHints, action?.inputSchema, text => localize(identity.pluginId, text));
     if (!hints) return undefined;
     const account = params.account;
+    const teamResource = params.teamResource ?? null;
     let initialInput: Record<string, unknown> = {};
     for (const [target, binding] of Object.entries(declaration.initialInput ?? {})) {
       const value = readInputPath(params.values, binding.path);
@@ -74,16 +82,26 @@ export function useActionFieldCreation(params: Readonly<{
     const boundPaths = new Set(Object.keys(declaration.initialInput ?? {})
       .filter(path => readInputPath(initialInput, path) !== undefined));
     const credential = action?.connectedAccountPurposeBindings?.find(binding => binding.path === 'credentialRef');
-    if (credential && account) {
+    if (credential && (account || teamResource)) {
+      const credentialRef = account
+        ?? (teamResource!.selection.deliveryMode === 'direct'
+          ? teamResource!.selection.disclosedMember
+          : { teamId: teamResource!.teamId, selection: teamResource!.selection });
       initialInput = {
         ...initialInput,
-        credentialRef: account,
+        credentialRef,
         ...(action?.inputSchema?.properties?.credentialPrincipal ? {
-          credentialPrincipal: {
-            kind: 'account', accountId: params.lifetime.scope.accountId,
-            purpose: { consumer: identity, purpose: credential.purpose },
-            target: { kind: 'account', account },
-          },
+          credentialPrincipal: teamResource
+            ? {
+                kind: 'team', teamId: teamResource.teamId,
+                purpose: { consumer: identity, purpose: credential.purpose },
+                selection: teamResource.selection,
+              }
+            : {
+                kind: 'account', accountId: params.lifetime.scope.accountId,
+                purpose: { consumer: identity, purpose: credential.purpose },
+                target: { kind: 'account', account: account! },
+              },
         } : {}),
       };
       boundPaths.add('credentialRef');
@@ -140,9 +158,9 @@ export function useActionFieldCreation(params: Readonly<{
               return option ? [[target.path, { option, dependencies: readDependencies(target, next) }]] : [];
             }));
             setSelection(current => ({
-              account,
+              credentialKey,
               lifetime: params.lifetime,
-              choices: { ...(current?.account === account && current.lifetime === params.lifetime ? current.choices : undefined), ...choices },
+              choices: { ...(current?.credentialKey === credentialKey && current.lifetime === params.lifetime ? current.choices : undefined), ...choices },
             }));
             params.onCreated(patch);
             return { ok: true };
@@ -173,7 +191,7 @@ export function useActionFieldCreation(params: Readonly<{
   }
 
   function withCreatedChoices(resolve: ResolveSessionActionFieldOptions): ResolveSessionActionFieldOptions {
-    if (!enabled || !selection || selection.lifetime !== params.lifetime || selection.account !== params.account) return resolve;
+    if (!enabled || !selection || selection.lifetime !== params.lifetime || selection.credentialKey !== credentialKey) return resolve;
     return Object.assign((field: EffectiveInputField) => {
       const options = resolve(field);
       const created = selection.choices[field.path];

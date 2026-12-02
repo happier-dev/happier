@@ -1,6 +1,8 @@
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isProjectFiniteActionIdV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isManagedProvisionerOperationActionForRootV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { readDeploymentTargetActionRolesV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
+import { isDynamicPluginResourceContributionV2 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { isScmHostingOperationActionForRootV1 } from '@happier-dev/protocol/actions/scmHostingActionIdsV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
@@ -97,6 +99,79 @@ export async function admitTeamCredentialDirectActionDeclarationInTx(tx: Tx, inp
     return { ok: false, reason: pluginId !== undefined && !selected ? 'plugin_declaration_not_found' : 'not_declared' };
 }
 
+const DEPLOYMENT_ROOT_ACTION_ROLES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+    ['deployments.targets.check', new Set(['inspect'])],
+    ['deployments.targets.link', new Set(['create', 'inspect', 'link', 'observe', 'projects.provision', 'projects.observe', 'connectionSecret.save', 'connectionSecret.reference'])],
+    ['deployments.deploy', new Set(['deploy', 'uploadDeploy', 'observe'])],
+    ['deployments.rollback', new Set(['rollback', 'observe'])],
+    ['deployments.promote', new Set(['promote', 'observe'])],
+    ['deployments.cancel', new Set(['cancel', 'observe'])],
+    ['deployments.teardown', new Set(['teardown', 'observe', 'projects.delete', 'projects.observe', 'branches.delete', 'projects.teardownPreview'])],
+    ['deployments.logs.read', new Set(['logs.build', 'logs.runtime', 'observe'])],
+    ['deployments.observation.get', new Set(['observe', 'variables.read', 'projects.observe'])],
+    ['deployments.bindings.set', new Set(['variables.sync'])],
+    ['deployments.environments.telemetry.set', new Set(['variables.sync'])],
+    ['deployments.domains.add', new Set(['domains.add'])],
+    ['deployments.domains.remove', new Set(['domains.remove'])],
+    ['deployments.domains.verify', new Set(['domains.verify'])],
+    ['deployments.environments.create', new Set(['create', 'inspect', 'link', 'deploy', 'uploadDeploy', 'observe', 'projects.provision', 'branches.create', 'connectionSecret.save', 'connectionSecret.reference', 'variables.sync'])],
+    ['deployments.templates.instantiate', new Set(['create', 'inspect', 'link', 'deploy', 'uploadDeploy', 'observe', 'projects.provision', 'branches.create', 'connectionSecret.save', 'connectionSecret.reference', 'variables.sync'])],
+    ['deployments.environments.update', new Set(['inspect', 'link', 'variables.sync'])],
+]);
+
+function isDeclaredOptionsReadAction(
+    identity: Readonly<{ pluginId: string; localId: string }>,
+    manifest: ParsedPluginManifestV2,
+): boolean {
+    const action = manifest.contributes.actions.find(candidate => candidate.id === identity.localId);
+    if (action?.readOnly !== true) return false;
+    const referencedOptionResources = new Set(
+        (manifest.contributes.inputTypes ?? []).flatMap(type => {
+            const ref = type.options?.resource;
+            if (!ref) return [];
+            if (typeof ref === 'string') return [ref];
+            return ref.pluginId === identity.pluginId ? [ref.localId] : [];
+        }),
+    );
+    return (manifest.contributes.resources ?? []).some(resource =>
+        isDynamicPluginResourceContributionV2(resource)
+        && referencedOptionResources.has(resource.id)
+        && resource.optionsAction === identity.localId,
+    );
+}
+
+function isDeploymentTargetActionForRoot(
+    rootActionId: string,
+    admittedReviewedChildActionId: string | undefined,
+    consumerActionId: string,
+    identity: Readonly<{ pluginId: string; localId: string }>,
+    manifest: ParsedPluginManifestV2,
+): boolean {
+    const allowedRoles = DEPLOYMENT_ROOT_ACTION_ROLES.get(rootActionId);
+    if (!allowedRoles) return false;
+    // Reviewed child roots require the signed reviewed-child annotation to match; deployments.targets.check
+    // directly inspects the declared target under its own root without a separate review child.
+    if (rootActionId !== 'deployments.targets.check' && admittedReviewedChildActionId !== consumerActionId) {
+        return false;
+    }
+    if (rootActionId === 'deployments.environments.update' && isDeclaredOptionsReadAction(identity, manifest)) {
+        return true;
+    }
+    return (manifest.contributes.deploymentTargets ?? []).some(descriptor =>
+        readDeploymentTargetActionRolesV1(descriptor).some(binding =>
+            binding.action === identity.localId && allowedRoles.has(binding.role),
+        ),
+    );
+}
+
+function isDeclaredOptionsReadActionForRoot(
+    rootActionId: string,
+    identity: Readonly<{ pluginId: string; localId: string }>,
+    manifest: ParsedPluginManifestV2,
+): boolean {
+    return rootActionId === 'action.options.resolve' && isDeclaredOptionsReadAction(identity, manifest);
+}
+
 /** The Team operation owner admits declared credential use once, from Home's
  * selected declaration. Executing hosts consume the signed result. */
 export async function admitTeamCredentialActionDeclarationInTx(tx: Tx, input: TeamCredentialDeclarationAdmissionInput): Promise<TeamCredentialActionDeclarationAdmission> {
@@ -105,6 +180,8 @@ export async function admitTeamCredentialActionDeclarationInTx(tx: Tx, input: Te
     const declaration = await readCurrentPreparedDeclaration(tx, input, identity.pluginId);
     if (!declaration || (input.rootActionId !== input.consumer.actionId
         && !(input.rootActionId === ACTION_INVOKE_ACTION_ID_V1 && input.admittedReviewedChildActionId === input.consumer.actionId)
+        && !isDeploymentTargetActionForRoot(input.rootActionId, input.admittedReviewedChildActionId, input.consumer.actionId, identity, declaration.manifest)
+        && !isDeclaredOptionsReadActionForRoot(input.rootActionId, identity, declaration.manifest)
         && !isManagedProvisionerOperationActionForRootV1(input.rootActionId, identity, declaration.manifest)
         && !isScmHostingOperationActionForRootV1(input.rootActionId, identity, declaration.manifest))) {
         return { ok: false, reason: 'action_not_declared' };

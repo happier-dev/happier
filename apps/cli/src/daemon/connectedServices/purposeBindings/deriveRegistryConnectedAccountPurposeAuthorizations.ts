@@ -532,6 +532,11 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
     }
     try {
       if (mapping.path === 'credentialRef' && input.admittedTeamPrincipal) {
+        if (input.admittedTeamPrincipal.selection.deliveryMode === 'brokered') {
+          teamResourceSelections.push({ purpose: authorization.purpose, teamId: input.admittedTeamPrincipal.teamId,
+            selection: input.admittedTeamPrincipal.selection });
+          continue;
+        }
         const projected = projectTeamResourceSelectionToSessionPurposeBinding({ purpose: authorization.purpose,
           teamId: input.admittedTeamPrincipal.teamId, service: selected.account.service,
           selection: input.admittedTeamPrincipal.selection });

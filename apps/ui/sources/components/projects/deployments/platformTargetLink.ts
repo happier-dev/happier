@@ -12,6 +12,8 @@ import {
   type DeploymentTargetLinkProviderContentV1,
 } from '@happier-dev/protocol/plugins/contributions/v2';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import type { ConnectedAccountActionFormSelectionV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import type { AgentConnectedAccountPurposeTeamResourceDefault } from '@happier-dev/protocol/account/settings/connected-services';
 import type { DeploymentTargetCredentialPrincipalV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import type { ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import type { DeploymentTargetCheckResultV1, DeploymentTargetLinkCreateIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -213,6 +215,17 @@ export function seedPlatformTargetDraftValues(
   return { ...seeded, sourceMethod: resolveDeploymentCreateSourceMethod({ repository: repository ?? undefined }) };
 }
 
+export function platformTargetCredentialRef(
+  account: QualifiedConnectedAccountRef | null,
+  teamResource: AgentConnectedAccountPurposeTeamResourceDefault | null,
+): ConnectedAccountActionFormSelectionV1 | null {
+  if (account) return account;
+  if (!teamResource) return null;
+  return teamResource.selection.deliveryMode === 'direct'
+    ? teamResource.selection.disclosedMember
+    : { teamId: teamResource.teamId, selection: teamResource.selection };
+}
+
 /** The options resolver and Inspect share this draft; saved Environments include their revision. */
 export function buildPlatformTargetDraft(
   input: Readonly<{
@@ -220,30 +233,41 @@ export function buildPlatformTargetDraft(
     ownerAccountId: string;
     serverId: string;
     environment: Readonly<{ id?: string; revision?: number }>;
-    account: QualifiedConnectedAccountRef;
+    account?: QualifiedConnectedAccountRef | null;
+    teamResource?: AgentConnectedAccountPurposeTeamResourceDefault | null;
     repository: ScmHostingRepositoryIdentityV1 | null;
     values: Readonly<Record<string, unknown>>;
     sourceMethod?: DeploymentSourceMethodV1;
   }>,
 ): Record<string, unknown> & { credentialPrincipal: DeploymentTargetCredentialPrincipalV1 } {
+  const purpose = {
+    consumer: {
+      pluginId: input.target.pluginId,
+      localId: input.target.inspectLocalId,
+    },
+    purpose: input.target.purpose,
+  };
+  const credentialRef = platformTargetCredentialRef(input.account ?? null, input.teamResource ?? null);
+  const credentialPrincipal: DeploymentTargetCredentialPrincipalV1 = input.teamResource
+    ? {
+        kind: 'team',
+        teamId: input.teamResource.teamId,
+        purpose,
+        selection: input.teamResource.selection,
+      }
+    : {
+        kind: 'account',
+        accountId: input.ownerAccountId,
+        purpose,
+        target: { kind: 'account', account: input.account! },
+      };
   return {
     v: 1,
     serverId: input.serverId,
     ...(input.environment.id ? { environmentId: input.environment.id } : {}),
     ...(input.environment.revision !== undefined ? { expectedRevision: input.environment.revision } : {}),
-    credentialRef: input.account,
-    credentialPrincipal: {
-      kind: 'account',
-      accountId: input.ownerAccountId,
-      purpose: {
-        consumer: {
-          pluginId: input.target.pluginId,
-          localId: input.target.inspectLocalId,
-        },
-        purpose: input.target.purpose,
-      },
-      target: { kind: 'account', account: input.account },
-    },
+    credentialRef,
+    credentialPrincipal,
     ...(input.repository ? { repository: input.repository } : {}),
     ...seedPlatformTargetDraftValues(input.target.fields, input.values, input.repository),
     ...(input.sourceMethod ? { sourceMethod: input.sourceMethod } : {}),

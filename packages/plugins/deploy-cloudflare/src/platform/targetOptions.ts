@@ -215,6 +215,7 @@ function targetOptionsFor(product?: 'workers' | 'pages') {
 
 export const targetOptions = targetOptionsFor();
 const resource = { source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'global',
+  optionsAction: 'target-options-read',
   execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } } as const;
 export const targetOptionResources = {
   'target-options': { ...resource, runtime: targetOptions },

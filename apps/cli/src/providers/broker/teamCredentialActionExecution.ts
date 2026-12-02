@@ -66,7 +66,9 @@ export function createTeamCredentialBrokerActionExecutor(dependencies: Readonly<
         const result = await runtime.targetActionInvocations.invoke({ ...action, input: request.input,
           surface: 'plugin', invocationSurface: 'plugin', invocationAuthority: 'account_automation',
           approvalContext, requestId: grant.consumer.operationId,
-          exactPurposeBindingSubjectId: lease.subjectId, signal: request.signal,
+          exactPurposeBindingSubjectId: lease.subjectId,
+          brokeredGrant: { teamId: grant.teamId, resourceId: grant.resourceId, purpose: grant.consumer.purpose, source: grant.source },
+          signal: request.signal,
         });
         if (result.status === 'executed') return { ok: true, result: result.value ?? null };
         if (result.status === 'deferred') return { ok: true, result: {

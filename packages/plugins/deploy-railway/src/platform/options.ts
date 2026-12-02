@@ -86,7 +86,7 @@ export const optionsAction: PluginActionDefinition<Extract<PluginActionDeclarati
 
 const optionResource = (creating: boolean) => ({
   source: 'dynamic', kind: 'config', scope: 'global',
-  execution: railwayAccountAction.execution, contentType: 'application/json',
+  execution: railwayAccountAction.execution, optionsAction: actionId, contentType: 'application/json',
   runtime: createDeploymentTargetOptionsResource({ pluginId: railwayIdentity.id, localId: actionId },
     'deployment.railway.options', draft => ({
       ...(creating ? { creating: true } : {}),

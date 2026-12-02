@@ -2663,7 +2663,11 @@ async function verifyCommon(
         && !childPurpose.deploymentReferenceServices ? proof.reviewedChild : undefined;
     const admittedFiniteOperation = readAdmittedFiniteOperationPrincipal(binding, undefined, acceptedDeployment || undefined);
     if (acceptedDeployment) {
-        if (mismatchedReviewedChild) return refuse('reviewed_child');
+        if (mismatchedReviewedChild
+            && actionMaterialAdmission?.admittedReviewedChildActionId !== mismatchedReviewedChild.actionId
+            && actionBrokerAdmission?.admittedReviewedChildActionId !== mismatchedReviewedChild.actionId) {
+            return refuse('reviewed_child');
+        }
         const principal = admittedFiniteOperation;
         return principal ? { binding, signedChildPurpose, effectActionId: effectActionId.data, target, principal,
             effectiveAuthority: principal.authority,
@@ -2678,6 +2682,8 @@ async function verifyCommon(
                 ...(platformMaterial ? { platformMaterial } : {}) },
             ...(domainPurpose ? { deploymentDomainPurpose: domainPurpose } : {}),
             ...(targetRetentionPurpose ? { deploymentTargetRetentionAdmission: targetRetentionPurpose } : {}),
+            ...(actionMaterialAdmission ? { actionMaterialAdmission } : {}),
+            ...(actionBrokerAdmission ? { actionBrokerAdmission } : {}),
             ...(proof.reviewedChild ? { reviewedChildAdmission: proof.reviewedChild } : {}) } : refuse('principal');
     }
     // A signed deployment continuation without its accepted receipt, as for platform material above.
@@ -2713,6 +2719,8 @@ async function verifyCommon(
             ...(deploymentPreparationSourceRead ? { deploymentPreparationSourceRead }
                 : createPreparationAdmission?.source ? { deploymentPreparationSourceRead: { source: createPreparationAdmission.source, canManage: false } } : {}),
             ...(targetRetentionPurpose ? { deploymentTargetRetentionAdmission: targetRetentionPurpose } : {}),
+            ...(actionMaterialAdmission ? { actionMaterialAdmission } : {}),
+            ...(actionBrokerAdmission ? { actionBrokerAdmission } : {}),
             ...(proof.reviewedChild ? { reviewedChildAdmission: proof.reviewedChild } : {}) } : refuse('principal');
     }
 

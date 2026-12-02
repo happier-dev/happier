@@ -182,6 +182,13 @@ type TargetActionConnectedAccountOperationBinding = Readonly<{
     dispose(): void;
 }>;
 
+export type BrokeredActionCustodianGrant = Readonly<{
+    teamId: string;
+    resourceId: string;
+    purpose: import('@happier-dev/protocol').QualifiedConnectedAccountPurposeV1;
+    source: import('@happier-dev/protocol/teams/credentials/sourceBindingV1').TeamCredentialSourceBindingV1;
+}>;
+
 export type InvokeTargetActionParams = Readonly<{
     /** Existing originating operation identity, diagnostic only. */
     requestId?: string;
@@ -263,6 +270,8 @@ export type InvokeTargetActionParams = Readonly<{
     beforeHandlerInvocation?: () => Promise<void>;
     /** Live host-owned managed credential lease, never selected by plugin code. */
     exactPurposeBindingSubjectId?: string;
+    /** Host-private custodian broker grant: Home verified this exact Team resource, purpose, and input digest. */
+    brokeredGrant?: BrokeredActionCustodianGrant;
     /** Captured host route after managed custody admission. */
     executeBrokeredAction?: TargetActionConnectedAccountOperationBinding['executeBrokeredAction'];
     /** Host-only streaming observer for an admitted managed native Exec role. */
@@ -409,6 +418,8 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         signal: AbortSignal;
         isCurrent(): boolean;
         approvalContext?: import('@happier-dev/protocol').ActionExecutorContext;
+        brokeredGrant?: BrokeredActionCustodianGrant;
+        exactPurposeBindingSubjectId?: string;
     }>): Promise<TargetActionPreDispatchResult | TargetActionFormAdmission | null>;
     /**
      * Host-private binding for this one admitted target-Action correlation.
@@ -635,6 +646,8 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             signal,
                             isCurrent: indexed.isCurrent,
                             ...(invocation.approvalContext ? { approvalContext: invocation.approvalContext } : {}),
+                            ...(invocation.brokeredGrant ? { brokeredGrant: invocation.brokeredGrant } : {}),
+                            ...(invocation.exactPurposeBindingSubjectId ? { exactPurposeBindingSubjectId: invocation.exactPurposeBindingSubjectId } : {}),
                         });
                         if (admission?.status === 'admitted') {
                             admittedPurposeTarget = admission.connectedAccountPurposeTarget;

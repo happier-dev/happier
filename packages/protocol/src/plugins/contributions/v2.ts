@@ -276,6 +276,8 @@ export const PluginDynamicResourceContributionV2Schema = lazyZodSchema(() => z.s
   scope: z._default(PluginDynamicResourceScopeV1Schema, 'global'),
   /** Scope selects context; only this explicit declaration selects the host. */
   execution: z.optional(PluginDynamicResourceExecutionV1Schema),
+  /** Declared read-only same-plugin Action invoked by this dynamic options Resource. */
+  optionsAction: z.optional(asProtocolZod(PluginContributionLocalIdSchema)),
   sessionInbox: z.optional(PluginSessionInboxResourceBindingV1Schema),
   hostAccess: z.optional(z.array(PluginHostAccessRequestIdV2Schema).check(z.minLength(1), z.refine((values) => new Set(values).size === values.length, 'Entries must be unique.'))),
   maxBytes: z.optional(z.number().check(z.int(), z.positive(), z.maximum(MAX_PLUGIN_DYNAMIC_RESOURCE_DECLARED_BYTES_V2))),
@@ -552,6 +554,23 @@ function createPluginContributesV2SchemaWithoutDefault(): z.ZodMiniObject<
         code: 'custom',
         path: ['webhooks', index, 'handlerAction', 'localId'],
         message: 'Webhook handlerAction must declare the plugin surface',
+      });
+    }
+  });
+  value.resources.forEach((resource, index) => {
+    if (!isDynamicPluginResourceContributionV2(resource) || resource.optionsAction === undefined) return;
+    const action = value.actions.find((candidate) => candidate.id === resource.optionsAction);
+    if (!action) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['resources', index, 'optionsAction'],
+        message: 'Dynamic resource optionsAction must reference a declared same-plugin Action',
+      });
+    } else if (action.readOnly !== true) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['resources', index, 'optionsAction'],
+        message: 'Dynamic resource optionsAction must declare readOnly: true',
       });
     }
   });

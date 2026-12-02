@@ -2429,6 +2429,23 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         if (needsMachineProof && ownDaemon && daemonControlTarget?.machineId) {
           target = { kind: 'machine', machineId: daemonControlTarget.machineId };
         }
+        if (needsMachineProof && !target && !ownDaemon) {
+          const inputRecord = readRecord(admittedInput);
+          const explicitControllerMachineId = readNonEmptyString(inputRecord?.controllerMachineId);
+          const targetPluginId = readNonEmptyString(readRecord(inputRecord?.target)?.pluginId)
+            ?? readNonEmptyString(readRecord(inputRecord?.action)?.pluginId)
+            ?? (typeof inputRecord?.actionId === 'string' ? parseQualifiedPluginActionId(inputRecord.actionId)?.pluginId : undefined);
+          const resolvedMachineId = explicitControllerMachineId ?? await resolveCurrentAccountAdministrationMachine({
+            token: credentials.token,
+            serverHttpBaseUrl: resolveActionServerApiUrl(),
+            ...(targetPluginId ? { requiredPluginId: targetPluginId } : {}),
+            signal: combineInvocationSignals(invocationSignal, context.signal),
+          });
+          if (!resolvedMachineId) {
+            return { context: originalContext, invocation: createOneShotPatInvocation(async () => actionFailure('target_unavailable')) };
+          }
+          target = { kind: 'machine', machineId: resolvedMachineId };
+        }
         // Untargeted Account Actions can use their authenticated Home executor before this CLI has a daemon.
         if (!target && !daemonControlTarget && !needsDaemonIngress && !needsMachineProof
           && executionPlacement === 'account' && !spec.machineRuntimeDemandForInput) return { context };

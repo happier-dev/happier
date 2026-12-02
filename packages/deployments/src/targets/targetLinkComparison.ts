@@ -1,6 +1,6 @@
 import { createActionExecuteFailureError, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { DeploymentTargetLinkProviderContentV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+import { DeploymentTargetLinkProviderContentV1Schema, type DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { readProjectSourceRepositoryIdentityV1, type ProjectSourceV1, type ProjectSourcesReadOutputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
 import type { DeploymentTargetV1 } from '@happier-dev/deployments/contracts/v1';
@@ -146,16 +146,37 @@ export async function checkDeploymentTargetV1(input: DeploymentTargetCheckInputV
     const manifest = action && manifests.find(item => item.manifest.id === action.pluginId)?.manifest;
     const credential = action && manifest ? readPluginActionCredentialPurposeV1(manifest, action.localId) : null;
     if (!action || !credential) return failure('target_unavailable');
-    if (!sameStrictJsonValue(credential.service, input.credentialRef.service)) return failure('target_mismatch');
+    const purpose = { consumer: action, purpose: credential.purpose };
+    let inspectCredentialRef: DeploymentTargetCheckInputV1['credentialRef'] = input.credentialRef;
+    let credentialPrincipal: DeploymentTargetLinkProviderContentV1['credentialPrincipal'];
+    if ('selection' in input.credentialRef) {
+        if (input.credentialRef.selection.deliveryMode === 'direct') {
+            if (!sameStrictJsonValue(credential.service, input.credentialRef.selection.disclosedMember.service)) return failure('target_mismatch');
+            inspectCredentialRef = input.credentialRef.selection.disclosedMember;
+        } else if (input.credentialRef.selection.deliveryMode !== 'brokered') {
+            return failure('deployment_target_role_unavailable');
+        }
+        credentialPrincipal = {
+            kind: 'team',
+            teamId: input.credentialRef.teamId,
+            purpose,
+            selection: input.credentialRef.selection,
+        };
+    } else {
+        if (!sameStrictJsonValue(credential.service, input.credentialRef.service)) return failure('target_mismatch');
+        credentialPrincipal = {
+            kind: 'account',
+            accountId: host.accountId,
+            purpose,
+            target: { kind: 'account', account: input.credentialRef },
+        };
+    }
     const repositoryIdentity = readProjectSourceRepositoryIdentityV1(source.source.repository);
     const { repository: _repository, environmentId: _environmentId, expectedRevision: _expectedRevision, ...fields } = input.fields;
     const inspected = await host.inspect(action, { ...fields, v: 1, serverId: input.serverId,
         ...(repositoryIdentity ? { repository: repositoryIdentity } : {}),
         ...(environment ? { environmentId: environment.environment.id, expectedRevision: environment.environment.revision } : {}),
-        credentialRef: input.credentialRef, credentialPrincipal: {
-            kind: 'account', accountId: host.accountId, purpose: { consumer: action, purpose: credential.purpose },
-            target: { kind: 'account', account: input.credentialRef },
-        },
+        credentialRef: inspectCredentialRef, credentialPrincipal,
     }, environment?.environment.controllerMachineId ?? input.controllerMachineId);
     await host.assertCurrent();
     if (!inspected.ok) return inspected;

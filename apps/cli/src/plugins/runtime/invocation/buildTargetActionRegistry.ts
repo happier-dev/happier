@@ -18,7 +18,7 @@ import { readInputPath } from '@happier-dev/protocol/inputs/inputPredicates';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { InputOption } from '@happier-dev/protocol/inputs';
 import { resolveInputTypeOptions, readInputFieldOptionsConstraint, readInputFieldSelectedValues, validateInputTypeValue, validateInputFieldValue } from '@happier-dev/protocol/inputs/runtime';
-import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createRegistryInputTypeDeps } from './actions/createCommittedContributedActionDeps';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '../resolveExecutablePluginRuntimeRegistry';
 
@@ -66,8 +66,13 @@ import { createAccountInvocationContext } from './createAccountInvocationContext
 import { readPluginActionInputParser, readPluginActionReadObserver, readPluginActionResultParser } from '@happier-dev/cli-common/plugins/registration/actionInputParser';
 import { admitDeploymentTargetRoleForHost, type DeploymentTargetRoleAdmissionHost } from '@/deployments/targets/admitDeploymentTargetRoleForHost';
 import { admitDeploymentTargetCredentialPrincipalForHost } from '@/deployments/targets/admitDeploymentTargetCredentialPrincipalForHost';
-import { DeploymentTargetCredentialPrincipalV1Schema } from '@happier-dev/protocol/plugins/contributions/v2';
-import { QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import {
+    DeploymentTargetCredentialPrincipalV1Schema,
+    DeploymentTargetInspectDraftInputV1Schema,
+    DeploymentTargetRoleInputSchemasV1,
+    type DeploymentTargetRoleV1,
+} from '@happier-dev/protocol/plugins/contributions/v2';
+import { ConnectedAccountActionFormSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { resolveRegistryConnectedAccountActionCredentialPurposeAuthorization } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
 import { createDeploymentTargetRoleSourceAdmissionForHost } from '@/deployments/targets/createDeploymentTargetRoleAdmissionHost';
 import { createDeploymentTargetRoleWorkloadBindingForHost } from '@/deployments/targets/createDeploymentTargetRoleWorkloadBindingForHost';
@@ -428,7 +433,96 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             let admittedPurposeRuntime: ReturnType<typeof import('@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime').createDaemonConnectedAccountPurposeBindingRuntime> | undefined;
             let deploymentSource: PluginInvocationServicesSeed['deploymentSource'];
             let managedWorkloads: PluginInvocationServicesSeed['managedWorkloads'];
-            if (roles?.length) {
+            if (input.brokeredGrant) {
+                const unavailable = (code = 'deployment_target_role_unavailable') => ({ status: 'unavailable' as const, code, message: code });
+                const expectedBrokeredRef = {
+                    teamId: input.brokeredGrant.teamId,
+                    selection: {
+                        source: 'team_resource' as const,
+                        resourceId: input.brokeredGrant.resourceId,
+                        deliveryMode: 'brokered' as const,
+                    },
+                };
+                for (const binding of definition?.connectedAccountPurposeBindings ?? []) {
+                    const rawValue = readInputPath(input.input, binding.path);
+                    if (rawValue !== undefined
+                        || binding.purpose === input.brokeredGrant.purpose.purpose
+                        || (binding.path === 'credentialRef' && Boolean(roles?.length))) {
+                        if (!sameStrictJsonValue(rawValue, expectedBrokeredRef)) {
+                            throw new PluginError({
+                                code: 'deployment_access_denied',
+                                message: 'Brokered credential reference does not match admitted Team grant',
+                            });
+                        }
+                    }
+                }
+                if (roles?.length) {
+                    const isRoleName = (role: string): role is DeploymentTargetRoleV1 =>
+                        Object.prototype.hasOwnProperty.call(DeploymentTargetRoleInputSchemasV1, role);
+                    const matchesAnyRole = roles.some(binding => {
+                        if (!isRoleName(binding.role)) return false;
+                        const schema = DeploymentTargetRoleInputSchemasV1[binding.role];
+                        if (binding.role === 'inspect' || binding.role === 'link' || binding.role.includes('.')) {
+                            const project = (targetSchema: { shape: Record<string, unknown>; safeParse(v: unknown): { success: boolean } }) => {
+                                if (!input.input || typeof input.input !== 'object' || Array.isArray(input.input)) return false;
+                                const selected = Object.fromEntries(Object.keys(targetSchema.shape)
+                                    .filter(key => Object.prototype.hasOwnProperty.call(input.input, key))
+                                    .map(key => [key, Reflect.get(input.input as object, key)]));
+                                return targetSchema.safeParse(selected).success;
+                            };
+                            return project(schema) || (binding.role === 'inspect' && project(DeploymentTargetInspectDraftInputV1Schema));
+                        }
+                        return schema.safeParse(input.input).success;
+                    });
+                    if (!matchesAnyRole) return unavailable('deployment_invalid');
+                }
+                if (readInputPath(input.input, 'credentialPrincipal') !== undefined) {
+                    const principal = DeploymentTargetCredentialPrincipalV1Schema.safeParse(readInputPath(input.input, 'credentialPrincipal'));
+                    const credentialRef = ConnectedAccountActionFormSelectionV1Schema.safeParse(readInputPath(input.input, 'credentialRef'));
+                    if (!principal.success || !credentialRef.success) return unavailable('deployment_invalid');
+                    const admitted = admitDeploymentTargetCredentialPrincipalForHost({
+                        credentialPrincipal: principal.data,
+                        credentialRef: credentialRef.data,
+                    }, '');
+                    if (admitted.kind !== 'team'
+                        || admitted.teamId !== input.brokeredGrant.teamId
+                        || admitted.selection.deliveryMode !== 'brokered'
+                        || admitted.selection.resourceId !== input.brokeredGrant.resourceId
+                        || !sameStrictJsonValue(admitted.purpose, input.brokeredGrant.purpose)) {
+                        throw new PluginError({
+                            code: 'deployment_access_denied',
+                            message: 'Brokered credential principal does not match admitted Team grant',
+                        });
+                    }
+                    admittedTeamPrincipal = admitted;
+                }
+                if (!input.isCurrent()) return unavailable('plugin_action_generation_retired');
+                // Validate input-type schemas and static choices on the custodian without
+                // calling plugin-authored dynamic options resources (which lack the broker
+                // lease and were already validated on the initiator before broker open).
+                const runtime = params.readRuntimeRegistry?.() ?? { contributes: params.contributes };
+                const inputTypeDeps = createRegistryInputTypeDeps(runtime);
+                const context = { signal: input.signal, ...(input.sessionId ? { defaultSessionId: input.sessionId } : {}) };
+                for (const field of resolveEffectiveInputFields({ inputHints: definition?.inputHints ?? undefined }, input.input, { includeHidden: true })) {
+                    if (!field.inputType) continue;
+                    const value = readInputPath(input.input, field.path);
+                    if (value === undefined) continue;
+                    const selected = StrictJsonValueSchema.safeParse(value);
+                    if (!selected.success) return { status: 'invalid', code: 'input_type_value_invalid', message: 'Input value is invalid' };
+                    const type = 'hostType' in field.inputType ? undefined : await inputTypeDeps.resolveInputType(field.inputType, context);
+                    if (type === null) return { status: 'unavailable', code: 'input_type_unavailable', message: 'Input type is unavailable' };
+                    const custodianType = type && type.definition.options?.resource !== undefined
+                        ? { ...type, definition: { ...type.definition, options: undefined } }
+                        : type;
+                    const validation = validateInputFieldValue({ field, value: selected.data, type: custodianType, options: undefined });
+                    if (validation.status !== 'valid') return { status: validation.status, code: validation.reasonCode, message: 'Input value is invalid' };
+                    input.signal.throwIfAborted();
+                    if (!input.isCurrent()) return { status: 'unavailable', code: 'input_type_retired', message: 'Input invocation is retired' };
+                }
+                return admittedTeamPrincipal
+                    ? { status: 'admitted' as const, connectedAccountTeamPrincipal: admittedTeamPrincipal }
+                    : null;
+            } else if (roles?.length) {
                 const unavailable = (code = 'deployment_target_role_unavailable') => ({ status: 'unavailable' as const, code, message: code });
                 const context = { ...input.approvalContext, signal: input.signal };
                 const host = await params.readDeploymentTargetRoleAdmissionHost?.(context);
@@ -482,7 +576,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 && definition?.connectedAccountPurposeBindings?.some(binding => binding.path === 'credentialRef')) {
                 const unavailable = (code: string) => ({ status: 'unavailable' as const, code, message: code });
                 const principal = DeploymentTargetCredentialPrincipalV1Schema.safeParse(readInputPath(input.input, 'credentialPrincipal'));
-                const credentialRef = QualifiedConnectedAccountRefSchema.safeParse(readInputPath(input.input, 'credentialRef'));
+                const credentialRef = ConnectedAccountActionFormSelectionV1Schema.safeParse(readInputPath(input.input, 'credentialRef'));
                 if (!principal.success || !credentialRef.success) return unavailable('deployment_invalid');
                 const host = await params.readDeploymentTargetRoleAdmissionHost?.({ ...input.approvalContext, signal: input.signal });
                 if (!host) return unavailable('deployment_target_role_unavailable');

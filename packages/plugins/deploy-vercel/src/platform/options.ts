@@ -115,7 +115,7 @@ const runtime = createDeploymentTargetOptionsResource({ pluginId, localId: 'targ
   };
 });
 export const targetOptionsResources = { 'target-options': { source: 'dynamic', kind: 'config', scope: 'global', execution,
-  contentType: 'application/json', runtime } } satisfies NonNullable<DefinePluginInput['resources']>;
+  optionsAction: 'target-options-read', contentType: 'application/json', runtime } } satisfies NonNullable<DefinePluginInput['resources']>;
 export const targetInputTypes = {
   'new-project-environment': { title: 'Vercel project environment', semantic: 'vercelNewProjectEnvironment', valueSchema: base.providerEnvironment! },
   'provider-account': { title: 'Vercel account or Team', semantic: 'vercelAccount', valueSchema: { type: 'string', minLength: 1 }, options: { resource: 'target-options' } },

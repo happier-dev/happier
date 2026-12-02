@@ -281,7 +281,8 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
     const principal = admitDeploymentTargetCredentialPrincipalForHost(input, host.credentialOwnerAccountId);
     const authorization = request.purposeAuthorization;
     if (!authorization || authorization.action.pluginId !== request.pluginId || authorization.action.localId !== request.localId
-        || !authorization.serviceRefs.some(service => isDeepStrictEqual(service, input.credentialRef.service))) {
+        || (!('selection' in input.credentialRef)
+            && !authorization.serviceRefs.some(service => isDeepStrictEqual(service, input.credentialRef.service)))) {
         return refuse('deployment_access_denied', 'deployment.target.admission.purpose_authorization');
     }
     if (!input.environmentId) {

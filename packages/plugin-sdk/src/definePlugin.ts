@@ -149,6 +149,7 @@ export type PluginResourceDefinition =
         contentType: string;
         scope: 'global' | 'session' | 'surface';
         execution?: Exclude<PluginActionExecutionV2, { target: 'client' }>;
+        optionsAction?: string;
         sessionInbox?: import('./resources/sessionInbox.js').PluginSessionInboxResourceBindingV1;
         hostAccess?: readonly string[];
         maxBytes?: number;

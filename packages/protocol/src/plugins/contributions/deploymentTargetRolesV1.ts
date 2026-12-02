@@ -1,8 +1,7 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { AccountPrincipalRefV1Schema, TeamPrincipalRefV1Schema } from '../../teams/principal.js';
-import { QualifiedConnectedAccountPurposeBindingV1Schema, QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema } from '../../connect/connectedAccountPurposeBindings.js';
-import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
+import { ConnectedAccountActionFormSelectionV1Schema, QualifiedConnectedAccountPurposeBindingV1Schema, QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema } from '../../connect/connectedAccountPurposeBindings.js';
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision, DeploymentTimestampV1Schema as timestamp } from '../../deployments/deploymentIdentifiersV1.js';
 import { DeploymentPlatformSourceIntentV1Schema, DeploymentSecretBindingSourceV1Schema, DeploymentSourceMethodV1Schema, EnvironmentVariableBindingV1Schema } from '../../deployments/storedAppInputV1.js';
 import { DeploymentOwnedTelemetryDestinationsV1Schema, DeploymentTargetOwnedVariableV1Schema } from './deploymentTargetVariablesV1.js';
@@ -135,7 +134,7 @@ export const DeploymentTargetLinkProviderContentV1ProtocolSchema = projectZodPro
 /** P43 composes product-specific inspect/link operands from these same protected identities. */
 export const DeploymentTargetRoleCommonInputV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1), serverId: id, environmentId: id, expectedRevision: revision,
-    credentialRef: asProtocolZod(QualifiedConnectedAccountRefSchema),
+    credentialRef: ConnectedAccountActionFormSelectionV1Schema,
     credentialPrincipal: DeploymentTargetCredentialPrincipalV1Schema,
     providerIdentity: DeploymentTargetProviderIdentityV1Schema,
     providerEnvironment: DeploymentTargetProviderEnvironmentV1Schema,

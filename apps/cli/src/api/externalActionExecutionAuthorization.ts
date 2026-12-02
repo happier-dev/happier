@@ -13,6 +13,7 @@ import type { ExternalActionIssuerRefusal } from './externalActionIssuerRefusal'
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { resolveWorkflowProjectTargetMachineV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { ConnectedAccountActionFormTeamSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { deriveEd25519KeyPair, ED25519_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/ed25519';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, projectExternalActionMachineRuntimeDemandV1, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
@@ -945,6 +946,12 @@ export function requiresOriginalAccountMachineActionProof(actionId: string, inpu
     // Both Team delivery modes redeem their exact purpose under a Home-admitted root.
     const probe = ProvisionerProbeInputV1Schema.safeParse(input);
     if (probe.success && probe.data.credentials?.some(credential => 'selection' in credential)) return true;
+  }
+  const hasTeamCredentialRef = (value: unknown) => ConnectedAccountActionFormTeamSelectionV1Schema.safeParse(readRecord(value)?.credentialRef).success;
+  if ((actionId === 'deployments.targets.check' && hasTeamCredentialRef(input))
+    || (actionId === 'action.options.resolve' && hasTeamCredentialRef(readRecord(input)?.draftInput))
+    || (actionId === ACTION_INVOKE_ACTION_ID_V1 && hasTeamCredentialRef(readRecord(input)?.input))) {
+    return true;
   }
   // Every Action's declared Machine content/review demand needs the original
   // requester, even when this person's approval policy is waived.

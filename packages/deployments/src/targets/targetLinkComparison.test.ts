@@ -325,3 +325,87 @@ it('batches candidate artifact reads via reads.artifacts when provided for both 
     expect(nativeBatch).toHaveBeenCalledWith([first, second]);
     expect(singleArtifact).not.toHaveBeenCalled();
 });
+
+it('admits a brokered Team credentialRef in checkDeploymentTargetV1 and passes a team credentialPrincipal to inspect', async () => {
+    const environment = createDeploymentEnvironmentHeaderV1({ id: 'env-brokered', projectSourceId: 'source-1' });
+    const manifest = {
+        id: 'happier.deploy.railway',
+        hostAccess: {
+            required: [{
+                id: 'railway-manage',
+                capability: 'connectedAccounts',
+                scope: { operations: ['use'], serviceRefs: ['happier.machine.railway/railway-account'] },
+            }],
+            optional: [],
+        },
+        contributes: {
+            actions: [{
+                id: 'targets-inspect-v1',
+                connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'railway-manage' }],
+                hostAccess: ['railway-manage'],
+            }],
+        },
+    } as unknown as PluginPortableReleaseManifestV1;
+    const brokeredRef = {
+        teamId: 'team-1',
+        selection: { source: 'team_resource' as const, resourceId: 'res-railway-1', deliveryMode: 'brokered' as const },
+    };
+    const inspectInputs: unknown[] = [];
+    const expectedPrincipal = {
+        kind: 'team' as const,
+        teamId: 'team-1',
+        purpose: { consumer: { pluginId: 'happier.deploy.railway', localId: 'targets-inspect-v1' }, purpose: 'railway-manage' },
+        selection: brokeredRef.selection,
+    };
+    const result = await checkDeploymentTargetV1({
+        serverId: environment.serverId,
+        projectSourceId: 'source-1',
+        environmentId: 'env-brokered',
+        target: { pluginId: 'happier.deploy.railway', localId: 'railway' },
+        credentialRef: brokeredRef,
+        fields: { providerAccountId: 'proj-1' },
+    }, {
+        accountId: 'recipient-account',
+        async assertCurrent() {},
+        async readSource() {
+            return { ok: true, canManage: true, source: { id: 'source-1', revision: 1, name: 'App',
+                owner: { kind: 'account', accountId: 'recipient-account' }, audience: [], createdByAccountId: 'recipient-account' } };
+        },
+        async readEnvironment() {
+            return { ok: true, environment };
+        },
+        async readTarget() {
+            return {
+                target: {
+                    role: 'runtime',
+                    targetKind: 'railway',
+                    source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.railway', localId: 'railway' } },
+                    actions: { inspect: { kind: 'plugin', actionId: 'happier.deploy.railway/actions/targets-inspect-v1' } },
+                } as unknown as DeploymentTargetV1,
+                manifests: [{ manifest }],
+            };
+        },
+        async inspect(_action, input) {
+            inspectInputs.push(input);
+            return {
+                ok: true,
+                result: {
+                    credentialPrincipal: expectedPrincipal,
+                    providerIdentity: { providerAccountId: 'proj-1', providerResourceId: 'svc-1', providerEnvironment: 'env-1' },
+                    providerEnvironment: { kind: 'native', selection: { projectId: 'proj-1', environmentId: 'env-1', serviceId: 'svc-1' } },
+                },
+            };
+        },
+        async list() {
+            return createDeploymentTargetLinksListResultV1({ items: [], nextCursor: null });
+        },
+        async artifact() { throw new Error('unexpected artifact read'); },
+    });
+    expect(result).toMatchObject({ kind: 'ready', provider: { credentialPrincipal: expectedPrincipal } });
+    expect(inspectInputs).toHaveLength(1);
+    expect(inspectInputs[0]).toMatchObject({
+        credentialRef: brokeredRef,
+        credentialPrincipal: expectedPrincipal,
+        providerAccountId: 'proj-1',
+    });
+});

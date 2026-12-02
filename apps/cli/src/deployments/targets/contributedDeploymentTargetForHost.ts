@@ -192,7 +192,9 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             const principal = row.content?.credentialPrincipal;
             const credentialRef = principal?.kind === 'team' && principal.selection.deliveryMode === 'direct'
                 ? principal.selection.disclosedMember
-                : principal?.kind === 'account' && principal.target.kind === 'account' ? principal.target.account : undefined;
+                : principal?.kind === 'team' && principal.selection.deliveryMode === 'brokered'
+                    ? { teamId: principal.teamId, selection: principal.selection }
+                    : principal?.kind === 'account' && principal.target.kind === 'account' ? principal.target.account : undefined;
             if (!principal || !credentialRef) return refuse('deployment_target_role_unavailable');
             const common = { ...DeploymentTargetRoleCommonInputV1Schema.parse({ v: 1, serverId: host.serverId,
                 environmentId: environment.environment.id, expectedRevision: environment.environment.revision,

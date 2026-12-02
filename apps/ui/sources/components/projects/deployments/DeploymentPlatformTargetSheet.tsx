@@ -8,6 +8,9 @@ import * as React from 'react';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import type { AgentConnectedAccountPurposeTeamResourceDefault } from '@happier-dev/protocol/account/settings/connected-services';
+import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
 import { View } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { randomUUID } from '@/platform/randomUUID';
@@ -85,6 +88,7 @@ import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import { DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
 import {
   buildPlatformTargetDraft,
+  platformTargetCredentialRef,
   seedPlatformTargetDraftValues,
   buildPlatformTargetCreateLinkInput,
   buildPlatformTargetLinkInput,
@@ -394,6 +398,19 @@ export function DeploymentPlatformTargetEditor(
   const [platformMenuOpen, setPlatformMenuOpen] = React.useState(false);
   const [account, setAccount] =
     React.useState<QualifiedConnectedAccountRef | null>(null);
+  const [teamResource, setTeamResource] =
+    React.useState<AgentConnectedAccountPurposeTeamResourceDefault | null>(null);
+  const selectedCredentialRef = platformTargetCredentialRef(account, teamResource);
+  const hasCredential = selectedCredentialRef !== null;
+  const teamResourcesEnabled = useFeatureEnabled('teams.credentialResources', {
+    scopeKind: 'spawn',
+    serverId: props.lifetime.scope.serverId,
+  });
+  const teamCredentialCatalog = useHomeTeamCredentialModelCatalog({
+    serverId: props.lifetime.scope.serverId,
+    machineId: props.environment.controllerMachineId,
+    enabled: teamResourcesEnabled,
+  });
   const [enteredValues, setValues] =
     React.useState<Readonly<Record<string, unknown>>>(EMPTY_VALUES);
   // One page of choices per field; Previous walks back the cursors this field was asked with.
@@ -419,11 +436,12 @@ export function DeploymentPlatformTargetEditor(
   // and the platform's own choices and Check (what the token can do) follow in place.
   const firstConnection = useFirstConnection(props.lifetime, form?.service ?? null, (connected) => {
     setAccount(connected);
+    setTeamResource(null);
     resetValues();
     setCursors({});
     resetFrom();
-  });
-  const needsConnect = target !== null && account === null && firstConnection.missing;
+  }, undefined, teamResourcesEnabled ? teamCredentialCatalog : undefined);
+  const needsConnect = target !== null && !hasCredential && firstConnection.missing;
   const connectionPending = firstConnection.pending;
   const connectionNeeded = needsConnect || connectionPending || firstConnection.unavailable;
   const sourceRead = useProjectSource(props.lifetime, props.environment.projectSourceId);
@@ -465,13 +483,14 @@ export function DeploymentPlatformTargetEditor(
 
   const draft = React.useMemo(
     () =>
-      form && account && !connectionNeeded
+      form && hasCredential && !connectionNeeded
         ? buildPlatformTargetDraft({
             target: form,
             ownerAccountId: props.ownerAccountId,
             serverId: props.lifetime.scope.serverId,
             environment: props.environment,
             account,
+            teamResource,
             repository,
             values,
             ...(!create && form.sourceMethods.includes('upload') && sourceMethod ? { sourceMethod } : {}),
@@ -479,7 +498,9 @@ export function DeploymentPlatformTargetEditor(
         : null,
     [
       form,
+      hasCredential,
       account,
+      teamResource,
       connectionNeeded,
       props.ownerAccountId,
       props.lifetime.scope.serverId,
@@ -514,10 +535,10 @@ export function DeploymentPlatformTargetEditor(
       && recoveryForm.fields.some(field => field.path === 'productionBranch') ? { productionBranch: draftBranch } : {}),
     ...recoveryPatch,
   } : null, [createRecovery, recoveryForm, sourceMethod, draftBranch, recoveryPatch]);
-  const recoveryDraft = React.useMemo(() => recoveryForm && recoveryValues && account && !connectionNeeded
+  const recoveryDraft = React.useMemo(() => recoveryForm && recoveryValues && hasCredential && !connectionNeeded
     ? buildPlatformTargetDraft({ target: recoveryForm, ownerAccountId: props.ownerAccountId, serverId: props.lifetime.scope.serverId,
-      environment: props.environment, account, repository, values: recoveryValues })
-    : null, [recoveryForm, recoveryValues, account, connectionNeeded, props.ownerAccountId, props.lifetime.scope.serverId,
+      environment: props.environment, account, teamResource, repository, values: recoveryValues })
+    : null, [recoveryForm, recoveryValues, hasCredential, account, teamResource, connectionNeeded, props.ownerAccountId, props.lifetime.scope.serverId,
     props.environment, repository]);
   // Declared fields are answered in the card itself, never behind More settings.
   const recoveryFields = React.useMemo(() => createRecovery && recoveryForm && recoveryDraft
@@ -553,7 +574,7 @@ export function DeploymentPlatformTargetEditor(
   });
   const fieldCreation = useActionFieldCreation({
     declarations: platformsState.status === 'ready' ? platformsState.declarations : undefined,
-    lifetime: props.lifetime, enabled: draft !== null, account, fields: effectiveFields, values,
+    lifetime: props.lifetime, enabled: draft !== null, account, teamResource, fields: effectiveFields, values,
     onCreated: (created) => patch(created, true),
   });
   const resolveOptions = fieldCreation.withCreatedChoices(options.resolveOptions);
@@ -590,7 +611,7 @@ export function DeploymentPlatformTargetEditor(
     && !drawn.fields.includes(field) && getValueAtPath(values, field.path) === undefined);
   const resourcePath = create ? resourceField?.namePath : resourceField?.existingPath;
   // The scope is read from the chosen account: before one is chosen the place's rows wait on it instead (R6 D6).
-  const reservedResource = pendingScope && account && !drawn.failure && resourcePath
+  const reservedResource = pendingScope && hasCredential && !drawn.failure && resourcePath
     ? effectiveFields.find(field => field.visible && field.path === resourcePath && !fields.includes(field))
     : undefined;
   const resourceFields = reservedResource ? [...drawn.fields, reservedResource] : drawn.fields;
@@ -643,6 +664,7 @@ export function DeploymentPlatformTargetEditor(
     setTargetKey(id);
     setSourceMethod('gitIntegration');
     setAccount(null);
+    setTeamResource(null);
     if (newParent) setMode('create');
     resetValues(mode !== 'existing' ? targets.find(entry => entry.key === id)?.create?.fields ?? null : null);
     setCursors({});
@@ -653,10 +675,15 @@ export function DeploymentPlatformTargetEditor(
   function chooseMode(next: TargetMode) {
     if (!target) return;
     const nextForm = next === 'existing' ? target : target.create;
-    const keepAccount = !account || !nextForm
-      || buildQualifiedPluginContributionKey(account.service) === buildQualifiedPluginContributionKey(nextForm.service);
+    const keepAccount = (!account && !teamResource) || !nextForm
+      || (account !== null && buildQualifiedPluginContributionKey(account.service) === buildQualifiedPluginContributionKey(nextForm.service))
+      || (teamResource !== null && form !== null
+        && buildQualifiedPluginContributionKey(form.service) === buildQualifiedPluginContributionKey(nextForm.service));
     setMode(next);
-    if (!keepAccount) setAccount(null);
+    if (!keepAccount) {
+      setAccount(null);
+      setTeamResource(null);
+    }
     const nextFields = next === 'existing' ? null : nextForm?.fields ?? null;
     const seeded = nextFields ? seedInputByFieldHints({ inputHints: { fields: [...nextFields] } }, EMPTY_VALUES) : EMPTY_VALUES;
     const kept = keepAccount && mode !== 'createParent' && next !== 'createParent' ? Object.fromEntries((form?.fields ?? []).flatMap(field => {
@@ -758,7 +785,7 @@ export function DeploymentPlatformTargetEditor(
   const finishAssociation = useEventCallback(() => { onClose(); onLinked?.(); });
   const connect = firstConnection.connect;
   const check = async () => {
-    if (!target || !draft || !account || busy) return;
+    if (!target || !draft || !selectedCredentialRef || busy) return;
     setBusy('check');
     setOutcome(null);
     props.onPrepared?.(null);
@@ -784,7 +811,7 @@ export function DeploymentPlatformTargetEditor(
         ...(props.environment.id ? { environmentId: props.environment.id } : {}),
         ...(props.environment.controllerMachineId ? { controllerMachineId: props.environment.controllerMachineId } : {}),
         target: { pluginId: target.pluginId, localId: target.targetId },
-        credentialRef: account,
+        credentialRef: selectedCredentialRef,
         fields: mutableFields,
       });
       if (!shouldContinue() || !props.lifetime.isCurrent()) return;
@@ -918,7 +945,7 @@ export function DeploymentPlatformTargetEditor(
   // In Setup's card an existing resource is read as soon as it is chosen (lab dt10-cf-switch): no Check press, the
   // outcome line says what Deploy does once the provider answers, and a refusal says itself under the fields.
   const autoCheck = props.presentation === 'card' && Boolean(props.setChrome === undefined && onPrepared) && !create;
-  const autoCheckKey = autoCheck && draft && account && !missing && drawn.canCheck && !connectionNeeded && !reviewingCreate
+  const autoCheckKey = autoCheck && draft && hasCredential && !missing && drawn.canCheck && !connectionNeeded && !reviewingCreate
     ? JSON.stringify(draft) : null;
   const autoChecked = React.useRef<string | null>(null);
   const runAutoCheck = useEventCallback(() => { void check(); });
@@ -940,20 +967,29 @@ export function DeploymentPlatformTargetEditor(
   const gitCreateReview = create && target && draft ? readPlatformGitCreateReview(target, draft) : null;
   // Branch-head deploy providers also disclose what Send builds (Pages source mode is fixed at creation).
   const needsProviderNotice = !gitCreateReview || target?.gitSource?.guarantee === 'branchHead';
-  const noticeKey = needsProviderNotice && onPrepared && create && createIntentReady && target && account
-    ? JSON.stringify([target.key, account, createSourceMethod ?? null, providerEnvironment ?? null, controllerMachineId ?? null]) : null;
+  const noticeKey = needsProviderNotice && onPrepared && create && createIntentReady && target && selectedCredentialRef
+    ? JSON.stringify([target.key, selectedCredentialRef, createSourceMethod ?? null, providerEnvironment ?? null, controllerMachineId ?? null]) : null;
   const [createNotice, setCreateNotice] = React.useState<Readonly<{
     key: string;
     notice: string | null;
     runtime: ReturnType<typeof readPlatformReviewRuntime>;
   }> | null>(null);
-  const selectSoleConnection = useEventCallback((next: QualifiedConnectedAccountPurposeBindingTargetV1 | null) => {
-    if (next?.kind === 'account') setAccount(next.account);
+  const selectSoleConnection = useEventCallback((
+    next: QualifiedConnectedAccountPurposeBindingTargetV1 | null,
+    nextTeamResource: AgentConnectedAccountPurposeTeamResourceDefault | null,
+  ) => {
+    if (nextTeamResource) {
+      setAccount(null);
+      setTeamResource(nextTeamResource);
+    } else if (next?.kind === 'account') {
+      setTeamResource(null);
+      setAccount(next.account);
+    }
   });
   const readCreateNotice = useEventCallback((key: string, isCurrent: () => boolean) => {
-    if (!target || !account) return;
+    if (!target || !hasCredential) return;
     const input = buildPlatformTargetDraft({ target,
-      ownerAccountId: props.ownerAccountId, serverId: props.lifetime.scope.serverId, environment: {}, account,
+      ownerAccountId: props.ownerAccountId, serverId: props.lifetime.scope.serverId, environment: {}, account, teamResource,
       repository: null, values: providerEnvironment === undefined ? {} : { providerEnvironment },
       ...(createSourceMethod ? { sourceMethod: createSourceMethod } : {}) });
     if (target.inspectInputSchema
@@ -982,7 +1018,7 @@ export function DeploymentPlatformTargetEditor(
     : connectLabel ?? (connectionPending || awaitingNotice || (draft && reservedResource) || (autoCheck && busy === 'check') ? t('common.loading')
       : recoveryMissing ? t('projects.deployments.platformLink.reviewMissing', { field: recoveryMissing.title ?? recoveryMissing.path })
       : firstConnection.unavailable ? t('errors.connectedAccountsUnavailable')
-      : !account ? t('projects.deployments.platformLink.onPlatformBody')
+      : !hasCredential ? t('projects.deployments.platformLink.onPlatformBody')
       : optionRefusal ? t('projects.deployments.platformLink.choicesFailed', { platform: target.title })
       : reviewMissing ?? (!create && !autoCheck ? t(outcome ? 'projects.deployments.platformLink.checkAgain' : 'projects.deployments.platformLink.check')
         : !create && outcome ? t('projects.deployments.platformLink.refused') : null));
@@ -1158,7 +1194,7 @@ export function DeploymentPlatformTargetEditor(
   }
   const accountChooser = connectionNeeded || !target ? null : (
     <ConnectedAccountPurposeTargetChooser
-      key={target.key}
+      key={`${target.key}:${buildQualifiedPluginContributionKey(form!.service)}`}
       testID="project-deployments.platform.account"
       localizedTextPluginId={form!.service.pluginId}
       declaration={{
@@ -1169,6 +1205,8 @@ export function DeploymentPlatformTargetEditor(
         required: true,
       }}
       value={account ? { kind: 'account', account } : null}
+      teamResourceValue={teamResource}
+      {...(teamResourcesEnabled ? { teamCredentialCatalog } : {})}
       // Create new says once what the connection means for deploys, as this row's description, instead of a
       // "Deploys use this connection" row restating the same account (PAGE-ACCEPT-176 R8-D4).
       {...(create && draft && !disclosedProvider && !card ? { description: t(draft.credentialPrincipal.kind === 'team'
@@ -1178,8 +1216,14 @@ export function DeploymentPlatformTargetEditor(
       addAccount={{ label: card ? t('projects.deployments.platformLink.connectAnother')
         : t('projects.deployments.platformLink.connectAction', { platform: target.title }), onPress: connect }}
       disabled={busy !== null || reviewingCreate}
-      onChange={(next) => {
-        setAccount(next?.kind === 'account' ? next.account : null);
+      onChange={(next, nextTeamResource) => {
+        if (nextTeamResource) {
+          setAccount(null);
+          setTeamResource(nextTeamResource);
+        } else {
+          setTeamResource(null);
+          setAccount(next?.kind === 'account' ? next.account : null);
+        }
         resetValues();
         setCursors({});
         resetFrom();

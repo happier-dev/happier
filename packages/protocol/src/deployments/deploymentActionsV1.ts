@@ -74,7 +74,6 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { MachineInstallationProofV1Schema } from '../machines/identity/installationKeySchemas.js';
 import { DeploymentMachinePlacementDiagnosticV1Schema, type DeploymentMachinePlacementDiagnosticV1 } from './deploymentFailureFactsV1.js';
 export { DeploymentMachinePlacementDiagnosticV1Schema, type DeploymentMachinePlacementDiagnosticV1 };
-import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { PluginIdSchema } from '../plugins/pluginId.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { withStrictJsonInput } from '../json/strictJsonValue.js';
@@ -510,7 +509,7 @@ export const DeploymentTargetCheckInputV1Schema = lazyZodSchema(() => z.strictOb
   environmentId: z.optional(DeploymentIdentifierV1Schema),
   controllerMachineId: z.optional(DeploymentIdentifierV1Schema),
   target: asProtocolZod(PluginContributionIdentityV1Schema),
-  credentialRef: asProtocolZod(QualifiedConnectedAccountRefSchema),
+  credentialRef: ConnectedAccountActionFormSelectionV1Schema,
   fields: withStrictJsonInput(z.record(z.string(), z.json())),
 }));
 export type DeploymentTargetCheckInputV1 = z.infer<typeof DeploymentTargetCheckInputV1Schema>;

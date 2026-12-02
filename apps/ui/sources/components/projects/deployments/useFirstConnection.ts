@@ -10,6 +10,9 @@ import { presentConnectSheet } from '@/components/settings/connectedServices/set
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
+import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useHomeTeamCredentialModelCatalog, type HomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
+import { holdsEntitledTeamResourceForService } from '@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices';
 
 const inventoryKeys = { profile: ['id', 'connectedAccountsV4'], profileScope: true } as const;
 
@@ -24,7 +27,26 @@ export function useFirstConnection(
   service: PluginContributionIdentityV1 | null,
   onConnected: (account: QualifiedConnectedAccountRef) => void,
   initialMachineTarget?: ConnectSheetAccountRequest['initialMachineTarget'],
+  teamCredentialCatalog?: Pick<HomeTeamCredentialModelCatalog, 'resources' | 'resourceStatusByKey' | 'current' | 'condition'>,
 ) {
+  const serverId = lifetime?.scope.serverId ?? null;
+  const teamResourcesEnabled = useFeatureEnabled('teams.credentialResources', {
+    scopeKind: 'spawn',
+    ...(serverId ? { serverId } : {}),
+  });
+  const ownTeamCatalog = useHomeTeamCredentialModelCatalog({
+    serverId,
+    enabled: Boolean(service) && teamResourcesEnabled && teamCredentialCatalog === undefined,
+  });
+  const effectiveTeamCatalog = teamCredentialCatalog ?? (teamResourcesEnabled ? ownTeamCatalog : undefined);
+  const hasEntitledTeamResource = Boolean(
+    service && effectiveTeamCatalog
+    && holdsEntitledTeamResourceForService(effectiveTeamCatalog.resources, service, effectiveTeamCatalog.resourceStatusByKey),
+  );
+  const teamCatalogLoading = Boolean(
+    service && effectiveTeamCatalog && !hasEntitledTeamResource
+    && (effectiveTeamCatalog.condition?.reason === 'loading' || (!effectiveTeamCatalog.current && effectiveTeamCatalog.condition === null)),
+  );
   const [acknowledged, setAcknowledged] = React.useState<Readonly<{
     account: QualifiedConnectedAccountRef;
     lifetime: ServerAccountScopeLifetime | null;
@@ -96,7 +118,7 @@ export function useFirstConnection(
     onConnected(result.account);
   };
   return {
-    missing: inventory === 'missing',
+    missing: inventory === 'missing' && !hasEntitledTeamResource && !teamCatalogLoading,
     pending: inventory === 'settling' && acknowledged?.status === 'checking',
     unavailable: inventory === 'settling' && acknowledged?.status === 'unavailable',
     connect,

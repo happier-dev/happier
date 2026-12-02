@@ -10,16 +10,24 @@ export function admitDeploymentTargetCredentialPrincipalForHost(
 ): DeploymentTargetRoleCommonInputV1['credentialPrincipal'] {
     const principal = input.credentialPrincipal;
     if (principal.kind === 'team') {
-        if (principal.selection.deliveryMode !== 'direct') {
-            throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_target_role_unavailable', error: 'deployment_target_role_unavailable' });
+        if (principal.selection.deliveryMode === 'direct') {
+            if (!sameStrictJsonValue(principal.selection.disclosedMember, input.credentialRef)) {
+                throw new PluginError({ code: 'deployment_access_denied', failureCause: projectActionFailureCauseV1(
+                    new Error('deployment_access_denied'), 'deployment.target.admission.credential_principal') });
+            }
+            return principal;
         }
-        if (!sameStrictJsonValue(principal.selection.disclosedMember, input.credentialRef)) {
-            throw new PluginError({ code: 'deployment_access_denied', failureCause: projectActionFailureCauseV1(
-                new Error('deployment_access_denied'), 'deployment.target.admission.credential_principal') });
+        if (principal.selection.deliveryMode === 'brokered') {
+            if (!sameStrictJsonValue({ teamId: principal.teamId, selection: principal.selection }, input.credentialRef)) {
+                throw new PluginError({ code: 'deployment_access_denied', failureCause: projectActionFailureCauseV1(
+                    new Error('deployment_access_denied'), 'deployment.target.admission.credential_principal') });
+            }
+            return principal;
         }
-        return principal;
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_target_role_unavailable', error: 'deployment_target_role_unavailable' });
     }
-    if (principal.accountId !== credentialOwnerAccountId
+    if ('selection' in input.credentialRef
+        || principal.accountId !== credentialOwnerAccountId
         || (principal.target.kind === 'account' ? !sameStrictJsonValue(principal.target.account, input.credentialRef)
             : !sameStrictJsonValue(principal.target.service, input.credentialRef.service))) {
         throw new PluginError({ code: 'deployment_access_denied', failureCause: projectActionFailureCauseV1(

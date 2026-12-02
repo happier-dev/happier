@@ -183,6 +183,27 @@ export type ConnectedAccountPurposeTargetChoicesInput = Readonly<{
   teamNameById?: Readonly<Record<string, string>>;
 }>;
 
+export function holdsEntitledTeamResourceForService(
+  teamResources: readonly TeamCredentialResourceCatalogEntryV1[] | undefined,
+  service: PluginContributionIdentityV1,
+  teamResourceStatusByKey?: TeamCredentialResourceStatusByKey,
+): boolean {
+  if (!teamResources?.length) return false;
+  return teamResources.some(resource => {
+    if (resource.sourcePresentation?.kind !== 'connected_service'
+      || !sameService(resource.sourcePresentation.service, service)) {
+      return false;
+    }
+    if (teamResourceStatusByKey !== undefined
+      && teamResourceStatusByKey.get(`${resource.teamId}:${resource.id}`)?.kind !== 'current') {
+      return false;
+    }
+    return resource.connectedServiceSelections.some(selection => (
+      selection.deliveryMode !== 'direct' || sameService(selection.disclosedMember.service, service)
+    ));
+  });
+}
+
 export function buildConnectedAccountPurposeTargetChoices(input: ConnectedAccountPurposeTargetChoicesInput): readonly ConnectedAccountPurposeTargetChoice[] {
   const declaredTargets = connectedAccountPurposeServiceTargets(input.accounts, input.groups, input.declaration.service);
   const candidates: ConnectedAccountPurposeTargetChoice[] = [];
