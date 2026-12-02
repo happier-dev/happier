@@ -26,7 +26,7 @@ export type AttachedTriggerPage = Readonly<Omit<WorkflowAttachedTriggerPageV1, '
 
 type SharedAttachedEntry = {
     page: AttachedTriggerPage | undefined;
-    settled?: Readonly<{ changeSignal: object | number; pullRequestLinks?: SessionTriggerPullRequestLinksV1 }>;
+    settled?: Readonly<{ changeSignal: object | number; readRevision: number; pullRequestLinks?: SessionTriggerPullRequestLinksV1 }>;
     stale: boolean;
     inFlight: {
         promise: Promise<Awaited<ReturnType<typeof listWorkflowTriggerPage>>>;
@@ -265,9 +265,12 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
                 return current?.identity === identity && pullRequestLinks === previous ? current : { identity, pullRequestLinks };
             });
         };
+        const sharedServerId = (sharedLifetime ?? lifetime).scope.serverId;
+        const currentReadRevision = sharedEntry ? readHomeAccountReadRevision(sharedServerId) : 0;
         if (shareSettledRead && sharedEntry && cursor === undefined && attempt.revision === 0
             && sharedEntry.settled !== undefined && !sharedEntry.stale && !sharedEntry.inFlight
-            && sharedEntry.settled.changeSignal === changeSignal) {
+            && sharedEntry.settled.changeSignal === changeSignal
+            && sharedEntry.settled.readRevision === currentReadRevision) {
             publishSessionContext(sharedEntry.settled.pullRequestLinks);
             settledRead.current = inputs;
             setState(current => current.identity === identity && current.status === 'ready' ? current : { identity, status: 'ready' });
@@ -286,7 +289,6 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         let joinedInFlight: NonNullable<SharedAttachedEntry['inFlight']> | null = null;
         let readPromise: Promise<Awaited<ReturnType<typeof listWorkflowTriggerPage>>>;
         if (sharedEntry && cursor === undefined) {
-            const currentReadRevision = readHomeAccountReadRevision((sharedLifetime ?? lifetime).scope.serverId);
             const forceRefresh = attempt.revision > 0 || (shareAttachedPage && sharedEntry.stale);
             if (sharedEntry.inFlight
                 && sharedEntry.inFlight.readRevision === currentReadRevision
@@ -346,9 +348,16 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
                         });
                     }
                 } else if (sharedEntry) {
-                    sharedEntry.stale = false;
-                    if (shareSettledRead) {
-                        sharedEntry.settled = { changeSignal, pullRequestLinks: result.pullRequestLinks };
+                    const startReadRevision = joinedInFlight?.readRevision ?? currentReadRevision;
+                    if (readHomeAccountReadRevision(sharedServerId) === startReadRevision) {
+                        sharedEntry.stale = false;
+                        if (shareSettledRead) {
+                            sharedEntry.settled = {
+                                changeSignal,
+                                readRevision: startReadRevision,
+                                pullRequestLinks: result.pullRequestLinks,
+                            };
+                        }
                     }
                 }
                 publishSessionContext(result.pullRequestLinks);

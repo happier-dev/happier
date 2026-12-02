@@ -103,7 +103,11 @@ const EMPTY_TRIGGER_SETS: readonly WorkflowTriggerSetV1[] = [];
 type FocusedAccountTriggerRead = Readonly<{ lifetime: ServerAccountScopeLifetime; revision: object; wake?: object }>;
 type FocusedAccountTriggerCensus = Readonly<{ wake?: object; settled?: FocusedAccountTriggerRead }>;
 type FocusedAccountDetailCensus = Readonly<{ scope: ServerAccountScope; revision: object }>;
-export type ApplyAutomationsOptions = Readonly<{ includePrivateDefinitions?: boolean }>;
+export type ApplyAutomationsOptions = Readonly<{
+    includePrivateDefinitions?: boolean;
+    /** Only set by the canonical complete-walk owner (`ensureCompleteFocusedAutomationDetails`), which always drains to `nextCursor === null`. */
+    deferIntermediatePublish?: boolean;
+}>;
 
 /** One reader instance per mounted query; unrelated queries keep the same selected value. */
 export function createWorkflowTriggerSetSelector(queryKey: string, includeEmpty = false) {
@@ -634,18 +638,19 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                     // Keep the last-known-good window while a fresh traversal
                     // is incomplete. Only the full terminal traversal can
                     // authoritatively retire a remotely deleted definition.
-                    // Private detail walks drain all pages to terminal completion; keeping
-                    // `automations` unchanged mid-walk avoids premature trigger-change wakes.
+                    // Complete-walk callers explicitly opt into `deferIntermediatePublish` so
+                    // intermediate pages stay quiet until the terminal page commits, while
+                    // single-page private-detail callers still publish page 1 immediately.
                     return commitAutomationRunWindows(state, {
                         ...state,
-                        automations: options?.includePrivateDefinitions === true
+                        automations: options?.deferIntermediatePublish === true
                             ? state.automations
                             : mergeAutomationDefinitions(state.automations, automations),
                         automationDefinitionNextCursor: nextCursor,
                         automationDefinitionWindowExtended: true,
                         automationDefinitionTraversal: { nextCursor, automations: freshPage },
                         focusedAccountDetailCensus: null,
-                    });
+                    }, Object.keys(freshPage));
                 }
                 const replacement = replaceAutomationDefinitions(state.automations, automations);
                 const committed = commitAutomationRunWindows(state, {
@@ -723,7 +728,7 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                 }
                 return commitAutomationRunWindows(state, {
                     ...state,
-                    automations: options?.includePrivateDefinitions === true
+                    automations: options?.deferIntermediatePublish === true
                         ? state.automations
                         : mergeAutomationDefinitions(state.automations, automations),
                     automationDefinitionNextCursor: nextCursor,

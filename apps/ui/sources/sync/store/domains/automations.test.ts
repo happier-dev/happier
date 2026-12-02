@@ -1221,4 +1221,32 @@ describe('createAutomationsDomain', () => {
         current = false;
         expect(harness.get().readCompleteFocusedAutomationDetails(lifetime)).toBeNull();
     });
+
+    it('immediately publishes page-1 automations with includePrivateDefinitions unless deferIntermediatePublish is set (SEC68 M2)', () => {
+        const harness = createHarness();
+        const page1Row = automation({ id: 'p1-private-row', updatedAt: 1 });
+        const page2Row = automation({ id: 'p2-private-row', updatedAt: 2 });
+
+        // Single-page private-detail callers (e.g. useConfiguredCheckDefinitions, socket fetchAutomations)
+        // must publish page 1 immediately even when nextCursor is non-null.
+        harness.get().applyAutomations([page1Row], 'cursor-2', { includePrivateDefinitions: true });
+        expect(Object.keys(harness.get().automations)).toEqual(['p1-private-row']);
+
+        // Complete-walk callers explicitly opt into deferIntermediatePublish: true, keeping
+        // state.automations stable mid-walk and publishing atomically on the terminal page.
+        const token = traversalToken(harness.get().applyAutomations(
+            [automation({ id: 'p1-walk', updatedAt: 3 })],
+            'cursor-walk-2',
+            { includePrivateDefinitions: true, deferIntermediatePublish: true },
+        ));
+        expect(Object.keys(harness.get().automations)).toEqual(['p1-private-row']);
+        expect(harness.get().appendAutomations(
+            'cursor-walk-2',
+            token,
+            [page2Row],
+            null,
+            { includePrivateDefinitions: true, deferIntermediatePublish: true },
+        )).toBe(true);
+        expect(Object.keys(harness.get().automations).sort()).toEqual(['p1-walk', 'p2-private-row']);
+    });
 });

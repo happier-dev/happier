@@ -1079,4 +1079,115 @@ describe('Account trigger reads through real Action and Automation owners', () =
             await restored.dispose();
         }
     });
+
+    it('invalidates focusedAccountTriggerCensus on non-row trigger-affecting wakes arriving mid-walk (SEC68 M1)', async () => {
+        const serverUrl = getActiveServerSnapshot().serverUrl;
+        const credentials = { token: createAccountTokenForTests('account-one', { currentAccount: true }) };
+        home.answer(serverId, '/v2/sessions', { body: { sessions: [], nextCursor: null, hasNext: false } });
+        const page2Started = createDeferred<void>();
+        const page2Gate = createDeferred<void>();
+        home.answer(serverId, 'POST /v3/automations/query', {
+            select: async (input) => {
+                const body = input && typeof input === 'object' ? input as Record<string, unknown> : {};
+                if ('legacySessionLifecycleSelections' in body || 'managedTargetUnindexed' in body) {
+                    return { body: { automations: [], nextCursor: null } };
+                }
+                if (body.cursor === 'p2') {
+                    page2Started.resolve();
+                    await page2Gate.promise;
+                    return { body: { automations: [automation('m1-p2')], nextCursor: null } };
+                }
+                return { body: { automations: [automation('m1-p1')], nextCursor: 'p2' } };
+            },
+        });
+        const restored = await restoreServerAccountForTest({
+            serverUrl, accountId: 'account-one', credentials,
+            configureSocket: configureConnectedServerSocketBoundary, request: home.request,
+        });
+        const { sync } = await import('@/sync/syncEngine');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected a real Account lifetime');
+        try {
+            const startedRead = storage.getState().beginFocusedAccountTriggerRead(lifetime);
+            const walkPromise = sync.ensureCompleteFocusedAutomationDetails(lifetime);
+            await page2Started.promise;
+
+            // Non-row trigger-affecting wake (e.g. share / workflow-definition) arrives mid-walk.
+            publishHomeAccountChange(serverId, ['share-1'], { feedPageConsumed: true, changeKinds: ['share'] });
+            await Promise.resolve();
+
+            // focusedAccountTriggerCensus wake MUST be invalidated immediately (not swallowed by mid-walk return).
+            expect(storage.getState().focusedAccountTriggerCensus?.wake).not.toBe(startedRead.wake);
+
+            page2Gate.resolve();
+            await walkPromise;
+        } finally {
+            page2Gate.resolve();
+            await restored.dispose();
+        }
+    });
+
+    it('replays a swallowed mid-walk trigger wake when the in-flight walk fails (SEC68 M3)', async () => {
+        const serverUrl = getActiveServerSnapshot().serverUrl;
+        const credentials = { token: createAccountTokenForTests('account-one', { currentAccount: true }) };
+        home.answer(serverId, '/v2/sessions', { body: { sessions: [], nextCursor: null, hasNext: false } });
+        const page2Started = createDeferred<void>();
+        const page2Gate = createDeferred<void>();
+        let page1Calls = 0;
+        let replayedSummaryCalls = 0;
+        let failPage2 = true;
+        home.answer(serverId, '/v3/automations', {
+            select: () => {
+                replayedSummaryCalls += 1;
+                return { body: { automations: [], nextCursor: null } };
+            },
+        });
+        home.answer(serverId, 'POST /v3/automations/query', {
+            select: async (input) => {
+                const body = input && typeof input === 'object' ? input as Record<string, unknown> : {};
+                if ('legacySessionLifecycleSelections' in body || 'managedTargetUnindexed' in body) {
+                    return { body: { automations: [], nextCursor: null } };
+                }
+                if (body.cursor === 'p2') {
+                    page2Started.resolve();
+                    await page2Gate.promise;
+                    if (failPage2) {
+                        failPage2 = false;
+                        return { status: 500, body: { error: 'boom' } };
+                    }
+                    return { body: { automations: [automation('m3-p2')], nextCursor: null } };
+                }
+                page1Calls += 1;
+                return { body: { automations: [automation('m3-p1')], nextCursor: page1Calls === 1 ? 'p2' : null } };
+            },
+        });
+        const restored = await restoreServerAccountForTest({
+            serverUrl, accountId: 'account-one', credentials,
+            configureSocket: configureConnectedServerSocketBoundary, request: home.request,
+        });
+        const { sync } = await import('@/sync/syncEngine');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected a real Account lifetime');
+        try {
+            const walkPromise = sync.ensureCompleteFocusedAutomationDetails(lifetime);
+            await page2Started.promise;
+            expect(page1Calls).toBe(1);
+
+            // Mid-walk trigger wake is swallowed while p2 is in flight.
+            publishHomeAccountChange(serverId, ['m3-p1'], { feedPageConsumed: true, changeKinds: ['automation'] });
+            await Promise.resolve();
+            expect(page1Calls).toBe(1);
+
+            // p2 fails -> walk throws, but the swallowed wake MUST still replay via automationsSync.invalidate().
+            page2Gate.resolve();
+            await expect(walkPromise).rejects.toThrow();
+
+            await waitForHomeGovernance(() => expect(replayedSummaryCalls).toBeGreaterThanOrEqual(1));
+        } finally {
+            page2Gate.resolve();
+            await restored.dispose();
+        }
+    });
 });

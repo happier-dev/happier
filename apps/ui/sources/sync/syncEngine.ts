@@ -1687,9 +1687,9 @@ class Sync {
         if (!isEmbedWindowContext()) subscribeHomeAccountChange(event => {
             if (event.workflowTriggersAffect !== true
                 || !selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), event.serverId)) return;
-            if (this.focusedAutomationWalkPaging) {
-                this.focusedAutomationWalkStale = true;
-                return;
+            const activeWalk = this.getActiveFocusedAutomationWalk();
+            if (activeWalk && (!event.changeKinds || event.changeKinds.includes('automation'))) {
+                activeWalk.entry.stale = true;
             }
             // An open catalog already publishes Automation revision changes with its summary projection.
             if (this.automationCatalogRequested() && event.changeKinds?.every(kind => kind === 'automation')) return;
@@ -9469,8 +9469,9 @@ class Sync {
             }
         }
         if (!options?.summariesOnly) this.automationRunRefreshPending = true;
-        if (this.focusedAutomationWalkPaging) {
-            this.focusedAutomationWalkStale = true;
+        const activeWalk = this.getActiveFocusedAutomationWalk();
+        if (activeWalk) {
+            activeWalk.entry.stale = true;
             return;
         }
         // A Run wake during a summary-only HTTP read requires the existing trailing
@@ -9487,10 +9488,11 @@ class Sync {
             }
         }
         if (!options?.summariesOnly) this.automationRunRefreshPending = true;
-        if (this.focusedAutomationWalkPaging && this.focusedAutomationWalkActivePromise) {
-            this.focusedAutomationWalkStale = true;
-            const activeWalk = this.focusedAutomationWalkActivePromise;
-            if (!signal) return activeWalk.then(() => undefined);
+        const activeWalk = this.getActiveFocusedAutomationWalk();
+        if (activeWalk) {
+            activeWalk.entry.stale = true;
+            const walkPromise = activeWalk.entry.promise;
+            if (!signal) return walkPromise.then(() => undefined);
             return new Promise<void>((resolve, reject) => {
                 if (signal.aborted) {
                     reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
@@ -9498,7 +9500,7 @@ class Sync {
                 }
                 const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
                 signal.addEventListener('abort', onAbort, { once: true });
-                activeWalk.then(
+                walkPromise.then(
                     () => { signal.removeEventListener('abort', onAbort); resolve(); },
                     error => { signal.removeEventListener('abort', onAbort); reject(error); },
                 );
@@ -9523,10 +9525,24 @@ class Sync {
             traversalToken: expectedTraversalToken ?? undefined,
             requestContext,
             shouldContinue,
-            applyAutomations: (automations, nextCursor, options) =>
-                storage.getState().applyAutomations(automations, nextCursor, options),
-            appendAutomations: (cursor, traversalToken, automations, nextCursor, options) =>
-                storage.getState().appendAutomations(cursor, traversalToken, automations, nextCursor, options),
+            applyAutomations: (automations, nextCursor, options) => {
+                const deferIntermediatePublish = this.getActiveFocusedAutomationWalk() !== null;
+                return storage.getState().applyAutomations(
+                    automations,
+                    nextCursor,
+                    deferIntermediatePublish ? { ...options, deferIntermediatePublish: true } : options,
+                );
+            },
+            appendAutomations: (cursor, traversalToken, automations, nextCursor, options) => {
+                const deferIntermediatePublish = this.getActiveFocusedAutomationWalk() !== null;
+                return storage.getState().appendAutomations(
+                    cursor,
+                    traversalToken,
+                    automations,
+                    nextCursor,
+                    deferIntermediatePublish ? { ...options, deferIntermediatePublish: true } : options,
+                );
+            },
         });
         if (this.automationDefinitionTraversalToken === expectedTraversalToken) {
             this.automationDefinitionTraversalToken = result.traversalToken;
@@ -9536,11 +9552,29 @@ class Sync {
 
     private focusedAutomationDetailsWalks = new WeakMap<
         ServerAccountScopeLifetime,
-        Readonly<{ promise: Promise<readonly AutomationDefinitionDetail[] | null>; forceRefresh: boolean }>
+        {
+            promise: Promise<readonly AutomationDefinitionDetail[] | null>;
+            forceRefresh: boolean;
+            paging: boolean;
+            stale: boolean;
+        }
     >();
-    private focusedAutomationWalkPaging = false;
-    private focusedAutomationWalkStale = false;
-    private focusedAutomationWalkActivePromise: Promise<readonly AutomationDefinitionDetail[] | null> | null = null;
+
+    private getActiveFocusedAutomationWalk(): Readonly<{
+        lifetime: ServerAccountScopeLifetime;
+        entry: {
+            promise: Promise<readonly AutomationDefinitionDetail[] | null>;
+            forceRefresh: boolean;
+            paging: boolean;
+            stale: boolean;
+        };
+    }> | null {
+        const activeLifetime = captureActiveServerAccountScopeLifetime();
+        if (!activeLifetime?.isCurrent()) return null;
+        const entry = this.focusedAutomationDetailsWalks.get(activeLifetime);
+        if (!entry || !entry.paging) return null;
+        return { lifetime: activeLifetime, entry };
+    }
 
     /**
      * Single canonical walker for the focused Account's complete unfiltered Automation detail census.
@@ -9571,19 +9605,29 @@ class Sync {
         }
         const existing = this.focusedAutomationDetailsWalks.get(activeLifetime);
         let walkPromise: Promise<readonly AutomationDefinitionDetail[] | null>;
-        if (existing && (!forceRefresh || existing.forceRefresh)) {
+        if (existing) {
+            if (forceRefresh && !existing.forceRefresh) {
+                existing.forceRefresh = true;
+                existing.stale = true;
+            }
             walkPromise = existing.promise;
         } else {
+            const entry = {
+                promise: Promise.resolve<readonly AutomationDefinitionDetail[] | null>(null),
+                forceRefresh,
+                paging: false,
+                stale: false,
+            };
+            this.focusedAutomationDetailsWalks.set(activeLifetime, entry);
             const run = (async (): Promise<readonly AutomationDefinitionDetail[] | null> => {
                 const releaseDemand = retainAutomationDefinitionDetailsDemand(activeLifetime);
-                this.focusedAutomationWalkStale = false;
                 try {
                     const isStillCurrent = () => activeLifetime.isCurrent() && this.credentials === credentials;
                     let runTrailing = false;
                     do {
-                        this.focusedAutomationWalkPaging = true;
+                        entry.paging = true;
                         try {
-                            if (runTrailing || forceRefresh) {
+                            if (runTrailing || entry.forceRefresh) {
                                 await this.automationsSync.invalidateAndAwait({ settleOnFirstAttempt: true });
                             } else if (this.automationsSync.hasPendingWork()) {
                                 await this.automationsSync.invalidateAndAwait({ coalesce: true, settleOnFirstAttempt: true });
@@ -9608,11 +9652,11 @@ class Sync {
                                 if (!page.nextCursor) break;
                             }
                         } finally {
-                            this.focusedAutomationWalkPaging = false;
+                            entry.paging = false;
                         }
                         if (!isStillCurrent()) return null;
-                        if (this.focusedAutomationWalkStale) {
-                            this.focusedAutomationWalkStale = false;
+                        if (entry.stale) {
+                            entry.stale = false;
                             runTrailing = true;
                         } else {
                             runTrailing = false;
@@ -9621,21 +9665,18 @@ class Sync {
                     if (!isStillCurrent()) return null;
                     return storage.getState().readCompleteFocusedAutomationDetails(activeLifetime);
                 } finally {
-                    this.focusedAutomationWalkPaging = false;
+                    entry.paging = false;
+                    if (this.focusedAutomationDetailsWalks.get(activeLifetime) === entry) {
+                        this.focusedAutomationDetailsWalks.delete(activeLifetime);
+                    }
                     releaseDemand();
+                    if (entry.stale && activeLifetime.isCurrent()) {
+                        entry.stale = false;
+                        this.automationsSync.invalidate();
+                    }
                 }
             })();
-            this.focusedAutomationWalkActivePromise = run;
-            const entry = { promise: run, forceRefresh };
-            this.focusedAutomationDetailsWalks.set(activeLifetime, entry);
-            run.finally(() => {
-                if (this.focusedAutomationWalkActivePromise === run) {
-                    this.focusedAutomationWalkActivePromise = null;
-                }
-                if (this.focusedAutomationDetailsWalks.get(activeLifetime) === entry) {
-                    this.focusedAutomationDetailsWalks.delete(activeLifetime);
-                }
-            }).catch(() => {});
+            entry.promise = run;
             walkPromise = run;
         }
         const signal = options?.signal;
@@ -10760,12 +10801,25 @@ class Sync {
                     });
                 } : undefined,
                 applyAutomations: (automations, nextCursor, options) => {
-                    const traversalToken = storage.getState().applyAutomations(automations, nextCursor, options);
+                    const deferIntermediatePublish = this.getActiveFocusedAutomationWalk() !== null;
+                    const traversalToken = storage.getState().applyAutomations(
+                        automations,
+                        nextCursor,
+                        deferIntermediatePublish ? { ...options, deferIntermediatePublish: true } : options,
+                    );
                     catalogApplied = true;
                     return traversalToken;
                 },
-                appendAutomations: (cursor, traversalToken, automations, nextCursor, options) =>
-                    storage.getState().appendAutomations(cursor, traversalToken, automations, nextCursor, options),
+                appendAutomations: (cursor, traversalToken, automations, nextCursor, options) => {
+                    const deferIntermediatePublish = this.getActiveFocusedAutomationWalk() !== null;
+                    return storage.getState().appendAutomations(
+                        cursor,
+                        traversalToken,
+                        automations,
+                        nextCursor,
+                        deferIntermediatePublish ? { ...options, deferIntermediatePublish: true } : options,
+                    );
+                },
                 getDemandedAutomationRunIds: () => refreshRuns
                     ? readAutomationRunHistoryDemand(historyLifetime) : [],
                 refreshAutomationRunsWindow: (automationId, runs, nextCursor) =>

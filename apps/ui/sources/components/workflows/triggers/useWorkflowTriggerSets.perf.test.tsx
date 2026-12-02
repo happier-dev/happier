@@ -494,4 +494,53 @@ describe('useWorkflowTriggerSets perf contracts (W2-10)', () => {
         await hook.unmount();
         lifetime.retire();
     });
+
+    it('does not mark a pre-wake in-flight scopeSessionId read as settled when a trigger wake arrives mid-flight (SEC68 M4)', async () => {
+        const { invalidateHomeAccountReadJoins } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const lifetime = createLifetime('home-1', 'acc-1');
+        mocks.activeLifetime = lifetime;
+
+        let resolveFirstRead!: (value: { sets: never[]; pullRequestLinks: { status: 'ready'; links: never[] } }) => void;
+        const firstRead = new Promise<{ sets: never[]; pullRequestLinks: { status: 'ready'; links: never[] } }>(resolve => {
+            resolveFirstRead = resolve;
+        });
+        mocks.listWorkflowTriggerPage
+            .mockImplementationOnce(() => firstRead)
+            .mockResolvedValue({
+                sets: [],
+                pullRequestLinks: { status: 'ready', links: [] },
+            });
+
+        const hook = await renderHook(
+            ({ demanded }: { demanded: boolean }) => useWorkflowTriggerSets({ lifetimeSession: { sessionId: 'sess-m4' } }, undefined, { demanded }),
+            { initialProps: { demanded: true } },
+        );
+        await flushHookEffects({ cycles: 2 });
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
+
+        // Trigger-affecting wake arrives while read #1 is still in flight.
+        await React.act(async () => {
+            invalidateHomeAccountReadJoins('home-1');
+            for (const listener of [...mocks.homeAccountChangeListeners]) {
+                listener({ serverId: 'home-1', changeKinds: ['automation'], workflowTriggersAffect: true });
+            }
+        });
+
+        // Pre-wake read #1 settles after the wake; it must NOT populate sharedEntry.settled or clear stale.
+        await React.act(async () => {
+            resolveFirstRead({ sets: [], pullRequestLinks: { status: 'ready', links: [] } });
+        });
+        await flushHookEffects({ cycles: 4 });
+
+        // Remounting after the pre-wake read settles must NOT reuse pre-wake rows; it must issue a fresh post-wake read.
+        await hook.unmount();
+        const remounted = await renderHook(
+            () => useWorkflowTriggerSets({ lifetimeSession: { sessionId: 'sess-m4' } }, undefined, { demanded: true }),
+        );
+        await flushHookEffects({ cycles: 4 });
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(2);
+
+        await remounted.unmount();
+        lifetime.retire();
+    });
 });
