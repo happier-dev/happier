@@ -32,9 +32,7 @@ import {
   openPluginCollectionPrivatePayloadV1,
   sealPluginCollectionPrivatePayloadV1,
   type NormalizedPluginAccountCollectionContractV1,
-  type PluginCollectionBatchAssertV1,
   type PluginCollectionContentEnvelopeV1,
-  type PluginCollectionDeleteMutationV1,
   type PluginCollectionMutationOperationV1,
   type PluginCollectionMutationRequestMeasurementV1,
   type PluginCollectionMutationRequestV1,
@@ -94,8 +92,7 @@ export type PluginCollectionLogicalMutationV1<
   TValue extends PluginCollectionLogicalValueV1 = PluginCollectionLogicalValueV1,
 > =
   | Readonly<{ kind: 'put'; value: TValue; expectedRevision: number | 'absent' }>
-  | Readonly<PluginCollectionDeleteMutationV1>
-  | Readonly<PluginCollectionBatchAssertV1>;
+  | Readonly<{ kind: 'delete' | 'assert'; rowId: string; expectedRevision: number }>;
 
 export type PluginCollectionLogicalMutationRequestOutcomeV1 =
   | Readonly<{

@@ -66,12 +66,7 @@ function assertDeclaredCollectionIndex(input: Partial<PluginCollectionQuery>): v
 
 export class MemoryCollection<TValue extends Record<string, unknown> = Record<string, unknown>> {
   readonly rows = new Map<string, StoredRow<TValue>>();
-  private readonly siblingCollections = new Map<string, Pick<MemoryCollection, 'rows'>>();
   private conflictNextDelete: boolean;
-
-  bindSiblingCollection(id: string, collection: Pick<MemoryCollection, 'rows'>) {
-    this.siblingCollections.set(id, collection);
-  }
   private conflictNextBatch: boolean;
   private forgetCount = 0;
   private changeCursor = 0;
@@ -222,11 +217,7 @@ export class MemoryCollection<TValue extends Record<string, unknown> = Record<st
         ? (operation.value as Record<string, unknown>).id
         : operation.rowId;
       const expectedRevision = operation.expectedRevision;
-      const siblingId = operation.kind === 'assert' && typeof operation.collectionId === 'string'
-        ? operation.collectionId
-        : undefined;
-      const scopedRows = siblingId === undefined ? next : this.siblingCollections.get(siblingId)?.rows;
-      const current = typeof rowId === 'string' ? scopedRows?.get(rowId) : undefined;
+      const current = typeof rowId === 'string' ? next.get(rowId) : undefined;
       const matches = typeof rowId === 'string'
         && (expectedRevision === 'absent'
           ? current === undefined
@@ -237,7 +228,6 @@ export class MemoryCollection<TValue extends Record<string, unknown> = Record<st
         return {
           status: 'conflict' as const,
           conflicts: [{
-            ...(siblingId === undefined ? {} : { collectionId: siblingId }),
             rowId: typeof rowId === 'string' ? rowId : 'invalid-row',
             revision: current?.revision ?? null,
             deleted: current?.deleted === true,

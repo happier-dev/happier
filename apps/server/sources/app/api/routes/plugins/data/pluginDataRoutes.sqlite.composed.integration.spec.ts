@@ -8,7 +8,7 @@ import { PLUGIN_MANIFEST as CHANNELS_MANIFEST, collectionMigrations as channelsC
 import { CHANNEL_STATE_FIELD, CHANNEL_STATE_INDEX_ID } from '../../../../../../../../packages/plugins/channels/src/collections';
 import { createPluginCollectionSharingClientV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
 import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
-import { PluginCollectionMutationResultV1Schema, PluginCollectionRowV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { PluginCollectionRowV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PluginCollectionPresenceResultV1Schema } from '@happier-dev/protocol/plugins/data/collectionPresenceV1';
 import tweetnacl from "tweetnacl";
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -4420,53 +4420,6 @@ describe("plugin collection UI query route", () => {
             },
         })).resolves.toBe(0);
         await expect(db.accountChange.count({ where: { accountId } })).resolves.toBe(1);
-    });
-
-    it("settles a sibling Collection revision assertion and its write in one mutation", async () => {
-        const accountId = "account-collection-sibling-assert";
-        const { projectRef, taskRef } = await seedReadyRelationCollectionAccount(accountId);
-        const put = (rowId: string, projection: Record<string, string>, expectedRevision: number | "absent") => ({
-            kind: "put", rowId, projection, expectedRevision,
-            ...(expectedRevision === "absent" ? { expectedAbsenceEpoch: 0 } : {}),
-            content: { t: "plain", v: {} },
-        });
-        const task = (expectedRevision: number | "absent", title: string) =>
-            put("task", { id: "task", title, "project-id": "project" }, expectedRevision);
-        const project = (expectedRevision: number | "absent") =>
-            put("project", { id: "project", title: "Placement" }, expectedRevision);
-        const assertProject = {
-            kind: "assert", collectionId: projectRef.collectionId, rowId: "project", expectedRevision: 1,
-        };
-        await withPluginDataApp(async app => {
-            const mutate = async (ref: typeof taskRef, operations: unknown[]) => {
-                const response = await app.inject({
-                    method: "POST",
-                    url: "/v1/plugins/data/mutate",
-                    headers: { ...V3_HEADERS, "x-test-user-id": accountId },
-                    payload: {
-                        pluginId: ref.pluginId, collectionId: ref.collectionId,
-                        writerContext: { schemaVersion: ref.schemaVersion, contractDigest: ref.contractDigest },
-                        operations,
-                    },
-                });
-                expect(response.statusCode, response.body).toBe(200);
-                return PluginCollectionMutationResultV1Schema.parse(response.json());
-            };
-            expect(await mutate(projectRef, [project("absent")])).toMatchObject({ status: "updated" });
-            expect(await mutate(taskRef, [assertProject, task("absent", "Initial")])).toMatchObject({
-                status: "updated",
-                results: [{ rowId: "task", revision: 1, deleted: false }],
-            });
-            expect(await mutate(projectRef, [project(1)])).toMatchObject({ status: "updated" });
-            expect(await mutate(taskRef, [assertProject, task(1, "Stale")])).toEqual({
-                status: "conflict",
-                conflicts: [{ collectionId: projectRef.collectionId, rowId: "project", revision: 2, deleted: false }],
-            });
-        });
-        await expect(db.pluginCollectionRow.findFirstOrThrow({
-            where: { accountId, pluginId: taskRef.pluginId, collectionId: taskRef.collectionId, rowId: "task" },
-            select: { revision: true },
-        })).resolves.toEqual({ revision: 1 });
     });
 
     it("rejects a tombstone as an assertion currentness match before any batch write", async () => {

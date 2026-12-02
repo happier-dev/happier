@@ -448,9 +448,6 @@ export type PluginCollectionDeleteMutationV1 = z.infer<typeof PluginCollectionDe
 /** A non-mutating exact-currentness precondition for one currently live row. */
 export const PluginCollectionBatchAssertV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('assert'),
-  // Omit for a row in the collection being mutated. Otherwise the Account and
-  // plugin namespace still come from the mutation's admitted request.
-  collectionId: z.optional(asProtocolZod(PluginContributionLocalIdSchema)),
   rowId: PluginCollectionRowIdV1Schema,
   expectedRevision: PluginCollectionRevisionV1Schema,
 }));
@@ -476,18 +473,14 @@ export const PluginCollectionMutationRequestV1Schema = lazyZodSchema(() => z.str
 }).check(z.superRefine((value, context) => {
   const rowIds = new Set<string>();
   value.operations.forEach((operation, index) => {
-    const collectionId = operation.kind === 'assert'
-      ? operation.collectionId ?? value.collectionId
-      : value.collectionId;
-    const rowKey = JSON.stringify([collectionId, operation.rowId]);
-    if (rowIds.has(rowKey)) {
+    if (rowIds.has(operation.rowId)) {
       context.addIssue({
         code: "custom",
         path: ['operations', index, 'rowId'],
         message: 'A collection mutation batch may contain each row at most once.',
       });
     }
-    rowIds.add(rowKey);
+    rowIds.add(operation.rowId);
   });
   if (!value.operations.some((operation) => operation.kind !== 'assert')) {
     context.addIssue({
@@ -535,7 +528,6 @@ export const PluginCollectionMutationResultEntryV1Schema = lazyZodSchema(() => z
 export type PluginCollectionMutationResultEntryV1 = z.infer<typeof PluginCollectionMutationResultEntryV1Schema>;
 
 export const PluginCollectionMutationConflictV1Schema = lazyZodSchema(() => z.strictObject({
-  collectionId: z.optional(asProtocolZod(PluginContributionLocalIdSchema)),
   rowId: PluginCollectionRowIdV1Schema,
   revision: z.nullable(PluginCollectionRevisionV1Schema),
   deleted: z.boolean(),

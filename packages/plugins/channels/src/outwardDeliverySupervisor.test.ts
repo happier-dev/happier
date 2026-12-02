@@ -547,7 +547,6 @@ function backgroundContext(input: Readonly<{
   watchSession?: (listener: (event?: SessionEvent) => void, sessionId: string) => { dispose(): void };
   executionRouting?: PluginMachineExecutionRoutingV1 | null;
 }>): BackgroundServiceContext {
-  input.deliveries.bindSiblingCollection(CHANNEL_STATE_COLLECTION.id, input.state);
   const collections = new Map<string, MemoryCollection>([
     [CHANNEL_STATE_COLLECTION.id, input.state],
     [CHANNEL_DELIVERIES_COLLECTION.id, input.deliveries],
@@ -3864,66 +3863,6 @@ describe('Channels outward-delivery supervisor', () => {
       terminal: false,
     });
     expect(state.rows.get(BINDING_DELETE_BINDING_ID)?.deleted).not.toBe(true);
-  });
-
-  it('leaves ready custody for the current placement when ownership changes before settlement commits', async () => {
-    const state = new MemoryCollection();
-    const deliveries = new MemoryCollection();
-    const connection = bindingDeleteConnectionRow();
-    const incumbent = await state.put(connection, { expectedRevision: 'absent' });
-    await state.put(finalizingBindingDeleteRow(), { expectedRevision: 'absent' });
-    const store = createConversationOutwardDeliveryCollectionStore({
-      stateCollection: state as never,
-      deliveriesCollection: deliveries as never,
-      signal: new AbortController().signal,
-      now: () => 1,
-    });
-    const ready = await store.ensure(bindingDeleteOutwardObligation(
-      BINDING_DELETE_BINDING_ID,
-      'channels:delivery:v1:binding-delete-placement-change',
-    ));
-    if (ready.kind !== 'created') throw new Error('Expected ready custody.');
-
-    const machineId = 'replacement-machine';
-    const replacePlacement = async () => {
-      await state.put({
-        ...connection,
-        payload: {
-          ...connection.payload,
-          authorityEpoch: 5,
-          transportOrigin: { serverIdentityId: providerTransportOrigin.serverIdentityId, machineId },
-        },
-      }, { expectedRevision: incumbent.revision });
-    };
-    const put = deliveries.put.bind(deliveries);
-    const batch = deliveries.batch.bind(deliveries);
-    const putAtBoundary = vi.spyOn(deliveries, 'put').mockImplementationOnce(async (...args) => {
-      await replacePlacement();
-      return await put(...args);
-    });
-    const batchAtBoundary = vi.spyOn(deliveries, 'batch').mockImplementationOnce(async (...args) => {
-      await replacePlacement();
-      return await batch(...args);
-    });
-    const options = { state, deliveries, execute: vi.fn(), executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn() };
-
-    await finalizeConversationConnectionDeletesForInvocation(backgroundContext(options));
-    putAtBoundary.mockRestore();
-    batchAtBoundary.mockRestore();
-    expect(await deliveries.get(ready.record.custodyId)).toMatchObject({
-      revision: ready.record.revision,
-      value: { payload: { state: 'ready' } },
-    });
-
-    const replacement = backgroundContext({ ...options, executionRouting: {
-      ...getPluginMachineExecutionRouting(providerTransportOrigin), pluginId: 'happier.channels', machineId,
-    } });
-    await finalizeConversationConnectionDeletesForInvocation(replacement);
-    expect(await deliveries.get(ready.record.custodyId)).toMatchObject({
-      value: { payload: { state: 'notSent', reason: 'policySuppressed' } },
-    });
-    await finalizeConversationConnectionDeletesForInvocation(replacement);
-    expect(await state.get(BINDING_DELETE_BINDING_ID)).toBeNull();
   });
 
   it('retains a direct-delete binding while its outward custody may have reached the provider', async () => {

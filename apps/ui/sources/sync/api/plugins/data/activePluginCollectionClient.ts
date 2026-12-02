@@ -6,7 +6,7 @@ import { PluginCollectionRowIdV1Schema } from '@happier-dev/protocol/plugins/dat
 import { compilePluginJsonSchema, createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { resolveAccountContentSecretKey, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1, preparePluginCollectionLogicalMutationRequestV1, type PluginCollectionLogicalMutationRequestOutcomeV1, type PluginCollectionLogicalMutationV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
+import { decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1, preparePluginCollectionLogicalMutationRequestV1, type PluginCollectionLogicalMutationRequestOutcomeV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { doesPluginCollectionContractMatchRefV1 as contractMatchesRef, type PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -161,7 +161,22 @@ export type ActivePluginCollectionQueryInputV1 = Readonly<{
 
 export type ActivePluginCollectionMutationInputV1<
     TValue extends PluginAccountCollectionValue<PluginAccountCollectionDefinition> = PluginAccountCollectionValue<PluginAccountCollectionDefinition>,
-> = PluginCollectionLogicalMutationV1<TValue>;
+> =
+    | Readonly<{
+        kind: 'put';
+        expectedRevision: number | 'absent';
+        value: TValue;
+    }>
+    | Readonly<{
+        kind: 'delete';
+        rowId: string;
+        expectedRevision: number;
+    }>
+    | Readonly<{
+        kind: 'assert';
+        rowId: string;
+        expectedRevision: number;
+    }>;
 
 export type ActivePluginCollectionOperationOptionsV1 = Readonly<{
     signal?: AbortSignal;

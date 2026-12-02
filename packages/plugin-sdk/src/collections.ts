@@ -19,7 +19,6 @@ export { PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1, PLUGIN_COLLECTION_QUERY_M
 import type { JsonValue, PluginJsonSchema } from './identity.js';
 import type { Disposable, PluginCancellationOptions } from './lifecycle.js';
 import type { ProtocolComposableSchema, ProtocolSchemaOutput } from './protocol/protocolFacade.js';
-import type { PluginCollectionBatchAssertV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ResourceAccessGrantRowV1, ResourceCallerAccessV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import type { PluginCollectionSharingListRequestV1, PluginCollectionSharingListResponseV1, PluginCollectionSharingResourceV1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
@@ -178,8 +177,12 @@ export type PluginCollectionDeleteMutation = Readonly<{
     expectedRevision: number;
 }>;
 
-/** An exact-currentness precondition for a live row in this Account and plugin. */
-export type PluginCollectionBatchAssert = Readonly<PluginCollectionBatchAssertV1>;
+/** An exact-currentness precondition for a currently live row in an atomic batch. */
+export type PluginCollectionBatchAssert = Readonly<{
+    kind: 'assert';
+    rowId: string;
+    expectedRevision: number;
+}>;
 
 export type PluginCollectionMutation<TValue extends Readonly<Record<string, JsonValue>>> =
     | PluginCollectionPutMutation<TValue>

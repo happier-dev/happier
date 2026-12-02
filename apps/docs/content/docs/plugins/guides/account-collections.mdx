@@ -237,12 +237,6 @@ widths in local interaction state.
 A deployment bounds how many operations and how many encoded bytes one call may
 carry, so writing a large set means splitting it into several atomic batches.
 
-In 0.3 development, a batch can include a live-row revision assertion against
-a sibling Collection in the same Account and plugin. Set `collectionId` on
-the `assert` operation to select the sibling. A failed assertion returns a
-conflict before the batch applies any writes. Sibling conflicts identify their
-Collection.
-
 Do not guess those bounds. Read them from the collection handle:
 
 ```ts
