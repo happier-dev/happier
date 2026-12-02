@@ -8,7 +8,7 @@ import { readWorkspacePackages } from '../../../../packages/cli-common/sourceRun
 import { isPidAlive } from '../utils/proc/pids.mjs';
 import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
 import { isJsonOwnerFileLockActive, withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
-import { inspectDependencyRefresh, resolveDependencyInstallRoot } from '../utils/proc/dependency_refresh.mjs';
+import { inspectDependencyInputs, inspectDependencyRefresh, resolveDependencyInstallRoot } from '../utils/proc/dependency_refresh.mjs';
 import { CURRENT_GENERATION_LINK, createDependencyGeneration, readCurrentDependencyGeneration, resolveDependencyGenerationContainer } from '../utils/proc/dependency_generations.mjs';
 import { resolveServerGeneratedClients } from './server_generated_clients.mjs';
 
@@ -98,8 +98,8 @@ export async function extractRevision({ repoDir, revision, outputDir, archivePat
  * base, so another lane's uncommitted dependency edit never reaches a base.
  * @returns {Promise<{ dir: string, identity: string }>}
  */
-export async function prepareRevisionInstall({ repoDir, baseDir, treesRoot, workspaceDirs, env, signal, pins, pinPath }) {
-  const { installIdentity: identity } = await inspectDependencyRefresh({ installDir: baseDir, env });
+export async function prepareRevisionInstall({ repoDir, baseDir, treesRoot, workspaceDirs, env, signal, pins, pinPath, beforeInstall }) {
+  const { installIdentity: identity } = await inspectDependencyInputs({ installDir: baseDir });
   const dir = join(resolve(treesRoot), INSTALLS, identity);
   await mkdir(dirname(dir), { recursive: true });
   return await withBaseLock(dir, signal, async () => {
@@ -115,7 +115,7 @@ export async function prepareRevisionInstall({ repoDir, baseDir, treesRoot, work
       const snapshotEnv = { ...env, HAPPIER_STACK_DISABLE_REFRESH_DEPS: '1' };
       const workspaceLinks = {};
       const linkLayout = { staging, workspaceDirs, workspaceLinks };
-      const snapshotted = await withBuildInputDependencies({ sourceDir: repoDir, env: snapshotEnv, signal }, async (_env, publication) => {
+      const snapshotted = repoDir && await withBuildInputDependencies({ sourceDir: repoDir, env: snapshotEnv, signal }, async (_env, publication) => {
         if (publication.state.identity !== identity) return false;
         const generation = readCurrentDependencyGeneration(repoDir);
         const installedRoot = generation ? join(resolveDependencyGenerationContainer(repoDir), generation) : repoDir;
@@ -131,7 +131,14 @@ export async function prepareRevisionInstall({ repoDir, baseDir, treesRoot, work
         await publication.assertCurrent();
         return true;
       });
-      if (!snapshotted) await installRevisionDependencies({ baseDir, ...linkLayout, env, signal });
+      if (!snapshotted) {
+        await beforeInstall?.();
+        await installRevisionDependencies({ baseDir, ...linkLayout, env, signal });
+      }
+      if ((await inspectDependencyInputs({ installDir: baseDir })).installIdentity !== identity) {
+        throw Object.assign(new Error(`[source-tree] dependency inputs changed while installing ${identity} for ${baseDir}; retry from the current inputs`),
+          { code: 'BUILD_INPUTS_CHANGED' });
+      }
       await verifyRevisionInstallLinks(staging);
       const binPaths = await revisionInstallBinPaths(staging, workspaceDirs);
       await writeFile(join(staging, INSTALL_MARKER), JSON.stringify({ installIdentity: identity, builtAt: new Date().toISOString(), workspaceLinks, binPaths }));
@@ -244,17 +251,17 @@ export async function readRevisionInstallWorkspaceLinks(dir) {
 }
 
 /** Mount the revision's links at the base's actual depth before lending installed tools. */
-export async function mountRevisionWorkspaceDependencies({ sourceDir, captureDir, workspaceDirs, workspaceLinks }) {
+export async function mountRevisionWorkspaceDependencies({ sourceDir, captureDir, workspaceDirs, workspaceLinks, modulesViewDir = captureDir, capturedOnly = false }) {
   for (const [link, path] of Object.entries(workspaceLinks)) {
     const target = resolve(captureDir, path);
-    const destination = resolve(captureDir, link);
+    const destination = resolve(modulesViewDir, link);
     const info = await stat(target).catch(cause => {
       throw new Error(`[source-tree] revision workspace link target is unresolved: ${link} -> ${target}`, { cause });
     });
     await mkdir(dirname(destination), { recursive: true });
     await symlink(target, destination, info.isDirectory() ? (process.platform === 'win32' ? 'junction' : 'dir') : 'file');
   }
-  await mountCapturedWorkspaceDependencies({ sourceDir, captureDir, workspaceDirs });
+  await mountCapturedWorkspaceDependencies({ sourceDir, captureDir, workspaceDirs, modulesViewDir, capturedOnly });
 }
 
 /** A finite consumer registers before admission and releases after consumption.

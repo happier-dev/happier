@@ -3,8 +3,11 @@ import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readWorkspacePackages } from '../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { mountCapturedWorkspaceDependencies } from '../../../../../scripts/workspaces/buildInputConvergence.mjs';
+import { mountRevisionWorkspaceDependencies } from '../../build/source_revision_install.mjs';
+import { withBasisDependencyInstall } from './basis_dependency_install.mjs';
+import { admitWorkerDiskBudget } from './worker_disk_budget.mjs';
 import {
-  inspectDependencyRefresh, isRoutedCommandScratch, temporaryDependencyViewMarker,
+  inspectDependencyInputs, inspectDependencyRefresh, isRoutedCommandScratch, publishDependencyRefreshMarker, temporaryDependencyViewMarker,
   withDependencyConsumption, withDependencyRefreshLock,
 } from '../proc/dependency_refresh.mjs';
 import { dependencyWriterEnv } from '../proc/dependency_consumption.mjs';
@@ -45,46 +48,79 @@ export async function withRemoteValidationDependencies({
   const scopes = ['', ...dirs];
   const modules = scopes.map(dir => join(repoDir, dir, 'node_modules'));
   const readEnv = { ...env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' };
-  if ((await inspectDependencyRefresh({ installDir: workerRepoDir, env: readEnv })).required) {
-    return await install('the worker has no current dependency publication');
-  }
-  const result = await withDependencyConsumption({
-    installDir: workerRepoDir, env: readEnv, signal, stableCheckout: true,
-  }, async lenderEnv => {
-    const available = await inspectDependencyRefresh({ installDir: workerRepoDir, env: readEnv });
-    return await withDependencyRefreshLock({ installDir: repoDir, env, signal }, async custody => {
-      if (available.required) return { fallback: 'the worker has no current dependency publication' };
-      for (const path of modules) if (await pathExists(path)) return { fallback: 'the replica already has dependencies' };
-      const wanted = await inspectDependencyRefresh({ installDir: repoDir, env: readEnv });
-      if (available.installedIdentity !== wanted.installIdentity) {
-        return { fallback: 'the published dependency inputs differ from this replica' };
-      }
-      const packetEnv = dependencyWriterEnv(custody.lockPath, custody.owner, {
-        ...lenderEnv, HAPPIER_STACK_REPO_DIR: repoDir, HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: workerRepoDir,
-      });
-      const staging = await mkdtemp(join(commandTemp, 'dependency-view-'));
-      const mounted = [];
-      try {
-        signal?.throwIfAborted();
-        await mountCapturedWorkspaceDependencies({
-          sourceDir: workerRepoDir, captureDir: repoDir, workspaceDirs: dirs, capturedOnly: true, modulesViewDir: staging,
-        });
-        for (const [index, dir] of scopes.entries()) {
-          signal?.throwIfAborted();
-          const scopedView = join(staging, dir, 'node_modules');
-          await symlink(commandTemp, temporaryDependencyViewMarker(scopedView), 'dir');
-          await rename(scopedView, modules[index]);
-          mounted.push(modules[index]);
-        }
-        log(`[dev-targets] worker replica borrows ${workerRepoDir}'s compatible dependency publication for this validation`);
-        return { value: await runValidation({ borrowed: true, env: packetEnv }) };
-      } finally {
-        for (const path of mounted.toReversed()) await rm(path, { recursive: true, force: true });
-        await rm(staging, { recursive: true, force: true });
-      }
+  const allAbsent = async () => {
+    for (const path of modules) if (await pathExists(path)) return false;
+    return true;
+  };
+  const mutation = { installDir: repoDir, env, signal };
+  const stageView = async ({ custody, lenderEnv = readEnv, publication, stage }) => {
+    const packetEnv = dependencyWriterEnv(custody.lockPath, custody.owner, {
+      ...lenderEnv, HAPPIER_STACK_REPO_DIR: repoDir, HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: publication,
     });
+    const staging = await mkdtemp(join(commandTemp, 'dependency-view-'));
+    const mounted = [];
+    try {
+      signal?.throwIfAborted();
+      await stage(staging);
+      for (const [index, dir] of scopes.entries()) {
+        signal?.throwIfAborted();
+        const scopedView = join(staging, dir, 'node_modules');
+        await symlink(commandTemp, temporaryDependencyViewMarker(scopedView), 'dir');
+        await rename(scopedView, modules[index]);
+        mounted.push(modules[index]);
+      }
+      return { value: await runValidation({ borrowed: true, env: packetEnv }) };
+    } finally {
+      for (const path of mounted.toReversed()) await rm(path, { recursive: true, force: true });
+      await rm(staging, { recursive: true, force: true });
+    }
+  };
+
+  const available = () => inspectDependencyRefresh({ installDir: workerRepoDir, env: readEnv });
+  const wanted = () => inspectDependencyInputs({ installDir: repoDir });
+  const first = await available();
+  if (!first.required && first.installedIdentity === (await wanted()).installIdentity) {
+    const result = await withDependencyConsumption({
+      installDir: workerRepoDir, env: readEnv, signal, stableCheckout: true,
+    }, lenderEnv => withDependencyRefreshLock(mutation, async custody => {
+      if (!await allAbsent()) return { existing: true };
+      const installed = await available();
+      if (installed.required || installed.installedIdentity !== (await wanted()).installIdentity) return null;
+      log(`[dev-targets] worker replica borrows ${workerRepoDir}'s compatible dependency publication for this validation`);
+      return await stageView({ custody, lenderEnv, publication: workerRepoDir, stage: staging => mountCapturedWorkspaceDependencies({
+        sourceDir: workerRepoDir, captureDir: repoDir, workspaceDirs: dirs, capturedOnly: true, modulesViewDir: staging,
+      }) });
+    }));
+    if (result?.existing) return await install('the replica already has dependencies');
+    if (result) return result.value;
+  }
+
+  const beforeInstall = async () => {
+    const cacheBaseDir = env.HAPPIER_STACK_PM_CACHE_BASE_DIR;
+    // Pnpm reuses its content-addressable store. There is no measured extra
+    // allocation to reserve here beyond the configured host floor.
+    const minimumFreeBytes = Number(env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES ?? 0);
+    if (!cacheBaseDir || minimumFreeBytes === 0) return;
+    const budget = await admitWorkerDiskBudget({
+      repoDir, cacheBaseDir, commandClass: 'dependency-install', additionalScratchRoots: ['/var/tmp'],
+      minimumFreeBytes,
+    });
+    if (!budget.admitted) throw Object.assign(new Error(budget.reason), { code: 'HAPPIER_WORKER_DISK_LOW' });
+  };
+  const result = await withDependencyRefreshLock(mutation, async custody => {
+    if (!await allAbsent()) return { existing: true };
+    return await withBasisDependencyInstall({ repoDir, workspaceDirs: dirs, env, signal, beforeInstall },
+      (sourceDir, workspaceLinks, identity) => {
+        log(`[dev-targets] worker replica uses the shared install for dependency identity ${identity}`);
+        return stageView({ custody, publication: repoDir, stage: async staging => {
+          await mountRevisionWorkspaceDependencies({
+            sourceDir, captureDir: repoDir, workspaceDirs: dirs, workspaceLinks, capturedOnly: true, modulesViewDir: staging,
+          });
+          await publishDependencyRefreshMarker({ installDir: staging, identity });
+        } });
+      });
   });
-  return result.fallback ? await install(result.fallback) : result.value;
+  return result.existing ? await install('the replica already has dependencies') : result.value;
 }
 
 const entry = process.argv[1];

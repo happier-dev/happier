@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
-import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
-import { basename, dirname, isAbsolute, join, posix, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { DEFAULT_LOAD_PROBE_TTL_MS, loadDevTargetExecutionConfig, loadDevTargetsConfig, parseDevTargetsConfig, resolveDevTargetExecutionPolicy } from './config.mjs';
@@ -228,81 +228,112 @@ export async function prepareCommandProtocolExports({
   };
   if (repository === executorRepository || !existsSync(join(repository, 'package.json'))) return await prepare();
 
-  const { inspectBorrowedNodeModulesLink, inspectDependencyRefresh, withDependencyConsumption,
-    withDependencyRefreshLock, assertDependenciesReady } = await import('../proc/dependency_refresh.mjs');
+  const { inspectBorrowedNodeModulesLink, inspectDependencyInputs, inspectDependencyRefresh,
+    withDependencyConsumption, withDependencyRefreshLock, assertDependenciesReady } = await import('../proc/dependency_refresh.mjs');
   if (isYarnWorkspace(JSON.parse(await readFile(join(repository, 'package.json'), 'utf8')))) {
     await assertDependenciesReady({ installDir: repository, env, signal });
     return await prepare();
   }
   const readEnv = { ...env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' };
-  const unavailable = reason => Object.assign(
-    new Error(`HAPPIER_PROTOCOL_GENERATOR_TOOLS_UNAVAILABLE at ${repository}: ${reason}. Prepare the matching dependencies through the worker install owner.`),
-    { code: 'HAPPIER_PROTOCOL_GENERATOR_TOOLS_UNAVAILABLE' },
-  );
-  const inspect = async (installDir, inspectEnv = readEnv) => {
+  const readiness = async installDir => {
     try {
-      return await inspectDependencyRefresh({ installDir, env: inspectEnv });
+      return await inspectDependencyRefresh({ installDir, env: readEnv });
     } catch (error) {
-      if (error.code === 'HAPPIER_DEPENDENCIES_BORROWED') throw unavailable(error.message);
-      throw error;
+      if (error.code !== 'HAPPIER_DEPENDENCIES_BORROWED') throw error;
+      return null;
     }
   };
-  // Wait out any temporary tool mount before deciding whether this checkout
-  // owns an installation, has a persistent lender, or needs a finite loan.
+  // Wait out any temporary tool mount before inspecting a checkout's own tree.
   const current = await withDependencyConsumption({
     installDir: repository, env: readEnv, signal, stableCheckout: true,
   }, async () => {
     const borrowed = await inspectBorrowedNodeModulesLink(repository);
     if (borrowed) return { lender: dirname(borrowed) };
-    if ((await inspect(repository)).required) return {};
+    const installed = await readiness(repository);
+    if (!installed || installed.required) return {};
     await prepare();
     return { prepared: true };
   });
   if (current.prepared) return;
-  const lender = current.lender ?? executorRepository;
-  const targetEnv = current.lender ? { ...readEnv, HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: lender } : readEnv;
-  return await withDependencyConsumption({ installDir: lender, env: readEnv, signal, stableCheckout: true }, async () => {
-    const installed = await inspect(lender);
-    if (installed.required) throw unavailable(`no current dependency publication at ${lender}`);
-    const assertCompatible = async () => {
-      const target = await inspect(repository, targetEnv);
-      if (installed.installedIdentity !== target.installIdentity) {
-        throw unavailable(`installed dependencies at ${lender} differ from the sibling's dependency inputs`);
-      }
-    };
-    if (current.lender) {
-      await assertCompatible();
-      return await prepare();
-    }
 
-    const { mountInstalledNodeModules } = await import('../../../../../scripts/workspaces/buildInputConvergence.mjs');
-    await withDependencyRefreshLock({
-      installDir: repository, env: readEnv, signal, waitForTemporaryView: true,
-    }, async () => {
-      if (!(await inspect(repository)).required) return await prepare();
-      await assertCompatible();
-      const mounts = ['', 'packages/protocol'].map(dir => ({
-        sourceModules: join(lender, dir, 'node_modules'),
-        targetModules: join(repository, dir, 'node_modules'),
-      }));
-      const mounted = [];
-      try {
-        for (const mount of mounts) {
-          signal?.throwIfAborted();
-          const existing = await lstat(mount.targetModules).catch(error => {
-            if (error.code === 'ENOENT') return null;
-            throw error;
-          });
-          if (existing) throw unavailable(`existing modules at ${mount.targetModules} have no matching publication`);
-          await mkdir(mount.targetModules);
-          mounted.push(mount.targetModules);
-          await mountInstalledNodeModules({ ...mount, excludedNames: ['@happier-dev', '.cache'] });
+  const lender = current.lender ?? executorRepository;
+  const { mountInstalledNodeModules } = await import('../../../../../scripts/workspaces/buildInputConvergence.mjs');
+  const withProtocolTools = async (sourceDir, { replace = false } = {}) => {
+    const holds = [];
+    let scratch;
+    try {
+      for (const [index, dir] of ['', 'packages/protocol'].entries()) {
+        signal?.throwIfAborted();
+        const targetModules = join(repository, dir, 'node_modules');
+        const existing = await lstat(targetModules).catch(error => {
+          if (error.code === 'ENOENT') return null;
+          throw error;
+        });
+        if (existing && !replace) return false;
+        let held;
+        if (existing) {
+          if (!scratch) {
+            const holding = join(repository, '.happier');
+            await mkdir(holding, { recursive: true });
+            scratch = await mkdtemp(join(holding, 'protocol-tools-'));
+          }
+          held = join(scratch, String(index));
+          await rename(targetModules, held);
         }
-        await prepare();
-      } finally {
-        for (const modules of mounted.toReversed()) await rm(modules, { recursive: true, force: true });
+        const mount = { targetModules, held, mounted: false };
+        holds.push(mount);
+        await mkdir(targetModules);
+        mount.mounted = true;
+        await mountInstalledNodeModules({
+          sourceModules: join(sourceDir, dir, 'node_modules'), targetModules, excludedNames: ['@happier-dev', '.cache'],
+        });
       }
+      await prepare();
+      return true;
+    } finally {
+      for (const { targetModules, held, mounted } of holds.toReversed()) {
+        if (mounted) await rm(targetModules, { recursive: true, force: true });
+        if (held) await rename(held, targetModules);
+      }
+      if (scratch) await rmdir(scratch);
+    }
+  };
+  const mutation = { installDir: repository, env: readEnv, signal, waitForTemporaryView: true, replacesBorrowedView: true };
+  const compatible = async () => {
+    const installed = await readiness(lender);
+    if (!installed || installed.required) return false;
+    const target = await inspectDependencyInputs({ installDir: repository });
+    return installed.installedIdentity === target.installIdentity;
+  };
+  if (await compatible() && await withDependencyConsumption({
+    installDir: lender, env: readEnv, signal, stableCheckout: true,
+  }, async () => {
+    if (current.lender) {
+      // A linked basis takes this same read lease; compatible tools need no mutation.
+      if (await inspectBorrowedNodeModulesLink(repository) !== join(lender, 'node_modules') || !await compatible()) return false;
+      await prepare();
+      return true;
+    }
+    return await withDependencyRefreshLock(mutation, async () => {
+      if (!await compatible()) return false;
+      const installed = await readiness(repository);
+      if (installed && !installed.required) {
+        await prepare();
+        return true;
+      }
+      return await withProtocolTools(lender);
     });
+  })) return;
+
+  const { withBasisDependencyInstall } = await import('./basis_dependency_install.mjs');
+  const { readWorkspacePackages } = await import('../../../../../packages/cli-common/sourceRuntimeEntries.mjs');
+  return await withDependencyRefreshLock(mutation, async () => {
+    const installed = await readiness(repository);
+    if (installed && !installed.required) return await prepare();
+    const workspaceDirs = [...(await readWorkspacePackages(repository)).values()]
+      .map(workspace => relative(repository, workspace.root)).filter(Boolean);
+    return await withBasisDependencyInstall({ repoDir: repository, workspaceDirs, env, signal },
+      dir => withProtocolTools(dir, { replace: true }));
   });
 }
 

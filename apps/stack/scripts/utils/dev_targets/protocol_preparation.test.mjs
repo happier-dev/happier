@@ -54,7 +54,7 @@ test('protocol preparation leaves a checkout without a generator unchanged', asy
 
 // Only the external installer is replaced: dependency admission, readiness,
 // publication and the target generator all run through their real owners.
-test('cold sibling refuses before allocating a controller install when compatible tools are unavailable', {
+test('different basis lockfiles share only their own install across sibling commands', {
   skip: process.platform === 'win32' ? 'POSIX installer executable fixture' : false,
 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'hstack-protocol-cold-'));
@@ -73,14 +73,16 @@ test('cold sibling refuses before allocating a controller install when compatibl
     import { once } from 'node:events';
     import { stat, writeFile } from 'node:fs/promises';
     import { ready } from 'generator-tool';
-    export async function prepareProtocolExports({ packageRoot, signal }) {
+    export async function prepareProtocolExports({ packageRoot, signal, env }) {
       const { ino } = await stat(new URL('../../node_modules/generator-tool/index.js', 'file://' + packageRoot + '/'));
       await writeFile(packageRoot + '/prepared', JSON.stringify({ ready, ino }));
-      if (signal) await once(signal, 'abort');
+      if (env.FIXTURE_WAIT_FOR_ABORT === '1') await once(signal, 'abort');
     }
   `);
   const bin = join(root, 'bin');
   await mkdir(bin);
+  const installLog = join(root, 'install.log');
+  const storage = join(root, 'stack-state');
   await writeFile(join(bin, 'pnpm'), `#!${process.execPath}
     const fs = require('node:fs');
     if (process.argv.includes('--version')) { console.log('12.14.0'); process.exit(0); }
@@ -89,20 +91,18 @@ test('cold sibling refuses before allocating a controller install when compatibl
     if (fs.existsSync(dep)) process.exit(27); // A warm reader must not reinstall.
     fs.mkdirSync(dep, { recursive: true });
     fs.writeFileSync(dep + '/package.json', JSON.stringify({type:'module',exports:'./index.js'}));
-    fs.writeFileSync(dep + '/index.js', 'export const ready = true;');
+    const lockfile = fs.readFileSync('pnpm-lock.yaml', 'utf8');
+    fs.appendFileSync(${JSON.stringify(installLog)}, JSON.stringify(lockfile) + String.fromCharCode(10));
+    fs.writeFileSync(dep + '/index.js', 'export const ready = ' + JSON.stringify(lockfile) + ';');
   `);
   await chmod(join(bin, 'pnpm'), 0o755);
-  const prepare = () => spawnSync(process.execPath, [entry, '--prepare-protocol-exports', root], {
-    encoding: 'utf8', env: { ...process.env, PATH: bin + delimiter + process.env.PATH,
+  const env = { ...process.env, PATH: bin + delimiter + process.env.PATH,
+    HAPPIER_STACK_STORAGE_DIR: storage, HAPPIER_STACK_HOME_DIR: join(root, 'home'),
       CI: '', HAPPIER_DEV_TARGET_EXECUTION: '', HAPPIER_STACK_SKIP_REFRESH_DEPS: '',
-      HAPPIER_STACK_DISABLE_REFRESH_DEPS: '', npm_execpath: '', npm_lifecycle_event: '' },
+      HAPPIER_STACK_DISABLE_REFRESH_DEPS: '', npm_execpath: '', npm_lifecycle_event: '' };
+  const prepare = repository => spawnSync(process.execPath, [entry, '--prepare-protocol-exports', repository], {
+    encoding: 'utf8', env,
   });
-  const result = prepare();
-  assert.notEqual(result.status, 0, 'the cold sibling installed a new controller dependency tree');
-  assert.match(result.stderr, /HAPPIER_PROTOCOL_GENERATOR_TOOLS_UNAVAILABLE/u);
-  assert.match(result.stderr, /worker/u);
-  await assert.rejects(access(join(root, 'node_modules')), { code: 'ENOENT' });
-
   const lender = await mkdtemp(join(tmpdir(), 'hstack-protocol-lender-'));
   t.after(() => rm(lender, { recursive: true, force: true }));
   await cp(root, lender, { recursive: true });
@@ -124,7 +124,7 @@ test('cold sibling refuses before allocating a controller install when compatibl
   await rm(join(protocol, 'prepared'));
   const cancellation = new AbortController();
   const preparation = assert.rejects(
-    prepareCommandProtocolExports({ ...options, signal: cancellation.signal }), { name: 'AbortError' },
+    prepareCommandProtocolExports({ ...options, env: { ...process.env, FIXTURE_WAIT_FOR_ABORT: '1' }, signal: cancellation.signal }), { name: 'AbortError' },
   );
   try {
     for (let attempt = 0; attempt < 200; attempt++) {
@@ -149,11 +149,22 @@ test('cold sibling refuses before allocating a controller install when compatibl
   await assert.rejects(access(join(protocol, 'node_modules')), { code: 'ENOENT' });
   assert.match(await readFile(join(tool, 'index.js'), 'utf8'), /ready/u);
 
-  await writeFile(join(root, 'pnpm-lock.yaml'), 'lockfileVersion: 9\nsettings: { excludeLinksFromLockfile: true }\n');
-  await assert.rejects(prepareCommandProtocolExports(options), {
-    code: 'HAPPIER_PROTOCOL_GENERATOR_TOOLS_UNAVAILABLE',
-    message: /differ from the sibling's dependency inputs/u,
-  });
+  const sameBasis = await mkdtemp(join(tmpdir(), 'hstack-protocol-same-basis-'));
+  t.after(() => rm(sameBasis, { recursive: true, force: true }));
+  await cp(root, sameBasis, { recursive: true });
+  const basisLock = 'lockfileVersion: 9\nsettings: { excludeLinksFromLockfile: true }\n';
+  for (const checkout of [root, sameBasis]) await writeFile(join(checkout, 'pnpm-lock.yaml'), basisLock);
+  await symlink(join(lender, 'node_modules'), join(sameBasis, 'node_modules'), 'dir');
+  const fresh = prepare(root);
+  assert.equal(fresh.status, 0, fresh.stderr);
+  const prepared = JSON.parse(await readFile(join(protocol, 'prepared'), 'utf8'));
+  assert.equal(prepared.ready, basisLock);
+  const cached = prepare(sameBasis);
+  assert.equal(cached.status, 0, cached.stderr);
+  assert.deepEqual(JSON.parse(await readFile(join(sameBasis, 'packages/protocol/prepared'), 'utf8')), prepared);
+  assert.equal(await readFile(installLog, 'utf8'), JSON.stringify(basisLock) + '\n');
+  assert.equal(await readlink(join(sameBasis, 'node_modules')), join(lender, 'node_modules'));
+  assert.equal(await readFile(join(tool, 'index.js'), 'utf8'), 'export const ready = true;');
   await assert.rejects(access(join(root, 'node_modules')), { code: 'ENOENT' });
 });
 
@@ -311,11 +322,34 @@ test('finite worker validation keeps private links and caches and recovers inter
   assert.deepEqual(await snapshot(lender), before, 'real Vitest must leave the lender byte-unchanged');
   await checkRetired();
 
-  await writeFile(join(packet, 'pnpm-lock.yaml'), '# different dependencies\n');
-  await call(async ({ borrowed }) => {
-    assert.equal(borrowed, false);
-    await checkRetired();
-  });
+  const installLog = join(root, 'worker-installs');
+  const pnpm = join(root, 'pnpm');
+  await writeFile(pnpm, `#!${process.execPath}
+    const fs = require('node:fs');
+    if (process.argv.includes('--version')) { console.log('12.14.0'); process.exit(0); }
+    if (!process.argv.includes('install')) process.exit(8);
+    const lockfile = fs.readFileSync('pnpm-lock.yaml', 'utf8');
+    fs.appendFileSync(${JSON.stringify(installLog)}, lockfile);
+    const tool = 'node_modules/@tools/configured';
+    fs.mkdirSync(tool, { recursive: true });
+    fs.writeFileSync(tool + '/index.cjs', lockfile);
+  `, { mode: 0o755 });
+  env.PATH = root + delimiter + env.PATH;
+  env.HAPPIER_STACK_STORAGE_DIR = join(root, 'stack-state');
+  const basisLock = '# different dependencies\n';
+  await writeFile(join(packet, 'pnpm-lock.yaml'), basisLock);
+  const secondPacket = join(root, 'second-packet');
+  await cp(packet, secondPacket, { recursive: true });
+  for (const repoDir of [packet, secondPacket]) {
+    await withRemoteValidationDependencies({ repoDir, workerRepoDir: lender, env }, async ({ borrowed }) => {
+      assert.equal(borrowed, true);
+      assert.equal(await readFile(join(repoDir, 'node_modules/@tools/configured/index.cjs'), 'utf8'), basisLock);
+      assert.equal(await readFile(join(repoDir, 'node_modules/@happier-dev/example/owner'), 'utf8'), packet);
+    });
+    await assert.rejects(stat(join(repoDir, 'node_modules')), { code: 'ENOENT' });
+  }
+  assert.equal(await readFile(installLog, 'utf8'), basisLock, 'second basis does not run pnpm');
+  await checkRetired();
   await writeFile(join(packet, 'pnpm-lock.yaml'), '# same worker installation\n');
 
   const interruptedTemp = await mkdtemp('/var/tmp/hstack-');

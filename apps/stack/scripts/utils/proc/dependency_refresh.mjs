@@ -63,6 +63,10 @@ export function resolveDependencyRefreshLockPath(installDir, env = process.env) 
   } catch (error) {
     if (!['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) throw error;
   }
+  return checkoutDependencyRefreshLockPath(root, env);
+}
+
+function checkoutDependencyRefreshLockPath(root, env) {
   const monorepoRoot = coerceHappyMonorepoRootFromPath(root);
   if (monorepoRoot && resolve(monorepoRoot) === root) {
     return join(monorepoRoot, '.project', 'tmp', 'dependency-install.lock');
@@ -81,13 +85,21 @@ export function resolveLockedInstallEnv(env = process.env, { lockPath, owner } =
 /** Managed dependency writers admit ordinary readers while staging and
  * waiting for finite checkout builds. The first mutation mark closes admission
  * immediately before changing installed paths (`markDependencyMutation`). */
-export async function withDependencyRefreshLock({ installDir, env = process.env, signal, wait = true, isRequired, admitReaders: admitRequested = false, waitForTemporaryView = false }, action) {
+export async function withDependencyRefreshLock({ installDir, env = process.env, signal, wait = true, isRequired, admitReaders: admitRequested = false, waitForTemporaryView = false, replacesBorrowedView = false, checkoutLock = false }, action) {
   signal?.throwIfAborted();
   const admitReaders = admitRequested || isDependencyGenerationManaged(installDir);
   // A temporary capture owns the same gate until its borrowed mounts are
   // gone. Its successor must check writability inside that gate.
-  if (!waitForTemporaryView) await assertDependencyTreeWritable(installDir, { allowTemporaryView: true });
-  const lockPath = resolveDependencyRefreshLockPath(installDir, env);
+  if (!waitForTemporaryView && !replacesBorrowedView) await assertDependencyTreeWritable(installDir, { allowTemporaryView: true });
+  const checkoutPath = replacesBorrowedView && checkoutDependencyRefreshLockPath(await realpath(installDir), env);
+  const lockPath = checkoutLock ? checkoutPath : resolveDependencyRefreshLockPath(installDir, env);
+  if (checkoutPath && checkoutPath !== lockPath && !dependencyWriters.getStore()?.get(checkoutPath)?.active) {
+    // Readers before a borrowed link moves lock its lender. Readers after it
+    // moves lock this checkout. Drain and exclude both for a finite replacement.
+    const options = { installDir, env, signal, wait, isRequired, waitForTemporaryView, replacesBorrowedView };
+    return await withDependencyRefreshLock({ ...options, checkoutLock: true },
+      () => withDependencyRefreshLock(options, action));
+  }
   const inherited = dependencyWriters.getStore();
   const owner = inherited?.get(lockPath);
   if (owner?.active) return await action(owner.context);
@@ -123,13 +135,14 @@ export async function withDependencyRefreshLock({ installDir, env = process.env,
   });
   return await withJsonOwnerFileLock(async context => {
     const recoveredView = await retireInterruptedDependencyView(installDir);
-    if (waitForTemporaryView || recoveredView) await assertDependencyTreeWritable(installDir);
+    // Replacing a finite view holds existing entries aside; it never writes through a lender.
+    if (!replacesBorrowedView && (waitForTemporaryView || recoveredView)) await assertDependencyTreeWritable(installDir);
     // A need judged while queueing can disappear without a publication (the
     // previous holder's work, or an input edit reverted meanwhile). Judge it
     // once more at this writer's turn, before draining every consumer for
     // nothing (2026-11-16: ~20 writers drained readers and mutated nothing).
     if (isRequired && !judgedThisTurn && !await isRequired()) return undefined;
-    if (admitReaders) admitDependencyReaders(lockPath, context.owner);
+    if (admitReaders && !replacesBorrowedView) admitDependencyReaders(lockPath, context.owner);
     else await waitForDependencyReaders({ lockPath, env, signal, wait });
     const generationPath = `${lockPath}.generation`;
     const initialGeneration = await readJsonIfExists(generationPath);
@@ -486,6 +499,15 @@ async function inspectSelfReferentialNodeModulesLink(installDir) {
   }
 }
 
+/** Identity of the requested install, independent of any currently mounted tree. */
+export async function inspectDependencyInputs({ installDir, componentDir = installDir, runtimeIdentity }) {
+  const inputPaths = await collectDependencyInputPaths({ installDir, componentDir });
+  const inputSnapshot = await readInputSnapshot({ inputPaths, installDir, componentDir });
+  const dependencyIdentity = await resolveDependencyIdentity({ installDir, runtimeIdentity });
+  const installIdentity = dependencyInputsIdentity(dependencyIdentity, inputSnapshot);
+  return { inputPaths, inputSnapshot, dependencyIdentity, installIdentity };
+}
+
 export async function inspectDependencyRefresh({ installDir, componentDir = installDir, runtimeIdentity, env = process.env }) {
   const borrowedNodeModulesTarget = await inspectBorrowedNodeModulesLink(installDir);
   // Workspace builds mount an already admitted installation and carry its
@@ -493,10 +515,9 @@ export async function inspectDependencyRefresh({ installDir, componentDir = inst
   // to install into that generation. Only the lender owns its readiness.
   const captureSource = borrowedNodeModulesTarget !== null
     ? String(env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR ?? '').trim() : '';
-  const inputPaths = await collectDependencyInputPaths({ installDir, componentDir });
-  const inputSnapshot = await readInputSnapshot({ inputPaths, installDir, componentDir });
-  const dependencyIdentity = await resolveDependencyIdentity({ installDir, runtimeIdentity });
-  const installIdentity = dependencyInputsIdentity(dependencyIdentity, inputSnapshot);
+  const { inputPaths, inputSnapshot, dependencyIdentity, installIdentity } = await inspectDependencyInputs({
+    installDir, componentDir, runtimeIdentity,
+  });
   const markerPath = resolveDependencyRefreshMarkerPath(captureSource || installDir);
   const marker = await readJsonIfExists(markerPath);
   // A borrower must observe the publisher's unfinished mutation, rather than
