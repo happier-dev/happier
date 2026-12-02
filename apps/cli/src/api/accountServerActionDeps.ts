@@ -608,13 +608,14 @@ export function createAccountServerActionDeps(input: Readonly<{
         }
       };
   const coachSuppressions = (context: ActionExecutorContext,
-    effectActionId = context.externalActionExecutionAuthorization?.binding.actionId ?? USAGE_COACH_DISMISS_ACTION_ID): UsageCoachSuppressionPort => {
+    effectActionId = context.externalActionExecutionAuthorization?.binding.actionId ?? USAGE_COACH_DISMISS_ACTION_ID,
+    readStorage?: Awaited<ReturnType<typeof resolveCliAccountStorageContext>>): UsageCoachSuppressionPort => {
     const open = async () => {
       const { createUsageCoachSuppressionPort, USAGE_COACH_SUPPRESSIONS_KV_KEY } =
         await import('@happier-dev/protocol/usage/coach/coachActions');
       return createUsageCoachSuppressionPort({
         transport: createCliAccountKvJsonTransport({ credentials, key: USAGE_COACH_SUPPRESSIONS_KV_KEY, serverBaseUrl: serverHttpBaseUrl,
-          signal: context.signal, resolveAuthorizationHeaders: request => {
+          signal: context.signal, readStorage, resolveAuthorizationHeaders: request => {
             const authorization = resolveRequestHeaders({ context, effectActionId, ...request });
             return requireExternalActionHeaders(authorization);
           } }),
@@ -752,8 +753,11 @@ export function createAccountServerActionDeps(input: Readonly<{
           };
           const settleRead = <T>(read: Promise<T>) => read.then(value => ({ ok: true as const, value }),
             error => ({ ok: false as const, error }));
-          const profileRequest = bindHomeDomainActionHttpRequestV1('account.profile.get', {});
-          const profileRead = settleRead(read(profileRequest.path).then(AccountProfileResponseSchema.parse));
+          const userQueries = request.queries.filter(query => !appEnvironments(query));
+          const poolQueries = userQueries.filter(query => query.includeQuota !== false);
+          const profileRead = poolQueries.length > 0
+            ? settleRead(read(bindHomeDomainActionHttpRequestV1('account.profile.get', {}).path).then(AccountProfileResponseSchema.parse))
+            : undefined;
           const storageRead = settleRead((async () => {
             context.signal?.throwIfAborted();
             const authorization = resolveRequestHeaders({ context, effectActionId: USAGE_QUERY_ACTION_ID_V1, method: 'GET', path: '/v1/account/encryption/currentness' });
@@ -771,6 +775,13 @@ export function createAccountServerActionDeps(input: Readonly<{
             context.signal?.throwIfAborted();
             return { storage, settings, parsedSettings: accountSettingsParse(settings.raw) };
           }));
+          const compactSupport = accountingReads.length > 1 ? settleRead((async () => {
+            const features = await input.resolveServerFeaturesSnapshot?.()
+              ?? await (await import('@/features/serverFeaturesClient')).fetchServerFeaturesSnapshot({ serverUrl: serverHttpBaseUrl, signal: context.signal });
+            if (features.status !== 'ready') return false;
+            const { readServerEnabledBit } = await import('@happier-dev/protocol/features/serverEnabledBit');
+            return readServerEnabledBit(features.features, 'usage.compactBatch') === true;
+          })()) : undefined;
           const snapshotsRead = (async () => {
             // A selected Project asks for every key its usage may carry (owner 11-08), from one census read. Without the
             // census (an external read principal, or the read failing) the Project's anchor alone.
@@ -790,11 +801,9 @@ export function createAccountServerActionDeps(input: Readonly<{
             return await readUsageAccountingSnapshots({ reads: accountingReads, nowMs: accountingNowMs, projectScopeKeys,
               authenticationFailure: homeAuthenticationRefused(),
               readCompactSupport: async () => {
-                const features = await input.resolveServerFeaturesSnapshot?.()
-                  ?? await (await import('@/features/serverFeaturesClient')).fetchServerFeaturesSnapshot({ serverUrl: serverHttpBaseUrl, signal: context.signal });
-                if (features.status !== 'ready') return false;
-                const { readServerEnabledBit } = await import('@happier-dev/protocol/features/serverEnabledBit');
-                return readServerEnabledBit(features.features, 'usage.compactBatch') === true;
+                const support = await compactSupport;
+                if (support?.ok === false) throw support.error;
+                return support?.value === true;
               },
               post: async (path, body, accept) => {
                 const authorization = resolveRequestHeaders({ context, effectActionId: USAGE_QUERY_ACTION_ID_V1, method: 'POST', path, body });
@@ -807,12 +816,11 @@ export function createAccountServerActionDeps(input: Readonly<{
               },
             });
           })();
-          const userQueries = request.queries.filter(query => !appEnvironments(query));
-          const poolQueries = userQueries.filter(query => query.includeQuota !== false);
           const coachQueryKeys = new Set(request.queries
             .filter(query => query.includeAccounting && query.includeSessionEvidence && query.includeCoach !== false)
             .map(getUsageQueryKey));
           const connectedAccountInputs = settleRead(settingsRead.then(async settings => {
+            if (!profileRead) return null;
             if (!settings.ok) throw settings.error;
             const profile = await profileRead;
             if (!profile.ok) throw profile.error;
@@ -820,6 +828,7 @@ export function createAccountServerActionDeps(input: Readonly<{
           }));
           const poolsRead = settleRead(connectedAccountInputs.then(async (result): Promise<UsagePoolSourceSnapshot[]> => {
             if (!result.ok) throw result.error;
+            if (!result.value) return [];
             const groups = result.value.profile.connectedAccountGroupsV4.map(group => ({
               group: group.ref, groupKey: createCanonicalJsonSigningInput(group.ref),
               memberAccountIds: group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map(member => member.connectedAccountId),
@@ -912,6 +921,7 @@ export function createAccountServerActionDeps(input: Readonly<{
           // Cold plugin discovery has no abort signal, so start quota after the Accounting refusal check.
           const quotaRead = settleRead(connectedAccountInputs.then(async result => {
             if (!result.ok) throw result.error;
+            if (!result.value) return undefined;
             const { storage, settings, parsedSettings, profile } = result.value;
             const { readCliUsageQuota } = await import('@/usage/readCliUsageQuota');
             // A signed child spends its own Home effect authorization. An
@@ -926,7 +936,8 @@ export function createAccountServerActionDeps(input: Readonly<{
           }));
           // Reading legacy Coach suppressions can reseal Account KV, so start it only after Accounting admits the query.
           const suppressionsRead = coachQueryKeys.size > 0
-            ? settingsRead.then(result => result.ok ? settleRead(coachSuppressions(context, USAGE_QUERY_ACTION_ID_V1).read()) : undefined)
+            ? settingsRead.then(result => result.ok
+              ? settleRead(coachSuppressions(context, USAGE_QUERY_ACTION_ID_V1, result.value.storage).read()) : undefined)
             : undefined;
           const storageResult = await storageRead;
           const accountStorage = storageResult.ok ? storageResult.value : null;
@@ -962,7 +973,8 @@ export function createAccountServerActionDeps(input: Readonly<{
           const accountSettings = settingsResult.ok ? settingsResult.value.parsedSettings : undefined;
           const preferences = accountSettings?.usageCoachPreferencesV1;
           const pricingOverrides = accountSettings?.usageModelPriceOverridesV1;
-          const accountId = connectedAccounts.ok ? connectedAccounts.value.profile.id : context.runtimeAccountId;
+          const accountId = (connectedAccounts.ok ? connectedAccounts.value?.profile.id : undefined)
+            ?? readAccountIdFromToken(credentials.token) ?? context.runtimeAccountId;
           context.signal?.throwIfAborted();
           let suppressionState: UsageCoachSuppressionStateV1 | undefined;
           let coachFailure: UsageQuerySourceState | undefined;

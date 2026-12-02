@@ -522,8 +522,8 @@ describe('CLI and MCP personal usage Account transport', () => {
         { source: 'work', status: 'not_loaded' }, { source: 'how_you_work', status: 'not_loaded' },
       ]);
       expect(slice.sources.filter(row => /^(quota|selection)(:|$)/.test(row.source))).toEqual([]);
-      // The Account profile supplies a pool and quota source. Only the App accounting path may run.
-      expect(requests).toContain('/v1/account/profile');
+      // App accounting has no connected quota or pool operand.
+      expect(requests).not.toContain('/v1/account/profile');
       expect(requests.filter(path => path === USAGE_SESSION_EVIDENCE_PATH || path.startsWith('/v2/usage/')
         || path.includes('/provider-account-usage/'))).toEqual([]);
       expect(socketBoundary).not.toHaveBeenCalled();
@@ -1657,9 +1657,8 @@ describe('CLI and MCP personal usage Account transport', () => {
       .find(result => result.key === slice.key)?.quota).toMatchObject([{ history: { entries: [{ id: 'history' }], nextCursor: null } }]);
     expect(rangeHistoryReads).toBe(beforeHead + 2);
     expect.soft(quotaAccountReads.settings - beforeMixed.settings).toBe(1);
-    // Usage admits storage once, metadata confirms currentness once before
-    // disclosing its price, and the separate Coach KV owner admits its own read.
-    expect.soft(quotaAccountReads.currentness - beforeMixed.currentness).toBe(3);
+    // Settings and Coach share the query's admission. Price disclosure checks currentness.
+    expect.soft(quotaAccountReads.currentness - beforeMixed.currentness).toBe(2);
     expect.soft(quotaAccountReads.presentation - beforeMixed.presentation).toBe(1);
     expect.soft(quotaAccountReads.acknowledgements - beforeMixed.acknowledgements).toBe(1);
     // Named All has an open accounting start; quota history still spans all

@@ -18,6 +18,8 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 export type AccountKvAuthorizationRequest = Readonly<{ method: 'GET' | 'POST'; path: string; body?: unknown }>;
 export type CliAccountKvJsonTransportParams = Readonly<{
   credentials: StoredCredentials; key: string; serverBaseUrl?: string; signal?: AbortSignal; shouldContinue?: () => boolean;
+  /** Storage already admitted with this Account's bearer for the same invocation's read. */
+  readStorage?: Awaited<ReturnType<typeof resolveCliAccountStorageContext>>;
   resolveAuthorizationHeaders: (request: AccountKvAuthorizationRequest) =>
     Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
 }>;
@@ -157,7 +159,9 @@ export function createCliAccountKvJsonCollectionTransport(params: Omit<CliAccoun
   return {
     openRow: async row => { check(); return openRow(row, await (rowAdmission ??= context('identity'))); },
     read: async key => {
-      check(); const admitted = await context('identity'); const path = `/v1/kv/${encodeURIComponent(key)}`;
+      check();
+      const admitted = params.readStorage ?? await context('identity');
+      const path = `/v1/kv/${encodeURIComponent(key)}`;
       const authorizationHeaders = await headers({ method: 'GET', path });
       const response = await axios.get(`${base}${path}`, { headers: authorizationHeaders, validateStatus: () => true,
         ...(params.signal ? { signal: params.signal } : {}) }).catch((error: unknown) => {
