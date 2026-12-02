@@ -119,7 +119,22 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("q
     async function observeTransactions<T>(observe: (tx: Tx) => void, run: () => T, isolationLevel?: "ReadCommitted"): Promise<Awaited<T>> {
         const original = db.$transaction.bind(db);
         db.$transaction = (async <R>(callback: (tx: Tx) => Promise<R>, options?: { isolationLevel?: "Serializable" | "RepeatableRead" | "ReadCommitted"; timeout?: number; maxWait?: number }) =>
-            original(async tx => { observe(tx); return await callback(tx); }, { ...options, ...(isolationLevel ? { isolationLevel } : {}) })) as typeof db.$transaction;
+            original(async tx => {
+                const overrides: Record<PropertyKey, unknown> = {};
+                const proxied = new Proxy(tx, {
+                    get(target, prop, receiver) {
+                        if (Object.prototype.hasOwnProperty.call(overrides, prop)) return overrides[prop];
+                        const value = Reflect.get(target, prop, receiver);
+                        return typeof value === "function" ? value.bind(target) : value;
+                    },
+                    set(_target, prop, value) {
+                        overrides[prop] = value;
+                        return true;
+                    },
+                });
+                observe(proxied);
+                return await callback(proxied);
+            }, { ...options, ...(isolationLevel ? { isolationLevel } : {}) })) as typeof db.$transaction;
         try { return await run(); }
         finally { db.$transaction = original; }
     }
@@ -487,10 +502,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("q
                         return rows;
                     }) as unknown as typeof tx.connectedServiceUsageSource.findMany;
                 } else if (kind === "record_delete") {
-                    const find = tx.providerAccountUsageRecord.findUnique.bind(tx.providerAccountUsageRecord);
-                    tx.providerAccountUsageRecord.findUnique = (async (args: Parameters<typeof find>[0]) => {
-                        const row = await find(args);
-                        if (!observed && row && "snapshot" in row) {
+                    const queryRaw = tx.$queryRaw.bind(tx);
+                    tx.$queryRaw = (async (...args: Parameters<typeof queryRaw>) => {
+                        const rows = await queryRaw(...args);
+                        if (!observed && Array.isArray(rows) && rows.length > 0) {
                             observed = true;
                             interleavings++;
                             await commitOrBlock(tx, () => db.providerAccountUsageRecord.update({

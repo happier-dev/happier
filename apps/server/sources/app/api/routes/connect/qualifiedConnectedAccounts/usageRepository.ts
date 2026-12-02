@@ -21,17 +21,21 @@ import { isConnectedServiceUsageProviderCompatible } from "@happier-dev/agents";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { prismaRuntime } from "@/storage/prisma";
 import {
+    buildProviderAccountUsageRecordRawSelectColumns,
     deleteProviderAccountUsageRecord,
     deleteProviderAccountUsageRecordsForAccount,
-    readProviderAccountUsageRecord,
+    parseRawProviderAccountUsageRecordRow,
     readProviderAccountUsageHistoryWitness,
     readProviderAccountUsageHistoryPageRows,
     readProviderAccountUsageHistoryWitnessRow,
     parseProviderAccountUsageHistoryEntry,
     projectSealedProviderAccountUsageContentV4,
     requestProviderAccountUsageRefresh,
+    usageJsonTextSql,
 } from "../providerAccountUsage/recordStorage";
+import { usageSqlName as sqlName } from "../providerAccountUsage/storageSql";
 import {
     writeProviderAccountUsageRecordWithPolicy,
     type ProviderAccountUsageWritePolicyParams,
@@ -1308,7 +1312,7 @@ export async function readQualifiedProviderAccountUsageRecord(
     params: Readonly<{ accountId: string; recordId: string }>,
 ): Promise<QualifiedProviderAccountUsageAdmission> {
     return await inReadSnapshot(async (tx) =>
-        await admitQualifiedProviderAccountUsageRecordInTx(tx, params));
+        await admitQualifiedProviderAccountUsageRecordInTx(tx, params), { singleStatementRead: true });
 }
 
 export async function readQualifiedProviderAccountUsageHistory(params: Readonly<{ accountId: string }> & ReturnType<typeof import('@happier-dev/protocol/connect/providerAccountUsageHistory').QualifiedProviderAccountUsageHistoryRequestV4Schema.parse>): Promise<
@@ -1372,7 +1376,10 @@ export async function readQualifiedProviderAccountUsageDaySummaries(params: Read
         const admitted = await admitQualifiedProviderAccountUsageRecordInTx(tx, params);
         if (admitted.status !== 'resolved') return admitted;
         try {
-            const result = await readProviderAccountUsageDaySummaries(params, tx);
+            const indexedPendingDays = Array.isArray(admitted.record.metadata?.daySummaryPendingDays)
+                ? admitted.record.metadata.daySummaryPendingDays
+                : null;
+            const result = await readProviderAccountUsageDaySummaries({ ...params, indexedPendingDays }, tx);
             const summaries = [...result.summaries, ...result.missingDays.flatMap(day => day.precedingSummary ? [day.precedingSummary] : [])];
             if (summaries.some(day => !daySummaryMatchesRecord(day.payload, admitted.record, day.dayStartAtMs))) return { status: 'storage_mode_mismatch' as const };
             return { status: 'resolved' as const, ...result };
@@ -1881,7 +1888,7 @@ export async function requestQualifiedConnectedAccountQuotaRefresh(
         if ("status" in source) return source.status;
         const admitted = await admitQualifiedProviderAccountUsageRecordInTx(tx, {
             accountId: params.accountId,
-            recordId: source.recordId,
+            ...source,
         });
         if (admitted.status !== "resolved") return admitted.status;
         return await requestProviderAccountUsageRefreshAndNotify(tx, {
@@ -1907,7 +1914,7 @@ export async function requestLegacyConnectedServiceQuotaCompatibilityRefresh(
         if (!source || "status" in source) return "not_found";
         const admitted = await admitQualifiedProviderAccountUsageRecordInTx(tx, {
             accountId: params.accountId,
-            recordId: source.recordId,
+            ...source,
         });
         if (admitted.status !== "resolved") return admitted.status;
         return await requestProviderAccountUsageRefreshAndNotify(tx, {
@@ -1925,31 +1932,254 @@ type QualifiedProviderAccountUsageAdmission =
     | Readonly<{ status: "not_found" }>
     | Readonly<{ status: "storage_mode_mismatch" }>;
 
+type RawAdmittedUsageRow = Readonly<{
+    accountPublicKey: string | null;
+    accountEncryptionMode: string;
+    accountContentPublicKey: Uint8Array | null;
+    accountContentPublicKeySig: Uint8Array | null;
+    rec_accountId: string | null;
+    rec_recordId: string | null;
+    rec_payloadMode: string | null;
+    rec_status: string | null;
+    rec_staleAfterMs: number | bigint | null;
+    rec_recordKeyJson: unknown;
+    rec_snapshot: unknown;
+    rec_sealedPayload: unknown;
+    rec_fetchedAt: number | bigint | null;
+    rec_refreshRequestedAt: number | bigint | null;
+    rec_metadata: unknown;
+    rec_providerId: string | null;
+    rec_accountSubjectId: string | null;
+    rec_subjectKind: string | null;
+    rec_quotaScope: string | null;
+    rec_quotaScopeId: string | null;
+    sourceId: string | null;
+    sourceAccountId: string | null;
+    sourceServicePluginId: string | null;
+    sourceServiceLocalId: string | null;
+    sourceQualifiedServiceDigest: string | null;
+    sourceConnectedAccountId: string | null;
+    sourceQualifiedIdentityDigest: string | null;
+    sourceCredentialId: string | null;
+    sourceBindingKind: string | null;
+    sourceGroupId: string | null;
+    sourceGroupGeneration: number | bigint | null;
+    credId: string | null;
+    credAccountId: string | null;
+    credServicePluginId: string | null;
+    credServiceLocalId: string | null;
+    credQualifiedServiceDigest: string | null;
+    credConnectedAccountId: string | null;
+    credQualifiedIdentityDigest: string | null;
+    credMetadata: unknown;
+}>;
+
 async function admitQualifiedProviderAccountUsageRecordInTx(
     tx: QualifiedUsageStorage,
     params: Readonly<{ accountId: string; recordId: string; source?: QualifiedConnectedServiceUsageSourceV4 }>,
     options?: Readonly<{ includePageProjection: boolean }>,
 ): Promise<QualifiedProviderAccountUsageAdmission> {
-    const account = await tx.account.findUnique({
-        where: { id: params.accountId },
-        select: {
-            publicKey: true,
-            encryptionMode: true,
-            contentPublicKey: true,
-            contentPublicKeySig: true,
-        },
-    });
-    const currentness = account
-        ? deriveAccountEncryptionCurrentnessFromRow(account)
+    const recordCols = buildProviderAccountUsageRecordRawSelectColumns(
+        'r',
+        options ?? { includePageProjection: false },
+        'rec_',
+    );
+    const rows = params.source
+        ? await tx.$queryRaw<RawAdmittedUsageRow[]>(prismaRuntime.sql`SELECT
+            a.${sqlName('publicKey')} AS ${sqlName('accountPublicKey')},
+            a.${sqlName('encryptionMode')} AS ${sqlName('accountEncryptionMode')},
+            a.${sqlName('contentPublicKey')} AS ${sqlName('accountContentPublicKey')},
+            a.${sqlName('contentPublicKeySig')} AS ${sqlName('accountContentPublicKeySig')},
+            ${recordCols},
+            r.${sqlName('providerId')} AS ${sqlName('rec_providerId')},
+            r.${sqlName('accountSubjectId')} AS ${sqlName('rec_accountSubjectId')},
+            r.${sqlName('subjectKind')} AS ${sqlName('rec_subjectKind')},
+            r.${sqlName('quotaScope')} AS ${sqlName('rec_quotaScope')},
+            r.${sqlName('quotaScopeId')} AS ${sqlName('rec_quotaScopeId')},
+            NULL AS ${sqlName('sourceId')},
+            NULL AS ${sqlName('sourceAccountId')},
+            NULL AS ${sqlName('sourceServicePluginId')},
+            NULL AS ${sqlName('sourceServiceLocalId')},
+            NULL AS ${sqlName('sourceQualifiedServiceDigest')},
+            NULL AS ${sqlName('sourceConnectedAccountId')},
+            NULL AS ${sqlName('sourceQualifiedIdentityDigest')},
+            NULL AS ${sqlName('sourceCredentialId')},
+            NULL AS ${sqlName('sourceBindingKind')},
+            NULL AS ${sqlName('sourceGroupId')},
+            NULL AS ${sqlName('sourceGroupGeneration')},
+            NULL AS ${sqlName('credId')},
+            NULL AS ${sqlName('credAccountId')},
+            NULL AS ${sqlName('credServicePluginId')},
+            NULL AS ${sqlName('credServiceLocalId')},
+            NULL AS ${sqlName('credQualifiedServiceDigest')},
+            NULL AS ${sqlName('credConnectedAccountId')},
+            NULL AS ${sqlName('credQualifiedIdentityDigest')},
+            NULL AS ${sqlName('credMetadata')}
+            FROM ${sqlName('Account')} a
+            LEFT JOIN ${sqlName('ProviderAccountUsageRecord')} r
+                ON r.${sqlName('accountId')} = a.${sqlName('id')}
+                AND r.${sqlName('recordId')} = ${params.recordId}
+            WHERE a.${sqlName('id')} = ${params.accountId}`)
+        : await tx.$queryRaw<RawAdmittedUsageRow[]>(prismaRuntime.sql`SELECT
+            a.${sqlName('publicKey')} AS ${sqlName('accountPublicKey')},
+            a.${sqlName('encryptionMode')} AS ${sqlName('accountEncryptionMode')},
+            a.${sqlName('contentPublicKey')} AS ${sqlName('accountContentPublicKey')},
+            a.${sqlName('contentPublicKeySig')} AS ${sqlName('accountContentPublicKeySig')},
+            ${recordCols},
+            r.${sqlName('providerId')} AS ${sqlName('rec_providerId')},
+            r.${sqlName('accountSubjectId')} AS ${sqlName('rec_accountSubjectId')},
+            r.${sqlName('subjectKind')} AS ${sqlName('rec_subjectKind')},
+            r.${sqlName('quotaScope')} AS ${sqlName('rec_quotaScope')},
+            r.${sqlName('quotaScopeId')} AS ${sqlName('rec_quotaScopeId')},
+            s.${sqlName('id')} AS ${sqlName('sourceId')},
+            s.${sqlName('accountId')} AS ${sqlName('sourceAccountId')},
+            s.${sqlName('service_plugin_id')} AS ${sqlName('sourceServicePluginId')},
+            s.${sqlName('service_local_id')} AS ${sqlName('sourceServiceLocalId')},
+            s.${sqlName('qualified_service_digest')} AS ${sqlName('sourceQualifiedServiceDigest')},
+            s.${sqlName('connected_account_id')} AS ${sqlName('sourceConnectedAccountId')},
+            s.${sqlName('qualified_identity_digest')} AS ${sqlName('sourceQualifiedIdentityDigest')},
+            s.${sqlName('credential_id')} AS ${sqlName('sourceCredentialId')},
+            s.${sqlName('bindingKind')} AS ${sqlName('sourceBindingKind')},
+            s.${sqlName('groupId')} AS ${sqlName('sourceGroupId')},
+            s.${sqlName('groupGeneration')} AS ${sqlName('sourceGroupGeneration')},
+            c.${sqlName('id')} AS ${sqlName('credId')},
+            c.${sqlName('accountId')} AS ${sqlName('credAccountId')},
+            c.${sqlName('service_plugin_id')} AS ${sqlName('credServicePluginId')},
+            c.${sqlName('service_local_id')} AS ${sqlName('credServiceLocalId')},
+            c.${sqlName('qualified_service_digest')} AS ${sqlName('credQualifiedServiceDigest')},
+            c.${sqlName('connected_account_id')} AS ${sqlName('credConnectedAccountId')},
+            c.${sqlName('qualified_identity_digest')} AS ${sqlName('credQualifiedIdentityDigest')},
+            ${usageJsonTextSql(prismaRuntime.sql`c.${sqlName('metadata')}`)} AS ${sqlName('credMetadata')}
+            FROM ${sqlName('Account')} a
+            LEFT JOIN ${sqlName('ProviderAccountUsageRecord')} r
+                ON r.${sqlName('accountId')} = a.${sqlName('id')}
+                AND r.${sqlName('recordId')} = ${params.recordId}
+            LEFT JOIN ${sqlName('ConnectedServiceUsageSource')} s
+                ON s.${sqlName('accountId')} = a.${sqlName('id')}
+                AND s.${sqlName('providerAccountUsageRecordId')} = ${params.recordId}
+                AND s.${sqlName('bindingKind')} IN ('account', 'profile', 'group_member')
+            LEFT JOIN ${sqlName('ServiceAccountToken')} c
+                ON c.${sqlName('id')} = s.${sqlName('credential_id')}
+                AND c.${sqlName('accountId')} = s.${sqlName('accountId')}
+                AND c.${sqlName('qualified_service_digest')} = s.${sqlName('qualified_service_digest')}
+                AND c.${sqlName('qualified_identity_digest')} = s.${sqlName('qualified_identity_digest')}
+            WHERE a.${sqlName('id')} = ${params.accountId}
+            ORDER BY
+                s.${sqlName('qualified_service_digest')} ASC,
+                s.${sqlName('qualified_identity_digest')} ASC,
+                s.${sqlName('sourceKey')} ASC`);
+
+    // 1. Account mode first, as the encryption-mode authority.
+    const first = rows[0];
+    const currentness = first
+        ? deriveAccountEncryptionCurrentnessFromRow({
+            publicKey: first.accountPublicKey,
+            encryptionMode: first.accountEncryptionMode,
+            contentPublicKey: first.accountContentPublicKey,
+            contentPublicKeySig: first.accountContentPublicKeySig,
+        })
         : null;
     if (currentness?.status !== "ready") {
         return { status: "storage_mode_mismatch" };
     }
-    // Addressed snapshot reads already admitted this source in the same snapshot.
-    const sources = params.source ? [params.source] : await listQualifiedUsageSourcesForRecordInStorage(tx, params);
+
+    // 2. Source second (addressed snapshot reads already admitted this source).
+    const sources: QualifiedConnectedServiceUsageSourceV4[] = params.source
+        ? [params.source]
+        : rows.flatMap((row) => {
+            if (
+                row.sourceId === null
+                || row.sourceAccountId === null
+                || row.sourceServicePluginId === null
+                || row.sourceServiceLocalId === null
+                || row.sourceQualifiedServiceDigest === null
+                || row.sourceConnectedAccountId === null
+                || row.sourceQualifiedIdentityDigest === null
+                || row.sourceCredentialId === null
+                || row.sourceBindingKind === null
+                || row.credId === null
+                || row.credAccountId === null
+                || row.credServicePluginId === null
+                || row.credServiceLocalId === null
+                || row.credQualifiedServiceDigest === null
+                || row.credConnectedAccountId === null
+                || row.credQualifiedIdentityDigest === null
+                || row.rec_providerId === null
+                || row.rec_accountSubjectId === null
+                || row.rec_subjectKind === null
+                || row.rec_quotaScope === null
+            ) {
+                return [];
+            }
+            const source = mapQualifiedSourceRow({
+                accountId: row.sourceAccountId,
+                servicePluginId: row.sourceServicePluginId,
+                serviceLocalId: row.sourceServiceLocalId,
+                qualifiedServiceDigest: row.sourceQualifiedServiceDigest,
+                connectedAccountId: row.sourceConnectedAccountId,
+                qualifiedIdentityDigest: row.sourceQualifiedIdentityDigest,
+                credentialId: row.sourceCredentialId,
+                bindingKind: row.sourceBindingKind,
+                groupId: row.sourceGroupId,
+                groupGeneration: row.sourceGroupGeneration === null ? null : Number(row.sourceGroupGeneration),
+                credential: {
+                    id: row.credId,
+                    accountId: row.credAccountId,
+                    servicePluginId: row.credServicePluginId,
+                    serviceLocalId: row.credServiceLocalId,
+                    qualifiedServiceDigest: row.credQualifiedServiceDigest,
+                    connectedAccountId: row.credConnectedAccountId,
+                    qualifiedIdentityDigest: row.credQualifiedIdentityDigest,
+                },
+            });
+            const credMetadata = typeof row.credMetadata === "string"
+                ? JSON.parse(row.credMetadata)
+                : row.credMetadata;
+            const metadata = resolveQualifiedConnectedAccountStoredMetadata({
+                rowId: row.credId,
+                metadata: credMetadata,
+            });
+            try {
+                assertQualifiedUsageOwnership({
+                    ref: source.ref,
+                    providerAccountId: metadata.presentation.providerIdentity?.accountId ?? null,
+                    providerOrganizationId: metadata.presentation.providerIdentity?.organizationId ?? null,
+                    recordProviderId: row.rec_providerId,
+                    recordAccountSubjectId: row.rec_accountSubjectId,
+                    recordSubjectKind: row.rec_subjectKind,
+                    recordQuotaScope: row.rec_quotaScope,
+                    recordQuotaScopeId: row.rec_quotaScopeId,
+                });
+            } catch (error) {
+                if (error instanceof ConnectedServiceUsageSourceOwnershipError) return [];
+                throw error;
+            }
+            return [source];
+        });
     if (sources.length === 0) return { status: "not_found" };
-    const record = await readProviderAccountUsageRecord(params, tx, options);
-    if (!record) return { status: "not_found" };
+
+    // 3. Record third (existence, then payloadMode vs Account encryptionMode).
+    if (
+        first.rec_accountId === null
+        || first.rec_recordId === null
+        || first.rec_payloadMode === null
+        || first.rec_status === null
+    ) {
+        return { status: "not_found" };
+    }
+    const record = parseRawProviderAccountUsageRecordRow({
+        accountId: first.rec_accountId,
+        recordId: first.rec_recordId,
+        recordKeyJson: first.rec_recordKeyJson,
+        payloadMode: first.rec_payloadMode,
+        status: first.rec_status,
+        snapshot: first.rec_snapshot,
+        sealedPayload: first.rec_sealedPayload,
+        fetchedAt: first.rec_fetchedAt,
+        staleAfterMs: first.rec_staleAfterMs,
+        refreshRequestedAt: first.rec_refreshRequestedAt,
+        metadata: first.rec_metadata,
+    });
     const expectedPayloadMode =
         currentness.currentness.encryptionMode === "plain"
             ? "plain_json_v1"

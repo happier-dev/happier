@@ -5,7 +5,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributio
 import { PROVIDER_BROKER_TEAM_POLICY_REFUSAL_PHASE, ProviderBrokerTeamPolicyRefusalV1Schema, PROVIDER_BROKER_ROUTE_AUDIENCE_V1, ProviderBrokerOpenRequestV1Schema, ProviderBrokerRequestAdmissionV1Schema, SignedProviderBrokerModelRouteGrantV1Schema, type ProviderBrokerAdmissionFailureCodeV1, type ProviderBrokerOpenRequestV1, type ProviderBrokerOpenResponseV1, type ProviderBrokerRequestAdmissionV1, type ProviderBrokerRequestPolicyProjectionV1, type SignedProviderBrokerModelRouteGrantV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
 import { IrohEndpointDescriptorV1Schema } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
-import { type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { readMachineIrohEndpointAuthorityV1, type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { TeamCredentialRequestPolicyV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
@@ -20,7 +20,7 @@ import { hasCurrentSessionScopedMachineAccessInTx } from '@/app/api/socket/sessi
 import { readActiveBrokerJobRowsInTx } from './activeBrokerJobRead';
 import { reportBrokerAdmissionFailure } from '@/app/providers/brokerRefusalDiagnostic';
 import { classifyMachineDaemonPresence, type MachineDaemonPresenceInventory } from '@/app/machines/machineDaemonPresence';
-import { readAvailableMachineIrohEndpointAuthority } from '@/app/machines/machineStateGuards';
+import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
@@ -558,19 +558,7 @@ async function authorizeTeamCredentialProviderBrokerOpenDurableInTx(
         return closedFailure('resource_forbidden', 'binding_broker_entitlement_missing');
     }
 
-    const resource = await tx.teamCredentialResource.findUnique({
-        where: { id: request.resourceId },
-        select: {
-            teamId: true,
-            custodianAccountId: true,
-            brokerMachineId: true,
-            brokerPoolId: true,
-            revision: true,
-            sourceBindingJson: true,
-            requestPolicyJson: true,
-        },
-    });
-    if (!resource) return closedFailure('resource_forbidden', 'resource_lookup_missing');
+    const resource = admitted.resource;
     if (resource.custodianAccountId !== resourceIdentity?.custodianAccountId) {
         throw new TransactionReplayRequiredError('transaction-account-audience-changed');
     }
@@ -582,11 +570,11 @@ async function authorizeTeamCredentialProviderBrokerOpenDurableInTx(
     // presence/projection work or strict route signing; co-hosted daemons with
     // distinct Account/Machine/endpoint identities still use the normal path.
     if (resource.custodianAccountId === input.actorAccountId) return failure('resource_unavailable');
-    const source = readTeamCredentialSourceBinding(resource.sourceBindingJson);
     const policy = readBrokerRequestPolicy(resource.requestPolicyJson);
-    if (!source.success || !policy) return failure('resource_unavailable');
-    if (borrowed && (source.data.kind !== 'connected_account'
-        || !pluginJsonValuesEqual(source.data.target.account.service, borrowed.poolService))) {
+    if (!policy) return failure('resource_unavailable');
+    const sourceData = admitted.sourceBinding;
+    if (borrowed && (sourceData.kind !== 'connected_account'
+        || !pluginJsonValuesEqual(sourceData.target.account.service, borrowed.poolService))) {
         return failure('resource_unavailable');
     }
     // A fresh Runner open remains bound to its reviewed selection and revision.
@@ -619,7 +607,7 @@ async function authorizeTeamCredentialProviderBrokerOpenDurableInTx(
         sessionId,
         executionRunOccurrenceId,
         resource,
-        source: source.data,
+        source: sourceData,
         allowedModelIds: policy.data?.allowedModelIds ?? null,
         initiatorEndpoint,
         pinnedMachineId: establishedBrokerMachineId,
@@ -881,19 +869,20 @@ async function openTeamCredentialProviderBrokerWithPrincipal(
         if (executionRun !== null && !executionRun.ok) return executionRun;
         // Renewal replaces only the carrier proof's lifetime. The signed job
         // already owns source, application and placement admission.
-        const job = await inTx(async tx => {
+        const job = await inReadSnapshot(async tx => {
             const active = await readActiveBrokerJobInTx(tx, {
                 grant,
                 ...(revalidateSession ? {} : { expectedResourceRevision: parsed.data.expectedResourceRevision }),
                 generation: false,
                 executionRun,
+                includeBrokerEndpoint: true,
             });
             if ((active.ok || active.refusalReason === 'broker_job_resource_moved')
                 && input.runnerPrincipal && !await verifyRunnerBrokerOpenSelectionInTx(tx, {
                     principal: input.runnerPrincipal, request: parsed.data,
                 })) return closedFailure('resource_forbidden', 'runner_selection_missing');
             return active;
-        }, { isolationLevel: 'ReadCommitted' });
+        }, { ...(input.runnerPrincipal === undefined ? { singleStatementRead: true } : {}) });
         // A job the resource revision moved past (withdrawal, restoration,
         // policy or placement edit) is over and is never renewed. After using
         // the open grant for the first stream, each Session refresh is its
@@ -903,10 +892,7 @@ async function openTeamCredentialProviderBrokerWithPrincipal(
         if (job.ok) {
             // The payload carries endpoint identity, not its dial hints. Consume
             // the transport owner's projection for that exact signed target.
-            const endpoint = await readAvailableMachineIrohEndpointAuthority({
-                accountId: grant.target.custodianAccountId,
-                machineId: grant.target.machineId,
-            });
+            const endpoint = job.brokerEndpoint ?? null;
             if (endpoint === null) return brokerUnavailable('placement_endpoint_missing');
             if (endpoint.endpointId !== grant.target.endpointId) return brokerUnavailable('broker_endpoint_changed');
             return {
@@ -1144,7 +1130,13 @@ type ActiveBrokerJob = Readonly<{
     source: TeamCredentialSourceBindingV1;
     quotaVisible: boolean;
     requestPolicySnapshot?: ProviderBrokerRequestPolicyProjectionV1;
+    brokerEndpoint?: MachineIrohEndpointAuthorityV1 | null;
 }>;
+
+function parseJoinedBrokerCapabilities(raw: unknown): unknown {
+    if (typeof raw !== 'string') return raw;
+    try { return JSON.parse(raw); } catch { return null; }
+}
 
 /**
  * "This admitted broker job is still active" (owner rulings 10-29/10-30).
@@ -1160,6 +1152,7 @@ async function readActiveBrokerJobInTx(
         grant: SignedProviderBrokerModelRouteGrantV1['payload'];
         generation: boolean;
         executionRun: CurrentExecutionRun | null;
+        includeBrokerEndpoint?: true;
     }> & (Readonly<{ expectedResourceRevision?: number; includeRequestPolicy?: never }> | Readonly<{ includeRequestPolicy: true; expectedResourceRevision?: never }>),
 ): Promise<ActiveBrokerJob | Failure> {
     const { grant } = input;
@@ -1185,6 +1178,7 @@ async function readActiveBrokerJobInTx(
     const row = await readActiveBrokerJobRowsInTx(tx, {
         accountId: grant.initiator.accountId, resourceId: grant.resourceId, sessionId,
         ...(input.includeRequestPolicy ? { includeRequestPolicy: true } : {}),
+        ...(input.includeBrokerEndpoint ? { brokerMachineId: grant.target.machineId } : {}),
     });
     if (!auth.isSignedCredentialAccountCurrent(row && { tokenEpoch: Number(row.tokenEpoch), status: row.status }, grant.initiatorTokenEpoch)) {
         return failure('operation_not_current');
@@ -1241,13 +1235,27 @@ async function readActiveBrokerJobInTx(
             || turn.credentialDeliveryMode !== 'brokered') return closedFailure('operation_not_current', 'session_turn_binding_mismatch');
         turnId = session.latestTurnId;
     }
-    const activeJob = {
+    const brokerEndpoint = input.includeBrokerEndpoint
+        ? (row?.brokerMachineFoundId
+            && classifyMachineAvailabilityState({
+                revokedAt: row.brokerRevokedAt ? new Date(row.brokerRevokedAt) : null,
+                replacedByMachineId: row.brokerReplacedByMachineId ?? null,
+            }) === 'available'
+            ? readMachineIrohEndpointAuthorityV1({
+                capabilities: parseJoinedBrokerCapabilities(row.brokerCapabilities),
+                revision: row.brokerCapabilitiesRevision === null || row.brokerCapabilitiesRevision === undefined
+                    ? null : Number(row.brokerCapabilitiesRevision),
+            })
+            : null)
+        : undefined;
+    const activeJob: ActiveBrokerJob = {
         ok: true as const,
         sessionId,
         storageAccountId: session?.accountId ?? grant.initiator.accountId,
         turnId,
         source: sourceBinding.data,
         quotaVisible: canDiscloseBrokerInferenceQuota(resource.quotaVisible, sourceBinding.data, grant.poolRequest !== undefined),
+        ...(brokerEndpoint !== undefined ? { brokerEndpoint } : {}),
     };
     if (!input.includeRequestPolicy) return activeJob;
     const policy = row?.requestPolicyJson === undefined ? null : readBrokerRequestPolicy(row.requestPolicyJson);

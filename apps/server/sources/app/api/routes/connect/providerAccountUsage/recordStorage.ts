@@ -89,17 +89,21 @@ export async function hasProviderAccountUsageHistory(params: Readonly<{ accountI
     return (row?.history.length ?? 0) > 0;
 }
 
-export async function readProviderAccountUsageHistoryWitness(params: Readonly<{ accountId: string; recordId: string; witness: import('@happier-dev/protocol/connect/providerAccountUsageHistory').ProviderAccountUsageHistoryWitnessV1 }>, client: ProviderAccountUsageRecordClient = db) {
+export async function readProviderAccountUsageHistoryWitness(params: Readonly<{ accountId: string; recordId: string; witness: import('@happier-dev/protocol/connect/providerAccountUsageHistory').ProviderAccountUsageHistoryWitnessV1 }>, client: Pick<TransactionClient, 'providerAccountUsageHistory'> = db) {
     const entry = await readProviderAccountUsageHistoryWitnessRow(params, client);
     return entry ? parseProviderAccountUsageHistoryEntry(entry) : null;
 }
 
-export async function readProviderAccountUsageHistoryWitnessRow(params: Readonly<{ accountId: string; recordId: string; witness: import('@happier-dev/protocol/connect/providerAccountUsageHistory').ProviderAccountUsageHistoryWitnessV1 }>, client: ProviderAccountUsageRecordClient) {
-    const row = await client.providerAccountUsageRecord.findUnique({
-        where: { accountId_recordId: { accountId: params.accountId, recordId: params.recordId } },
-        select: { history: { where: { id: params.witness.id, observedAt: new Date(params.witness.observedAtMs) }, select: { id: true, observedAt: true, payload: true } } },
+export async function readProviderAccountUsageHistoryWitnessRow(params: Readonly<{ accountId: string; recordId: string; witness: import('@happier-dev/protocol/connect/providerAccountUsageHistory').ProviderAccountUsageHistoryWitnessV1 }>, client: Pick<TransactionClient, 'providerAccountUsageHistory'>) {
+    return await client.providerAccountUsageHistory.findFirst({
+        where: {
+            accountId: params.accountId,
+            recordId: params.recordId,
+            id: params.witness.id,
+            observedAt: new Date(params.witness.observedAtMs),
+        },
+        select: { id: true, observedAt: true, payload: true },
     });
-    return row?.history[0] ?? null;
 }
 
 type UsageHistoryMaterial = Pick<UpsertProviderAccountUsageRecordParams, "snapshot" | "sealedPayload" | "metadata">;
@@ -343,7 +347,7 @@ export async function upsertProviderAccountUsageRecord(
 ): Promise<StoredProviderAccountUsageRecord> {
     const parsed = parseProviderAccountUsageRecordWrite(raw);
 
-    await client.providerAccountUsageRecord.upsert({
+    const row = await client.providerAccountUsageRecord.upsert({
         where: {
             accountId_recordId: {
                 accountId: parsed.accountId,
@@ -352,16 +356,21 @@ export async function upsertProviderAccountUsageRecord(
         },
         create: buildProviderAccountUsageRecordCreateData(parsed),
         update: buildProviderAccountUsageRecordUpdateData(parsed),
+        select: {
+            accountId: true,
+            recordId: true,
+            recordKeyJson: true,
+            payloadMode: true,
+            status: true,
+            snapshot: true,
+            sealedPayload: true,
+            fetchedAt: true,
+            staleAfterMs: true,
+            refreshRequestedAt: true,
+            metadata: true,
+        },
     });
-
-    const stored = (await readProviderAccountUsageRecordWithCurrentGuard({
-        accountId: parsed.accountId,
-        recordId: parsed.recordId,
-    }, client))?.record;
-    if (!stored) {
-        throw new Error("Provider account usage record disappeared after upsert");
-    }
-    return stored;
+    return parseStoredProviderAccountUsageRecord(row);
 }
 
 export async function createProviderAccountUsageRecord(
@@ -441,41 +450,61 @@ export async function writeProviderAccountUsageRecord(
     return await upsertProviderAccountUsageRecord(raw, client);
 }
 
-export async function readProviderAccountUsageRecord(params: Readonly<{
+export type RawProviderAccountUsageRecordRow = Readonly<{
     accountId: string;
     recordId: string;
-}>, client: Pick<TransactionClient, '$queryRaw'> = db,
-options: Readonly<{ includePageProjection: boolean }> = { includePageProjection: false },
-): Promise<StoredProviderAccountUsageRecord | null> {
+    recordKeyJson: unknown;
+    payloadMode: string;
+    status: string;
+    snapshot: unknown;
+    sealedPayload: unknown;
+    fetchedAt: number | bigint | null;
+    staleAfterMs: number | bigint | null;
+    refreshRequestedAt: number | bigint | null;
+    metadata: unknown;
+}>;
+
+export function usageJsonTextSql(value: Prisma.Sql): Prisma.Sql {
     const provider = getDbProviderFromEnv(process.env, 'postgres');
-    const metadata = name('metadata');
+    return provider === 'mysql'
+        ? prismaRuntime.sql`CAST(${value} AS CHAR)`
+        : prismaRuntime.sql`CAST(${value} AS TEXT)`;
+}
+
+export function buildProviderAccountUsageRecordRawSelectColumns(
+    tableAlias: string | null,
+    options: Readonly<{ includePageProjection: boolean }> = { includePageProjection: false },
+    aliasPrefix = '',
+): Prisma.Sql {
+    const provider = getDbProviderFromEnv(process.env, 'postgres');
+    const col = (column: string): Prisma.Sql => tableAlias
+        ? prismaRuntime.sql`${prismaRuntime.raw(tableAlias)}.${name(column)}`
+        : name(column);
+    const out = (column: string): Prisma.Sql => name(`${aliasPrefix}${column}`);
+    const metadata = col('metadata');
     // Only history projection readers need the retained document. Strip it
     // before transfer for every other reader.
     const selectedMetadata = options.includePageProjection ? metadata
         : provider === 'sqlite' ? prismaRuntime.sql`json_remove(${metadata}, '$.pageProjection')`
             : provider === 'mysql' ? prismaRuntime.sql`JSON_REMOVE(${metadata}, '$.pageProjection')`
                 : prismaRuntime.sql`CASE WHEN jsonb_typeof(${metadata}) = 'object' THEN ${metadata} - 'pageProjection' ELSE ${metadata} END`;
-    // A JSON scalar string and a driver-serialized object must stay distinct.
-    // Normalize every engine to JSON text, then decode exactly once below.
-    const jsonText = (value: Prisma.Sql) => provider === 'mysql'
-        ? prismaRuntime.sql`CAST(${value} AS CHAR)` : prismaRuntime.sql`CAST(${value} AS TEXT)`;
-    type Row = Omit<Parameters<typeof parseStoredProviderAccountUsageRecord>[0], 'fetchedAt' | 'refreshRequestedAt' | 'staleAfterMs'> & {
-        fetchedAt: number | bigint | null;
-        refreshRequestedAt: number | bigint | null;
-        staleAfterMs: number | bigint | null;
-    };
-    const rows = await client.$queryRaw<Row[]>(prismaRuntime.sql`SELECT
-        ${name('accountId')}, ${name('recordId')}, ${name('payloadMode')}, ${name('status')}, ${name('staleAfterMs')},
-        ${jsonText(name('recordKeyJson'))} AS ${name('recordKeyJson')},
-        ${jsonText(name('snapshot'))} AS ${name('snapshot')},
-        ${jsonText(name('sealedPayload'))} AS ${name('sealedPayload')},
-        ${usageObservedAtMs(name('fetchedAt'))} AS ${name('fetchedAt')},
-        ${usageObservedAtMs(name('refreshRequestedAt'))} AS ${name('refreshRequestedAt')},
-        ${jsonText(selectedMetadata)} AS ${metadata}
-        FROM ${name('ProviderAccountUsageRecord')}
-        WHERE ${name('accountId')} = ${params.accountId} AND ${name('recordId')} = ${params.recordId}`);
-    const row = rows[0];
-    if (!row) return null;
+    return prismaRuntime.sql`
+        ${col('accountId')} AS ${out('accountId')},
+        ${col('recordId')} AS ${out('recordId')},
+        ${col('payloadMode')} AS ${out('payloadMode')},
+        ${col('status')} AS ${out('status')},
+        ${col('staleAfterMs')} AS ${out('staleAfterMs')},
+        ${usageJsonTextSql(col('recordKeyJson'))} AS ${out('recordKeyJson')},
+        ${usageJsonTextSql(col('snapshot'))} AS ${out('snapshot')},
+        ${usageJsonTextSql(col('sealedPayload'))} AS ${out('sealedPayload')},
+        ${usageObservedAtMs(col('fetchedAt'))} AS ${out('fetchedAt')},
+        ${usageObservedAtMs(col('refreshRequestedAt'))} AS ${out('refreshRequestedAt')},
+        ${usageJsonTextSql(selectedMetadata)} AS ${out('metadata')}`;
+}
+
+export function parseRawProviderAccountUsageRecordRow(
+    row: RawProviderAccountUsageRecordRow,
+): StoredProviderAccountUsageRecord {
     const json = (value: unknown): unknown => typeof value === 'string' ? JSON.parse(value) : value;
     return parseStoredProviderAccountUsageRecord({
         ...row,
@@ -487,6 +516,21 @@ options: Readonly<{ includePageProjection: boolean }> = { includePageProjection:
         refreshRequestedAt: row.refreshRequestedAt === null ? null : new Date(Number(row.refreshRequestedAt)),
         staleAfterMs: row.staleAfterMs === null ? null : Number(row.staleAfterMs),
     });
+}
+
+export async function readProviderAccountUsageRecord(params: Readonly<{
+    accountId: string;
+    recordId: string;
+}>, client: Pick<TransactionClient, '$queryRaw'> = db,
+options: Readonly<{ includePageProjection: boolean }> = { includePageProjection: false },
+): Promise<StoredProviderAccountUsageRecord | null> {
+    const rows = await client.$queryRaw<RawProviderAccountUsageRecordRow[]>(prismaRuntime.sql`SELECT
+        ${buildProviderAccountUsageRecordRawSelectColumns(null, options)}
+        FROM ${name('ProviderAccountUsageRecord')}
+        WHERE ${name('accountId')} = ${params.accountId} AND ${name('recordId')} = ${params.recordId}`);
+    const row = rows[0];
+    if (!row) return null;
+    return parseRawProviderAccountUsageRecordRow(row);
 }
 
 /** Keep raw persisted JSON in the CAS: legacy projections and unknown retained fields need not reserialize identically. */

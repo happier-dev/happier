@@ -806,6 +806,16 @@ type SessionTeamCredentialResourceValidationResult =
         sourceBinding: TeamCredentialSourceBindingV1;
         custodianAccountId: string;
         brokerPlacementFingerprint: string | null;
+        /** Admitted resource row facts read in this transaction so callers avoid a duplicate lookup. */
+        resource: Readonly<{
+            teamId: string;
+            custodianAccountId: string;
+            brokerMachineId: string | null;
+            brokerPoolId: string | null;
+            revision: number;
+            sourceBindingJson: string;
+            requestPolicyJson: string | null;
+        }>;
     }>
     | Readonly<{
         ok: false;
@@ -857,7 +867,7 @@ async function validateAdmittedSessionTeamCredentialResourceInTx(
         where: { id: input.resourceId },
         select: {
             id: true, teamId: true, custodianAccountId: true, revision: true,
-            sessionUsePolicy: true, sourceBindingJson: true, brokerMachineId: true, brokerPoolId: true,
+            sessionUsePolicy: true, sourceBindingJson: true, requestPolicyJson: true, brokerMachineId: true, brokerPoolId: true,
             team: { select: { authenticationPolicy: true } },
         },
     });
@@ -968,6 +978,15 @@ async function validateAdmittedSessionTeamCredentialResourceInTx(
         sourceBinding: parsedSourceBinding.data,
         custodianAccountId: resource.custodianAccountId,
         brokerPlacementFingerprint: resolveTeamCredentialBrokerPlacementFingerprint(resource),
+        resource: {
+            teamId: resource.teamId,
+            custodianAccountId: resource.custodianAccountId,
+            brokerMachineId: resource.brokerMachineId,
+            brokerPoolId: resource.brokerPoolId,
+            revision: resource.revision,
+            sourceBindingJson: resource.sourceBindingJson,
+            requestPolicyJson: resource.requestPolicyJson,
+        },
     };
 }
 
