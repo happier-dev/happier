@@ -51,10 +51,10 @@ html_handling = "auto-trailing-slash"
 run_worker_first = ["/ingest/*", "/api/alpha/*", "/api/github/stars"]
 
 [vars]
-KIT_FORM_ID = ""
-DISCORD_CLIENT_ID = ""
-DISCORD_GUILD_ID = ""
-DISCORD_ALPHA_ROLE_ID = ""
+KIT_FORM_ID = "10275589"
+DISCORD_CLIENT_ID = "1576596715958575324"
+DISCORD_GUILD_ID = "1467127365317558402"
+DISCORD_ALPHA_ROLE_ID = "1577007488094441574"
 
 # Two Kit calls per valid signup. One IP at one location can consume roughly
 # one tenth of Kit's 120-request-per-minute API key budget.
@@ -71,10 +71,10 @@ workers_dev = false
 preview_urls = false
 
 [env.next.vars]
-KIT_FORM_ID = ""
-DISCORD_CLIENT_ID = ""
-DISCORD_GUILD_ID = ""
-DISCORD_ALPHA_ROLE_ID = ""
+KIT_FORM_ID = "10275589"
+DISCORD_CLIENT_ID = "1576596715958575324"
+DISCORD_GUILD_ID = "1467127365317558402"
+DISCORD_ALPHA_ROLE_ID = "1577007488094441574"
 
 [[env.next.ratelimits]]
 name = "ALPHA_EMAIL_RATE_LIMITER"
