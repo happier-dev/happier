@@ -11,7 +11,7 @@ export const GROUPS = [
   { id: 'build', label: 'Build with agents', say: 'Agents, Bots and Workflows that plan, build and review the work.', items: ['agents', 'sessions', 'actions', 'bots', 'workflows', 'reviews', 'issues', 'design'] },
   { id: 'together', label: 'Work together', say: 'People, Bots and sessions in the same conversation, wherever it started.', items: ['discussions', 'boards', 'artifacts', 'channels', 'teams', 'voice', 'profiles'] },
   { id: 'hands', label: 'Hands on', say: 'See what the agent sees, and take over whenever you want.', items: ['computer-use', 'desktop', 'mobile', 'browser', 'terminal', 'files', 'search'] },
-  { id: 'anywhere', label: 'Run anywhere', say: 'Your machines, your models and your keys, set up once.', items: ['machines', 'remote-workspaces', 'providers', 'usage', 'secrets', 'plugins', 'extensibility', 'cli-sdk'] },
+  { id: 'anywhere', label: 'Run anywhere', say: 'Your machines, your models and your keys, set up once.', items: ['machines', 'remote-workspaces', 'always-on', 'providers', 'usage', 'secrets', 'plugins', 'extensibility', 'cli-sdk'] },
   { id: 'ship', label: 'Ship and operate', say: 'From a repo to production, and back when something breaks.', items: ['deployments', 'servers', 'databases', 'monitoring', 'telemetry', 'insights', 'growth', 'self-hosting'] },
 ];
 
@@ -43,6 +43,7 @@ export const FEATURES = {
   files:               { label: 'Files and editor', hint: 'Read, fix and commit the change', icon: 'file', palette: 'glacier', sky: 'calm', brief: `${D} § 7`, related: ['reviews', 'terminal', 'browser'] },
   search:              { label: 'Search & command palette', hint: 'Find sessions, files, symbols & actions fast', icon: 'search', palette: 'glacier', sky: 'calm', brief: 'R11 Search', related: ['files', 'terminal', 'agents'] },
   machines:            { label: 'Machines and sandboxes', hint: 'Your computers, containers, VMs and clouds', icon: 'machines', palette: 'moss', sky: 'blue', brief: `${B} § 1`, related: ['remote-workspaces', 'servers', 'computer-use'] },
+  'always-on':         { label: 'Always-On', hint: 'Answers while your laptop sleeps', icon: 'clock', palette: 'indigo', sky: 'calm', brief: 'R19 copy deck § 5 (.project/plans/2026-12-02-always-on-vertical-slice)', related: ['channels', 'workflows', 'monitoring'] },
   'remote-workspaces': { label: 'Remote workspaces', hint: 'Open a folder where it already lives', icon: 'folder', palette: 'glacier', sky: 'dawn', brief: `${B} § 2`, related: ['machines', 'files', 'terminal'] },
   providers:           { label: 'Model providers', hint: 'Connect model sources once', icon: 'cube', palette: 'aurora', sky: 'warm', brief: `${B} § 4`, related: ['usage', 'agents', 'secrets'] },
   usage:               { label: 'Usage', hint: 'What ran, what it cost, what is left', icon: 'gauge', palette: 'sand', sky: 'warm', brief: `${B} § 5`, related: ['providers', 'teams', 'agents'] },

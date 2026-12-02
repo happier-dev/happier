@@ -1,0 +1,1217 @@
+/* Always-On feature page (.ed--always-on): one night at Fathom (hero lanes), one Telegram message stepped through while the
+   laptop sleeps, what Always-On does beside what runs on your own cloud account, five outside-in checks, per-secret custody,
+   and the two equal ways to keep it listening. Windows use the shared .aui material (editorial.css) and its ink roles;
+   colour speaks only for state: live green for listening and online, ember for a failing check. */
+
+.ed--always-on {
+  --ao-win: #141416;
+  --ao-ok: color-mix(in srgb, var(--live) 42%, transparent);
+}
+:root[data-theme='light'] .ed--always-on,
+html.light .ed--always-on {
+  --ao-win: #fff;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']):not(.dark) .ed--always-on {
+    --ao-win: #fff;
+  }
+}
+
+.ed--always-on button:focus-visible,
+.ed--always-on [data-ao-ev]:focus-visible {
+  outline: 2px solid var(--azure);
+  outline-offset: 2px;
+}
+.ed--always-on .ao-stage {
+  display: grid;
+  place-items: center;
+  padding: clamp(18px, 3.2vw, 48px);
+}
+.ed--always-on .ao-say {
+  max-width: 62ch;
+  margin: 16px auto 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--fg-3);
+  text-align: center;
+  text-wrap: pretty;
+}
+.ed--always-on .ao-dot {
+  display: inline-block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--live);
+}
+.ed--always-on .ao-pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--live);
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--live) 13%, transparent);
+}
+.ed--always-on .ao-st {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 500;
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+.ed--always-on .ao-st > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ed--always-on .ao-st--on {
+  color: var(--live);
+}
+
+/* ── Hero: three lanes over one night, then the four events ───────────────────────────────────────────────────────── */
+.ed--always-on .ed-hero__stage {
+  display: grid;
+  justify-items: center;
+  width: 100%;
+}
+.ed--always-on .ao-hero {
+  width: min(100%, 880px);
+}
+.ed--always-on .ao-night__head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 20px 6px;
+}
+.ed--always-on .ao-night__head p {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+.ed--always-on .ao-night__head b {
+  font-size: 15px;
+  font-weight: 600;
+}
+.ed--always-on .ao-night__head small {
+  overflow: hidden;
+  font-size: 12.5px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ed--always-on .ao-lanes {
+  display: grid;
+  gap: 8px;
+  padding: 12px 20px 4px;
+}
+.ed--always-on .ao-lane,
+.ed--always-on .ao-axis {
+  display: grid;
+  grid-template-columns: 136px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+.ed--always-on .ao-lane__l {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--fg-2);
+}
+.ed--always-on .ao-lane__l b {
+  overflow: hidden;
+  font-weight: 500;
+  color: var(--fg);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ed--always-on .ao-lane__bar {
+  position: relative;
+  height: 24px;
+}
+.ed--always-on .ao-lane__rest {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  left: 0;
+  border-top: 1.5px dotted color-mix(in srgb, var(--fg) 22%, transparent);
+}
+.ed--always-on .ao-lane__on {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  min-width: 4px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--fg) 18%, transparent);
+}
+.ed--always-on .ao-lane__on--full {
+  right: 0;
+  left: 0;
+  background: color-mix(in srgb, var(--live) 24%, transparent);
+}
+.ed--always-on .ao-lane__on--run {
+  top: 5px;
+  bottom: 5px;
+  background: var(--fg-2);
+  transition: background-color 0.18s;
+}
+.ed--always-on .ao-lane__note {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
+  font-style: normal;
+  color: var(--fg-3);
+}
+.ed--always-on .ao-lane__note {
+  isolation: isolate;
+}
+.ed--always-on .ao-lane__note svg {
+  margin-right: 5px;
+}
+.ed--always-on .ao-lane__note::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  top: 3px;
+  bottom: 3px;
+  left: 50%;
+  width: 82px;
+  margin-left: -41px;
+  background: var(--ao-win);
+}
+.ed--always-on .ao-pip {
+  position: absolute;
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--fg);
+  box-shadow: 0 0 0 3px var(--ao-win);
+  transform: translate(-50%, -50%);
+  transition:
+    transform 0.18s var(--ease-out, ease-out),
+    opacity 0.18s;
+}
+.ed--always-on .ao-night[data-focus] .ao-pip:not([data-hot]),
+.ed--always-on .ao-night[data-focus] .ao-lane__on--run:not([data-hot]) {
+  opacity: 0.35;
+}
+.ed--always-on .ao-pip[data-hot] {
+  transform: translate(-50%, -50%) scale(1.4);
+}
+.ed--always-on .ao-axis__t {
+  position: relative;
+  height: 16px;
+}
+.ed--always-on .ao-axis__t em {
+  position: absolute;
+  top: 0;
+  font-size: 11px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-3);
+  transform: translateX(-50%);
+}
+.ed--always-on .ao-axis__t em:first-child {
+  transform: none;
+}
+.ed--always-on .ao-axis__t em:last-child {
+  transform: translateX(-100%);
+}
+.ed--always-on .ao-events {
+  display: grid;
+  gap: 2px;
+  margin: 10px 0 0 !important;
+  padding: 8px 10px 10px !important;
+  border-top: 1px solid var(--aui-hair);
+}
+.ed--always-on .ao-events li {
+  display: grid;
+  grid-template-columns: 44px 20px minmax(0, 1fr) 16px;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  transition: background-color 0.18s;
+}
+.ed--always-on .ao-events li[data-hot] {
+  background: var(--aui-fill);
+}
+.ed--always-on .ao-events time {
+  font-size: 12.5px;
+  color: var(--fg-3);
+}
+.ed--always-on .ao-events__g {
+  display: grid;
+  place-items: center;
+  color: var(--fg-2);
+}
+.ed--always-on .ao-events__t {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.ed--always-on .ao-events__t b,
+.ed--always-on .ao-events__t small {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ed--always-on .ao-events__t b {
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+.ed--always-on .ao-events__t small {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--fg-3);
+}
+.ed--always-on .ao-events__ok {
+  color: var(--fg-3);
+}
+
+/* ── 5.1 One message while the laptop sleeps ──────────────────────────────────────────────────────────────────────── */
+.ed--always-on .ao-flow .ed-loop__rail {
+  max-width: 760px;
+  margin: 0 auto 28px;
+}
+.ed--always-on .ao-scene {
+  width: min(100%, 900px);
+}
+.ed--always-on .ao-chat {
+  min-width: 0;
+}
+.ed--always-on .ao-chat__head {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--aui-hair);
+}
+.ed--always-on .ao-chat__head span,
+.ed--always-on .ao-connect__head span {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.ed--always-on .ao-chat__head b {
+  font-size: 14px;
+  font-weight: 600;
+}
+.ed--always-on .ao-chat__head small {
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.ed--always-on .ao-chat__feed {
+  position: relative;
+  display: grid;
+  align-content: end;
+  gap: 14px;
+  padding: 16px 18px 20px !important;
+}
+.ed--always-on .ao-msg {
+  display: none;
+  justify-items: start;
+  gap: 4px;
+}
+.ed--always-on .ao-msg[data-on] {
+  display: grid;
+  animation: ao-in 0.24s var(--ease-out, ease-out);
+}
+@keyframes ao-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+.ed--always-on .ao-quiet {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 96px;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--fg-3);
+  text-align: center;
+}
+.ed--always-on .ao-flow:not([data-step='0']) .ao-quiet {
+  display: none;
+}
+.ed--always-on .ao-msg__who {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--fg-3);
+}
+.ed--always-on .ao-msg p {
+  max-width: 92%;
+  padding: 9px 13px;
+  border-radius: 14px;
+  font-size: 14px;
+  line-height: 1.5;
+  background: var(--aui-fill);
+  text-wrap: pretty;
+}
+.ed--always-on .ao-msg time {
+  margin-left: 8px;
+  font-size: 11px;
+  color: var(--fg-3);
+}
+.ed--always-on .ao-msg--you p {
+  background: var(--aui-fill-2);
+}
+.ed--always-on .ao-msg--notice p {
+  padding: 7px 12px;
+  font-size: 13px;
+  color: var(--fg-2);
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--aui-hair);
+}
+.ed--always-on .ao-machines {
+  padding: 14px 8px 12px;
+}
+.ed--always-on .ao-machines ul {
+  flex: 1;
+}
+.ed--always-on .ao-machines__foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 6px !important;
+  padding: 10px 10px 0 !important;
+  border-top: 1px solid var(--aui-hair);
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.ed--always-on .ao-machines__h {
+  padding: 0 10px 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg-2);
+}
+.ed--always-on .ao-machines li {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 11px;
+  padding: 10px;
+  color: var(--fg-2);
+}
+.ed--always-on .ao-machines li + li {
+  border-top: 1px solid var(--aui-hair);
+}
+.ed--always-on .ao-machines li > span {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.ed--always-on .ao-machines b {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--fg);
+}
+.ed--always-on .ao-machines small {
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ed--always-on [data-ao-box] > [data-box] {
+  display: none;
+}
+.ed--always-on .ao-flow[data-step='0'] [data-box='0'],
+.ed--always-on .ao-flow[data-step='1'] [data-box='1'],
+.ed--always-on .ao-flow[data-step='2'] [data-box='2'],
+.ed--always-on .ao-flow[data-step='3'] [data-box='3'] {
+  display: inline-flex;
+}
+.ed--always-on .ao-flow[data-step='3'] [data-ao-box] {
+  color: var(--live);
+}
+
+/* ── 5.2 What Always-On does, beside what runs on your own account ────────────────────────────────────────────────── */
+.ed--always-on .ao-place {
+  display: grid;
+  justify-items: center;
+  gap: 16px;
+  width: 100%;
+}
+.ed--always-on .ao-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  width: 100%;
+}
+.ed--always-on .ao-col {
+  padding: 16px 16px 12px;
+}
+.ed--always-on .ao-col--yours {
+  border-left: 1px solid var(--aui-hair);
+  background: var(--aui-fill);
+}
+.ed--always-on .ao-col__h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 10px;
+  color: var(--fg-2);
+}
+.ed--always-on .ao-col__h b {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--fg);
+  white-space: nowrap;
+}
+.ed--always-on .ao-col__h small {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+.ed--always-on .ao-col li {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 10px;
+  padding: 9px 0;
+  color: var(--fg-2);
+}
+.ed--always-on .ao-col li + li {
+  border-top: 1px solid var(--aui-hair);
+}
+.ed--always-on .ao-col li > svg {
+  margin-top: 2px;
+}
+.ed--always-on .ao-col li span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.ed--always-on .ao-col li b {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--fg);
+}
+.ed--always-on .ao-col li small {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--fg-3);
+}
+.ed--always-on .ao-bill {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 46ch;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--fg-2);
+}
+.ed--always-on .ao-bill svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--fg-3);
+}
+
+/* ── 5.3 Five checks, run from outside ────────────────────────────────────────────────────────────────────────────── */
+.ed--always-on .ao-mon__ctl {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 20px;
+  margin-bottom: 18px;
+}
+.ed--always-on .ao-mon__how {
+  margin: 0;
+  font-size: 14px;
+  color: var(--fg-3);
+}
+.ed--always-on .ao-try {
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 999px;
+  font: 500 14px/1 var(--sans);
+  color: var(--fg);
+  background: var(--fill-2);
+  transition: background-color 0.18s;
+}
+@media (hover: hover) and (pointer: fine) {
+  .ed--always-on .ao-try:hover {
+    background: color-mix(in srgb, var(--fg) 10%, transparent);
+  }
+}
+.ed--always-on .ao-try__on,
+.ed--always-on .ao-mon[data-down='true'] .ao-try__off {
+  display: none;
+}
+.ed--always-on .ao-mon[data-down='true'] .ao-try__on {
+  display: inline;
+}
+.ed--always-on .ao-checks {
+  width: min(100%, 920px);
+}
+.ed--always-on .ao-checks__head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px 10px;
+}
+.ed--always-on .ao-checks__head p {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+.ed--always-on .ao-checks__head b {
+  font-size: 15px;
+  font-weight: 600;
+}
+.ed--always-on .ao-checks__head small {
+  font-size: 12.5px;
+  color: var(--fg-3);
+}
+.ed--always-on .ao-checks__sum > span {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.ed--always-on .ao-sum--ok {
+  color: var(--fg-3);
+  background: var(--aui-fill);
+}
+.ed--always-on .ao-sum--bad {
+  display: none !important;
+  color: var(--ember);
+  background: color-mix(in srgb, var(--ember) 12%, transparent);
+}
+.ed--always-on .ao-mon[data-down='true'] .ao-sum--ok {
+  display: none;
+}
+.ed--always-on .ao-mon[data-down='true'] .ao-sum--bad {
+  display: inline-flex !important;
+}
+.ed--always-on .ao-checks__list {
+  margin: 0 10px !important;
+  border-radius: 12px;
+  background: var(--aui-fill);
+  overflow: hidden;
+}
+.ed--always-on .ao-checks__list li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 86px minmax(0, 1fr) auto 150px;
+  align-items: center;
+  gap: 16px;
+  min-height: 50px;
+  padding: 8px 14px;
+  transition: background-color 0.2s;
+}
+.ed--always-on .ao-checks__list li + li::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 14px;
+  height: 1px;
+  background: var(--aui-hair);
+}
+.ed--always-on .ao-kind {
+  justify-self: start;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--fg-2);
+  white-space: nowrap;
+  box-shadow: inset 0 0 0 1px var(--aui-hair);
+}
+.ed--always-on .ao-checks__t {
+  min-width: 0;
+}
+.ed--always-on .ao-checks__t b {
+  display: block;
+  overflow: hidden;
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ed--always-on .ao-bars {
+  display: flex;
+  gap: 2px;
+}
+.ed--always-on .ao-bars i {
+  width: 4px;
+  height: 18px;
+  border-radius: 1.5px;
+  background: var(--ao-ok);
+  transition: background-color 0.2s;
+}
+.ed--always-on .ao-checks__st {
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-3);
+  text-align: right;
+  white-space: nowrap;
+}
+.ed--always-on .ao-bad {
+  display: none;
+  font-weight: 500;
+  color: var(--ember);
+}
+.ed--always-on .ao-mon[data-down='true'] [data-ao-check] {
+  background: color-mix(in srgb, var(--ember) 7%, transparent);
+}
+.ed--always-on .ao-mon[data-down='true'] [data-ao-check] .ao-ok {
+  display: none;
+}
+.ed--always-on .ao-mon[data-down='true'] [data-ao-check] .ao-bad {
+  display: inline;
+}
+.ed--always-on .ao-mon[data-down='true'] [data-ao-check] [data-fail] {
+  background: var(--ember);
+}
+.ed--always-on .ao-mon[data-down='true'] [data-ao-check] .ao-kind {
+  color: var(--ember);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ember) 35%, transparent);
+}
+.ed--always-on .ao-alert {
+  display: grid;
+  gap: 4px;
+  margin: 0 !important;
+  padding: 10px 10px 12px !important;
+}
+.ed--always-on .ao-alert__row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  color: var(--fg-3);
+  transition:
+    background-color 0.2s,
+    color 0.2s;
+}
+.ed--always-on .ao-alert__row > span {
+  display: grid;
+  flex: 1;
+  gap: 1px;
+  min-width: 0;
+}
+.ed--always-on .ao-alert__row b {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--fg-2);
+}
+.ed--always-on .ao-alert__row small {
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.ed--always-on .ao-hot,
+.ed--always-on .ao-mon[data-down='true'] .ao-calm {
+  display: none;
+}
+.ed--always-on .ao-mon[data-down='true'] .ao-hot {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ed--always-on .ao-mon[data-down='true'] .ao-alert__row b {
+  color: var(--fg);
+}
+.ed--always-on .ao-mon[data-down='true'] .ao-alert__row--bell {
+  color: var(--ember);
+  background: color-mix(in srgb, var(--ember) 9%, transparent);
+}
+.ed--always-on .ao-run {
+  display: inline-flex;
+  justify-content: flex-end;
+  min-width: 72px;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 500;
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+
+/* ── 5.4 Saved Secrets: one choice per key ─────────────────────────────────────────────────────────────────────────── */
+.ed--always-on .ao-secrets {
+  width: min(100%, 540px);
+}
+.ed--always-on .ao-secrets__head {
+  display: grid;
+  gap: 2px;
+  padding: 16px 18px 12px;
+}
+.ed--always-on .ao-secrets__head b {
+  font-size: 15px;
+  font-weight: 600;
+}
+.ed--always-on .ao-secrets__head small {
+  font-size: 12.5px;
+  color: var(--fg-3);
+}
+.ed--always-on .ao-secrets__list {
+  margin: 0 10px !important;
+  border-radius: 12px;
+  background: var(--aui-fill);
+}
+.ed--always-on .ao-secret {
+  position: relative;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 58px;
+  padding: 10px 12px 10px 14px;
+}
+.ed--always-on .ao-secret + .ao-secret::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 14px;
+  height: 1px;
+  background: var(--aui-hair);
+}
+.ed--always-on .ao-secret__g {
+  display: grid;
+  place-items: center;
+  color: var(--fg-2);
+}
+.ed--always-on .ao-secret__t {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.ed--always-on .ao-secret__t b {
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.ed--always-on .ao-secret__t small {
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.ed--always-on .ao-secret__seg {
+  flex-wrap: nowrap;
+}
+.ed--always-on .ao-secret__seg > button {
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+.ed--always-on .ao-secret__fixed {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 4px;
+  font-size: 12px;
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+.ed--always-on .ao-secrets__note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: calc(3 * 1.5em + 30px);
+  padding: 14px 18px 16px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fg-2);
+}
+.ed--always-on .ao-secrets__note svg {
+  margin-top: 2px;
+  color: var(--fg-3);
+}
+.ed--always-on .ao-secrets[data-mode='home'] .ao-secrets__note svg {
+  color: var(--attention);
+}
+
+/* ── 5.5 Where it listens: two equal tiles ────────────────────────────────────────────────────────────────────────── */
+.ed--always-on .ao-connect {
+  width: min(100%, 760px);
+}
+.ed--always-on .ao-connect__head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 18px 20px 4px;
+}
+.ed--always-on .ao-connect__head b {
+  font-size: 16px;
+  font-weight: 600;
+}
+.ed--always-on .ao-connect__head small {
+  font-size: 12.5px;
+  color: var(--fg-3);
+}
+.ed--always-on .ao-connect__l {
+  padding: 16px 20px 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg-2);
+}
+.ed--always-on .ao-tiles {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  padding: 0 20px;
+}
+.ed--always-on .ao-tile {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  padding: 16px;
+  border-radius: 14px;
+  font-family: var(--sans);
+  color: var(--fg);
+  text-align: left;
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--aui-hair);
+  transition:
+    box-shadow 0.18s,
+    background-color 0.18s;
+}
+@media (hover: hover) and (pointer: fine) {
+  .ed--always-on .ao-tile[aria-checked='false']:hover {
+    background: var(--aui-fill);
+  }
+}
+.ed--always-on .ao-tile[aria-checked='true'] {
+  box-shadow: inset 0 0 0 1.5px var(--fg);
+}
+.ed--always-on .ao-tile__h {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--fg-2);
+}
+.ed--always-on .ao-tile__h b {
+  flex: 1;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--fg);
+}
+.ed--always-on .ao-radio {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--fg-3);
+  transition: box-shadow 0.18s;
+}
+.ed--always-on .ao-tile[aria-checked='true'] .ao-radio {
+  box-shadow: inset 0 0 0 5.5px var(--fg);
+}
+.ed--always-on .ao-tile__sub {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--fg-2);
+  text-wrap: pretty;
+}
+.ed--always-on .ao-tile__pts {
+  display: grid;
+  gap: 7px;
+  margin-top: 4px;
+}
+.ed--always-on .ao-tile__pts > span {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--fg-3);
+}
+.ed--always-on .ao-tile__pts svg {
+  margin-top: 1px;
+}
+.ed--always-on .ao-connect__foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  margin: 14px 20px 20px !important;
+  padding: 11px 14px !important;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--fg-2);
+  background: var(--aui-fill);
+}
+.ed--always-on .ao-connect__foot > span {
+  flex: 1;
+  min-width: 0;
+}
+.ed--always-on .ao-connect__foot b {
+  font-weight: 500;
+  color: var(--fg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ed--always-on .ao-msg[data-on] {
+    animation: none;
+  }
+  .ed--always-on .ao-pip[data-hot] {
+    transform: translate(-50%, -50%);
+  }
+}
+
+/* ── Phones: each demo keeps its one idea and stays within a screen ────────────────────────────────────────────────── */
+@media (max-width: 720px) {
+  .ed--always-on .ao-stage {
+    padding: 14px 10px;
+  }
+  .ed--always-on .ao-say {
+    margin-top: 12px;
+    font-size: 13px;
+  }
+
+  /* Hero: the lanes stay, labels narrow; each event keeps its two lines. */
+  .ed--always-on .ao-night__head {
+    padding: 14px 14px 4px;
+  }
+  .ed--always-on .ao-night__head small {
+    white-space: normal;
+  }
+  .ed--always-on .ao-night__head .ao-pill {
+    display: none;
+  }
+  .ed--always-on .ao-lanes {
+    gap: 6px;
+    padding: 10px 14px 2px;
+  }
+  .ed--always-on .ao-lane,
+  .ed--always-on .ao-axis {
+    grid-template-columns: 84px minmax(0, 1fr);
+    gap: 8px;
+  }
+  .ed--always-on .ao-lane__l {
+    gap: 6px;
+    font-size: 12px;
+  }
+  .ed--always-on .ao-lane__l > svg {
+    display: none;
+  }
+  .ed--always-on .ao-axis__t em:nth-child(2),
+  .ed--always-on .ao-axis__t em:nth-child(4) {
+    display: none;
+  }
+  .ed--always-on .ao-lane__note::after {
+    width: 66px;
+    margin-left: -33px;
+  }
+  .ed--always-on .ao-axis__t em {
+    font-size: 10.5px;
+  }
+  .ed--always-on .ao-events {
+    padding: 6px 4px 8px !important;
+  }
+  .ed--always-on .ao-events li {
+    grid-template-columns: 38px 18px minmax(0, 1fr);
+    gap: 10px;
+    padding: 8px 10px;
+  }
+  .ed--always-on .ao-events__ok {
+    display: none;
+  }
+  .ed--always-on .ao-events li {
+    align-items: start;
+  }
+  .ed--always-on .ao-events time,
+  .ed--always-on .ao-events__g {
+    padding-top: 1px;
+  }
+  .ed--always-on .ao-events__t b,
+  .ed--always-on .ao-events__t small {
+    white-space: normal;
+  }
+  .ed--always-on .ao-events__t b {
+    font-size: 13px;
+  }
+
+  /* 5.1: the chat, then the two machines under it. */
+  .ed--always-on .ao-flow .ed-loop__rail {
+    margin-bottom: 16px;
+  }
+  .ed--always-on .ao-scene {
+    flex-direction: column;
+  }
+  .ed--always-on .ao-scene .aui__side {
+    order: -1;
+    width: auto;
+    border-bottom: 1px solid var(--aui-hair);
+    border-left: 0;
+  }
+  .ed--always-on .ao-chat__head {
+    padding: 12px 14px;
+  }
+  .ed--always-on .ao-chat__feed {
+    gap: 10px;
+    padding: 12px 14px 14px !important;
+  }
+  .ed--always-on .ao-msg p {
+    max-width: 100%;
+    font-size: 13.5px;
+  }
+  .ed--always-on .ao-machines {
+    padding: 4px 4px;
+  }
+  .ed--always-on .ao-machines__h,
+  .ed--always-on .ao-machines__foot {
+    display: none;
+  }
+  .ed--always-on .ao-machines li {
+    padding: 8px 10px;
+  }
+
+  /* 5.2: the two sides stack, yours under Always-On. */
+  .ed--always-on .ao-cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ed--always-on .ao-col {
+    padding: 12px 14px 8px;
+  }
+  .ed--always-on .ao-col--yours {
+    border-top: 1px solid var(--aui-hair);
+    border-left: 0;
+  }
+  .ed--always-on .ao-col li {
+    padding: 7px 0;
+  }
+  .ed--always-on .ao-bill {
+    font-size: 12.5px;
+  }
+
+  /* 5.3: no history bars; the status goes under the address. */
+  .ed--always-on .ao-mon__ctl {
+    margin-bottom: 14px;
+  }
+  .ed--always-on .ao-mon__how {
+    font-size: 13px;
+  }
+  .ed--always-on .ao-checks__head {
+    padding: 12px 14px 8px;
+  }
+  .ed--always-on .ao-checks__list {
+    margin: 0 6px !important;
+  }
+  .ed--always-on .ao-checks__list li {
+    grid-template-columns: 74px minmax(0, 1fr);
+    grid-template-areas: 'k t' 'k s';
+    gap: 0 10px;
+    padding: 8px 12px;
+  }
+  .ed--always-on .ao-kind {
+    grid-area: k;
+  }
+  .ed--always-on .ao-checks__t {
+    grid-area: t;
+  }
+  .ed--always-on .ao-checks__st {
+    grid-area: s;
+    font-size: 12px;
+    text-align: left;
+  }
+  .ed--always-on .ao-bars {
+    display: none;
+  }
+  .ed--always-on .ao-alert {
+    padding: 8px 6px 8px !important;
+  }
+  .ed--always-on .ao-alert__row {
+    gap: 10px;
+    padding: 7px 8px;
+  }
+
+  /* 5.4: the choice moves under the key's name. */
+  .ed--always-on .ao-secret {
+    grid-template-columns: 20px minmax(0, 1fr);
+    grid-template-areas: 'g t' 'c c';
+    row-gap: 10px;
+  }
+  .ed--always-on .ao-secret__g {
+    grid-area: g;
+  }
+  .ed--always-on .ao-secret__t {
+    grid-area: t;
+  }
+  .ed--always-on .ao-secret__seg,
+  .ed--always-on .ao-secret__fixed {
+    grid-area: c;
+    justify-self: start;
+  }
+  .ed--always-on .ao-secret__seg {
+    justify-self: stretch;
+  }
+  .ed--always-on .ao-secret__seg > button {
+    flex: 1;
+    justify-content: center;
+  }
+  .ed--always-on .ao-secret__fixed {
+    padding-left: 32px;
+  }
+  .ed--always-on .ao-secrets__note {
+    min-height: calc(4 * 1.5em + 26px);
+    padding: 12px 16px 14px;
+    font-size: 12.5px;
+  }
+
+  /* 5.5: the tiles stack, still the same size as each other. */
+  .ed--always-on .ao-connect__head {
+    padding: 14px 14px 2px;
+  }
+  .ed--always-on .ao-connect__l {
+    padding: 12px 14px 8px;
+  }
+  .ed--always-on .ao-tiles {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    padding: 0 12px;
+  }
+  .ed--always-on .ao-tile {
+    gap: 6px;
+    padding: 13px 14px;
+  }
+  .ed--always-on .ao-tile__pts {
+    gap: 5px;
+    margin-top: 2px;
+  }
+  .ed--always-on .ao-connect__foot {
+    margin: 10px 12px 12px !important;
+    font-size: 12.5px;
+  }
+}

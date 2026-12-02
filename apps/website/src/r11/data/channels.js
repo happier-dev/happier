@@ -1394,7 +1394,7 @@ export default {
         ],
         [
           'Do I need to expose a public webhook URL or open firewall ports?',
-          `Not for the ${TS_IDS.length} bundled providers. Slack, Discord, Telegram, Email, and GitHub all connect outward from your machine.`,
+          `Not for the ${TS_IDS.length} bundled providers. Slack, Discord, Telegram, Email, and GitHub all connect outward from your machine. To keep a channel answering while that machine sleeps, use <a href="/features/always-on">Always-On</a> on your own always-on computer or with Happier Cloud.`,
         ],
         [
           'How do I control who is allowed to talk to my agent?',

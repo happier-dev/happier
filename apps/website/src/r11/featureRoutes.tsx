@@ -19,6 +19,7 @@ import channelsData from './data/channels.js';
 import cliSdkData from './data/cli-sdk.js';
 import computerUseData from './data/computer-use.js';
 import databasesData from './data/databases.js';
+import alwaysOnData from './data/always-on.js';
 import deploymentsData from './data/deployments.js';
 import designData from './data/design.js';
 import desktopData from './data/desktop.js';
@@ -431,6 +432,16 @@ const NEW_FEATURES: FeatureMeta[] = [
         ogDescription:
             'One canvas beside your sessions or in Studio, linked desktop and phone previews, variants you can mix, and team reviews where agents propose and people decide.',
         data: designData,
+    },
+    {
+        slug: 'always-on',
+        title: 'Always-On — automations that run while you sleep | Happier',
+        description:
+            'Keep webhooks, chat channels, schedules and server monitors answering around the clock, on your own always-on machine or with Happier Cloud.',
+        ogTitle: 'Automations and chat channels that answer while your laptop sleeps',
+        ogDescription:
+            'Messages and triggers wake a machine or sandbox on your own cloud account, monitors run from outside your servers, and you choose each secret the listener may read.',
+        data: alwaysOnData,
     },
 ];
 

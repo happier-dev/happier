@@ -136,6 +136,7 @@ export const R11_MEGA_GROUPS: MegaGroup[] = [
             { slug: 'machines', href: '/features/machines', icon: 'machines', label: 'Machines and sandboxes', hint: 'VMs, containers & cloud sandboxes' },
             { slug: 'remote-workspaces', href: '/features/remote-workspaces', icon: 'folder', label: 'Remote workspaces', hint: 'Open remote folders over SSH' },
             { slug: 'servers', href: '/features/servers', icon: 'server', label: 'Servers', hint: 'Provision & harden your own VPS' },
+            { slug: 'always-on', href: '/features/always-on', icon: 'clock', label: 'Always-On', hint: 'Answers while your laptop sleeps' },
         ],
     },
     {
