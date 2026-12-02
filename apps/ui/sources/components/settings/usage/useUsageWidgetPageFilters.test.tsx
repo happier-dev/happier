@@ -48,6 +48,31 @@ it('keeps declared source choices distinct with qualified Agent identity while s
     }
 });
 
+it('names only the incomplete sources under All sources, each row keeping its own dot (design acceptance 71 N7)', async () => {
+    const sourceIds = ['codex-native', 'muse-native', 'claude-sdk-result'];
+    const query = normalizeUsageQuery({ sources: sourceIds });
+    const base = resolveUsagePageAggregation({ queries: [query] }, bundledUsageModelPriceCatalog).results[0]!;
+    const coverage = { status: 'partial' as const, reasons: ['incomplete_history' as const], missingDimensions: [], ranked: [],
+        range: { complete: false }, sources: [
+            { source: 'muse-native', path: 'native' as const, status: 'partial' as const, eventCount: 1 },
+            { source: 'codex-native', path: 'native' as const, status: 'unknown' as const, eventCount: 1 },
+            { source: 'claude-sdk-result', path: 'runtime' as const, status: 'available' as const, eventCount: 1 }] };
+    const slice = { ...base, accounting: { ...base.accounting!, coverage }, sources: [...base.sources,
+        { source: 'muse-native', status: 'partial' as const }, { source: 'codex-native', status: 'unknown' as const }] };
+    const scope = readUsageWidgetPageScope(query);
+    const hook = await renderHook(() => {
+        const page = useUsageWidgetPageContext({ authority: null,
+            initialFilters: { period: '7days', metric: 'tokens', costMode: 'auto', focus: null, scope } });
+        return useUsageWidgetPageFilters(page, [slice], false, getActiveServerSnapshot().serverId);
+    });
+    try {
+        const [all, ...rows] = hook.getCurrent().find(filter => filter.field === 'sources')!.options;
+        const incomplete = rows.filter(row => row.partial);
+        expect(incomplete.map(row => row.id).sort()).toEqual(['codex-native', 'muse-native']);
+        expect(all!.subtitle).toBe(incomplete.map(row => row.label).join(', '));
+    } finally { await hook.unmount(); }
+});
+
 it('retains the drill choices when a batch changes only facts outside its scope options', async () => {
     const query = normalizeUsageQuery({ agents: ['codex'] });
     const base = resolveUsagePageAggregation({ queries: [query] }, bundledUsageModelPriceCatalog).results[0]!;

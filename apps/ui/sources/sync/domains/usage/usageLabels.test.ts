@@ -72,6 +72,15 @@ describe('declared accounting source presentation', () => {
         expect(usageSourceTitle(source)).not.toBe(source.replace(/^[a-z]/, letter => letter.toUpperCase()));
     });
 
+    it('marks a native capture named by its catalog Agent with that Agent (design acceptance 71 N7)', () => {
+        expect(usageSourceAgentId('codex-native')).toBe('codex');
+        expect(usageSourceAgentId('muse-native')).toBe('muse');
+        // Only a catalog Agent names a native capture; a host capture or an unknown prefix stays unmarked.
+        expect(usageSourceAgentId('native-statistics')).toBeNull();
+        expect(usageSourceAgentId('research-native')).toBeNull();
+        expect(usageSourceAgentId('acp-usage-update')).toBeNull();
+    });
+
     it('names a declared capture by its Agent where coverage is listed, keeping the capture name elsewhere (acceptance 11-21 #9)', () => {
         for (const [source, agentId] of [['claude-assistant-usage', 'claude'], ['claude-sdk-result', 'claude'],
             ['codex-app-server-response-usage', 'codex'], ['codex-native-accounting', 'codex'], ['pi-session-stats', 'pi']] as const) {

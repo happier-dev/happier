@@ -11,7 +11,7 @@ import { t } from '@/text';
 import type { UsageWidgetPageContextState } from './useUsageWidgetPageContext';
 import { toggleUsageScopeSelection } from './usageWidgetPageContext';
 import { usageSourceAgentId } from '@/sync/domains/usage/usageLabels';
-import { readUsageCoverageGaps, useUsageProjectAnchorOf, useUsageProjectChoiceMachineNames, useUsageProjectOptionFacts, usageMachinePlace, usageAgentTitle, usageSourceTitle, usageCoverageDescription } from './widgets/usageBodyKit';
+import { readUsageCoverageGaps, useUsageProjectAnchorOf, useUsageProjectChoiceMachineNames, useUsageProjectOptionFacts, usageMachinePlace, usageAgentTitle, usageSourceTitle, usageCoverageSummary } from './widgets/usageBodyKit';
 import { useUsageWidgetBatchInventorySelection } from './widgets/usageWidgetBatch';
 import { readUsageAppCallsEnvironmentIds, usageAppCallsSourceId } from '@/sync/domains/usage/usageAppCallsSource';
 import type { UsageAppEnvironment } from '@/sync/api/account/usageAppCallsAccounting';
@@ -225,20 +225,25 @@ export function useUsageWidgetPageFilters(page: UsageWidgetPageContextState, fal
             const selected = scopeSelected;
             const listed = [...labels.keys()];
             const gaps = field === 'sources' ? slices.flatMap(slice => readUsageCoverageGaps(slice, ['accounting'])) : [];
-            const coverageDetail = field === 'sources' ? [...new Set(slices.map(slice => usageCoverageDescription(slice, ['accounting'])).filter(Boolean))].join(' · ') : '';
+            const rows = [...labels].map(([id, fallback]) => {
+                const sourceGap = gaps.find(gap => gap.source === id);
+                const sourceAgentId = field === 'sources' ? usageSourceAgentId(id) : null;
+                return { id, label: field === 'agents' ? usageAgentTitle(id, fallback)
+                    : field === 'machines' ? machineNames[id] ?? getMachineDisplayName({ id, absence: 'unlisted' })
+                    : sentenceCase(usageSourceTitle(id, fallback)),
+                    ...(sourceAgentId ? { agentId: sourceAgentId } : {}),
+                    // Where it was read and how it is counted (lab d2filter-SRC); coverage is said once, on
+                    // "All sources", so a source with a gap carries the dot and, failing other facts, the short fact.
+                    ...(field === 'sources' ? sourceOptionDetail(slices, id, sourceGap !== undefined) : {}) };
+            });
+            // "All sources" names the sources that carry the dot, nothing more; a gap no listed source
+            // explains keeps the owner's short summary.
+            const incomplete = rows.filter(row => 'partial' in row && row.partial).map(row => row.label);
+            const coverageDetail = field !== 'sources' ? ''
+                : incomplete.length > 0 ? [...new Set(incomplete)].join(', ')
+                    : [...new Set(slices.map(slice => usageCoverageSummary(slice, ['accounting'])).filter(Boolean))].join(' · ');
             const options = [{ id: USAGE_SCOPE_FILTER_ALL, label: t('usage.board.page.filterAllOf', { what: title.toLocaleLowerCase() }),
-                ...(coverageDetail ? { subtitle: coverageDetail } : {}) },
-                ...[...labels].map(([id, fallback]) => {
-                    const sourceGap = gaps.find(gap => gap.source === id);
-                    const sourceAgentId = field === 'sources' ? usageSourceAgentId(id) : null;
-                    return { id, label: field === 'agents' ? usageAgentTitle(id, fallback)
-                        : field === 'machines' ? machineNames[id] ?? getMachineDisplayName({ id, absence: 'unlisted' })
-                        : sentenceCase(usageSourceTitle(id, fallback)),
-                        ...(sourceAgentId ? { agentId: sourceAgentId } : {}),
-                        // Where it was read and how it is counted (lab d2filter-SRC); coverage is said once, on
-                        // "All sources", so a source with a gap carries the dot and, failing other facts, the short fact.
-                        ...(field === 'sources' ? sourceOptionDetail(slices, id, sourceGap !== undefined) : {}) };
-                })];
+                ...(coverageDetail ? { subtitle: coverageDetail } : {}) }, ...rows];
             const filter = { field, title, selected, options, optionsPending, select: createScopeSelection(field, selected, listed, setScope) };
             return apps && field === 'sources' ? withShowChoice(filter, apps, setScope) : filter;
         });

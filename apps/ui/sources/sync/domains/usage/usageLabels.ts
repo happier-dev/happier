@@ -1,5 +1,5 @@
 import type { UsageAnalyticsBreakdownDimension } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { getAgentStaticModels } from '@happier-dev/agents';
+import { getAgentStaticModels, resolveAgentRoutingId } from '@happier-dev/agents';
 import { USAGE_COACH_PREFERENCES_READ_SOURCE } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { canonicalUsageModelPriceId } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { isUnattributedUsageAgentId } from '@happier-dev/protocol/usage/usageFormatting';
@@ -30,18 +30,27 @@ const SOURCE_LABEL_KEYS = {
     'acp-prompt-usage': 'usage.board.page.sourceAgentPromptUsage',
 } as const;
 
+function listUsageCatalogAgentIds() {
+    return new Set([...AGENT_IDS, ...listProjectedAgentUiBehaviorIds()]);
+}
+
 function readDeclaredAccountingSource(source: string) {
-    for (const agentId of new Set([...AGENT_IDS, ...listProjectedAgentUiBehaviorIds()])) {
+    for (const agentId of listUsageCatalogAgentIds()) {
         const declaration = resolveAgentUiBehavior(agentId).accountingSourcePresentation?.find(row => row.sourceId === source);
         if (declaration) return { agentId, declaration };
     }
     return null;
 }
 
+const NATIVE_CAPTURE_SUFFIX = '-native';
+
 /** The Agent an ingestion source belongs to, where the source names one; identity stays the key. */
 export function usageSourceAgentId(source: string): string | null {
     const known = readDeclaredAccountingSource(source);
     if (known) return known.agentId;
+    // A native capture named for its Agent (`codex-native`); only the Agent catalog decides that the prefix is one.
+    if (source.endsWith(NATIVE_CAPTURE_SUFFIX))
+        return resolveAgentRoutingId(source.slice(0, -NATIVE_CAPTURE_SUFFIX.length), [...listUsageCatalogAgentIds()].map(id => ({ id })));
     const colon = source.indexOf(':');
     return colon > 0 ? source.slice(colon + 1) : null;
 }
