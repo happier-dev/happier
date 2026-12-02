@@ -186,7 +186,7 @@ jobs:
           esac
 
   release_actor_guard:
-    if: ${{ !((github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-server.yml@{1}', github.repository, github.ref))) }}
+    if: ${{ !((github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-server.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))) }}
     name: Release actor guard
     needs: [trusted_ref_guard]
     permissions:
@@ -208,7 +208,7 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   prepare_candidate:
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-server.yml@{1}', github.repository, github.ref))))) && needs.trusted_ref_guard.result == 'success' }}
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-server.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.trusted_ref_guard.result == 'success' }}
     name: Prepare exact Docker source candidate
     needs: ["release_actor_guard","trusted_ref_guard"]
     timeout-minutes: 30

@@ -48,6 +48,8 @@ export function inheritedCallerAdmission(file, workflows = {}) {
     'deploy.yml': ['deploy-on-deploy-branch.yml'],
     'tests.yml': ['release.yml', ...['providers-contracts.yml', 'tests-dispatch.yml'].filter(caller => workflows[caller]?.jobs?.release_actor_guard)],
   }[file] ?? ['release.yml'];
-  return callers.map(caller => `github.event_name == '${caller === 'deploy-on-deploy-branch.yml' ? 'push' : 'workflow_dispatch'}' && github.workflow_ref == format('{0}/.github/workflows/${caller}@{1}', github.repository, github.ref)`)
+  const releaseRefs = ["refs/heads/v0.3", "refs/heads/dev", "refs/heads/preview", "refs/heads/main"];
+  const deployRefs = ["refs/heads/deploy/preview/ui", "refs/heads/deploy/preview/server", "refs/heads/deploy/preview/website", "refs/heads/deploy/preview/docs", "refs/heads/deploy/production/ui", "refs/heads/deploy/production/server", "refs/heads/deploy/production/website", "refs/heads/deploy/production/docs"];
+  return callers.map(caller => `github.event_name == '${caller === 'deploy-on-deploy-branch.yml' ? 'push' : 'workflow_dispatch'}' && github.workflow_ref == format('{0}/.github/workflows/${caller}@{1}', github.repository, github.ref) && contains(fromJSON('${JSON.stringify(caller === 'deploy-on-deploy-branch.yml' ? deployRefs : releaseRefs)}'), github.ref)`)
     .map(clause => callers.length > 1 ? `(${clause})` : clause).join(' || ');
 }
