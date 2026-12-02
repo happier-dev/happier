@@ -1,4 +1,4 @@
-import { PublicProfilePublishBodyV1Schema, PublicProfileRefreshBodyV1Schema, PublicProfileAppearanceV1Schema,
+import { PublicProfileAppearanceV1Schema,
     type PublicProfileMutationResultV1, type PublicProfilePublishBodyV1, type PublicProfileRefreshBodyV1 } from '@happier-dev/protocol/account/publicProfilePublication';
 import { projectPublicProfileSnapshot, projectPublicProfileMetadata, validatePublicProfileLayout } from '@happier-dev/protocol/account/projectPublicProfile';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
@@ -11,8 +11,7 @@ import { log } from '@/utils/logging/log';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 
 /** Stores only the exact reviewed public disclosure, without changing Account mode or keys. */
-export async function publishPublicProfile(accountId: string, input: PublicProfilePublishBodyV1, env: NodeJS.ProcessEnv, deps: PublicProfileServerDependencies): Promise<PublicProfileMutationResultV1> {
-    const body = PublicProfilePublishBodyV1Schema.parse(input);
+export async function publishPublicProfile(accountId: string, body: PublicProfilePublishBodyV1, env: NodeJS.ProcessEnv, deps: PublicProfileServerDependencies): Promise<PublicProfileMutationResultV1> {
     const layout = validatePublicProfileLayout(body.layout);
     const candidate = await preparePublicProfilePicture({ accountId, atmosphere: body.appearance.atmosphere });
     if (!candidate.ok) return publicProfileUnavailable('asset_unavailable');
@@ -52,8 +51,7 @@ export async function publishPublicProfile(accountId: string, input: PublicProfi
 }
 
 /** Resume preserves the stored edition and consent, admitting fresh facts before publication. */
-export async function resumePublicProfile(accountId: string, input: PublicProfileRefreshBodyV1,
+export async function resumePublicProfile(accountId: string, body: PublicProfileRefreshBodyV1,
     env: NodeJS.ProcessEnv, deps: PublicProfileServerDependencies): Promise<PublicProfileMutationResultV1> {
-    const body = PublicProfileRefreshBodyV1Schema.parse(input);
     return inTx(tx => replacePublicProfileSnapshotInTx(tx, accountId, body, env, deps, 'resume'), { isolationLevel: 'ReadCommitted' });
 }

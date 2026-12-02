@@ -1,4 +1,4 @@
-import { PublicProfileContextV1Schema, type PublicProfileContextV1 } from '@happier-dev/protocol/account/publicProfilePublication';
+import type { PublicProfileContextV1 } from '@happier-dev/protocol/account/publicProfilePublication';
 import { resolveAccountDisplayLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import { countSupporterMonths } from '@happier-dev/protocol/plans/supporterV1';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
@@ -78,7 +78,7 @@ export async function readPublicProfileContextInTx(tx: Tx, accountId: string, en
     const report = readPublicProfileReportUrl(env, account.username ?? undefined);
     const name = resolveAccountDisplayLabelV1(account);
     const page = publicBaseUrl && account.username ? publicProfilePageUrl(publicBaseUrl, account.username) : null;
-    return PublicProfileContextV1Schema.parse({
+    return {
         handle: account.username,
         // Missing, unsafe and revoked Account images share the explained fallback; no private source is disclosed.
         identity: { ...(name ? { name } : {}), sinceMs: dateFromProfileTimestamp(account.createdAt).getTime(), ...(supporter ? { supporter } : {}),
@@ -92,5 +92,5 @@ export async function readPublicProfileContextInTx(tx: Tx, accountId: string, en
             og: `${page}/og.png`,
             report,
         } : null,
-    });
+    };
 }

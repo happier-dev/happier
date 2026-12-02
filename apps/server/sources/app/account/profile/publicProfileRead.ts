@@ -1,4 +1,4 @@
-import type { PublicProfileOwnerReadV1, PublicProfileReadResultV1 } from '@happier-dev/protocol/account/publicProfilePublication';
+import type { PublicProfileContextV1, PublicProfileOwnerReadV1, PublicProfileOwnerRecordV1, PublicProfileReadResultV1 } from '@happier-dev/protocol/account/publicProfilePublication';
 import { projectPublicProfile, projectPublicProfileIdentity } from '@happier-dev/protocol/account/projectPublicProfile';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { parsePublicProfileRecord, type PublicProfileServerDependencies } from './publicProfileStorage';
@@ -66,6 +66,15 @@ export async function readPublicProfileOwner(accountId: string, env: NodeJS.Proc
         if (!record) throw new Error('invalid_stored_content');
         return { kind: 'ready', record, context };
     });
+}
+
+/** The embed uses the current owner publication and identity from the same snapshot. */
+export async function readPublicProfileForEmbed(accountId: string, env: NodeJS.ProcessEnv,
+    deps: PublicProfileServerDependencies): Promise<PublicProfileReadResultV1 | null> {
+    const owner = await readPublicProfileOwner(accountId, env, deps);
+    if (owner.kind !== 'ready' || owner.record.state !== 'published' || owner.record.restriction) return null;
+    if (!isServerFeatureEnabledForRequest('account.publicProfiles', env) || !owner.context.handle) return { kind: 'unavailable' };
+    return projectAdmittedPublicProfile(owner.context.handle, owner.record, owner.context);
 }
 
 /** Public JSON shares the canonical projection without loading private media. */
@@ -152,7 +161,13 @@ async function readAdmittedPublicProfileInTx(tx: Tx, accountId: string, handle: 
     const current = parsePublicProfileRecord(row);
     if (!current?.policy) return { kind: 'unavailable' };
     const context = await deps.readPublicationContext(tx, accountId, env);
-    if (row.state === 'paused') {
+    return projectAdmittedPublicProfile(handle, current, context);
+}
+
+function projectAdmittedPublicProfile(handle: string, current: PublicProfileOwnerRecordV1,
+    context: PublicProfileContextV1): PublicProfileReadResultV1 {
+    if (!current.policy) return { kind: 'unavailable' };
+    if (current.state === 'paused') {
         const { supporter: _supporter, ...identity } = context.identity;
         return { kind: 'paused', handle, identity: projectPublicProfileIdentity(identity, current.policy) };
     }

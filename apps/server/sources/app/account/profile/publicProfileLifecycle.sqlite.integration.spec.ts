@@ -3,8 +3,11 @@ import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { eventRouter } from '@/app/events/connectionEventRouter';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1, type PublicProfileSnapshotV1 } from '@happier-dev/protocol/account/publicProfile';
-import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfilePublishBodyV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
+import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfileContextV1Schema, PublicProfileOwnerRecordV1Schema,
+    PublicProfilePublishBodyV1Schema, PublicProfileRefreshBodyV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
+import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { db } from '@/storage/db';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerAccountPublicProfileRoutes } from '@/app/api/routes/account/registerAccountPublicProfileRoutes';
 import { registerPublicProfileReadRoutes } from '@/app/api/routes/account/registerPublicProfileReadRoutes';
@@ -92,6 +95,59 @@ describe('Account public profile durable lifecycle', () => {
             await unchanged(() => unpublishPublicProfile(account.id));
             await changed(() => moderatePublicProfile(operator.id, account.id, 'restore', 'operator restored'));
         } finally { eventRouter.clearIo(); }
+    });
+
+    it('serves an embed from one publication snapshot and admits each mutation body once', async () => {
+        const account = await db.account.create({ data: { publicKey: 'profile-embed-cost', username: 'profile_cost' } });
+        const candidate = body();
+        const replacement = { query, snapshot: { ...snapshot, computedAtMs: 3000 } };
+        // Observe actual schema traversals, including Fastify's native lazy parser handle.
+        const parseObserver = (schema: typeof PublicProfilePublishBodyV1Schema | typeof PublicProfileRefreshBodyV1Schema
+            | typeof PublicProfileContextV1Schema | typeof PublicProfileOwnerRecordV1Schema) => {
+            void schema._zod;
+            return vi.spyOn(getResolvedLazyDefinitionValue(schema)._zod, 'run');
+        };
+        const publishBody = parseObserver(PublicProfilePublishBodyV1Schema);
+        const refreshBody = parseObserver(PublicProfileRefreshBodyV1Schema);
+        const context = parseObserver(PublicProfileContextV1Schema);
+        const record = parseObserver(PublicProfileOwnerRecordV1Schema);
+        const reads = { profile: 0, context: 0 };
+        const stop = observeSqliteRequests({ before(request) {
+            if (request.action === 'findUnique' && request.model === 'AccountPublicProfile') reads.profile++;
+            if (request.action === 'queryRaw' && JSON.stringify(request.args).includes('SupporterRecord')) reads.context++;
+        } });
+        try {
+            await withAuthenticatedTestApp(registerAccountPublicProfileRoutes, async app => {
+                const headers = { 'x-test-user-id': account.id };
+                const published = await app.inject({ method: 'POST', url: '/v1/account/public-profile/publish',
+                    headers, payload: candidate });
+                expect(published.json()).toMatchObject({ kind: 'updated', record: { state: 'published' } });
+                reads.profile = reads.context = 0;
+                context.mockClear();
+                record.mockClear();
+                const embed = await app.inject({ method: 'GET', headers,
+                    url: '/v1/account/public-profile/embed?kind=profile_link&theme=auto&syntax=url' });
+                expect(embed.statusCode).toBe(200);
+                expect(embed.json()).toMatchObject({ kind: 'ready', url: 'https://profiles.example/prefix/@profile_cost' });
+                const embedCost = { ...reads, contextParses: context.mock.calls.length, recordParses: record.mock.calls.length };
+                const refreshed = await app.inject({ method: 'PUT', url: '/v1/account/public-profile/snapshot',
+                    headers, payload: replacement });
+                expect(refreshed.json()).toMatchObject({ kind: 'updated', record: { state: 'published' } });
+                const refreshParses = refreshBody.mock.calls.length;
+                await pausePublicProfile(account.id);
+                refreshBody.mockClear();
+                const resumed = await app.inject({ method: 'POST', url: '/v1/account/public-profile/resume',
+                    headers, payload: replacement });
+                expect(resumed.json()).toMatchObject({ kind: 'updated', record: { state: 'published' } });
+                expect({ ...embedCost, publishParses: publishBody.mock.calls.length,
+                    refreshParses, resumeParses: refreshBody.mock.calls.length }).toEqual({
+                    profile: 1, context: 1, contextParses: 1, recordParses: 1, publishParses: 1, refreshParses: 1, resumeParses: 1,
+                });
+            });
+        } finally {
+            stop();
+            for (const observed of [publishBody, refreshBody, context, record]) observed.mockRestore();
+        }
     });
 
     it.each([{ relative: '30days' }, { relative: '90days' }, { relative: 'year' }, { startMs: 1000, endMs: 2000 }, {}])('round-trips publication query period %j through HTTP read, refresh and resume', async period => {

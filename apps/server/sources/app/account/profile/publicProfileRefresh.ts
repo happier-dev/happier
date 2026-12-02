@@ -1,12 +1,11 @@
-import { PublicProfileRefreshBodyV1Schema, type PublicProfileMutationResultV1, type PublicProfileRefreshBodyV1 } from '@happier-dev/protocol/account/publicProfilePublication';
+import type { PublicProfileMutationResultV1, PublicProfileRefreshBodyV1 } from '@happier-dev/protocol/account/publicProfilePublication';
 import { projectPublicProfileSnapshot, projectPublicProfileMetadata } from '@happier-dev/protocol/account/projectPublicProfile';
 import { getUsageQueryKey } from '@happier-dev/protocol/inputs/usageQuery';
 import { inTx, type Tx } from '@/storage/inTx';
 import { parsePublicProfileRecord, publicProfileUnavailable, publicProfileUpdated, readPublicProfileForMutationInTx, updatePublicProfileInTx, type PublicProfileServerDependencies } from './publicProfileStorage';
 
 /** Replaces facts under current consent; only explicit resume changes a paused lifecycle. */
-export async function refreshPublicProfile(accountId: string, input: PublicProfileRefreshBodyV1, env: NodeJS.ProcessEnv, deps: PublicProfileServerDependencies): Promise<PublicProfileMutationResultV1> {
-    const body = PublicProfileRefreshBodyV1Schema.parse(input);
+export async function refreshPublicProfile(accountId: string, body: PublicProfileRefreshBodyV1, env: NodeJS.ProcessEnv, deps: PublicProfileServerDependencies): Promise<PublicProfileMutationResultV1> {
     return inTx(tx => replacePublicProfileSnapshotInTx(tx, accountId, body, env, deps, 'refresh'), { isolationLevel: 'ReadCommitted' });
 }
 
