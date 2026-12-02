@@ -116,3 +116,19 @@
   .ed .rw-lp__choices { animation: none !important; }
   .ed .rw-lp__typing span { max-width: 36ch; border-right: 0; }
 }
+
+
+/* R19 · Phones: one idea, your laptop stays light while the pool runs the commands and the results come back to it. The
+   code being typed and the two column labels go (the cards name the laptop and the workers); the laptop keeps one result
+   row, enough to show results land there, while the workers keep every result on their pills. */
+@media (max-width: 720px) {
+  .ed .rw-lp__editor, .ed .rw-lp__label { display: none; }
+  .ed .rw-lp__inbox .ed-ghost li:nth-child(n+2), .ed .rw-lp__inbox [data-wp-results] > li:nth-child(n+2) { display: none; }
+  /* Replay shares the tabs' row (the tabs scroll beside it), and the stage and worker cards take the phone rhythm. */
+  .ed .rw-lp__top { flex-wrap: nowrap; align-items: center; }
+  .ed .rw-wp__rail { flex: 1 1 auto; min-width: 0; margin-right: 0; padding-right: 24px; mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); }
+  .ed .rw-wp__tab-badge { display: none; }
+  .ed .rw-lp__replay { flex: none; }
+  .ed .rw-lp { padding: 14px; }
+  .ed .rw-lp__worker { gap: 6px; padding: 10px 12px; }
+}

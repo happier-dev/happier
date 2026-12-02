@@ -79,3 +79,12 @@
   .ts[data-tab="found"] .ts__src .ts__item small { display: block; }
   .ts__dst .ts__item small { white-space: normal; text-wrap: pretty; }
 }
+
+/* R19 · Phones: one idea, set a tool up once and every agent session gets it. The first four tools (with their Off, Ask and
+   Allow) feed the hub, and every agent keeps its row, since the agent that gets less is the point; the rest of the tools
+   and the hub's "Where it's on" rule (each agent's row already says what it misses) return on wider screens. */
+@media (max-width: 720px) {
+  .ts__src .ts__item:nth-child(n+5), .ts__hub .ts__rule { display: none; }
+  .ts__stage { row-gap: 30px; }
+  .ts__dst .ts__item small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}

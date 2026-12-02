@@ -401,3 +401,13 @@
   .ed-dg .dg > .ed-loop__rail { margin-inline: -14px; }
   .ed-dg .dg > .ed-loop__rail:not([data-scroll]) { padding-inline: 14px; scroll-padding-inline: 14px; }
 }
+
+/* R19 · Phones: a feature diagram shows one idea, who hands what to whom at this step, and fits one screen. The step's title
+   and words stay above the board; the rail already marks the step, so the count goes. The proof picture and its caption
+   (an app screen too small to read at this width) return on wider screens, where they sit beside the board. The rail keeps
+   its dots and labels: its dotted icons repeat the actors drawn on the board right below, and a diagram never puts a
+   "waits for you" note on a stop, so neither keeps its row. */
+@media (max-width: 720px) {
+  .ed-dg .dg__count, .ed-dg .dg__shots, .ed-dg .dg__cap { display: none; }
+  .ed-dg .ed-stop canvas, .ed-dg .ed-stop em { display: none; }
+}

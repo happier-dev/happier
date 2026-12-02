@@ -982,6 +982,19 @@ a.ed-gets__row:focus-visible { outline: 2px solid var(--azure); outline-offset: 
   .tsh__node .tsh__val { margin-left: 29px; }
   .ed .tsh__rule { align-items: flex-start; text-align: left; }
 }
+/* R19 · Phones: one idea per card, how the key travels and whether the teammate ever sees it. The ways sit side by side in a
+   strip you swipe, the next one peeking, so the figure is one card tall: its three-step chain with the hidden or shown
+   value, then what that way guarantees. */
+@media (max-width: 720px) {
+  .tsh__modes { display: flex; gap: 10px; margin-inline: -20px; padding-inline: 20px; overflow-x: auto; overscroll-behavior-x: contain;
+    scroll-snap-type: x mandatory; scroll-padding-inline: 20px; scrollbar-width: none; }
+  .tsh__modes::-webkit-scrollbar { display: none; }
+  .tsh__mode { flex: 0 0 86%; scroll-snap-align: start; }
+  .tsh__node { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 11px; row-gap: 8px; }
+  .tsh__node .tsh__val { grid-column: 2; justify-self: start; margin-left: 0; }
+  .tsh__mode { gap: 12px; }
+  .tsh__link { min-height: 28px; }
+}
 @media (prefers-reduced-motion: reduce) { .tsh__link i { animation: none !important; } }
 .aui-key b { font-size: 13px; font-weight: 600; color: var(--fg); }
 .aui-key small { font-size: 12px; color: var(--fg-3); }

@@ -457,3 +457,11 @@
     animation: none;
   }
 }
+
+/* R19 · Phones: one idea, pick a computer and see the sessions running on it, each in its own sandbox. The picked
+   computer shows two of its groups and its one-paragraph why; the checklist, a third group and the hub's device line (its
+   icons already say phone, laptop and browser) return on wider screens. */
+@media (max-width: 720px) {
+  .ctp-detail .ctp-scene > .ctp-grp:nth-child(n+3), .ctp-detail__copy ul, .ctp-hub__card small { display: none; }
+  .ctp-detail { margin-top: 16px; padding-top: 16px; }
+}
