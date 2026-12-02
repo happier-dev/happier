@@ -29,6 +29,15 @@ import { formatContentDigestPrefix } from '@/utils/formatContentDigestPrefix';
  * own `deploymentTargets` descriptor, its declared inspect Action and that Action's credential purpose. The UI
  * holds no catalog of its own: every fact here is the descriptor's.
  */
+type DeclaredCreateResourceField = NonNullable<Extract<DeploymentTargetContributionV1, { role: 'runtime' }>['createResourceField']>;
+type CreateResourceField = Readonly<Omit<DeclaredCreateResourceField, 'label' | 'parent'> & {
+  label: string;
+  parent?: Readonly<Omit<NonNullable<DeclaredCreateResourceField['parent']>, 'label' | 'scopeLabel'> & {
+    label: string;
+    scopeLabel: string;
+  }> | undefined;
+}>;
+
 export type DeploymentPlatformTarget = Readonly<{
   key: string;
   pluginId: string;
@@ -66,8 +75,7 @@ export type DeploymentPlatformTarget = Readonly<{
     purpose: string;
     service: Readonly<{ pluginId: string; localId: string }>;
     fields: readonly EffectiveActionInputField[];
-    resourceField?: Readonly<Omit<NonNullable<Extract<DeploymentTargetContributionV1, { role: 'runtime' }>['createResourceField']>, 'label'>
-      & { label: string }>;
+    resourceField?: CreateResourceField;
   }>;
 }>;
 
@@ -131,12 +139,15 @@ export function readDeploymentPlatformTargets(
       const createId = record(target.actions) ? target.actions.create : undefined;
       const createAction = text(createId) ? actions.find(entry => record(entry) && entry.id === createId) : undefined;
       const createCredential = text(createId) && createAction ? readPluginActionCredentialPurposeV1(manifest, createId) : null;
+      const resourceField = target.createResourceField;
+      const parent = resourceField?.parent;
       const create = text(createId) && record(createAction) && createCredential ? {
         localId: createId,
         actionId: formatQualifiedPluginActionId({ pluginId: manifest.id, localId: createId }),
         ...createCredential,
-        ...(target.createResourceField ? { resourceField: { ...target.createResourceField,
-          label: resolvePluginLocalizedStringV2Text(target.createResourceField.label) } } : {}),
+        ...(resourceField ? { resourceField: { ...resourceField, label: resolvePluginLocalizedStringV2Text(resourceField.label),
+          parent: parent ? { ...parent, label: resolvePluginLocalizedStringV2Text(parent.label),
+            scopeLabel: resolvePluginLocalizedStringV2Text(parent.scopeLabel) } : undefined } } : {}),
         fields: (record(createAction.inputHints) && Array.isArray(createAction.inputHints.fields)
           ? createAction.inputHints.fields : []) as EffectiveActionInputField[],
       } : undefined;
@@ -436,6 +447,11 @@ type PlatformFieldChoices = Readonly<Pick<InputFieldOptionsState, 'status' | 'er
   options: readonly unknown[];
 }>;
 
+export function isPlatformConnectionScopeField(field: EffectiveActionInputField): boolean {
+  return field.required && field.widget === 'select' && !field.allowCustomValue && !field.options?.length
+    && field.optionsDraftDependencies !== undefined && field.optionsDraftDependencies.length === 0;
+}
+
 /**
  * The disclosed choices the sheet draws, and the one failed read it says once. A failed read stops the list: the
  * choices after it are read from its answer, and repeating the same failure under each row says one cause six
@@ -448,6 +464,7 @@ export function drawPlatformFields<Field extends EffectiveActionInputField>(
   choicesOf: (field: Field) => PlatformFieldChoices,
   paged: (field: Field) => boolean,
   hasChoiceAction: (field: Field) => boolean = () => false,
+  autoSelectedPath?: string,
 ): Readonly<{ fields: readonly Field[]; failure: Readonly<{ code: string; field: Field; diagnostic?: InputFieldOptionsState['diagnostic'] }> | null; canCheck: boolean }> {
   const drawn: Field[] = [];
   // Check reads the provider for the chosen project: a failed choices read or no choice at all can only fail again.
@@ -467,9 +484,8 @@ export function drawPlatformFields<Field extends EffectiveActionInputField>(
     // depends on, no declared options). With one option it is answered for the person and draws no row (below), so
     // while it is read it draws none either: a loading row would stand beside the connection's own account field and
     // then vanish (WIZARD-OWNER-FIX-1201 #9). Read with several options it is a real choice and draws.
-    const connectionScope = field.required && field.widget === 'select' && !field.allowCustomValue && !field.options?.length
-      && field.optionsDraftDependencies !== undefined && field.optionsDraftDependencies.length === 0;
-    if (connectionScope && value === undefined && choices.status === 'loading') continue;
+    const connectionScope = isPlatformConnectionScopeField(field);
+    if (connectionScope && (choices.status === 'loading' || (autoSelectedPath === field.path && choices.options.length === 1))) continue;
     if (field.required && !field.allowCustomValue && (field.widget === 'select' || field.widget === 'multiselect')
       && value === undefined && choices.status === 'ready' && choices.options.length === 0
       && choices.nextCursor === undefined && !paged(field)) {

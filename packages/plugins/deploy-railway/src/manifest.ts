@@ -1,6 +1,6 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { railwayHostAccess, railwayIdentity } from './platform/account.js';
-import { railwaySelectorSchema } from './platform/coordinates.js';
+import { railwayCreateSelectorSchema, railwayNewProject, railwayProjectModePath, railwayProjectNamePath, railwaySelectorSchema } from './platform/coordinates.js';
 import { coreActions, railwayLinkContentSchema, serviceCreateResourceField } from './platform/coreActions.js';
 import { railwayScopeCreateActions } from './platform/createScope.js';
 import { railwayScopeDeleteActions } from './platform/deleteScope.js';
@@ -31,12 +31,15 @@ export const plugin = definePlugin({
     'build-logs-read': buildLogsAction, 'runtime-logs-read': runtimeLogsAction },
   deploymentTargets: { runtime: {
     role: 'runtime', targetKind: 'railway', title: 'Railway', icon: 'server-outline',
-    createResourceField: serviceCreateResourceField,
+    createResourceField: { ...serviceCreateResourceField, parent: {
+      existingPath: 'providerAccountId', namePath: railwayProjectNamePath, label: 'Project', scopeLabel: 'Workspace',
+      defaults: { 'providerEnvironment.kind': 'native', [railwayProjectModePath]: railwayNewProject },
+    } },
     description: 'Runs your app as a long-running service',
     accepts: ['static', 'server', 'container'], needs: ['repository'],
     sources: { gitIntegration: ['github'], upload: false },
     gitSource: { guarantee: 'exactCommit', requiresPublishedCheckout: true, create: 'branchHead' },
-    nativeSelectorSchema: railwaySelectorSchema, generatedDomains: true,
+    nativeSelectorSchema: railwaySelectorSchema, createNativeSelectorSchema: railwayCreateSelectorSchema, generatedDomains: true,
     logFollow: false,
     // Railway's CLI reads the deployment every five seconds when using HTTP for its verdict.
     // https://github.com/railwayapp/cli/blob/e158019333149d132eebd2b2cbfbd0eacd4adfd5/src/commands/up.rs#L512-L529

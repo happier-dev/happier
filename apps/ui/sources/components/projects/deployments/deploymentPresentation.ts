@@ -62,12 +62,11 @@ export function deploymentActionRefusalRemedy(code: string, definition?: Publish
 
 /** The provider reports its missing token permission separately from Home access. */
 export function readDeploymentConnectionPermissionRemedy(code: string | undefined, details: unknown): string | null {
-  if (code !== 'cloudflare_builds_configuration_edit_required') return null;
+  if (code !== 'cloudflare_builds_configuration_edit_required' && code !== 'credential_unavailable') return null;
   const permission = isRecord(details) ? details.requiredPermission : undefined;
-  return t('projects.deployments.platformLink.connectionRequiresPermission', {
-    permission: typeof permission === 'string' && permission.trim()
-      ? permission : 'Workers Builds Configuration (Edit)',
-  });
+  const requiredPermission = typeof permission === 'string' && permission.trim() ? permission
+    : code === 'cloudflare_builds_configuration_edit_required' ? 'Workers Builds Configuration (Edit)' : null;
+  return requiredPermission ? t('projects.deployments.platformLink.connectionRequiresPermission', { permission: requiredPermission }) : null;
 }
 
 type ReceiptState = DeploymentReceiptHeaderV1['state'];
@@ -656,6 +655,10 @@ export function readDeploymentRefusalRecovery(
   errorCode: string, details?: unknown, request?: DeploymentRefusalRequestV1, causeCode?: string | null,
   context?: { failureCause?: ActionFailureCauseV1; machine?: string | null },
 ) {
+  const permissionRemedy = errorCode === 'credential_unavailable' ? readDeploymentConnectionPermissionRemedy(errorCode, details) : null;
+  if (permissionRemedy) return { requiredFact: errorCode, remedy: permissionRemedy,
+    nextAction: { kind: 'navigate', destination: 'connectedAccounts', label: t('settings.connectedServices') },
+  } satisfies DeploymentFailureRecoveryPresentationV1;
   const detailsCause = isRecord(details) ? details.failureCause : undefined;
   const cause = context?.failureCause ?? (detailsCause === undefined ? undefined : ActionFailureCauseV1Schema.safeParse(detailsCause).data);
   const recovery = readDeploymentRefusalRecoveryV1(cause?.errorCode === 'deployment_image_rate_limited'

@@ -11,6 +11,7 @@ import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/acti
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { DeploymentApprovalReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { readInputPath } from '@happier-dev/protocol/inputs/inputPredicates';
 import { normalizeDeploymentTargetLinkOriginV1 } from '@happier-dev/protocol/deployments/targetLinkInput';
 import { readProjectSourceRepositoryIdentityV1, type ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
@@ -85,9 +86,13 @@ export function prepareRuntimeTargetCreateForHost(input: DeploymentTargetLinkCre
         return { children: [{ action, role: 'create', input: normalizeStrictJsonValue(operand) }], approvalPreview: { summary } };
     }
     // The approval reads as the reviewed decision (what gets created, where, from what); provider ids stay in the input.
+    const parent = target.createResourceField?.parent;
+    const parentName = parent ? readInputPath(operand, parent.namePath) : undefined;
+    const parentResource = parent && typeof parentName === 'string' && parentName.trim()
+        ? { label: resolvePluginLocalizedStringV2Text(parent.label), name: parentName.trim() } : undefined;
     const deploymentReview = normalizeStrictJsonValue(DeploymentApprovalReviewV1Schema.parse({ ...(summary ? { summary } : {}),
         platformCreate: { ...(environment ? { environment: { id: environment.id, name: environment.name } } : {}),
-            platformName, ...source, ...(summary ? { followsBranch: true } : {}) } }));
+            platformName, ...source, ...(parentResource ? { parentResource } : {}), ...(summary ? { followsBranch: true } : {}) } }));
     return { children: [{ action, role: 'create', input: normalizeStrictJsonValue(operand) }],
         approvalPreview: { ...(summary ? { summary } : {}), deploymentReview } };
 }

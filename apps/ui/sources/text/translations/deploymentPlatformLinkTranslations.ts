@@ -32,6 +32,7 @@ export type DeploymentPlatformLinkCopy = Readonly<{
   createConsequences: string;
   gitCreateProductionPush: (params: { resourceName: string; repository: string; productionBranch: string }) => string;
   gitCreateFollowsBranch: (params: { resourceName: string; repository: string; productionBranch: string; platform: string }) => string;
+  createParentReview: (params: { name: string; scope: string }) => string;
   reviewMissing: (params: { field: string }) => string;
   provisioned: string;
   created: string;
@@ -146,6 +147,7 @@ export const deploymentPlatformLinkTranslations = {
     createConsequences: `Creates a resource. Provider charges may apply.`,
     gitCreateProductionPush: ({ repository, productionBranch }) => `From ${repository} on ${productionBranch}. Each push to ${productionBranch} deploys again.`,
     gitCreateFollowsBranch: ({ repository, productionBranch, platform }) => `From ${repository} on ${productionBranch}. ${platform} redeploys when ${productionBranch} changes.`,
+    createParentReview: ({ name, scope }) => `Creates ${name} in ${scope}.`,
     reviewMissing: ({ field }) => `${field} is still needed.`,
     provisioned: "The resource is ready on the platform; linking is incomplete",
     created: "Project created and linked",
@@ -211,7 +213,7 @@ export const deploymentPlatformLinkTranslations = {
     platformBuilds: 'The platform builds this project’s repository at the branch you choose.',
     managersOnly: 'Only managers of this environment can link a platform.',
     refusedRemedy: 'Check the account and project you chose, then check again.',
-    connectionRequiresPermission: ({ permission }) => `Add ${permission} to the connected token, then reconnect.`,
+    connectionRequiresPermission: ({ permission }) => `Check that the connection has ${permission}, then reconnect.`,
     nothingDeployedBody: 'The first deploy builds this branch on the platform you link.',
     deployNoPlatform: 'This environment has no platform project to deploy to yet.',
     connectTitle: ({ platform }) => `Connect ${platform} to deploy here`,

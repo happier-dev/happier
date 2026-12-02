@@ -49,6 +49,7 @@ import { useProjectedConnectedServicesRegistry, useProjectedPluginLocalizedTextR
 import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
 import { PLUGINS_APP_ROUTE } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HappyError } from '@/utils/errors/errors';
 import { buildDeploymentEnvironmentHref, SERVICES_ROUTE } from './deploymentNavigation';
@@ -1120,6 +1121,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const refusalRecovery = draftRefusal ? readDeploymentRefusalRecovery(draftRefusal.code,
       draftRefusal.failure?.details, draftRefusal.request, draftRefusal.failure?.failureCause?.errorCode,
       { failureCause: draftRefusal.failure?.failureCause }) : null;
+    const connectionRecovery = refusalRecovery?.nextAction.destination === 'connectedAccounts' ? refusalRecovery : null;
     // The recovery owner names where a refusal is fixed: a Machine cause, or the unavailable target, is that Machine.
     const machineCausedRefusal = awayMachine !== null && draftRefusal !== null && (draftRefusal.code === 'target_unavailable'
       || refusalRecovery?.nextAction.destination === 'machines');
@@ -1157,7 +1159,10 @@ export const DeploymentEnvironmentDraft = React.memo(
                 ? t('newApp.deploy.setupTitle', { name: createdResourceName, target: platformTarget.title }) : platformRefusalCopy.title}
               reason={withSaved(linkRecovery ? platformOutcome?.reason ?? t('projects.deployments.platformLink.provisioned')
                 : platformRefusalCopy.specific ? platformRefusalCopy.description
-                : platformOutcome?.reason ?? platformRefusalCopy.description)}
+                : connectionRecovery?.remedy ?? platformOutcome?.reason ?? platformRefusalCopy.description)}
+              action={connectionRecovery ? {
+                label: connectionRecovery.nextAction.label, onPress: () => router.pushRetainingCurrent(SETTINGS_ROUTES.connectedServices),
+              } : undefined}
               diagnosticCode={platformRefusal.code}
               diagnosticDetail={platformOutcome ? platformOutcome.technicalDetails.map(line => `${line.label}: ${line.value}`).join('\n') || null : null}
             />

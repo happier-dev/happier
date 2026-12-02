@@ -25,8 +25,33 @@ import type { StoredCredentials } from '@/persistence';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
 import { createOwnServerDeploymentRuntimeForHost } from './targets/ownServer/ownServerDeploymentHostRuntime';
+import { listDeploymentTargetsFromManifestsV1 } from '@happier-dev/deployments';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { prepareRuntimeTargetCreateForHost } from './runtimeTargetCreateForHost';
 
 afterEach(() => vi.restoreAllMocks());
+
+it('names the staged provider project in the approval for its service Create', async () => {
+    const { manifest } = await import('../../../../packages/plugins/deploy-railway/src/manifest');
+    const target = listDeploymentTargetsFromManifestsV1([{ manifest: PluginPortableReleaseManifestV1Schema.parse(manifest) }])
+        .find(candidate => candidate.source.kind === 'plugin' && candidate.source.contribution.pluginId === manifest.id);
+    if (target?.source.kind !== 'plugin') throw new Error('Expected the Railway target');
+    const { credentialPrincipal } = createPlatformFailureNoticeFixture(true, true);
+    const input = DeploymentTargetLinkCreateIntentInputV1Schema.parse({
+        serverId: 'home', environmentId: 'environment', expectedRevision: 1, requestKey: 'railway-create',
+        targetId: 'runtime', targetKind: 'railway', role: 'runtime', machines: [], source: target.source,
+        providerCreate: {
+            credentialRef: credentialPrincipal.target.account, credentialPrincipal,
+            providerAccountId: 'warehouse-team', resourceName: 'backend',
+            providerEnvironment: { kind: 'native', selection: { kind: 'newProject', projectName: 'Warehouse' } },
+            repository: { kind: 'github', deployment: 'https://github.com', repository: 'example/warehouse' },
+            productionBranch: 'main',
+        },
+    });
+    expect(prepareRuntimeTargetCreateForHost(input, target).approvalPreview).toMatchObject({
+        deploymentReview: { platformCreate: { resourceName: 'backend', parentResource: { label: 'Project', name: 'Warehouse' } } },
+    });
+});
 
 function withRegistryLease(host: ReturnType<typeof createPlatformFailureNoticeFixture>['host']) {
     return {

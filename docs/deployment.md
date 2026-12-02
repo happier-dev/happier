@@ -805,6 +805,9 @@ The protected Link and receipt carry provider coordinates as
 declares its closed `nativeSelectorSchema`. Protocol composes that schema into
 the target's role inputs and checks those declarations at manifest admission.
 The Link and receipts keep a separate `providerIdentity` tuple for comparison.
+The runtime descriptor may declare a closed `createNativeSelectorSchema` for
+Create inputs that name a resource to be provisioned. The Create result and
+the other role inputs use the regular coordinate schema.
 
 An Account Action can request `linkCoordinatesForPlugin` on
 `deployments.environments.get`. The Action host opens the Link revisions from
@@ -2008,6 +2011,10 @@ A Pages project's source mode is final at creation. Git deployment
 builds the latest commit on the selected branch: Review says so, the requested
 SHA remains in the receipt, and the provider-observed `builtSha` is included in
 its investigation source summary when available. Other forges use upload.
+Pages project creation requires `Pages Write`. If the connected credential is
+rejected while creating the project, Setup names that permission and opens
+Credentials so the connection can be updated. A Pages Git response that reports a
+missing GitHub installation opens the provider’s Git grant instead.
 Before Create, the existing Cloudflare inspect Actions accept a source-choice
 draft and return `preparedNative.reviewNotice` without discovering or creating a
 provider resource. Inspect, Create and Prepare use one plugin-owned notice

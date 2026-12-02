@@ -86,12 +86,12 @@ real-team release check.
 In unreleased 0.3 development source, choose Railway in **Where it runs** to create a service from a
 GitHub repository and branch or link an existing Railway service. Select your
 Railway Connected Account, project, and environment, then choose an existing
-service or create one. To start with a new project, choose **Create Railway project**
-in the project picker, select a workspace, and approve the request. Happier
-selects the new project and its default environment. Use **Create Railway
-environment** in the environment picker to add another environment to that
-project. Both Actions require approval for you and for agents. Railway billing
-may apply.
+service or create one. To start in a new project, choose **New Project…** from
+the Project picker in Setup. Select the workspace and enter the project and
+service names. Review these choices before confirming Create. Happier creates
+the project and puts the service in its default environment. Railway billing
+may apply. For an existing project, the Environment picker can still open the
+separate **Create Railway environment** Action.
 
 When you create
 a service, Railway builds the latest commit on the selected branch and
@@ -111,6 +111,10 @@ for `happier.scm.github/overview-target-read` and purpose
 If Railway refuses Deploy, check its GitHub app's repository access and confirm
 the reviewed commit is on the connected branch. If Happier couldn't confirm the
 outcome, check Railway's deployment history before trying again.
+
+If Railway created the project and the service could not be linked, check the
+project in Railway. Return to the Project picker and select it as an existing
+project. You can link any service already created or create one in that project.
 
 If Setup asks to open the project on its controller Machine, review the clone
 destination and choose **Open project**. If the suggested folder is in use, enter

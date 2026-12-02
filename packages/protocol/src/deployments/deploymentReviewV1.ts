@@ -207,6 +207,7 @@ export const DeploymentApprovalReviewV1Schema = z.union([
       environment: z.optional(environmentReview),
       platformName: z.string(),
       resourceName: z.string(),
+      parentResource: z.optional(z.strictObject({ label: z.string(), name: z.string() })),
       repository: z.optional(z.string()),
       productionBranch: z.optional(z.string()),
       /** The provider builds the branch's latest commit and redeploys when it moves. */

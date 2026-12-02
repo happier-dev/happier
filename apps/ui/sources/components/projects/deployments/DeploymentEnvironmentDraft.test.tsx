@@ -2067,6 +2067,17 @@ describe('Environment draft Machine Home', () => {
     });
   });
 
+  it('opens Credentials from a refused Pages Create that requires Pages Write', async () => {
+    const { SETTINGS_ROUTES } = await import('@/components/settings/catalog/routes');
+    await refusePlatformCreateAfterSave('draft-platform-create-pages-permission', {
+      phase: 'connected_account.http.execute', errorClass: 'UnknownThrownValue', errorCode: 'credential_unavailable', httpStatus: 401,
+    }, async screen => {
+      expect(screen.banner()?.description).toContain('Pages Write');
+      await screen.press('project-deployments.draft.refused-action');
+      expect(routerMock.spies.push).toHaveBeenLastCalledWith(SETTINGS_ROUTES.connectedServices);
+    }, { code: 'credential_unavailable', details: { phase: 'link', requiredPermission: 'Pages Write' } });
+  });
+
   it('opens the provider Git grant from the refused Create on Setup after saving the Environment', async () => {
     const grantUrl = 'https://dash.cloudflare.com/fixture/workers-and-pages';
     const browserOpen = vi.fn();

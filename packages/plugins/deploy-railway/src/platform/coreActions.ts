@@ -19,7 +19,8 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { ScmHostingRepositoryIdentityV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import { createRailwayProjectOperations, RailwayNativeError } from '@happier-dev/railway-api';
 import { projectRailwayFailure, railwayAccountAction, railwayGraphql, railwayRequest } from './account.js';
-import { railwayRoleInput, railwaySelectorSchema, readRailwayCoordinates, type RailwayEnvironment } from './coordinates.js';
+import { railwayCreateSelectorSchema, railwayRoleInput, readRailwayCoordinates, type RailwayCreateEnvironment, type RailwayEnvironment } from './coordinates.js';
+import { createRailwayProject } from './createScope.js';
 import { createOptionsInputHints, optionsInputHints, railwayEnvironmentOptionSchema } from './options.js';
 
 type Preparation = Omit<DeploymentTargetPreparationBaseV1, 'providerEnvironment'> & {
@@ -32,7 +33,7 @@ type Coordinates = ReturnType<typeof readRailwayCoordinates>;
 // https://docs.railway.com/infrastructure-as-code/reference#services
 export const serviceCreateResourceField = { existingPath: 'providerEnvironment', namePath: 'resourceName', label: 'Service',
   nameRule: { maxLength: 32, description: 'Use a service name of 32 characters or fewer.' } } as const;
-type CreateInput = Omit<DeploymentTargetCreateInputV1, 'providerEnvironment'> & { providerEnvironment: RailwayEnvironment };
+type CreateInput = Omit<DeploymentTargetCreateInputV1, 'providerEnvironment'> & { providerEnvironment: RailwayCreateEnvironment };
 const createService = `mutation CreateGitService($input: ServiceCreateInput!) {
   serviceCreate(input: $input) { id projectId name }
 }`;
@@ -109,11 +110,17 @@ async function create(input: CreateInput, context: PluginAccountActionContext) {
   if (repository.kind !== 'github' || repository.deployment !== 'https://github.com') {
     throw new PluginError({ code: 'deployment_source_forge_unsupported' });
   }
-  const { projectId, environmentId, serviceId } = input.providerEnvironment.selection;
-  if (providerAccountId !== projectId || serviceId !== undefined) throw new PluginError({ code: 'target_mismatch' });
+  const selection = input.providerEnvironment.selection;
+  if (!providerAccountId || ('projectId' in selection
+    && (providerAccountId !== selection.projectId || selection.serviceId !== undefined))) throw new PluginError({ code: 'target_mismatch' });
   if (!productionBranch || (input.sourceMethod !== undefined && input.sourceMethod !== 'gitIntegration')) {
     throw new PluginError({ code: 'invalid_parameters' });
   }
+  const scope = 'projectName' in selection
+    ? await createRailwayProject({ name: selection.projectName, workspaceId: providerAccountId }, context)
+        .then(({ project, environment }) => ({ projectId: project.id, environmentId: environment.id }))
+    : selection;
+  const { projectId, environmentId } = scope;
   try {
     const result = await railwayGraphql(context)(createService, { input: {
       projectId, environmentId, name: resourceName, source: { repo: repository.repository }, branch: productionBranch,
@@ -276,7 +283,7 @@ export const coreActions: Readonly<Record<
       title: 'Create this Git-connected Railway service?',
       body: 'Railway creates this service in every non-fork environment if the selected environment is a non-fork. Selecting a fork keeps the service in that fork.',
     },
-    inputSchema: deploymentTargetRoleWithNativeSelectorV1(inputs.create.jsonSchema, railwaySelectorSchema, serviceCreateResourceField.nameRule),
+    inputSchema: deploymentTargetRoleWithNativeSelectorV1(inputs.create.jsonSchema, railwayCreateSelectorSchema, serviceCreateResourceField.nameRule),
     resultSchema: railwayLinkContentSchema,
     inputHints: createOptionsInputHints,
     run: (value: JsonValue, context: PluginAccountActionContext) => create(value as unknown as CreateInput, context) },

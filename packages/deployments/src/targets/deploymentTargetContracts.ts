@@ -84,6 +84,7 @@ export const DeploymentTargetV1Schema: z.ZodMiniType<DeploymentTargetV1> = z.dis
         generatedDomains: z.optional(z.literal(true)),
         logFollow: z.optional(z.literal(false)),
         nativeSelectorSchema: z.optional(DeploymentTargetNativeSelectorSchemaV1),
+        createNativeSelectorSchema: z.optional(DeploymentTargetNativeSelectorSchemaV1),
         gitSource: z.optional(DeploymentTargetGitSourceV1Schema),
         createResourceField: z.optional(DeploymentTargetCreateResourceFieldV1Schema),
         actions: createDeploymentTargetRuntimeActionsV1Schema(DeploymentActionRefV1Schema) }),

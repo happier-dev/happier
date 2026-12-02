@@ -8,6 +8,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DeploymentTargetLinkProviderIntentInputV1Schema, DeploymentTargetLinkCreateIntentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -80,7 +81,7 @@ it('settles when Account availability arrives between the first read and its res
   }
 });
 
-it.each([false, true, 'git-grant', 'builds-permission', 'branch-set', 'branch-kept', 'branch-unconfirmed', 'branch-permission'] as const)('finishes an acknowledged created resource by exact association without creating it again; ambiguous create stays uncertain (%s)', async ambiguous => {
+it.each([false, true, 'git-grant', 'pages-permission', 'builds-permission', 'branch-set', 'branch-kept', 'branch-unconfirmed', 'branch-permission'] as const)('finishes an acknowledged created resource by exact association without creating it again; ambiguous create stays uncertain (%s)', async ambiguous => {
   const pluginId = 'com.example.create-cloud';
   const providerUrl = 'https://console.provider.test/exact-created-beta';
   const browserOpen = vi.fn();
@@ -117,6 +118,8 @@ it.each([false, true, 'git-grant', 'builds-permission', 'branch-set', 'branch-ke
           creates.push(input);
           if (ambiguous === 'git-grant') return { ok: false, error: 'needsGitAccess', details: { phase: 'link',
             reason: 'vercel_github_app_required', grantUrl: 'https://github.com/apps/vercel/installations/new' } };
+          if (ambiguous === 'pages-permission') return { ok: false, error: 'credential_unavailable',
+            details: { phase: 'link', requiredPermission: 'Pages Write' } };
           if (ambiguous === 'builds-permission') return { ok: false, error: 'cloudflare_builds_configuration_edit_required',
             details: { requiredPermission: 'Workers Builds Configuration (Edit)' } };
           if (typeof ambiguous === 'string' && ambiguous.startsWith('branch-')) return { ok: true,
@@ -172,13 +175,15 @@ it.each([false, true, 'git-grant', 'builds-permission', 'branch-set', 'branch-ke
       expect(associations).toHaveLength(0);
       return;
     }
-    if (ambiguous === 'builds-permission') {
+    if (ambiguous === 'pages-permission' || ambiguous === 'builds-permission') {
       await waitForHomeGovernance(async () => {
         await act(async () => {});
         const card = screen.root.findAllByType(SurfaceStateCard)
           .find(node => node.props.testID === 'project-deployments.platform.linkRefused');
-        expect(card?.props.diagnosticCode).toBe('cloudflare_builds_configuration_edit_required');
-        expect(card?.props.reason).toContain('Workers Builds Configuration (Edit)');
+        const pages = ambiguous === 'pages-permission';
+        expect(card?.props.diagnosticCode).toBe(pages ? 'credential_unavailable' : 'cloudflare_builds_configuration_edit_required');
+        expect(card?.props.reason).toContain(pages ? 'Pages Write' : 'Workers Builds Configuration (Edit)');
+        if (pages) expect(surfaceAction(card).label).toBe((await import('@/text')).t('settings.connectedServices'));
       });
       expect(associations).toHaveLength(0);
       return;
@@ -192,7 +197,7 @@ it.each([false, true, 'git-grant', 'builds-permission', 'branch-set', 'branch-ke
         expect(card?.props.reason).toContain(ambiguous === 'branch-kept' ? 'main' : 'release');
         if (ambiguous === 'branch-permission') {
           expect(card?.props.diagnosticCode).toBe('cloudflare_builds_configuration_edit_required');
-          expect(screen.getTextContent()).toContain('Add Workers Builds Configuration (Edit) to the connected token, then reconnect.');
+          expect(screen.getTextContent()).toContain('Workers Builds Configuration (Edit)');
         }
         if (ambiguous === 'branch-unconfirmed') {
           expect(card?.props.diagnosticCode).toBeUndefined();
@@ -749,9 +754,9 @@ it.each(['push', 'retry'] as const)('continues with an acknowledged platform tok
   }
 });
 
-it('keeps the Pages account and suggests an unused project name from its menu', async () => {
-  const accountId = 'pages-owner';
-  const serverId = await homes.addHome({ name: 'Pages target', serverUrl: 'https://pages-preselection.test',
+it.each(['workers', 'pages'] as const)('keeps the %s resource and Account rows in place while choices load', async target => {
+  const accountId = `${target}-owner`;
+  const serverId = await homes.addHome({ name: 'Cloudflare target', serverUrl: `https://${target}-preselection.test`,
     serverIdentityId: `srv_${'c'.repeat(32)}`, accountId, currentAccount: true });
   const { manifest, activateAccount } = await import('../../../../../../packages/plugins/deploy-cloudflare/src/index');
   const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
@@ -793,7 +798,12 @@ it('keeps the Pages account and suggests an unused project name from its menu', 
       .map(resource => [qualified(resource.id), { pluginId: manifest.id, id: resource.id, resourceKind: resource.kind,
         scope: resource.scope, execution: resource.execution, accountRuntimeDeclared: true }])),
   });
+  const resourcePath = target === 'workers' ? 'providerEnvironment' : 'preparedNative.projectName';
+  const resourceLabel = target === 'workers' ? 'rye-orders-worker' : 'rye-orders';
+  const resource = target === 'workers' ? { kind: 'native', selection: { kind: 'script', scriptName: resourceLabel } } : resourceLabel;
   const answeredAccounts: unknown[] = [];
+  const accountChoices = createDeferred<void>();
+  const projectChoices = createDeferred<void>();
   receiverRpc.call.mockImplementation(async request => {
     expect(request.method).toBe(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE);
     return { protocolVersion: 1, projection };
@@ -805,12 +815,14 @@ it('keeps the Pages account and suggests an unused project name from its menu', 
     await answerExternalActionAccountForHome(homes, serverId, { actionId: 'action.options.resolve', machineId,
       installationId: 'pages-options-installation', tokenEpoch: 0, execute: async raw => {
         const input = getActionSpec('action.options.resolve').inputSchema.parse(raw);
-        // The Pages project's choices are read through the answered account (R8-D4).
+        // The provider resource choices are read through the answered account (R8-D4).
         if (input.fieldPath !== 'providerAccountId') answeredAccounts.push(input.draftInput?.providerAccountId);
+        if (input.fieldPath === 'providerAccountId') await accountChoices.promise;
+        if (input.fieldPath === resourcePath) await projectChoices.promise;
         return getActionSpec('action.options.resolve').outputSchema!.parse({
           actionId: input.actionId ?? null, fieldPath: input.fieldPath ?? null, optionsSourceId: input.optionsSourceId ?? null,
-          options: input.fieldPath === 'providerAccountId' ? [{ value: 'provider-pages', label: 'Pages Account' }]
-            : [{ value: 'rye-orders', label: 'rye-orders' }],
+          options: input.fieldPath === 'providerAccountId' ? [{ value: 'provider-cloudflare', label: 'Cloudflare Account' }]
+            : [{ value: resource, label: resourceLabel }],
         });
       } });
     storage.setState({ profileScope: context.accountLifetime.scope, profile: AccountProfileSchema.parse({ id: '' }) });
@@ -819,9 +831,16 @@ it('keeps the Pages account and suggests an unused project name from its menu', 
     const screen = await renderScreen(<ModalProvider><DeploymentPlatformTargetEditor
       name="Site" environment={draftEnvironment} ownerAccountId={accountId}
       lifetime={context.accountLifetime} actions={createDeploymentActions(context.accountLifetime, projectSourceId)}
-      initialTargetKey={`${manifest.id}/pages`} presentation="card" onClose={() => {}} onApproval={() => {}} onPrepared={prepared} /></ModalProvider>);
+      initialTargetKey={`${manifest.id}/${target}`} presentation="card" onClose={() => {}} onApproval={() => {}} onPrepared={prepared} /></ModalProvider>);
     const chooser = () => screen.root.findByType(ConnectedAccountPurposeTargetChooser);
+    const expectSetupRows = () => {
+      expect(screen.root.findAllByType(ConnectedAccountPurposeTargetChooser)).toHaveLength(1);
+      expect(screen.findByTestId(`project-deployments.platform.row:${resourcePath}`)).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.platform.row:providerAccountId')).toBeNull();
+    };
     await waitForHomeGovernance(() => expect(chooser().props.value).toBeNull());
+    expectSetupRows();
+    expect(answeredAccounts).toHaveLength(0);
     await act(async () => {
       storage.setState({ profile: AccountProfileSchema.parse({ id: accountId, connectedAccountsV4: [{ ref,
         status: 'connected', authenticationModeId: cloudflare.descriptor.authentication.defaultModeId,
@@ -830,21 +849,28 @@ it('keeps the Pages account and suggests an unused project name from its menu', 
       }] }) });
     });
     await waitForHomeGovernance(() => expect(chooser().props.value).toEqual({ kind: 'account', account: ref }));
+    expectSetupRows();
+    expect(answeredAccounts).toHaveLength(0);
+    await act(async () => accountChoices.resolve());
     // A required choice with one option is answered for the person and not drawn as a second row of the same account
     // (PAGE-ACCEPT-176 R8-D4); the draft still carries it.
     const expectProviderAccount = () => {
       const drawn = screen.root.findAllByType(ActionInputFields);
       expect(drawn.some(node => node.props.fields[0]?.path === 'providerAccountId')).toBe(false);
-      expect(answeredAccounts.at(-1), screen.getTextContent()).toBe('provider-pages');
+      expect(answeredAccounts.at(-1), screen.getTextContent()).toBe('provider-cloudflare');
     };
     await waitForHomeGovernance(expectProviderAccount);
+    expectSetupRows();
+    await act(async () => projectChoices.resolve());
     const existingProjectField = () => screen.root.findAllByType(ActionInputFields)
-      .find(node => node.props.fields[0]?.path === 'preparedNative.projectName');
+      .find(node => node.props.fields[0]?.path === resourcePath);
     await waitForHomeGovernance(() => {
       const field = existingProjectField();
       expect(field?.props.resolveFieldOptions(field.props.fields[0])).toContainEqual(
-        expect.objectContaining({ value: 'rye-orders', label: 'rye-orders' }));
+        expect.objectContaining({ value: resource, label: resourceLabel }));
     });
+    expectSetupRows();
+    if (target === 'workers') return;
     const field = existingProjectField()!;
     const createNew = field.props.resolveChoiceAction?.(field.props.fields[0]);
     expect(createNew).toBeDefined();
@@ -861,6 +887,8 @@ it('keeps the Pages account and suggests an unused project name from its menu', 
     await act(async () => screen.changeTextByTestId('project-deployments.platform.field:resourceName', ''));
     expect(prepared).toHaveBeenLastCalledWith(null);
   } finally {
+    accountChoices.resolve();
+    projectChoices.resolve();
     storage.setState({ profile: previous.profile, profileScope: previous.profileScope });
     await installed.dispose();
     context.dispose();
@@ -1017,7 +1045,7 @@ it.each(['vercel', 'pages'] as const)('opens the %s existing-project choices thr
   }
 });
 
-it.each(['empty', 'denied'] as const)('settles the Railway service picker for a %s provider read', async scenario => {
+it.each(['empty', 'denied', 'new project'] as const)('settles the Railway picker for %s', async scenario => {
   const plugin = await import('../../../../../../packages/plugins/deploy-railway/src/index');
   const { createPluginHttpFixture } = await import('@happier-dev/plugin-sdk/testing');
   const { isPluginError } = await import('@happier-dev/plugin-sdk/errors');
@@ -1031,12 +1059,21 @@ it.each(['empty', 'denied'] as const)('settles the Railway service picker for a 
   const accountId = 'railway-picker-owner';
   const projectId = 'new-project';
   const environmentId = 'default-environment';
+  const projectSourceId = 'railway-picker-source';
+  const workspaceId = 'railway-team';
   const account = { service: { pluginId: 'happier.machine.railway', localId: 'railway-account' }, accountId: 'railway-token' };
   const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
     secret: encodeBase64(new Uint8Array(32).fill(17), 'base64url') };
-  const serverId = await homes.addHome({ name: 'Railway', serverUrl: `https://railway-${scenario}.test`,
+  const serverId = await homes.addHome({ name: 'Railway', serverUrl: `https://railway-${scenario.replace(' ', '-')}.test`,
     serverIdentityId: `srv_${'b'.repeat(32)}`, accountId, currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
   homes.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+  if (scenario === 'new project') {
+    homes.answer(serverId, `GET /v1/projects/sources/${projectSourceId}`, { body: { ok: true, canManage: true, source: {
+      id: projectSourceId, revision: 1, name: 'Cedar Invoicing', owner: { kind: 'account', accountId }, audience: [], createdByAccountId: accountId,
+      repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+        repository: { nameWithOwner: 'example/cedar-invoicing' }, protocol: 'https' },
+    } } });
+  }
   const context = await captureLazyActionAccountContext(serverId);
   const installed = await installPortableAccountPluginReleaseForTest({ manifest: plugin.manifest,
     activate: plugin.activateAccount, accountLifetime: context.accountLifetime, publishProjection: true });
@@ -1051,6 +1088,7 @@ it.each(['empty', 'denied'] as const)('settles the Railway service picker for a 
         scope: resource.scope, execution: resource.execution, accountRuntimeDeclared: true }])) });
   receiverRpc.call.mockResolvedValue({ protocolVersion: 1, projection });
   const pageInfo = { hasNextPage: false, endCursor: null };
+  const vendorQueries: string[] = [];
   const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
     connectedAccounts: {
       async getBinding(purpose: string) { return { purpose, account, service: account.service,
@@ -1059,6 +1097,12 @@ it.each(['empty', 'denied'] as const)('settles the Railway service picker for a 
     } as unknown as NonNullable<Parameters<typeof createPluginTestkit>[0]['services']>['connectedAccounts'],
     http: createPluginHttpFixture({ async request(raw) {
       const { query, variables } = JSON.parse(new TextDecoder().decode(raw.body));
+      vendorQueries.push(query);
+      if (query.includes('me { workspaces')) {
+        return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+          data: { me: { workspaces: [{ id: workspaceId, name: 'Cedar Team' }, { id: 'personal', name: 'Personal' }] } },
+        })) };
+      }
       if (query.includes('serviceInstances')) {
         expect(variables).toEqual({ projectId, environmentId, after: null });
         return { status: scenario === 'denied' ? 403 : 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
@@ -1082,8 +1126,9 @@ it.each(['empty', 'denied'] as const)('settles the Railway service picker for a 
       failure: result => readActionFailureEnvelope(result),
       execute: async raw => {
         const input = getActionSpec('action.options.resolve').inputSchema.parse(raw);
-        expect(input.actionId).toBe(target.inspectActionId);
-        const identity = target.fields.find(field => field.path === input.fieldPath)?.inputType;
+        const fields = input.actionId === target.inspectActionId ? target.fields
+          : input.actionId === target.create?.actionId ? target.create?.fields : undefined;
+        const identity = fields?.find(field => field.path === input.fieldPath)?.inputType;
         if (!identity || 'hostType' in identity || !input.fieldPath) throw new Error('Expected the declared Railway field');
         const result = await resolveInputTypeOptions({ identity, ctx: {},
           query: { fieldPath: input.fieldPath, draftInput: input.draftInput }, readFailure: readActionFailureEnvelope,
@@ -1126,15 +1171,54 @@ it.each(['empty', 'denied'] as const)('settles the Railway service picker for a 
       installationPublicKey, metadata, activeAt: Date.now(), storageMode: 'e2ee',
       dataEncryptionKey: boundary.machine.dataEncryptionKey, access: boundary.machine.access })]);
 
-    const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
+    const { DeploymentPlatformTargetEditor } = await import('./DeploymentPlatformTargetSheet');
+    const prepared = vi.fn();
+    const editorProps = { name: 'Cedar Invoicing',
+      environment: { id: '', revision: 1, definition: { kind: 'repository' as const },
+        projectSourceId: scenario === 'new project' ? projectSourceId : '', repositoryBranch: 'main' },
+      ownerAccountId: accountId, lifetime: context.accountLifetime, actions: createDeploymentActions(context.accountLifetime, projectSourceId),
+      onApproval: () => {}, initialTargetKey: target.key,
+    };
+    const screen = await renderScreen(<ModalProvider>{scenario === 'new project' ? <DeploymentPlatformTargetEditor
+      {...editorProps} presentation="card" onPrepared={prepared} onClose={() => {}}
+      renderSetup={(content, more) => <>{content}{more}</>} /> : null}</ModalProvider>);
     try {
-      await act(async () => showDeploymentPlatformTargetSheet({
-        name: 'Cedar Invoicing', environment: { id: '', revision: 1, definition: { kind: 'repository' }, projectSourceId: '' },
-        ownerAccountId: accountId, lifetime: context.accountLifetime, actions: createDeploymentActions(context.accountLifetime, ''),
-        onApproval: () => {}, initialTargetKey: target.key,
-      }));
+      if (scenario !== 'new project') await act(async () => showDeploymentPlatformTargetSheet(editorProps));
       await waitForHomeGovernance(() => expect(screen.root.findAllByType(ConnectedAccountPurposeTargetChooser)).toHaveLength(1));
       await act(async () => screen.root.findByType(ConnectedAccountPurposeTargetChooser).props.onChange({ kind: 'account', account }, null));
+      if (scenario === 'new project') {
+        const projectField = () => screen.root.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === 'providerAccountId');
+        await waitForHomeGovernance(() => {
+          const project = projectField();
+          expect(project?.props.resolveFieldOptions.state?.(project.props.fields[0]).status).toBe('ready');
+        });
+        const project = projectField()!;
+        const action = project.props.resolveChoiceAction?.(project.props.fields[0]);
+        if (!action) throw new Error('Expected the inline New Project action');
+        prepared.mockClear();
+        await act(async () => action.run());
+        const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
+        const projectName = () => screen.root.findAllByType(FieldTextInput).find(node => node.props.accessibilityLabel === 'Project');
+        expect(projectName()).toBeDefined();
+        await act(async () => projectName()!.props.onChangeText('Cedar Projects'));
+        await waitForHomeGovernance(() => {
+          const workspace = projectField()!;
+          expect(workspace.props.fields[0].title).toBe('Workspace');
+          expect(workspace.props.resolveFieldOptions(workspace.props.fields[0])).toContainEqual(
+            expect.objectContaining({ value: workspaceId, label: 'Cedar Team' }));
+        });
+        expect(prepared).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'create' }));
+        await act(async () => projectField()!.props.onPatch({ providerAccountId: workspaceId }));
+        await waitForHomeGovernance(() => expect(prepared).toHaveBeenLastCalledWith(expect.objectContaining({
+          kind: 'create', reviewNotice: expect.stringMatching(/Cedar Projects.*Cedar Team/),
+          providerCreate: expect.objectContaining({ providerAccountId: workspaceId,
+            providerEnvironment: { kind: 'native', selection: { kind: 'newProject', projectName: 'Cedar Projects' } },
+            resourceName: 'cedar-invoicing', productionBranch: 'main',
+          }),
+        })));
+        expect(vendorQueries.some(query => query.includes('mutation'))).toBe(false);
+        return;
+      }
       const refusal = () => screen.root.findAllByType(SurfaceStateCard).find(card =>
         card.props.testID === 'project-deployments.platform.choicesFailed');
       if (scenario === 'denied') {

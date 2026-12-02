@@ -1,10 +1,11 @@
 import { DeploymentTargetPreparationBaseV1ProtocolSchema, type DefinePluginInput, type JsonValue } from '@happier-dev/plugin-sdk';
+import { readInputPath } from '@happier-dev/plugin-sdk/actions';
 import type { InputOption, PluginAccountActionContext, PluginActionDeclaration, PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createDeploymentTargetOptionsResource } from '@happier-dev/plugin-sdk/resources';
 import { RAILWAY_PROJECT_KEY, createRailwayProjectOperations } from '@happier-dev/railway-api';
 import { ACCOUNT_PURPOSE, projectRailwayFailure, railwayAccountAction, railwayIdentity, railwayRequest } from './account.js';
-import { railwayRoleInput } from './coordinates.js';
+import { railwayNewProject, railwayProjectModePath, railwayRoleInput } from './coordinates.js';
 
 const paths = ['providerAccountId', 'railwayEnvironmentId', 'providerEnvironment', 'workspaceId'] as const;
 const base = railwayRoleInput(DeploymentTargetPreparationBaseV1ProtocolSchema.jsonSchema).properties!;
@@ -17,7 +18,7 @@ function missing(requiredDraftPath: string): never {
 }
 
 type OptionsInput = Readonly<{ fieldPath: typeof paths[number]; providerAccountId?: string;
-  railwayEnvironmentId?: string; creating?: true; query?: string; cursor?: string }>;
+  railwayEnvironmentId?: string; creating?: true; newProject?: true; query?: string; cursor?: string }>;
 
 async function options(input: OptionsInput, context: PluginAccountActionContext) {
   const matches = (option: InputOption) => !input.query || option.label.toLowerCase().includes(input.query.toLowerCase());
@@ -33,7 +34,7 @@ async function options(input: OptionsInput, context: PluginAccountActionContext)
   });
   const choices = () => createRailwayProjectOperations(railwayRequest(context), context.signal);
   try {
-    if (input.fieldPath === 'workspaceId') {
+    if (input.fieldPath === 'workspaceId' || (input.fieldPath === paths[0] && input.newProject)) {
       return projectPage({ choices: [...await choices().listGrantedWorkspaces()], nextCursor: null });
     }
     if (input.fieldPath === paths[0]) {
@@ -71,7 +72,8 @@ export const optionsAction: PluginActionDefinition<Extract<PluginActionDeclarati
   ...railwayAccountAction, title: 'Read Railway target options', dangerLevel: 'safe', readOnly: true,
   inputSchema: { type: 'object', additionalProperties: false, properties: { credentialRef: base.credentialRef!,
     credentialPrincipal: base.credentialPrincipal!, fieldPath: { type: 'string', enum: [...paths] },
-    providerAccountId: id, railwayEnvironmentId: id, creating: { type: 'boolean', const: true }, query: { type: 'string' }, cursor: id },
+    providerAccountId: id, railwayEnvironmentId: id, creating: { type: 'boolean', const: true },
+    newProject: { type: 'boolean', const: true }, query: { type: 'string' }, cursor: id },
   required: ['credentialRef', 'credentialPrincipal', 'fieldPath'] },
   resultSchema: { type: 'object', additionalProperties: false, properties: { options: { type: 'array', items: {
     type: 'object', properties: { value: { oneOf: [id, base.providerEnvironment!] }, label: id, description: id, icon: id,
@@ -88,6 +90,7 @@ const optionResource = (creating: boolean) => ({
   runtime: createDeploymentTargetOptionsResource({ pluginId: railwayIdentity.id, localId: actionId },
     'deployment.railway.options', draft => ({
       ...(creating ? { creating: true } : {}),
+      ...(readInputPath(draft, railwayProjectModePath) === railwayNewProject ? { newProject: true } : {}),
       ...(typeof draft.providerAccountId === 'string' ? { providerAccountId: draft.providerAccountId } : {}),
       ...(typeof draft.railwayEnvironmentId === 'string' ? { railwayEnvironmentId: draft.railwayEnvironmentId } : {}),
     })),
@@ -138,15 +141,19 @@ export const optionsInputHints = { fields: paths.slice(0, 3).map((path, index) =
   ...(index === 0 ? {} : { visibleWhen: { op: 'truthy' as const, path: paths[index - 1]! } }),
 })) };
 
+const creatingProject = { op: 'eq', path: railwayProjectModePath, value: railwayNewProject } as const;
 export const createOptionsInputHints = { fields: [
-  { ...optionsInputHints.fields[0]!, createNew: {
+  { ...optionsInputHints.fields[0]!, optionsDraftDependencies: [railwayProjectModePath], createNew: {
     ...projectCreate, alsoSelect: { providerEnvironment: nativeEnvironmentResult },
   } },
   { path: 'providerEnvironment', title: fieldTitles[1], required: true, widget: 'select' as const,
     inputType: { pluginId: railwayIdentity.id, localId: 'railway-create-environment' },
     optionsDraftDependencies: [paths[0]],
     createNew: environmentCreate('environmentSelection'),
-    visibleWhen: { op: 'truthy' as const, path: 'providerAccountId' } },
+    visibleWhen: { op: 'and' as const, all: [
+      { op: 'truthy' as const, path: 'providerAccountId' },
+      { op: 'not' as const, predicate: creatingProject },
+    ] } },
   { path: 'resourceName', title: 'Service name', widget: 'text' as const, required: true },
   { path: 'productionBranch', title: 'GitHub branch', widget: 'text' as const, required: true },
 ] };

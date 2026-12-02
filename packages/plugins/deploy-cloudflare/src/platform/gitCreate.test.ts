@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/plugin-sdk/manifest';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
@@ -60,6 +61,28 @@ it.each(['github', 'gitlab'])('creates a %s Pages source and retains final mode 
       preparedNative: { pages: { projectMode: 'gitIntegration', productionBranch: 'main' } } });
     expect(requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([['POST', '/client/v4/accounts/account/pages/projects']]);
     expect(JSON.parse(new TextDecoder().decode(requests[0].body))).toEqual({ name: 'my-project', production_branch: 'main', source });
+  } finally { await kit.dispose(); }
+});
+
+it.each(['credential', 'git'] as const)('reports the Pages creation prerequisite for a %s refusal', async kind => {
+  const failureCause = { phase: 'connected_account.http.execute', errorClass: 'PluginError',
+    errorCode: 'credential_unavailable', httpStatus: null } as const;
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: {
+    http: createPluginHttpFixture({ async request(request) {
+      expect(request.method).toBe('POST');
+      expect(new URL(request.url).pathname).toBe('/client/v4/accounts/account/pages/projects');
+      if (kind === 'credential') throw new PluginError({ code: 'credential_unavailable', failureCause });
+      return { status: 400, headers: {},
+        body: new TextEncoder().encode(JSON.stringify({ success: false, errors: [{ code: 8000011 }] })) };
+    } }),
+  } });
+  try {
+    await expect(kit.invokeAction('pages-create', input('github'))).rejects.toMatchObject(kind === 'credential'
+      ? { code: 'credential_unavailable', data: { details: { requiredPermission: 'Pages Write' }, failureCause: {
+        phase: failureCause.phase, errorCode: failureCause.errorCode, httpStatus: failureCause.httpStatus,
+      } } }
+      : { code: 'needsGitAccess', data: { details: { grantUrl: expect.stringContaining('/workers-and-pages/create/pages') },
+        failureCause: { nativeErrorCode: '8000011' } } });
   } finally { await kit.dispose(); }
 });
 // Cloudflare client/v4 Workers Builds REST examples, checked 2026-11-23.

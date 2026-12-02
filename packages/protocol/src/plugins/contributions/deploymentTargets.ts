@@ -3,6 +3,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { containsPriceTextV1, ProviderAmountV1Schema } from '../../common/providerAmountV1.js';
 import { deploymentTargetFitFieldsV1 } from '../../deployments/deployShapeV1.js';
 import { WorkflowActionFieldBindingV1Schema } from '../../workflows/workflowLeafV1.js';
+import { InputPathSchema, InputPrimitiveSchema } from '../../inputs/inputPredicates.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../actions/internalProtocolZodAdapter.js';
 import { embedProtocolJsonSchema, normalizePluginJsonSchema, pluginJsonValuesEqual } from '../actions/protocolComposableSchema.js';
 import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
@@ -160,6 +161,15 @@ export const DeploymentTargetCreateResourceFieldV1Schema = lazyZodSchema(() => z
     namePath: z.string().check(z.minLength(1)),
     label: PluginLocalizedStringV2Schema,
     nameRule: z.optional(DeploymentTargetCreateNameRuleV1Schema),
+    /** A selectable parent that the reviewed Create can make together with the resource. */
+    parent: z.optional(z.strictObject({
+        existingPath: InputPathSchema,
+        namePath: InputPathSchema,
+        label: PluginLocalizedStringV2Schema,
+        /** The existing select reads the enclosing scope while drafting a new parent. */
+        scopeLabel: PluginLocalizedStringV2Schema,
+        defaults: z.record(InputPathSchema, InputPrimitiveSchema),
+    })),
 }).check(z.refine(field => !field.nameRule || field.namePath === 'resourceName',
     { message: 'A new-resource name rule applies to the canonical resourceName operand.', path: ['namePath'] })));
 
@@ -168,6 +178,7 @@ export const DeploymentTargetContributionV1Schema = lazyZodSchema(() => z.discri
     z.strictObject({ ...descriptorFields(), role: z.literal('runtime'), statusIntervalMs: z.optional(DeploymentTargetStatusIntervalMsV1Schema),
         generatedDomains: z.optional(z.literal(true)), logFollow: z.optional(z.literal(false)), gitSource: z.optional(DeploymentTargetGitSourceV1Schema),
         createResourceField: z.optional(DeploymentTargetCreateResourceFieldV1Schema),
+        createNativeSelectorSchema: z.optional(DeploymentTargetNativeSelectorSchemaV1),
         actions: createDeploymentTargetRuntimeActionsV1Schema(local()) }),
     z.strictObject({ ...descriptorFields(), role: z.literal('data'), dataV1: z.optional(createDeploymentTargetDataV1Schema(local(), local())) }),
 ]));
@@ -286,7 +297,8 @@ export function validateDeploymentTargetContributionsV1(
                         : DeploymentTargetRoleResultV1ProtocolSchema).jsonSchema;
                     if (!action.inputSchema || !action.resultSchema
                         || !pluginJsonValuesEqual(normalizePluginJsonSchema(action.inputSchema),
-                            normalizePluginJsonSchema(deploymentTargetRoleWithNativeSelectorV1(input, descriptor.nativeSelectorSchema,
+                            normalizePluginJsonSchema(deploymentTargetRoleWithNativeSelectorV1(input,
+                                (role === 'create' ? descriptor.createNativeSelectorSchema : undefined) ?? descriptor.nativeSelectorSchema,
                                 role === 'create' ? descriptor.createResourceField?.nameRule : undefined)))
                         || !pluginJsonValuesEqual(normalizePluginJsonSchema(action.resultSchema),
                             normalizePluginJsonSchema(role === 'create' ? deploymentTargetRoleWithNativeSelectorV1(result, descriptor.nativeSelectorSchema) : result))) {

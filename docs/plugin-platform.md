@@ -15184,9 +15184,13 @@ field. The declaration references a qualified creator Action and names the value
 and label paths in its result. It can seed creator inputs from the current
 draft and select companion fields from the same result. The picker opens the
 creator's form and calls the ordinary Action invocation and approval owner.
-Railway deploy and managed data declare their project and environment creators
-through this path. The created choice remains visible while its draft
-dependencies match, including while the options page catches up.
+Railway's standalone project and environment creators use this path. The
+created choice remains visible while its draft dependencies match, including
+while the options page catches up. In guided deployment Setup,
+`deploymentTargets[].createResourceField.parent` specifies a staged parent
+picker and name. The target's reviewed Create Action receives the parent and
+child operands together. [Deployment target authoring](../apps/docs/content/docs/plugins/manifest/contributions.mdx#deployment-target-declarations-03-development-source)
+describes the field contract.
 
 ### Deployment target plan facts (unreleased 0.3)
 

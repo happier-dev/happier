@@ -5,7 +5,7 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/prot
 import type { PluginAccountActionContext, PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 import { request, type DeploymentContext } from './deploymentHttp.js';
 import { isCloudflareTokenRefusal, isObject } from '../connectedAccounts/probe.js';
-import { workersBuildsEditPermission } from '../connectedAccounts/permissions.js';
+import { pagesWritePermission, workersBuildsEditPermission } from '../connectedAccounts/permissions.js';
 import { resolveWorkerTag, verifyWorkerTag, workerEnvironmentKey } from './workers.js';
 import { cloudflareGitGrantUrl, cloudflareGitRepository, pagesCreateSource, pagesRepositoryAccess, workerBuildsRepositoryMatches } from './pagesSource.js';
 import { cloudflareReviewNotice } from './reviewNotice.js';
@@ -29,6 +29,29 @@ function refuseNative(reply: Extract<NativeReply, { code: string }>): never {
 }
 function acknowledged(reply: NativeReply): unknown {
   return 'code' in reply ? refuseNative(reply) : reply.value;
+}
+
+async function createPagesProject(io: DeploymentContext, accountId: string, name: string,
+  branch: string | undefined, source: ReturnType<typeof pagesCreateSource> | null) {
+  try {
+    return acknowledged(await request(io, accountId, '/pages/projects', 'link', ['write', 'POST'], {
+      name, production_branch: branch, ...(source ? { source } : {}),
+    }));
+  } catch (error) {
+    if (!isPluginError(error)) throw error;
+    const cause = error.data.failureCause;
+    if (error.code === 'credential_unavailable' && cause?.phase === 'connected_account.http.execute') {
+      throw new PluginError({ ...error.data, code: error.code,
+        details: { ...(isObject(error.data.details) ? error.data.details : {}), phase: 'link', requiredPermission: pagesWritePermission } });
+    }
+    // Cloudflare Pages reports a missing or rejected GitHub installation as 8000011.
+    // https://developers.cloudflare.com/pages/configuration/git-integration/troubleshooting/
+    if (source && cause && 'nativeErrorCode' in cause && cause.nativeErrorCode === '8000011') {
+      throw new PluginError({ code: 'needsGitAccess', retryable: false, effectAttempted: true,
+        details: { phase: 'link', grantUrl: cloudflareGitGrantUrl('pages', accountId) }, failureCause: cause });
+    }
+    throw error;
+  }
 }
 
 /** The v4 Builds write, checked 2026-11-23, is the edit permission boundary. */
@@ -120,9 +143,10 @@ async function create(input: CreateInput, context: PluginAccountActionContext, p
     repoConnectionUuid = connection.repo_connection_uuid;
   }
   const native = existingTag ? { id: existingTag, name: input.resourceName }
-    : acknowledged(await request(io, accountId, product === 'pages' ? '/pages/projects' : '/workers/workers',
-      'link', ['write', 'POST'], { name: input.resourceName, ...(product === 'pages' ? { production_branch: branch,
-        ...(source ? { source } : {}) } : { subdomain: { enabled: true, previews_enabled: false } }) }));
+    : product === 'pages' ? await createPagesProject(io, accountId, input.resourceName, branch, source)
+      : acknowledged(await request(io, accountId, '/workers/workers', 'link', ['write', 'POST'], {
+        name: input.resourceName, subdomain: { enabled: true, previews_enabled: false },
+      }));
   if (!isObject(native) || !text(native.id) || !text(native.name)
     || product === 'pages' && !text(native.production_branch)) return unknownOutcome();
   const environment = product === 'pages' ? { kind: 'production' as const } : { kind: 'script' as const, scriptName: native.name };

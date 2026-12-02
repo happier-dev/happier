@@ -251,6 +251,7 @@ describe('DeploymentReviewApprovalFacts', () => {
   it('reads a host-reviewed provider create as the decision: what it creates, where, and from what (RAILWAY-VISUAL-ACCEPT D1)', async () => {
     const preview = { actionId: 'deployments.targets.link', hostReviewedContent: { summary: 'Create service checkout-api.',
       deploymentReview: { summary: 'Create service checkout-api.', platformCreate: { platformName: 'Railway', resourceName: 'checkout-api',
+        parentResource: { label: 'Project', name: 'Checkout infrastructure' },
         environment: { id: 'env-production-api', name: 'Production API' },
         repository: 'acme/checkout', productionBranch: 'release', followsBranch: true } } } };
     const approval = readDeploymentReviewApproval({ preview });
@@ -270,6 +271,7 @@ describe('DeploymentReviewApprovalFacts', () => {
     expect(text).not.toContain('env-production-api');
     expect(text).toContain('Railway');
     expect(text).toContain('checkout-api');
+    expect(text).toContain('Checkout infrastructure');
     expect(text).toContain('acme/checkout');
     expect(text).toContain('projects.deployments.review.createFollowsBranch');
     // A create without a branch to follow (an uploaded Vercel project) still reads as its own decision.

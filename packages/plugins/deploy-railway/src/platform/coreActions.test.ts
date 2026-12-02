@@ -226,6 +226,27 @@ it('creates a Git-connected service with a 32-character display name and rejects
     branch: 'feature/backend' } });
 }));
 
+it('creates the named project and its Git-connected service in one reviewed Create', () =>
+  withVendor(({ query }) => ({ data: query.includes('projectCreate')
+    ? { projectCreate: { id: 'orders-project', name: 'Orders', workspaceId: 'orders-team',
+      environments: { edges: [{ node: { id: 'orders-production', name: 'production' } }] } } }
+    : { serviceCreate: { id: 'orders-service', projectId: 'orders-project', name: 'Backend' } },
+  }), async (kit, requests) => {
+    const { providerIdentity: _existing, ...input } = base;
+    await expect(kit.invokeAction('service-create', { ...input, sourceMethod: 'gitIntegration',
+      providerAccountId: 'orders-team', providerEnvironment: { kind: 'native', selection: { kind: 'newProject', projectName: 'Orders' } },
+      requestKey: 'create', resourceName: 'Backend', repository, productionBranch: 'feature/backend' }))
+      .resolves.toMatchObject({
+        providerIdentity: { providerAccountId: 'orders-project', providerEnvironment: 'orders-production', providerResourceId: 'orders-service' },
+        providerEnvironment: { kind: 'native', selection: { projectId: 'orders-project', environmentId: 'orders-production', serviceId: 'orders-service' } },
+      });
+    expect(requests.map(request => request.variables)).toEqual([
+      { input: { name: 'Orders', workspaceId: 'orders-team' } },
+      { input: { projectId: 'orders-project', environmentId: 'orders-production', name: 'Backend',
+        source: { repo: repository.repository }, branch: 'feature/backend' } },
+    ]);
+  }));
+
 it('creates a reviewed project and returns the project and default environment as picker choices', () =>
   withVendor(() => ({ data: { projectCreate: { id: 'orders', name: 'Orders', workspaceId: 'team',
     baseEnvironment: null, environments: { edges: [{ node: { id: 'production', name: 'production' } }] } } } }), async (kit, requests) => {

@@ -234,6 +234,7 @@ function describeCreateFields(create: DeploymentPlatformCreateReviewV1): Approva
     // Where in Happier it links leads, as the deploy review leads with its Environment.
     ...field('create.environment', t('projects.deployments.review.environment'), create.environment?.name),
     ...field('create.where', t('projects.deployments.review.whereTitle'), create.platformName),
+    ...(create.parentResource ? field('create.parent', create.parentResource.label, create.parentResource.name) : []),
     ...field('create.name', t('projects.deployments.review.createName'), create.resourceName),
     ...field('create.source', t('projects.deployments.review.createSource'), source, {
       note: create.followsBranch && create.productionBranch

@@ -23,6 +23,15 @@ function nameOf(value: unknown): string {
   return value.trim();
 }
 
+export async function createRailwayProject(input: Readonly<{ name: string; workspaceId: string }>, context: Parameters<typeof railwayRequest>[0]) {
+  const name = nameOf(input.name);
+  try {
+    return await createRailwayProjectOperations(railwayRequest(context), context.signal).createProject({ name, workspaceId: input.workspaceId });
+  } catch (error) {
+    return projectRailwayFailure(error, context, 'project.create', 'scope-create');
+  }
+}
+
 export const railwayScopeCreateActions: Readonly<Record<string, AccountAction>> = {
   'project-create': {
     ...common, title: 'Create Railway project',
@@ -42,13 +51,8 @@ export const railwayScopeCreateActions: Readonly<Record<string, AccountAction>> 
       required: ['project', 'environment', 'environmentSelection'] },
     async run(value, context) {
       const input = value as Readonly<{ name: string; workspaceId: string }>;
-      const name = nameOf(input.name);
-      try {
-        const created = await createRailwayProjectOperations(railwayRequest(context), context.signal).createProject({ name, workspaceId: input.workspaceId });
-        return { ...created, environmentSelection: selectEnvironment(created.project.id, created.environment.id) };
-      } catch (error) {
-        return projectRailwayFailure(error, context, 'project.create', 'scope-create');
-      }
+      const created = await createRailwayProject(input, context);
+      return { ...created, environmentSelection: selectEnvironment(created.project.id, created.environment.id) };
     },
   },
   'environment-create': {

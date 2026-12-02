@@ -359,6 +359,14 @@ row to the name input. Creation still goes through the target's reviewed
 Create Action. Use an option's `icon` token to give a picker choice a leading mark.
 An input field's `createNew` opens its own Action form for immediate creation.
 
+To stage a new parent resource in Setup, declare `createResourceField.parent`.
+Its `existingPath` names the parent picker, `namePath` names the draft parent
+name, and `label` and `scopeLabel` name the parent and its destination. The
+declaration's `defaults` map sets the Create operand paths for this choice.
+The Create Action's picker at `existingPath` resolves the destination choices
+using those staged defaults. Setup collects the name and destination inline
+and sends them with the child resource to the same reviewed Create Action.
+
 For a provider naming constraint, set `namePath` to `resourceName` and declare
 `nameRule` with `pattern`, `maxLength`, or both. Its `description` explains how
 to correct an invalid name without including the submitted value. Pass that same

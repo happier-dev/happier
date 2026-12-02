@@ -17,10 +17,11 @@ import { observeActionOperationByRequestId } from '@/sync/domains/actionOperatio
 import { StyleSheet } from 'react-native-unistyles';
 import {
   resolveEffectiveActionInputFields,
+  readActionInputOptionValue,
   isSameActionInputOptionValue,
   type EffectiveActionInputField,
 } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
-import { seedInputByFieldHints } from '@happier-dev/protocol/inputs/inputFieldRuntime';
+import { seedInputByFieldHints, writeInputPath } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
@@ -97,11 +98,13 @@ import {
   applyPlatformFieldPatch,
   disclosePlatformFields,
   drawPlatformFields,
+  isPlatformConnectionScopeField,
 } from './platformTargetLink';
 import { managedDataTargets } from './managedData';
 import { useActionFieldCreation } from '@/components/sessions/actions/useActionFieldCreation';
 
 type Actions = ReturnType<typeof createDeploymentActions>;
+type TargetMode = 'existing' | 'create' | 'createParent';
 type ProductionBranchOutcome = NonNullable<Extract<Awaited<ReturnType<Actions['link']>>, { ok: true }>['productionBranchOutcome']>;
 type LinkRefusal = Extract<Awaited<ReturnType<Actions['link']>>, { ok: false }>
   | Readonly<{ ok: false; error: 'action_outcome_unknown' }>;
@@ -272,7 +275,7 @@ export function DeploymentPlatformTargetEditor(
   const shouldContinue = useMountedShouldContinue();
   const router = useRouter();
   const controllerLabel = useServerScopedMachineLabel(props.lifetime.scope.serverId, props.environment.controllerMachineId ?? null);
-  const [mode, setMode] = React.useState<'existing' | 'create'>(props.initialRecovery ? 'create' : 'existing');
+  const [mode, setMode] = React.useState<TargetMode>(props.initialRecovery ? 'create' : 'existing');
   const [knownResourceNames, setKnownResourceNames] = React.useState<ReadonlySet<string> | null>(null);
   const [requestKey, setRequestKey] = React.useState<string | null>(null);
   const [linkSettlement, setLinkSettlement] = React.useState<LinkRefusal | null>(() => props.initialRecovery
@@ -372,7 +375,10 @@ export function DeploymentPlatformTargetEditor(
     : targets.find((entry) => entry.key === targetKey) ?? targets[0] ?? null;
   // Create new makes the resource for an existing Environment here, or for the draft's Environment once it exists.
   const createAvailable = Boolean(props.onPrepared || (props.environment.id && props.environment.revision !== undefined));
-  const create = mode === 'create' && createAvailable ? target?.create : undefined;
+  const create = mode !== 'existing' && createAvailable ? target?.create : undefined;
+  const resourceField = props.presentation === 'card' && createAvailable ? target?.create?.resourceField : undefined;
+  const parentField = resourceField?.parent;
+  const newParent = mode === 'createParent' ? parentField : undefined;
   const form = React.useMemo(() => create && target
     ? { ...target, ...create, inspectLocalId: create.localId, inspectActionId: create.actionId } : target, [target, create]);
   const [selectedMethod, setSourceMethod] = React.useState<DeploymentSourceMethodV1>('gitIntegration');
@@ -438,13 +444,17 @@ export function DeploymentPlatformTargetEditor(
   }, [knownResourceNames, repositoryName, resourceNameRule, takesRepositoryBranch]);
   const draftBranch = usesDraftBranch ? props.environment.repositoryBranch
     : source?.defaultRef ?? source?.repository?.repository.defaultBranch;
-  const values = React.useMemo(() => seedPlatformTargetDraftValues(form?.fields, {
-    ...enteredValues,
-    ...(suggestedName && enteredValues.resourceName === undefined ? { resourceName: suggestedName } : {}),
-    ...(takesRepositoryBranch && (usesDraftBranch || enteredValues.productionBranch === undefined)
-      ? { productionBranch: draftBranch } : {}),
-    ...(hostMethod && form?.fields.some(field => field.path === 'sourceMethod') ? { sourceMethod: hostMethod } : {}),
-  }, repository), [draftBranch, enteredValues, form?.fields, repository, suggestedName, takesRepositoryBranch, usesDraftBranch, hostMethod]);
+  const values = React.useMemo(() => {
+    const staged = Object.entries(newParent?.defaults ?? {}).reduce(
+      (input, [path, value]) => writeInputPath(input, path, value), enteredValues);
+    return seedPlatformTargetDraftValues(form?.fields, {
+      ...staged,
+      ...(suggestedName && staged.resourceName === undefined ? { resourceName: suggestedName } : {}),
+      ...(takesRepositoryBranch && (usesDraftBranch || staged.productionBranch === undefined)
+        ? { productionBranch: draftBranch } : {}),
+      ...(hostMethod && form?.fields.some(field => field.path === 'sourceMethod') ? { sourceMethod: hostMethod } : {}),
+    }, repository);
+  }, [draftBranch, enteredValues, form?.fields, repository, suggestedName, takesRepositoryBranch, usesDraftBranch, hostMethod, newParent]);
 
   const draft = React.useMemo(
     () =>
@@ -473,12 +483,10 @@ export function DeploymentPlatformTargetEditor(
       create,
     ],
   );
-  const effectiveFields = React.useMemo(
-    () => form ? resolveEffectiveActionInputFields(
+  const effectiveFields = React.useMemo(() => form
+    ? resolveEffectiveActionInputFields(
       { inputHints: { fields: [...form.fields] } }, draft ?? values, { includeHidden: true },
-    ) : [],
-    [form, draft, values],
-  );
+    ) : [], [form, draft, values]);
   const fields = React.useMemo(
     () => disclosePlatformFields(effectiveFields, values),
     [effectiveFields, values],
@@ -542,21 +550,52 @@ export function DeploymentPlatformTargetEditor(
     onCreated: (created) => patch(created, true),
   });
   const resolveOptions = fieldCreation.withCreatedChoices(options.resolveOptions);
-  const resourceField = props.presentation === 'card' && createAvailable ? target?.create?.resourceField : undefined;
   function resolveChoiceAction(field: EffectiveActionInputField, includeChoices = true) {
+    if (parentField?.existingPath === field.path) {
+      if (newParent || busy !== null || reviewingCreate) return undefined;
+      return { label: t('projects.deployments.platformLink.newResource', { resource: parentField.label }),
+        run: () => chooseMode('createParent'), presentation: 'dropdown' as const };
+    }
     if (!create && resourceField?.existingPath === field.path && busy === null && !reviewingCreate) {
       return { label: t('projects.deployments.platformLink.newResource', { resource: resourceField.label }),
         run: () => chooseMode('create'), presentation: 'dropdown' as const };
     }
     return fieldCreation.choiceAction(field, includeChoices ? resolveOptions : undefined);
   }
+  // A required provider choice with exactly one eligible option is answered in field order.
+  const mayPreselect = draft !== null && !connectionNeeded && busy === null && !reviewingCreate;
+  const soleChoice = mayPreselect ? fields.reduce<Readonly<{ path: string; value: ActionFieldOption['value'] }> | null>((found, field) => {
+    if (found || (!field.required && field.visibleWhenContextSlot !== 'moreSettings')
+      || field.allowCustomValue || field.widget !== 'select') return found;
+    if (getValueAtPath(values, field.path) !== undefined || (cursors[field.path]?.length ?? 0) > 0) return found;
+    const choices = options.state(field);
+    if (choices.status !== 'ready' || choices.nextCursor !== undefined) return found;
+    const option = findSoleEligibleOption(choices.options, choice => !choice.disabled);
+    return option ? { path: field.path, value: option.value } : found;
+  }, null) : null;
   // One failed read is said once, at the sheet; an optional choice this target has nothing for is not drawn.
   const drawn = drawPlatformFields(fields, values, (field) => options.state(field),
-    (field) => (cursors[field.path]?.length ?? 0) > 0, (field) => resolveChoiceAction(field, false) !== undefined);
-  const visibleFields = drawn.fields.filter(field => !(usesDraftBranch && field.path === 'productionBranch')
+    (field) => (cursors[field.path]?.length ?? 0) > 0,
+    (field) => newParent?.existingPath === field.path || resolveChoiceAction(field, false) !== undefined, soleChoice?.path);
+  // Keep the resource control in place while the connection supplies its provider scope. Only disclosed
+  // fields can request options, so reserving this row does not read choices before their scope exists.
+  const pendingScope = fields.find(field => isPlatformConnectionScopeField(field)
+    && !drawn.fields.includes(field) && getValueAtPath(values, field.path) === undefined);
+  const resourcePath = create ? resourceField?.namePath : resourceField?.existingPath;
+  const reservedResource = pendingScope && !drawn.failure && resourcePath
+    ? effectiveFields.find(field => field.visible && field.path === resourcePath && !fields.includes(field))
+    : undefined;
+  const resourceFields = reservedResource ? [...drawn.fields, reservedResource] : drawn.fields;
+  const parentNameField: EffectiveActionInputField | undefined = newParent
+    ? { path: newParent.namePath, title: newParent.label, widget: 'text', required: true, visible: true, disabled: false }
+    : undefined;
+  const renderedFields = parentNameField ? [parentNameField, ...resourceFields] : resourceFields;
+  const visibleFields = renderedFields.filter(field => !(usesDraftBranch && field.path === 'productionBranch')
     && !(hostMethod && field.path === 'sourceMethod'));
   const optionRefusal = drawn.failure;
   const optionRecovery = optionRefusal && readDeploymentRefusalRecovery(optionRefusal.code, optionRefusal);
+  const linkRefusalRecovery = linkRefused && readDeploymentRefusalRecovery(linkRefused.code, linkRefused.details,
+    undefined, linkRefused.failureCause?.errorCode, { failureCause: linkRefused.failureCause });
   const isMissing = (field: EffectiveActionInputField) => {
     const value = getValueAtPath(values, field.path);
     return field.required && (value == null || (typeof value === 'string' && value.trim() === ''));
@@ -596,22 +635,23 @@ export function DeploymentPlatformTargetEditor(
     setTargetKey(id);
     setSourceMethod('gitIntegration');
     setAccount(null);
-    resetValues(mode === 'create' ? targets.find(entry => entry.key === id)?.create?.fields ?? null : null);
+    if (newParent) setMode('create');
+    resetValues(mode !== 'existing' ? targets.find(entry => entry.key === id)?.create?.fields ?? null : null);
     setCursors({});
     resetFrom();
   };
   // Existing and New keep each answer both ask the same way (the project just created on either path), so a choice
   // that is empty on Existing can lead to New without choosing that project again.
-  function chooseMode(next: 'existing' | 'create') {
+  function chooseMode(next: TargetMode) {
     if (!target) return;
-    const nextForm = next === 'create' ? target.create : target;
+    const nextForm = next === 'existing' ? target : target.create;
     const keepAccount = !account || !nextForm
       || buildQualifiedPluginContributionKey(account.service) === buildQualifiedPluginContributionKey(nextForm.service);
     setMode(next);
     if (!keepAccount) setAccount(null);
-    const nextFields = next === 'create' ? nextForm?.fields ?? null : null;
+    const nextFields = next === 'existing' ? null : nextForm?.fields ?? null;
     const seeded = nextFields ? seedInputByFieldHints({ inputHints: { fields: [...nextFields] } }, EMPTY_VALUES) : EMPTY_VALUES;
-    const kept = keepAccount ? Object.fromEntries((form?.fields ?? []).flatMap(field => {
+    const kept = keepAccount && mode !== 'createParent' && next !== 'createParent' ? Object.fromEntries((form?.fields ?? []).flatMap(field => {
       const value = field.path.includes('.') ? undefined : values[field.path];
       const asked = field.inputType && 'pluginId' in field.inputType ? buildQualifiedPluginContributionKey(field.inputType) : null;
       return value !== undefined && asked && nextForm?.fields.some(entry => entry.path === field.path && entry.inputType
@@ -631,32 +671,24 @@ export function DeploymentPlatformTargetEditor(
     testID: 'project-deployments.platform.createNew',
   } : undefined;
   const patch = (next: Record<string, unknown>, createdScope = false) => {
-    const { values: kept, changedIndex: changed } = applyPlatformFieldPatch(effectiveFields, values, next);
-    setValues(createdScope ? { ...kept, ...next } : kept);
+    // The staged name and parent scope are independent. Changing scope can still clear the dependent fields.
+    const patchFields = newParent ? effectiveFields.filter(field => field.visible) : effectiveFields;
+    const { values: kept, changedIndex: changed } = applyPlatformFieldPatch(patchFields, values, next);
+    const patched = createdScope ? { ...kept, ...next } : kept;
+    const parentName = newParent ? getValueAtPath({ ...values, ...next }, newParent.namePath) : undefined;
+    setValues(newParent && parentName !== undefined ? writeInputPath(patched, newParent.namePath, parentName) : patched);
     setCursors((current) =>
       changed === -1
         ? current
         : Object.fromEntries(
             Object.entries(current).filter(
               ([path]) =>
-                effectiveFields.findIndex((field) => field.path === path) <= changed,
+                patchFields.findIndex((field) => field.path === path) <= changed,
             ),
           ),
     );
     resetFrom();
   };
-  // A required provider choice with exactly one eligible option is answered for the person, in field order: the
-  // Cloudflare account behind the sole connection, or the Worker just named on Create new (PAGE-ACCEPT-176 R8-D4, R10-D6).
-  const mayPreselect = draft !== null && !connectionNeeded && busy === null && !reviewingCreate;
-  const soleChoice = mayPreselect ? fields.reduce<Readonly<{ path: string; value: ActionFieldOption['value'] }> | null>((found, field) => {
-    if (found || (!field.required && field.visibleWhenContextSlot !== 'moreSettings')
-      || field.allowCustomValue || field.widget !== 'select') return found;
-    if (getValueAtPath(values, field.path) !== undefined || (cursors[field.path]?.length ?? 0) > 0) return found;
-    const choices = options.state(field);
-    if (choices.status !== 'ready' || choices.nextCursor !== undefined) return found;
-    const option = findSoleEligibleOption(choices.options, choice => !choice.disabled);
-    return option ? { path: field.path, value: option.value } : found;
-  }, null) : null;
   const applySoleChoice = useEventCallback(() => { if (soleChoice) patch(setValueAtTopLevelPatch(values, soleChoice.path, soleChoice.value)); });
   // The choice is rebuilt each render; its serialized form says when it changed.
   const soleChoiceKey = soleChoice ? JSON.stringify(soleChoice) : null;
@@ -879,7 +911,7 @@ export function DeploymentPlatformTargetEditor(
   // outcome line says what Deploy does once the provider answers, and a refusal says itself under the fields.
   const autoCheck = props.presentation === 'card' && Boolean(props.setChrome === undefined && onPrepared) && !create;
   const waitingFor = !onWaitingForChange || !target || (create ? createIntentReady : ready || recoveryReady) ? null
-    : connectLabel ?? (connectionPending || (autoCheck && busy === 'check') ? t('common.loading')
+    : connectLabel ?? (connectionPending || (draft && reservedResource) || (autoCheck && busy === 'check') ? t('common.loading')
       : recoveryMissing ? t('projects.deployments.platformLink.reviewMissing', { field: recoveryMissing.title ?? recoveryMissing.path })
       : firstConnection.unavailable ? t('errors.connectedAccountsUnavailable')
       : !account ? t('projects.deployments.platformLink.onPlatformBody')
@@ -940,7 +972,14 @@ export function DeploymentPlatformTargetEditor(
     return () => { current = false; };
   }, [noticeKey, readCreateNotice]);
   const currentNotice = createNotice?.key === noticeKey ? createNotice : null;
-  const reviewNotice = [gitCreateReview, currentNotice?.notice].filter(Boolean).join(' ') || null;
+  const parentName = newParent ? getValueAtPath(values, newParent.namePath) : null;
+  const parentScope = newParent ? fields.find(field => field.path === newParent.existingPath) : undefined;
+  const selectedParentScope = parentScope ? readActionInputOptionValue(getValueAtPath(values, parentScope.path)) : undefined;
+  const parentScopeName = parentScope && selectedParentScope !== undefined ? resolveOptions(parentScope).find(option =>
+    isSameActionInputOptionValue(option.value, selectedParentScope))?.label : undefined;
+  const parentReview = typeof parentName === 'string' && parentName.trim() && parentScopeName
+    ? t('projects.deployments.platformLink.createParentReview', { name: parentName.trim(), scope: parentScopeName }) : null;
+  const reviewNotice = [parentReview, gitCreateReview, currentNotice?.notice].filter(Boolean).join(' ') || null;
   React.useEffect(() => {
     if (!onPrepared || !create) return;
     if (!createIntentReady || !draft) { onPrepared(null); return; }
@@ -1012,12 +1051,15 @@ export function DeploymentPlatformTargetEditor(
   function renderField(field: EffectiveActionInputField) {
     const more = options.state(field).nextCursor !== undefined;
     const back = (cursors[field.path]?.length ?? 0) > 0;
-    const newName = create && resourceField?.namePath === field.path;
+    const parentName = newParent?.namePath === field.path;
+    const newName = parentName || Boolean(create && resourceField?.namePath === field.path);
+    const title = fieldTitle(field);
+    const editable = busy === null && !reviewingCreate && field !== reservedResource;
     const input = (
       <ActionInputFields
-        fields={[field]}
+        fields={[newParent?.existingPath === field.path ? { ...field, title } : field]}
         input={values as Record<string, unknown>}
-        editable={busy === null && !reviewingCreate}
+        editable={editable}
         busy={busy !== null}
         frame="none"
         resolveFieldOptions={resolveOptions}
@@ -1035,24 +1077,24 @@ export function DeploymentPlatformTargetEditor(
       <React.Fragment key={field.path}>
         <Item
           testID={`project-deployments.platform.row:${field.path}`}
-          title={fieldTitle(field)}
+          title={title}
           subtitle={!card && field.path === createNamePath ? createNameIssue : undefined}
           showChevron={false}
           accessoryLayout="adaptive"
           rightElement={newName && card && target ? (
             // Setup's card (lab dt10-cf-new): one full-width field holding the platform's mark, the new name and its New
             // badge; the field's own clear control goes back to choosing an existing one.
-            <FieldTextInput testID={`project-deployments.platform.field:${field.path}`} accessibilityLabel={fieldTitle(field)}
+            <FieldTextInput testID={`project-deployments.platform.field:${field.path}`} accessibilityLabel={title}
               value={typeof getValueAtPath(values, field.path) === 'string' ? String(getValueAtPath(values, field.path)) : ''}
-              editable={busy === null && !reviewingCreate} error={createNameIssue}
+              editable={editable} error={parentName ? undefined : createNameIssue}
               onChangeText={text => patch(setValueAtTopLevelPatch(values, field.path, text))}
               leading={<View style={styles.createNameMark}><PluginMark title={target.title} pluginId={target.pluginId} size="glyph" /></View>}
               trailing={<View style={styles.createNameTrailing}>
                 <StatusPill variant="neutral" size="compact" hideDot label={t('projects.deployments.platformLink.modeCreate')} />
-                <IconButton testID="project-deployments.platform.chooseExisting" iconName="x" variant="plain"
-                  size={FIELD_INLINE_ACTION_SIZE_PX} accessibilityLabel={t('projects.deployments.platformLink.chooseExisting', { resource: resourceField.label })}
-                  tooltip={t('projects.deployments.platformLink.chooseExisting', { resource: resourceField.label })}
-                  disabled={busy !== null || reviewingCreate} onPress={() => chooseMode('existing')} />
+                {(!newParent || parentName) ? <IconButton testID="project-deployments.platform.chooseExisting" iconName="x" variant="plain"
+                  size={FIELD_INLINE_ACTION_SIZE_PX} accessibilityLabel={t('projects.deployments.platformLink.chooseExisting', { resource: title })}
+                  tooltip={t('projects.deployments.platformLink.chooseExisting', { resource: title })}
+                  disabled={!editable} onPress={() => chooseMode('existing')} /> : null}
               </View>} />
           ) : newName ? (
             <View style={styles.createName}>
@@ -1199,7 +1241,7 @@ export function DeploymentPlatformTargetEditor(
               {target.create && createAvailable && !connectionNeeded && (!resourceField || optionRefusal) ? <SegmentedChoiceItem<'existing' | 'create'>
                 // The row names the choice; the project row below names the thing, so the two never share a title.
                 testID="project-deployments.platform.mode" title={t('projects.deployments.platformLink.modeTitle')}
-                value={mode} disabled={busy !== null || reviewingCreate}
+                value={mode === 'existing' ? 'existing' : 'create'} disabled={busy !== null || reviewingCreate}
                 options={[{ id: 'existing', label: t('projects.deployments.platformLink.modeExisting') },
                   { id: 'create', label: t('projects.deployments.platformLink.modeCreate') }]}
                 onChange={chooseMode}
@@ -1229,7 +1271,7 @@ export function DeploymentPlatformTargetEditor(
                 testID="project-deployments.platform.sourceMethod"
                 onChange={(method) => { setSourceMethod(method); resetFrom(); }}
               /> : null}
-              {showFields ? primaryFields.map(renderField) : null}
+              {showFields ? primaryFields.map(renderField) : !connectionNeeded && reservedResource ? renderField(reservedResource) : null}
               {showFields && createRecovery ? <>
                 <SurfaceStateCard testID="project-deployments.platform.createRecovery" size="line" kind="unavailable"
                   title={readRefusalRemedy(outcome) ?? t('projects.deployments.platformLink.refused')} />
@@ -1323,13 +1365,16 @@ export function DeploymentPlatformTargetEditor(
             kind="error"
             title={t('projects.deployments.platformLink.linkRefused')}
             reason={readDeploymentConnectionPermissionRemedy(linkRefused.code, linkRefused.details)
-              ?? readDeploymentRefusalRecovery(linkRefused.code, linkRefused.details, undefined, linkRefused.failureCause?.errorCode,
-                { failureCause: linkRefused.failureCause })?.remedy
+              ?? linkRefusalRecovery?.remedy
               ?? (linkRefused.code === DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION
                 ? deploymentActionRefusalRemedy(linkRefused.code)
                 : readDeploymentRefusal(linkRefused.code).reason === 'permission'
                   ? t('projects.deployments.platformLink.managersOnly') : t('projects.deployments.nothingChanged'))}
             diagnosticCode={linkRefused.code}
+            action={linkRefusalRecovery?.nextAction.destination === 'connectedAccounts' ? {
+              label: linkRefusalRecovery.nextAction.label,
+              onPress: () => router.pushRetainingCurrent(SETTINGS_ROUTES.connectedServices),
+            } : undefined}
           />
         ) : null}
         {/* Without card chrome the section title carries the action; only a created branch's Done ends the body. */}

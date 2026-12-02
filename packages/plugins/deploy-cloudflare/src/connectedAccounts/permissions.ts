@@ -6,10 +6,11 @@ import type { PluginConnectedAccountAuthenticationModeV2 } from '@happier-dev/pl
  * Each inner group contains equivalent permissions accepted by that API.
  */
 export const workersBuildsEditPermission = 'Workers Builds Configuration (Edit)';
+export const pagesWritePermission = 'Pages Write';
 
 const featurePermissions = {
   Workers: [['Workers Scripts Write'], ['Workers CI Write']],
-  Pages: [['Pages Write']],
+  Pages: [[pagesWritePermission]],
   Tunnel: [['Cloudflare Tunnel Write', 'Cloudflare One Connectors Write', 'Cloudflare One Connector: cloudflared Write']],
   DNS: [['DNS Write']],
 } as const;

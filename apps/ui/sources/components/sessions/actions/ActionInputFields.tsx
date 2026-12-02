@@ -193,12 +193,15 @@ export function ActionInputFields(props: Readonly<{
                     if (choiceAction && next === CHOICE_ACTION_VALUE) choiceAction.run();
                     else props.onPatch(patchHappierActionInputPath(props.input, path, next));
                 };
+                const mark = props.presentMarkedOptions ? props.resolveOptionMark?.(field) : undefined;
+                const markedChoiceLoading = mark !== undefined && optionState?.status === 'loading';
                 if (widget === 'select' && !field.allowCustomValue
-                    && (optionState === undefined || optionState.status === 'ready')
-                    && (choiceAction?.presentation === 'dropdown' || (props.presentMarkedOptions && options.some(option => option.icon !== undefined)))) {
+                    && (markedChoiceLoading || ((optionState === undefined || optionState.status === 'ready')
+                        && (choiceAction?.presentation === 'dropdown' || mark !== undefined
+                            || (props.presentMarkedOptions && options.some(option => option.icon !== undefined)))))) {
                     return <MarkedActionChoice key={path} label={label} frame={props.frame} value={selection}
-                        mark={props.resolveOptionMark?.(field)}
-                        options={options} disabled={!props.editable || field.disabled || props.busy === true}
+                        mark={mark} placeholder={markedChoiceLoading ? t('common.loading') : undefined}
+                        options={options} disabled={markedChoiceLoading || !props.editable || field.disabled || props.busy === true}
                         testID={props.resolveFieldTestID?.(field)} onChange={onChange} />;
                 }
                 const hostEmptyAction = choices && !optionState?.emptyAction ? props.resolveOptionsEmptyAction?.(field) : undefined;
@@ -254,6 +257,7 @@ function MarkedActionChoice(props: Readonly<{
     options: readonly (HappierSelectOption<ActionInputOptionValue> & Pick<ActionFieldOption, 'icon'>)[];
     /** One mark for every choice in place of its declared glyph; the choice that makes a new one keeps its add mark. */
     mark?: React.ReactNode;
+    placeholder?: string;
     disabled: boolean;
     testID: string | undefined;
     onChange: (value: unknown) => void;
@@ -267,9 +271,9 @@ function MarkedActionChoice(props: Readonly<{
     const items = choices.map(({ key, option, selected, disabled }) => ({
         id: key, title: option.label, subtitle: option.description, accessibilityLabel: option.accessibilityLabel,
         checked: selected, disabled,
-        ...(props.mark !== undefined && option.value !== CHOICE_ACTION_VALUE ? { icon: props.mark }
-            : option.icon === undefined ? {} : { icon: <Icon name={resolvePluginUiIconName(option.icon)}
-            size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> }),
+        icon: props.mark !== undefined && option.value !== CHOICE_ACTION_VALUE ? props.mark
+            : option.icon === undefined ? undefined : <Icon name={resolvePluginUiIconName(option.icon)}
+                size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
     }));
     const selected = items.find(item => item.checked);
     return <ListPresentationProvider value="page">
@@ -278,7 +282,8 @@ function MarkedActionChoice(props: Readonly<{
             itemTrigger={{
                 title: props.frame === 'none' ? '' : props.label,
                 showSelectedSubtitle: false,
-                field: { leading: selected?.icon },
+                placeholder: props.placeholder,
+                field: { leading: selected?.icon ?? props.mark },
                 itemProps: { disabled: props.disabled, webRole: 'combobox',
                     accessibilityLabel: selected ? `${props.label}: ${selected.title}` : props.label },
             }}
