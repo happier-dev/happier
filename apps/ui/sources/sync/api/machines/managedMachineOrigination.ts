@@ -10,7 +10,9 @@ import { actionInputValidationFailure } from '@happier-dev/protocol/actions/exec
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { ExternalActionRequesterInvocationV1Schema, isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { listActionOperations } from '@/sync/ops/actionOperations';
+import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import type { ManagedControllerAccessV1, ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ActionOperationActionInputSchemasV1, ActionOperationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/specs/actionOperations';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -30,7 +32,8 @@ import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAcc
 import type { UiManagedMachineEnrollmentDependencies } from './managedMachineEnrollment';
 import { isHostAdmittedReviewedChildPolicyV1, readHostReviewedChildOperationV1,
     readHostReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { isOrdinaryMachineSetupNativeActionIdV1, isMachineSetupCombinedActionIdV1, MACHINE_SETUP_APPLY_ACTION_ID_V1,
+import { isOrdinaryMachineSetupNativeActionIdV1, isMachineSetupCombinedActionIdV1, isMachineSetupOperationActionIdV1,
+    MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1,
     SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
@@ -175,14 +178,36 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
             ...(reviewedParent ? { reviewedParent } : {}),
         }) : null;
         if (requester && !requester.success) return failure('admission_unavailable');
-        return validateExecution(await executeOriginalAccountMachineAction({ account, actionId, input: selected,
+        const execution = validateExecution(await executeOriginalAccountMachineAction({ account, actionId, input: selected,
             machineId: selected.machineId, requestId, authority: context.authority,
-            machineTarget: context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget : undefined,
+            machineTarget: addressedContext.externalActionTarget,
             ...(requester?.success ? { invocation: requester.data } : {}),
             ...(context.invocationServices?.managedContinuation
                 ? { managedContinuation: context.invocationServices.managedContinuation } : {}),
             ...(context.actionCaller ? { actionCaller: context.actionCaller } : {}),
             ...(params.signal ? { signal: params.signal } : {}) }));
+        if (execution.ok || execution.errorCode !== 'outcome_unknown'
+            || !isMachineSetupOperationActionIdV1(actionId) || actionId === MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1) return execution;
+
+        // Only this dispatch has the exact identity, including after an in-flow confirmation issues a new request.
+        // Attach the daemon's receipt and let the existing progress observer follow its lifecycle.
+        const { serverId, accountId } = account;
+        const { machineId } = addressedContext.externalActionTarget;
+        try {
+            const page = await withActionAccountRequestSignal(account, params.signal, signal => listActionOperations({
+                serverId, accountId, machineId, signal, request: { requestIdentity: { actionId, requestId } },
+            }));
+            account.assertCurrent();
+            const operation = page.items.find(item => item.actionId === actionId && item.requestId === requestId
+                && item.scope.accountId === accountId && item.scope.machineId === machineId);
+            if (!operation) return execution;
+            actionOperationStore.mergeSnapshots({ serverId, snapshots: [operation] });
+            const receipt = readManagedMachineActionOutputV1(actionId, operation.result);
+            return { ok: true, result: receipt.success && receipt.data.operationId === operation.operationId
+                ? receipt.data : { operationId: operation.operationId } };
+        } catch {
+            return execution;
+        }
     }
     let controller = review?.controller ?? ('controller' in input ? input.controller : undefined);
     const managedId = managedObservation?.managedId ?? ('managedId' in input ? input.managedId

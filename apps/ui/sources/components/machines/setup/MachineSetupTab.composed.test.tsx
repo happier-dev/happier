@@ -26,6 +26,8 @@ import type { MachineSetupSourceV1 } from '@happier-dev/protocol/machines/setup/
 import type { MachineSetupPlanResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { getMachineSetupDesiredV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationSnapshotV1Schema,
+  projectActionOperationListSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import sodium from '@/encryption/libsodium.lib';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import recordedAgentApply from '@/components/approvals/ApprovalPreviewCard.machineSetupRecorded.json';
@@ -50,10 +52,13 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOrigin
 });
 const nativeRpc = vi.hoisted(() => ({
   replay: null as ((artifactId: string) => Promise<unknown>) | null,
+  operations: null as Parameters<typeof import('@/dev/testkit/mocks/serverScopedRpc').createServerScopedMachineRpcBoundaryMock>[0] | null,
 }));
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
   const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
   return createServerScopedMachineRpcBoundaryMock(async (request) => {
+    if (nativeRpc.operations && (request.method === ACTION_OPERATION_RPC_METHODS_V2.list
+      || request.method === ACTION_OPERATION_RPC_METHODS_V2.get)) return nativeRpc.operations(request);
     if (request.method !== RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED || !nativeRpc.replay) {
       throw new Error(`Unexpected native RPC: ${request.method}`);
     }
@@ -568,6 +573,7 @@ const [{ createCliActionExecutorHarness }, { createHostActionOperationRuntime },
 await sodium.ready;
 beforeEach(async () => {
   nativeRpc.replay = null;
+  nativeRpc.operations = null;
   await harness.reset();
   // The tab draws Ask an agent, whose embedded composer reads the device's draft storage.
   const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
@@ -861,7 +867,109 @@ describe('Machine setup preparation', () => {
   });
 });
 
+async function answerSetupApplyAuthorization(home: string, token: string) {
+  const { readOriginalAccountActionAuthentication } = await import('@/sync/api/externalActionAccountTransport');
+  const authentication = readOriginalAccountActionAuthentication(token);
+  const actionId = 'machines.setup.apply';
+  harness.answer(home, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: input => {
+    const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(input);
+    const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.envelope);
+    if (!authentication || envelope.target?.kind !== 'machine') throw new Error('Expected an Account Machine invocation');
+    return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'combined-setup-authorization', binding: {
+      accountId: 'owner', authentication, serverIdentityId: 'srv_build', machineId: 'devbox',
+      custodianAccountId: 'owner', installationId: 'test-installation', actionId,
+      accountEncryptionMode: 'plain', requestId: envelope.requestId, target: envelope.target,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+      deploymentPreparationAdmission: projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId, envelope }),
+    } }) };
+  } });
+}
+
 describe('Machine → Setup tab (P-M1)', () => {
+  it.each(['running', 'succeeded', 'absent', 'different request'] as const)(
+    'reconciles an unacknowledged Apply against the exact admitted operation (%s)', async retained => {
+      const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+      actionOperationStore.reset();
+      const home = await harness.addHome({ name: 'Build', serverUrl: 'https://unacknowledged-setup.example',
+        serverIdentityId: 'srv_build', accountId: 'owner', currentAccount: true });
+      const serverId = resolveServerProfileScopeIdForIdentifier(home);
+      await publishManagedDevbox(serverId);
+      const installationKey = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(19));
+      harness.answer(home, '/v1/machines/devbox', { body: { machine: {
+        ...createPlainMachineRowFixture({ id: 'devbox', accountId: 'owner' }),
+        installationPublicKey: encodeBase64(installationKey.publicKey, 'base64'),
+      } } });
+      const plan = MachineSetupPlanResultV1Schema.parse({ desiredRevision: 0, exclusions: [], support: [], recipePlans: [],
+        sources: [{ kind: 'direct', setup: { scripts: [{ body: 'printf SETUP', affects: 'none' }] } }] });
+      harness.answer(home, '/v1/actions/machines.setup.plan', { select: input => {
+        const request = ExternalActionRequestEnvelopeV1Schema.parse(input);
+        return { body: { v: 1, actionId: 'machines.setup.plan', requestId: request.requestId, execution: { ok: true, result: plan } } };
+      } });
+      const actionId = 'machines.setup.apply';
+      const operationId = 'unacknowledged-setup';
+      const operationResult = { operationId, runId: 'unacknowledged-run' };
+      let requestId: string | undefined;
+      const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+      const account = await captureLazyActionAccountContext(home);
+      onTestFinished(() => account.dispose());
+      await answerSetupApplyAuthorization(home, account.credentials.token);
+      harness.answer(home, '/v1/actions/machines.setup.apply', { select: input => {
+        const authorization = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(input);
+        const request = ExternalActionRequestEnvelopeV1Schema.parse(authorization.success ? authorization.data.envelope : input);
+        expect(request.target).toEqual({ kind: 'machine', machineId: 'devbox' });
+        requestId = request.requestId;
+        return { dispatchThenFail: true };
+      } });
+      const reads: unknown[] = [];
+      nativeRpc.operations = async request => {
+        const operation = ActionOperationSnapshotV1Schema.parse({
+          version: 1, revision: 3, operationId, actionId, title: 'Apply setup', cancellation: 'unsupported',
+          requestId: retained === 'different request' ? 'another-setup-request' : requestId,
+          scope: { accountId: 'owner', machineId: 'devbox' },
+          createdAt: 1, startedAt: 2,
+          ...(retained === 'succeeded' ? { state: 'succeeded', settledAt: 3 } : { state: 'running' }),
+          result: operationResult,
+        });
+        if (request.method === ACTION_OPERATION_RPC_METHODS_V2.list) {
+          reads.push({ serverId: request.serverId, accountId: request.accountId, machineId: request.machineId, payload: request.payload });
+          return { items: retained === 'absent' ? [] : [projectActionOperationListSnapshotV1(operation)], nextCursor: null };
+        }
+        if (retained === 'succeeded') return { kind: 'found', operation };
+        // The existing operation observer waits for settlement, independently of the lost-reply lookup.
+        return new Promise((_, reject) => {
+          const signal = request.signal!;
+          if (signal.aborted) reject(signal.reason);
+          else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      };
+      const [{ renderHook }, { useMachineSetup }] = await Promise.all([
+        import('@/dev/testkit/hooks/renderHook'), import('./useMachineSetup'),
+      ]);
+      const hook = await renderHook(() => useMachineSetup({ serverId, machineId: 'devbox', active: true, online: true, canCheck: true }));
+      onTestFinished(async () => {
+        await hook.unmount();
+        actionOperationStore.reset();
+      });
+      await waitForHomeGovernance(() => expect({ plan: hook.getCurrent().plan, failure: hook.getCurrent().failure })
+        .toEqual({ plan, failure: null }));
+      await act(async () => { await hook.getCurrent().prepare({ kind: 'reapply' }); });
+      expect(hook.getCurrent().review?.prepared).toMatchObject({ ok: true });
+      await act(async () => { await hook.getCurrent().apply(); });
+      expect(requestId).toEqual(expect.any(String));
+      expect(harness.requests.filter(request => request.path === '/v1/actions/machines.setup.apply')).toHaveLength(1);
+      if (retained === 'running' || retained === 'succeeded') {
+        expect(hook.getCurrent().failure).toBeNull();
+        await waitForHomeGovernance(() => expect(hook.getCurrent().operation?.snapshot).toMatchObject({
+          operationId, requestId, state: retained, result: operationResult,
+        }));
+      } else {
+        expect(hook.getCurrent().failure).toMatchObject({ during: 'apply', code: 'outcome_unknown' });
+        expect(hook.getCurrent().operationId).toBeNull();
+      }
+      expect(reads).toEqual([{ serverId, accountId: 'owner', machineId: 'devbox', payload: { requestIdentity: { actionId, requestId } } }]);
+    },
+  );
+
   it.each(['succeeded', 'failed'] as const)('follows native child rows from the combined Apply receipt while the root retains settlement (%s)', async outcome => {
     const home = await harness.addHome({ name: 'Build', serverUrl: 'https://combined-setup.example',
       serverIdentityId: 'srv_build', accountId: 'owner', currentAccount: true });
@@ -939,24 +1047,9 @@ describe('Machine → Setup tab (P-M1)', () => {
       },
     });
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-    const { readOriginalAccountActionAuthentication } = await import('@/sync/api/externalActionAccountTransport');
     const account = await captureLazyActionAccountContext(home);
     onTestFinished(() => account.dispose());
-    harness.answer(home, bindExternalActionExecutionAuthorizationHttpPathV1('machines.setup.apply'), { select: input => {
-      const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(input);
-      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.envelope);
-      const authentication = readOriginalAccountActionAuthentication(account.credentials.token);
-      if (!authentication || envelope.target?.kind !== 'machine') throw new Error('Expected an Account Machine invocation');
-      return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'combined-setup-authorization', binding: {
-        accountId: 'owner', authentication, serverIdentityId: 'srv_build', machineId: 'devbox',
-        custodianAccountId: 'owner', installationId: 'test-installation', actionId: 'machines.setup.apply',
-        accountEncryptionMode: 'plain', requestId: envelope.requestId, target: envelope.target,
-        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-        deploymentPreparationAdmission: projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({
-          actionId: 'machines.setup.apply', envelope,
-        }),
-      } }) };
-    } });
+    await answerSetupApplyAuthorization(home, account.credentials.token);
     harness.answer(home, '/v1/actions/machines.setup.apply', { select: async input => {
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(input);
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.success ? request.data.envelope : input);
