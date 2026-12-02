@@ -119,10 +119,30 @@ test('the shared install action caches the pnpm store and always installs on a c
   assert.equal(cache.with.path, '${{ steps.pnpm-store.outputs.path }}');
   for (const input of ['pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', 'patches/**']) assert.ok(cache.with.key.includes(input));
   assert.doesNotMatch(install.if, /cache-hit/);
-  assert.match(install.run, /pnpm install.*--prod=false/);
   assert.equal(action.inputs.args.default, '--frozen-lockfile');
   assert.equal(install.env.REDISMS_DISABLE_POSTINSTALL, '1');
   assert.doesNotMatch(install.run, /--ignore-scripts/);
+});
+
+test('ordinary CI install passes host-only arguments to pnpm with nounset enabled', (t) => {
+  const { root, workspace } = fixture(t);
+  const action = yaml.load(fs.readFileSync(installActionPath, 'utf8'));
+  const install = action.runs.steps.find((step) => step.name === 'Install frozen dependencies');
+  write(root, 'bin/pnpm', '#!/bin/sh\nprintf "%s\\n" "$@"\n', 0o755);
+  const env = {
+    PATH: `${path.join(root, 'bin')}${path.delimiter}${process.env.PATH}`,
+    PNPM_INSTALL_ARGS: '--frozen-lockfile',
+  };
+  const ordinaryArgs = ['install', '--frozen-lockfile', '--prod=false', '--prefer-offline'];
+  for (const [crossTarget, expectedArgs] of [
+    ['false', ordinaryArgs],
+    ['true', [...ordinaryArgs, '--os=linux,darwin,win32', '--cpu=x64,arm64', '--libc=glibc,musl']],
+  ]) {
+    const result = runShellStep(install, workspace, root, { ...env, HAPPIER_INSTALL_CROSS_TARGET_OPTIONALS: crossTarget });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.stdout.trim().split('\n'), expectedArgs);
+  }
 });
 
 test('release installs materialize foreign optional packages and both Linux libc variants without broadening ordinary installs', (t) => {

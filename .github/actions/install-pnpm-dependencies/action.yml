@@ -64,14 +64,14 @@ runs:
         PNPM_INSTALL_ARGS: ${{ inputs.release-tooling == 'true' && '--frozen-lockfile --ignore-scripts' || inputs.args }}
       run: |
         set -euo pipefail
-        platform_args=()
+        read -r -a install_args <<< "$PNPM_INSTALL_ARGS"
+        install_args+=(--prod=false --prefer-offline)
         if [ "$HAPPIER_INSTALL_CROSS_TARGET_OPTIONALS" = 'true' ]; then
           # pnpm 12's platform filters extend supportedArchitectures for this
           # install only. Linux release payloads retain both libc variants.
-          platform_args=(--os=linux,darwin,win32 --cpu=x64,arm64 --libc=glibc,musl)
+          install_args+=(--os=linux,darwin,win32 --cpu=x64,arm64 --libc=glibc,musl)
         fi
-        read -r -a install_args <<< "$PNPM_INSTALL_ARGS"
-        pnpm install "${install_args[@]}" --prod=false --prefer-offline "${platform_args[@]}"
+        pnpm install "${install_args[@]}"
     - name: Build trusted release runtime
       if: ${{ inputs.prepared-artifact == '' && inputs.release-tooling == 'true' }}
       shell: bash
