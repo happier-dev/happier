@@ -25,7 +25,7 @@ Stable and dev receive updates; preview is retained for existing installations:
 Only those three names are part of the public user contract.
 Internal release-ring ids are implementation details used by the pipeline/config layer and should not appear in user commands or public docs.
 
-Under the hood, channels are implemented using **rolling release tags** (for example `cli-stable`, `cli-preview`, `cli-dev`, `server-preview`, `ui-web-dev`). Active stable/dev tags move to the newest version. Preview tags remain frozen, except the Docker `:preview` compatibility tag follows stable.
+Under the hood, channels are implemented using **rolling release tags** (for example `cli-stable`, `cli-preview`, `cli-dev`, `server-preview`, `ui-web-dev`). Active stable/dev tags move to the newest version. Preview tags remain frozen, except the Docker `:preview` compatibility tag follows stable after the next stable publication after the next stable publication.
 
 Availability still depends on the artifact. For example, some assets expose all three public rings (`stable`, `preview`, `dev`), while others may currently expose only a subset.
 
@@ -129,7 +129,7 @@ Dev channel:
 hdev self update
 ```
 
-Pin to a specific version (or rolling tag like `latest`/`next`):
+Pin to a specific published version:
 
 ```bash
 happier self update --to 0.1.2
@@ -172,16 +172,10 @@ Update with npm (the CLI will print the exact command when you run `happier self
 npm install -g @happier-dev/cli@latest
 ```
 
-Preview:
+npm `@next` is frozen at the final preview version. For current dev builds, use the managed installer:
 
 ```bash
-npm install -g @happier-dev/cli@next
-```
-
-Nightly dev:
-
-```bash
-npm install -g @happier-dev/cli@dev
+curl -fsSL https://happier.dev/install-dev | bash
 ```
 
 ## Installers & binaries (what’s automatic vs manual)

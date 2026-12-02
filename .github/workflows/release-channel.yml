@@ -11,6 +11,11 @@ on:
       validation_profile:
         required: true
         type: string
+      hotfix_base_ref:
+        description: "Hotfix — immutable stable release tag used by the approved analysis"
+        required: false
+        default: ""
+        type: string
       dry_run:
         required: true
         type: boolean
@@ -224,6 +229,8 @@ jobs:
           HMAINT_OPERATION_ID: ${{ inputs.hmaint_operation_id }}
           HMAINT_ATTEMPT_ID: ${{ inputs.hmaint_attempt_id }}
           RELEASE_NOTES_ID: ${{ inputs.release_notes_id }}
+          VALIDATION_PROFILE: ${{ inputs.validation_profile }}
+          HOTFIX_BASE_REF: ${{ inputs.hotfix_base_ref }}
           CONFIRM: ${{ inputs.confirm }}
           DEPLOY_TARGETS: ${{ inputs.deploy_targets }}
           UI_EXPO_ACTION: ${{ inputs.ui_expo_action }}
@@ -417,7 +424,11 @@ jobs:
           git fetch origin "${PLAN_BASE_REF}" "${PLAN_SOURCE_REF}" --prune --tags
 
           source_sha="$(git rev-parse HEAD)"
-          base_sha="$(git rev-parse "origin/${PLAN_BASE_REF}")"
+          if [ "${{ inputs.validation_profile }}" = hotfix ]; then
+            base_sha="$(git rev-parse "refs/tags/${PLAN_BASE_REF}^{commit}")"
+          else
+            base_sha="$(git rev-parse "origin/${PLAN_BASE_REF}")"
+          fi
 
           node ../scripts/pipeline/release/compute-changed-components.mjs \
             --base "$base_sha" \
