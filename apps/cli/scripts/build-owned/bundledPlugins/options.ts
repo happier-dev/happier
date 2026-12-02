@@ -189,8 +189,8 @@ export function parseGeneratorCliArgs(argv: readonly string[]): GeneratorOptions
     throw new Error('--daemon-output-root requires --daemon-projections --mode write without --scope');
   }
   if (daemonProjectionsOnly && ((mode !== 'check' && !daemonOutputRoot) || aggregateOnly || compilerInputsOnly
-    || agentDefinitionsOnly || workspaceNames.length > 0 || packageArtifacts || inheritedFailuresStdin)) {
-    throw new Error('--daemon-projections requires an unscoped --mode check without other preparation selectors');
+    || agentDefinitionsOnly || (workspaceNames.length > 0 && mode !== 'check') || packageArtifacts || inheritedFailuresStdin)) {
+    throw new Error('--daemon-projections does not support these preparation selectors');
   }
   if (aggregateOnly && workspaceNames.length > 0) {
     throw new Error('--aggregate cannot be combined with --workspace');

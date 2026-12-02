@@ -16,11 +16,12 @@ describe('bundled Plugin publisher options', () => {
       expect(() => parseGeneratorCliArgs([...args, '--daemon-output-root', '/tmp/source-runtime'])).toThrow();
     }
   });
-  it('restricts daemon projection admission to an unscoped source check', () => {
+  it('allows a daemon manifest check to select workspaces', () => {
     expect(parseGeneratorCliArgs(['--mode', 'check', '--daemon-projections']))
       .toMatchObject({ mode: 'check', scope: 'projections', daemonProjectionsOnly: true });
-    for (const args of [[], ['--aggregate'], ['--compiler-inputs'], ['--agent-definitions'],
-      ['--workspace', 'plugins-codex'], ['--package-artifacts']]) {
+    expect(parseGeneratorCliArgs(['--mode', 'check', '--daemon-projections', '--workspace', 'plugins-codex']))
+      .toMatchObject({ mode: 'check', scope: 'projections', daemonProjectionsOnly: true, workspaceNames: ['plugins-codex'] });
+    for (const args of [[], ['--aggregate'], ['--compiler-inputs'], ['--agent-definitions'], ['--package-artifacts']]) {
       expect(() => parseGeneratorCliArgs([
         ...(args.length ? ['--mode', 'check'] : []), ...args, '--daemon-projections',
       ])).toThrow();

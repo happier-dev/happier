@@ -6,10 +6,11 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isRuntimeImportProgressLine } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
+import { isRuntimeImportProgressLine, probeRuntimeImport } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
 import { readProcessJobScopeOomCount } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
+import { BUNDLED_MANIFEST_GRAPH } from '../../apps/stack/scripts/perf/entry-graphs.mjs';
 import { pluginSdkPreparedScriptEnv } from './pluginSdkPreparedScriptEnv.mjs';
 
 const self = fileURLToPath(import.meta.url);
@@ -508,8 +509,47 @@ async function compareSelectedEntryLoads({ repo, base, tree, installDir, root, s
   return finish({ findings, preexisting, results: candidate.results });
 }
 
+/** Run the manifest writer's scoped check before publishing the candidate tree. */
+export async function checkCommitBundledPluginManifestFreshness({ repo, tree, paths, env }) {
+  const selected = new Set(paths.filter(path => !TEST_OR_DOC.test(path)).flatMap(path => {
+    const id = /^packages\/plugins\/([a-z0-9-]+)\//u.exec(path)?.[1]
+      ?? /^apps\/cli\/assets\/bundled-plugin-manifests\/([a-z0-9-]+)\.json$/u.exec(path)?.[1];
+    return id ? [`plugins-${id}`] : [];
+  }));
+  if (!selected.size) return [];
+  const git = gitAt(repo);
+  const graph = BUNDLED_MANIFEST_GRAPH;
+  const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
+  const packages = treeWorkspacePackages(git, tree);
+  const roots = [...packages].filter(([name, { root }]) => graph.commitInputs.workspaceRoots.test(root)
+    && (!root.startsWith('packages/plugins/') || selected.has(name.replace(/^@happier-dev\//u, '')))).map(([name]) => name);
+  const capturePaths = [...workspaceSourcePackageClosure(packages, roots)].map(name => packages.get(name).root);
+  const harnessPaths = ['apps/cli', 'apps/stack/scripts', 'scripts', '.github/feature-policy',
+    'package.json', 'pnpm-workspace.yaml', '.npmrc', 'tsconfig.json'];
+  const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...harnessPaths]).toString().split('\0').filter(Boolean);
+  for (const path of harnessPaths) {
+    if (tracked.some(file => file === path || file.startsWith(`${path}/`))) capturePaths.push(path);
+  }
+
+  return await withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(),
+    paths: capturePaths, env, timings: {}, waitForDependencies: false }, async ({ dir }) => {
+    const { deriveRevisionGeneratedInputs } = await import(new URL('apps/stack/scripts/build/source_revision.mjs', tooling).href);
+    await deriveRevisionGeneratedInputs({ captureDir: dir, sourceDir: repo, env });
+    const result = await probeRuntimeImport({ entrypoint: join(dir, graph.entry),
+      nodeArgs: ['--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs'),
+        ...graph.conditions.map(condition => `--conditions=${condition}`)],
+      args: [...graph.args, ...[...selected].sort().flatMap(name => ['--workspace', name])],
+      cwd: dir, env: treeEnvironment(dir, env),
+    });
+    if (result.status === 'passed') return [];
+    const detail = result.loadError.message.replaceAll(`${dir}/`, '');
+    if (result.loadError.name === 'BundledManifestDriftError') return [detail];
+    throw new Error(`manifest writer did not complete (${result.signal ?? result.exitCode}): ${detail}`);
+  });
+}
+
 /* A passing group needs one disposable source tree for its selected entry loads. */
-async function withMountedCommitTree({ repo, tree, installDir, root, env, signal, timings, waitForDependencies }, run) {
+async function withMountedCommitTree({ repo, tree, installDir, root, env, signal, timings, waitForDependencies, paths }, run) {
   const { assertCommitGateDisk, commitGateScratchRoot } = await import('./commitGateScratch.mjs');
   const { extractRevision } = await import(new URL('apps/stack/scripts/build/source_revision_install.mjs', tooling).href);
   const { mountCapturedWorkspaceDependencies } = await import(new URL('scripts/workspaces/buildInputConvergence.mjs', tooling).href);
@@ -527,7 +567,7 @@ async function withMountedCommitTree({ repo, tree, installDir, root, env, signal
       at = performance.now();
     };
     try {
-      await extractRevision({ repoDir: repo, revision: tree, outputDir: dir });
+      await extractRevision({ repoDir: repo, revision: tree, outputDir: dir, paths });
       signal?.throwIfAborted();
       report('extractMs');
       const workspaceDirs = [...(await readWorkspacePackages(dir)).values()].map(workspace => relative(dir, workspace.root)).filter(Boolean);

@@ -131,14 +131,8 @@ import {
   type BundledPluginPublicationFailure,
 } from '../../../../scripts/workspaces/bundledPluginPublicationFailure.mjs';
 
-import {
-  bundledPluginManifestAssetRelativePath,
-  renderCliBundledAgentRegistrationBindingsTs,
-  renderCliBundledPluginEntriesTs,
-  renderCliBundledPluginManifestEntriesTs,
-  renderCliBundledPluginManifestAssets,
-  renderCliBundledActionCliHelpAssets,
-} from './bundledPlugins/registry.ts';
+import { bundledPluginManifestAssetRelativePath } from './bundledPlugins/manifestAssetPath.mjs';
+import { renderCliBundledAgentRegistrationBindingsTs } from './bundledPlugins/agentRegistrationBindings.ts';
 import {
   collectBundledAgentContributionIdentities,
   renderAgentIdsTs,
@@ -2909,6 +2903,7 @@ async function collectBundledPluginSourcePackages(
     synchronizeSerializedManifest: boolean;
     validateProviderVerifications?: boolean;
     targetOwnedOnly?: boolean;
+    reuseAuthorRuntimeGraph?: boolean;
   }> & (
     | Readonly<{ daemonProjectionsOnly: true;
       dependencies: BundledPluginManifestDependencies | Promise<BundledPluginManifestDependencies> }>
@@ -2923,9 +2918,11 @@ async function collectBundledPluginSourcePackages(
   if (!existsSync(pluginsRoot)) {
     return Object.freeze({ sourcePluginPackages: Object.freeze([]), failures: Object.freeze([]) });
   }
-  // Only the private dev derivation already evaluates real activation in the
-  // author's source graph. Publication/checks keep isolated manifest inspection.
-  const reuseAuthorRuntimeGraph = params.daemonProjectionsOnly && params.mode === 'write';
+  // A bounded daemon check and the private dev derivation consume the author
+  // source graph in their disposable process. Full publication keeps its
+  // isolated inspection for unrelated plugins.
+  const reuseAuthorRuntimeGraph = params.daemonProjectionsOnly
+    && (params.mode === 'write' || params.reuseAuthorRuntimeGraph);
 
   const collectSource = async (packageName: string): Promise<Readonly<{
     sourcePluginPackage?: BundledPluginSourcePackage;
@@ -3807,6 +3804,9 @@ export async function publishBundledPluginSemanticProjection(
     options.rootDir,
     'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts',
   );
+  const { renderCliBundledPluginManifestEntriesTs, renderCliBundledActionCliHelpAssets } =
+    await import('./bundledPlugins/registry.ts');
+  const { renderCliBundledPluginManifestAssets } = await import('./bundledPlugins/manifestAssets.ts');
   const cliManifestOut = renderCliBundledPluginManifestEntriesTs({ pluginPackages });
   // Retained peers keep their published bytes. Re-admitting them here would
   // make a scoped publication depend on unrelated peers' current schema validity.
@@ -4568,22 +4568,49 @@ function assertDescriptorConnectedServiceLabelTranslations(
 }
 
 
+class BundledManifestDriftError extends Error {
+  override readonly name = 'BundledManifestDriftError';
+}
+
 async function generateDaemonProjections(
   options: GeneratorOptions,
   dependencies: BundledPluginManifestDependencies,
 ): Promise<readonly BundledPluginPackageFailure[]> {
+  const scopedCheck = options.workspaceNames.length > 0;
+  const bundled = readBundledPluginPackageNames(options.rootDir,
+    { requireManifestSource: !options.daemonOutputRoot && !scopedCheck });
+  const selected = scopedCheck
+    ? bundled.filter(name => options.workspaceNames.includes(name.replace(/^@happier-dev\//u, '')))
+    : bundled;
   const { sourcePluginPackages: pluginPackages, failures } = await collectBundledPluginSourcePackages({
     repoRoot: options.rootDir,
-    bundledPluginPackageNames: readBundledPluginPackageNames(options.rootDir, { requireManifestSource: !options.daemonOutputRoot }),
+    bundledPluginPackageNames: selected,
     mode: options.mode,
     dependencies,
     synchronizeSerializedManifest: false,
     daemonProjectionsOnly: true,
+    reuseAuthorRuntimeGraph: scopedCheck,
   });
+  const { renderCliBundledPluginManifestAssets } = await import('./bundledPlugins/manifestAssets.ts');
   if (!options.daemonOutputRoot) assertNoBundledPluginPublicationFailures(failures, options.mode);
+  if (scopedCheck) {
+    for (const asset of renderCliBundledPluginManifestAssets({ pluginPackages })) {
+      const file = resolve(options.rootDir, 'apps/cli', asset.relativePath);
+      try {
+        assertGeneratedOutputMatches(file, asset.out);
+      } catch (error) {
+        if (!(error instanceof Error) || (!error.message.startsWith(`generated output differs: ${file} at byte `)
+          && error.message !== `missing generated output: ${file}`)) throw error;
+        throw new BundledManifestDriftError(`generated manifest is stale: apps/cli/${asset.relativePath}`);
+      }
+    }
+    return failures;
+  }
   // These are precisely readCliSourceEntries' generated inputs. Normalization
   // above still evaluates real Agent registration to derive runner locators;
   // UI/Voice/locale and Agent catalog projections belong to the full gate.
+  const { renderCliBundledPluginManifestEntriesTs, renderCliBundledActionCliHelpAssets } =
+    await import('./bundledPlugins/registry.ts');
   const outputRoot = options.daemonOutputRoot ? resolve(options.daemonOutputRoot) : options.rootDir;
   const { cliManifestOutPath } = resolveGeneratorHostProjectionOutPaths(outputRoot);
   const emit = options.daemonOutputRoot ? writeFileAtomic : assertGeneratedOutputMatches;
@@ -4792,6 +4819,9 @@ async function generateBundledPluginEntries(
   const visibleMessageResolverSources = collectVisibleMessageResolverSources(pluginPackages);
   const uiTranslationOutputs = renderBundledPluginTranslationOutputs(pluginPackages, options.rootDir);
 
+  const { renderCliBundledPluginEntriesTs, renderCliBundledPluginManifestEntriesTs, renderCliBundledActionCliHelpAssets } =
+    await import('./bundledPlugins/registry.ts');
+  const { renderCliBundledPluginManifestAssets } = await import('./bundledPlugins/manifestAssets.ts');
   const cliOut = renderCliBundledPluginEntriesTs({ pluginPackages });
   const cliManifestOut = renderCliBundledPluginManifestEntriesTs({ pluginPackages });
   const cliManifestAssetOutputs = [...renderCliBundledPluginManifestAssets({ pluginPackages }), ...renderCliBundledActionCliHelpAssets({ pluginPackages })].map((asset) => ({
@@ -4958,7 +4988,8 @@ export type BundledPluginPublicationResult = Readonly<{
 export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<BundledPluginPublicationResult | void> {
   const parsed = parseGeneratorCliArgs(argv);
   const bundledPluginPackageNames = readBundledPluginPackageNames(parsed.rootDir,
-    { requireManifestSource: !parsed.daemonOutputRoot && parsed.mode !== 'write' });
+    { requireManifestSource: !parsed.daemonOutputRoot && parsed.mode !== 'write'
+      && !(parsed.daemonProjectionsOnly && parsed.workspaceNames.length > 0) });
   const { options } = normalizeCanonicalGeneratorPublication(argv, parsed,
     bundledPluginPackageNames.map((name) => name.replace('@happier-dev/', '')));
   const timing = createBundledPluginTimingReporter();
@@ -4972,6 +5003,11 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     await loadPluginAuthorRuntimeForScope('manifest');
     await generateDaemonProjections(options, dependencies);
     timing.phase('daemon-source-derivation');
+    return;
+  }
+  if (options.daemonProjectionsOnly && options.workspaceNames.length > 0) {
+    await generateDaemonProjections(options, await loadBundledPluginManifestDependencies());
+    timing.phase('scoped-manifest-check');
     return;
   }
   try {

@@ -3,13 +3,15 @@ import {
   manifestDeclaresDaemonEntrypoint,
   readManifestContributionArray,
   readRequiredContributionId,
-  renderCompactJsonLiteral,
   renderJsonLiteral,
 } from './literals.ts';
 import type {
   BundledFirstPartyAgentRegistrationIdentity,
   BundledPluginPackage,
 } from './projectionFacts.ts';
+import { renderCliBundledAgentRegistrationBindingsTs } from './agentRegistrationBindings.ts';
+export { renderCliBundledAgentRegistrationBindingsTs } from './agentRegistrationBindings.ts';
+export { renderCliBundledPluginManifestAssets } from './manifestAssets.ts';
 import { bundledPluginManifestAssetRelativePath } from './manifestAssetPath.mjs';
 import '../../../../../packages/cli-common/registerSourceRuntime.mjs';
 
@@ -31,9 +33,6 @@ const { PluginScaffoldUiModeSchema } = await import('@happier-dev/protocol/actio
 const { getAgentCliSetupRecommendedIds } = await import('@happier-dev/agents');
 const { projectPluginCommandDeclarations } = await import('../../../src/cli/pluginCommandDeclarations.ts');
 const { assertActionCommandPathsFitStaticRegistry } = await import('../../../src/cli/commandDescriptors.ts');
-const { compactActionSchemas } = await import('./actionSchemas.ts');
-const { ingestPluginManifestV2 } = await import('@happier-dev/protocol/plugins/manifest');
-const { renderBundledDeclarationAsset } = await import('../../../src/plugins/projection/registry/builtIn/declarationAssets.ts');
 
 
 const actionCommandPaths = listCompiledActionCliCommands().map((command) => ({
@@ -159,21 +158,6 @@ export function renderCliBundledPluginManifestEntriesTs(params: Readonly<{
   return lines.join('\n');
 }
 
-/** Admit compact declaration assets without changing authored runtime agreement facts. */
-export function renderCliBundledPluginManifestAssets(params: Readonly<{
-  pluginPackages: readonly BundledPluginPackage[];
-}>): readonly Readonly<{ relativePath: string; out: string }>[] {
-  return params.pluginPackages.map((entry) => {
-    const admitted = ingestPluginManifestV2(compactActionSchemas(entry.manifest));
-    if (!admitted.ok) {
-      throw new Error(`Invalid compacted manifest '${entry.pluginId}': ${admitted.diagnostics.map(diagnostic => diagnostic.message).join('; ')}`);
-    }
-    const relativePath = bundledPluginManifestAssetRelativePath(entry.pluginPackageId);
-    const out = renderBundledDeclarationAsset(`${renderCompactJsonLiteral(admitted.manifest)}\n`);
-    return { relativePath, out };
-  });
-}
-
 /** Demand-only help models from the existing compiler; never eager root metadata. */
 export function renderCliBundledActionCliHelpAssets(params: Readonly<{ pluginPackages: readonly BundledPluginPackage[] }>): readonly Readonly<{ relativePath: string; out: string }>[] {
   const agents = params.pluginPackages.flatMap((plugin) => (plugin.manifest.contributes.agents ?? []).flatMap((definition) => {
@@ -211,35 +195,6 @@ export function renderCliBundledActionCliHelpAssets(params: Readonly<{ pluginPac
       '',
     ].join('\n'),
   }];
-}
-
-export function renderCliBundledAgentRegistrationBindingsTs(
-  registrations: readonly BundledFirstPartyAgentRegistrationIdentity[],
-): string {
-  const lines: string[] = [];
-  lines.push('/** GENERATED data-only registration identities for bundled first-party Agents. */');
-  lines.push("import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';");
-  lines.push('');
-  lines.push('export type BundledFirstPartyAgentRegistrationBinding = Readonly<{');
-  lines.push('  identity: PluginContributionIdentityV1;');
-  lines.push('  implementationOwnerId: string;');
-  lines.push('  registrationFamily: string;');
-  lines.push('}>;');
-  lines.push('');
-  lines.push('export const BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS: readonly BundledFirstPartyAgentRegistrationBinding[] = Object.freeze([');
-  for (const registration of registrations) {
-    lines.push('  Object.freeze({');
-    lines.push('    identity: Object.freeze({');
-    lines.push(`      pluginId: ${JSON.stringify(registration.pluginId)},`);
-    lines.push(`      localId: ${JSON.stringify(registration.localId)},`);
-    lines.push('    }),');
-    lines.push(`    implementationOwnerId: ${JSON.stringify(registration.implementationOwnerId)},`);
-    lines.push(`    registrationFamily: ${JSON.stringify(registration.registrationFamily)},`);
-    lines.push('  }),');
-  }
-  lines.push(']);');
-  lines.push('');
-  return lines.join('\n');
 }
 
 export function renderCliBundledPluginEntriesTs(params: Readonly<{

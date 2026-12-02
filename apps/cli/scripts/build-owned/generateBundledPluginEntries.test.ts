@@ -1567,11 +1567,7 @@ writeFileSync(join(output, 'index.d.ts'), 'export declare const fresh: number;\\
   });
 
   it('emits the contribution-identity owner subpath instead of the Protocol root barrel', () => {
-    const registrationRenderer = sourceBetween(
-      'function renderCliBundledAgentRegistrationBindingsTs(',
-      'function renderCliBundledPluginEntriesTs(',
-      registryRendererSource,
-    );
+    const registrationRenderer = renderCliBundledAgentRegistrationBindingsTs([]);
 
     expect(registrationRenderer).toContain(
       "@happier-dev/protocol/plugins/contribution-identity",
@@ -1584,7 +1580,7 @@ writeFileSync(join(output, 'index.d.ts'), 'export declare const fresh: number;\\
   it('keeps generated manifest locators data-only without target semantic sidecars', () => {
     const registryRenderer = sourceBetween(
       'function renderCliBundledPluginManifestEntriesTs(',
-      'function renderCliBundledAgentRegistrationBindingsTs(',
+      'function renderCliBundledActionCliHelpAssets(',
       registryRendererSource,
     );
 

@@ -1,3 +1,4 @@
+// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -37,6 +38,39 @@ test('commit gate catches a missing Prisma runtime binding inside an uncalled re
   assert.equal((await runCommitGate({ repo: c.dir, base: c.head, tree: canonical })).verdict, 'pass');
 });
 
+test('pre-publish refuses a changed bundled manifest input with the old generated asset', async t => {
+  const c = await sharedCheckout(t);
+  const generator = 'apps/cli/scripts/build-owned';
+  const base = c.packet(Object.fromEntries([
+    'generateBundledPluginEntries.ts', 'bundledPlugins/options.ts', 'bundledPlugins/registry.ts',
+    'bundledPlugins/manifestAssets.ts', 'bundledPlugins/agentRegistrationBindings.ts',
+  ].map(file => {
+    const name = `${generator}/${file}`;
+    return [name, fs.readFileSync(path.join(real, name), 'utf8')];
+  })));
+  const input = 'packages/plugins/machine-railway/src/manifest.ts';
+  const source = c.read(input);
+  const edited = source.replace("displayName: 'Railway Machines'", "displayName: 'Railway gate fixture'");
+  assert.notEqual(source, edited);
+  const tree = c.packet({ [input]: edited }, base);
+  c.write(input, source); // A clean working file cannot mask stale bytes in the packet.
+  const result = await runCommitGate({ repo: c.dir, base, tree });
+  const timing = verdict => verdict.notes.find(note => note.startsWith('bundled plugin manifest freshness:'));
+  t.diagnostic(`stale candidate: ${timing(result)}`);
+  assert.equal(result.verdict, 'refused', JSON.stringify(result));
+  assert.equal(result.check, 'bundled plugin manifest freshness');
+  assert.match(result.findings.join('\n'), /assets\/bundled-plugin-manifests\/machine-railway\.json/u);
+
+  // The scoped check passes an unchanged projection even if a different plugin's
+  // published asset is already broken in the base.
+  const unrelated = 'apps/cli/assets/bundled-plugin-manifests/deploy-cloudflare.json';
+  const dirtyBase = c.packet({ [unrelated]: 'fixture stale unrelated asset\n' }, base);
+  const sameManifest = c.packet({ [input]: `${source}\n// A source-only comment.\n` }, dirtyBase);
+  const accepted = await runCommitGate({ repo: c.dir, base: dirtyBase, tree: sameManifest });
+  t.diagnostic(`current candidate: ${timing(accepted)}`);
+  assert.equal(accepted.verdict, 'pass', JSON.stringify(accepted));
+});
+
 async function sharedCheckout(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'commit-tree-checkout-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -65,7 +99,7 @@ async function sharedCheckout(t) {
     execFileSync('git', ['read-tree', from], { cwd: dir, env: penv });
     for (const [name, value] of Object.entries(files)) {
       const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: dir, input: value, encoding: 'utf8' }).trim();
-      execFileSync('git', ['update-index', '--cacheinfo', `100644,${blob},${name}`], { cwd: dir, env: penv });
+      execFileSync('git', ['update-index', '--add', '--cacheinfo', `100644,${blob},${name}`], { cwd: dir, env: penv });
     }
     const tree = execFileSync('git', ['write-tree'], { cwd: dir, env: penv, encoding: 'utf8' }).trim();
     fs.rmSync(index, { force: true });

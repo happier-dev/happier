@@ -11,7 +11,7 @@ import { commitChangedPaths, commitLocalImportClosure, commitProducerClosure, cr
 import { commitPrismaRuntimeImports } from './commitPrismaRuntimeImports.mjs';
 import { commitExtensionBoundaries } from './commitExtensionBoundaries.mjs';
 import { commitImportCycles } from './commitImportCycles.mjs';
-import { defaultCommitTreeLedger } from './commitTreeEntryLoads.mjs';
+import { checkCommitBundledPluginManifestFreshness, defaultCommitTreeLedger } from './commitTreeEntryLoads.mjs';
 import { withCommitLock } from './commitWriterLock.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { allocateRegisteredScratch } from '../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
@@ -44,19 +44,19 @@ async function measureCheck(notes, check, run) {
 
 export async function runCommitGate({ repo, base, tree, env = process.env, phase = 'commit', cacheDir = env.P03_GATE_CACHE }) {
   assertCommitGateDisk(env, repo, cacheDir);
-  return await runFastCommitGate({ repo, base, tree, phase, cacheDir });
+  return await runFastCommitGate({ repo, base, tree, phase, cacheDir, env });
 }
 
-async function runFastCommitGate({ repo, base, tree, phase = 'commit', cacheDir = process.env.P03_GATE_CACHE }) {
+async function runFastCommitGate({ repo, base, tree, phase = 'commit', cacheDir = process.env.P03_GATE_CACHE, env = process.env }) {
   const scratch = cacheDir ? undefined : allocateRegisteredScratch('commit-scratch', commitGateScratchRoot(), 'happier-commit-gate-');
   try {
-    return await judgeFastCommit({ repo, base, tree, cacheDir: resolve(cacheDir ?? scratch), phase });
+    return await judgeFastCommit({ repo, base, tree, cacheDir: resolve(cacheDir ?? scratch), phase, env });
   } finally {
     if (scratch) await removeHappierTempDirAsync(scratch);
   }
 }
 
-async function judgeFastCommit({ repo, base, tree, cacheDir, phase }) {
+async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env }) {
   const notes = [];
   const judge = (check, run) => measureCheck(notes, check, run);
   const refused = (check, findings) => ({ verdict: 'refused', check, findings, notes });
@@ -99,6 +99,9 @@ async function judgeFastCommit({ repo, base, tree, cacheDir, phase }) {
     const paths = commitChangedPaths({ repo, base, tree });
     const prisma = await judge('Prisma runtime imports', () => commitPrismaRuntimeImports({ tree, paths, readView }));
     if (prisma.findings.length) return refused('Prisma runtime imports', prisma.findings);
+    const manifests = await judge('bundled plugin manifest freshness',
+      () => checkCommitBundledPluginManifestFreshness({ repo, tree, paths: paths.map(({ path }) => path), env }));
+    if (manifests.length) return refused('bundled plugin manifest freshness', manifests);
   }
 
   return { verdict: 'pass', check: null, findings: [], notes };

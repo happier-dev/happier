@@ -805,6 +805,12 @@ statically known missing exports, and catches an unbound call to an export of a
 changed module the file already imports. It reuses the producer closure resolver
 without scanning untouched importers or consulting checkout files.
 
+When a packet touches bundled plugin source or its committed manifest asset,
+the structural gate runs the manifest publisher's scoped check against the
+candidate Git tree. It renders the selected assets from authored declarations
+and refuses publication when their tracked bytes differ. The shared Action help
+and aggregate catalogs stay in the broader report.
+
 The existing rolling checks run full package and app typechecks. An incomplete
 app comparison leaves its checked checkpoint in place so the next run can retry
 the range. The post-commit report compares Protocol and Plugin SDK declarations against
