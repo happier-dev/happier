@@ -962,7 +962,7 @@ it.each(['repository', 'stored'] as const)('opens CI token setup only for a %s E
     } else {
       expect(screen.findByTestId('project-deployments.environment.ci')).not.toBeNull();
       await screen.pressByTestIdAsync('project-deployments.environment.ci');
-      expect(screen.findByTestId('project-deployments.environment.ci.sheet')).not.toBeNull();
+      await waitForContent(screen, 'project-deployments.environment.ci.sheet');
     }
   } finally { await act(async () => { controller.retire(); }); }
 });
@@ -3481,7 +3481,7 @@ describe('Project deployments page', () => {
     );
     try {
       await screen.pressByTestIdAsync('project-deployments.environment.unavailable.noTarget.action');
-      expect(screen.findByTestId('project-deployments.link')).not.toBeNull();
+      await waitForContent(screen, 'project-deployments.link');
       expect(link).not.toHaveBeenCalled();
       await screen.pressByTestIdAsync('project-deployments.link.confirm');
       expect(link).toHaveBeenCalledWith(expect.objectContaining({
