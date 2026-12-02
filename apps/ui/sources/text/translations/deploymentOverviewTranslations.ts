@@ -84,7 +84,6 @@ type DeploymentOverviewTranslations = Readonly<{
   consoleTitle: string;
   /** Serving now receipt (lab envOv hero) and Recent activity (Timeline). */
   stillServing: string;
-  liveSince: (params: { when: string }) => string;
   cellVersion: string;
   cellCommit: string;
   cellPullRequest: string;
@@ -123,7 +122,6 @@ export const deploymentOverviewTranslations = {
   "en": {
     openProject: ({ project }) => `Open ${project}`,
     stillServing: "Still serving",
-    liveSince: ({ when }) => `Live since ${when}`,
     cellVersion: "Version",
     cellCommit: "Commit",
     cellPullRequest: "Pull request",
@@ -234,7 +232,6 @@ export const deploymentOverviewTranslations = {
   "fr": {
     openProject: ({ project }) => `Ouvrir ${project}`,
     stillServing: "Toujours en service",
-    liveSince: ({ when }) => `En ligne depuis ${when}`,
     cellVersion: "Version",
     cellCommit: "Commit",
     cellPullRequest: "Pull request",
@@ -345,7 +342,6 @@ export const deploymentOverviewTranslations = {
   "de": {
     openProject: ({ project }) => `${project} öffnen`,
     stillServing: "Läuft weiterhin",
-    liveSince: ({ when }) => `Live seit ${when}`,
     cellVersion: "Version",
     cellCommit: "Commit",
     cellPullRequest: "Pull Request",
@@ -456,7 +452,6 @@ export const deploymentOverviewTranslations = {
   "es": {
     openProject: ({ project }) => `Abrir ${project}`,
     stillServing: "Sigue en servicio",
-    liveSince: ({ when }) => `En línea desde ${when}`,
     cellVersion: "Versión",
     cellCommit: "Commit",
     cellPullRequest: "Pull request",
@@ -567,7 +562,6 @@ export const deploymentOverviewTranslations = {
   "it": {
     openProject: ({ project }) => `Apri ${project}`,
     stillServing: "Ancora in servizio",
-    liveSince: ({ when }) => `Online dal ${when}`,
     cellVersion: "Versione",
     cellCommit: "Commit",
     cellPullRequest: "Pull request",
@@ -678,7 +672,6 @@ export const deploymentOverviewTranslations = {
   "pt": {
     openProject: ({ project }) => `Abrir ${project}`,
     stillServing: "Ainda em serviço",
-    liveSince: ({ when }) => `No ar desde ${when}`,
     cellVersion: "Versão",
     cellCommit: "Commit",
     cellPullRequest: "Pull request",
@@ -789,7 +782,6 @@ export const deploymentOverviewTranslations = {
   "ca": {
     openProject: ({ project }) => `Obre ${project}`,
     stillServing: "Encara en servei",
-    liveSince: ({ when }) => `En línia des de ${when}`,
     cellVersion: "Versió",
     cellCommit: "Commit",
     cellPullRequest: "Pull request",
@@ -900,7 +892,6 @@ export const deploymentOverviewTranslations = {
   "pl": {
     openProject: ({ project }) => `Otwórz ${project}`,
     stillServing: "Nadal działa",
-    liveSince: ({ when }) => `Online od ${when}`,
     cellVersion: "Wersja",
     cellCommit: "Commit",
     cellPullRequest: "Pull request",
@@ -1011,7 +1002,6 @@ export const deploymentOverviewTranslations = {
   "ru": {
     openProject: ({ project }) => `Открыть ${project}`,
     stillServing: "Всё ещё работает",
-    liveSince: ({ when }) => `В сети с ${when}`,
     cellVersion: "Версия",
     cellCommit: "Коммит",
     cellPullRequest: "Пул-реквест",
@@ -1122,7 +1112,6 @@ export const deploymentOverviewTranslations = {
   "ja": {
     openProject: ({ project }) => `${project} を開く`,
     stillServing: "引き続き稼働中",
-    liveSince: ({ when }) => `${when} から公開中`,
     cellVersion: "バージョン",
     cellCommit: "コミット",
     cellPullRequest: "プルリクエスト",
@@ -1233,7 +1222,6 @@ export const deploymentOverviewTranslations = {
   "zh-Hans": {
     openProject: ({ project }) => `打开 ${project}`,
     stillServing: "仍在运行",
-    liveSince: ({ when }) => `自 ${when} 起在线`,
     cellVersion: "版本",
     cellCommit: "提交",
     cellPullRequest: "拉取请求",
@@ -1344,7 +1332,6 @@ export const deploymentOverviewTranslations = {
   "zh-Hant": {
     openProject: ({ project }) => `開啟 ${project}`,
     stillServing: "仍在執行",
-    liveSince: ({ when }) => `自 ${when} 起上線`,
     cellVersion: "版本",
     cellCommit: "提交",
     cellPullRequest: "拉取請求",

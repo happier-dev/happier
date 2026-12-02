@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { presentActionFailureOutcome, type ApprovalFailureDiagnostics } from '@/components/tools/shell/approvals/approvalFailureOutcome';
@@ -34,11 +36,12 @@ export function DeploymentPartialProgress(props: Readonly<{
   const openProject = recovery?.nextAction.openProject;
   // The person's own Cancel on the deploy's review: nothing failed, the Environment is saved and deploys when they say.
   if (progress.phase === 'deploy' && isActionApprovalDeclinedErrorCode(props.failure.errorCode)) {
-    return <ItemGroup testID={testID} header="none">
-      <SurfaceStateCard testID={`${testID}.canceled`} size="line" kind="empty"
+    // The same unboxed stop line as every other stop (R5 E7), with a calm stop glyph: it is said, never boxed like a field.
+    return <View testID={testID}>
+      <SurfaceStateCard testID={`${testID}.canceled`} size="line" kind="empty" iconName="stop-circle"
         title={t('projects.deployments.deployCanceledTitle')}
         reason={t('projects.deployments.deployCanceledBody', { name: props.environmentTitle ?? t('projects.deployments.newEnvironment') })} />
-    </ItemGroup>;
+    </View>;
   }
   // One hand-off anatomy for every stop (R3 D4): the shared state line says what stopped, what to do and what exists
   // (the Environment by its name), with its one next step and the technical cause behind Details. What else the
@@ -61,7 +64,9 @@ export function DeploymentPartialProgress(props: Readonly<{
     onPress: () => navigateToProjectOpen(buildProjectOpenRoute(openProject, 'clone')) }
     : registry && props.onOpenRecovery ? { label: registry.nextAction.label, testID: `${testID}.recovery`,
       onPress: () => props.onOpenRecovery?.(registry.nextAction.destination) } : undefined;
-  return <ItemGroup testID={testID} header="none">
+  // One stop look (R5 E7): the shared state line stands unboxed, as name taken and Git access do; only what the producer
+  // made is a sheet of rows under it.
+  return <View testID={testID} style={styles.stop}>
     <SurfaceStateCard testID={`${testID}.failed`} size="line" kind="error"
       title={t(progress.phase === 'domains' ? 'projects.deployments.domainChangeFailedTitle'
         : progress.phase === 'deploy' ? 'projects.deployments.deployFailedTitle'
@@ -71,6 +76,10 @@ export function DeploymentPartialProgress(props: Readonly<{
       diagnosticCode={props.failure.errorCode ?? null}
       diagnosticDetail={outcome.technicalDetails.map(line => `${line.label}: ${line.value}`).join('\n') || null}
       {...(nextStep ? { action: nextStep } : {})} />
-    {made}
-  </ItemGroup>;
+    {made.length > 0 ? <ItemGroup header="none">{made}</ItemGroup> : null}
+  </View>;
 }
+
+const styles = StyleSheet.create((theme) => ({
+  stop: { gap: theme.space.s12 },
+}));

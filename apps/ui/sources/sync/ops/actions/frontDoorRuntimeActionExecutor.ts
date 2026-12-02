@@ -128,12 +128,14 @@ export async function prepareFrontDoorDeploymentCreate(
 export function createFrontDoorUiActionExecutor(
   executor?: ActionExecutorLike,
   scopeContext?: Pick<UiActionExecutorContext, 'serverId' | 'expectedAccountId'>,
+  /** An in-flow step that hosts the receiving executor's carried review (`useInStepActionConfirmation`). */
+  confirmation?: Pick<NonNullable<Parameters<typeof createDefaultActionExecutor>[0]>, 'presentUserActionConfirmation'>,
 ): (
   actionId: ActionId,
   input: unknown,
   options?: UiActionOperation,
 ) => Promise<unknown> {
-  const execute = createFrontDoorActionExecute(executor);
+  const execute = createFrontDoorActionExecute(executor, confirmation);
   return async (actionId, input, options) => {
     const result = await (options?.confirmed ? execute.confirmed : execute)(actionId, input, {
       surface: 'ui',

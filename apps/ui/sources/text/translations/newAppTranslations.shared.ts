@@ -158,8 +158,6 @@ type Copy = Readonly<{
     resultPlanCost: (p: Readonly<{ price: string; plan: string }>) => string;
     /** Setup's map (lab dt9–dt12): the Machine an upload is sent from; the Machine a platform is reached from, as plumbing. */
     uploadsFrom: string;
-    /** The dialog's title once the first deploy serves (lab dt10). */
-    isLive: (p: Name) => string;
     /** Setup's result line and its Details (lab dt11): what the press makes, then what it deploys. */
     resultCreate: (p: Readonly<{ resource: string; platform: string; what: string }>) => string;
     resultAddBuild: (p: Readonly<{ resource: string; what: string }>) => string;
@@ -169,6 +167,8 @@ type Copy = Readonly<{
     detailsRuntime: string;
     detailsBuiltOn: string;
     detailsBilling: string;
+    /** Details: the Machine a platform is reached from (lab dt12 "Reaches Cloudflare from"), never a second "from". */
+    detailsReachesFrom: (p: Readonly<{ platform: string }>) => string;
     /** Setup's heading: what deploys where (lab dt8 map). */
     setupTitle: (p: Readonly<{ name: string; target: string }>) => string;
     setupTitleAddBuild: (p: Readonly<{ resource: string }>) => string;
@@ -477,7 +477,6 @@ export const newAppTranslations: Readonly<
       nothingCreated: 'Nothing is created yet',
       resultPlanCost: ({ price, plan }) => `${price} on your ${plan} plan`,
       uploadsFrom: 'Uploads from',
-      isLive: ({ name }) => `${name} is live`,
       resultCreate: ({ resource, platform, what }) => `Creates ${resource} on ${platform}, then deploys ${what}`,
       resultAddBuild: ({ resource, what }) => `Adds a build trigger to ${resource}, then deploys ${what}`,
       resultExisting: ({ resource, what }) => `Deploys ${what} to ${resource}`,
@@ -486,6 +485,7 @@ export const newAppTranslations: Readonly<
       detailsRuntime: 'Runtime',
       detailsBuiltOn: 'Built on',
       detailsBilling: 'Billing',
+      detailsReachesFrom: ({ platform }) => `Reaches ${platform} from`,
       setupTitle: ({ name, target }) => `${name} on ${target}`,
       setupTitleAddBuild: ({ resource }) => `Add a build trigger to ${resource}`,
       setupTitleUnnamed: 'Set it up',
@@ -759,7 +759,6 @@ export const newAppTranslations: Readonly<
       nothingCreated: 'Encara no es crea res',
       resultPlanCost: ({ price, plan }) => `${price} amb el teu pla ${plan}`,
       uploadsFrom: 'Es puja des de',
-      isLive: ({ name }) => `${name} ja és en línia`,
       resultCreate: ({ resource, platform, what }) => `Crea ${resource} a ${platform} i després desplega ${what}`,
       resultAddBuild: ({ resource, what }) => `Afegeix un activador de compilació a ${resource} i després desplega ${what}`,
       resultExisting: ({ resource, what }) => `Desplega ${what} a ${resource}`,
@@ -768,6 +767,7 @@ export const newAppTranslations: Readonly<
       detailsRuntime: 'Entorn d’execució',
       detailsBuiltOn: 'Es construeix a',
       detailsBilling: 'Facturació',
+      detailsReachesFrom: ({ platform }) => `Arriba a ${platform} des de`,
       setupTitle: ({ name, target }) => `${name} a ${target}`,
       setupTitleAddBuild: ({ resource }) => `Afegeix un activador de compilació a ${resource}`,
       setupTitleUnnamed: 'Configura-ho',
@@ -1041,7 +1041,6 @@ export const newAppTranslations: Readonly<
       nothingCreated: 'Noch wird nichts erstellt',
       resultPlanCost: ({ price, plan }) => `${price} mit deinem ${plan}-Tarif`,
       uploadsFrom: 'Hochladen von',
-      isLive: ({ name }) => `${name} ist live`,
       resultCreate: ({ resource, platform, what }) => `Erstellt ${resource} auf ${platform} und stellt dann ${what} bereit`,
       resultAddBuild: ({ resource, what }) => `Fügt ${resource} einen Build-Trigger hinzu und stellt dann ${what} bereit`,
       resultExisting: ({ resource, what }) => `Stellt ${what} auf ${resource} bereit`,
@@ -1050,6 +1049,7 @@ export const newAppTranslations: Readonly<
       detailsRuntime: 'Laufzeit',
       detailsBuiltOn: 'Gebaut auf',
       detailsBilling: 'Abrechnung',
+      detailsReachesFrom: ({ platform }) => `Erreicht ${platform} von`,
       setupTitle: ({ name, target }) => `${name} auf ${target}`,
       setupTitleAddBuild: ({ resource }) => `Build-Trigger zu ${resource} hinzufügen`,
       setupTitleUnnamed: 'Einrichten',
@@ -1323,7 +1323,6 @@ export const newAppTranslations: Readonly<
       nothingCreated: 'Aún no se crea nada',
       resultPlanCost: ({ price, plan }) => `${price} con tu plan ${plan}`,
       uploadsFrom: 'Se sube desde',
-      isLive: ({ name }) => `${name} ya está en línea`,
       resultCreate: ({ resource, platform, what }) => `Crea ${resource} en ${platform} y luego despliega ${what}`,
       resultAddBuild: ({ resource, what }) => `Añade un disparador de compilación a ${resource} y luego despliega ${what}`,
       resultExisting: ({ resource, what }) => `Despliega ${what} en ${resource}`,
@@ -1332,6 +1331,7 @@ export const newAppTranslations: Readonly<
       detailsRuntime: 'Entorno de ejecución',
       detailsBuiltOn: 'Se compila en',
       detailsBilling: 'Facturación',
+      detailsReachesFrom: ({ platform }) => `Llega a ${platform} desde`,
       setupTitle: ({ name, target }) => `${name} en ${target}`,
       setupTitleAddBuild: ({ resource }) => `Añadir un disparador de compilación a ${resource}`,
       setupTitleUnnamed: 'Configúralo',
@@ -1605,7 +1605,6 @@ export const newAppTranslations: Readonly<
       nothingCreated: 'Rien n’est encore créé',
       resultPlanCost: ({ price, plan }) => `${price} avec votre offre ${plan}`,
       uploadsFrom: 'Envoyé depuis',
-      isLive: ({ name }) => `${name} est en ligne`,
       resultCreate: ({ resource, platform, what }) => `Crée ${resource} sur ${platform}, puis déploie ${what}`,
       resultAddBuild: ({ resource, what }) => `Ajoute un déclencheur de build à ${resource}, puis déploie ${what}`,
       resultExisting: ({ resource, what }) => `Déploie ${what} sur ${resource}`,
@@ -1614,6 +1613,7 @@ export const newAppTranslations: Readonly<
       detailsRuntime: 'Environnement',
       detailsBuiltOn: 'Construit sur',
       detailsBilling: 'Facturation',
+      detailsReachesFrom: ({ platform }) => `Atteint ${platform} depuis`,
       setupTitle: ({ name, target }) => `${name} sur ${target}`,
       setupTitleAddBuild: ({ resource }) => `Ajouter un déclencheur de build à ${resource}`,
       setupTitleUnnamed: 'Configurer',
@@ -1887,7 +1887,6 @@ export const newAppTranslations: Readonly<
       nothingCreated: 'Non viene ancora creato nulla',
       resultPlanCost: ({ price, plan }) => `${price} con il tuo piano ${plan}`,
       uploadsFrom: 'Caricato da',
-      isLive: ({ name }) => `${name} è online`,
       resultCreate: ({ resource, platform, what }) => `Crea ${resource} su ${platform}, poi distribuisce ${what}`,
       resultAddBuild: ({ resource, what }) => `Aggiunge un trigger di build a ${resource}, poi distribuisce ${what}`,
       resultExisting: ({ resource, what }) => `Distribuisce ${what} su ${resource}`,
@@ -1896,6 +1895,7 @@ export const newAppTranslations: Readonly<
       detailsRuntime: 'Runtime',
       detailsBuiltOn: 'Compilato su',
       detailsBilling: 'Fatturazione',
+      detailsReachesFrom: ({ platform }) => `Raggiunge ${platform} da`,
       setupTitle: ({ name, target }) => `${name} su ${target}`,
       setupTitleAddBuild: ({ resource }) => `Aggiungi un trigger di build a ${resource}`,
       setupTitleUnnamed: 'Configuralo',
@@ -2169,7 +2169,6 @@ export const newAppTranslations: Readonly<
       nothingCreated: 'まだ何も作成されません',
       resultPlanCost: ({ price, plan }) => `${plan} プランで ${price}`,
       uploadsFrom: 'アップロード元',
-      isLive: ({ name }) => `${name} が公開されました`,
       resultCreate: ({ resource, platform, what }) => `${platform} に ${resource} を作成し、${what} をデプロイします`,
       resultAddBuild: ({ resource, what }) => `${resource} にビルドトリガーを追加し、${what} をデプロイします`,
       resultExisting: ({ resource, what }) => `${what} を ${resource} にデプロイします`,
@@ -2178,6 +2177,7 @@ export const newAppTranslations: Readonly<
       detailsRuntime: 'ランタイム',
       detailsBuiltOn: 'ビルド先',
       detailsBilling: '請求',
+      detailsReachesFrom: ({ platform }) => `${platform} への接続元`,
       setupTitle: ({ name, target }) => `${target} の ${name}`,
       setupTitleAddBuild: ({ resource }) => `${resource} にビルドトリガーを追加`,
       setupTitleUnnamed: '設定',
@@ -2451,7 +2451,6 @@ export const newAppTranslations: Readonly<
       nothingCreated: 'Nic jeszcze nie jest tworzone',
       resultPlanCost: ({ price, plan }) => `${price} w Twoim planie ${plan}`,
       uploadsFrom: 'Wysyłane z',
-      isLive: ({ name }) => `${name} działa`,
       resultCreate: ({ resource, platform, what }) => `Tworzy ${resource} na ${platform}, a potem wdraża ${what}`,
       resultAddBuild: ({ resource, what }) => `Dodaje wyzwalacz kompilacji do ${resource}, a potem wdraża ${what}`,
       resultExisting: ({ resource, what }) => `Wdraża ${what} do ${resource}`,
@@ -2460,6 +2459,7 @@ export const newAppTranslations: Readonly<
       detailsRuntime: 'Środowisko uruchomieniowe',
       detailsBuiltOn: 'Budowane na',
       detailsBilling: 'Rozliczenia',
+      detailsReachesFrom: ({ platform }) => `Łączy się z ${platform} z`,
       setupTitle: ({ name, target }) => `${name} na ${target}`,
       setupTitleAddBuild: ({ resource }) => `Dodaj wyzwalacz kompilacji do ${resource}`,
       setupTitleUnnamed: 'Skonfiguruj',
@@ -2733,7 +2733,6 @@ export const newAppTranslations: Readonly<
       nothingCreated: 'Nada é criado ainda',
       resultPlanCost: ({ price, plan }) => `${price} no seu plano ${plan}`,
       uploadsFrom: 'Enviado de',
-      isLive: ({ name }) => `${name} está no ar`,
       resultCreate: ({ resource, platform, what }) => `Cria ${resource} em ${platform} e depois implanta ${what}`,
       resultAddBuild: ({ resource, what }) => `Adiciona um gatilho de build a ${resource} e depois implanta ${what}`,
       resultExisting: ({ resource, what }) => `Implanta ${what} em ${resource}`,
@@ -2742,6 +2741,7 @@ export const newAppTranslations: Readonly<
       detailsRuntime: 'Runtime',
       detailsBuiltOn: 'Compilado em',
       detailsBilling: 'Faturamento',
+      detailsReachesFrom: ({ platform }) => `Chega a ${platform} a partir de`,
       setupTitle: ({ name, target }) => `${name} em ${target}`,
       setupTitleAddBuild: ({ resource }) => `Adicionar um gatilho de build a ${resource}`,
       setupTitleUnnamed: 'Configurar',
@@ -3015,7 +3015,6 @@ export const newAppTranslations: Readonly<
       nothingCreated: 'Пока ничего не создаётся',
       resultPlanCost: ({ price, plan }) => `${price} на вашем тарифе ${plan}`,
       uploadsFrom: 'Загрузка с',
-      isLive: ({ name }) => `${name} работает`,
       resultCreate: ({ resource, platform, what }) => `Создаёт ${resource} в ${platform}, затем развёртывает ${what}`,
       resultAddBuild: ({ resource, what }) => `Добавляет триггер сборки в ${resource}, затем развёртывает ${what}`,
       resultExisting: ({ resource, what }) => `Развёртывает ${what} в ${resource}`,
@@ -3024,6 +3023,7 @@ export const newAppTranslations: Readonly<
       detailsRuntime: 'Среда выполнения',
       detailsBuiltOn: 'Сборка на',
       detailsBilling: 'Оплата',
+      detailsReachesFrom: ({ platform }) => `Обращается к ${platform} с`,
       setupTitle: ({ name, target }) => `${name} на ${target}`,
       setupTitleAddBuild: ({ resource }) => `Добавить триггер сборки в ${resource}`,
       setupTitleUnnamed: 'Настройка',
@@ -3293,7 +3293,6 @@ export const newAppTranslations: Readonly<
       nothingCreated: '尚未创建任何内容',
       resultPlanCost: ({ price, plan }) => `${plan} 方案下 ${price}`,
       uploadsFrom: '上传来源',
-      isLive: ({ name }) => `${name} 已上线`,
       resultCreate: ({ resource, platform, what }) => `在 ${platform} 上创建 ${resource}，然后部署 ${what}`,
       resultAddBuild: ({ resource, what }) => `为 ${resource} 添加构建触发器，然后部署 ${what}`,
       resultExisting: ({ resource, what }) => `将 ${what} 部署到 ${resource}`,
@@ -3302,6 +3301,7 @@ export const newAppTranslations: Readonly<
       detailsRuntime: '运行时',
       detailsBuiltOn: '构建于',
       detailsBilling: '账单',
+      detailsReachesFrom: ({ platform }) => `连接 ${platform} 的来源`,
       setupTitle: ({ name, target }) => `${target} 上的 ${name}`,
       setupTitleAddBuild: ({ resource }) => `为 ${resource} 添加构建触发器`,
       setupTitleUnnamed: '设置',
@@ -3571,7 +3571,6 @@ export const newAppTranslations: Readonly<
       nothingCreated: '尚未建立任何內容',
       resultPlanCost: ({ price, plan }) => `${plan} 方案下 ${price}`,
       uploadsFrom: '上傳來源',
-      isLive: ({ name }) => `${name} 已上線`,
       resultCreate: ({ resource, platform, what }) => `在 ${platform} 上建立 ${resource}，然後部署 ${what}`,
       resultAddBuild: ({ resource, what }) => `為 ${resource} 新增建置觸發器，然後部署 ${what}`,
       resultExisting: ({ resource, what }) => `將 ${what} 部署到 ${resource}`,
@@ -3580,6 +3579,7 @@ export const newAppTranslations: Readonly<
       detailsRuntime: '執行環境',
       detailsBuiltOn: '建置於',
       detailsBilling: '帳單',
+      detailsReachesFrom: ({ platform }) => `連接 ${platform} 的來源`,
       setupTitle: ({ name, target }) => `${target} 上的 ${name}`,
       setupTitleAddBuild: ({ resource }) => `為 ${resource} 新增建置觸發器`,
       setupTitleUnnamed: '設定',

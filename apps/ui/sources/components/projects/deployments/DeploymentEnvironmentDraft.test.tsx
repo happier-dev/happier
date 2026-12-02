@@ -1910,9 +1910,12 @@ describe('Environment draft Machine Home', () => {
           const location = 'project-deployments.draft.checkoutLocation';
           await settle(() => expect(screen.findByTestId(location)).not.toBeNull());
           expect(screen.getTextContent()).toMatch(/Deploys .* to acknowledged-service/);
-          expect(frame().primary.title).toBe('Use acknowledged-service');
+          // The press clones elsewhere and deploys: it says Deploy, never a name that reads as the folder; the taken folder
+          // is named in its own row, where a phone shows it too, so the footer does not repeat it (R5 E4).
+          expect(frame().primary.title).toBe(t('newApp.deploy.deploy'));
           expect(frame().primary.disabled).toBe(true);
-          expect(frame().waitingFor).toBe(t('projects.open.destinationExists'));
+          expect(frame().waitingFor).toBeNull();
+          expect(screen.getTextContent()).toContain(`~/app · ${t('projects.open.destinationExists')}`);
           await act(async () => screen.changeTextByTestId(location, 'app-recovery'));
           expect(frame().primary.disabled).toBe(true);
           expect(frame().waitingFor).toBe(t('errors.invalidFormat'));

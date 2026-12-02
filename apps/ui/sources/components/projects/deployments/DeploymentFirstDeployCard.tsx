@@ -22,6 +22,8 @@ import {
 } from './deploymentPresentation';
 import { useDeploymentPresentationDemand } from './useDeploymentPresentationDemand';
 import { useDeploymentProjectRoute } from './useDeploymentProject';
+import { useDeploymentCancellation } from './useDeploymentCancellation';
+import type { createDeploymentActions } from './deploymentActions';
 import {
   useDeploymentEnvironment,
   useDeploymentEnvironmentDomains,
@@ -33,6 +35,8 @@ import {
 const NO_STEPS: readonly DeploymentStepV1[] = [];
 const RUN_LOG_LINES = 6;
 const ATTEMPTS_ONLY = { attemptsOnly: true } as const;
+const NO_APPROVAL = () => {};
+const NO_OPEN = () => {};
 
 /** Where the first deploy stands: still going, stopped, or serving at its address. */
 export type DeploymentFirstDeployPhase = 'deploying' | 'failed' | 'live';
@@ -52,12 +56,15 @@ type FirstDeployCardProps = Readonly<{
   platformTitle: string | null;
   onOpenEnvironment: () => void;
   onPhase: (phase: DeploymentFirstDeployPhase, liveAddress: string | null) => void;
+  /** The running deploy's Stop, as the receipt offers it (lab dt10 "Cancel"); approvals go to the host. */
+  onApprovalRequested?: (artifactId: string) => void;
 }>;
 
 export function DeploymentFirstDeployCard(props: FirstDeployCardProps & Readonly<{ projectSourceId: string }>) {
   const presentation = useDeploymentPresentationDemand(true);
   const { controller, demand, actions } = useDeploymentProjectRoute(props.serverId, props.projectSourceId, presentation);
-  return <DeploymentFirstDeployCardView {...props} controller={controller} demand={demand} readLogs={actions?.readLogs ?? null} />;
+  return <DeploymentFirstDeployCardView {...props} controller={controller} demand={demand} readLogs={actions?.readLogs ?? null}
+    cancel={actions?.cancel ?? null} />;
 }
 
 /** The card over its reads; a specimen mounts it over the fixture read controller. */
@@ -65,6 +72,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   controller: DeploymentReadControllerV1 | null;
   demand: DeploymentReadDemandV1;
   readLogs: DeploymentReadLogs | null;
+  cancel?: ReturnType<typeof createDeploymentActions>['cancel'] | null;
 }>) {
   const { controller, demand, readLogs } = props;
   const environment = useDeploymentEnvironment(
@@ -110,11 +118,22 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   React.useEffect(() => {
     if (admitted) onPhase(phase, liveUrl ? formatDeploymentLiveAddress(liveUrl) : null);
   }, [onPhase, admitted, phase, liveUrl]);
-  const open = {
-    label: t('projects.deployments.openEnvironment'),
-    testID: 'newApp.deploy.live.openEnvironment',
-    onPress: props.onOpenEnvironment,
-  };
+  // The running deploy's own receipt carries whether it can still stop; its one card action is Cancel (lab dt10).
+  // Open environment stays in the dialog's footer in every phase, so it never moves between card and footer (R5 E3).
+  const runningRead = useReceiptRead(controller, props.environmentId, phase === 'deploying' ? latest?.id ?? null : null, demand);
+  const runningReceipt = useDeploymentReceiptWithContext(runningRead, environment, history).snapshot.value;
+  const cancellation = useDeploymentCancellation({
+    receipt: runningReceipt?.content ? runningReceipt : null,
+    cancel: props.cancel ?? null,
+    // The wizard has no approval inbox of its own: a Stop that needs approval goes to the host's request.
+    review: { pendingId: null, request: props.onApprovalRequested ?? NO_APPROVAL, open: NO_OPEN },
+    onOpenReceipt: props.onOpenEnvironment,
+  });
+  const cancel = cancellation.canCancel && !cancellation.cancelRequested ? {
+    label: t('common.cancel'),
+    testID: 'newApp.deploy.live.cancel',
+    onPress: cancellation.pressCancel,
+  } : null;
   const run = ((): DeploymentCardRun | null => {
     if (phase === 'live' || !controller) return null;
     const kind = phase === 'failed' ? 'failed' : 'running';
@@ -141,7 +160,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       steps: latest?.steps ?? NO_STEPS,
       startedAtMs: kind === 'running' ? (latest?.startedAtMs ?? null) : null,
       band,
-      action: open,
+      action: kind === 'running' ? cancel : null,
     };
   })();
   return (

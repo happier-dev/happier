@@ -7,7 +7,6 @@ import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
-import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
 import { DeploymentStepStrip, deploymentStepCaption } from './DeploymentStepStrip';
@@ -47,7 +46,8 @@ export type DeploymentCardRun = Readonly<{
   steps: readonly DeploymentStepV1[];
   /** The live log band; the card hands it the full-bleed placement, which it takes only when it has a log to show. */
   band: (placement: StyleProp<ViewStyle>) => React.ReactNode;
-  action: DeploymentCardAction;
+  /** Null when the host offers the way on itself (Deploy an app's footer keeps Open environment in one place). */
+  action: DeploymentCardAction | null;
   secondaryAction?: DeploymentCardAction | null;
   recovery?: React.ReactNode;
 }>;
@@ -124,13 +124,8 @@ export const DeploymentServingReceipt = React.memo(
                     >
                       {props.address.text}
                     </Text>
-                    {props.address.attention ?? (settledAt === null ? null :
-                      <Text variant="meta" style={styles.secondary}>
-                        {t('projects.deployments.overviewStatus.liveSince', {
-                          when: formatAsOfTime(settledAt),
-                        })}
-                      </Text>
-                    )}
+                    {/* When it went live is the Deployed cell's; the address line adds only what needs the person. */}
+                    {props.address.attention}
                   </>
                 ) : null}
               </>
@@ -141,7 +136,7 @@ export const DeploymentServingReceipt = React.memo(
         </View>
         {props.address && props.phone ? (
           <View style={styles.phoneActions}>{props.address.actions}</View>
-        ) : runLeads && props.phone ? (
+        ) : runLeads && props.phone && hasRunActions(run) ? (
           <View style={styles.phoneActions}><RunActions run={run} /></View>
         ) : null}
         {run ? (
@@ -153,7 +148,7 @@ export const DeploymentServingReceipt = React.memo(
                 {props.phone ? null : <RunActions run={run} />}
               </View>
             )}
-            {!runLeads && props.phone ? <View style={styles.phoneActions}><RunActions run={run} /></View> : null}
+            {!runLeads && props.phone && hasRunActions(run) ? <View style={styles.phoneActions}><RunActions run={run} /></View> : null}
             {run.steps.length > 0 ? (
               <View style={styles.tracks}>
                 <DeploymentStepStrip variant="full" narrow={props.phone} steps={run.steps}
@@ -241,18 +236,23 @@ function RunElapsed(props: Readonly<{ startedAtMs: number; separated: boolean }>
   );
 }
 
+function hasRunActions(run: DeploymentCardRun) {
+  return run.action !== null || Boolean(run.secondaryAction);
+}
+
 function RunActions(props: Readonly<{ run: DeploymentCardRun }>) {
   const { action, secondaryAction } = props.run;
+  if (!action && !secondaryAction) return null;
   return (
     <View style={styles.runActions}>
       {secondaryAction ? (
         <RoundButton testID={secondaryAction.testID} size="small" display="secondary"
           title={secondaryAction.label} onPress={secondaryAction.onPress} />
       ) : null}
-      <RoundButton testID={action.testID} size="small"
+      {action ? <RoundButton testID={action.testID} size="small"
         // The cause's own fix leads; opening the receipt never competes with the page's Deploy.
         {...(props.run.kind === 'failed' && secondaryAction ? {} : { display: 'secondary' as const })}
-        title={action.label} onPress={action.onPress} />
+        title={action.label} onPress={action.onPress} /> : null}
     </View>
   );
 }

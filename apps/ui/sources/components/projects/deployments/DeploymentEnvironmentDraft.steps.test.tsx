@@ -301,8 +301,9 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       expect(screen.findAllByType(DeploymentFirstDeployCard).map(node => node.props.environmentId)).toEqual(['created-environment']);
       expect(frame().handoff?.phase).toBe('deploying');
       expect(saved).toEqual([]);
-      // The Environment page is one press away from the card.
-      await act(async () => screen.findAllByType(DeploymentFirstDeployCard)[0]!.props.onOpenEnvironment());
+      // The Environment page is one press away, in the footer while it deploys as once it is live (R5 E3: no jump).
+      expect(frame().secondary?.testID).toBe('project-deployments.draft.openEnvironment');
+      await act(async () => frame().secondary!.press());
       expect(saved).toEqual([['created-environment', { projectSourceId: 'created-project' }]]);
 
       // Back from Where leaves the draft for the host's previous step.
@@ -809,6 +810,77 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       expect(screen.findAllByType(ActionConfirmationReviewFacts)).toHaveLength(0);
       await screen.unmount();
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
+  });
+
+  it('the deploy’s carried review opens on Setup as its one review, in the person’s words; the press answers it and no dialog stacks (R5 E1)', async () => {
+    const serverId = await homes.addHome({ name: 'Deploy review', serverUrl: 'https://draft-steps-deploy-review.test',
+      accountId: 'alice', serverIdentityId: `srv_${'d'.repeat(32)}`, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const deployed: unknown[] = [];
+    const frames: DeploymentDraftFrame[] = [];
+    const { Modal } = await import('@/modal');
+    const modalShow = vi.spyOn(Modal, 'show');
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
+      await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
+        actionId: 'deployments.environments.create', tokenEpoch: 0, execute: (input) => {
+          if (typeof input === 'object' && input !== null && 'mode' in input) {
+            const { mode: _mode, name: _name, definition: _definition, firstTargetLink: _link, ...selectors } =
+              DeploymentEnvironmentCreateIntentInputV1Schema.parse(input);
+            return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: { ...selectors, controllerMachineId: 'runtime',
+              contentArtifactId: 'reviewed-content', contentHeaderVersion: 1, contentBodyVersion: 1 },
+              review: { creationDefaults: { values: { controllerMachineId: 'runtime', retainPreviousDeployments: 1 },
+                sources: { controllerMachineId: 'builtin', retainPreviousDeployments: 'builtin' } } } });
+          }
+          return { ok: true, environmentId: 'created-environment', projectSourceId: 'created-project', revision: 1, runtimeTargetLinkId: 'runtime-link' };
+        } });
+      await publishMachineInventoryForTest(account.accountLifetime.scope,
+        [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
+      const real = createDeploymentActions(account.accountLifetime);
+      // The controller carries Deploy's review back to the press that asked for it (its steps and technical details).
+      const actions = { ...real,
+        deploy: async (...[input, , confirmation]: Parameters<typeof real.deploy>) => {
+          const confirmed = await confirmation!({ actionId: 'deployments.deploy', input,
+            preview: { kind: 'deployment-steps', facts: ['Upload the reviewed compiled Worker'] },
+            context: {} as Parameters<NonNullable<typeof confirmation>>[0]['context'] });
+          if (!confirmed) return { ok: false as const, error: 'approval_canceled' as const };
+          deployed.push(input);
+          return { ok: true as const, environmentId: input.environmentId, revision: 1, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'succeeded' as const };
+        },
+      } as typeof real;
+      const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
+      function SteppedDraft() {
+        const projectChoice = useDeploymentProjectChoice({ lifetime: account.accountLifetime, initiallyNew: true });
+        return <DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId={null} projectChoice={projectChoice}
+          definitionKind="compose" phone={false} actions={actions} steps={steps}
+          onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />;
+      }
+      const screen = await renderScreen(<SteppedDraft />);
+      const frame = () => frames[frames.length - 1]!;
+      const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+      await settle(() => expect(frame().primary.disabled).toBe(false));
+      await act(async () => frame().press());
+      await settle(() => expect(frame().step).toBe('configure'));
+      await act(async () => field(screen, 'project-deployments.draft.project.newName').props.onChangeText('Operations'));
+      await act(async () => field(screen, 'project-deployments.draft.composeDocument').props.onChangeText('services:\n  web:\n    image: nginx\n'));
+      await settle(() => expect(frame().primary.disabled).toBe(false));
+      const { ActionConfirmationReviewFacts } = await import('@/components/approvals/ActionConfirmationReview');
+      const shownBefore = modalShow.mock.calls.length;
+      await act(async () => { void frame().press(); });
+      // Deploy's review is Setup's, under the result, named by what deploys where; its primary is the deploy itself.
+      await settle(() => expect(screen.findAllByType(ActionConfirmationReviewFacts).map(node => node.props.actionId))
+        .toEqual(['deployments.deploy']));
+      expect(screen.findByTestId('project-deployments.draft.deployReview')).not.toBeNull();
+      expect(frame()).toMatchObject({ step: 'configure', handedOff: false, primary: { title: 'Deploy', disabled: false, loading: false } });
+      expect(deployed).toEqual([]);
+      await act(async () => frame().press());
+      await settle(() => expect(deployed).toHaveLength(1));
+      await settle(() => expect(frame().step).toBe('deploying'));
+      // One review: nothing opened a dialog over the wizard for it.
+      expect(modalShow.mock.calls.length).toBe(shownBefore);
+      await screen.unmount();
+    } finally { modalShow.mockRestore(); standardCleanup(); account.dispose(); storage.setState(previous); }
   });
 
   it('Back from Where hands the flow back to its host', async () => {

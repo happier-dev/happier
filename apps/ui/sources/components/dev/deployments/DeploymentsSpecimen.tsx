@@ -42,7 +42,7 @@ import { deploymentBackupCaptureChoices } from '@/components/projects/deployment
 import { DeploymentFirstDeployCardView } from '@/components/projects/deployments/DeploymentFirstDeployCard';
 import { createDeploymentMysqlRestoreFixture } from '@/dev/testkit/fixtures/deploymentMysqlRestoreFixture';
 import { DeploymentPartialProgress } from '@/components/projects/deployments/DeploymentPartialProgress';
-import { DeploymentCheckoutLocation } from '@/components/projects/deployments/DeploymentCheckoutLocation';
+import { DeploymentCheckoutLocation, deploymentCheckoutOccupiedPath } from '@/components/projects/deployments/DeploymentCheckoutLocation';
 import { ProjectRefSelect } from '@/components/projects/ProjectRefSelect';
 import { projectDeploymentCheckoutDestinationOccupiedV1, readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
@@ -1003,8 +1003,9 @@ function WizardRecoverySpecimen({ state }: Readonly<{ state: WizardRecoveryState
       { kind: 'refused', code: 'destination_exists', effectAttempted: false });
     const recovery = readDeploymentRefusalRecoveryV1('destination_exists', details);
     if (!recovery?.nextAction.openProject) return null;
-    return <DeploymentCheckoutLocation request={{ input: recovery.nextAction.openProject,
-      title: recovery.nextAction.label }} destination={destination} onChange={setDestination}
+    const request = { input: recovery.nextAction.openProject, title: recovery.nextAction.label };
+    return <DeploymentCheckoutLocation request={request} destination={destination} onChange={setDestination}
+      occupied={deploymentCheckoutOccupiedPath(request, null)}
       continuation={t('newApp.deploy.resultExisting', { resource: 'store-service', what: 'main' })} />;
   }
   const errorCode = 'deployment_source_unavailable';
@@ -1141,7 +1142,8 @@ export function DeploymentsSpecimen(
   if (props.state === 'handoff') return <ListPresentationProvider value="page" pageInsets="contained">
     <ItemGroup>
       <DeploymentFirstDeployCardView serverId="home" environmentId="environment-production" accountId={ACCOUNT} phone={false}
-        platformTitle={null} controller={controller} demand={SHOWN} readLogs={null} onOpenEnvironment={NO_OP} onPhase={NO_OP} />
+        platformTitle={null} controller={controller} demand={SHOWN} readLogs={null} onOpenEnvironment={NO_OP} onPhase={NO_OP}
+        cancel={actions.cancel} />
     </ItemGroup>
   </ListPresentationProvider>;
   const view = (

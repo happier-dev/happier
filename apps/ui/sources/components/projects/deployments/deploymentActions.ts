@@ -88,8 +88,13 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             code: 'action_account_scope_changed' as const,
         });
     }
-    async function invoke(actionId: DeploymentActionIdV1, input: unknown, operation?: UiActionOperation) {
-        try { return await execute(actionId, input, operation); }
+    async function invoke(actionId: DeploymentActionIdV1, input: unknown, operation?: UiActionOperation,
+        confirmation?: DeploymentStepConfirmation) {
+        // A step that is the person's review hosts the controller's carried review in place of the global dialog.
+        const dispatch = confirmation ? createFrontDoorUiActionExecutor(undefined, {
+            serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
+        }, { presentUserActionConfirmation: confirmation }) : execute;
+        try { return await dispatch(actionId, input, operation); }
         catch (error) {
             // The Action envelope retains acknowledged storage refusals in its
             // typed details. Keep their recovery fields for the owning surface.
@@ -538,7 +543,8 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
         async deploy(input: Omit<DeploymentDeployInputV1, 'serverId'>
             | Omit<DeploymentDeployIntentInputV1, 'serverId'>
             | Pick<DeploymentDeployInputV1, 'environmentId' | 'targetLinkId'>
-            | Pick<DeploymentDeployIntentInputV1, 'environmentId' | 'targetLinkId' | 'sha' | 'whenBusy' | 'sourceMethod'>, operation?: UiActionOperation) {
+            | Pick<DeploymentDeployIntentInputV1, 'environmentId' | 'targetLinkId' | 'sha' | 'whenBusy' | 'sourceMethod'>, operation?: UiActionOperation,
+            confirmation?: DeploymentStepConfirmation) {
             assertCurrent();
             const hasExactSource = ('sha' in input && input.sha !== undefined)
                 || ('sourceIntent' in input && input.sourceIntent !== undefined);
@@ -546,7 +552,7 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
                 && (!('requestKey' in input) || input.requestKey === undefined);
             return DeploymentActionOutputSchemasV1['deployments.deploy'].parse(await invoke(
                 'deployments.deploy', { ...input, ...(needsRequestKey ? { requestKey: randomUUID() } : {}),
-                    serverId: lifetime.scope.serverId }, operation));
+                    serverId: lifetime.scope.serverId }, operation, confirmation));
         },
         /** Restart one serving service at the generation the page shows (P1 service row ⋯); no source operands. */
         async restart(input: Omit<DeploymentRestartInputV1, 'serverId'>, operation?: UiActionOperation) {

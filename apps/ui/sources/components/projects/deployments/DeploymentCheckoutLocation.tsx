@@ -8,6 +8,7 @@ import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServe
 import { storage } from '@/sync/domains/state/storage';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 
 import { buildProjectOpenInput } from '../activation/projectOpenChoices';
 import type { DeploymentCheckoutLocationRequest } from './prepareDeploymentSourceCheckout';
@@ -42,18 +43,32 @@ export function useDeploymentCheckoutLocation(lifetime: ServerAccountScopeLifeti
     ? resolveServerScopedMachine(storage.getState(), lifetime.scope.serverId, request.input.machineId)?.metadata?.homeDir
     : undefined;
   const input = request ? buildProjectOpenInput({ ...request.input, editing: { destination } }, [], homeDir) : null;
-  return { request, destination, setDestination, input, chooseLocation, answer };
+  const occupied = request ? deploymentCheckoutOccupiedPath(request, homeDir) : null;
+  return { request, destination, setDestination, input, occupied, chooseLocation, answer };
 }
 
-export function DeploymentCheckoutLocation({ request, destination, onChange, continuation }: Readonly<{
+/** The folder the refused clone found taken, as that Machine's home reads it (`~/src/app`). */
+export function deploymentCheckoutOccupiedPath(request: DeploymentCheckoutLocationRequest, homeDir: string | null | undefined) {
+  const refused = request.input.materialization.kind === 'clone' ? request.input.materialization : null;
+  if (!refused) return null;
+  const parent = refused.destinationParentPath.replace(/[\\/]+$/u, '');
+  // A Windows parent keeps its own separator.
+  const separator = parent.includes('\\') && !parent.includes('/') ? '\\' : '/';
+  return formatPathRelativeToHome(`${parent}${separator}${refused.destinationDirectoryName}`, homeDir);
+}
+
+export function DeploymentCheckoutLocation({ request, destination, occupied, onChange, continuation }: Readonly<{
   request: DeploymentCheckoutLocationRequest;
   destination: string;
+  /** The taken folder, named in the row itself so a phone says why too (R5 E4). */
+  occupied: string | null;
   onChange: (path: string) => void;
   continuation?: string;
 }>) {
   const title = t('projects.open.cloneInto');
   return <ItemGroup title={request.title} description={continuation}>
-    <Item title={title} accessoryLayout="adaptive" showChevron={false}
+    <Item title={title} accessoryLayout="adaptive" showChevron={false} testID="project-deployments.draft.checkoutLocation.row"
+      subtitle={occupied ? `${occupied} · ${t('projects.open.destinationExists')}` : t('projects.open.destinationExists')}
       rightElement={<FieldTextInput testID="project-deployments.draft.checkoutLocation" accessibilityLabel={title}
         autoCapitalize="none" value={destination} onChangeText={onChange} />} />
   </ItemGroup>;
