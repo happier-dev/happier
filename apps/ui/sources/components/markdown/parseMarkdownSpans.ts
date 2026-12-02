@@ -42,7 +42,7 @@ export function splitPlainTextWithAutoLinks(text: string, styles: MarkdownSpan['
         const start = match.index;
 
         if (start > lastIndex) {
-            pushMergedSpan(out, { styles: [...styles], text: text.slice(lastIndex, start), url: null });
+            out.push({ styles: [...styles], text: text.slice(lastIndex, start), url: null });
         }
 
         let urlText = full;
@@ -55,14 +55,14 @@ export function splitPlainTextWithAutoLinks(text: string, styles: MarkdownSpan['
         out.push({ styles: [...styles], text: urlText, url: href });
 
         if (trailing) {
-            pushMergedSpan(out, { styles: [...styles], text: trailing, url: null });
+            out.push({ styles: [...styles], text: trailing, url: null });
         }
 
         lastIndex = start + full.length;
     }
 
     if (lastIndex < text.length) {
-        pushMergedSpan(out, { styles: [...styles], text: text.slice(lastIndex), url: null });
+        out.push({ styles: [...styles], text: text.slice(lastIndex), url: null });
     }
 
     return out;
