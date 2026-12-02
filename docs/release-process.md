@@ -841,9 +841,23 @@ the immutable release target must match the hosted image's candidate SHA.
 After a changed deploy ref, or when `force_deploy` is selected, promotion updates
 Dokploy's `dockerImage` plus documented runtime env and requests deployment, API before worker. It refuses
 applications still configured with a Git source. Deploy-ref pushes and the
-legacy webhook CLI no longer trigger server/UI builds. API and worker requests
-are sequential, not an atomic rollout; inspect Dokploy completion before retrying
-or rolling back a partially successful deployment.
+legacy webhook CLI no longer trigger server/UI builds. API and worker deployments
+are sequential: each waits for Swarm convergence on the requested image and every
+replica's container health check before the next deployment starts. A paused or
+rolled-back update fails the deploy run. The existing deploy job timeout bounds
+a rollout that remains pending; there is no separate retry budget.
+
+Rollout observation uses Dokploy v0.30.10's `docker.getConfig` (service, task and
+container inspect) and `docker.getServiceContainersByAppName`, including the
+application's remote `serverId`. The existing API key must have `docker.read`.
+Every selected server application needs a replicated service with at least one
+replica, a configured health interval or update monitor for observation cadence,
+and a readable, passing container health check. Missing permissions or a container
+on a Swarm node the Dokploy API cannot inspect fails visibly; configure that read
+path before retrying. These checks confirm API and worker containers; the public
+API revision check remains a separate loaded-endpoint observation. UI deployment
+still confirms trigger acceptance. Inspect Dokploy before retrying or rolling back
+a partially successful deployment.
 
 Configure `DOKPLOY_API_URL` (the instance origin), secret `DOKPLOY_API_KEY`, and
 `DOKPLOY_<PRODUCTION|PREVIEW>_<API|WORKER|UI>_APPLICATION_ID` variables in
@@ -858,7 +872,7 @@ For each target environment, the application variables are
 the matching `HAPPIER_PRODUCTION_SERVER_URL` / `HAPPIER_PREVIEW_SERVER_URL`
 variable in their selected GitHub environment; an absent production URL fails
 deployment instead of selecting the preview API.
-The API key needs application read, service update and deployment permissions.
+The API key needs application read, service update, deployment and `docker.read` permissions.
 Public UI build variables belong in the publisher's `release-shared` environment:
 `POSTHOG_API_KEY`, `POSTHOG_HOST` and `SENTRY_DSN`.
 Store builds use the platform public keys `EXPO_PUBLIC_REVENUE_CAT_APPLE` and
