@@ -212,9 +212,8 @@ permissions:
 
 concurrency:
   group: tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ inputs.artifact_namespace != '' && format('-{0}', inputs.artifact_namespace) || '' }}
-  # Superseded PR heads are not evidence. Preserve active push collectors so late
-  # lanes still report failures; newer pushes replace only stale pending work.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # New pushes supersede source CI on the busy development branches only.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && (github.ref_name == 'dev' || github.ref_name == 'v0.3')) }}
 
 env:
   # Speed up CI: UI postinstall vendors large web-only assets (Monaco/Kokoro/Skia web).
@@ -1408,11 +1407,12 @@ jobs:
     timeout-minutes: 20
     outputs:
       source_suite: release-contracts
-      source_profile: ${{ github.ref_name == 'main' && 'stable' || 'integrated' }}
-      source_policy: ${{ (inputs.select_jobs_explicitly && inputs.installers_channel == 'stable' || !inputs.select_jobs_explicitly && github.ref_name == 'main') && 'production' || 'preview' }}
+      # This job runs the complete profile-independent source contract suite.
+      source_profile: stable
+      source_policy: production
       source_sha: ${{ github.sha }}
     env:
-      HAPPIER_EMBEDDED_POLICY_ENV: ${{ (inputs.select_jobs_explicitly && inputs.installers_channel == 'stable' || !inputs.select_jobs_explicitly && github.ref_name == 'main') && 'production' || 'preview' }}
+      HAPPIER_EMBEDDED_POLICY_ENV: production
 
     steps:
       - name: Checkout
