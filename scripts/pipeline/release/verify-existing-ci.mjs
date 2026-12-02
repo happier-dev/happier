@@ -61,7 +61,7 @@ function isAllowedPromotionChainCiBranch(runBranch, sourceBranch) {
 
 /**
  * @param {unknown} runValue
- * @param {{ repository: string; sourceSha: string; sourceBranch: string; runId: string }} expected
+ * @param {{ repository: string; sourceSha: string; sourceBranch: string; runId: string; sourceProfile?: string }} expected
  */
 export function validateCanonicalCiRun(runValue, expected) {
   const run = requireRecord(runValue);
@@ -69,7 +69,9 @@ export function validateCanonicalCiRun(runValue, expected) {
     String(run.id ?? '') !== expected.runId
     || run.path !== `.github/workflows/${CANONICAL_RELEASE_CI_WORKFLOW}`
     || run.head_sha !== expected.sourceSha
-    || !isAllowedPromotionChainCiBranch(run.head_branch, expected.sourceBranch)
+    || !(isAllowedPromotionChainCiBranch(run.head_branch, expected.sourceBranch)
+      || (expected.sourceProfile === 'hotfix' && typeof run.head_branch === 'string'
+        && run.head_branch.startsWith('hotfix/') && run.head_branch.length > 'hotfix/'.length))
     || run.event !== 'push'
     || requireRecord(run.head_repository).full_name !== expected.repository
     || run.status !== 'completed'

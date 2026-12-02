@@ -9,6 +9,7 @@ on:
       - dev
       - preview
       - main
+      - hotfix/**
   schedule:
     - cron: "43 1 * * *"
   workflow_call:
@@ -2738,6 +2739,13 @@ jobs:
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/preview"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/main")
               if [[ "$EVENT_NAME" != "pull_request" ]]; then
+                admitted=true
+              fi
+              ;;
+            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/hotfix/"*)
+              if [[ "$EVENT_NAME" == "push" &&
+                    "$EVENT_REF" == refs/heads/hotfix/?* &&
+                    "$WORKFLOW_REF" == "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@$EVENT_REF" ]]; then
                 admitted=true
               fi
               ;;
