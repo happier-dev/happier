@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { HAPPIER_PAGE_METRICS, HAPPIER_SEARCH_FIELD_METRICS, HappierColumnEdgeContext } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS, HAPPIER_SEARCH_FIELD_METRICS, HappierColumnEdgeContext } from '@happier-dev/plugin-ui/presentation';
 
 import { useClaimedStackHeaderActions } from '@/components/navigation/stackHeaderActions';
 import { Text } from '@/components/ui/text/Text';
@@ -14,27 +14,31 @@ import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { PagePinnedBarGutterContext } from '@/components/ui/layout/PagePinnedBar';
 
 import { PluginSurfaceFallback } from '@/components/sessions/panes/PluginSurfaceFallback';
-import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
 
 import { PluginSurfacePageHeaderContext, type PluginSurfacePageIdentity } from './pluginSurfaceInteractionAvailability';
 
-// The App page and its loading frame use the same sheet gutter.
+/**
+ * A plugin page's column gutter: the boxes a plugin composes (a Collection's toolbar, its rows' hover and selection
+ * fills, a banner) stand on the row inset from the pane edge, and text stands on the content inset (UISYS-RHYTHM
+ * 8bdbcaed361: fills 8, text 20). A phone's column keeps its box edge (`toolsInset`). The App page, its loading frame and
+ * a Details tab share it.
+ */
 export const pluginPageContentFrameStyle = {
     flex: 1,
     width: '100%',
-    paddingHorizontal: resolveItemGroupContentHorizontalInsetPx(),
+    paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.toolsInset,
 } as const;
 
 /**
- * A plugin page's column: an App page, and a Details tab beside the Session, pad its body by the sheet gutter.
- * That gutter is already the page's sheet edge (as on a core page, `CoreCollectionScope`): a plain block the plugin
- * composes (a toolbar, a banner, a facts strip, a card) stands on it beside the sheets, and the self-insetting
- * anatomy (sheets, section titles, the page header, states) subtracts it instead of insetting again. A pinned bar
- * still spans the whole column.
+ * A plugin page's column: an App page, and a Details tab beside the Session, pad its body by the column gutter and
+ * publish it as the column's edge. A plain block the plugin composes (a toolbar, a banner, a facts strip, a card)
+ * stands on it, and the self-insetting anatomy (sheets, section titles, the page header, states, a Collection's text)
+ * subtracts it, so sheets stay on the sheet edge and text on the content inset. A pinned bar still spans the whole
+ * column.
  */
 export function PluginPageColumnEdges(props: Readonly<{ children: React.ReactNode }>): React.ReactElement {
     return (
-        <HappierColumnEdgeContext.Provider value={HAPPIER_PAGE_METRICS.sheetInsetPx}>
+        <HappierColumnEdgeContext.Provider value={pluginPageContentFrameStyle.paddingHorizontal}>
             <PagePinnedBarGutterContext.Provider value={pluginPageContentFrameStyle.paddingHorizontal}>
                 {props.children}
             </PagePinnedBarGutterContext.Provider>

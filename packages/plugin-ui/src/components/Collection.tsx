@@ -902,6 +902,8 @@ type CollectionStage<Item> = Readonly<{
   ruledInsetPx: number | null;
   /** The resting list is ruled (`restingRows` `ruled`): its rows draw the hairline. */
   restingRuled: boolean;
+  restingTextInsetPx: number;
+  restingStyles: ReturnType<typeof restingListContentStyles>;
   pageSections: boolean;
   /** A page of catalog rows laid out as a directory: one row anatomy at every column count (a resize never remounts). */
   catalogDirectory: boolean;
@@ -1444,19 +1446,25 @@ const oneLinePageRowContentStyle: HappierPortableStyle = { alignItems: 'center' 
 const isEmptySlot = (value: ReactNode): boolean => value === null || value === undefined || value === false || value === '';
 /**
  * The resting list (a phone, a narrow page) sits on the page's own edges (DESIGN.md: title, sections and sheets
- * share one edge): the Collection stands on the sheet edge, and its group heading, row marks and trailing facts
- * stand on the page text edge just inside it (`headingOpticalInsetPx`; flat rows: mark on 18, title 54).
- * The row's 1 pt focus-ring band is part of that inset. A row with an accessory cell after it keeps that cell's.
- * The mark takes the page row's leading column and gap, so a flat list's titles share a sheet row's mark-to-title step.
+ * share one edge): its group heading, row marks and trailing facts stand on the page text edge
+ * (`resolveRestingTextInsetPx`; flat rows: mark on 18, title 54). The row's 1 pt focus-ring band is part of that
+ * inset. A row with an accessory cell after it keeps that cell's. The mark takes the page row's leading column and
+ * gap, so a flat list's titles share a sheet row's mark-to-title step.
  */
-const restingListContentStyle: HappierPortableStyle = {
-  paddingLeft: HAPPIER_PAGE_METRICS.headingOpticalInsetPx - 1,
-  gap: HAPPIER_PAGE_METRICS.rowLeadingGapPx,
-};
-const restingListTrailingStyle: HappierPortableStyle = {
-  ...restingListContentStyle,
-  paddingRight: HAPPIER_PAGE_METRICS.headingOpticalInsetPx - 1,
-};
+function restingListContentStyles(textInsetPx: number): Readonly<{ content: HappierPortableStyle; trailing: HappierPortableStyle }> {
+  const content = { paddingLeft: textInsetPx - 1, gap: HAPPIER_PAGE_METRICS.rowLeadingGapPx };
+  return { content, trailing: { ...content, paddingRight: textInsetPx - 1 } };
+}
+
+/**
+ * The resting list's text inset from its own edge. A host column whose edge stops short of the sheet edge (a plugin
+ * page's row-inset gutter, UISYS-RHYTHM: fills 8, text 20) leaves the difference to the list, so its text still lands
+ * on the page text edge; a host that draws no column edge (a widget body, an edgeless phone page) insets it itself.
+ */
+function resolveRestingTextInsetPx(columnEdgePx: number): number {
+  return HAPPIER_PAGE_METRICS.headingOpticalInsetPx
+    + (columnEdgePx > 0 ? Math.max(0, HAPPIER_PAGE_METRICS.sheetInsetPx - columnEdgePx) : 0);
+}
 /**
  * A page section's row: the page row's inset, rhythm and leading column (`HAPPIER_PAGE_METRICS`). The row's
  * press target already draws a 1 pt edge inside the sheet, so the inset gives that point back.
@@ -1805,6 +1813,9 @@ function ListCells<Item>(props: Readonly<{
   wrapTitle: boolean;
   /** The resting list is ruled: the row inset at both ends (the table's insets instead of the page's edges), else null. */
   ruledInsetPx: number | null;
+  /** The resting list's text inset (`resolveRestingTextInsetPx`) and its row content styles. */
+  restingTextInsetPx: number;
+  restingStyles: ReturnType<typeof restingListContentStyles>;
   pageSection: boolean;
   /** No accessory cell follows the row's content, so the content runs to the row's trailing edge. */
   ownsTrailingInset: boolean;
@@ -1941,7 +1952,7 @@ function ListCells<Item>(props: Readonly<{
       catalog && !page && !props.wrapTitle ? catalogSideRowContentStyle : null,
       props.wrapTitle && !page ? (props.ruledInsetPx !== null
         ? ruledStyle
-        : (props.ownsTrailingInset ? restingListTrailingStyle : restingListContentStyle)) : null,
+        : (props.ownsTrailingInset ? props.restingStyles.trailing : props.restingStyles.content)) : null,
       props.directory ? (props.ownsTrailingInset ? catalogDirectoryRowTrailingStyle : catalogDirectoryRowContentStyle) : null,
       singleLine ? singleLineRowContentStyle : null,
       lineEmpty ? oneLinePageRowContentStyle : null]}>
@@ -2060,7 +2071,7 @@ function ListCells<Item>(props: Readonly<{
         <CollectionListRowRule
           // The row's text column: its content inset, then its glyph column and gap when it leads with one.
           startPx={(page ? pageRowInsetPx - 1
-            : props.wrapTitle ? (props.ruledInsetPx !== null ? ruledPaddingPx : HAPPIER_PAGE_METRICS.headingOpticalInsetPx - 1)
+            : props.wrapTitle ? (props.ruledInsetPx !== null ? ruledPaddingPx : props.restingTextInsetPx - 1)
             : catalog ? CATALOG_SIDE_INSET - 1 - HAPPIER_COLLECTION_LIST_METRICS.rowInset
             : TABLE.insetStart - 1)
             + (leadingControl === null && glyph === null && badge === null ? 0
@@ -2216,6 +2227,8 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
         AnimatedView={AnimatedView}
         wrapTitle={stage.wrapTitles}
         ruledInsetPx={stage.ruledInsetPx}
+        restingTextInsetPx={stage.restingTextInsetPx}
+        restingStyles={stage.restingStyles}
         pageSection={stage.pageSections}
         ownsTrailingInset={(stage.pageSections || stage.wrapTitles) && holdsNoCell}
         travelling={travel !== null}
@@ -2779,6 +2792,8 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const restingRows = useContext(HappierCollectionRestingRowsContext);
   const ruledInsetPx = wrapTitles && restingRows !== 'air' ? ruledRowInset(theme, restingRows) : null;
   const restingRuled = wrapTitles && restingRows === 'ruled';
+  const restingTextInsetPx = resolveRestingTextInsetPx(useHappierColumnEdgePx());
+  const restingStyles = useMemo(() => restingListContentStyles(restingTextInsetPx), [restingTextInsetPx]);
   const narrowRows = wrapTitles && isHappierPageRowNarrow(size?.width ?? null);
   // Standalone tables lie on the page. A section's sheet, if present, supplies the one outer frame.
   // Page-section lists still use their own sheet where the section anatomy calls for it.
@@ -3107,6 +3122,8 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     bylineLayout,
     ruledInsetPx,
     restingRuled,
+    restingTextInsetPx,
+    restingStyles,
     // A directory's rows are catalog rows on the page, not rows on a section's sheet.
     pageSections: pageSections && !catalogDirectory,
     catalogDirectory,
@@ -3123,7 +3140,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     dividedKeys,
     onPeekHeight,
     onPeekSettled,
-  }), [anatomy, rowRole, composition, dividedKeys, expandable, model.useExpanded, metrics, model.actions.toggleExpanded, treeStage, wrapTitles, narrowRows, listColumns, bylineLayout, ruledInsetPx, restingRuled, pageSections, catalogDirectory, directoryRow, onPeekHeight, onPeekSettled, progress, props.testID, props.useRowActions, props.useRowItem, reportAccessoryWidth, measuredAccessoryWidth, updateFocusedColumn, rowGeometry, transition, treeLeadingWidth]);
+  }), [anatomy, rowRole, composition, dividedKeys, expandable, model.useExpanded, metrics, model.actions.toggleExpanded, treeStage, wrapTitles, narrowRows, listColumns, bylineLayout, ruledInsetPx, restingRuled, restingTextInsetPx, restingStyles, pageSections, catalogDirectory, directoryRow, onPeekHeight, onPeekSettled, progress, props.testID, props.useRowActions, props.useRowItem, reportAccessoryWidth, measuredAccessoryWidth, updateFocusedColumn, rowGeometry, transition, treeLeadingWidth]);
 
   // ---- the List engine's Collection facts ----
   const authorMultiple: NonNullable<CollectionProps<Item>['selection']>['multiple'] = props.selection?.multiple
@@ -3248,9 +3265,9 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         height: metrics.groupHeader,
         justifyContent: 'flex-end' as const,
         paddingBottom: HAPPIER_PAGE_METRICS.sectionHeadingGapBelowPx,
-        // On the page's text edge, with its rows' marks and trailing facts (`restingListContentStyle`); a ruled list
+        // On the page's text edge, with its rows' marks and trailing facts (`resolveRestingTextInsetPx`); a ruled list
         // keeps its rows' own inset; a catalog side list stands on its rows' mark edge.
-        paddingHorizontal: catalogSideList ? CATALOG_SIDE_INSET : ruledInsetPx ?? HAPPIER_PAGE_METRICS.headingOpticalInsetPx,
+        paddingHorizontal: catalogSideList ? CATALOG_SIDE_INSET : ruledInsetPx ?? restingTextInsetPx,
         // Pinned over scrolling rows, so on an opaque ground it paints that ground (the page role); a translucent
         // material's plane is its own, and the heading is not pinned there.
         ...(containingMaterial === undefined ? { backgroundColor: palette?.page ?? theme.colors.surface } : {}),
@@ -3290,7 +3307,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         {header}
       </driver.AnimatedView>
     ),
-  }), [canPeek, catalogDirectory, catalogSideList, directoryColumns, directoryHeadingInsetPx, driver, expandable, metrics, model, multipleStore, navigationKeys, nestedTable, onTableCellKey, setBranchOpen, treeNodes, props.retainedRowKeys, pageScroll, wrapTitles, ruledInsetPx, anatomy.loadingGlyph, pageWindows, pageGeometry, pageSections, sheetShown, pageSheetHeader, enclosingPageSheet, flatBrowseColors, flatBrowseSheet, containingMaterial, paintColor, palette, presentation, progress, props.groupAction, props.testID, scrollOffsetRef, singleChoice === undefined, tabStopKey, theme.colors.divider, theme.colors.elevatedSurface, theme.colors.surface, transition, view.scrollRequest, viewportScrollRequest, rowGeometry, props.useRowActions]);
+  }), [canPeek, catalogDirectory, catalogSideList, directoryColumns, directoryHeadingInsetPx, driver, expandable, metrics, model, multipleStore, navigationKeys, nestedTable, onTableCellKey, setBranchOpen, treeNodes, props.retainedRowKeys, pageScroll, wrapTitles, ruledInsetPx, restingTextInsetPx, anatomy.loadingGlyph, pageWindows, pageGeometry, pageSections, sheetShown, pageSheetHeader, enclosingPageSheet, flatBrowseColors, flatBrowseSheet, containingMaterial, paintColor, palette, presentation, progress, props.groupAction, props.testID, scrollOffsetRef, singleChoice === undefined, tabStopKey, theme.colors.divider, theme.colors.elevatedSurface, theme.colors.surface, transition, view.scrollRequest, viewportScrollRequest, rowGeometry, props.useRowActions]);
 
   // ---- Escape returns to the table from anywhere inside the Collection (web keyboard) ----
   const rootRef = useRef<View | null>(null);
