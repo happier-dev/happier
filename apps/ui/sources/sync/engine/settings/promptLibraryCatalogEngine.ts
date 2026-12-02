@@ -56,7 +56,7 @@ const loader = createScopedSnapshotLoader<Target>({
                 if (projection) applyPromptLibraryCatalogSnapshot(scope, projection, context.isCurrent(), [...demand.keys()]);
                 return;
             }
-            const read = await readPromptLibraryCatalogRowsProjection(scope, keys);
+            const read = await readPromptLibraryCatalogRowsProjection(scope, keys, { signal: context.signal });
             // Row reads publish directly rather than through readWithMaintenance.
             // A canceled reader's late success or refusal belongs to no consumer.
             if (context.signal.aborted) return;
@@ -124,11 +124,19 @@ const loader = createScopedSnapshotLoader<Target>({
                 pendingRows.set(key, null);
                 return true;
             }
-            // Only reach needs to bypass held historical materialization. Other rows
-            // consume their exact page, avoiding full maintenance on every socket wake.
+            // Reach can bypass held historical materialization. A registry edit
+            // of an already active row does not change retained source authority.
             keys = event.source === 'catch-up-pending' ? ['skill-rules']
                 : (event.entityIds ?? []).flatMap(id => { const parsed = parsePromptLibraryPhysicalKeyV1(id); return parsed ? [parsed] : []; });
-            if (keys.some(key => key !== 'skill-rules')) { pendingRows.set(key, null); return true; }
+            if (keys.some(row => {
+                if (row === 'skill-rules') return false;
+                if (row !== 'registry-sources') return true;
+                const received = getAcknowledgedPromptLibraryCatalogValue(scope, row);
+                return typeof received.revision !== 'number' || received.value === null;
+            })) {
+                pendingRows.set(key, null);
+                return true;
+            }
         }
         const required = keys.filter(row => {
             const revision = event.entityRevisions?.[buildPromptLibraryPhysicalKeyV1(row)];

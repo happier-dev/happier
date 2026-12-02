@@ -11,6 +11,7 @@ import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domain
 import { classifyAccountStorageReadFailure, resolveAccountStorageContext, resolveAccountStorageContextForDisclosure } from '@/sync/encryption/accountStorageContext';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
 import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
+import { readCurrentAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import { applyPromptLibraryCatalogAcknowledgedRecord, type PromptLibraryCatalogProjection } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
@@ -124,7 +125,13 @@ async function readPromptLibraryCatalogWithMaintenanceInContext(context: PromptL
                     publication.onReady!(projection, context.accountLifetime.isCurrent);
                 } } : {}), transfer: {
                 readSourceSnapshot: async () => {
-                    source.value = await readPromptLibraryRetainedSource(context, mode, signal);
+                    const readBaseline = () => readPromptLibraryRetainedSource(context, mode, signal);
+                    source.value = publication?.onReady
+                        ? await readCurrentAccountSettingsRawSnapshot({ serverId: context.serverId, accountId: context.accountId }, {
+                            credentials: context.credentials, request: context.request, signal, readBaseline,
+                        })
+                        : await readBaseline();
+                    context.assertCurrent();
                     return source.value;
                 },
                 initializeRecords: input => initializePromptLibraryRecordsInContext(context, input, signal),

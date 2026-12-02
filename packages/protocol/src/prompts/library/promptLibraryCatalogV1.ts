@@ -139,17 +139,17 @@ export async function loadPromptLibraryCatalogV1(input: PromptLibraryLoadInputV1
     if (receipt?.status === 'settings-conflict') for (const key of attempted) failures.set(key, 'source-version-conflict');
   }
   let confirmedWrites: PromptLibraryCatalogRowV1[] | undefined;
-  if (input.transferKeys !== undefined && receipt?.status === 'updated' && receipt.rows.length === records.length) {
+  if (receipt?.status === 'updated' && receipt.rows.length === records.length) {
     const revisions = new Map(receipt.rows.map(row => [row.key, row.revision]));
     if (records.every(record => revisions.has(record.key))) {
-      // The exact-row CAS commits these same sealed records and returns their revisions.
+      // The batch CAS commits these same sealed records and returns their revisions.
       confirmedWrites = records.map(record => ({ record: PromptLibraryRecordV1Schema.parse(record), revision: revisions.get(record.key)! }));
     }
   }
   if (confirmedWrites) {
     catalog = { ...catalog, rows: [...catalog.rows, ...confirmedWrites] };
   } else if (attempted.length) {
-    // A census or an uncertain write still needs the actual rows, including concurrent winners.
+    // An uncertain write still needs the actual rows, including concurrent winners.
     catalog = await readCatalog(input);
     if (catalog.status !== 'ready' && catalog.status !== 'partial') return catalog;
     const confirmed = new Set([...catalog.rows.map(row => row.record.key), ...catalog.tombstones.map(row => row.key),

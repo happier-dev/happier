@@ -36,6 +36,48 @@ afterEach(async () => {
 });
 
 describe('Prompt catalog captured Account mutation publication', () => {
+  it('updates a held registry source after reopening without reopening the catalog or Settings history', async () => {
+    const accountId = 'warm-registry-source';
+    const boundary = createPromptLibraryCatalogBoundary();
+    const rowPath = `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/registry-sources`;
+    const sourcePath = '/v2/account/settings';
+    const historyPath = `${sourcePath}/history`;
+    const fixture = await createPlainArtifactHomeFixture('https://warm-registry-source.test', { accountId, handleRequest: async (path, init) =>
+      path === historyPath ? Response.json({ snapshots: [] }) : boundary.handle(path, init) });
+    await fixture.hydrateAccountSettings();
+    const catalogRequests = (start: number) => fixture.requests.slice(start).map(request => request.path).filter(path =>
+      path.startsWith(PROMPT_LIBRARY_ROWS_ROUTE_V1) || path.startsWith(sourcePath));
+    const scope = { serverId: fixture.home.id, accountId };
+    const release = observePromptLibraryCatalog(scope);
+    let releaseWarm: (() => void) | undefined;
+    try {
+      await refreshPromptLibraryCatalog(scope);
+      await vi.waitFor(() => expect(getPromptLibraryCatalogValue(scope, 'registry-sources')).toMatchObject({ status: 'ready' }));
+      const before = getPromptLibraryCatalogValue(scope, 'registry-sources');
+      const skillRules = getPromptLibraryCatalogValue(scope, 'skill-rules');
+      expect(before).toMatchObject({ status: 'ready', revision: 1 });
+      expect(skillRules).toMatchObject({ status: 'ready', revision: 1 });
+      release();
+      const requestStart = fixture.requests.length;
+      releaseWarm = observePromptLibraryCatalog(scope);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(getPromptLibraryCatalogValue(scope, 'registry-sources')).toBe(before);
+      expect(catalogRequests(requestStart)).toEqual([]);
+
+      // Another client committed this version in the Home's row store.
+      await boundary.handle(rowPath, { method: 'POST', body: JSON.stringify({ expectedRevision: 1,
+        content: { t: 'plain', v: { key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: ['built-in'] } } },
+      }) });
+      const physicalKey = buildPromptLibraryPhysicalKeyV1('registry-sources');
+      publishHomeAccountChange(scope.serverId, [physicalKey], { entityRevisions: { [physicalKey]: 2 } });
+      await vi.waitFor(() => expect(getPromptLibraryCatalogValue(scope, 'registry-sources')).toMatchObject({
+        status: 'ready', revision: 2, value: { disabledSourceIds: ['built-in'] },
+      }));
+      expect(getPromptLibraryCatalogValue(scope, 'skill-rules')).toBe(skillRules);
+      expect(catalogRequests(requestStart)).toEqual([rowPath]);
+    } finally { releaseWarm?.(); release(); await fixture.dispose(); }
+  });
+
   it.each([false, true])('publishes cold folder and rule data only for its captured Account while a wake requires a trailing read (retired: %s)', async retired => {
     const boundary = createPromptLibraryCatalogBoundary({ records: [
       { key: 'folders', value: { v: 1, folders: [{ id: 'work', name: 'Client work' }] } },
@@ -153,9 +195,10 @@ describe('Prompt catalog captured Account mutation publication', () => {
       if (measuring && path.startsWith('/v2/account/settings')) sourceReads.push(path);
       if (path === '/health' || path === '/v1/auth/ping') return Response.json({ ok: true });
       if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
-      if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+      if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 7 }));
       if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
       if (path === '/v2/account/settings') return Response.json({ version: 7, content: { t: 'plain', v: {} } });
+      if (path === '/v2/account/settings/history') return Response.json({ snapshots: [] });
       if (path === '/v1/artifacts') return Response.json([]);
       if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return Response.json({ status: 'listed',
         rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
@@ -181,7 +224,7 @@ describe('Prompt catalog captured Account mutation publication', () => {
     const release = observePromptLibraryCatalog(scope);
     try {
       await refreshPromptLibraryCatalog(scope);
-      await vi.waitFor(() => expect(sourceReads).toContain('/v2/account/settings'));
+      await vi.waitFor(() => expect(sourceReads).toEqual(['/v2/account/settings/history']));
     } finally { release(); }
   });
   it('migrates Account and Voice skills through captured Home HTTP and strict row CAS without losing custody or user Off', async () => {
@@ -393,11 +436,10 @@ describe('Prompt catalog captured Account mutation publication', () => {
   it('activates every absent row of a fresh Account in one write', async () => {
     const accountId = 'account-prompt-first-activation';
     const rows = new Map<PromptLibraryCatalogKeyV1, PromptLibraryRecordV1>();
-    const requests = new Map<string, number>();
+    const requests: string[] = [];
     setRuntimeFetch(async (url, init) => {
       const path = new URL(String(url)).pathname;
-      const key = `${init?.method ?? 'GET'} ${path}`;
-      requests.set(key, (requests.get(key) ?? 0) + 1);
+      requests.push(`${init?.method ?? 'GET'} ${path}`);
       if (path === '/health' || path === '/v1/auth/ping') return Response.json({ ok: true });
       if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
       if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
@@ -428,14 +470,17 @@ describe('Prompt catalog captured Account mutation publication', () => {
     const scope = { serverId: home.id, accountId };
     getStorage().setState({ profileScope: scope, settingsScope: scope });
     await vi.waitFor(() => expect(getStorage().getState().settingsVersion).toBe(7));
-    requests.clear();
+    requests.length = 0;
     const projection = await readPromptLibraryCatalogProjection(scope);
     expect(projection.catalog.status).toBe('ready');
     expect([...rows.keys()].sort()).toEqual([...PromptLibraryCatalogKeyV1Schema.options].sort());
-    const writes = [...requests].filter(([key]) => key.startsWith('POST ')).reduce((sum, [, count]) => sum + count, 0);
-    expect(writes).toBe(1);
-    // One fresh-authority admission for the whole activation (was one per row).
-    expect(requests.get(`GET /v1/account/encryption/currentness`) ?? 0).toBeLessThanOrEqual(3);
+    expect(requests.filter(request => request === `GET ${PROMPT_LIBRARY_ROWS_ROUTE_V1}`)).toHaveLength(1);
+    const initialization = `POST ${PROMPT_LIBRARY_ROWS_ROUTE_V1}`;
+    expect(requests.filter(request => request.startsWith('POST '))).toEqual([initialization]);
+    // Measure the write's authority between the source census and its batch receipt.
+    // Account bootstrap and disclosure may each need their own identity read.
+    const authority = requests.slice(requests.indexOf('GET /v2/account/settings'), requests.indexOf(initialization));
+    expect(authority.filter(request => request === 'GET /v1/account/encryption/currentness')).toHaveLength(1);
   });
 
   it('withdraws stale Role authority and publishes the durable receipt despite caller cancellation', async () => {
