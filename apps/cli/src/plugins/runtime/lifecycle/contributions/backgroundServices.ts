@@ -1,3 +1,5 @@
+import type { setTimeout as nodeSetTimeout } from 'node:timers';
+
 import type {
     BackgroundServiceContext,
     BackgroundServiceDemandHandle,
@@ -306,8 +308,8 @@ export function createBackgroundServiceRunnerHost(params: Readonly<{
         const settlement = Promise.all(services.map((service) => service.task));
         const timeoutMs = params.settlementTimeoutMs;
         if (timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) { await settlement; return; }
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const timeout = new Promise<'timeout'>((resolve) => { timer = setTimeout(() => resolve('timeout'), Math.floor(timeoutMs)); timer.unref?.(); });
+        let timer: ReturnType<typeof nodeSetTimeout> | undefined;
+        const timeout = new Promise<'timeout'>((resolve) => { timer = (setTimeout as typeof nodeSetTimeout)(() => resolve('timeout'), Math.floor(timeoutMs)); timer.unref?.(); });
         const outcome = await Promise.race([settlement.then(() => 'settled' as const), timeout]);
         if (timer !== undefined) clearTimeout(timer);
         if (outcome === 'timeout') for (const service of services) {
