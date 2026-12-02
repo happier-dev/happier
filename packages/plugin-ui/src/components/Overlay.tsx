@@ -915,6 +915,22 @@ type MenuSheetProps = Readonly<{
   triggerCount?: number;
 }>;
 
+
+/** A menu's rows with each Action binding settling through the menu's commit (read at settle time). */
+function bindMenuActionItems(
+  items: readonly MenuItem[],
+  commit: Readonly<{ current: (apply: () => unknown) => Promise<boolean> }>,
+): MenuItem[] {
+  return items.map((item): MenuItem => {
+    const binding = item.action;
+    const bound: MenuItem = binding ? { ...item, action: { ...binding,
+      onSettled: execution => commit.current(async () => await binding.onSettled(execution) ?? execution),
+    } } : item;
+    if (bound.submenu) return { ...bound, submenu: { ...bound.submenu, items: bindMenuActionItems(bound.submenu.items, commit) } };
+    return bound;
+  });
+}
+
 function MenuPresentation({
   items: ungroupedItems = [],
   groups = [],
@@ -938,16 +954,12 @@ function MenuPresentation({
     preparationLifetime.current ??= new AbortController();
     return preparationLifetime.current.signal;
   }, []);
-  const bindItems = (items: readonly MenuItem[]): MenuItem[] => items.map((item): MenuItem => {
-    const binding = item.action;
-    const bound: MenuItem = binding ? { ...item, action: { ...binding,
-      onSettled: execution => write.commit(async () => await binding.onSettled(execution) ?? execution),
-    } } : item;
-    if (bound.submenu) return { ...bound, submenu: { ...bound.submenu, items: bindItems(bound.submenu.items) } };
-    return bound;
-  });
-  const boundItems = bindItems(ungroupedItems);
-  const boundGroups = groups.map(group => ({ ...group, items: bindItems(group.items) }));
+  // Rows bound to an Action settle through this menu's one commit. The binding reads the latest commit, so unchanged
+  // rows keep their bound copies across renders (a search keystroke re-describes nothing; round-6 re-hunt P3 #4).
+  const commitRef = useRef(write.commit);
+  commitRef.current = write.commit;
+  const boundItems = useMemo(() => bindMenuActionItems(ungroupedItems, commitRef), [ungroupedItems]);
+  const boundGroups = useMemo(() => groups.map(group => ({ ...group, items: bindMenuActionItems(group.items, commitRef) })), [groups]);
   const initialFocusRef = useRef<View | null>(null);
   const placement = kind === 'dropdown' && popover.placement === undefined
     ? 'bottom'

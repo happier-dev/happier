@@ -118,9 +118,8 @@ describe('task relation pickers (Parent, Blocked by)', () => {
     ];
     expect(parent.kind === 'choice' && parent.choices).toEqual(expected);
     const blockerEditor = blockers.property().editor!;
-    expect(blockerEditor.kind === 'choices' && blockerEditor.choices).toEqual(
-      expected,
-    );
+    const blockerChoices = blockerEditor.kind === 'choices' ? blockerEditor.choices : [];
+    expect('read' in blockerChoices ? blockerChoices.read() : blockerChoices).toEqual(expected);
     // "Add a blocker" in the story chapter offers the same rows.
     expect(blockers.choices.read()).toEqual(expected);
   });
@@ -212,5 +211,32 @@ describe('task relation pickers (Parent, Blocked by)', () => {
     expect(scans).toBe(1);
     // The draft's property is its own read.
     expect(editable.property().editor).toMatchObject({ kind: 'choices' });
+  });
+
+  // Round-6 re-hunt P2 #2: a draft re-renders its pills on every title keystroke. Its Blocked by property hands its
+  // choices as a count and a read, so building the property walks nothing until a picker reads it.
+  it('builds the draft\'s Blocked by property without listing its choices', () => {
+    const manyRows = Array.from({ length: 200 }, (_, i) => row(String(3000 + i), `Task ${i}`, { updatedAtMs: 3000 + i }));
+    const base = triageTaskRelationCandidatesV1(manyRows);
+    let scans = 0;
+    const instrumented: ReadonlyMap<string, ReturnType<typeof base.get> extends infer V ? NonNullable<V> : never> = {
+      get size() { return base.size; },
+      get: (key) => base.get(key),
+      has: (key) => base.has(key),
+      forEach: (...args) => { scans += 1; return base.forEach(...args); },
+      entries: () => { scans += 1; return base.entries(); },
+      keys: () => { scans += 1; return base.keys(); },
+      values: () => { scans += 1; return base.values(); },
+      [Symbol.iterator]: () => { scans += 1; return base[Symbol.iterator](); },
+    };
+    const plural = (_key: string, count: number, english: Readonly<{ one: string; other: string }>) =>
+      count === 1 ? english.one : english.other;
+    for (let keystroke = 0; keystroke < 3; keystroke += 1) {
+      const draft = projectTriageTaskBlockersV1({ blockedBy: [], candidates: instrumented, text, pluralCount: plural,
+        commit: () => undefined });
+      const editor = draft.property().editor!;
+      expect(editor.kind === 'choices' && 'read' in editor.choices && editor.choices.count).toBe(200);
+    }
+    expect(scans).toBe(0);
   });
 });

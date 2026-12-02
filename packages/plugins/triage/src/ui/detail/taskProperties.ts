@@ -469,6 +469,7 @@ export function projectTriageTaskBlockersV1(
   let listed: TriageTaskRelationCandidateV1[] | null = null;
   const readOffered = () => listed ??= [...input.candidates.values()].filter(candidate => offered(candidate.key));
   let listedChoices: PropertyChoice[] | null = null;
+  let propertyChoices: PropertyChoice[] | null = null;
   const unoffered = [...held].filter(key => input.candidates.has(key)).length
     + (self !== null && !held.has(self) && input.candidates.has(self) ? 1 : 0);
   const mutable = input.commit !== undefined || input.action !== undefined;
@@ -514,7 +515,9 @@ export function projectTriageTaskBlockersV1(
         kind: 'choices' as const,
         searchable: true,
         value: current.map((candidate) => candidate.key),
-        choices: [...current, ...readOffered()].map(choice),
+        // Listed only when its picker (the pill's, or ⋯'s submenu) opens: a draft re-renders on every title keystroke.
+        choices: { count: current.length + input.candidates.size - unoffered,
+          read: () => propertyChoices ??= [...current, ...readOffered()].map(choice) },
         ...fieldCommit(input, (next: readonly string[]) => ({ blockedBy: next.flatMap((key) => {
           const chosen = current.find((candidate) => candidate.key === key) ?? (offered(key) ? input.candidates.get(key) : undefined);
           return chosen === undefined ? [] : [chosen.ref];

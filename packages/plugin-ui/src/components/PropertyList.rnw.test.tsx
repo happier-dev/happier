@@ -15,7 +15,10 @@ import {
   type PluginUiPresentationHost,
 } from '../presentationHost/context.js';
 
-function mountWithPopoverHost(element: ReactElement) {
+function mountWithPopoverHost(
+  element: ReactElement,
+  observe?: (input: Parameters<PluginUiPresentationHost['renderPopover']>[0]) => void,
+) {
   const context = createSurfaceContext();
   const host = {
     renderMarkdown: () => null,
@@ -24,7 +27,7 @@ function mountWithPopoverHost(element: ReactElement) {
     renderPopover: (
       input: Parameters<PluginUiPresentationHost['renderPopover']>[0],
     ) =>
-      input.open
+      (observe?.(input), input.open)
         ? input.content({
             requestClose: () => input.onRequestClose(),
             maxHeight: 400,
@@ -469,6 +472,60 @@ describe('public PropertyList names', () => {
   });
 });
 
+// Round-6 re-hunt P2 #2: a choice editor may hand its choices as a count and a read. Typing elsewhere on the page
+// (a draft's title) re-renders the pills without listing them; the ⋯ submenu or the pill's picker lists them on open.
+describe('lazy property choices', () => {
+  function counted() {
+    const state = { reads: 0 };
+    const choices = { count: 2, read: () => { state.reads++; return [{ id: 'a', label: 'Approval sheet keeps the old command' },
+      { id: 'b', label: 'Fix WebKit totals' }]; } };
+    return { state, choices };
+  }
+  it('lists a waiting property\'s choices only when the host shows its ⋯ submenu, never while the page re-renders', async () => {
+    const { state, choices } = counted();
+    // The presentation host (a genuine boundary) receives the menu; it reads a submenu's choices while that submenu shows.
+    const presented: Array<NonNullable<Parameters<PluginUiPresentationHost['renderPopover']>[0]['menu']>> = [];
+    let setTitle: (title: string) => void = () => undefined;
+    function Draft() {
+      const [title, set] = useState('');
+      setTitle = set;
+      return <>
+        <PluginUi.Text value={title} />
+        <PluginUi.PropertyList presentation="pills" testID="pills" items={[{ id: 'blockedBy', label: 'Blocked by', value: null,
+          behindMore: true, editor: { kind: 'choices', value: [], searchable: true, choices: { ...choices }, onCommit: () => undefined } }]} />
+      </>;
+    }
+    const mount = mountWithPopoverHost(<Draft />, (input) => { if (input.open && input.menu) presented.push(input.menu); });
+    try {
+      await act(async () => { setTitle('A'); });
+      await act(async () => { setTitle('Ap'); });
+      expect(state.reads).toBe(0);
+      await act(async () => { mount.container.querySelector<HTMLElement>('[data-testid="pills.more"]')!.click(); });
+      // ⋯ shows its rows without listing any property's choices.
+      expect(state.reads).toBe(0);
+      const submenu = presented.at(-1)?.items?.find(item => item.id === 'blockedBy')?.submenu;
+      expect(submenu?.items).toEqual([]);
+      const listed = submenu?.readChoices?.() ?? [];
+      expect(state.reads).toBe(1);
+      expect(listed.map(item => item.label)).toContain('Fix WebKit totals');
+    } finally { mount.unmount(); }
+  });
+  it('lists a set property\'s choices only when its pill picker opens', async () => {
+    const { state, choices } = counted();
+    const mount = mountWithPopoverHost(
+      <PluginUi.PropertyList presentation="pills" testID="pills" items={[{ id: 'blockedBy', label: 'Blocked by',
+        value: 'Approval sheet keeps the old command', behindMore: true,
+        editor: { kind: 'choices', value: ['a'], searchable: true, choices, onCommit: () => undefined } }]} />,
+    );
+    try {
+      expect(state.reads).toBe(0);
+      await act(async () => { mount.container.querySelector<HTMLElement>('[data-testid="pills.blockedBy.value"]')!.click(); });
+      expect(state.reads).toBeGreaterThan(0);
+      expect(mount.container.textContent).toContain('Fix WebKit totals');
+    } finally { mount.unmount(); }
+  });
+});
+
 describe('public RelationList', () => {
   it('keeps a bound relation removal visible but unavailable without the host gesture bridge', () => {
     let prepared = 0;
@@ -600,6 +657,30 @@ describe('public RelationList', () => {
       await act(async () => { mount.container.querySelector<HTMLElement>('[data-testid="rel.add"]')!.click(); });
       expect(reads).toBeGreaterThan(0);
       expect([...mount.container.querySelectorAll('[role="menuitem"]')].some(row => row.textContent?.includes('Fix WebKit totals'))).toBe(true);
+    } finally { mount.unmount(); }
+  });
+
+  // Round-6 re-hunt P3 #4: searching the open Add picker reuses its rows; the options are read once per opening.
+  it('reads the add picker\'s options once per opening, not per search keystroke', async () => {
+    let reads = 0;
+    const listed = [{ id: 'b', label: 'Fix WebKit totals' }, { id: 'c', label: 'Approval sheet keeps the old command' }];
+    const mount = mountWithPopoverHost(
+      <PluginUi.RelationList testID="rel" accessibilityLabel="Blocked by" entries={[]}
+        add={{ label: 'Add a blocker', choices: { count: 2, read: () => { reads++; return listed; } }, onAdd: () => undefined }} />,
+    );
+    try {
+      await act(async () => { mount.container.querySelector<HTMLElement>('[data-testid="rel.add"]')!.click(); });
+      const opened = reads;
+      expect(opened).toBeGreaterThan(0);
+      const field = mount.container.querySelector<HTMLInputElement>('input')!;
+      for (const value of ['F', 'Fi', 'Fix']) {
+        await act(async () => {
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+          setter.call(field, value);
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+      }
+      expect(reads).toBe(opened);
     } finally { mount.unmount(); }
   });
 

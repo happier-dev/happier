@@ -34,6 +34,18 @@ export type PropertyChoice = Readonly<{
   meta?: string;
 }>;
 
+/**
+ * A picker's choices: the list itself, or how many there are and a read that lists them. A read is called only while a
+ * picker that shows them is open, so a page that re-renders (a draft's title being typed) never lists a whole window of
+ * candidates for a closed picker (round-6 re-hunt P2 #2).
+ */
+export type PropertyChoiceList = readonly PropertyChoice[] | Readonly<{ count: number; read(): readonly PropertyChoice[] }>;
+
+/** @internal The choices themselves: a list as given, or the read's listing. */
+export function readPropertyChoices(list: PropertyChoiceList): readonly PropertyChoice[] {
+  return 'read' in list ? list.read() : list;
+}
+
 /** @internal One choice as a picker row: its words, supporting identity, person and trailing fact. */
 export function propertyChoiceMenuItem(choice: PropertyChoice): PropertyChoice {
   return {
@@ -98,7 +110,7 @@ export type PropertyEditor =
   | Readonly<{
       kind: 'choice';
       value: string | null;
-      choices: readonly PropertyChoice[];
+      choices: PropertyChoiceList;
       /** Find choices by their name or supporting identity. */
       searchable?: boolean;
       /** The choices are read from a directory (a place's projects): its state is said in the picker. */
@@ -107,7 +119,7 @@ export type PropertyEditor =
   | Readonly<{
       kind: 'choices';
       value: readonly string[];
-      choices: readonly PropertyChoice[];
+      choices: PropertyChoiceList;
       /** Find choices by their name or supporting identity. */
       searchable?: boolean;
       /** Say the chosen names as chips instead of joined words (labels). */
@@ -385,7 +397,7 @@ function readPropertyPill(
 ): PropertyPillTrigger {
   const names = editor === undefined ? null
     : editor.kind === 'choices' && editor.chips === true && editor.value.length > 0
-      ? { names: editor.value.map((id) => editor.choices.find((choice) => choice.id === id)?.label ?? id) }
+      ? { names: editor.value.map((id) => readPropertyChoices(editor.choices).find((choice) => choice.id === id)?.label ?? id) }
       : editor.kind === 'list' && (editor.tones !== undefined || editor.chips === true) && editor.value.length > 0
         ? { names: editor.value, ...(editor.tones === undefined ? {} : { tones: editor.tones }) }
         : null;
@@ -497,6 +509,8 @@ function isWaitingBehindMore(item: PropertyListItem): item is WaitingProperty {
 }
 
 const MORE_ID_SEPARATOR = '\u0000';
+const NO_MENU_ITEMS: readonly MenuItem[] = [];
+const NO_CHOICES: readonly PropertyChoice[] = [];
 
 /**
  * The pill row's ⋯: one row per rarer unset property, each opening that property's own choices as a submenu (with
@@ -513,7 +527,11 @@ function PropertyMoreMenu(props: Readonly<{ items: readonly WaitingProperty[]; d
     ...(item.icon === undefined ? {} : { icon: item.icon }),
     submenu: {
       title: item.label,
-      items: item.editor.choices.map((choice) => ({ ...propertyChoiceMenuItem(choice), id: `${item.id}${MORE_ID_SEPARATOR}${choice.id}` })),
+      // The presentation host reads the choices while this submenu is open (`readChoices`), so a page re-rendering under
+      // ⋯ (a draft's title being typed) and ⋯ itself list nothing (round-6 re-hunt P2 #2).
+      items: NO_MENU_ITEMS,
+      readChoices: () => readPropertyChoices(item.editor.choices)
+        .map((choice) => ({ ...propertyChoiceMenuItem(choice), id: `${item.id}${MORE_ID_SEPARATOR}${choice.id}` })),
       ...(item.editor.searchable === true ? { search: { placeholder: item.label } } : {}),
       ...(item.editor.directory?.onOpen === undefined ? {} : { onOpen: item.editor.directory.onOpen }),
       // Its empty line says why there is nothing to pick: still loading, unavailable, or nothing to choose yet.
@@ -586,8 +604,9 @@ function PropertyChoiceMenu(
       : [{ id: DIRECTORY_STATUS_ID, label: directory.unavailableLabel
           ?? translate('happier.plugin-ui.propertyList.unavailable', 'This list couldn\u2019t be loaded'), disabled: true },
         ...(directory.retry === undefined ? [] : [{ id: DIRECTORY_RETRY_ID, label: translate('happier.plugin-ui.propertyList.retry', 'Try again') }])];
+  // The choices become rows only while the picker is open.
   const items: MenuItem[] = [
-    ...editor.choices.map((choice): MenuItem => ({
+    ...(open ? readPropertyChoices(editor.choices) : NO_CHOICES).map((choice): MenuItem => ({
       ...propertyChoiceMenuItem(choice),
       ...(multiple
         ? { kind: 'checkbox' as const, checked: selected.has(choice.id) }
@@ -618,7 +637,7 @@ function PropertyChoiceMenu(
       triggerTextVariant="body"
       {...(props.pill !== null ? props.pill
         : editor.kind === 'choices' && editor.chips === true && editor.value.length > 0
-        ? { triggerContent: <PropertyNameChips names={editor.value.map((id) => editor.choices.find((choice) => choice.id === id)?.label ?? id)} /> }
+        ? { triggerContent: <PropertyNameChips names={editor.value.map((id) => readPropertyChoices(editor.choices).find((choice) => choice.id === id)?.label ?? id)} /> }
         : { triggerAppearance: 'status' as const })}
       triggerAccessibilityLabel={props.triggerAccessibilityLabel}
       sheet={{ title: item.label }}
