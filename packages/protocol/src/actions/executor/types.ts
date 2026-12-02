@@ -1532,6 +1532,8 @@ export type ManagedBootstrapCredentialInvocationBinding = Readonly<{
 export type HostReviewedChildInvocationServicesV1 = Readonly<{
   /** Parent-owned sink for already-masked child Exec output; never an Action operand. */
   deploymentBuildOutput?: (output: Readonly<{ stream: 'stdout' | 'stderr'; data: Uint8Array }>) => void;
+  /** Source acquisition and build boundaries observed by the upload host. */
+  deploymentUploadPhase?: (phase: 'source' | 'build') => Promise<void>;
   /** Exact planned Domain fact captured by the admitted preview parent. */
   deploymentPreviewDomain?: import('../../deployments/deploymentPreviewTemplateV1.js').DeploymentPreviewDomainFactV1;
   /** The accepted receipt whose executor invokes this reviewed child; the child spends it, never re-admits it. */

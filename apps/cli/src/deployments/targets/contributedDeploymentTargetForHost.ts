@@ -676,9 +676,30 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                     await buildOutput.beginStep({ stepId: 'build' });
                 }
                 providerInvocationStarted = true;
+                const recordsWorkerBuild = role === 'uploadDeploy' && observed.link.targetKind === 'cloudflare-workers';
+                async function publishUploadPhase(phase: 'source' | 'build') {
+                    const current = receipt!;
+                    const now = Date.now();
+                    const steps: ContributedReceiptContent['steps'] = phase === 'source'
+                        ? [{ id: 'source', label: 'Clone', state: 'running', startedAtMs: now },
+                            { id: 'build', label: 'Build', state: 'pending' }]
+                        : content.steps.map(step => step.id === 'source'
+                            ? { ...step, state: 'succeeded', settledAtMs: now }
+                            : { ...step, state: 'running', startedAtMs: now });
+                    const next = { ...content, steps };
+                    const written = await host.writeTransition({ environmentId: current.deployment.environmentId,
+                        deploymentId: current.deployment.id, receiptHeader: current.deployment,
+                        expectedRevision: current.deployment.revision, state: 'running', content: next, context: request.context });
+                    if (!written.ok) throw createActionExecuteFailureError(written);
+                    content = next;
+                    effectContent = next;
+                    receipt = { ...current, content: next,
+                        deployment: { ...current.deployment, state: written.state, revision: written.deploymentRevision } };
+                }
                 const result = await request.context.hostReviewedChild!.invoke({ action: scope.action, role,
                     input: normalizeStrictJsonValue(input), ...(buildOutput ? { invocationServices: {
                         deploymentBuildOutput: output => buildOutput!.appendRedacted(output.stream, output.data),
+                        ...(recordsWorkerBuild ? { deploymentUploadPhase: publishUploadPhase } : {}),
                     } } : {}) });
                 content = captureControllerBuildLog(content, buildOutput);
                 effectContent = content;
@@ -709,9 +730,18 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                     return failure('outcome_unknown');
                 }
                 providerEffectObserved = true;
-                effectContent = observedReceiptContent(content, observation.data);
+                const observedProgress = observation.data;
+                if (recordsWorkerBuild) {
+                    const providerSteps = observedProgress.steps ?? [];
+                    const recordedSteps = content.steps.filter(step => !providerSteps.some(providerStep => providerStep.id === step.id));
+                    observedProgress.steps = [...recordedSteps.map(step =>
+                        step.id === 'build' && step.state === 'running' && observedProgress.state === 'succeeded'
+                            ? { ...step, state: 'succeeded' as const, settledAtMs: observedProgress.observedAtMs }
+                            : step), ...providerSteps];
+                }
+                effectContent = observedReceiptContent(content, observedProgress);
                 transitionAttempted = true;
-                const written = await writeObservation(receipt!, content, observation.data, request.context,
+                const written = await writeObservation(receipt!, content, observedProgress, request.context,
                     environment.environment.revision, accepted.controller);
                 if (request.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && scope.pendingReceiptEvents && written.ok
                     && deploymentInProgressStates().includes(written.state)

@@ -298,7 +298,8 @@ function createDeploymentInvocationServices(seed: PluginInvocationServicesSeed):
 }> {
     const admission = seed.deploymentSource;
     if (!admission || !seed.retainCleanup) return { deploymentSource: null, deploymentExecEnv: null };
-    const sourcePort = createDeploymentSourceMaterializationPort({ admit: admission.admit, invocation: {
+    const sourcePort = createDeploymentSourceMaterializationPort({ admit: admission.admit,
+        onProgress: phase => phase === 'export' ? admission.onUploadPhase?.('source') : undefined, invocation: {
         identity: admission.identity, signal: seed.signal,
         assertCurrent() {
             if (seed.signal.aborted) throw new PluginError({ code: PLUGIN_SERVICE_UNAVAILABLE_CODE,
@@ -310,6 +311,7 @@ function createDeploymentInvocationServices(seed: PluginInvocationServicesSeed):
     return {
         deploymentSource: Object.freeze<PluginServices['deploymentSource']>({ async materialize(request, options) {
             const source = await sourcePort.materialize(request, options);
+            await admission.onUploadPhase?.('build');
             if (admission.createExecEnv) environments.set(source, admission.createExecEnv(source, seed.signal, seed.retainCleanup!));
             return source;
         } }),

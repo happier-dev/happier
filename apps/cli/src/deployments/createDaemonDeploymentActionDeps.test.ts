@@ -1540,7 +1540,7 @@ describe('installed deployment storage and target composition', () => {
         const providerDestinations = new Map<string, { name: string; slug: string; enabled: boolean;
             scripts: string[]; configuration: Record<string, unknown> }>();
         const collectorBearer = 'fixture-worker-collector-bearer';
-        const targetKind = workerDestination ? 'cloudflare-workers' : vercelTelemetryOn ? 'vercel' : 'platform';
+        const targetKind = workerDestination || scenario === 'upload source' ? 'cloudflare-workers' : vercelTelemetryOn ? 'vercel' : 'platform';
         const nativeVariableRequests: { method: string | undefined; path: string; body?: unknown }[] = [];
         let nativeVariableSecretReads = 0;
         let telemetryRuntimeLinkReads = 0;
@@ -3056,6 +3056,7 @@ describe('installed deployment storage and target composition', () => {
                 return;
             }
             const requestHttp = vi.mocked(axios.request).getMockImplementation()!;
+            const uploadProgress: Array<z.output<typeof DeploymentPlatformContentV1Schema>['steps']> = [];
             vi.mocked(axios.request).mockImplementation(async request => {
                 const path = new URL(request.url!).pathname;
                 if (request.method === 'POST' && path.endsWith('/deploy')) {
@@ -3097,7 +3098,15 @@ describe('installed deployment storage and target composition', () => {
                         headerVersion: transition.contentUpdate.expectedHeaderVersion + 1,
                         bodyVersion: transition.contentUpdate.expectedBodyVersion + 1 });
                     transitionWrites++;
-                    if (backgroundObservation || controllerBuildOutput) {
+                    if (scenario === 'upload source' && transition.state === 'running') {
+                        expect(transition.expectedRevision).toBe(receipt.revision);
+                        const body = decodePlainArtifactStoredContent(String(transition.contentUpdate.body));
+                        if (!body || typeof body !== 'object' || !('body' in body) || typeof body.body !== 'string') {
+                            throw new Error('Expected the running upload receipt body');
+                        }
+                        uploadProgress.push(DeploymentPlatformContentV1Schema.parse(JSON.parse(body.body)).steps);
+                    }
+                    if (backgroundObservation || controllerBuildOutput || scenario === 'upload source') {
                         expect(transition.actionOperationId).toBe('platform-operation');
                         expect(transition.machineId).toBe('machine-a');
                         receipt.state = transition.state;
@@ -3107,9 +3116,9 @@ describe('installed deployment storage and target composition', () => {
                     }
                     return { status: 200, data: DeploymentReceiptResultV1Schema.parse({ ok: true, environmentId: receipt.environmentId,
                         deploymentId: receipt.id, revision: environment.environment.revision + 1,
-                        deploymentRevision: receipt.revision + 1,
-                        state: backgroundObservation || controllerBuildOutput ? transition.state
-                            : scenario === 'reviewed child' || scenario === 'upload source' || scenario === 'retained receipt observe' ? 'succeeded' : 'failed' }) };
+                        deploymentRevision: scenario === 'upload source' ? receipt.revision : receipt.revision + 1,
+                        state: backgroundObservation || controllerBuildOutput || scenario === 'upload source' ? transition.state
+                            : scenario === 'reviewed child' || scenario === 'retained receipt observe' ? 'succeeded' : 'failed' }) };
                 }
                 return requestHttp(request);
             });
@@ -3698,6 +3707,12 @@ describe('installed deployment storage and target composition', () => {
             const childSucceeds = scenario === 'reviewed child' || scenario === 'upload source' || scenario === 'retained receipt observe';
             if (scenario === 'upload source') {
                 expect(childResult, JSON.stringify(childResult)).toMatchObject({ ok: true });
+                expect(uploadProgress).toEqual([
+                    [expect.objectContaining({ id: 'source', label: 'Clone', state: 'running', startedAtMs: expect.any(Number) }),
+                        expect.objectContaining({ id: 'build', label: 'Build', state: 'pending' })],
+                    [expect.objectContaining({ id: 'source', state: 'succeeded' }),
+                        expect.objectContaining({ id: 'build', state: 'running', startedAtMs: expect.any(Number) })],
+                ]);
                 await expect(invoke({ action: { pluginId, localId: 'source-check' }, input: {},
                     context: { surface: 'cli' } })).resolves.toMatchObject({ ok: true, result: { checked: true } });
             }
@@ -3711,7 +3726,7 @@ describe('installed deployment storage and target composition', () => {
             if (childSucceeds) {
                 expect(childResult).toMatchObject({ ok: true, result: { v: 1, state: 'succeeded',
                     providerDeploymentId: scenario === 'retained receipt observe' ? 'existing-provider-deployment' : 'provider-deployment' } });
-                expect(transitionWrites).toBe(1);
+                expect(transitionWrites).toBe(scenario === 'upload source' ? 3 : 1);
             }
             if (childSucceeds) {
                 const stored = documents.get(receipt.contentArtifactId);
@@ -3721,7 +3736,13 @@ describe('installed deployment storage and target composition', () => {
                     throw new Error('Expected the written receipt body');
                 }
                 const persisted = DeploymentPlatformContentV1Schema.parse(JSON.parse(body.body));
-                if (scenario === 'upload source') expect(persisted).toHaveProperty('actor', { actorKind: 'person', accountId: 'owner' });
+                if (scenario === 'upload source') {
+                    expect(persisted).toHaveProperty('actor', { actorKind: 'person', accountId: 'owner' });
+                    expect(persisted.steps).toEqual(expect.arrayContaining([
+                        expect.objectContaining({ id: 'source', state: 'succeeded' }),
+                        expect.objectContaining({ id: 'build', state: 'succeeded' }),
+                    ]));
+                }
                 if (scenario === 'retained receipt observe') expect(persisted).toHaveProperty('actor', {
                     actorKind: 'agent', sessionId: 'original-session',
                     onBehalfOf: { serverId: 'original-home', accountId: 'original-requester' } });

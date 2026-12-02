@@ -465,6 +465,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                         const receipt = admitted.receipt;
                         deploymentSource = { identity: { environmentId: admitted.environment.environment.id, deploymentId: receipt.deployment.id },
                             admit: createDeploymentTargetRoleSourceAdmissionForHost({ ...admitted, receipt }, host, context),
+                            onUploadPhase: context.invocationServices?.deploymentUploadPhase,
                             ...(runtime ? { createExecEnv: (source, signal, retainCleanup) => createDeploymentTargetRoleExecEnvironmentForHost({
                                 admission: { ...admitted, receipt, ...runtime }, host, context, source, signal, retainCleanup,
                                 readOwner: () => params.readRuntimeRegistry?.()?.projectManagedServices,

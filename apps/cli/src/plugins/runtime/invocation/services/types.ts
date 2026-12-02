@@ -87,6 +87,7 @@ export type PluginInvocationServicesSeed = Readonly<{
     /** Exact role source acquisition captured by the deployment admission owner. */
     deploymentSource?: Pick<Parameters<typeof import('@/deployments/targets/ownServer/exactCommitRelease').createDeploymentSourceMaterializationPort>[0], 'admit'> & Readonly<{
         identity: Readonly<Pick<import('@happier-dev/plugin-sdk').DeploymentSourceMaterializationRequestV1, 'environmentId' | 'deploymentId'>>;
+        onUploadPhase?: import('@happier-dev/protocol/actions/executor/types').HostReviewedChildInvocationServicesV1['deploymentUploadPhase'];
         createExecEnv?(source: import('@happier-dev/plugin-sdk').DeploymentSourceMaterializationV1, signal: AbortSignal, retainCleanup: NonNullable<PluginInvocationServicesSeed['retainCleanup']>): import('@happier-dev/plugin-sdk/exec').DeploymentExecEnvPortV1;
     }>;
     /** Exact shared-save id/purpose/audience reviewed by the root Action. */
