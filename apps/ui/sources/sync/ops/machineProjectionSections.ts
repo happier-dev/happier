@@ -162,6 +162,7 @@ export async function readDeferredProjection(params: Readonly<{
         params.shared?.bodies.set(digest, value);
         return value;
     };
+    const getHeldBody = (digest: string) => bodies.get(digest) ?? params.shared?.bodies.get(digest) ?? params.held.get(digest);
     const isHeld = (digest: string) => bodies.has(digest) || params.held.has(digest)
         || Boolean(params.shared?.bodies.has(digest)) || pendingReads.has(digest);
     // Device-stored bodies join before any Machine read is packed, so held
@@ -180,8 +181,7 @@ export async function readDeferredProjection(params: Readonly<{
         params.signal?.throwIfAborted();
     };
     const body = async (digest: string, includeDigests: readonly string[] = [], frame = false): Promise<readonly string[]> => {
-        const held = () => bodies.get(digest) ?? params.shared?.bodies.get(digest) ?? params.held.get(digest);
-        let previous = held();
+        let previous = getHeldBody(digest);
         if (previous) { bodies.set(digest, previous); return previous; }
         let pending = pendingReads.get(digest);
         while (pending) {
@@ -193,7 +193,7 @@ export async function readDeferredProjection(params: Readonly<{
                 // authority. Its live consumer can read the same digest here.
                 if (params.signal?.aborted) throw error;
             }
-            previous = held();
+            previous = getHeldBody(digest);
             if (previous) { bodies.set(digest, previous); return previous; }
             const successor = pendingReads.get(digest);
             // Omitted peers wake together. Join the reader that has already
@@ -201,9 +201,7 @@ export async function readDeferredProjection(params: Readonly<{
             if (successor === pending) break;
             pending = successor;
         }
-        const shared = params.shared;
-        const candidates = framePeers(digest, includeDigests.filter(peer => !bodies.has(peer) && !params.held.has(peer)
-            && !shared?.bodies.has(peer) && !pendingReads.has(peer)));
+        const candidates = framePeers(digest, includeDigests.filter(peer => peer !== digest && !isHeld(peer)));
         // Reserve only peers named in this frame. Known non-fitting bodies can
         // start their own read before the carrier's first reply.
         let revealIncluded!: (repack: boolean) => void;
@@ -263,8 +261,8 @@ export async function readDeferredProjection(params: Readonly<{
         const digest = params.manifest.sections[section]!;
         const binding = params.manifest.bindingSections?.[section];
         const [index, values] = await Promise.all([
-            body(digest, indexDigests.filter(peer => peer !== digest), true),
-            binding ? body(binding, indexDigests.filter(peer => peer !== binding)) : undefined,
+            body(digest, indexDigests, true),
+            binding ? body(binding, indexDigests) : undefined,
         ]);
         if (index.length !== 1) throw new InvalidDaemonProjectionSection('section-index');
         const admitted = DaemonContributionRegistryProjectionSectionsResponseSchema.safeParse(json(index[0]!));
@@ -273,20 +271,27 @@ export async function readDeferredProjection(params: Readonly<{
         if (!framed) throw new InvalidDaemonProjectionSection('section-index-schema');
         return [section, framed] as const;
     })));
-    for (const frame of frames.values()) {
-        for (const part of frame.parts) {
-            if (typeof part !== 'string' && part.peerBytes !== undefined) peerBytes.set(part.digest, part.peerBytes);
-        }
-    }
     // Indexes disclose the body demand. Gather across every selected section
     // before awaiting a body so the existing wire-frame owner can include peers.
-    const digests = [...new Set([...frames].flatMap(([section, frame]) => frame.parts.flatMap(part => {
-        return typeof part !== 'string' && isDaemonProjectionSectionPartDemanded(frame, part, pluginsBySection.get(section))
-            ? [part.digest] : [];
-    })))];
-    if (params.store) await restore(digests);
-    await Promise.all(digests.map(digest => body(digest,
-        digests.filter(peer => peer !== digest && !bodies.has(peer) && !params.held.has(peer)))));
+    const digests = new Set<string>();
+    for (const [section, frame] of frames) {
+        const plugins = pluginsBySection.get(section);
+        for (const part of frame.parts) {
+            if (typeof part === 'string' || !isDaemonProjectionSectionPartDemanded(frame, part, plugins)) continue;
+            digests.add(part.digest);
+            if (part.peerBytes !== undefined) peerBytes.set(part.digest, part.peerBytes);
+        }
+    }
+    if (params.store) await restore([...digests]);
+    // Held bodies join by digest. Only missing bodies enter the read/peer claim
+    // path, including live claims that may be released and needed by a new frame.
+    const missingDigests: string[] = [];
+    for (const digest of digests) {
+        const held = getHeldBody(digest);
+        if (held) bodies.set(digest, held);
+        else missingDigests.push(digest);
+    }
+    await Promise.all(missingDigests.map(digest => body(digest, missingDigests)));
     for (const [section, framed] of frames) {
         const idle = params.deferSectionWork ? waitForDaemonProjectionIdle(params.signal) : undefined;
         if (idle) await idle;

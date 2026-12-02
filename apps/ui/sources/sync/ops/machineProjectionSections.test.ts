@@ -242,6 +242,41 @@ describe('deferred Machine projection demand', () => {
         expect(Object.keys(result.projection.familiesById.pluginUi!.entriesById)).toHaveLength(2);
     });
 
+    it('reuses held section bodies without enumerating their peers at every digest', async () => {
+        const packageCount = 256;
+        const installedPackagesById = Object.fromEntries(Array.from({ length: packageCount }, (_, index) => {
+            const id = `qa.warm-${index}`;
+            return [id, { id, displayName: id, enabled: true,
+                source: { kind: 'local', locator: `/plugins/${id}` } }];
+        }));
+        const pluginId = 'qa.warm-0';
+        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 7, installedPackagesById,
+            actionsById: { [`${pluginId}/run`]: { id: 'run', pluginId, occurrenceId: `${pluginId}:7`,
+                title: 'Run', scopes: ['global'], surfaces: ['ui'], placementBindings: [],
+                execution: { target: 'daemon' }, dangerLevel: 'safe', available: true } },
+        });
+        const snapshot = buildDeferredDaemonProjectionSections({
+            protocolVersion: 1, projectionDigest: '7'.repeat(64), projection,
+        });
+        const read = async (digest: string, offset: number, peers: readonly string[]) => snapshot.read(digest, offset, peers);
+        const first = await readDeferredProjection({ manifest: snapshot.manifest, sections: [], held: new Map(), read });
+        const held = first.sectionBodies;
+        const membershipChecks = vi.spyOn(held, 'has');
+        const keyedReads = vi.spyOn(held, 'get');
+        const transport = vi.fn(read);
+
+        const reopened = await readDeferredProjection({ manifest: snapshot.manifest, sections: [], held, read: transport });
+
+        expect(reopened.projection.installedPackagesById).toEqual(projection.installedPackagesById);
+        expect(reopened.projection.actionsById).toEqual({});
+        expect(reopened.deferredProjection.loadedSections).toEqual(['base', 'installedPackagesById']);
+        expect(transport).not.toHaveBeenCalled();
+        const checks = membershipChecks.mock.calls.length;
+        const reads = keyedReads.mock.calls.length;
+        console.info('HELD_PROJECTION_BODY_MEMBERSHIP', JSON.stringify({ heldBodies: held.size, checks, reads }));
+        expect(checks + reads).toBeLessThanOrEqual(held.size);
+    });
+
     it.each([false, true])('packs omitted peer bodies into later frames instead of reading each package separately (multi-page carrier: %s)', async multiPageCarrier => {
         // The loaded C controller published 77 packages. Each body fits beside
         // several peers, but their combined content exceeds one carrier frame.
