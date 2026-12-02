@@ -15,7 +15,7 @@ const credentialRef = { service: { pluginId: entry.manifest.id, localId: 'cloudf
 it.each([
   { product: 'pages', sourceMethod: 'upload', notices: ['final at creation', 'Uploads build on the selected Machine'] },
   { product: 'pages', sourceMethod: 'gitIntegration', notices: ['final at creation', 'latest commit', 'branch'] },
-  { product: 'workers', sourceMethod: 'upload', notices: ['Machine', 'Node 24', 'Wrangler'] },
+  { product: 'workers', sourceMethod: 'upload', notices: ['Pushing to the repository will not deploy'] },
   { product: 'workers', sourceMethod: 'gitIntegration', notices: ['Workers Builds', 'branch'] },
 ])('inspects the $product $sourceMethod notice before Create without resource discovery', async ({ product, sourceMethod, notices }) => {
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry });
@@ -32,6 +32,7 @@ it.each([
     if (sourceMethod === 'gitIntegration') expect(notice).not.toContain('Wrangler');
     if (product === 'workers' && sourceMethod === 'upload') {
       expect(notice).not.toContain(CLOUDFLARE_BUILD_IMAGE_PIN);
+      expect(notice).not.toContain('Wrangler');
       expect(result).toMatchObject({ preparedNative: { buildRuntime: {
         version: CLOUDFLARE_BUILD_NODE_VERSION, tool: 'Wrangler', toolVersion: CLOUDFLARE_WRANGLER_VERSION,
         pin: CLOUDFLARE_BUILD_IMAGE_PIN,
