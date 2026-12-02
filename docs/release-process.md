@@ -280,7 +280,8 @@ only after EAS shows no launches on it following a new store build. Explicit
 Source CI compares canonical production iOS and Android fingerprints from independent
 base/head dependency installations and refuses a native change without a fixed runtime
 bump (`NATIVE_RUNTIME_BUMP_REQUIRED`). Both sources use the current fingerprint
-normalization so release labels and counters do not require a store build.
+normalization so release labels and counters do not require a store build. A fixed
+runtime change itself requires a store build so that binaries can receive that runtime.
 
 ### Early preparation (release-control follow-up)
 
