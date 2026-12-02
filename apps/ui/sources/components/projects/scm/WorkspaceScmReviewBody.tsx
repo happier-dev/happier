@@ -236,7 +236,7 @@ export const WorkspaceScmReviewBody = React.memo(function WorkspaceScmReviewBody
                 reviewed={<>{reading && (props.marksAvailable || props.marksPending) ? <WalkthroughReviewedFact count={reading.reviewedCount} total={reading.stops.length} pending={!props.marksAvailable} /> : null}
                     {facts?.viewed ?? null}</>}
                 changedSinceViewedCount={facts?.changedSinceViewedCount}
-                stacked={stacked} accessory={<>
+                stacked={stacked} accessoryPlacement={stacked || !rail ? 'below' : 'trailing'} accessory={<>
                     {reading ? <ScmComparisonExplainToggle value={props.explain} onChange={props.onExplainChange} /> : null}
                     {facts?.viewedFilter ?? null}
                     {stacked ? <ChangedFilesLayoutSwitch testIDPrefix="scm-comparison-layout" /> : null}

@@ -293,4 +293,33 @@ describe('WorkspaceScmReviewBody', () => {
       windowSize.width = 1200;
     }
   });
+
+  it('places the Hide viewed header accessory below coverage when the file index floats over the stream top-right', async () => {
+    windowSize.width = 1440;
+    try {
+      const coverage = { fileCount: 1, added: 1, removed: 0, linesKnown: true };
+      const facts = {
+        viewed: <Text testID="viewed-fact">0 of 1 viewed</Text>,
+        viewedFilter: <Text testID="hide-viewed-toggle">Hide viewed</Text>,
+        changedSinceViewedCount: 0,
+      };
+      const screen = await renderScreen(
+        <WorkspaceScmReviewBody comparison={{ kind: 'commit', commit: '89d2694' }} view="files" scopeLabel="Commit 89d2694" scopeOptions={[]}
+          fileCount={1} onSelectComparison={vi.fn()} onSelectView={vi.fn()} explain={false} onExplainChange={vi.fn()}
+          renderFiles={(chrome) => <>{chrome.renderHeader?.(coverage, facts)}</>}
+          renderWalkthrough={() => null} />,
+      );
+      const measured = screen.root.find((node) => typeof node.type === 'string' && typeof node.props.onLayout === 'function');
+      // Narrow desktop pane (~600 px): indexPlacement === 'stream' floats the file widget at top-right.
+      await act(async () => { measured.props.onLayout({ nativeEvent: { layout: { width: 600 } } }); });
+      expect(screen.findHostByTestId('scm-comparison-header-accessory-row')).not.toBeNull();
+      expect(screen.findHostByTestId('scm-comparison-header-accessory-trailing')).toBeNull();
+      // Wide desktop pane (1200 px): indexPlacement === 'rail' leaves top-right clear for the trailing accessory.
+      await act(async () => { measured.props.onLayout({ nativeEvent: { layout: { width: 1200 } } }); });
+      expect(screen.findHostByTestId('scm-comparison-header-accessory-trailing')).not.toBeNull();
+      expect(screen.findHostByTestId('scm-comparison-header-accessory-row')).toBeNull();
+    } finally {
+      windowSize.width = 1200;
+    }
+  });
 });

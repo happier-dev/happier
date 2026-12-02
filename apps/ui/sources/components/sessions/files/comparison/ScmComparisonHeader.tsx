@@ -39,6 +39,8 @@ export type ScmComparisonHeaderProps = Readonly<{
     changedSinceViewedCount?: number;
     /** Narrow widths: one coverage fact per line, the accessory row under them. */
     stacked?: boolean;
+    /** Place the accessory below coverage when a floating stream index occupies the top-right corner. */
+    accessoryPlacement?: 'trailing' | 'below';
     /** Inside a page that already names and counts the comparison (a Review): no eyebrow and no source fact. */
     hosted?: boolean;
     testID?: string;
@@ -55,6 +57,7 @@ export const ScmComparisonHeader = React.memo(function ScmComparisonHeader(props
     const coverage = props.coverage;
     const source = props.hosted ? null : <ScmComparisonSourceFact coverage={coverage} changeCount={props.changeCount} testID={`${testID}-source`} />;
 
+    const accessoryBelow = props.accessoryPlacement ? props.accessoryPlacement === 'below' : Boolean(props.stacked);
     return (
         <View testID={testID} style={[styles.header, props.stacked ? styles.headerStacked : null]}>
             <View style={styles.main}>
@@ -75,9 +78,9 @@ export const ScmComparisonHeader = React.memo(function ScmComparisonHeader(props
                         </ScmComparisonFact>
                     </View>
                 ) : null}
-                {props.stacked && props.accessory ? <View style={styles.accessoryRow}>{props.accessory}</View> : null}
+                {accessoryBelow && props.accessory ? <View testID={`${testID}-accessory-row`} style={styles.accessoryRow}>{props.accessory}</View> : null}
             </View>
-            {!props.stacked && props.accessory ? <View style={styles.accessory}>{props.accessory}</View> : null}
+            {!accessoryBelow && props.accessory ? <View testID={`${testID}-accessory-trailing`} style={styles.accessory}>{props.accessory}</View> : null}
         </View>
     );
 });
