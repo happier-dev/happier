@@ -1423,12 +1423,31 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
   if (!attribute && commits.length !== 1) {
     const path = rollingPendingPath(state, scope);
     const ranges = readRollingPending(state, scope);
-    if (!ranges.some(range => range.base === base && range.head === head)) {
+    const newlyQueued = !ranges.some(range => range.base === base && range.head === head);
+    if (newlyQueued) {
       const legacy = ranges.findIndex(range => range.legacy);
       ranges.splice(legacy < 0 ? ranges.length : legacy, 0, { base, head });
       writeRollingPending(path, ranges);
     }
     record('RED');
+    if (newlyQueued) {
+      const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16);
+      const shortHead = head.slice(0, 11);
+      try {
+        post([
+          `### ${stamp} UTC — P03-COMMIT-CHECKS → P03 ORCH — URGENT — ${scope} type errors at ${shortHead}, attribution pending`,
+          '',
+          `The rolling verifier found ${compared.fresh.length} new error(s) in \`${base.slice(0, 11)}..${shortHead}\`. Exact parent replay is queued.`,
+          '',
+          ...compared.fresh.slice(0, 8).map(({ dir, row }) =>
+            `- ${inlineCode(dir)} — ${inlineCode(row.file.replace(/\s+/gu, ' '))}(${row.line},${row.column}): TS${row.code}`),
+          ...(compared.fresh.length > 8 ? ['- See the rolling log for the remaining diagnostics.'] : []),
+          '',
+        ].join('\n'));
+      } catch (error) {
+        log(`[rolling-head-typecheck] board post failed for ${shortHead}: ${error?.message ?? error}`);
+      }
+    }
     return result;
   }
   // Bisect, only when red. A diagnostic exists at a commit when it is not new at HEAD relative to that commit.

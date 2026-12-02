@@ -265,10 +265,16 @@ test('a red range records its verdict before attribution compiles any intermedia
   assert.equal(readFileSync(join(state, 'rolling-head'), 'utf8').trim(), c4);
   assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'), new RegExp(`ROLLING-RED scope=packages base=\\w+ head=${c4} .* new=1 `, 'u'));
   assert.deepEqual(verdict.attributions, []);
-  assert.equal(posts.length, 0);
+  assert.equal(posts.length, 1, 'alert on the checked range before any attribution compile');
+  assert.match(posts[0], new RegExp(c4.slice(0, 11), 'u'));
+  assert.match(posts[0], /packages\/leaf.*TS2322/u);
+  assert.match(posts[0], /attribution pending/iu);
+  assert.doesNotMatch(posts[0], new RegExp(c2.slice(0, 11), 'u'));
+  await rollingHeadTypecheckPass({ ...options, attribute: false });
+  assert.equal(posts.length, 1, 'the same checked range does not alert again');
   const attributed = await attributeRollingRange(options);
   assert.deepEqual(attributed.attributions.map(entry => entry.commit), [c2]);
-  assert.equal(posts.length, 1);
+  assert.equal(posts.length, 2);
   assert.equal(await attributeRollingRange(options), null, 'an attributed range is cleared');
 });
 
@@ -850,7 +856,8 @@ test('a rolling UI range surfaces and attributes a real TS2304 while another sco
   assert.deepEqual(attributed.map(({ commit, rows }) => [commit, rows.map(row => [row.file, row.code])]),
     [[culprit, [[file, 2304]]]]);
   assert.match(logs.join('\n'), new RegExp(`attributed commit=${culprit}.*TS2304.*isDemoRuntimeInstalled`, 'u'));
-  assert.match(posts[0], new RegExp(`new type errors from ${culprit.slice(0, 11)}`, 'u'));
+  assert.match(posts[0], /apps\/ui type errors.*attribution pending/u);
+  assert.match(posts[1], new RegExp(`new type errors from ${culprit.slice(0, 11)}`, 'u'));
 });
 
 test('moving HEAD gives attribution a turn after each scope has tried a verdict', async () => {
