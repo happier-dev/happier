@@ -6,7 +6,7 @@
 // 3-environment Per-Database Access & Approval switcher (#agent-access-sim) →
 // 2 alternating Backups & Restore Drills spotlights (#backups-drills) →
 // 4-tab Deep Visibility showcase (#insights-ops) → Empty-Seat E2EE band (#e2ee) →
-// 10 everyday utilities tiles (#everything-else) → 4-row Under the Hood ledger (#under-the-hood) →
+// 12 everyday utilities tiles (#everything-else) → 4-row Under the Hood ledger (#under-the-hood) →
 // 9 FAQs (#faq) → Dusk close.
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { theme } from '../engines/runtime.ts';
@@ -126,21 +126,21 @@ const topology = {
       label: 'Workbench & agents',
       icon: 'review',
       title: 'Workbench & agent guardrails',
-      say: 'Open tables, run EXPLAIN ANALYZE, and let Claude Code, Codex, or Antigravity inspect schemas at Read level while SQL writes wait for your approval with exact SQL shown.',
+      say: 'Open tables, run EXPLAIN ANALYZE, and set deployed databases to Agent Read so Claude Code, Codex, or Antigravity inspect schemas and Stats while any write receives a typed refusal. Switch to Read and write (asks first) when you want SQL changes to wait for your approval with exact SQL shown.',
       focus: ['you', 'agent', 'priv', 'db'],
       flows: [
         { link: 'lap', dir: 1, kind: 'talk', at: 0.2, label: 'EXPLAIN ANALYZE' },
         { link: 'lpd', dir: 1, kind: 'probe', at: 1.1, label: 'Read allowed' },
-        { link: 'lyp', dir: -1, kind: 'alert', at: 2.2, label: 'SQL write asks you' },
-        { link: 'lyp', dir: 1, kind: 'ok', at: 3.3, label: 'Approved' },
+        { link: 'lpd', dir: -1, kind: 'alert', at: 2.2, label: 'Write refused at Read' },
+        { link: 'lyp', dir: 1, kind: 'ok', at: 3.3, label: 'Editor policy' },
       ],
       states: [
         { at: 0.8, actor: 'agent', set: { chip: 'Read level', tone: 'ok' } },
-        { at: 2.4, actor: 'you', set: { chip: 'Review SQL', tone: 'need' } },
+        { at: 2.4, actor: 'db', set: { chip: 'Write refused', tone: 'need' } },
         { at: 3.5, actor: 'you', set: { chip: 'Encrypted', tone: 'ok' } },
       ],
       shot: { ...WB_ACCESS, alt: 'Database access on a phone: you can browse tables and run read-only SQL; Agents set to Read, with Save.' },
-      cap: 'Agents set to Read: they browse tables and run read-only SQL; anything that writes asks you.',
+      cap: 'Agents set to Read inspect schemas, read rows and run read-only SQL; writes return a typed refusal.',
     },
     {
       id: 'nightly-backups',
@@ -322,13 +322,15 @@ function mountAccessSim(sec) {
 }
 
 /* ── Engines and sources (#engines): what the Workbench does per engine, and where databases come from ───────────────
-   Engines: packages/plugin-sdk/src/database/schemas/databaseTargets.ts (postgresql, mysql, sqlite; MariaDB URLs use the
-   MySQL engine). Plans: postgresql/mysql/sqlite operations.ts. Stats: pg_stat_statements, performance_schema digests,
-   SQLite dbstat. Activity cancel: PostgreSQL. Index advice: PostgreSQL 16+. Capture proxy: PostgreSQL. Targets:
-   databaseTargetIdentityV1.ts (worktree, own-server Environment, managed, manual). */
+   Engines: packages/plugin-sdk/src/database/schemas/databaseTargets.ts (postgresql 14–18, mysql 8.0/8.4, sqlite; MariaDB
+   is refused by the MySQL Workbench dialect in packages/databases/src/connection/mysql.ts:159, and stays a deploy/backup
+   template). Plans: postgresql/mysql/sqlite operations.ts. Stats: pg_stat_statements, performance_schema digests,
+   SQLite dbstat. Activity cancel: PostgreSQL; lock waits: PostgreSQL & MySQL (InnoDB + metadata locks). Index advice:
+   PostgreSQL 16+ with hypopg. Capture proxy: PostgreSQL. Logical backups: PostgreSQL, MySQL, MariaDB (SQLite helper not
+   yet published; volume backups cover other services). Targets: databaseTargetIdentityV1.ts. */
 const DB_SOURCES = [
   ['terminal', 'Dev databases in your worktrees', 'Found from your running dev servers and Project Setup'],
-  ['file', 'SQLite files on your machine', 'Pick a file, no server to set up'],
+  ['file', 'SQLite files in worktrees or on your machine', 'Open .sqlite, .db or .sqlite3 from Files read-only, or connect a local file'],
   ['server', 'Databases on your own servers', 'Every Environment you deploy with Happier'],
   ['cloud', 'Neon and Supabase', 'PostgreSQL, with preview branches per pull request'],
   ['rocket', 'Railway', 'PostgreSQL and MySQL'],
@@ -339,16 +341,16 @@ const Y = '<span class="dbm__y">Yes</span>';
 const N = '<span class="dbm__n">No</span>';
 const DB_MATRIX = [
   ['Browse, filter, follow foreign keys', Y, Y, Y],
-  ['SQL console with history', Y, Y, Y],
+  ['SQL console with history (desktop, web, iOS, Android)', Y, Y, Y],
   ['Query plans', 'Explain and analyze', 'Explain and analyze', 'Plan'],
   ['Staged edits, reviewed first', Y, Y, Y],
   ['Export rows as CSV or JSON', Y, Y, Y],
   ['Slow statements', Y, Y, N],
-  ['Table and index health', Y, Y, Y],
-  ['Live activity', 'See and cancel', 'See', N],
-  ['Index advice', '16 and newer', N, N],
+  ['Table and index health', 'Paged, size-ordered', Y, Y],
+  ['Live activity & locks', 'See, locks & cancel', 'See & locks', N],
+  ['Index advice', '16+ with hypopg', N, N],
   ['N+1 capture while you build', Y, N, N],
-  ['Encrypted backups', Y, Y, Y],
+  ['Encrypted backups', 'Logical + volume', 'Logical + volume', 'Volume'],
 ];
 
 const enginesHTML = `<div class="dbm ed-sheet">
@@ -357,7 +359,7 @@ const enginesHTML = `<div class="dbm ed-sheet">
     <ul class="ed-rail">${DB_SOURCES.map(([ic, t, s]) => `<li>${dotIcon(ic, 24)}<span><b>${esc(t)}</b><small>${esc(s)}</small></span></li>`).join('')}</ul>
   </div>
   <div class="dbm__tbl ed-glass">
-    <div class="dbm__tr dbm__tr--head" role="row"><span role="columnheader">What you can do</span><span role="columnheader"><canvas data-mark="postgres" data-size="18" aria-hidden="true"></canvas>PostgreSQL</span><span role="columnheader">MySQL, MariaDB</span><span role="columnheader">SQLite</span></div>
+    <div class="dbm__tr dbm__tr--head" role="row"><span role="columnheader">What you can do</span><span role="columnheader"><canvas data-mark="postgres" data-size="18" aria-hidden="true"></canvas>PostgreSQL 14–18</span><span role="columnheader">MySQL 8.0 / 8.4</span><span role="columnheader">SQLite</span></div>
     ${DB_MATRIX.map(([t, ...c]) => `<div class="dbm__tr" role="row"><span role="rowheader">${esc(t)}</span>${c.map((v) => `<span role="cell">${v}</span>`).join('')}</div>`).join('')}
   </div>
 </div>`;
@@ -379,13 +381,14 @@ function mountEngines(sec) {
 /* ── Code / Spec Panels for Under the Hood (#under-the-hood) ───────────────────────────────────────────────────────────── */
 const ACTIONS_CODE = {
   title: 'Databases from the command line',
-  copy: 'happier deployments backups run --env prod-postgres',
+  copy: 'happier deployments backups run --environment-id <id>',
   html: `<span class="c-dim"># Run, verify, or restore encrypted restic backups</span>
-<span class="c-sun">$</span> happier deployments backups run --env prod-postgres
-<span class="c-sun">$</span> happier deployments backups verify --env prod-postgres
-<span class="c-sun">$</span> happier deployments backups restore --snapshot &lt;id&gt;
+<span class="c-sun">$</span> happier deployments backups run --environment-id &lt;id&gt;
+<span class="c-sun">$</span> happier deployments backups verify --environment-id &lt;id&gt; --snapshot-id &lt;id&gt;
+<span class="c-sun">$</span> happier deployments backups restore --environment-id &lt;id&gt;
 
-<span class="c-dim"># Slow queries, index advice, and moves share the same Actions</span>
+<span class="c-dim"># Browse, SQL, Explain, Insights Stats, Activity Cancel, findings &amp; open</span>
+<span class="c-dim"># Every UI action is also a typed Action agents can call</span>
 <span class="c-dim"># No Workbench view open, no queries to your database</span>`,
 };
 
@@ -394,11 +397,11 @@ const MATRIX_CODE = {
   html: `<span class="c-sun">Deploy templates</span>   PostgreSQL 17 (+ PgBouncer), MySQL 8.4,
                    MariaDB 11.8, MongoDB 8.0, Redis 7
 <span class="c-sun">Managed targets</span>    Neon, Supabase, Railway
-<span class="c-sun">Workbench</span>          PostgreSQL, MySQL (and MariaDB), SQLite,
+<span class="c-sun">Workbench</span>          PostgreSQL 14–18, MySQL 8.0 / 8.4, SQLite,
                    plus engines from plugins
-<span class="c-sun">Logical backups</span>    PostgreSQL, MySQL, SQLite (+ any volume)
+<span class="c-sun">Logical backups</span>    PostgreSQL, MySQL, MariaDB (+ volume backups)
 <span class="c-sun">Index advice</span>       PostgreSQL 16+ with hypopg, direct connection;
-                   single-column, cost at least halved`,
+                   qualifying SELECT *, single-column, cost halved`,
 };
 
 const ROLES_CODE = {
@@ -428,7 +431,7 @@ export default {
   hero: {
     layout: 'center',
     title: 'One database client for dev, production and managed databases',
-    lede: 'Open PostgreSQL, MySQL, MariaDB and SQLite databases from your laptop, your own servers, Neon, Supabase or Railway in one Workbench. Decide which teammates, agents and Bots can change each one, find and fix slow queries, and deploy and back up the databases behind your apps.',
+    lede: 'Open PostgreSQL 14–18, MySQL 8.0/8.4 and SQLite databases from your laptop, your own servers, Neon, Supabase or Railway in one Workbench, on desktop, web, iOS and Android. Decide which Team editors, Guests and agents can read or change each one, catch and repair slow queries, and deploy and back up the databases behind your apps.',
     desk: { ...BROWSE_GRID, alt: 'Happier Database Workbench browsing PostgreSQL tables with type-aware filters, foreign-key jumps, and schema navigation.' },
     narrow: { ...BROWSE_PHONE, alt: 'Happier Database Workbench on a phone showing table rows and filters.' },
     cap: 'Browse tables, follow foreign keys, explain slow queries, and stage edits, with no SSH tunnel or open port.',
@@ -468,18 +471,18 @@ export default {
         { icon: 'cloud', href: '#deploy-connect', title: 'Managed Neon, Supabase &amp; Railway', text: 'Link Neon or Supabase (PostgreSQL with PR preview branches and pooled + direct URLs), or Railway (PostgreSQL and MySQL).' },
         { icon: 'key', href: '#deploy-connect', title: 'Connect apps with zero plaintext secrets', text: 'Inject DATABASE_URL and DIRECT_URL via Saved Secret references, agents never see raw passwords.' },
         { icon: 'branch', href: '#topology', title: 'Private server-to-server networking', text: 'Reach databases on another server over Tailscale (private IP only) or Happier Iroh forwarding.' },
-        { icon: 'database', href: '#workbench', title: 'One Database Workbench', text: 'Browse tables, follow foreign keys, filter by type, and inspect Structure for Postgres, MySQL, and SQLite. Rows travel under your Account’s encryption mode.' },
-        { icon: 'terminal', href: '#workbench', title: 'SQL Console &amp; EXPLAIN ANALYZE', text: 'Autocomplete, parameterized queries, and read-only EXPLAIN ANALYZE right beside your Session.' },
+        { icon: 'database', href: '#workbench', title: 'One Database Workbench', text: 'Browse tables, follow foreign keys, filter by type, and inspect Structure for PostgreSQL 14–18, MySQL 8.0/8.4, and SQLite. Rows travel under your Account’s encryption mode.' },
+        { icon: 'terminal', href: '#workbench', title: 'SQL Console on desktop, web, iOS &amp; Android', text: 'Autocomplete, separate typed parameters, read-only EXPLAIN / EXPLAIN ANALYZE, query Stop, and native iOS and Android Console support.' },
         { icon: 'review', href: '#workbench', title: 'Transactional staged edits', text: 'Review old → new cell and row diffs before applying in one transaction with conflict protection.' },
-        { icon: 'team', href: '#agent-access-sim', title: 'Who can change each database', text: 'Pick the people, Teams and groups who can edit rows, and set agents to None, Read, or Read and write that asks first or needs no approval.' },
-        { icon: 'pulse', href: '#insights-loop', title: 'Query Insights &amp; live activity', text: 'Slow statements, table and index health, unused indexes, and Cancel for a query that blocks others.' },
-        { icon: 'gauge', href: '#insights-loop', title: 'Index advice you can trust', text: 'On PostgreSQL 16 and newer with hypopg, test a single-column index without building it and see the cost drop first.' },
-        { icon: 'capture', href: '#insights-ops', title: 'Catch N+1 queries locally', text: 'Capture your local worktree’s Postgres queries, spot N+1 loops per route, and hand a clean brief to an agent.' },
-        { icon: 'clock', href: '#backups-drills', title: 'Encrypted restic backups', text: 'Stream PostgreSQL, MySQL and SQLite dumps plus volumes to S3-compatible storage, SFTP, or another Machine.' },
-        { icon: 'check', href: '#backups-drills', title: 'Verified restores &amp; Restore Drills', text: 'Two-phase restore with automatic safety backup and scheduled Restore Drills in isolated Environments.' },
+        { icon: 'team', href: '#agent-access-sim', title: 'Team editors, Guest Link read &amp; Agent Read', text: 'Pick the people, Teams and groups who can edit rows, share a Deployment Link read-only with Guests and receipt history, and hold deployed agents at Read with typed write refusals.' },
+        { icon: 'pulse', href: '#insights-ops', title: 'Insights: Tables, Statements, Activity &amp; locks', text: 'Paginated table and index health, slow statements, and live Activity showing PostgreSQL and MySQL lock waits with one-tap PostgreSQL Cancel.' },
+        { icon: 'gauge', href: '#insights-loop', title: 'Index advice you can trust', text: 'On direct PostgreSQL 16+ connections with hypopg, test a single-column index on qualifying SELECT queries without building it and see the estimated cost drop first.' },
+        { icon: 'capture', href: '#insights-loop', title: 'Capture, N+1 findings &amp; agent repair', text: 'Capture your worktree’s Postgres queries, spot N+1 loops per route, send them to an agent via Investigate, and verify the repair in Stats.' },
+        { icon: 'clock', href: '#backups-drills', title: 'Encrypted restic backups', text: 'Stream PostgreSQL, MySQL and MariaDB dumps plus data volumes to S3-compatible storage, SFTP, or another Machine.' },
+        { icon: 'check', href: '#backups-drills', title: 'Verified restores &amp; Restore Drills', text: 'Two-phase PostgreSQL restore with automatic safety backup, MySQL/MariaDB restore to a new private database, and scheduled Restore Drills.' },
         { icon: 'rocket', href: '#insights-ops', title: 'Data-safe Database Move', text: 'Graduate an inline Compose database into its own Environment via snapshot, integrity check, and cutover.' },
         { icon: 'lock', href: '#e2ee', title: 'Rows &amp; SQL stay off Home', text: 'Results travel straight from your machine to your device under your Account encryption mode; approval cards never store parameter values.' },
-        { icon: 'cube', href: '#under-the-hood', title: 'CLI, agent, and plugin parity', text: 'Full CLI, MCP, and agent parity plus plugin support for third-party database engines.' },
+        { icon: 'cube', href: '#under-the-hood', title: 'Full agent &amp; CLI Action parity', text: 'Every UI database action is also a typed Action agents, CLI and MCP can call under the same access rules, plus plugin engines.' },
       ],
     },
 
@@ -488,7 +491,7 @@ export default {
       id: 'engines',
       eyebrow: 'Every database you touch',
       title: 'One client for your dev, production and managed databases',
-      lede: 'PostgreSQL, MySQL, MariaDB and SQLite are built in, and plugins can add more engines. Here is where your databases come from, and what you can do with each engine.',
+      lede: 'PostgreSQL (14–18), MySQL (8.0 and 8.4) and SQLite are built in, and plugins can add more engines. Here is where your databases come from, and what you can do with each engine.',
       html: enginesHTML,
       mount: mountEngines,
     },
@@ -545,13 +548,13 @@ export default {
       id: 'workbench',
       eyebrow: 'Database Workbench',
       title: 'Browse tables, explain queries, and stage safe edits on any device',
-      lede: 'Built-in support for PostgreSQL, MySQL, and SQLite (plus third-party engine plugins), right beside your coding Session. Rows and results go straight from your machine to your device, end-to-end encrypted when your Account uses encryption.',
+      lede: 'Built-in support for PostgreSQL 14–18, MySQL 8.0/8.4, and SQLite (plus third-party engine plugins), right beside your coding Session and on iOS and Android. Rows and results go straight from your machine to your device, end-to-end encrypted when your Account uses encryption.',
       beats: [
         {
           time: 'Step 1',
           station: 'Discover',
           title: 'Your databases, already listed',
-          text: 'Dev databases from your worktrees, the Environments you deploy with Happier, and linked Neon, Supabase or Railway databases show up on their own. Open a SQLite file from a worktree’s Files list for a read-only preview, or ask an Agent to open it. Connect other databases with a saved connection string.',
+          text: 'Dev databases from your worktrees (with Where Happier looked showing which dotenv files were checked), deployed Environments, and linked Neon, Supabase or Railway databases show up on their own. Open any .sqlite, .db or .sqlite3 file straight from a worktree’s or Session’s Files list in the read-only SQLite viewer, or ask an Agent to open it. Connect other databases with a saved connection string.',
           pic: { ...FIND_DEV, crop: [880, 200, 1880, 1300], alt: 'Database Workbench listing local worktree dev databases and deployed Environments.' },
         },
         {
@@ -585,8 +588,8 @@ export default {
         {
           time: 'Step 6',
           station: 'Rail & phone',
-          title: 'Beside your session, and on your phone',
-          text: 'Open tables, SQL and Insights in your coding session’s side rail, or browse and approve from your phone, where the rail opens first and pushes the page you pick.',
+          title: 'Beside your session, and native on iOS and Android',
+          text: 'Open tables, SQL and Insights in your coding session’s side rail, or use the native iOS and Android Workbench to browse tables and Structure, run SQL and Explain in Console, stop a long query, and recover cleanly if the database restarts.',
           pic: { ...RAIL_TAB, crop: [700, 40, 2180, 1300], alt: 'Database Workbench pinned in the right rail beside an active coding Session.' },
         },
       ],
@@ -597,7 +600,7 @@ export default {
       id: 'agent-access-sim',
       eyebrow: 'Team access and approvals',
       title: 'Give each person, Team and agent the access they need, and nothing more',
-      lede: 'Production can stay read-only for agents and editable by the on-call group, staging can let agents write after you approve, and your laptop can let them run free. Switch the database and who is asking to see what each one can do.',
+      lede: 'Production can stay read-only for agents (writes return a typed refusal) and editable only by chosen Team editors, Guests with a shared Link can read with receipt history, staging can let agents write after you approve, and your laptop can let them run free. Switch the database and who is asking to see what each one can do.',
       html: simHTML,
       mount: mountAccessSim,
     },
@@ -623,33 +626,33 @@ export default {
           label: 'Test an index safely',
           icon: 'gauge',
           title: 'Test an index before you create it',
-          text: 'On PostgreSQL 16 and newer with the hypopg extension, Happier asks the planner how a slow query would run with a new single-column index, without building it. You see a suggestion when the planner would use it and the cost at least halves.',
+          text: 'On direct PostgreSQL 16+ connections with the hypopg extension, Happier asks the planner how a qualifying SELECT query would run with a single-column B-tree index, without building it. You see a suggestion when the planner would use it and estimated cost at least halves.',
           pic: { ...CONSOLE_EXPLAIN, crop: [1240, 200, 1640, 1480], alt: 'The SQL console showing a query plan with timing for each step.' },
         },
         {
           id: 'brief',
-          label: 'Send a clean brief to an agent',
+          label: 'Investigate with an agent',
           icon: 'agent',
           marks: [{ mark: 'claude', label: 'Claude Code' }, { mark: 'codex', label: 'Codex' }, { mark: 'antigravity', label: 'Antigravity' }],
-          title: 'Send a clean brief to an agent',
-          text: 'Hand Claude Code, Codex or Antigravity a brief with the numbers and the query shape, with your data removed, so it writes a migration in your repo.',
+          title: 'Investigate from the finding',
+          text: 'Click Ask for investigation to hand Claude Code, Codex or Antigravity an editable brief with the query shape, trace and numbers attached, with your data removed. The coding Session opens automatically so the agent can repair the code or draft a migration behind your approval.',
           pic: { ...AGENT_HANDOFF, crop: [1260, 40, 1620, 1400], alt: 'Handing a deterministic query performance brief with baseline stats to a coding agent.' },
         },
         {
           id: 'review',
-          label: 'Review the migration',
+          label: 'Review the repair',
           icon: 'review',
           gateDefault: true,
-          title: 'You review the migration',
-          text: 'Nothing changes your production schema on its own. The agent opens a pull request in your project’s own migration tool, and you review it like any other change.',
-          pic: { code: { title: 'Migration the agent wrote', html: `<span class="c-dim">-- migrations/0042_invoices_customer_index.sql</span>\n<span class="c-sun">CREATE INDEX CONCURRENTLY</span> invoices_customer_id_idx\n  <span class="c-sun">ON</span> invoices (customer_id);\n\n<span class="c-dim">-- Before: a full scan of invoices on every lookup</span>\n<span class="c-dim">-- Suggested because the planned cost drops by more than half</span>` } },
+          title: 'You review the repair or migration',
+          text: 'Nothing changes your production schema or code without your approval. Review the agent’s diff or migration PR in your project’s own tool before applying it.',
+          pic: { code: { title: 'Migration the agent wrote', html: `<span class="c-dim">-- migrations/0042_invoices_customer_index.sql</span>\n<span class="c-sun">CREATE INDEX CONCURRENTLY</span> invoices_customer_id_idx\n  <span class="c-sun">ON</span> invoices (customer_id);\n\n<span class="c-dim">-- Before: a full scan of invoices on every lookup</span>\n<span class="c-dim">-- Suggested because estimated planner cost drops by more than half</span>` } },
         },
         {
           id: 'verify',
-          label: 'Agent checks the result',
+          label: 'Verify in Stats',
           icon: 'check',
-          title: 'The agent checks the result',
-          text: 'After the change ships, the agent reads the same numbers again and compares them with where you started.',
+          title: 'The agent verifies the fix in Stats',
+          text: 'After the approved repair runs, the agent reads Insights Stats and captured queries again through the same database Actions to confirm the query count and timing dropped.',
           pic: { ...WB_INSIGHTS, alt: 'Insights Statements for billing_dev, with calls, mean time, rows per call and total time for each statement.' },
         },
         {
@@ -672,9 +675,9 @@ export default {
           id: 'restic-backups',
           eyebrow: 'Encrypted restic backups',
           title: 'Backups you can store anywhere and verify automatically',
-          text: 'Encrypted restic streams logical dumps for PostgreSQL, MySQL and SQLite, plus stop-during-copy volume backups, to S3-compatible storage (Cloudflare R2, Backblaze B2, Wasabi, Hetzner Object Storage, MinIO), SFTP, another of your Happier Machines, or local disk, with manifest read-back verification and explicit retention pruning.',
+          text: 'Encrypted restic streams logical dumps for PostgreSQL, MySQL and MariaDB, plus stop-during-copy volume backups, to S3-compatible storage (Cloudflare R2, Backblaze B2, Wasabi, Hetzner Object Storage, MinIO), SFTP, another of your Happier Machines, or local disk, with manifest read-back verification and explicit retention pruning.',
           points: [
-            '<strong>Clear engine coverage.</strong> Logical backups and verified restores for PostgreSQL, MySQL and SQLite, plus volume backups for anything else, such as MongoDB or Redis data.',
+            '<strong>Clear engine coverage.</strong> Logical backups for PostgreSQL (with two-phase restore) and MySQL or MariaDB (restored into a new private database), plus volume backups for anything else, such as SQLite, MongoDB or Redis data.',
             '<strong>Another Machine as backup target.</strong> Ship encrypted snapshots straight to a second server you already own, with no extra cloud bill.',
             '<strong>Missed-backup alerts.</strong> Detect failed or missed schedules immediately and route alerts to Inbox, Slack, Discord, Telegram, or ntfy.',
           ],
@@ -711,30 +714,30 @@ export default {
       items: [
         {
           id: 'activity',
-          label: 'Live activity',
+          label: 'Live activity & locks',
           icon: 'pulse',
-          title: 'See what is running, and stop what blocks',
-          text: 'Watch running queries and lock waits on PostgreSQL and MySQL, and cancel a query that blocks others on PostgreSQL. Activity refreshes only while you have it open.',
+          title: 'See what is running, inspect lock waits, and stop what blocks',
+          text: 'Watch running queries and lock waits on PostgreSQL (including blocking PIDs and one-tap Cancel, even while another read is blocked) and MySQL (InnoDB row locks and table metadata locks behind DDL). Activity refreshes only while open, at your chosen interval or manually, and pauses offline.',
           pic: { ...INSIGHTS_ACTIVITY, crop: [1240, 60, 1640, 1300], alt: 'Database Workbench Insights showing table health, unused indexes, and live blocking PIDs with one-tap Cancel.' },
-          cap: 'Live activity and index health with one-tap query Cancel.',
+          cap: 'Live activity, lock chains, and one-tap PostgreSQL query Cancel.',
         },
         {
           id: 'local-n1',
           label: 'Local N+1 & trace capture',
           icon: 'capture',
           title: 'Local N+1 &amp; trace capture',
-          text: 'Turn on capture for a worktree and every dev request comes with the PostgreSQL queries it ran. Repeated queries are flagged as suspected N+1, duplicate work or a repeated query, with the code that called them. <a href="/features/telemetry">More in Telemetry</a>.',
+          text: 'Turn on capture for a worktree and every dev request comes with the PostgreSQL queries it ran. Repeated queries are flagged as suspected N+1, duplicate work or a repeated query, with the code that called them, ready to hand to an agent via Investigate and verify in Stats. <a href="/features/telemetry">More in Telemetry</a>.',
           pic: { ...CAPTURE_N1, crop: [1260, 40, 1620, 1400], alt: 'Local worktree Postgres wire-proxy capture surfacing N+1 query loops per HTTP route.' },
           cap: 'Twenty-four queries where one would do, and where they come from.',
         },
         {
           id: 'tables-indexes',
-          label: 'Table and index health',
+          label: 'Tables paging & Statements',
           icon: 'database',
-          title: 'Find bloated tables and indexes nobody uses',
-          text: 'See each table’s size, dead rows and when it was last vacuumed, and each index with its size and how often it is scanned. Few scans is evidence to look at, not a reason to drop, and Happier says so.',
+          title: 'Page large schemas, find bloated tables, and inspect Statements',
+          text: 'Tables pages across thousands of tables (size-ordered across pages on PostgreSQL) with row estimates, dead rows, vacuum recency, scan ratios and index scan counts, beside Statements from pg_stat_statements or MySQL performance_schema. Few scans is evidence to look at, not a reason to drop, and Happier says so.',
           pic: { ...TELEMETRY_HEALTH, crop: [1300, 280, 1520, 1560], alt: 'Insights, Tables and indexes: webhook_events with 31% dead rows, and an index with zero scans since statistics were reset.' },
-          cap: 'Dead rows, vacuum history and index scans in one view.',
+          cap: 'Paginated table health, dead rows, vacuum history and index scans.',
         },
         {
           id: 'size-move',
@@ -783,16 +786,17 @@ export default {
       title: 'Everyday utilities for developers and operators',
       items: [
         { icon: 'file', title: 'CSV &amp; JSON row export', text: 'Export filtered table views or SQL query results cleanly to CSV or JSON.' },
-        { icon: 'folder', title: 'Local SQLite file picker', text: 'Open any local SQLite database file directly in Workbench with zero server setup.' },
+        { icon: 'folder', title: 'SQLite workspace file viewer', text: 'Open .sqlite, .db or .sqlite3 files straight from a worktree’s Files list read-only in Workbench, or connect a local SQLite file directly.' },
         { icon: 'branch', href: '/features/deployments', title: 'PR preview databases', text: 'Spin up a fresh volume or Neon/Supabase branch per PR and tear it down on close.' },
         { icon: 'plan', href: '/features/deployments', title: 'Move Compose to Git', text: 'Graduate a Store-installed database definition into version-controlled Git via PR.' },
         { icon: 'clock', title: 'Pre-migration safety backups', text: 'Take an explicit safety snapshot before risky migrations so you always have a clean restore point.' },
         { icon: 'workflow', href: '/features/workflows', title: 'Finding dismissal &amp; tracking', text: 'Dismiss noisy query findings or wire them straight into automated Workflows.' },
         { icon: 'pulse', href: '/features/telemetry', title: '“Add telemetry to this app” brief', text: 'Hand an editable Session brief to an agent to wire OpenTelemetry into your app.' },
-        { icon: 'search', title: 'Set up read-only access', text: 'A guided step creates a read-only database login for PostgreSQL or MySQL, so reading never needs write rights.' },
+        { icon: 'search', title: 'Read-only login setup &amp; recovery', text: 'Creates a reviewed read-only login for PostgreSQL or MySQL. If binding fails after role creation, Workbench keeps the role and Saved Secret so you can attach it with Use existing read-only login.' },
+        { icon: 'team', title: 'Guest Link read with receipt history', text: 'Share a Deployment Link at View with a Team Guest group (alongside Project and Machine view access) so Guests can read that database and its receipt history while writes stay refused.' },
         { icon: 'clock', title: 'Console history on your device', text: 'Your SQL history stays on the device you typed it on, and you can clear it any time.' },
         { icon: 'lock', title: 'Plain Railway connection notice', text: 'Workbench tells you up front that Railway’s TCP proxy encrypts the connection without verifying the server.' },
-        { icon: 'key', title: 'Limited database roles', text: 'Happier creates a read-and-write database role with no admin rights, and shows you the exact SQL first.' },
+        { icon: 'key', title: 'Environment write login setup', text: 'An Environment manager sets up a least-privilege write login (exact SQL reviewed first) or binds a managed writer Saved Secret; non-editors get a typed refusal.' },
       ],
     },
 
@@ -803,17 +807,17 @@ export default {
       title: 'What works with which database, and how to extend it',
       rows: [
         {
-          title: 'Every database task is an Action',
-          claim: 'The same controls in the app, the command line and your agents',
-          body: 'Browse, explain, read stats, back up, verify and restore with the same Actions, whether you click, type a command or ask an agent.',
+          title: 'Every UI database action is an Action',
+          claim: 'The same typed Actions in the app, the command line, MCP and your agents',
+          body: 'Discovery, browsing, Structure, SQL, Explain, staged edits, Insights Stats, Activity Cancel, findings, read-only login setup, backups and opening a SQLite file all run through the same typed Actions under the same access rules (only saving an export directly to a device file stays person-only; agents use the row-export Action).',
           specs: [
-            ['Read stats', 'From the app, the command line or an agent'],
+            ['Agent parity', 'Every UI database operation is callable by agents under your access level'],
             ['Backups', '<code>happier deployments backups run | verify | restore</code>'],
             ['Move', 'Move a database to another server with an integrity check'],
             ['Idle', 'No Workbench view open, no queries to your database'],
           ],
           code: ACTIONS_CODE,
-          cap: 'Run backups from the command line.',
+          cap: 'Run backups and database Actions from the app, CLI or an agent.',
         },
         {
           title: 'Engine & backup support matrix',
@@ -821,9 +825,9 @@ export default {
           body: 'Which databases you can deploy, browse, back up and test indexes on in this release.',
           specs: [
             ['Deploy templates', 'PostgreSQL 17 (+ PgBouncer), MySQL 8.4, MariaDB 11.8, MongoDB 8.0, Redis 7'],
-            ['Workbench', 'PostgreSQL, MySQL and MariaDB, SQLite, plus engines from plugins'],
-            ['Backups', 'PostgreSQL, MySQL and SQLite, plus any data volume'],
-            ['Index testing', 'PostgreSQL 16 and newer'],
+            ['Workbench', 'PostgreSQL 14–18, MySQL 8.0 / 8.4, SQLite, plus engines from plugins'],
+            ['Backups', 'Logical dumps for PostgreSQL, MySQL and MariaDB, plus any data volume'],
+            ['Index testing', 'Direct PostgreSQL 16+ with hypopg (qualifying SELECT *)'],
           ],
           code: MATRIX_CODE,
           cap: 'What each database supports today.',
@@ -865,7 +869,7 @@ export default {
       items: [
         [
           'Which databases can I open, deploy and back up?',
-          'The Workbench opens PostgreSQL, MySQL (MariaDB connects through it) and SQLite, and plugins can add more engines. It lists dev databases in your worktrees, every database you deploy with Happier, and linked Neon and Supabase (PostgreSQL) and Railway (PostgreSQL and MySQL) databases; a SQLite file or any other database opens when you pick the file or save its connection string. Deploy templates cover PostgreSQL 17 (with optional PgBouncer), MySQL 8.4, MariaDB 11.8, MongoDB 8.0 and Redis 7; MongoDB and Redis are deploy and backup only, not Workbench engines. Logical backups and verified restores cover PostgreSQL, MySQL and SQLite, with volume backups for the rest.',
+          'The Workbench opens PostgreSQL (14–18), MySQL (8.0 and 8.4) and SQLite, and plugins can add more engines. It lists dev databases in your worktrees, every database you deploy with Happier, and linked Neon and Supabase (PostgreSQL) and Railway (PostgreSQL and MySQL) databases; a .sqlite, .db or .sqlite3 file opens read-only straight from a worktree’s Files list, or connect any database with a saved connection string. Deploy templates cover PostgreSQL 17 (with optional PgBouncer), MySQL 8.4, MariaDB 11.8, MongoDB 8.0 and Redis 7; MariaDB, MongoDB and Redis are deploy and backup templates, not Workbench engines. Logical backups cover PostgreSQL (with two-phase restore) and MySQL or MariaDB (restored into a new private database), with volume backups for SQLite, MongoDB, Redis and any other data volume.',
         ],
         [
           'How does internal networking between servers work without exposing database ports?',
@@ -876,12 +880,12 @@ export default {
           'Only if you allow it, and never more than the person they work for. Each database has an agent setting: None, Read, Read and write (asks first) or Read and write (no approval). Keep production at Read so agents can inspect schemas and query plans while every change is refused, even for an agent working for someone who can edit.',
         ],
         [
-          'Can I give a teammate access to production without giving it to everyone?',
-          'Yes. “Who can edit database rows” is Off, Project managers, Everyone in the project, or Chosen people, and Chosen people can be individual accounts, whole Teams or Team groups such as an on-call rotation. Everyone else who can open the Environment reads only, and a removed person loses access on their next request.',
+          'Can I give a teammate or Guest access to production without giving it to everyone?',
+          'Yes. “Who can edit database rows” is Off, Project managers, Everyone in the project, or Chosen people (individual accounts, Teams or Team groups such as an on-call rotation). Non-editors receive read-only access and a typed refusal on write attempts. Team members see deployment receipt history on the Team’s Links, and an Environment manager can share a Deployment Link at View with a Guest group (alongside Project and Machine view access) so Guests can read that database and its receipt history while sibling Environments stay isolated and writes stay refused.',
         ],
         [
           'How does index advice work without risking production?',
-          'On direct PostgreSQL 16+ connections with the hypopg extension installed, Happier creates hypothetical indexes in memory and asks the planner for a plan, without touching disk. When the planner would use a single-column index and its cost at least halves, Happier shows the before and after numbers and can brief your agent to write a migration you review.',
+          'On direct PostgreSQL 16+ connections with the hypopg extension installed, Happier tests hypothetical single-column B-tree indexes in memory for qualifying SELECT * statements with an integer filter or sort column, without touching disk. When the planner would use an index and its estimated cost at least halves, Happier shows the before and after planner costs and can brief your agent to write a migration you review.',
         ],
         [
           'Do my database rows or SQL queries ever touch Happier’s servers?',

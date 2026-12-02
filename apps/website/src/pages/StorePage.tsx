@@ -21,7 +21,7 @@ const SSR_STORE_OVERVIEW = [
     },
     {
         group: 'Databases, secrets & observability',
-        desc: 'Inspect Postgres, SQLite, and Redis, inject secrets from 1Password or the E2EE Happier vault without exposing plaintext, and triage OpenTelemetry traces.',
+        desc: 'Inspect PostgreSQL, MySQL and SQLite, inject secrets from 1Password or the E2EE Happier vault without exposing plaintext, and triage OpenTelemetry traces and exceptions.',
     },
 ];
 

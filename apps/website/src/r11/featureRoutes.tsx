@@ -313,10 +313,10 @@ const NEW_FEATURES: FeatureMeta[] = [
         slug: 'databases',
         title: 'Databases — a database client for dev & production | Happier',
         description:
-            'One database client for PostgreSQL, MySQL, MariaDB and SQLite on your laptop, servers, Neon, Supabase and Railway, with access rules and query insights.',
+            'Database Workbench for PostgreSQL 14–18, MySQL 8.0/8.4 and SQLite on laptops, servers, Neon, Supabase and Railway, with Team access and query insights.',
         ogTitle: 'One database client for dev, production and managed databases',
         ogDescription:
-            'Decide which teammates, agents and Bots can change each database, find slow queries, and deploy and back up the databases behind your apps.',
+            'Decide which Team editors, Guests and agents can read or change each database, catch slow queries and N+1 loops, and deploy and back up the databases behind your apps.',
         data: databasesData,
     },
     {
@@ -333,10 +333,10 @@ const NEW_FEATURES: FeatureMeta[] = [
         slug: 'telemetry',
         title: 'Telemetry — OpenTelemetry traces, logs & queries | Happier',
         description:
-            'Send OpenTelemetry from dev and production apps to a machine you own, see endpoints, traces, logs, queries and model calls, and let agents add the wiring.',
+            'Send OpenTelemetry from dev and production apps to your own collector, inspect traces, logs, queries and Triage exceptions, and run Canary checks.',
         ogTitle: 'See what your app does, in development and in production',
         ogDescription:
-            'OpenTelemetry kept on your own machine, request capture while you build, deploy comparisons, and agents that add the telemetry for you.',
+            'OpenTelemetry kept on your own machine, request capture while you build, Triage exceptions with Regressed tracking, Canary checks and scheduled deploy comparisons.',
         data: telemetryData,
     },
     {

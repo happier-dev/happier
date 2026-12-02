@@ -377,7 +377,7 @@ const paths = {
       label: 'Same server',
       icon: 'server',
       title: 'Production on the same server',
-      say: 'Turn on the Telemetry role on a Machine that stays on. Apps on that server reach it over a private network that never leaves the box, and Happier sets the variables at the next deploy.',
+      say: 'Turn on the Telemetry role on a Linux Docker Machine that stays on. Apps on that server reach the collector over a private Docker network and relay that never leaves the box, and Happier writes the OTLP variables and per-Environment token at the next deploy.',
       focus: ['prod', 'collector'],
       flows: [
         {
@@ -399,7 +399,7 @@ const paths = {
       label: 'Other hosts',
       icon: 'cloud',
       title: 'Another server, Vercel or Cloudflare Workers',
-      say: 'Give the collector a public HTTPS domain; each app sends with its own token, checked before a single byte is read. Routes from other hosts are still being integrated in the 0.3 alpha, so a saved setup doesn’t prove the route works: the tab says Waiting for first data until a sample arrives, then Receiving.',
+      say: 'Give the collector a private or public HTTPS domain; each app sends with its own token, checked before a single byte is read. Cross-Machine private routes and hosted routes from Vercel or Cloudflare Workers are still being validated in the 0.3 alpha, so a saved setup doesn’t prove the route works: the tab says Waiting for first data until a sample arrives, then Receiving.',
       focus: ['edge', 'collector'],
       flows: [
         { link: 'lec', dir: 1, kind: 'job', at: 0.3, label: 'HTTPS' },
@@ -484,10 +484,10 @@ SQL is kept with its values masked`,
 
 const PLATFORMS_CODE = {
   title: 'Where your apps can send from',
-  html: `<span class="c-sun">Same server</span>      private network to the collector
-<span class="c-sun">Another server</span>   the collector’s public HTTPS domain
-<span class="c-sun">Vercel</span>           the collector’s public HTTPS domain
-<span class="c-sun">Cloudflare</span>       HTTPS domain + Workers destinations
+  html: `<span class="c-sun">Same server</span>      private Docker network to the collector (Linux)
+<span class="c-sun">Another server</span>   collector private or HTTPS domain <span class="c-dim">(validating in alpha)</span>
+<span class="c-sun">Vercel</span>           collector public HTTPS domain <span class="c-dim">(validating in alpha)</span>
+<span class="c-sun">Cloudflare</span>       HTTPS domain + Workers destinations <span class="c-dim">(validating)</span>
 <span class="c-sun">Your laptop</span>      request capture for a worktree`,
 };
 
@@ -600,38 +600,44 @@ export default {
         {
           icon: 'rocket',
           href: '#regressions',
-          title: 'Compare each deploy with the one before',
-          text: 'A workflow you can read and change checks p95 and error rate after a deploy and investigates a slowdown.',
+          title: 'Scheduled regression comparison',
+          text: 'Arm an editable Workflow that triggers after each deploy, schedules a check after your observation window, compares p95, error rate or model spend, and starts a diagnosis Session.',
         },
         {
           icon: 'issue',
           href: '#diagnose',
-          title: 'Exceptions become issues',
-          text: 'Server errors land in PRs & Issues with their stack; browser errors go through your app’s own route.',
+          title: 'Exceptions, Triage &amp; Regressed',
+          text: 'Server and browser exceptions land in PRs &amp; Issues; Resolve, Reopen or Ignore in Triage, and a recurrence in a later release reopens marked Regressed.',
+        },
+        {
+          icon: 'target',
+          href: '#everything-else',
+          title: 'Canary (Key flow) checks',
+          text: 'Watch one route’s error rate, latency or model spend from Telemetry, with failure streak, honest traffic gaps and manual Check now in Monitoring.',
         },
         {
           icon: 'server',
           href: '#paths',
-          title: 'A collector on your machine',
-          text: 'Turn on the Telemetry role on a Machine that stays on, or deploy a collector next to your relay.',
+          title: 'Collector routing &amp; lifecycle',
+          text: 'Turn on the Telemetry role on a Linux Docker Machine (or deploy a collector next to your relay), rotate tokens, move collectors with confirmation, and set trace sampling.',
         },
         {
           icon: 'cloud',
           href: '#paths',
-          title: 'Own servers, Vercel and Cloudflare',
-          text: 'Private network on the same server, a public HTTPS domain for apps that run elsewhere.',
+          title: 'Own servers, Vercel &amp; Cloudflare',
+          text: 'Private Docker network on the same Linux server today; cross-Machine and hosted HTTPS routes for Vercel and Cloudflare are still being validated in the 0.3 alpha.',
         },
         {
           icon: 'lock',
           href: '#privacy',
           title: 'Masked, and kept on your machine',
-          text: 'Secrets are masked before storage; requests, stacks and logs never sit on Happier’s servers.',
+          text: 'Secrets are masked before storage, tokens are checked before reading the body, and requests, stacks and logs never sit on Happier’s servers.',
         },
         {
           icon: 'apps',
           href: '#diagnose',
-          title: 'Widgets for your Home and boards',
-          text: 'App vitals, a metric or your slowest routes, pinned where you look every day.',
+          title: 'Widgets &amp; full Action parity',
+          text: 'Pin App vitals, Metric or Slowest routes on Home and boards; every Telemetry read, check, comparison and Triage transition is an Action agents and the CLI can call.',
         },
       ],
     },
@@ -692,7 +698,7 @@ export default {
           text: 'Turn on capture for a worktree and Happier records each request your dev servers handle: the route, the time, the database queries it ran and the logs. Repeated queries are flagged as suspected N+1, duplicate work or a repeated query, with the code that called them.',
           points: [
             '<strong>Stays on your machine.</strong> Nothing leaves your laptop; capture is part of the worktree’s Dev servers page.',
-            '<strong>Ask an agent, then check.</strong> Send the finding with its numbers; the agent re-runs the request and reads the same view to verify.',
+            '<strong>Investigate → repair → Stats.</strong> Click Investigate to open a coding Session automatically with the finding and trace attached; after the approved repair, the agent checks captured queries and Database Workbench Stats to verify.',
             '<strong>Automate it.</strong> A “Database finding observed” trigger can start a workflow every time a new loop appears.',
           ],
           pic: {
@@ -706,10 +712,10 @@ export default {
         {
           id: 'regressions',
           eyebrow: 'After every deploy',
-          title: 'Know within the hour if a deploy made your app slower',
-          text: 'Turn on “Compare each deploy with the one before” and Happier sets up a workflow you can read and change. Thirty minutes after a deploy it compares the version live now with the one before it, on p95 request time and error rate, and starts an investigation when it got slower.',
+          title: 'Scheduled regression comparison after every deploy',
+          text: 'Turn on “Compare each deploy with the one before” to open an editable Workflow wired to successful deployments. After each deploy, it schedules a visible one-shot check after your observation window (such as 30 minutes), compares retained p95 request time, error rate or model spend against the previous release, and starts your configured diagnosis Session if it regressed.',
           points: [
-            '<strong>You decide what “slower” means.</strong> Choose the change in p95 or error rate that matters for your app.',
+            '<strong>You decide what “slower” means.</strong> Choose the service, measure, observation window and threshold that matter for your app.',
             '<strong>Honest when traffic is thin.</strong> If either window has no requests, the result says “Not enough traffic” and nothing runs after it.',
             '<strong>Add model cost.</strong> Compare what your app’s AI calls cost too, route by route.',
           ],
@@ -734,10 +740,10 @@ export default {
       items: [
         {
           id: 'exceptions',
-          label: 'Exceptions in PRs & Issues',
+          label: 'Exceptions, Triage & Regressed',
           icon: 'issue',
-          title: 'Server and browser errors become issues',
-          text: 'Exceptions from your server arrive as issues in PRs & Issues with their stack and occurrences. Browser errors go through a small route in your own app, so visitors never see your token, and agents read minified stacks against your source maps.',
+          title: 'Exceptions land in Triage, and recurrences reopen as Regressed',
+          text: 'Server exceptions arrive grouped in PRs & Issues (Triage) with their stack, occurrences, requests affected and release version. Browser errors post through a route in your own app so visitors never see your token. Resolve, Reopen or Ignore directly from Triage; if a resolved exception comes back in a later release, the same issue reopens marked Regressed. Native exceptions can also trigger Workflows, such as creating a linked GitHub issue after your approval.',
           pic: {
             code: {
               title: 'TypeError in POST /checkout',
@@ -860,8 +866,8 @@ export default {
         {
           icon: 'pulse',
           href: '/features/monitoring',
-          title: 'Key flow checks',
-          text: 'Alert on one route’s p95, error rate or model spend from the Monitoring board.',
+          title: 'Canary (Key flow) checks',
+          text: 'Create a check straight from an endpoint or trace on its error rate, p95/p50 latency or model spend; track failure streaks, honest traffic gaps and Check now in Monitoring.',
         },
         {
           icon: 'database',
@@ -909,6 +915,12 @@ export default {
           title: 'Trace sampling',
           text: 'Keep a percentage of traces per Environment when traffic is high.',
         },
+        {
+          icon: 'cube',
+          href: '/features/actions',
+          title: 'Agent &amp; CLI Action parity',
+          text: 'Every Telemetry view, check, regression comparison and exception Resolve/Reopen/Ignore runs on typed Actions agents and the CLI can call, with worktree SQL gated by Database access.',
+        },
       ],
     },
 
@@ -933,12 +945,12 @@ export default {
         },
         {
           title: 'Where apps send from',
-          claim: 'Same server, other servers, Vercel and Cloudflare',
-          body: 'Apps on the collector’s server use a private network. Apps elsewhere use the collector’s public HTTPS domain. Vercel and Cloudflare support is in place and still being validated on real accounts.',
+          claim: 'Same-server private network live; cross-Machine &amp; hosted routes validating in alpha',
+          body: 'Apps on the collector’s own Linux Docker host use a private Docker network and relay today, with Save, Rotate, Move (confirmed), Trace sampling and Off. Cross-Machine private routes and public HTTPS domains for Vercel and Cloudflare Workers are implemented and still being validated on real accounts.',
           specs: [
-            ['Same server', 'Private network, never leaves the box'],
-            ['Elsewhere', 'Public HTTPS domain on the collector'],
-            ['Cloudflare', 'Two destination names in your Worker config'],
+            ['Same server', 'Private Docker network and relay on Linux (live)'],
+            ['Elsewhere', 'Private or public HTTPS domain on the collector (validating in alpha)'],
+            ['Cloudflare', 'HTTPS domain + two destination names in Worker config (validating)'],
             ['Laptop', 'Request capture for a worktree'],
           ],
           code: PLATFORMS_CODE,

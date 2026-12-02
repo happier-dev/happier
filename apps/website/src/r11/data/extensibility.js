@@ -968,7 +968,7 @@ export default {
           points: [
             'Connection details and provider keys never appear in what the plugin returns',
             'Browse, run SQL and stage edits where the engine and connection allow them',
-            'Sits next to the built-in PostgreSQL, MySQL and SQLite connections',
+            'Sits next to the built-in PostgreSQL 14–18, MySQL 8.0/8.4 and SQLite connections',
           ],
           code: {
             title: 'deploymentTargets · a managed database',
@@ -1000,7 +1000,7 @@ DatabaseDescriptorV1Schema.parse({
         ],
         [
           'Is this the same SDK the built-in plugins use?',
-          'Yes. Built-in agents, model providers, channels, the Database Workbench and cloud provisioners are all written with <code>definePlugin(...)</code> on <code>@happier-dev/plugin-sdk</code>. Installed plugins get the same host capabilities.',
+          'Yes. Built-in agents, model providers, channels, Database Workbench, Telemetry and cloud provisioners are all written with <code>definePlugin(...)</code> on <code>@happier-dev/plugin-sdk</code>. Installed plugins get the same host capabilities.',
         ],
         [
           'Which UI technology do I write?',

@@ -618,7 +618,7 @@ export default {
           icon: 'database',
           label: 'Databases and backups',
           title: 'Databases with backups you can restore',
-          text: 'Deploy Postgres/MySQL/Redis on your server, link Neon or Supabase (pooled + direct URLs), or link Railway (PostgreSQL and MySQL). Schedule encrypted, verified PostgreSQL restic backups to R2, B2, Wasabi, Hetzner Object Storage, MinIO, SFTP, or another Machine, and restore with an automatic safety backup. (MySQL backup is not yet supported.)',
+          text: 'Deploy PostgreSQL, MySQL, MariaDB, MongoDB or Redis on your server, link Neon or Supabase (pooled + direct URLs), or link Railway (PostgreSQL and MySQL). Schedule encrypted, verified restic backups to R2, B2, Wasabi, Hetzner Object Storage, MinIO, SFTP, or another Machine: logical backups with two-phase restore for PostgreSQL, logical backups restored into a new private database for MySQL and MariaDB, and volume backups for other data.',
           pic: {
             ...DATA_BACKUPS,
             crop: [1330, 250, 1410, 1630],
@@ -630,7 +630,7 @@ export default {
           icon: 'pulse',
           label: 'Telemetry',
           title: 'See how Production behaves after a deploy',
-          text: 'Opt-in OpenTelemetry collector on Linux Docker captures traces, masked logs, HTTP/heap/GC metrics, backend and browser exceptions (routed into PRs &amp; Issues), Key Flow checks, and App LLM spend, with one-click Automate into a regression Workflow. Uptime checks, alerts and incident routing live in <a href="/features/monitoring#otlp-collector">Monitoring</a>.',
+          text: 'Opt-in OpenTelemetry collector on Linux Docker captures traces, masked logs, HTTP/heap/GC metrics, backend and browser exceptions (routed into PRs &amp; Issues with Regressed tracking), Canary Key Flow checks, and App LLM spend, with one-click Automate into a scheduled regression Workflow. See <a href="/features/telemetry">Telemetry</a> and <a href="/features/monitoring#otlp-collector">Monitoring</a>.',
           pic: {
             ...TELEMETRY_PANEL,
             crop: [930, 100, 1790, 1470],
@@ -773,7 +773,7 @@ export default {
         ],
         [
           'Which databases support automated backups and restore today?',
-          'Encrypted restic backup, verification, and restore (with an automatic safety backup) are verified live for PostgreSQL to S3-compatible storage (Cloudflare R2, Backblaze B2, Wasabi, Hetzner Object Storage, MinIO), SFTP, another Machine, or local disk. MySQL backup/restore is not supported yet.',
+          'Encrypted restic logical backup, verification, and two-phase restore (with an automatic safety backup) support PostgreSQL to S3-compatible storage (Cloudflare R2, Backblaze B2, Wasabi, Hetzner Object Storage, MinIO), SFTP, another Machine, or local disk. MySQL and MariaDB support logical backup and verified restore into a new private database, and volume backups cover other services.',
         ],
         [
           'Can I expose an app on a home server or private VPS without opening firewall ports?',

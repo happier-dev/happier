@@ -313,7 +313,7 @@ export default {
           label: 'Native backend & browser exceptions',
           icon: 'issue',
           title: 'Native backend & browser exceptions',
-          text: 'Server exceptions become issues in PRs & Issues with their stack and occurrences. Browser errors go through a small route in your own app, so visitors never see your token; full stacks stay on your collector, agents read minified stacks against your source, and investigations started from browser errors ask before acting.',
+          text: 'Server exceptions become issues in PRs & Issues (Triage) with their stack, occurrences and release version. Resolve, Reopen or Ignore from Triage; a recurrence in a later release reopens the same issue marked Regressed. Browser errors go through a small route in your own app so visitors never see your token; full stacks stay on your collector, agents read minified stacks against your source, and investigations started from browser errors ask before acting.',
           pic: { code: { title: 'TypeError in POST /checkout', html: `<span class="c-sun">TypeError</span>: Cannot read properties of undefined (reading 'total')
   at applyCoupon (src/checkout/coupons.ts:88:21)
   at handler (src/routes/checkout.ts:41:9)
