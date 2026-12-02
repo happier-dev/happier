@@ -71,6 +71,11 @@ on:
           - build_and_publish
   workflow_call:
     inputs:
+      source_ci_result:
+        description: Exact-source canonical CI result admitted by the release owner
+        required: false
+        default: ""
+        type: string
       environment:
         description: "Target — Environment (deploy branch)"
         required: true
@@ -168,6 +173,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  HAPPIER_RELEASE_SOURCE_CI_RESULT: ${{ inputs.source_ci_result }}
   EXPO_UNSTABLE_WEB_MODAL: "1"
 
 jobs:

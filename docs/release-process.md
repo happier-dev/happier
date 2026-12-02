@@ -340,6 +340,44 @@ Neither local nor hosted timing/heap reports introduce an approval requirement.
 
 ### Public release contract and approval boundary
 
+The `hotfix` profile uses this same planner and hosted release workflow for a
+stable release. Prepare it through `hmaint` with `--release-profile hotfix`
+and `--hotfix-base-ref <last-stable-component-tag>`. The target analyzer checks
+that immutable tag against the canonical latest stable baseline, derives the
+union of affected products and validation seams, and admits additional explicit
+products or UI artifact modes without removing required scope. Desktop-only
+changes select desktop artifacts without web or OTA publication. On 0.3, the
+existing component owner also selects public SDKs, plugins, and Runner artifacts;
+this stable profile does not select the standalone alpha channel. Supply
+`--source-sha <prepared-candidate-sha>` for the source built from stable plus the
+chosen fixes. The existing promotion owner publishes that exact candidate;
+unreleased development changes are not selected implicitly. The candidate must
+contain the canonical CI trigger and production evidence producer. A prepared
+`hotfix/**` push can supply that exact-SHA evidence. The hotfix leaves `dev`/`v0.3`
+untouched; integrate fixes or version notes there separately when needed, without
+repeating fixes already present. Prepared intent is replayed unchanged; if hosted
+analysis requires more artifacts, `HOTFIX_SCOPE_CHANGED` requires preparation
+again.
+
+Hotfix source admission requires successful canonical CI for the exact source
+SHA and applicable source policy; it refuses missing evidence instead of
+rerunning source suites. Artifact signature/hash checks and selected distributed
+binary smoke checks still run. Native store and APK work starts after source
+admission and candidate preparation alongside web/OTA publication, and final
+release status waits for each requested artifact.
+
+Mobile selection uses each platform's latest successful production native-build
+source, verified through the existing source-bound release-status and job owner.
+The fingerprint owner installs independent source snapshots and compares actual
+production fingerprints and fixed runtimes. Equal native inputs and runtime select
+OTA; changed native inputs require a runtime bump and a store build, and a runtime
+bump also requires a store build. Missing retained evidence or required historical
+source tooling refuses with `HOTFIX_NATIVE_BASELINE_UNAVAILABLE`; restore the
+readable source-bound build evidence or tooling before preparing again. A
+`ui-mobile-v*` APK tag does not prove a store build. Per-diff native runtime CI
+remains required and does not substitute for the last completed build baseline.
+
+
 Read the versioned, machine-readable release contract before preparing a
 release:
 
@@ -418,7 +456,7 @@ an already validated preview change from repeatedly selecting heavy evidence
 on every later preview merely because it has not reached stable yet.
 
 Its `schemaVersion: 1` response describes the canonical versioned targets and
-validation suites, plus three profiles. Before materialization, run the
+validation suites, plus the public release profiles. Before materialization, run the
 script-owned diff classifier against the exact proposed source range:
 
 ```bash

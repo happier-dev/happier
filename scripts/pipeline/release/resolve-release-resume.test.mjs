@@ -211,6 +211,9 @@ test('combined resume selects one channel artifact and exact matching UI job nam
     expected: { ...input.expected, statusArtifactName: 'happier-release-status-preview' },
     jobs: [job(`Release preview channel / ${suffix}`), job(`Release production channel / ${suffix}`)] };
   assert.equal(resolveReleaseResume(scoped).uiCompleted.nativeIos, true);
+  const parallel = job('Release preview channel / Publish native store builds / Build (ios)');
+  assert.equal(resolveReleaseResume({...scoped, jobs: [parallel]}).uiCompleted.nativeIos, true);
+  assert.equal(resolveReleaseResume({...scoped, jobs: [job('Release single channel / Publish native store builds / Build (ios)')]}).uiCompleted.nativeIos, false);
   const apk = { ...job('Release preview channel / deploy_ui / Mobile APK release (local runner) / Sign and publish Android APK'),
     id: 78, steps: [{ name: 'Sign and publish APK with trusted control', status: 'completed', conclusion: 'success' }] };
   assert.equal(resolveReleaseResume({ ...scoped, jobs: [...scoped.jobs, apk] }).uiCompleted.apk, true);

@@ -565,7 +565,7 @@ test('release workflow consumes the public validation profile, projects exact-ca
   const sourceValidation = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', 'release-source-validation.yml'), 'utf8'));
   const ciScripts = sourceValidation.jobs.ci.steps.map((step) => step.run ?? '').join('\n');
 
-  assert.deepEqual(inputs.validation_profile.options, ['auto', 'integrated', 'stable']);
+  assert.deepEqual(inputs.validation_profile.options, ['auto', 'integrated', 'stable', 'hotfix']);
   assert.equal(inputs.validation_profile.default, 'auto');
   assert.equal(inputs.ci_run_id.required, false);
   assert.equal(inputs.ci_run_id.default, '');

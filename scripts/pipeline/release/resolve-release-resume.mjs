@@ -132,12 +132,17 @@ function resolveUiFlowCompletion(value, identity) {
     const entry = asRecord(page, 'resume jobs response');
     return Array.isArray(entry.jobs) ? entry.jobs : [entry];
   }).map((job) => asRecord(job, 'resume job'));
-  /** @param {string} name @param {string[]} stepNames @param {string} [legacyName] @param {string[]} [legacySteps] */
-  const accepted = (name, stepNames, legacyName = name, legacySteps = stepNames) => {
+  /** @param {string} name @param {string[]} stepNames @param {string} [legacyName] @param {string[]} [legacySteps] @param {string} [parallelJob] */
+  const accepted = (name, stepNames, legacyName = name, legacySteps = stepNames, parallelJob = undefined) => {
     const evidence = identity.statusArtifactName === `happier-release-status-${identity.channel}`
       ? [{ name: `Release ${identity.channel} channel / deploy_ui / ${name}`, steps: stepNames }]
       : [{ name: `deploy_ui / ${legacyName}`, steps: legacySteps },
         { name: `Release single channel / deploy_ui / ${name}`, steps: stepNames }];
+    if (parallelJob) {
+      const prefix = identity.statusArtifactName === `happier-release-status-${identity.channel}`
+        ? `Release ${identity.channel} channel` : 'Release single channel';
+      evidence.push({ name: `${prefix} / ${parallelJob}`, steps: stepNames });
+    }
     const matches = jobs.flatMap((job) => evidence.filter((entry) => entry.name === job.name)
       .map((entry) => ({ job, stepNames: entry.steps })));
     if (matches.length !== 1) return false;
@@ -153,12 +158,12 @@ function resolveUiFlowCompletion(value, identity) {
     completed.ota = accepted('promote', ['Publish Android OTA from validated bytes', 'Publish iOS OTA from validated bytes']);
   }
   if (['native', 'native_submit', 'full'].includes(identity.expoAction)) {
-    completed.nativeIos = accepted('Mobile native (local runner) / Build (ios)', ['EAS build (local runner) (pipeline)']);
-    completed.nativeAndroid = accepted('Mobile native (local runner) / Build (android)', ['EAS build (local runner) (pipeline)']);
+    completed.nativeIos = accepted('Mobile native (local runner) / Build (ios)', ['EAS build (local runner) (pipeline)'], undefined, undefined, 'Publish native store builds / Build (ios)');
+    completed.nativeAndroid = accepted('Mobile native (local runner) / Build (android)', ['EAS build (local runner) (pipeline)'], undefined, undefined, 'Publish native store builds / Build (android)');
     // The historical direct workflow published within its build; current control owns publication separately.
     completed.apk = accepted('Mobile APK release (local runner) / Sign and publish Android APK',
       ['Sign and publish APK with trusted control'],
-      'Mobile APK release (local runner) / Build (android)', ['EAS build (local runner) (pipeline)']);
+      'Mobile APK release (local runner) / Build (android)', ['EAS build (local runner) (pipeline)'], 'Publish native APK / Sign and publish Android APK');
   }
   return completed;
 }

@@ -1171,7 +1171,7 @@ jobs:
           for (const [id, job] of Object.entries(needs)) {
             if (job.result === 'success' || (id === 'gate-unit' && noUnits && job.result === 'skipped')) continue;
             const preReleaseSelection = {
-              'native-runtime-policy': 'run_ui',
+              'native-runtime-policy': 'run_mobile_native',
               'pre-release-packaged-cli': 'run_packaged_cli',
               'pre-release-mobile-native': 'run_mobile_native',
               'self-host-schtasks-e2e': 'run_self_host_schtasks',
@@ -4230,7 +4230,7 @@ jobs:
   native-runtime-policy:
     name: Native fingerprint requires runtime bump
     needs: [ci_plan]
-    if: ${{ !inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_ui == 'true' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
+    if: ${{ !inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_mobile_native == 'true' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262

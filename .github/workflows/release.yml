@@ -12,6 +12,7 @@ on:
           - auto
           - integrated
           - stable
+          - hotfix
       ci_run_id:
         description: Completed canonical push CI run ID for this exact source (optional; avoids waiting on a hosted runner)
         required: false
@@ -28,7 +29,7 @@ on:
         default: false
         type: boolean
       public_sdk_release_approval:
-        description: 'Public package detail JSON (optional pluginVersions maps plugin ids to production versions) — {"pluginSdk": {"ready", "apiClassification", "migrationNotes"}, "sdk": {"authReadiness", "authWaiver", "apiClassification", "migrationNotes"}}'
+        description: 'Release detail JSON (optional hotfixBaseRef/hotfixPublishUiWeb for hotfix profile; pluginVersions maps plugin ids to production versions) — {"pluginSdk": {"ready", "apiClassification", "migrationNotes"}, "sdk": {"authReadiness", "authWaiver", "apiClassification", "migrationNotes"}}'
         required: false
         default: "{}"
         type: string
@@ -273,8 +274,14 @@ jobs:
       contents: read
     outputs:
       source_ref: ${{ steps.dispatch.outputs.source_ref }}
+      source_branch: ${{ steps.dispatch.outputs.source_branch }}
       plugin_versions: ${{ steps.dispatch.outputs.plugin_versions }}
       base_ref: ${{ steps.dispatch.outputs.base_ref }}
+      base_sha: ${{ steps.dispatch.outputs.base_sha }}
+      deploy_targets: ${{ steps.dispatch.outputs.deploy_targets }}
+      ui_expo_action: ${{ steps.dispatch.outputs.ui_expo_action }}
+      desktop_mode: ${{ steps.dispatch.outputs.desktop_mode }}
+      publish_ui_web: ${{ steps.dispatch.outputs.publish_ui_web }}
       compare_label: ${{ steps.dispatch.outputs.compare_label }}
       plugin_sdk_ready: ${{ steps.dispatch.outputs.plugin_sdk_ready }}
       plugin_sdk_api_classification: ${{ steps.dispatch.outputs.plugin_sdk_api_classification }}
@@ -291,6 +298,7 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
+          fetch-depth: 0
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -298,6 +306,7 @@ jobs:
       - name: Validate release dispatch
         id: dispatch
         env:
+          GH_TOKEN: ${{ github.token }}
           AUTHORIZED_PROMOTION_SOURCE_SHA: ${{ inputs.authorized_promotion_source_sha }}
           CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
           CANDIDATE_VERSION: ${{ inputs.candidate_version }}
@@ -305,9 +314,12 @@ jobs:
           RESUME_RUN_ID: ${{ inputs.resume_run_id }}
           HMAINT_OPERATION_ID: ${{ inputs.hmaint_operation_id }}
           HMAINT_ATTEMPT_ID: ${{ inputs.hmaint_attempt_id }}
+          VALIDATION_PROFILE: ${{ needs.resolve_validation_profile.outputs.profile }}
           RELEASE_NOTES_ID: ${{ inputs.release_notes_id }}
           BUMP: none
           CONFIRM: ${{ inputs.environment == 'preview-and-production' && 'release dev to preview' || inputs.confirm }}
+          UI_EXPO_ACTION: ${{ inputs.ui_expo_action }}
+          DESKTOP_MODE: ${{ inputs.desktop_mode }}
           DEPLOY_TARGETS: ${{ inputs.deploy_targets }}
           ENVIRONMENT: ${{ inputs.environment == 'preview-and-production' && 'preview' || inputs.environment }}
           DRY_RUN: ${{ inputs.dry_run }}
@@ -414,11 +426,11 @@ jobs:
     with:
       validation_profile: ${{ needs.resolve_validation_profile.outputs.profile }}
       source_sha: ${{ needs.release_preflight.outputs.source_sha }}
-      source_branch: ${{ needs.release_preflight.outputs.source_ref }}
-      base_refs: ${{ inputs.environment == 'preview-and-production' && 'preview,main' || inputs.environment == 'preview' && 'preview' || 'main' }}
+      source_branch: ${{ needs.release_preflight.outputs.source_branch }}
+      base_refs: ${{ needs.resolve_validation_profile.outputs.profile == 'hotfix' && needs.release_preflight.outputs.base_ref || inputs.environment == 'preview-and-production' && 'preview,main' || inputs.environment == 'preview' && 'preview' || 'main' }}
       dry_run: ${{ inputs.dry_run }}
       waive_ci: ${{ inputs.waive_ci }}
-      deploy_targets: ${{ inputs.deploy_targets }}
+      deploy_targets: ${{ needs.release_preflight.outputs.deploy_targets }}
       force_deploy: ${{ inputs.force_deploy }}
       resume_cli_requested: ${{ inputs.resume_run_id != '' }}
       resume_stack_requested: ${{ inputs.resume_run_id != '' }}
@@ -448,6 +460,8 @@ jobs:
     secrets: inherit
     with:
       validation_profile: ${{ needs.resolve_validation_profile.outputs.profile }}
+      hotfix_base_ref: ${{ needs.release_preflight.outputs.base_ref }}
+      planning_base_sha: ${{ needs.release_preflight.outputs.base_sha }}
       waive_ci: ${{ inputs.waive_ci }}
       approve_public_sdk_release: ${{ inputs.approve_public_sdk_release }}
       public_sdk_release_approval: ${{ inputs.public_sdk_release_approval }}
@@ -457,10 +471,11 @@ jobs:
       override_reason: ${{ inputs.override_reason }}
       dry_run: ${{ inputs.dry_run }}
       environment: ${{ inputs.environment }}
-      deploy_targets: ${{ inputs.deploy_targets }}
+      deploy_targets: ${{ needs.release_preflight.outputs.deploy_targets }}
       force_deploy: ${{ inputs.force_deploy }}
-      ui_expo_action: ${{ inputs.ui_expo_action }}
-      desktop_mode: ${{ inputs.desktop_mode }}
+      ui_expo_action: ${{ needs.release_preflight.outputs.ui_expo_action }}
+      desktop_mode: ${{ needs.release_preflight.outputs.desktop_mode }}
+      publish_ui_web: ${{ needs.release_preflight.outputs.publish_ui_web == 'true' }}
       qualified_v4_activation_approval: ${{ inputs.qualified_v4_activation_approval }}
       authorized_promotion_source_sha: ${{ inputs.authorized_promotion_source_sha }}
       workflow_control_sha: ${{ inputs.workflow_control_sha }}
@@ -503,6 +518,8 @@ jobs:
     secrets: inherit
     with:
       validation_profile: ${{ needs.resolve_validation_profile.outputs.profile }}
+      hotfix_base_ref: ${{ needs.release_preflight.outputs.base_ref }}
+      planning_base_sha: ${{ needs.release_preflight.outputs.base_sha }}
       waive_ci: ${{ inputs.waive_ci }}
       approve_public_sdk_release: ${{ inputs.approve_public_sdk_release }}
       public_sdk_release_approval: ${{ inputs.public_sdk_release_approval }}
@@ -512,10 +529,11 @@ jobs:
       override_reason: ${{ inputs.override_reason }}
       dry_run: ${{ inputs.dry_run }}
       environment: preview
-      deploy_targets: ${{ inputs.deploy_targets }}
+      deploy_targets: ${{ needs.release_preflight.outputs.deploy_targets }}
       force_deploy: ${{ inputs.force_deploy }}
-      ui_expo_action: ${{ inputs.ui_expo_action }}
-      desktop_mode: ${{ inputs.desktop_mode }}
+      ui_expo_action: ${{ needs.release_preflight.outputs.ui_expo_action }}
+      desktop_mode: ${{ needs.release_preflight.outputs.desktop_mode }}
+      publish_ui_web: ${{ needs.release_preflight.outputs.publish_ui_web == 'true' }}
       qualified_v4_activation_approval: ${{ inputs.qualified_v4_activation_approval }}
       authorized_promotion_source_sha: ${{ inputs.authorized_promotion_source_sha }}
       workflow_control_sha: ${{ inputs.workflow_control_sha }}
@@ -559,6 +577,8 @@ jobs:
     secrets: inherit
     with:
       validation_profile: ${{ needs.resolve_validation_profile.outputs.profile }}
+      hotfix_base_ref: ${{ needs.release_preflight.outputs.base_ref }}
+      planning_base_sha: ${{ needs.release_preflight.outputs.base_sha }}
       waive_ci: ${{ inputs.waive_ci }}
       approve_public_sdk_release: ${{ inputs.approve_public_sdk_release }}
       public_sdk_release_approval: ${{ inputs.public_sdk_release_approval }}
@@ -568,10 +588,11 @@ jobs:
       override_reason: ${{ inputs.override_reason }}
       dry_run: ${{ inputs.dry_run }}
       environment: production
-      deploy_targets: ${{ inputs.deploy_targets }}
+      deploy_targets: ${{ needs.release_preflight.outputs.deploy_targets }}
       force_deploy: ${{ inputs.force_deploy }}
-      ui_expo_action: ${{ inputs.ui_expo_action }}
-      desktop_mode: ${{ inputs.desktop_mode }}
+      ui_expo_action: ${{ needs.release_preflight.outputs.ui_expo_action }}
+      desktop_mode: ${{ needs.release_preflight.outputs.desktop_mode }}
+      publish_ui_web: ${{ needs.release_preflight.outputs.publish_ui_web == 'true' }}
       qualified_v4_activation_approval: ${{ inputs.qualified_v4_activation_approval }}
       authorized_promotion_source_sha: ${{ inputs.authorized_promotion_source_sha }}
       workflow_control_sha: ${{ inputs.workflow_control_sha }}

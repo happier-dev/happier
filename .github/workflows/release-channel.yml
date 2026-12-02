@@ -24,6 +24,14 @@ on:
         required: false
         default: ""
         type: string
+      planning_base_sha:
+        required: false
+        default: ""
+        type: string
+      hotfix_base_ref:
+        required: false
+        default: ""
+        type: string
       validation_profile:
         required: true
         type: string
@@ -63,6 +71,10 @@ on:
         required: false
         default: "{}"
         type: string
+      publish_ui_web:
+        required: false
+        default: true
+        type: boolean
       force_deploy:
         required: true
         type: boolean
@@ -332,6 +344,7 @@ jobs:
     outputs:
       source_ref: ${{ steps.dispatch.outputs.source_ref }}
       base_ref: ${{ steps.dispatch.outputs.base_ref }}
+      base_sha: ${{ steps.dispatch.outputs.base_sha }}
       compare_label: ${{ steps.dispatch.outputs.compare_label }}
       plugin_sdk_ready: ${{ steps.dispatch.outputs.plugin_sdk_ready }}
       plugin_sdk_api_classification: ${{ steps.dispatch.outputs.plugin_sdk_api_classification }}
@@ -361,6 +374,10 @@ jobs:
           RESUME_RUN_ID: ${{ inputs.resume_run_id }}
           HMAINT_OPERATION_ID: ${{ inputs.hmaint_operation_id }}
           HMAINT_ATTEMPT_ID: ${{ inputs.hmaint_attempt_id }}
+          RELEASE_DISPATCH_ADMITTED: "true"
+          VALIDATION_PROFILE: ${{ inputs.validation_profile }}
+          HOTFIX_BASE_REF: ${{ inputs.hotfix_base_ref }}
+          PLANNING_BASE_SHA: ${{ inputs.planning_base_sha }}
           RELEASE_NOTES_ID: ${{ inputs.release_notes_id }}
           BUMP: none
           CONFIRM: ${{ inputs.confirm }}
@@ -386,7 +403,7 @@ jobs:
           SOURCE_REF: ${{ steps.dispatch.outputs.source_ref }}
         run: |
           set -euo pipefail
-          source_ref="refs/heads/$SOURCE_REF"
+          source_ref="$SOURCE_REF"
           if [ -n "$RESUME_RUN_ID" ]; then source_ref="$AUTHORIZED_PROMOTION_SOURCE_SHA"; fi
           node scripts/pipeline/github/resolve-authorized-release-source.mjs \
             --source-ref "$source_ref" --authorized-sha "$AUTHORIZED_PROMOTION_SOURCE_SHA" \
@@ -443,11 +460,11 @@ jobs:
       publish_plugins: ${{ steps.select_plugins.outputs.publish_plugins }}
       publish_sdk: ${{ steps.bump_plan.outputs.publish_sdk }}
       source_sha: ${{ steps.planning_source.outputs.source_sha }}
-      publish_server_runtime_needed: ${{ needs.resolve_resume.outputs.server_requested == 'true' || inputs.force_deploy == true || steps.bump_plan.outputs.publish_server == 'true' || steps.plan.outputs.changed_ui == 'true' || steps.plan.outputs.changed_server == 'true' || steps.plan.outputs.changed_shared == 'true' }}
-      publish_cli_binaries_needed: ${{ needs.resolve_resume.outputs.cli_requested == 'true' || inputs.candidate_run_id != '' || inputs.force_deploy == true || steps.bump_plan.outputs.publish_cli == 'true' || steps.plan.outputs.changed_cli == 'true' || steps.plan.outputs.changed_cli_stack_shared == 'true' || steps.plan.outputs.changed_shared == 'true' }}
+      publish_server_runtime_needed: ${{ needs.resolve_resume.outputs.server_requested == 'true' || (inputs.validation_profile == 'hotfix' && contains(format(',{0},', inputs.deploy_targets), ',server,')) || (inputs.validation_profile != 'hotfix' && (needs.resolve_resume.outputs.server_requested == 'true' || inputs.force_deploy == true || steps.bump_plan.outputs.publish_server == 'true' || steps.plan.outputs.changed_ui == 'true' || steps.plan.outputs.changed_server == 'true' || steps.plan.outputs.changed_shared == 'true')) }}
+      publish_cli_binaries_needed: ${{ needs.resolve_resume.outputs.cli_requested == 'true' || (inputs.validation_profile == 'hotfix' && contains(format(',{0},', inputs.deploy_targets), ',cli,')) || (inputs.validation_profile != 'hotfix' && (needs.resolve_resume.outputs.cli_requested == 'true' || inputs.candidate_run_id != '' || inputs.force_deploy == true || steps.bump_plan.outputs.publish_cli == 'true' || steps.plan.outputs.changed_cli == 'true' || steps.plan.outputs.changed_cli_stack_shared == 'true' || steps.plan.outputs.changed_shared == 'true')) }}
       publish_homebrew_tap_needed: ${{ inputs.environment == 'production' && vars.HOMEBREW_TAP_REPO_NAME != '' && (needs.resolve_resume.outputs.cli_requested == 'true' || inputs.candidate_run_id != '' || inputs.force_deploy == true || steps.bump_plan.outputs.publish_cli == 'true' || steps.plan.outputs.changed_cli == 'true' || steps.plan.outputs.changed_cli_stack_shared == 'true' || steps.plan.outputs.changed_shared == 'true') }}
       publish_runner_binaries_needed: ${{ needs.resolve_resume.outputs.runner_requested == 'true' || inputs.force_deploy == true || steps.plan.outputs.changed_runner == 'true' }}
-      publish_ui_web_needed: ${{ needs.resolve_resume.outputs.ui_web_requested == 'true' || contains(format(',{0},', inputs.deploy_targets), ',ui,') || inputs.force_deploy == true || steps.plan.outputs.changed_ui == 'true' || steps.plan.outputs.changed_shared == 'true' }}
+      publish_ui_web_needed: ${{ needs.resolve_resume.outputs.ui_web_requested == 'true' || (inputs.validation_profile == 'hotfix' && inputs.publish_ui_web == true) || (inputs.validation_profile != 'hotfix' && (needs.resolve_resume.outputs.ui_web_requested == 'true' || contains(format(',{0},', inputs.deploy_targets), ',ui,') || inputs.force_deploy == true || steps.plan.outputs.changed_ui == 'true' || steps.plan.outputs.changed_shared == 'true')) }}
       validation_profile: ${{ needs.resolve_validation_profile.outputs.profile }}
       checks_profile: ${{ needs.resolve_validation_profile.outputs.checks_profile }}
       compatibility_analysis_required: ${{ steps.plan.outputs.compatibility_analysis_required }}
@@ -525,15 +542,18 @@ jobs:
       - name: Compute changed components (current target..release source)
         id: plan
         env:
+          VALIDATION_PROFILE: ${{ inputs.validation_profile }}
           PLAN_SOURCE_REF: ${{ needs.release_preflight.outputs.source_ref }}
           PLAN_BASE_REF: ${{ needs.release_preflight.outputs.base_ref }}
+          PLAN_BASE_SHA: ${{ needs.release_preflight.outputs.base_sha }}
         run: |
           set -euo pipefail
 
           git fetch origin "${PLAN_BASE_REF}" "${PLAN_SOURCE_REF}" --prune --tags
 
           plan_head_sha="$(git rev-parse HEAD)"
-          base_sha="$(git rev-parse "origin/${PLAN_BASE_REF}")"
+          base_sha="${PLAN_BASE_SHA}"
+          if [ -z "$base_sha" ]; then base_sha="$(git rev-parse "origin/${PLAN_BASE_REF}")"; fi
 
           node scripts/pipeline/run.mjs release-compute-changed-components \
             --base "$base_sha" \
@@ -765,11 +785,13 @@ jobs:
         env:
           RELEASE_CHANNEL: ${{ inputs.environment }}
           PLAN_BASE_REF: ${{ needs.release_preflight.outputs.base_ref }}
+          PLAN_BASE_SHA: ${{ needs.release_preflight.outputs.base_sha }}
           RELEASE_RING: ${{ inputs.environment == 'production' && 'stable' || 'preview' }}
-          VALIDATION_PROFILE: ${{ needs.resolve_validation_profile.outputs.profile }}
+          VALIDATION_PROFILE: ${{ inputs.validation_profile == 'hotfix' && 'stable' || needs.resolve_validation_profile.outputs.profile }}
         run: |
           set -euo pipefail
-          base_sha="$(git rev-parse "origin/${PLAN_BASE_REF}")"
+          base_sha="${PLAN_BASE_SHA}"
+          if [ -z "$base_sha" ]; then base_sha="$(git rev-parse "origin/${PLAN_BASE_REF}")"; fi
           head_sha="$(git rev-parse HEAD)"
           node scripts/pipeline/release/analyze-release-change.mjs \
             --base "$base_sha" \
@@ -964,8 +986,8 @@ jobs:
       deploy_website_needed: ${{ steps.plan.outputs.deploy_website_needed }}
       deploy_docs_needed: ${{ steps.plan.outputs.deploy_docs_needed }}
       deploy_ui_requested: ${{ needs.resolve_resume.outputs.deploy_ui_requested == 'true' || (contains(format(',{0},', inputs.deploy_targets), ',ui,') && (steps.plan.outputs.deploy_ui_needed == 'true' || needs.plan.outputs.bump_app != 'none' || inputs.force_deploy == true || inputs.ui_expo_action != 'none' || inputs.desktop_mode != 'none')) }}
-      deploy_ui_resume_complete: ${{ needs.resolve_resume.outputs.deploy_ui_complete == 'true' && needs.resolve_resume.outputs.deploy_ui_intent_recorded == 'true' && needs.resolve_resume.outputs.deploy_ui_web_requested == (contains(format(',{0},', inputs.deploy_targets), ',ui,') && (inputs.environment == 'production' && 'true' || 'false') || needs.resolve_resume.outputs.deploy_ui_web_requested) && needs.resolve_resume.outputs.deploy_ui_expo_action == (contains(format(',{0},', inputs.deploy_targets), ',ui,') && inputs.ui_expo_action || needs.resolve_resume.outputs.deploy_ui_expo_action) && needs.resolve_resume.outputs.deploy_ui_desktop_mode == (contains(format(',{0},', inputs.deploy_targets), ',ui,') && inputs.desktop_mode || needs.resolve_resume.outputs.deploy_ui_desktop_mode) }}
-      deploy_ui_web: ${{ contains(format(',{0},', inputs.deploy_targets), ',ui,') && (inputs.environment == 'production' && 'true' || 'false') || needs.resolve_resume.outputs.deploy_ui_web_requested }}
+      deploy_ui_resume_complete: ${{ needs.resolve_resume.outputs.deploy_ui_complete == 'true' && needs.resolve_resume.outputs.deploy_ui_intent_recorded == 'true' && needs.resolve_resume.outputs.deploy_ui_web_requested == (contains(format(',{0},', inputs.deploy_targets), ',ui,') && (inputs.publish_ui_web == true && inputs.environment == 'production' && 'true' || 'false') || needs.resolve_resume.outputs.deploy_ui_web_requested) && needs.resolve_resume.outputs.deploy_ui_expo_action == (contains(format(',{0},', inputs.deploy_targets), ',ui,') && inputs.ui_expo_action || needs.resolve_resume.outputs.deploy_ui_expo_action) && needs.resolve_resume.outputs.deploy_ui_desktop_mode == (contains(format(',{0},', inputs.deploy_targets), ',ui,') && inputs.desktop_mode || needs.resolve_resume.outputs.deploy_ui_desktop_mode) }}
+      deploy_ui_web: ${{ contains(format(',{0},', inputs.deploy_targets), ',ui,') && (inputs.publish_ui_web == true && inputs.environment == 'production' && 'true' || 'false') || needs.resolve_resume.outputs.deploy_ui_web_requested }}
       deploy_ui_expo_action: ${{ contains(format(',{0},', inputs.deploy_targets), ',ui,') && inputs.ui_expo_action || needs.resolve_resume.outputs.deploy_ui_expo_action }}
       deploy_ui_desktop_mode: ${{ contains(format(',{0},', inputs.deploy_targets), ',ui,') && inputs.desktop_mode || needs.resolve_resume.outputs.deploy_ui_desktop_mode }}
     steps:
@@ -1114,6 +1136,44 @@ jobs:
             --changelog "$GITHUB_WORKSPACE/release-source/apps/ui/CHANGELOG.md" \
             --github-output "$GITHUB_OUTPUT"
 
+  publish_ui_native:
+    name: Publish native store builds
+    if: ${{ always() && needs.resolve_resume.result == 'success' && needs.prepare_release_candidate.result == 'success' && needs.release_admission.result == 'success' && inputs.dry_run != true && needs.deploy_plan.outputs.deploy_ui_resume_complete != 'true' && !(needs.resolve_resume.outputs.ui_native_ios_complete == 'true' && needs.resolve_resume.outputs.ui_native_android_complete == 'true') && (needs.deploy_plan.outputs.deploy_ui_expo_action == 'native' || needs.deploy_plan.outputs.deploy_ui_expo_action == 'native_submit' || needs.deploy_plan.outputs.deploy_ui_expo_action == 'full') }}
+    needs: [resolve_resume, deploy_plan, prepare_release_candidate, release_admission]
+    permissions:
+      actions: write
+      contents: write
+    uses: ./.github/workflows/build-ui-mobile-local.yml
+    secrets: inherit
+    with:
+      source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
+      environment: ${{ inputs.environment }}
+      platform: ${{ needs.resolve_resume.outputs.ui_native_ios_complete == 'true' && 'android' || needs.resolve_resume.outputs.ui_native_android_complete == 'true' && 'ios' || 'all' }}
+      profile: auto
+      action: ${{ needs.deploy_plan.outputs.deploy_ui_expo_action == 'native' && 'build_only' || 'build_and_submit' }}
+      publish_apk_release: 'false'
+      release_message: ${{ needs.prepare_release_candidate.outputs.release_notes_expo_message }}
+      release_notes_id: ${{ inputs.release_notes_id }}
+
+  publish_ui_apk:
+    name: Publish native APK
+    if: ${{ always() && needs.resolve_resume.result == 'success' && needs.prepare_release_candidate.result == 'success' && needs.release_admission.result == 'success' && inputs.dry_run != true && needs.deploy_plan.outputs.deploy_ui_resume_complete != 'true' && needs.resolve_resume.outputs.ui_apk_complete != 'true' && (needs.deploy_plan.outputs.deploy_ui_expo_action == 'native' || needs.deploy_plan.outputs.deploy_ui_expo_action == 'native_submit' || needs.deploy_plan.outputs.deploy_ui_expo_action == 'full') }}
+    needs: [resolve_resume, deploy_plan, prepare_release_candidate, release_admission]
+    permissions:
+      actions: write
+      contents: write
+    uses: ./.github/workflows/build-ui-mobile-local.yml
+    secrets: inherit
+    with:
+      source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
+      environment: ${{ inputs.environment }}
+      platform: android
+      profile: ${{ inputs.environment == 'production' && 'production-apk' || 'preview-apk' }}
+      action: build_only
+      publish_apk_release: 'true'
+      release_message: ${{ needs.prepare_release_candidate.outputs.release_notes_github_markdown }}
+      release_notes_id: ${{ inputs.release_notes_id }}
+
   deploy_ui:
     if: always() && needs.plan.result == 'success' && needs.release_admission.result == 'success' && needs.prepare_release_candidate.result == 'success' && inputs.dry_run != true && needs.deploy_plan.outputs.deploy_ui_requested == 'true' && needs.deploy_plan.outputs.deploy_ui_resume_complete != 'true' && (needs.deploy_plan.outputs.deploy_ui_web != 'true' || needs.verify_candidates.outputs.ui_web_verified == 'true')
     needs: [resolve_resume, plan, release_admission, prepare_release_candidate, deploy_plan, verify_candidates]
@@ -1130,9 +1190,10 @@ jobs:
       allow_cross_promote: true
       bump: none
       deploy_web: ${{ needs.deploy_plan.outputs.deploy_ui_web == 'true' }}
-      expo_action: ${{ needs.deploy_plan.outputs.deploy_ui_expo_action }}
+      expo_action: ${{ (needs.deploy_plan.outputs.deploy_ui_expo_action == 'full' || needs.deploy_plan.outputs.deploy_ui_expo_action == 'ota') && 'ota' || 'none' }}
       desktop_mode: ${{ needs.deploy_plan.outputs.deploy_ui_desktop_mode }}
       run_tests: false
+      source_ci_result: ${{ inputs.shared_ci_result }}
       release_notes_id: ${{ inputs.release_notes_id }}
       resume_desktop_artifacts: ${{ needs.resolve_resume.outputs.desktop_artifacts }}
       resume_desktop_finalized_artifacts: ${{ needs.resolve_resume.outputs.desktop_finalized_artifacts }}
@@ -1266,7 +1327,7 @@ jobs:
       actions: read
       pull-requests: read
     name: Verify selected immutable candidates once
-    if: ${{ always() && needs.plan.result == 'success' && needs.prepare_release_candidate.result == 'success' }}
+    if: ${{ always() && needs.plan.result == 'success' && needs.prepare_release_candidate.result == 'success' && (needs.publish_cli_binaries.result == 'success' || needs.publish_hstack_binaries.result == 'success' || needs.publish_server_runtime.result == 'success' || needs.publish_runner_binaries.result == 'success' || needs.publish_ui_web.result == 'success') }}
     needs: [plan, prepare_release_candidate, publish_cli_binaries, publish_hstack_binaries, publish_server_runtime, publish_runner_binaries, publish_ui_web]
     uses: ./.github/workflows/release-verify.yml
     with:
@@ -1393,7 +1454,7 @@ jobs:
       retry_version: ${{ needs.publish_runner_binaries.outputs.version }}
 
   publish_docker:
-    if: always() && needs.resolve_resume.result == 'success' && needs.resolve_resume.outputs.docker_complete != 'true' && needs.plan.result == 'success' && needs.release_admission.result == 'success' && needs.prepare_release_candidate.result == 'success' && inputs.dry_run != true && (inputs.force_deploy == true || needs.plan.outputs.publish_server == 'true' || needs.plan.outputs.publish_cli == 'true' || needs.plan.outputs.changed_ui == 'true' || needs.plan.outputs.changed_server == 'true' || needs.plan.outputs.changed_cli == 'true' || needs.plan.outputs.changed_cli_stack_shared == 'true' || needs.plan.outputs.changed_shared == 'true' || needs.plan.outputs.changed_iroh_relay == 'true' || needs.plan.outputs.changed_sqlite_helper == 'true') && (needs.promote_cli_binaries.result == 'success' || needs.promote_cli_binaries.result == 'skipped') && (needs.promote_server_runtime.result == 'success' || needs.promote_server_runtime.result == 'skipped') && (needs.plan.outputs.publish_cli_binaries_needed != 'true' || needs.verify_candidates.outputs.cli_verified == 'true') && (needs.plan.outputs.publish_server_runtime_needed != 'true' || needs.verify_candidates.outputs.server_verified == 'true')
+    if: always() && needs.resolve_resume.result == 'success' && needs.resolve_resume.outputs.docker_complete != 'true' && needs.plan.result == 'success' && needs.release_admission.result == 'success' && needs.prepare_release_candidate.result == 'success' && inputs.dry_run != true && ((inputs.validation_profile == 'hotfix' && (needs.plan.outputs.publish_server_runtime_needed == 'true' || needs.plan.outputs.publish_cli_binaries_needed == 'true' || needs.plan.outputs.changed_iroh_relay == 'true' || needs.plan.outputs.changed_sqlite_helper == 'true')) || (inputs.validation_profile != 'hotfix' && (inputs.force_deploy == true || needs.plan.outputs.publish_server == 'true' || needs.plan.outputs.publish_cli == 'true' || needs.plan.outputs.changed_ui == 'true' || needs.plan.outputs.changed_server == 'true' || needs.plan.outputs.changed_cli == 'true' || needs.plan.outputs.changed_cli_stack_shared == 'true' || needs.plan.outputs.changed_shared == 'true' || needs.plan.outputs.changed_iroh_relay == 'true' || needs.plan.outputs.changed_sqlite_helper == 'true'))) && (needs.promote_cli_binaries.result == 'success' || needs.promote_cli_binaries.result == 'skipped') && (needs.promote_server_runtime.result == 'success' || needs.promote_server_runtime.result == 'skipped') && (needs.plan.outputs.publish_cli_binaries_needed != 'true' || needs.verify_candidates.outputs.cli_verified == 'true') && (needs.plan.outputs.publish_server_runtime_needed != 'true' || needs.verify_candidates.outputs.server_verified == 'true')
     needs: [release_preflight, resolve_resume, plan, release_admission, prepare_release_candidate, publish_cli_binaries, publish_server_runtime, promote_cli_binaries, promote_server_runtime, verify_candidates]
     permissions:
       contents: read
@@ -1408,7 +1469,7 @@ jobs:
       server_version: ${{ needs.publish_server_runtime.outputs.version }}
       cli_version: ${{ needs.publish_cli_binaries.outputs.version }}
       push_latest: true
-      build_relay: ${{ inputs.force_deploy == true || needs.plan.outputs.publish_server == 'true' || needs.plan.outputs.changed_ui == 'true' || needs.plan.outputs.changed_server == 'true' || needs.plan.outputs.changed_shared == 'true' }}
+      build_relay: ${{ (inputs.validation_profile == 'hotfix' && needs.plan.outputs.publish_server_runtime_needed == 'true') || (inputs.validation_profile != 'hotfix' && (inputs.force_deploy == true || needs.plan.outputs.publish_server == 'true' || needs.plan.outputs.changed_ui == 'true' || needs.plan.outputs.changed_server == 'true' || needs.plan.outputs.changed_shared == 'true')) }}
       build_dev_box: ${{ inputs.force_deploy == true || needs.plan.outputs.publish_cli == 'true' || needs.plan.outputs.changed_cli == 'true' || needs.plan.outputs.changed_cli_stack_shared == 'true' || needs.plan.outputs.changed_shared == 'true' }}
       build_iroh_relay: ${{ inputs.force_deploy == true || needs.plan.outputs.changed_iroh_relay == 'true' }}
       build_sqlite_helper: ${{ inputs.force_deploy == true || needs.plan.outputs.changed_sqlite_helper == 'true' }}
@@ -1554,7 +1615,7 @@ jobs:
       actions: read
       pull-requests: read
     name: Verify promoted release references
-    needs: [resolve_resume, plan, release_admission, prepare_release_candidate, verify_release_candidates, deploy_plan, deploy_ui, deploy_server, deploy_website, deploy_docs, publish_hstack_binaries, publish_runner_binaries, promote_cli_binaries, promote_hstack_binaries, promote_runner_binaries, promote_server_runtime, promote_ui_web, publish_docker, publish_npm, publish_server_runtime, publish_ui_web, publish_cli_binaries, publish_homebrew_tap]
+    needs: [resolve_resume, plan, release_admission, prepare_release_candidate, verify_release_candidates, deploy_plan, deploy_ui, deploy_server, deploy_website, deploy_docs, publish_hstack_binaries, publish_runner_binaries, promote_cli_binaries, promote_hstack_binaries, promote_runner_binaries, promote_server_runtime, promote_ui_web, publish_docker, publish_npm, publish_server_runtime, publish_ui_web, publish_cli_binaries, publish_homebrew_tap, publish_ui_native, publish_ui_apk]
     if: ${{ always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan.result == 'success' && needs.release_admission.result == 'success' && needs.prepare_release_candidate.result == 'success' && inputs.dry_run != true && needs.resolve_resume.result == 'success' && needs.verify_release_candidates.result == 'success' && (needs.promote_cli_binaries.result == 'success' || (needs.promote_cli_binaries.result == 'skipped' && (needs.plan.outputs.publish_cli_binaries_needed != 'true' || needs.resolve_resume.outputs.cli_rolling_complete == 'true'))) && (needs.promote_hstack_binaries.result == 'success' || (needs.promote_hstack_binaries.result == 'skipped' && (needs.plan.outputs.publish_stack != 'true' || needs.resolve_resume.outputs.stack_rolling_complete == 'true'))) && (needs.promote_server_runtime.result == 'success' || (needs.promote_server_runtime.result == 'skipped' && (needs.plan.outputs.publish_server_runtime_needed != 'true' || needs.resolve_resume.outputs.server_rolling_complete == 'true'))) && (needs.promote_runner_binaries.result == 'success' || (needs.promote_runner_binaries.result == 'skipped' && (needs.plan.outputs.publish_runner_binaries_needed != 'true' || needs.resolve_resume.outputs.runner_rolling_complete == 'true'))) && (needs.promote_ui_web.result == 'success' || (needs.promote_ui_web.result == 'skipped' && (needs.plan.outputs.publish_ui_web_needed != 'true' || needs.resolve_resume.outputs.ui_web_rolling_complete == 'true'))) && (needs.deploy_ui.result == 'success' || needs.deploy_ui.result == 'skipped') && (needs.deploy_server.result == 'success' || needs.deploy_server.result == 'skipped') && (needs.deploy_website.result == 'success' || needs.deploy_website.result == 'skipped') && (needs.deploy_docs.result == 'success' || needs.deploy_docs.result == 'skipped') && (needs.publish_docker.result == 'success' || needs.publish_docker.result == 'skipped') && (needs.publish_npm.result == 'success' || needs.publish_npm.result == 'skipped') && (needs.deploy_plan.outputs.deploy_ui_requested != 'true' || needs.deploy_ui.result == 'success' || needs.deploy_plan.outputs.deploy_ui_resume_complete == 'true') }}
     runs-on: ubuntu-24.04
     steps:
@@ -1695,7 +1756,7 @@ jobs:
           fi
 
   sync_dev:
-    if: ${{ inputs.dry_run != true && inputs.environment == 'production' && (vars.RELEASE_SYNC_DEV_FROM_MAIN == '' || vars.RELEASE_SYNC_DEV_FROM_MAIN == 'true') && needs.release_admission.result == 'success' && needs.release_verify.result == 'success' && needs.promote_main.result == 'success' }}
+    if: ${{ inputs.validation_profile != 'hotfix' && inputs.dry_run != true && inputs.environment == 'production' && (vars.RELEASE_SYNC_DEV_FROM_MAIN == '' || vars.RELEASE_SYNC_DEV_FROM_MAIN == 'true') && needs.release_admission.result == 'success' && needs.release_verify.result == 'success' && needs.promote_main.result == 'success' }}
     needs: [plan, release_admission, promote_main, prepare_release_candidate, release_verify]
     uses: ./.github/workflows/promote-branch.yml
     secrets: inherit
@@ -1745,7 +1806,7 @@ jobs:
   release_status:
     name: Project terminal release status
     if: ${{ always() && inputs.dry_run != true }}
-    needs: [resolve_resume, plan, deploy_plan, prepare_release_candidate, publish_cli_binaries, publish_hstack_binaries, publish_runner_binaries, publish_server_runtime, publish_ui_web, verify_release_candidates, verify_candidates, promote_cli_binaries, promote_hstack_binaries, promote_runner_binaries, promote_server_runtime, promote_ui_web, deploy_ui, deploy_server, deploy_website, deploy_docs, publish_docker, publish_npm, release_verify, sync_dev, promote_main, promote_preview, promote_github_latest, publish_homebrew_tap]
+    needs: [resolve_resume, plan, deploy_plan, prepare_release_candidate, publish_cli_binaries, publish_hstack_binaries, publish_runner_binaries, publish_server_runtime, publish_ui_web, verify_release_candidates, verify_candidates, promote_cli_binaries, promote_hstack_binaries, promote_runner_binaries, promote_server_runtime, promote_ui_web, deploy_ui, deploy_server, deploy_website, deploy_docs, publish_docker, publish_npm, release_verify, sync_dev, promote_main, promote_preview, promote_github_latest, publish_homebrew_tap, publish_ui_native, publish_ui_apk]
     timeout-minutes: 15
     runs-on: ubuntu-24.04
     permissions:
@@ -1799,7 +1860,7 @@ jobs:
           REQUEST_DEPLOY_SERVER: ${{ contains(format(',{0},', inputs.deploy_targets), ',server,') && (needs.deploy_plan.outputs.deploy_server_needed == 'true' || needs.plan.outputs.bump_server != 'none' || inputs.force_deploy == true) }}
           REQUEST_DEPLOY_WEBSITE: ${{ contains(format(',{0},', inputs.deploy_targets), ',website,') && (needs.deploy_plan.outputs.deploy_website_needed == 'true' || needs.plan.outputs.bump_website != 'none' || inputs.force_deploy == true) }}
           REQUEST_DEPLOY_DOCS: ${{ contains(format(',{0},', inputs.deploy_targets), ',docs,') && (needs.deploy_plan.outputs.deploy_docs_needed == 'true' || inputs.force_deploy == true) }}
-          REQUEST_DOCKER: ${{ inputs.force_deploy == true || needs.plan.outputs.publish_server == 'true' || needs.plan.outputs.publish_cli == 'true' || needs.plan.outputs.changed_ui == 'true' || needs.plan.outputs.changed_server == 'true' || needs.plan.outputs.changed_cli == 'true' || needs.plan.outputs.changed_cli_stack_shared == 'true' || needs.plan.outputs.changed_shared == 'true' || needs.plan.outputs.changed_iroh_relay == 'true' || needs.plan.outputs.changed_sqlite_helper == 'true' }}
+          REQUEST_DOCKER: ${{ (inputs.validation_profile == 'hotfix' && (needs.plan.outputs.publish_server_runtime_needed == 'true' || needs.plan.outputs.publish_cli_binaries_needed == 'true' || needs.plan.outputs.changed_iroh_relay == 'true' || needs.plan.outputs.changed_sqlite_helper == 'true')) || (inputs.validation_profile != 'hotfix' && (inputs.force_deploy == true || needs.plan.outputs.publish_server == 'true' || needs.plan.outputs.publish_cli == 'true' || needs.plan.outputs.changed_ui == 'true' || needs.plan.outputs.changed_server == 'true' || needs.plan.outputs.changed_cli == 'true' || needs.plan.outputs.changed_cli_stack_shared == 'true' || needs.plan.outputs.changed_shared == 'true' || needs.plan.outputs.changed_iroh_relay == 'true' || needs.plan.outputs.changed_sqlite_helper == 'true')) }}
           REQUEST_NPM: ${{ needs.plan.outputs.publish_cli == 'true' || needs.plan.outputs.publish_stack == 'true' || needs.plan.outputs.publish_server == 'true' || needs.plan.outputs.publish_plugin_sdk == 'true' || needs.plan.outputs.publish_sdk == 'true' || needs.plan.outputs.publish_plugins != '[]' }}
           REQUEST_PLUGIN_SDK: ${{ needs.plan.outputs.publish_plugin_sdk == 'true' }}
           REQUEST_PLUGINS: ${{ needs.plan.outputs.publish_plugins }}
@@ -1826,7 +1887,7 @@ jobs:
           SERVER_RESULT: ${{ needs.promote_server_runtime.result }}
           RUNNER_RESULT: ${{ needs.promote_runner_binaries.result }}
           UI_WEB_RESULT: ${{ needs.promote_ui_web.result }}
-          DEPLOY_UI_RESULT: ${{ needs.deploy_ui.result }}
+          DEPLOY_UI_RESULT: ${{ (needs.publish_ui_native.result == 'failure' || needs.publish_ui_native.result == 'cancelled' || needs.publish_ui_apk.result == 'failure' || needs.publish_ui_apk.result == 'cancelled') && 'failure' || needs.deploy_ui.result }}
           DEPLOY_SERVER_RESULT: ${{ needs.deploy_server.result }}
           DEPLOY_WEBSITE_RESULT: ${{ needs.deploy_website.result }}
           DEPLOY_DOCS_RESULT: ${{ needs.deploy_docs.result }}

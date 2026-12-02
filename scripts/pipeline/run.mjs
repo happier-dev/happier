@@ -1,5 +1,6 @@
 // @ts-check
 
+import { analyzeHotfixRelease, resolveHotfixReleasePlan } from './release/analyze-release-change.mjs';
 import { validateReleaseValidationRefinements } from './release-validation/resolve-validation-plan.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -4637,6 +4638,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
               'deploy-targets': { type: 'string', default: 'ui,server,website,docs' },
               'plugin-versions': { type: 'string', default: '{}' },
               'release-profile': { type: 'string', default: '' },
+              'hotfix-base-ref': { type: 'string', default: '' },
               'waive-ci': { type: 'string', default: 'false' },
               'approve-public-sdk-release': { type: 'string', default: 'false' },
               'plugin-sdk-ready': { type: 'string', default: 'false' },
@@ -4772,7 +4774,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
             fail('--override-reason is required when CI or validation evidence is waived.');
           }
 
-          const deployTargets = parseCsvList(String(releaseValue('deploy-targets', approvedInputs.deploy_targets) ?? ''));
+          let deployTargets = parseCsvList(String(releaseValue('deploy-targets', approvedInputs.deploy_targets) ?? ''));
           if (deployTargets.length === 0) {
             fail('--deploy-targets must not be empty');
           }
@@ -4783,16 +4785,18 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
               );
             }
           }
-          const approvedPluginVersions = parsePublicSdkReleaseApproval(approvedInputs.public_sdk_release_approval).pluginVersions;
-          const pluginVersions = selectPluginVersions(
+          const approvedReleaseDetails = parsePublicSdkReleaseApproval(approvedInputs.public_sdk_release_approval);
+          const approvedPluginVersions = approvedReleaseDetails.pluginVersions;
+          let publishUiWeb = approvedReleaseDetails.hotfixPublishUiWeb === true;
+          let pluginVersions = selectPluginVersions(
             releaseValue('plugin-versions', approvedPluginVersions === undefined ? undefined : JSON.stringify(approvedPluginVersions)),
             selectPluginPublications(publishablePlugins, deployTargets),
           );
           const forceDeploy = parseBoolString(releaseValue('force-deploy', approvedInputs.force_deploy), '--force-deploy');
           const bumpPreset = 'none';
 
-          const uiExpoAction = String(releaseValue('ui-expo-action', approvedInputs.ui_expo_action) ?? '').trim() || 'none';
-          const desktopMode = String(releaseValue('desktop-mode', approvedInputs.desktop_mode) ?? '').trim() || 'none';
+          let uiExpoAction = String(releaseValue('ui-expo-action', approvedInputs.ui_expo_action) ?? '').trim() || 'none';
+          let desktopMode = String(releaseValue('desktop-mode', approvedInputs.desktop_mode) ?? '').trim() || 'none';
 
           if ((deployEnvironment !== 'dev' || jsonOutput) && !releaseNotesId) {
             fail('--release-notes-id is required for normal preview/production release dispatch.');
@@ -4813,6 +4817,11 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
             fail('--desktop-mode requires --deploy-targets to include ui.');
           }
 
+          const hotfixBaseRef = String(releaseValue('hotfix-base-ref', approvedIntent?.hotfixBaseRef ?? approvedInputs.hotfix_base_ref) ?? '').trim();
+          if (releaseProfile.id === 'hotfix' && !hotfixBaseRef) fail('--hotfix-base-ref is required for a hotfix.');
+          if (releaseProfile.id === 'hotfix' && !authorizedPromotionSourceSha) fail('A hotfix requires the exact prepared source SHA, including dry runs.');
+          if (releaseProfile.id === 'hotfix' && deployEnvironment !== 'production') fail('A hotfix uses the stable production channel.');
+          if (releaseProfile.id !== 'hotfix' && hotfixBaseRef) fail('--hotfix-base-ref requires --release-profile hotfix.');
           const allowDirty = parseBoolString(values['allow-dirty'], '--allow-dirty');
           assertReleaseControlWorktreeClean({ cwd: repoRoot });
           if (!dryRun) assertCleanWorktree({ cwd: repoRoot, allowDirty });
@@ -4825,7 +4834,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
               // A resumed attempt deliberately keeps the previously approved candidate
               // while newer trusted workflow-control code may live on v0.3. The origin
               // release status rebinds this exact SHA inside the hosted resolver.
-              sourceRef: resumeRunId && authorizedPromotionSourceSha
+              sourceRef: (resumeRunId || releaseProfile.id === 'hotfix') && authorizedPromotionSourceSha
                 ? authorizedPromotionSourceSha
                 : `refs/heads/${promotionSourceBranch}`,
               authorizedSha: authorizedPromotionSourceSha,
@@ -4833,9 +4842,27 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
               allowSourceAncestor: true,
             });
 
+          const plannedSource = releaseProfile.id === 'hotfix' ? await resolvePromotionSource() : undefined;
+          if (plannedSource && approvedIntent === undefined) {
+            const analysis = await analyzeHotfixRelease({ repositoryRoot: repoRoot, baseRef: hotfixBaseRef, head: plannedSource.sha, repository });
+            const scope = resolveHotfixReleasePlan(analysis, explicitOptions.has('deploy-targets') ? deployTargets : [], {
+              uiExpoAction: explicitOptions.has('ui-expo-action') ? uiExpoAction : 'none',
+              desktopMode: explicitOptions.has('desktop-mode') ? desktopMode : 'none',
+            });
+            deployTargets = scope.deployTargets;
+            uiExpoAction = scope.uiExpoAction;
+            desktopMode = scope.desktopMode;
+            publishUiWeb = scope.publishUiWeb;
+            pluginVersions = selectPluginVersions(
+              releaseValue('plugin-versions', approvedPluginVersions === undefined ? undefined : JSON.stringify(approvedPluginVersions)),
+              selectPluginPublications(publishablePlugins, deployTargets),
+            );
+          }
+
           /** @param {string} sourceSha */
           const createHostedDispatch = (sourceSha) => {
             const publicSdkReleaseApproval = JSON.stringify({
+              ...(hotfixBaseRef ? {hotfixBaseRef, hotfixPublishUiWeb: publishUiWeb} : {}),
               pluginSdk: {
                 ready: pluginSdkReady,
                 apiClassification: pluginSdkApiClassification || 'unreviewed',
@@ -4881,7 +4908,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           };
 
           if (jsonOutput) {
-            const promotionSource = await resolvePromotionSource();
+            const promotionSource = plannedSource ?? await resolvePromotionSource();
             const dispatchPlan = {
                 kind: 'happier.release-dispatch-plan.v3',
                 ...(deployEnvironment === 'dev' ? {} : { hostedDispatch: createHostedDispatch(promotionSource.sha) }),
@@ -4893,6 +4920,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
                 uiExpoAction,
                 desktopMode,
                 validationProfile: releaseProfile.id,
+                ...(hotfixBaseRef ? { hotfixBaseRef } : {}),
                 overrides: {
                   waiveCi,
                   approvePublicSdkRelease,
@@ -4934,7 +4962,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
             if (!authorizedPromotionSourceSha) {
               fail('--source-sha is required when dispatching a hosted release.');
             }
-            const promotionSource = await resolvePromotionSource();
+            const promotionSource = plannedSource ?? await resolvePromotionSource();
             const { repository: dispatchRepository, workflow, ref, inputs } = createHostedDispatch(promotionSource.sha);
             execFileSync('gh', [
               'workflow', 'run', workflow, '--repo', dispatchRepository, '--ref', ref,
@@ -4951,7 +4979,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           }
 
           if (deployEnvironment === 'preview-and-production') {
-            const promotionSource = await resolvePromotionSource();
+            const promotionSource = plannedSource ?? await resolvePromotionSource();
             console.log(`[pipeline] combined release dry-run: preview + production <= ${promotionSource.sha}`);
             console.log(`[pipeline] release profile=${releaseProfile.id}`);
             console.log('[pipeline] hosted execution validates the exact source once while each channel retains its own admission and publication plan.');

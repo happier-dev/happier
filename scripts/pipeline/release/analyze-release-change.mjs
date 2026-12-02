@@ -11,7 +11,6 @@ import { pathToFileURL } from 'node:url';
 import { resolveGitHubRepoSlug } from '../github/resolve-github-repo-slug.mjs';
 import { resolveLatestProductionNativeBuildSources } from './resolve-release-resume.mjs';
 import { compareMobileNativeRuntimeRefs } from '../expo/project-fingerprint.mjs';
-import { analyzeCurrentPublicApiForEditorial } from './public-api-governance.mjs';
 import { resolveLatestStableReleaseBaseline } from './compute-versioned-component-changes.mjs';
 import { resolveRemoteReleasePlanningRefs } from './lib/release-planning-remote-refs.mjs';
 import { classifyChangedPaths, deriveVersionedComponentChanges, releaseTargets, versionedComponents } from './component-registry.mjs';
@@ -171,7 +170,7 @@ export async function analyzeReleasePublicApiComparisons({
   repositoryRoot,
   releaseChannel,
   verifyCurrentRecords = true,
-  analyzeCurrentPublicApiForEditorialImpl = analyzeCurrentPublicApiForEditorial,
+  analyzeCurrentPublicApiForEditorialImpl,
 }) {
   const resolvedRepositoryRoot = resolve(repositoryRoot);
   const versionedChanges = deriveVersionedComponentChanges(classifyChangedPaths(paths));
@@ -187,7 +186,9 @@ export async function analyzeReleasePublicApiComparisons({
     if (sourcePosture !== 'prepublish_hold' && sourcePosture !== 'developer_preview') {
       throw new Error(`Invalid public SDK release posture for editorial comparison: ${candidate.packageRelDir}`);
     }
-    const analysis = await analyzeCurrentPublicApiForEditorialImpl({
+    const comparePublicApi = analyzeCurrentPublicApiForEditorialImpl
+      ?? (await import('./public-api-governance.mjs')).analyzeCurrentPublicApiForEditorial;
+    const analysis = await comparePublicApi({
       profileId: candidate.profileId,
       packageName: candidate.packageName,
       packageRoot,

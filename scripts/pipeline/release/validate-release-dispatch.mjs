@@ -5,6 +5,9 @@ import { appendFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { assertReleaseRingActive } from './lib/public-release-rings.mjs';
 
+import { resolveRemoteReleasePlanningRefs } from './lib/release-planning-remote-refs.mjs';
+import { analyzeHotfixRelease, resolveHotfixReleasePlan, validateHotfixBaseRef } from './analyze-release-change.mjs';
+import { resolveAuthorizedReleaseSource } from '../github/resolve-authorized-release-source.mjs';
 import { releaseTargets } from './component-registry.mjs';
 import { parsePluginVersions } from './plugin-publication.mjs';
 import { validateReleaseValidationRefinements } from '../release-validation/resolve-validation-plan.mjs';
@@ -56,8 +59,11 @@ export function parsePublicSdkReleaseApproval(value) {
   try { parsed = JSON.parse(raw); }
   catch { throw new Error('public_sdk_release_approval must be valid JSON.'); }
   if (!record(parsed)) throw new Error('public_sdk_release_approval must be a JSON object.');
-  rejectUnknownKeys(parsed, new Set(['pluginSdk', 'sdk', 'pluginVersions']), 'object');
+  rejectUnknownKeys(parsed, new Set(['pluginSdk', 'sdk', 'pluginVersions', 'hotfixBaseRef', 'hotfixPublishUiWeb']), 'object');
 
+  if (parsed.hotfixPublishUiWeb !== undefined && typeof parsed.hotfixPublishUiWeb !== 'boolean') {
+    throw new Error('public_sdk_release_approval hotfixPublishUiWeb must be boolean.');
+  }
   const pluginSdk = parsed.pluginSdk ?? {};
   if (!record(pluginSdk)) throw new Error('public_sdk_release_approval pluginSdk must be a JSON object.');
   rejectUnknownKeys(pluginSdk, new Set(['ready', 'apiClassification', 'migrationNotes']), 'pluginSdk');
@@ -81,6 +87,8 @@ export function parsePublicSdkReleaseApproval(value) {
   }
 
   return {
+    ...(parsed.hotfixPublishUiWeb === undefined ? {} : {hotfixPublishUiWeb: parsed.hotfixPublishUiWeb}),
+    ...(parsed.hotfixBaseRef === undefined ? {} : {hotfixBaseRef: validateHotfixBaseRef(text(parsed.hotfixBaseRef))}),
     ...(parsed.pluginVersions === undefined ? {} : { pluginVersions: parsePluginVersions(parsed.pluginVersions) }),
     pluginSdk: {
       ready,
@@ -140,6 +148,7 @@ export function resolveReleasePromotionIntent({ environment, confirm }) {
  * authorizedPromotionSourceSha?: string; candidateRunId?: string; candidateVersion?: string;
  * candidateSourceSha?: string; resumeRunId?: string; operationId?: string; attemptId?: string;
  * releaseNotesId?: string; confirm?: string; deployTargets?: string;
+ * validationProfile?: string; hotfixBaseRef?: string;
  * environment?: string; dryRun?: boolean; eventName?: string; refName?: string;
  * waiveCi?: boolean; includeValidationSuites?: string; waiveValidationSuites?: string; overrideReason?: string;
  * publicSdkReleaseApproval?: string;
@@ -190,8 +199,13 @@ export function validateReleaseDispatch(input) {
   if (!RELEASE_NOTES.test(releaseNotesId)) throw new Error('release_notes_id has an invalid format.');
 
   if (!['preview', 'production'].includes(environment)) throw new Error(`Unsupported release environment: ${environment}`);
-  const { mode, sourceBranch: sourceRef } = resolveReleasePromotionIntent({ environment, confirm });
-  const baseRef = environment === 'production' ? 'main' : 'preview';
+  const { mode, sourceBranch } = resolveReleasePromotionIntent({ environment, confirm });
+  const hotfix = input.validationProfile === 'hotfix';
+  if (hotfix && !authorizedSha) throw new Error('A hotfix requires the exact prepared source SHA, including dry runs.');
+  if (hotfix && environment !== 'production') throw new Error('A hotfix uses the stable production channel.');
+  const sourceRef = hotfix ? authorizedSha : sourceBranch;
+  const baseRef = input.validationProfile === 'hotfix' ? validateHotfixBaseRef(text(input.hotfixBaseRef) || publicSdkReleaseApproval.hotfixBaseRef || '')
+    : environment === 'production' ? 'main' : 'preview';
   const compareLabel = `${baseRef}..${sourceRef}`;
 
   if (input.eventName === 'workflow_dispatch' && !['v0.3', 'dev', 'preview', 'main'].includes(text(input.refName))) {
@@ -204,6 +218,7 @@ export function validateReleaseDispatch(input) {
   return {
     mode,
     sourceRef,
+    ...(hotfix ? {sourceBranch} : {}),
     baseRef,
     compareLabel,
     deployTargets,
@@ -226,6 +241,8 @@ export function validateReleaseDispatchFromEnvironment(env) {
     confirm: env.CONFIRM,
     deployTargets: env.DEPLOY_TARGETS,
     environment: env.ENVIRONMENT,
+    validationProfile: env.VALIDATION_PROFILE,
+    hotfixBaseRef: env.HOTFIX_BASE_REF,
     dryRun: env.DRY_RUN === 'true',
     eventName: env.GITHUB_EVENT_NAME,
     refName: env.GITHUB_REF_NAME,
@@ -237,14 +254,38 @@ export function validateReleaseDispatchFromEnvironment(env) {
   });
 }
 
+/** Hosted admission uses the same canonical analysis as the public planner. */
+export async function admitHostedReleaseDispatch(env, repositoryRoot = process.cwd()) {
+  const result = validateReleaseDispatchFromEnvironment(env);
+  if (env.VALIDATION_PROFILE !== 'hotfix' || env.RELEASE_DISPATCH_ADMITTED === 'true') return {
+    ...result, baseSha: text(env.PLANNING_BASE_SHA) || (env.RELEASE_DISPATCH_ADMITTED === 'true' ? ''
+      : resolveRemoteReleasePlanningRefs({repoRoot: repositoryRoot, branchNames: [result.baseRef], tagPrefixes: []}).branches[result.baseRef]),
+    uiExpoAction: text(env.UI_EXPO_ACTION) || 'none',
+    desktopMode: text(env.DESKTOP_MODE) || 'none', publishUiWeb: env.PUBLISH_UI_WEB !== 'false',
+  };
+  const source = await resolveAuthorizedReleaseSource({
+    repoRoot: repositoryRoot, remoteUrl: 'origin', sourceRef: result.sourceRef,
+    authorizedSha: text(env.AUTHORIZED_PROMOTION_SOURCE_SHA), allowSourceAncestor: true,
+  });
+  const analysis = await analyzeHotfixRelease({ repositoryRoot, baseRef: result.baseRef, head: source.sha, repository: env.GITHUB_REPOSITORY });
+  return { ...result, baseSha: analysis.base, ...resolveHotfixReleasePlan(analysis, result.deployTargets, {uiExpoAction: text(env.UI_EXPO_ACTION), desktopMode: text(env.DESKTOP_MODE),
+    prepared: Boolean(text(env.HMAINT_OPERATION_ID)), publishUiWeb: result.publicSdkReleaseApproval.hotfixPublishUiWeb === true}) };
+}
+
 export async function main() {
-  const result = validateReleaseDispatchFromEnvironment(process.env);
+  const result = await admitHostedReleaseDispatch(process.env);
   if (process.env.GITHUB_OUTPUT) {
     const approval = result.publicSdkReleaseApproval;
     await appendFile(process.env.GITHUB_OUTPUT, [
       `mode=${result.mode}`,
       `source_ref=${result.sourceRef}`,
+      `source_branch=${result.sourceBranch ?? result.sourceRef}`,
       `base_ref=${result.baseRef}`,
+      `base_sha=${result.baseSha}`,
+      `deploy_targets=${result.deployTargets.join(',')}`,
+      `ui_expo_action=${result.uiExpoAction}`,
+      `desktop_mode=${result.desktopMode}`,
+      `publish_ui_web=${result.publishUiWeb}`,
       `compare_label=${result.compareLabel}`,
       `plugin_versions=${JSON.stringify(approval.pluginVersions ?? {})}`,
       `plugin_sdk_ready=${approval.pluginSdk.ready}`,
