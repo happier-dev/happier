@@ -257,7 +257,12 @@ test('server releases admit the focused MySQL contract and stable platform evide
   assert.equal(platformGate.with.select_jobs_explicitly, true);
   assert.equal(platformGate.with.run_self_host_systemd, true);
   assert.equal(platformGate.with.run_self_host_launchd, true);
-  assert.equal(platformGate.with.run_self_host_schtasks, true);
+  const schtasksSelection = platformGate.with.run_self_host_schtasks;
+  const selectSchtasks = Function('needs', `return (${schtasksSelection.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`);
+  for (const [proof, expected] of [[undefined, true], ['success', false]]) {
+    assert.equal(selectSchtasks({ ci: { outputs: { self_host_schtasks: proof } } }), expected,
+      'release runs the Windows source fixture only when matching CI proof is absent');
+  }
   assert.equal(platformGate.with.run_self_host_daemon, true);
 
   assert.deepEqual(admission.needs, ['plan', 'admit_release_notes']);
