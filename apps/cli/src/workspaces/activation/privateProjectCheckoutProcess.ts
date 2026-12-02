@@ -129,6 +129,7 @@ function retainNativeSyncPort(native: PrivateProjectNativeSyncProcessPort, dispo
  * pipe as a native member. Its provider keeps the admitted channel alive. */
 export async function startPrivateProjectSyncChannel(input: Readonly<{
   channel: Duplex;
+  onWorkerReady?(): void;
   signal: AbortSignal;
   effect: WorkspaceCheckoutEffect;
   memberHome: string;
@@ -145,6 +146,7 @@ export async function startPrivateProjectSyncChannel(input: Readonly<{
 
 async function startPrivateProjectSyncInvocation(input: Readonly<{
   services?: Readonly<Record<string, unknown>>;
+  onWorkerReady?(): void;
   signal: AbortSignal;
   configuration: PrivateProjectSyncEffectConfiguration;
   network: PrivateProjectSyncNetwork;
@@ -158,7 +160,11 @@ async function startPrivateProjectSyncInvocation(input: Readonly<{
   const running = run({
     ...input.services,
     onEffectsIssued: async () => { input.onEffectsIssued(); },
-    readNativeSyncConfiguration: async () => ({ configuration: input.configuration, network: input.network }),
+    readNativeSyncConfiguration: async () => {
+      // The first guest request proves the framed worker has entered native Sync.
+      input.onWorkerReady?.();
+      return { configuration: input.configuration, network: input.network };
+    },
     completeNativeSync: async (native: PrivateProjectNativeSyncProcessPort) => { resolveReady(native); await nativeLifetime; },
     fail: async (error: Error) => { rejectReady(error); },
   });

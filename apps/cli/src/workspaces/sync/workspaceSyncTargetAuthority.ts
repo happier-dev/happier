@@ -1,4 +1,5 @@
 import { areWorkspaceSyncRelationshipDefinitionsEqual, deriveWorkspaceSyncConflictOperationId, HandoffTargetReplacementPreflightResultV1Schema, HandoffTargetReplacementPreflightV1Schema, ReadWorkspaceSyncFileResultV1Schema, WorkspaceSyncEntryExpectationV1Schema, WorkspaceSyncTargetEntryObserveV1Schema, WorkspaceSyncTargetBootstrapPrepareResultV1Schema, WorkspaceSyncTargetBootstrapPrepareV1Schema, WorkspaceSyncTargetBootstrapReleaseResultV1Schema, WorkspaceSyncTargetBootstrapReleaseV1Schema, WorkspaceSyncTargetConflictStageV1Schema, WorkspaceSyncConflictCaptureReleaseV1Schema, WorkspaceSyncTargetConflictApplyV1Schema, WorkspaceSyncTargetConflictApplyResultV1Schema, WorkspaceSyncTargetConflictRecoverV1Schema, WorkspaceSyncTargetConflictRecoverResultV1Schema, WorkspaceSyncTargetFileReadV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { deriveWorkspaceSyncTopology, resolveWorkspaceSyncExecutionMachineIdV1, resolveWorkspaceSyncEndpoint, resolveWorkspaceSyncRelationshipEndpointRoles, resolveWorkspaceSyncRelationshipTransferDirection } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { areWorkspaceSyncWorkerCopyProvenancesEqual, getWorkspaceSyncWorkerCopyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -3694,8 +3695,10 @@ export function createWorkspaceSyncTargetAuthority(
             throw authorityError('bootstrap_definition_conflict', 'Workspace sync target authority already owns another endpoint');
           }
           await nativeExecution.replaceSnapshot(invocationSnapshot);
-          const result = await nativeExecution.prepareBootstrapHere(request, signal, undefined,
-            nativeBootstrapAdmission({ ...(targetRouting ? { targetRouting } : {}), ...(sourceWriterTargetRouting ? { sourceWriterTargetRouting } : {}) }));
+          const result = await measureSessionLaunchPhase('root_prepare_reply', {
+            managedId: workspace.managedId, operationId: owner.operationId,
+          }, () => nativeExecution.prepareBootstrapHere(request, signal, undefined,
+            nativeBootstrapAdmission({ ...(targetRouting ? { targetRouting } : {}), ...(sourceWriterTargetRouting ? { sourceWriterTargetRouting } : {}) })));
           retained.set(authorityKey, { kind: 'native', execution: nativeExecution, workspace,
             bootstrapOperationId: request.bootstrapOperationId, definition, result,
             relationshipId: owner.relationshipId, operationId: owner.operationId,

@@ -427,19 +427,41 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
                 run: command => run(command, operationSignal), signal: operationSignal, targetSignal: targetLifetime }));
     };
 
+    const agentHome = posix.join(base, 'agent-home');
+    const materializedRoot = input.materializedRoot;
+    const credentialFiles = materializedRoot ? await listDeclaredCredentialFiles(materializedRoot, credentialEntries ?? []) : [];
+    const archiveRoot = credentialFiles.length > 0 ? materializedRoot : null;
+    const bindSessionDirectoryCleanup = () => {
+        signal.throwIfAborted();
+        activeSessionTargetKeys.add(input.sessionKey);
+        // Keep a crashed runner's credentials while its Agent still holds the Session's lock.
+        input.onSessionEnd(async () => {
+            try { await input.target.exec(`if ${q(input.target.helperPath)} file-lock -n -x ${q(`${base}/.live`)} -- true 2>/dev/null; then rm -rf ${q(base)}; fi`, targetLifetime); }
+            finally { activeSessionTargetKeys.delete(input.sessionKey); }
+        });
+    };
+    const prepareEmptyAgentHome = async () => {
+        bindSessionDirectoryCleanup();
+        await measureSessionLaunchPhase('guest_session_directory', correlation, () =>
+            run(`umask 077; mkdir -p ${q(agentHome)}`));
+    };
+
     let workspace: NonNullable<SessionTargetLaunch['workspace']>;
     let executablePath: string | undefined;
-    if (input.projectFiles && command) {
+    const parallelPreparation = Boolean(input.projectFiles && command);
+    const overlapAgentHome = parallelPreparation && !archiveRoot;
+    if (parallelPreparation) {
         const stop = new AbortController();
         const preparationSignal = AbortSignal.any([signal, stop.signal]);
         const work = [
             prepareSessionTargetWorkspace(input, preparationSignal),
             prepareRelease(preparationSignal),
+            ...(overlapAgentHome ? [prepareEmptyAgentHome()] : []),
         ] as const;
         try {
             [workspace, executablePath] = await Promise.all(work);
         } catch (error) {
-            // Keep the first rejection, then let both owners finish cancellation and cleanup.
+            // Cancel the transfers and wait for the already-issued mkdir before Session cleanup.
             stop.abort(error);
             await Promise.allSettled(work);
             throw error;
@@ -448,28 +470,19 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
         workspace = await prepareSessionTargetWorkspace(input, signal);
     }
     signal.throwIfAborted();
-    activeSessionTargetKeys.add(input.sessionKey);
-    // The Session's end (or its runner's crash) removes the directory unless an Agent of the Session still holds
-    // it: a crashed runner's spared Agent keeps its credentials for the respawned runner that adopts it.
-    input.onSessionEnd(async () => {
-        try { await input.target.exec(`if ${q(input.target.helperPath)} file-lock -n -x ${q(`${base}/.live`)} -- true 2>/dev/null; then rm -rf ${q(base)}; fi`, targetLifetime); }
-        finally { activeSessionTargetKeys.delete(input.sessionKey); }
-    });
 
-    const agentHome = posix.join(base, 'agent-home');
     const env: Record<string, string> = {};
-    let credentialFiles: string[] = [];
-    if (input.materializedRoot) {
-        const root = input.materializedRoot;
-        credentialFiles = await listDeclaredCredentialFiles(root, credentialEntries ?? []);
+    if (materializedRoot) {
+        const root = materializedRoot;
         for (const [name, value] of Object.entries(input.runnerEnvironment)) {
             const rest = isAbsolute(value) ? isWithin(root, value) : null;
             if (rest !== null) env[name] = rest ? posix.join(agentHome, ...rest.split(sep)) : agentHome;
         }
     }
 
-    if (input.materializedRoot && credentialFiles.length > 0) {
-        const root = input.materializedRoot;
+    if (archiveRoot) {
+        bindSessionDirectoryCleanup();
+        const root = archiveRoot;
         await measureSessionLaunchPhase('guest_credential_transfer', correlation, async () => {
             const unpack = [
                 `set -eu; umask 077; mkdir -p ${q(agentHome)}`,
@@ -494,9 +507,8 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
                 channel.destroy();
             }
         });
-    } else {
-        await measureSessionLaunchPhase('guest_session_directory', correlation, () =>
-            run(`umask 077; mkdir -p ${q(agentHome)}`));
+    } else if (!overlapAgentHome) {
+        await prepareEmptyAgentHome();
     }
 
     // Materialized home selectors already have guest paths, not the runner's host paths.

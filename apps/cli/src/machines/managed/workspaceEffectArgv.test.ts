@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { logger } from '@/ui/logger';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -63,8 +64,11 @@ it.skipIf(process.platform === 'win32').each(['prepared', 'cold'] as const)(
         const priorStateHome = process.env.HAPPIER_HOME_DIR;
         vi.stubEnv(FIRST_PARTY_INSTALL_HOME_ENV_KEY, processEnv[FIRST_PARTY_INSTALL_HOME_ENV_KEY]);
         vi.stubEnv('HAPPIER_HOME_DIR', join(home, '.happier'));
+        const timing = vi.spyOn(logger, 'infoFile');
+        const guestTiming = { managedId: 'sandbox', operationId: 'copy' };
         try {
             const runtime = await resolveWorkspaceSyncNativeRuntime({
+                ...{ guestTiming },
                 releaseChannel: channel,
                 managedGuestHome: home,
                 ensureInstalled: input => ensureInstalledFirstPartyComponent(input, {
@@ -81,7 +85,27 @@ it.skipIf(process.platform === 'win32').each(['prepared', 'cold'] as const)(
             const guestEngine = resolveFirstPartyInstallLayout({ componentId: 'mutagen-engine', channel,
                 processEnv: { HAPPIER_HOME_DIR: join(home, '.happier') } });
             expect(await realpath(runtime.agentPath)).toBe(join(guestEngine.versionsDir, MUTAGEN_ENGINE_VERSION, 'bin', 'happier-mutagen-agent'));
+            const installed = await resolveWorkspaceSyncNativeRuntime({
+                releaseChannel: channel,
+                managedGuestHome: home,
+                ...{ guestTiming },
+                resolveInstalled: () => ({ currentPath: guestEngine.currentPath, resolvedCurrentPath: null }),
+                assertPayload: async ({ payloadRoot }) => {
+                    const paths = resolveMutagenEngineArtifactPaths(payloadRoot, resolveMutagenEngineArtifactTarget());
+                    expect(await readFile(paths.agentPath, 'utf8')).toBe('agent');
+                    return { engineVersion: MUTAGEN_ENGINE_VERSION, protocolEpoch: MUTAGEN_ENGINE_PROTOCOL_EPOCH };
+                },
+                ensureInstalled: async () => { throw new Error('An already verified engine needs no install'); },
+            });
+            expect(await realpath(installed.agentPath)).toBe(await realpath(runtime.agentPath));
+            expect(timing.mock.calls.flatMap(([label, fields]) =>
+                label === '[Session launch] Phase timing' && (fields as { phase?: string })?.phase === 'guest_mutagen_validate' ? [fields] : [],
+            )).toEqual([true, false].map(fallbackInstalled => ({
+                phase: 'guest_mutagen_validate', ...guestTiming, status: 'completed', fallbackInstalled,
+                startedAtMs: expect.any(Number), durationMs: expect.any(Number),
+            })));
         } finally {
+            timing.mockRestore();
             vi.stubEnv(FIRST_PARTY_INSTALL_HOME_ENV_KEY, priorInstallHome);
             vi.stubEnv('HAPPIER_HOME_DIR', priorStateHome);
         }

@@ -1031,7 +1031,9 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
         }
     }, 60_000);
 
-    it('A4: overlaps Agent CLI transfer with sync workspace preparation', async () => {
+    it.each(['empty', 'archive', 'workspace failure', 'transfer failure'] as const)(
+        'prepares guest Session files with scoped custody (%s)', async scenario => {
+        const { target: guest, channels } = await localGuest();
         const directory = await mkdtemp(join(tmpdir(), 'session-target-sync-overlap-'));
         directories.push(directory);
         const agentCommand = join(directory, 'fixture-agent');
@@ -1039,52 +1041,105 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
         header.writeUInt32BE(0x7f454c46);
         header[4] = 2;
         header[5] = 1;
-        header.writeUInt16LE(62, 18);
+        header.writeUInt16LE(guest.platform.arch === 'arm64' ? 183 : 62, 18);
         await writeFile(agentCommand, header);
-        const admittedTarget = await fakeCustody().open({ lifetime: new AbortController().signal } as ManagedSessionTargetRequest);
-        let releaseCli: (() => void) | undefined;
-        let syncEntered = false;
-        let cliEnteredDuringSync = false;
-        const target = {
-            ...admittedTarget,
-            id: 'managed:sync-overlap',
-            exec: async (command: string, signal?: AbortSignal) => {
-                if (!command.endsWith('&& echo present')) return admittedTarget.exec(command);
-                cliEnteredDuringSync = syncEntered;
-                await new Promise<void>((resolve, reject) => {
-                    releaseCli = resolve;
-                    signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
-                });
-                return { status: 0, stdout: 'present', stderr: '' };
-            },
-        };
-        const sourceWorkspace = { serverId: 'home', workspaceId: 'source', machineId: 'source-host', rootPath: '/host/source' };
+
+        const archive = scenario === 'archive';
+        const materializedRoot = archive ? await agentHome() : null;
+        const ended = sessionEnd();
+        const sessionRoot = join(guest.home, '.happier', 'sessions', 'sync-overlap');
+        const mkdirEntered = createDeferred();
+        const workspaceEntered = createDeferred<AbortSignal>();
+        const transferEntered = createDeferred<AbortSignal>();
+        const directoryResult = createDeferred();
+        const workspaceResult = createDeferred();
+        const transferResult = createDeferred();
+        const failure = new Error('transfer or workspace failed');
+        let cleanupBound = false;
+        let settled = false;
         const launch = deliverSessionTargetLaunch({
-            target,
+            target: {
+                ...guest,
+                exec: async (command, signal) => {
+                    if (command.includes('mkdir -p') && command.includes('agent-home')) {
+                        mkdirEntered.resolve();
+                        expect(cleanupBound).toBe(true);
+                        await directoryResult.promise;
+                        // The guest may already have issued mkdir when the host aborts.
+                        const result = await guest.exec(command);
+                        if (signal?.aborted) throw signal.reason;
+                        return result;
+                    }
+                    if (command.endsWith('&& echo present')) {
+                        transferEntered.resolve(signal!);
+                        await transferResult.promise;
+                        return { status: 0, stdout: 'present', stderr: '' };
+                    }
+                    return guest.exec(command, signal);
+                },
+            },
             sessionKey: 'sync-overlap',
             runnerEnvironment: {},
-            agent: null,
+            agent: archive ? leasedAgent('fixture', ['auth.json']) : null,
             agentCommand,
-            materializedRoot: null,
+            materializedRoot,
             requestAuthMaterializedRoot: null,
-            workspace: { hostRoot: sourceWorkspace.rootPath, targetRoot: '/guest/source' },
-            onSessionEnd() {},
+            workspace: { hostRoot: '/host/source', targetRoot: '/guest/source' },
+            onSessionEnd: step => { ended.onSessionEnd(step); cleanupBound = true; },
             projectFiles: {
                 activeServerDir: '/unused',
-                projectFilesSourceWorkspace: sourceWorkspace,
+                projectFilesSourceWorkspace: { serverId: 'home', workspaceId: 'source', machineId: 'source-host', rootPath: '/host/source' },
                 selection: { kind: 'sync', mode: 'keep_synced' },
-                prepareSync: async () => {
-                    syncEntered = true;
-                    await vi.waitFor(() => expect(releaseCli).toBeDefined(), { timeout: 5000 });
+                prepareSync: async ({ signal }) => {
+                    workspaceEntered.resolve(signal);
+                    await workspaceResult.promise;
                     return { relationshipId: 'sync-1' };
                 },
             },
-        });
-        await vi.waitFor(() => expect(releaseCli).toBeDefined(), { timeout: 5000 });
-        releaseCli!();
-        await expect(launch).resolves.toMatchObject({
-            executables: { [agentCommand]: expect.stringContaining('/agent-cli/') },
-        });
-        expect(cliEnteredDuringSync).toBe(true);
+        }).finally(() => { settled = true; });
+        void launch.catch(() => {});
+        try {
+            const [workspaceSignal, transferSignal] = await Promise.all([workspaceEntered.promise, transferEntered.promise]);
+            if (archive) {
+                expect(channels).toEqual([]);
+                expect(existsSync(sessionRoot)).toBe(false);
+                expect(cleanupBound).toBe(false);
+            } else {
+                await vi.waitFor(() => expect(cleanupBound).toBe(true), { timeout: 500 });
+                await mkdirEntered.promise;
+            }
+            if (scenario === 'workspace failure' || scenario === 'transfer failure') {
+                const [failed, sibling] = scenario === 'workspace failure'
+                    ? [workspaceResult, transferResult] : [transferResult, workspaceResult];
+                failed.reject(failure);
+                await vi.waitFor(() => expect(workspaceSignal.reason).toBe(failure));
+                expect(transferSignal.reason).toBe(failure);
+                sibling.reject(new Error('sibling also failed'));
+                await new Promise(resolve => setImmediate(resolve));
+                expect(settled).toBe(false);
+                directoryResult.resolve();
+                await expect(launch).rejects.toBe(failure);
+                expect(existsSync(join(sessionRoot, 'agent-home'))).toBe(true);
+            } else {
+                workspaceResult.resolve();
+                transferResult.resolve();
+                directoryResult.resolve();
+                await expect(launch).resolves.toMatchObject({
+                    executables: { [agentCommand]: expect.stringContaining('/agent-cli/') },
+                });
+                expect((await stat(join(sessionRoot, 'agent-home'))).mode & 0o777).toBe(0o700);
+                if (archive) {
+                    expect(channels).toHaveLength(1);
+                    expect(await readFile(join(sessionRoot, 'agent-home', 'auth.json'), 'utf8')).toBe('fixture-credential');
+                }
+            }
+        } finally {
+            workspaceResult.resolve();
+            transferResult.resolve();
+            directoryResult.resolve();
+            await launch.catch(() => {});
+            await ended.end();
+        }
+        expect(existsSync(sessionRoot)).toBe(false);
     });
 });

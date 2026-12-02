@@ -1,5 +1,6 @@
 import { ActionFailureCauseV1Schema, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readWorkspaceSyncRuntimeErrorCode } from '@/workspaces/sync/workspaceSyncSidecarLifecycle';
+import { startSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { assertWorkspaceSyncSeedExportSucceeded, prepareSignedWorkspaceSyncSeed, type CallWorkspaceSyncSeedExport } from '@/workspaces/sync/workspaceSyncSeedTransfer';
 import { computeWorkspaceSyncPolicyDigest, createDefaultWorkspaceContentPolicyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -1122,18 +1123,27 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       const startManagedSyncChannel = factories.startManagedSyncChannel
         ?? (await import('@/workspaces/activation/privateProjectCheckoutProcess')).startPrivateProjectSyncChannel;
       request.signal.throwIfAborted();
-      const channel = request.target.openChannel(buildManagedWorkspaceEffectArgv({ root,
-        binaryPath: installed.binaryPath, createParent: request.createParent }), request.signal);
-      return await startManagedSyncChannel({ channel, signal: request.signal, memberHome: request.target.home,
-        effect: { request: { serverId: semanticServerId, machineId: input.localMachineId,
-          source: { kind: 'workspace', workspaceId: request.counterpartWorkspaceRefId },
-          materialization: { kind: 'sync', targetPath: request.workspace.rootPath,
-            workspaceAction: { kind: 'relationship', relationshipId: request.operationId, flushBeforeCommit: false } } },
-          workspaceRefId: request.workspace.id, workspaceRoot: root, existingRootPath: request.workspace.rootPath,
-          ...admitted.effect },
-        configuration: { serverId: semanticServerId, machineId: input.localMachineId, accountId: request.accountId,
-          snapshot: request.snapshot, localManagedTarget: { managedId: request.workspace.managedId, controller: request.workspace.controller },
-          agent: { releaseChannel: input.releaseChannel } }, network: request.network, onEffectsIssued() {} });
+      let finishReady: ReturnType<typeof startSessionLaunchPhase> | undefined = startSessionLaunchPhase('worker_channel_ready', {
+        managedId: request.workspace.managedId, operationId: request.operationId,
+      });
+      try {
+        const channel = request.target.openChannel(buildManagedWorkspaceEffectArgv({ root,
+          binaryPath: installed.binaryPath, createParent: request.createParent }), request.signal);
+        return await startManagedSyncChannel({ channel, signal: request.signal, memberHome: request.target.home,
+          onWorkerReady: () => { finishReady?.('completed'); finishReady = undefined; },
+          effect: { request: { serverId: semanticServerId, machineId: input.localMachineId,
+            source: { kind: 'workspace', workspaceId: request.counterpartWorkspaceRefId },
+            materialization: { kind: 'sync', targetPath: request.workspace.rootPath,
+              workspaceAction: { kind: 'relationship', relationshipId: request.operationId, flushBeforeCommit: false } } },
+            workspaceRefId: request.workspace.id, workspaceRoot: root, existingRootPath: request.workspace.rootPath,
+            ...admitted.effect },
+          configuration: { serverId: semanticServerId, machineId: input.localMachineId, accountId: request.accountId,
+            snapshot: request.snapshot, localManagedTarget: { managedId: request.workspace.managedId, controller: request.workspace.controller },
+            agent: { releaseChannel: input.releaseChannel } }, network: request.network, onEffectsIssued() {} });
+      } catch (error) {
+        finishReady?.('failed');
+        throw error;
+      }
     } finally { await lease.release(); }
   };
 

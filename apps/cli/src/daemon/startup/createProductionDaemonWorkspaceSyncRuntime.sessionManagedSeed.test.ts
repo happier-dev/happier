@@ -9,6 +9,7 @@ import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/nod
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
 import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
 import { readProjectAccountRows, withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -284,6 +285,8 @@ describe('same-Machine managed Session project files with a locally staged Sync 
 
 describe('same-Machine managed Session project files through reviewed session.spawn_new projects.open child (PF10)', () => {
   it('copies an empty local source to a fresh managed target when all files are selected', async () => {
+    const timing = vi.spyOn(logger, 'infoFile');
+    onTestFinished(() => { timing.mockRestore(); });
     const f = await setupManagedSessionFixture('srv_p03_copy_once_empty', 'empty');
     const requestId = 'spawn-copy-once-empty';
     const policy = { ...createDefaultWorkspaceContentPolicyV1(), selection: 'all_files' as const };
@@ -303,6 +306,15 @@ describe('same-Machine managed Session project files through reviewed session.sp
     expect(f.openTarget).toHaveBeenCalledTimes(1);
     expect(f.ensureRuntime).toHaveBeenCalledTimes(1);
     expect(await readdir(f.targetRootPath)).toEqual([]);
+    const names = ['worker_channel_ready', 'guest_scm_registry', 'root_prepare_reply'];
+    const phases = timing.mock.calls.flatMap(([label, fields]) => {
+      const row = fields as { phase?: string } | undefined;
+      return label === '[Session launch] Phase timing' && row?.phase && names.includes(row.phase) ? [row] : [];
+    });
+    expect(phases).toEqual(names.map(phase => ({
+      phase, operationId: expect.any(String), managedId: 'sandbox', status: 'completed',
+      startedAtMs: expect.any(Number), durationMs: expect.any(Number),
+    })));
   });
 
   it('preserves the native Git-selection refusal for a managed copy-once from a non-Git folder', async () => {

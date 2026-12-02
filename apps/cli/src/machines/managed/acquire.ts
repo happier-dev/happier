@@ -914,9 +914,11 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                             requestId: options.requestId, signal: finiteSignal,
                             policyPurpose: { kind: 'workspace-cli-installed' }, policyMachine: installTarget,
                         }, 'machines.managed.inspect', hydrator);
-                        await client.post(MANAGED_CONTROLLER_WORKSPACE_CLI_REPORT_PATH_V1, {
+                        await measureSessionLaunchPhase('post_install_home_report', {
+                            managedId: installTarget.id, operationId: sync.relationshipId,
+                        }, () => client.post(MANAGED_CONTROLLER_WORKSPACE_CLI_REPORT_PATH_V1, {
                             homeId: installTarget.homeId, managedId: installTarget.id, requesterAccountId: sync.requesterAccountId,
-                        }, ManagedControllerWorkspaceCliReportOutputV1Schema).catch((error: unknown) => {
+                        }, ManagedControllerWorkspaceCliReportOutputV1Schema)).catch((error: unknown) => {
                             if (error instanceof ManagedMachineControllerError && error.details) return;
                             logger.warn('[managed] Could not record verified Workspace Sync CLI installation', {
                                 managedId: installTarget.id,

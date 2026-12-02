@@ -4,7 +4,7 @@ type LaunchCorrelation = Readonly<{ sessionId?: string; managedId?: string; oper
 
 export function startSessionLaunchPhase(phase: string, correlation: LaunchCorrelation) {
     const started = performance.now();
-    return (status: 'completed' | 'failed', metadata?: Readonly<Record<string, string>>) => {
+    return (status: 'completed' | 'failed', metadata?: Readonly<Record<string, string | boolean>>) => {
         const durationMs = Math.round(performance.now() - started);
         try {
             logger.infoFile('[Session launch] Phase timing', {

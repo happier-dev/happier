@@ -18,6 +18,7 @@ import { realizeWorkspaceCheckoutWithScmWorkspace } from '@/scm/workspace/worksp
 import { requestDirectPeerTransferToFile } from '@/machines/transfer/directPeerTransport';
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { resolveWorkspaceSyncNativeRuntime } from '@/workspaces/sync/workspaceSyncNativeRuntime';
+import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { launchWorkspaceSyncLocalAgent } from '@/daemon/startup/workspaceSyncNativeProcessLaunchers';
 import { materializeProjectCheckout, type MaterializedProjectCheckout } from './materializeProjectCheckout';
 import { createWorkspaceEffectScmRegistry, executeWorkspaceCheckoutEffect, type WorkspaceCheckoutEffect, type WorkspaceCheckoutEffectContext } from './workspaceEffect';
@@ -152,11 +153,16 @@ export function privateSyncEffectError(error: unknown): Error {
 export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyncEffect,
   configuration: PrivateProjectSyncEffectConfiguration, network: PrivateProjectSyncNetwork,
   context: WorkspaceCheckoutEffectContext): Promise<PrivateProjectNativeSyncProcessPort> {
+  const checkout = effect.checkout;
+  const action = checkout.request.materialization.kind === 'sync' ? checkout.request.materialization.workspaceAction : undefined;
+  const guestTiming = configuration.localManagedTarget && {
+    managedId: configuration.localManagedTarget.managedId,
+    operationId: action?.kind === 'relationship' ? action.relationshipId : undefined,
+  };
   const agentExecutablePath = 'executablePath' in configuration.agent ? configuration.agent.executablePath
     : (await resolveWorkspaceSyncNativeRuntime({ ...configuration.agent,
-      ...(configuration.localManagedTarget ? { managedGuestHome: effect.memberHome } : {}),
+      ...(guestTiming ? { managedGuestHome: effect.memberHome, guestTiming } : {}),
     })).agentPath;
-  const checkout = effect.checkout;
   const managedTarget = configuration.localManagedTarget && configuration.snapshot.workspaceRefs.find(ref => ref.id === checkout.workspaceRefId
     && isWorkspaceSyncLocalNamespace(ref, configuration.serverId, configuration.machineId, configuration.localManagedTarget));
   const targetRoot = configuration.localManagedTarget ? managedTarget?.rootPath : join(checkout.workspaceRoot, checkout.workspaceRefId);
@@ -192,8 +198,11 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
     snapshot = next;
   };
   replaceSnapshot(snapshot);
-  const registry = await createWorkspaceEffectScmRegistry(checkout, { ...context,
+  const createRegistry = () => createWorkspaceEffectScmRegistry(checkout, { ...context,
     managedGuestHome: configuration.localManagedTarget ? effect.memberHome : undefined });
+  const registry = guestTiming
+    ? await measureSessionLaunchPhase('guest_scm_registry', guestTiming, createRegistry)
+    : await createRegistry();
   const nativeResolutionExport = network.requestNativeResolutionExport;
   const requestResolutionExport: WorkspaceSyncTargetAuthorityDependencies['requestResolutionExport'] = nativeResolutionExport
     ? async request => {

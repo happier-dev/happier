@@ -1162,6 +1162,8 @@ describe('Session placement on a managed target (driver)', () => {
         const { guestHome, binaryPath } = await installableGuestCliPayload();
         const lifetime = new AbortController();
         onTestFinished(() => lifetime.abort());
+        const timing = vi.spyOn(logger, 'infoFile');
+        onTestFinished(() => { timing.mockRestore(); });
         let failDelivery = scenario === 'failed install';
         const h = harness({
             targetExec: async body => {
@@ -1249,6 +1251,14 @@ describe('Session placement on a managed target (driver)', () => {
         expect(retained.bootstrapInstalled).toBe(scenario === 'refused report' ? undefined : true);
         expect(post).toHaveBeenCalledTimes(scenario === 'required update' ? 0 : scenario === 'refused report' ? 2 : 1);
         expect(admits).toEqual(['sync-requester', 'stranger', 'owner']);
+        expect(timing.mock.calls.flatMap(([label, fields]) =>
+            label === '[Session launch] Phase timing' && (fields as { phase?: string })?.phase === 'post_install_home_report' ? [fields] : [],
+        )).toEqual((scenario === 'required update' ? [] : scenario === 'refused report'
+            ? ['project-copy', 'another-copy'] : ['project-copy']).map(operationId => ({
+            phase: 'post_install_home_report', operationId, managedId: machine.id,
+            status: scenario === 'refused report' ? 'failed' : 'completed',
+            startedAtMs: expect.any(Number), durationMs: expect.any(Number),
+        })));
     });
 
     it('keeps Account sync open after its creating Session ends, until the relationship ends', async () => {
