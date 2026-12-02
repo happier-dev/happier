@@ -1,10 +1,13 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { AccountStatusV1, HomeRoleV1, HomeTeamProviderPolicyV1 } from "@happier-dev/protocol";
 
+import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
+
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { resolveManagedIdentityNetworkPolicy } from "@/app/auth/providers/managed/managedIdentityNetworkPolicy";
+import { publishHomeGovernanceChangedInTx } from "./governanceChanges";
 
 import {
     HOME_GOVERNANCE_POLICY_ID,
@@ -54,6 +57,36 @@ afterEach(async () => {
 });
 
 describe("Home governance policy singleton", () => {
+    it("keeps an unseen visibility change when a profile publication replaces the governance row", async () => {
+        const owner = await createAccount("owner");
+        const admin = await createAccount("admin");
+        const findChange = (accountId: string) => db.accountChange.findUniqueOrThrow({
+            where: { accountId_kind_entityId: { accountId, kind: "account", entityId: HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } },
+        });
+        const publishProfile = () => inTx(tx => publishHomeGovernanceChangedInTx(tx, { facet: "profile" }));
+        await publishProfile();
+        await expect(findChange(owner)).resolves.toMatchObject({
+            hint: { homeGovernance: { v: 1, facet: "profile", sessionVisibilityChangedAtCursor: null } },
+        });
+
+        await setHomeGovernancePolicy({
+            actorAccountId: owner,
+            env: POLICY_ENV,
+            patch: { expectedRevision: 0, teamsVisibleToMembers: false },
+        });
+        const policyByViewer = await Promise.all([findChange(owner), findChange(admin)]);
+        for (const row of policyByViewer) {
+            expect(row.hint).toEqual({ homeGovernance: { v: 1, facet: "policy", sessionVisibilityChangedAtCursor: row.cursor } });
+        }
+
+        await publishProfile();
+        for (const previous of policyByViewer) {
+            const row = await findChange(previous.accountId);
+            expect(row.cursor).toBeGreaterThan(previous.cursor);
+            expect(row.hint).toEqual({ homeGovernance: { v: 1, facet: "profile", sessionVisibilityChangedAtCursor: previous.cursor } });
+        }
+    });
+
     it("reads the restrictive deployment default without writing a row", async () => {
         await expect(readHomeGovernancePolicy()).resolves.toEqual({
             revision: 0,

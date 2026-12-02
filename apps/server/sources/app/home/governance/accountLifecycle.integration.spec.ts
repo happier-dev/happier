@@ -174,7 +174,10 @@ describe("Account lifecycle", () => {
 
         expect(await transition("suspended")).toEqual({ status: "applied" });
         const suspendedChange = await administratorChange();
-        expect(suspendedChange).toMatchObject({ hint: null, cursor: administrator.seq + 1 });
+        expect(suspendedChange).toMatchObject({
+            hint: { homeGovernance: { v: 1, facet: "roster", sessionVisibilityChangedAtCursor: null } },
+            cursor: administrator.seq + 1,
+        });
         expect(await db.accountChange.count({ where: {
             accountId: ordinaryMember.id,
             kind: "account",

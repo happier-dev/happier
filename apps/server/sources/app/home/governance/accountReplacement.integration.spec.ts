@@ -295,7 +295,10 @@ describe("Provider-reset Account replacement", () => {
             accountId: viewerAccountId,
             kind: "account",
             entityId: HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1,
-        } } })).toMatchObject({ hint: null, cursor: viewerSeqBefore + 2 });
+        } } })).toMatchObject({
+            hint: { homeGovernance: { v: 1, facet: "roster", sessionVisibilityChangedAtCursor: null } },
+            cursor: viewerSeqBefore + 2,
+        });
         expect((await db.account.findUniqueOrThrow({
             where: { id: viewerAccountId },
             select: { seq: true },

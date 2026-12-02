@@ -341,7 +341,7 @@ async function publishPolicyChangeInTx(tx: Tx, input: Readonly<{
             },
         });
     }
-    await publishHomeGovernanceChangedInTx(tx, { audience: input.audience });
+    await publishHomeGovernanceChangedInTx(tx, { facet: "policy", audience: input.audience });
 }
 
 /**

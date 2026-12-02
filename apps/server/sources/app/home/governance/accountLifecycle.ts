@@ -117,6 +117,7 @@ export async function setAccountStatusInTx(tx: Tx, input: AccountLifecycleInput)
     if (target.status === "active") await auth.revokeAllAccountCredentialsInTx(tx, target.accountId);
     await markAccountChanged(tx, { accountId: target.accountId, kind: "account", entityId: "self" });
     await publishHomeGovernanceChangedInTx(tx, {
+        facet: "roster",
         // The target's own cursor was advanced by the canonical Account
         // lifecycle projection immediately above. Remaining administrators
         // need the Home governance wake so People and policy eligibility do

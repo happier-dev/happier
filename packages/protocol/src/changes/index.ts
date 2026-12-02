@@ -133,6 +133,45 @@ export function isMachineProjectionChangeKindV1(kind: string): kind is 'machine'
 
 /** AccountChange entity identities for reconstructible Home administration projections. */
 export const HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'home-governance' as const;
+
+const homeGovernanceFacetV1Schema = lazyZodSchema(() => z.enum([
+  'policy', 'roster', 'profile', 'identityProviders', 'settings', 'managedGitHubApp',
+]));
+export type HomeGovernanceChangeFacetV1 = z.infer<typeof homeGovernanceFacetV1Schema>;
+
+const homeGovernanceChangeHintV1Schema = lazyZodSchema(() => z.strictObject({
+  homeGovernance: z.strictObject({
+    v: z.literal(1),
+    facet: homeGovernanceFacetV1Schema,
+    sessionVisibilityChangedAtCursor: z.nullable(z.int().check(z.minimum(0))),
+  }),
+}));
+
+export function buildHomeGovernanceChangeHintV1(facet: HomeGovernanceChangeFacetV1) {
+  // The AccountChange publisher fills in the cursor under the Account writer fence.
+  return { homeGovernance: { v: 1, facet, sessionVisibilityChangedAtCursor: null } } as const;
+}
+
+export function readHomeGovernanceChangeHintV1(hint: unknown) {
+  const result = homeGovernanceChangeHintV1Schema.safeParse(hint);
+  return result.success ? result.data.homeGovernance : null;
+}
+
+export function homeGovernanceFacetAffectsSessionVisibilityV1(facet: HomeGovernanceChangeFacetV1): boolean {
+  // A lifecycle or role change of the affected Account arrives on its own self row.
+  return facet === 'policy';
+}
+
+export function homeGovernanceChangeAffectsSessionVisibilityV1(
+  change: Readonly<{ hint?: unknown; cursor: number }>,
+  afterCursor?: number,
+): boolean {
+  const hint = readHomeGovernanceChangeHintV1(change.hint);
+  if (!hint || homeGovernanceFacetAffectsSessionVisibilityV1(hint.facet)) return true;
+  return hint.sessionVisibilityChangedAtCursor !== null
+    && (afterCursor === undefined || hint.sessionVisibilityChangedAtCursor > afterCursor
+      || hint.sessionVisibilityChangedAtCursor > change.cursor);
+}
 export const TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'teams' as const;
 /** Delivered/withdrawn credential material changes no Team or source authority.
  * A separate coalescing row preserves any pending Team-authority invalidation. */

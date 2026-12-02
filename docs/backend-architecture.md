@@ -358,8 +358,12 @@ consumes the durable feed, and unknown wakes still repair both inventories.
 The unhinted `account/teams` row refreshes Team projections and the catalogs
 that depend on Team authorization. The Session-list planner uses the addressed
 Session and share rows published with actual Team or Group access changes.
-Home governance and coarse Account authorization continue to revalidate
-Session access through the existing recovery path.
+The Home governance publisher attaches its changed facet to the existing
+`account/home-governance` row. Only a policy change in the consumer's unread
+cursor range revalidates Session lists. The coalescing writer retains the last
+visibility cursor when an administrative write replaces the row. Account-local
+lifecycle and authorization still publish `account/self`. Untyped governance
+rows and unknown hints keep conservative Session-list recovery.
 
 The development wake body optionally carries `changeKinds` and `entityIds`:
 the deduplicated union of that recipient's generic-wake allocations in the committed

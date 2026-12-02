@@ -498,7 +498,7 @@ export async function setHomeSettingsInTx(
         });
     }
     const projection = await projectRecordInTx(tx, await readHomeSettingsInTx(tx), registry);
-    await publishHomeGovernanceChangedInTx(tx);
+    await publishHomeGovernanceChangedInTx(tx, { facet: "settings" });
     return { status: "applied", projection };
 }
 

@@ -7,10 +7,11 @@ import { readTeamAuthenticationConnectionDescriptorsInTx } from "@/app/auth/prov
 import { encryptIdentityProviderSecrets } from "@/app/auth/providers/managed/identityProviderSecretCipher";
 import { initEncrypt } from "@/modules/encrypt";
 import { db, getDbProviderFromEnv, initDbPostgres } from "@/storage/db";
-import { inReadSnapshot, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
 import { HomeGovernancePolicySetInputV1Schema } from "@happier-dev/protocol/home/governance";
 import { HOME_GOVERNANCE_POLICY_ID, setHomeGovernancePolicy } from "./governancePolicy";
+import { publishHomeGovernanceChangedInTx } from "./governanceChanges";
 
 function deferred() {
     let resolve!: () => void;
@@ -30,6 +31,27 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("H
         await initEncrypt();
     });
     afterAll(async () => { await db.$disconnect(); });
+
+    it("keeps the visibility cursor when the set-oriented publisher coalesces a roster wake", async () => {
+        const owner = await db.account.create({ data: { homeRole: "owner", encryptionMode: "plain" } });
+        const admin = await db.account.create({ data: { homeRole: "admin", encryptionMode: "plain" } });
+        const findChange = (accountId: string) => db.accountChange.findUniqueOrThrow({
+            where: { accountId_kind_entityId: { accountId, kind: "account", entityId: HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } },
+        });
+        try {
+            await inTx(tx => publishHomeGovernanceChangedInTx(tx, { facet: "policy" }));
+            const policy = await Promise.all([findChange(owner.id), findChange(admin.id)]);
+            await inTx(tx => publishHomeGovernanceChangedInTx(tx, { facet: "roster" }));
+            for (const previous of policy) {
+                expect(previous.hint).toEqual({ homeGovernance: { v: 1, facet: "policy", sessionVisibilityChangedAtCursor: previous.cursor } });
+                const current = await findChange(previous.accountId);
+                expect(current.cursor).toBe(previous.cursor + 1);
+                expect(current.hint).toEqual({ homeGovernance: { v: 1, facet: "roster", sessionVisibilityChangedAtCursor: previous.cursor } });
+            }
+        } finally {
+            await db.account.deleteMany({ where: { id: { in: [owner.id, admin.id] } } });
+        }
+    });
 
     it.each(["teamProviderPolicy", "identityNetworkPolicy"] as const)(
         "re-admits a regular member after a held %s writer commits", async field => {

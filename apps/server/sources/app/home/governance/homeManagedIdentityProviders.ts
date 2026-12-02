@@ -93,7 +93,7 @@ export async function publishCommittedHomeProviderMutationInTx(
                 detail: { action: audit.action, summary: { displayName } },
             });
         }
-        await publishHomeGovernanceChangedInTx(tx);
+        await publishHomeGovernanceChangedInTx(tx, { facet: "identityProviders" });
         await publishIdentityProviderTeamsChangedInTx(tx, { providerInstanceId });
     } else {
         await publishTeamChangedInTx(tx, { teamId: owner.teamId });

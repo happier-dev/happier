@@ -22,7 +22,7 @@ export async function moderatePublicProfile(actorAccountId: string, accountId: s
         else await createPublicProfileInTx(tx, { accountId, ...data });
         await recordHomeAdministrationEventInTx(tx, { actor: { kind: 'account', accountId: actorAccountId },
             target: { kind: 'account', id: accountId }, detail: { action: operation === 'restrict' ? 'public_profile.restricted' : 'public_profile.restored', summary: { reason } } });
-        await publishHomeGovernanceChangedInTx(tx);
+        await publishHomeGovernanceChangedInTx(tx, { facet: "profile" });
         return { kind: 'updated', record: null };
     }, { isolationLevel: 'ReadCommitted' });
 }

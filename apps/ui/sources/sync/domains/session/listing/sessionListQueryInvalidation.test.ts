@@ -109,6 +109,55 @@ describe('filtered-list Account-change invalidation', () => {
         dispose();
     });
 
+    it('re-reads Session lists only for unseen governance visibility changes', async () => {
+        const fetchPage = vi.fn(async () => ({
+            sessionIds: [], nextCursor: null, hasNext: false, attentionNextCursor: null,
+            attentionHasNext: false, current: true, source: 'v2' as const,
+        }));
+        const controller = createSessionListQueryHomeController({ serverId: 'home-a', fetchPage });
+        const dispose = subscribeSessionListQueryHomeInvalidation(() => new Map([['home-a', controller]]));
+        try {
+            await controller.update({ selected: true, online: true, supported: true, query: {
+                v: 1, storage: 'active', scope: 'my_work', includeInactive: true, attention: 'any',
+                audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
+            } });
+            expect(controller.getSnapshot().phase).toBe('ready');
+            fetchPage.mockClear();
+
+            const entityId = HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1;
+            const governance = (facet: string, sessionVisibilityChangedAtCursor: number | null) =>
+                ({ homeGovernance: { v: 1, facet, sessionVisibilityChangedAtCursor } });
+            const publishPage = (afterCursor: number, cursor: number, hint: unknown) => {
+                const plan = planSyncActionsFromChanges([{ kind: 'account', entityId, cursor, changedAt: cursor, hint }], { afterCursor });
+                publishHomeAccountChange('home-a', [entityId], {
+                    feedPageConsumed: true, changeKinds: ['account'],
+                    sessionListQueryAffects: plannedChangesAffectSessionListQuery(plan),
+                });
+            };
+            publishHomeAccountChangeWake('home-a', {
+                t: 'account-change', changeKinds: ['account'], entityIds: [entityId],
+            }, 'catch-up-pending');
+            publishPage(7, 8, governance('profile', null));
+            expect(fetchPage).toHaveBeenCalledTimes(0);
+
+            publishPage(8, 9, governance('policy', 9));
+            await vi.waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(1));
+
+            publishPage(9, 10, governance('profile', 9));
+            expect(fetchPage).toHaveBeenCalledTimes(1);
+
+            // The profile write replaced a policy row the list has yet to see.
+            publishPage(10, 12, governance('profile', 11));
+            await vi.waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(2));
+
+            publishPage(12, 13, null);
+            await vi.waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(3));
+        } finally {
+            dispose();
+            controller.dispose();
+        }
+    });
+
     it('uses zero Session-list requests for successive service and unknown Account pages', async () => {
         const fetchPage = vi.fn(async () => ({
             sessionIds: [], nextCursor: null, hasNext: false, attentionNextCursor: null,

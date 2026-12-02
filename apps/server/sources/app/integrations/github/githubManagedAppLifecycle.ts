@@ -163,7 +163,7 @@ async function publishGitHubAppOwnerChangedInTx(
             target: { kind: "github_app", id: registrationId },
             detail: audit.detail,
         });
-        await publishHomeGovernanceChangedInTx(tx);
+        await publishHomeGovernanceChangedInTx(tx, { facet: "managedGitHubApp" });
         await publishGitHubAppRegistrationTeamsChangedInTx(tx, { registrationId });
         return;
     }

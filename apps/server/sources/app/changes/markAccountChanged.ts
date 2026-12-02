@@ -4,7 +4,8 @@ import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { buildAccountChangeWakeUpdate, buildAccountSettingsChangedUpdate } from "@/app/events/eventPayloadBuilders";
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
-import { ChangeKindSchema, readAccountSettingsVersionChangeV1, readArtifactKindsV1, readArtifactKindsChangeHintV1, readWorkflowRunChangeHintV1, sessionChangeAffectsTeamSharedResourcesV1, type ChangeKind } from '@happier-dev/protocol/changes';
+import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1,
+    homeGovernanceFacetAffectsSessionVisibilityV1, readHomeGovernanceChangeHintV1, readAccountSettingsVersionChangeV1, readArtifactKindsV1, readArtifactKindsChangeHintV1, readWorkflowRunChangeHintV1, sessionChangeAffectsTeamSharedResourcesV1, type ChangeKind } from '@happier-dev/protocol/changes';
 import { PluginDomainChangeHintSchema, buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { mergeReviewCommentChangesHintV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { DISCUSSION_CHANGE_HINT_V1, readDiscussionChangeHintV1, type DiscussionChangeHintV1 } from '@happier-dev/protocol/discussions';
@@ -519,6 +520,11 @@ async function publishAccountProjectionChanges(
     const requests = [...recipientsByEntity.keys()].sort().flatMap(entityId =>
         [...new Set(recipientsByEntity.get(entityId))].sort().map(accountId => ({ accountId, entityId })));
     if (requests.length === 0) return [];
+    const governanceHint = kind === "account" && recipientsByEntity.size === 1
+        && recipientsByEntity.has(HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1)
+        ? readHomeGovernanceChangeHintV1(hint) : null;
+    const governanceVisibility = governanceHint === null ? null
+        : homeGovernanceFacetAffectsSessionVisibilityV1(governanceHint.facet);
     const counts = new Map<string, number>();
     for (const request of requests) counts.set(request.accountId, (counts.get(request.accountId) ?? 0) + 1);
     const accountIds = [...counts.keys()].sort();
@@ -550,6 +556,8 @@ async function publishAccountProjectionChanges(
                 next."seq" - totals.total + row_number() OVER (PARTITION BY next."id" ORDER BY requested."entityId"),
                 $3, CASE WHEN $2 = 'session' THEN ${sessionCoalescedHintSql('NULL::jsonb', '$4::jsonb', 'next."seq" - totals.total + row_number() OVER (PARTITION BY next."id" ORDER BY requested."entityId")')}
                     WHEN $2 = 'artifact' THEN ${artifactIncomingHintSql('$4::jsonb', 'artifact_rows."kind"')}
+                    WHEN $5::boolean THEN jsonb_set($4::jsonb, '{homeGovernance,sessionVisibilityChangedAtCursor}',
+                        to_jsonb(next."seq" - totals.total + row_number() OVER (PARTITION BY next."id" ORDER BY requested."entityId")))
                     ELSE $4::jsonb END,
                 CASE WHEN $2 = 'session' AND EXISTS (
                     SELECT 1 FROM "Session" WHERE "id" = requested."entityId"
@@ -568,6 +576,12 @@ async function publishAccountProjectionChanges(
                     ${sessionCoalescedHintSql('"AccountChange"."hint"', 'EXCLUDED."hint"', 'EXCLUDED."cursor"', '"AccountChange"."cursor"')}
                     WHEN EXCLUDED."kind" = 'artifact' THEN
                         ${artifactMergedHintSql('"AccountChange"."hint"', 'EXCLUDED."hint"')}
+                    WHEN NOT $5::boolean THEN
+                        jsonb_set(EXCLUDED."hint", '{homeGovernance,sessionVisibilityChangedAtCursor}',
+                            CASE WHEN "AccountChange"."hint" #> '{homeGovernance,v}' = EXCLUDED."hint" #> '{homeGovernance,v}'
+                                AND jsonb_typeof("AccountChange"."hint" #> '{homeGovernance,sessionVisibilityChangedAtCursor}') IN ('number', 'null')
+                                THEN "AccountChange"."hint" #> '{homeGovernance,sessionVisibilityChangedAtCursor}'
+                                ELSE to_jsonb("AccountChange"."cursor") END)
                     WHEN EXCLUDED."kind" = 'account' AND EXCLUDED."hint" ? 'workflowRun' THEN
                         jsonb_set(EXCLUDED."hint", '{workflowRun,previousCursor}', to_jsonb("AccountChange"."cursor"))
                     ELSE EXCLUDED."hint" END,
@@ -580,6 +594,7 @@ async function publishAccountProjectionChanges(
             LEFT JOIN artifact_rows ON artifact_rows."id" = published."entityId"`,
             JSON.stringify(requests), kind, changedAt, kind === 'session' ? JSON.stringify(sessionChangeHint(hint))
                 : hint === undefined ? null : JSON.stringify(hint),
+            governanceVisibility,
         );
         if (rows.length !== requests.length) {
             throw new Error("markAccountsChanged: every Account recipient must exist");
@@ -623,7 +638,8 @@ async function publishAccountProjectionChanges(
     // Preserve retained Session/Machine hints after taking the same Account fence.
     const identities = requests.map(({ accountId, entityId }) => ({ accountId, kind, entityId }));
     const workflowRunHint = kind === "account" ? readWorkflowRunChangeHintV1(hint) : null;
-    const retainedEntityHints = kind === "artifact" || kind === "session" || (kind === "machine" && hint === undefined) || workflowRunHint !== null
+    const retainedEntityHints = kind === "artifact" || kind === "session" || (kind === "machine" && hint === undefined)
+        || workflowRunHint !== null || governanceVisibility === false
         ? await tx.accountChange.findMany({
             where: { OR: identities },
             select: { accountId: true, entityId: true, hint: true, cursor: true },
@@ -647,8 +663,15 @@ async function publishAccountProjectionChanges(
         const cursor = nextCursorByAccountId.get(accountId)! + 1;
         nextCursorByAccountId.set(accountId, cursor);
         const retained = retainedByIdentity.get(JSON.stringify([accountId, entityId]));
+        // A non-visibility write inherits the last visibility cursor. An
+        // untyped predecessor conservatively counts as a visibility write.
+        const retainedGovernanceHint = governanceHint && readHomeGovernanceChangeHintV1(retained?.hint);
+        const changeHint = governanceHint ? {
+            homeGovernance: { ...governanceHint, sessionVisibilityChangedAtCursor: governanceVisibility ? cursor
+                : retainedGovernanceHint ? retainedGovernanceHint.sessionVisibilityChangedAtCursor : retained?.cursor ?? null },
+        } : workflowRunHint === null ? hint : { workflowRun: { ...workflowRunHint, previousCursor: retained?.cursor ?? null } };
         return { accountId, kind, entityId, cursor, changedAt,
-            hint: workflowRunHint === null ? hint : { workflowRun: { ...workflowRunHint, previousCursor: retained?.cursor ?? null } },
+            hint: changeHint,
             ...(kind === "session" ? { sessionId: retainedSessionIds.has(entityId) ? entityId : null } : {}),
             ...(kind === "machine" ? { machineId: retainedMachineIds.has(entityId) ? entityId : null } : {}),
             ...(storedArtifactKinds ? {

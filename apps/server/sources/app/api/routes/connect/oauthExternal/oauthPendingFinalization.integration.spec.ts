@@ -315,14 +315,20 @@ describe("OAuth pending finalization mutation boundary", () => {
             accountId: administrator.id,
             kind: "account",
             entityId: HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1,
-        } } })).toMatchObject({ cursor: administrator.seq + 1, hint: null });
+        } } })).toMatchObject({
+            cursor: administrator.seq + 1,
+            hint: { homeGovernance: { v: 1, facet: "roster", sessionVisibilityChangedAtCursor: null } },
+        });
         // The replacement also receives its canonical username publication;
         // its Home change need not be the first item in that Account's feed.
         expect(await db.accountChange.findUnique({ where: { accountId_kind_entityId: {
             accountId: replacement.id,
             kind: "account",
             entityId: HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1,
-        } } })).toMatchObject({ cursor: expect.any(Number), hint: null });
+        } } })).toMatchObject({
+            cursor: expect.any(Number),
+            hint: { homeGovernance: { v: 1, facet: "roster", sessionVisibilityChangedAtCursor: null } },
+        });
     });
 
     it("refuses a provider reset of a suspended Account after complete proof", async () => {

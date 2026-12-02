@@ -836,7 +836,7 @@ export async function setHomeRoleInTx(tx: Tx, input: Readonly<{
             detail: { action: "account.role.set", summary: { from: target.homeRole, to: input.homeRole } },
         });
         await markAccountChanged(tx, { accountId: target.accountId, kind: "account", entityId: "self" });
-        await publishHomeGovernanceChangedInTx(tx, { excludeAccountIds: [target.accountId] });
+        await publishHomeGovernanceChangedInTx(tx, { facet: "roster", excludeAccountIds: [target.accountId] });
     }
 
     const row = await tx.account.findUniqueOrThrow({

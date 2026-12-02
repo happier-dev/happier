@@ -1026,6 +1026,7 @@ export async function deleteAccountForErasure(input: Readonly<{
         // AccountChange owner schedules its socket wake after commit, so no
         // observer can refresh between this marker and the row deletion.
         await publishHomeGovernanceChangedInTx(tx, {
+            facet: "roster",
             excludeAccountIds: [input.accountId],
         });
         // Membership rows disappear with the Account. Publish while they still

@@ -12,6 +12,7 @@ import {
     isAutomationDefinitionChangeV1,
     ChangeKindSchema,
     HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1,
+    homeGovernanceChangeAffectsSessionVisibilityV1,
     MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1,
     isAccountCurrentnessChangeV1,
     readAccountSettingsVersionChangeV1,
@@ -1393,7 +1394,9 @@ function plannedChangesAffectEverySessionListQuery(planned: PlannedChangeActions
     }
     return planned.changes.some((change) => {
         if (change.kind !== 'account') return false;
-        if (change.entityId === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1) return true;
+        if (change.entityId === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1) {
+            return homeGovernanceChangeAffectsSessionVisibilityV1(change, planned.afterCursor);
+        }
         // Restricted-Team admission reads Home sign-in currentness. Dedicated
         // Connected Service rows describe provider integration credentials;
         // legacy `self` rows still carry the coarse Account currentness signal.

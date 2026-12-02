@@ -29,7 +29,7 @@ export async function reclaimPublicProfileHandle(actorAccountId: string, input: 
             target: { kind: 'account', id: input.accountId }, detail: { action: 'public_profile.handle_reclaimed',
                 summary: { username: input.username, reason: input.reason, notice: input.notice } } });
         await feedPost(tx, Context.create(input.accountId), { kind: 'text', text: input.notice }, 'public_profile_handle_reclaim');
-        await publishHomeGovernanceChangedInTx(tx);
+        await publishHomeGovernanceChangedInTx(tx, { facet: "profile" });
         return result;
     }, { isolationLevel: 'ReadCommitted' });
 }
