@@ -444,11 +444,18 @@ test('each external operation target loads only its bundled contribution and Act
     }];
     await writeFile(manifestPath, JSON.stringify(manifest));
     const generated = await generateBundledPluginUiArtifacts({ repoRoot: fixture.repoRoot, mode: 'write' });
-    const inventory = readEmittedPluginUiInventory(await readFile(generated.outputPath, 'utf8'));
+    const declarationRegistrations = [];
+    const inventory = readEmittedPluginUiInventory(await readFile(generated.outputPath, 'utf8'), undefined,
+      path => declarationRegistrations.push(path));
     const supplier = inventory.BUNDLED_PLUGIN_UI_APP_DECLARATIONS.find(row => row.pluginId === 'happier.fixture');
+    assert.deepEqual(declarationRegistrations, [], 'boot discovers the target without requiring declaration assets');
     assert.equal(typeof supplier.loadTargetedDeclarations?.['happier.second'], 'function');
     const selected = await supplier.loadTargetedDeclarations['happier.second']();
+    assert.equal(declarationRegistrations.length, 1);
+    assert.ok(declarationRegistrations[0].endsWith('/targeted-declaration.json.bundle'));
     const full = (await supplier.loadDeclaration()).normalizedManifest;
+    assert.equal(declarationRegistrations.length, 2);
+    assert.ok(declarationRegistrations[1].endsWith('/declaration.json.bundle'));
     assert.deepEqual(JSON.parse(JSON.stringify(selected)), { id: full.id, contributes: {
       actions: [full.contributes.actions.find(row => row.id === 'complete')],
       targetedPluginContributions: full.contributes.targetedPluginContributions.filter(row => row.target.pluginId === 'happier.second'),
@@ -459,6 +466,9 @@ test('each external operation target loads only its bundled contribution and Act
     assert.equal(scopedPaths.length, 2);
     for (const path of scopedPaths) assert.ok((await readFile(path)).length < 2000);
     const other = await supplier.loadTargetedDeclarations['happier.other']();
+    assert.equal(declarationRegistrations.length, 3);
+    assert.ok(declarationRegistrations[2].endsWith('/targeted-declaration.json.bundle'));
+    assert.notEqual(declarationRegistrations[2], declarationRegistrations[0]);
     assert.deepEqual(Array.from(other.contributes.targetedPluginContributions, row => row.id), ['external-other']);
     assert.ok((await readFile(retainedPaths.find(path => path.endsWith('/declaration.json.bundle')
       && JSON.parse(fs.readFileSync(path, 'utf8')).pluginId === 'happier.fixture'))).length > 100000);
@@ -523,7 +533,7 @@ test('first-paint declaration bytes depend on discovery facts, not closed-surfac
 });
 
 let declarationAssetReaders;
-function readEmittedPluginUiInventory(output, requireAsset = () => 1) {
+function readEmittedPluginUiInventory(output, requireAsset = () => 1, registerDeclarationAsset = () => {}) {
   if (!declarationAssetReaders) {
     const require = createRequire(import.meta.url);
     const { buildSync } = require('esbuild');
@@ -549,7 +559,11 @@ function readEmittedPluginUiInventory(output, requireAsset = () => 1) {
   const source = output.replace(/^import \{ readBundledPluginUiDeclarationAsset(?:, readBundledPluginUiTargetedDeclarationAsset)? \} from .+;$/m, '')
     .replace(/^import \{ decodeBase64 \} from .+;$/m, '');
   return runInNewContext(`${source.replaceAll('export const ', 'const ').replaceAll('import(', 'loadDeclarationModule(')}\n({ BUNDLED_PLUGIN_UI_APP_DECLARATIONS, BUNDLED_PLUGIN_UI_APP_ARTIFACTS, BUNDLED_PLUGIN_BRAND_MARKS, BUNDLED_PLUGIN_PACKAGED_RESOURCES: typeof BUNDLED_PLUGIN_PACKAGED_RESOURCES === 'undefined' ? [] : BUNDLED_PLUGIN_PACKAGED_RESOURCES });`, {
-    require: asset => /(?:^|[/-])declaration\.json\.bundle$/.test(asset) ? asset : requireAsset(asset),
+    require: asset => {
+      if (!/(?:^|[/-])declaration\.json\.bundle$/.test(asset)) return requireAsset(asset);
+      registerDeclarationAsset(asset);
+      return asset;
+    },
     ...declarationAssetReaders,
     decodeBase64,
     Uint8Array, loadDeclarationModule: specifier => import(pathToFileURL(specifier).href),

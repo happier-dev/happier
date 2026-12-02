@@ -32,9 +32,9 @@ const GENERATED_OUTPUT_RELATIVE_PATH = join(
 
 // This producer emits static JSON-quoted requires. Describe exactly that graph
 // without executing an inventory; workspace startup owns file admission.
-const INVENTORY_REQUIRE = /^(const BUNDLED_PLUGIN_UI_APP_ASSET_\d+ = )require\(("(?:[^"\\]|\\.)*")\);$/gm;
+const INVENTORY_REQUIRE = /^(const BUNDLED_PLUGIN_UI_APP_ASSET_\d+ = (?:\(\) => )?)require\(("(?:[^"\\]|\\.)*")\);$/gm;
 const INVENTORY_DECLARATION_IMPORT = /import\(("(?:[^"\\]|\\.)*")\)/g;
-const INVENTORY_DECLARATION_ASSET = /^(const BUNDLED_PLUGIN_UI_APP_DECLARATION_ASSET_\d+ = )require\(("(?:[^"\\]|\\.)*")\);$/gm;
+const INVENTORY_DECLARATION_ASSET = /^(const BUNDLED_PLUGIN_UI_APP_DECLARATION_ASSET_\d+ = (?:\(\) => )?)require\(("(?:[^"\\]|\\.)*")\);$/gm;
 function readBundledPluginUiArtifactsInventory(inventoryPath) {
   let source;
   try {
@@ -45,7 +45,7 @@ function readBundledPluginUiArtifactsInventory(inventoryPath) {
   }
   if (!source.includes('export const BUNDLED_PLUGIN_UI_APP_ARTIFACTS')) return null;
   const references = [...source.matchAll(INVENTORY_REQUIRE)];
-  if (references.length !== [...source.matchAll(/^const BUNDLED_PLUGIN_UI_APP_ASSET_\d+ = require\(/gm)].length) return null;
+  if (references.length !== [...source.matchAll(/^const BUNDLED_PLUGIN_UI_APP_ASSET_\d+ = /gm)].length) return null;
   const require = createRequire(inventoryPath);
   const paths = [inventoryPath];
   try {
@@ -599,14 +599,17 @@ async function renderBundledPluginUiArtifactInventory(sources, declarations, pac
   ];
   lines.push(`// BUNDLED_PLUGIN_UI_ARTIFACT_ROOTS = ${JSON.stringify(artifactRoots)};`, '');
   const assetSymbolBySpecifier = new Map();
+  const targetedAssets = new Set([...targetedDeclarationPaths.values()].flatMap(rows => rows.map(({ path }) => path)));
+  // Keep literal requires in the Metro graph. Only register declaration assets
+  // with the runtime when the mounted consumer asks for their bodies.
   for (const files of [...sources.map(source => source.files), packagedResources,
-    [...targetedDeclarationPaths.values()].flatMap(rows => rows.map(({ path }) => ({ specifier: path })))]) {
+    [...targetedAssets].map(specifier => ({ specifier }))]) {
     for (const file of files) {
       const specifier = file.specifier;
       if (assetSymbolBySpecifier.has(specifier)) continue;
       const symbol = `BUNDLED_PLUGIN_UI_APP_ASSET_${assetSymbolBySpecifier.size}`;
       assetSymbolBySpecifier.set(specifier, symbol);
-      lines.push(`const ${symbol} = require(${JSON.stringify(specifier)});`);
+      lines.push(`const ${symbol} = ${targetedAssets.has(specifier) ? '() => ' : ''}require(${JSON.stringify(specifier)});`);
     }
   }
   if (assetSymbolBySpecifier.size > 0) lines.push('');
@@ -617,7 +620,7 @@ async function renderBundledPluginUiArtifactInventory(sources, declarations, pac
     lines.push("/** @type {import('./bundledPluginUiArtifactInventory').PluginHostBundledUiDeclaration} */");
     const index = await projectBundledPluginUiFirstPaintDeclaration(declaration);
     lines.push(`const ${symbol} = ${JSON.stringify(index)};`);
-    lines.push(`const ${symbol.replace('DECLARATION_', 'DECLARATION_ASSET_')} = require(${JSON.stringify(declarationPaths.get(declaration.pluginId))});`);
+    lines.push(`const ${symbol.replace('DECLARATION_', 'DECLARATION_ASSET_')} = () => require(${JSON.stringify(declarationPaths.get(declaration.pluginId))});`);
   }
   if (declarationSymbolByPluginId.size > 0) lines.push('');
   lines.push(
@@ -627,10 +630,10 @@ async function renderBundledPluginUiArtifactInventory(sources, declarations, pac
       const targeted = targetedDeclarationPaths.get(pluginId) ?? [];
       const declarationAsset = symbol.replace('DECLARATION_', 'DECLARATION_ASSET_');
       const targetedLoaders = targeted.map(({ targetPluginId, path }) =>
-        `${JSON.stringify(targetPluginId)}: () => readBundledPluginUiTargetedDeclarationAsset(${assetSymbolBySpecifier.get(path)})`);
+        `${JSON.stringify(targetPluginId)}: () => readBundledPluginUiTargetedDeclarationAsset(${assetSymbolBySpecifier.get(path)}())`);
       const targetedLoader = targetedLoaders.length > 0
         ? `, loadTargetedDeclarations: Object.freeze({ ${targetedLoaders.join(', ')} })` : '';
-      return `  Object.freeze({ ...${symbol}, loadDeclaration: () => readBundledPluginUiDeclarationAsset(${declarationAsset})${targetedLoader} }),`;
+      return `  Object.freeze({ ...${symbol}, loadDeclaration: () => readBundledPluginUiDeclarationAsset(${declarationAsset}())${targetedLoader} }),`;
     }),
     ']);',
     '',
