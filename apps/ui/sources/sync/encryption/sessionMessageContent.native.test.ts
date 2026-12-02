@@ -10,25 +10,21 @@ vi.mock('expo-modules-core', async () => {
 import { SessionEncryption } from './sessionEncryption';
 import { AES256Encryption } from './encryptor';
 import { EncryptionCache } from './encryptionCache';
-import { openSessionMessageContent } from './sessionMessageContent';
+import { decodeSessionMessageContent, encodeSessionMessageContent, openSessionMessageContent } from './sessionMessageContent';
 import inflateBounds from '../../../../../packages/protocol/src/crypto/fixtures/contentInflateBoundsV1.json';
 
 describe('native SessionMessage byte cipher', () => {
-    it('seals an ordered message cohort in one native crossing and preserves every value', async () => {
-        const { happierCryptoWorkerStub } = await import('@/dev/happierCryptoWorkerStub');
-        const crossing = vi.spyOn(happierCryptoWorkerStub, 'encryptAesGcmContentBatch');
+    it('parses native-decoded JSON without re-encoding its UTF-8 bytes', async () => {
+        const value = { text: 'Native Unicode 🗝️ '.repeat(100) };
+        const frame = await encodeSessionMessageContent(value);
+        const key = new Uint8Array(32).fill(3);
+        const [bundle] = await new AES256Encryption(key).encrypt([value], { contentCodec: 'session-message' });
+        const encode = vi.spyOn(TextEncoder.prototype, 'encode');
         try {
-            const cipher = new AES256Encryption(new Uint8Array(32).fill(3));
-            const values = [{ text: 'first 🗝️' }, null, { text: 'third'.repeat(100) }];
-            const bundles = await cipher.encrypt(values, { contentCodec: 'session-message' });
-            expect(crossing).toHaveBeenCalledTimes(1);
-            expect(await cipher.decrypt(bundles)).toEqual(values);
-            crossing.mockClear();
-            expect(await cipher.encrypt([], { contentCodec: 'session-message' })).toEqual([]);
-            expect(crossing).not.toHaveBeenCalled();
-            crossing.mockResolvedValueOnce([null]);
-            await expect(cipher.encrypt(values, { contentCodec: 'session-message' })).rejects.toThrow('Native content encryption failed');
-        } finally { crossing.mockRestore(); }
+            expect(await decodeSessionMessageContent(frame)).toEqual({ status: 'authenticated', value });
+            expect(await openSessionMessageContent(bundle, key)).toEqual({ status: 'authenticated', value });
+            expect(encode).not.toHaveBeenCalled();
+        } finally { encode.mockRestore(); }
     });
 
     it('rejects authenticated gzip beyond the owning ingress ceiling', async () => {

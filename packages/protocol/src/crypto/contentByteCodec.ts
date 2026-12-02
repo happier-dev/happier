@@ -33,9 +33,10 @@ export function readContentFrame(frame: Uint8Array): ContentFrameResult {
   return { status: 'ready', encoding: frame[0] === 0 ? 'raw' : 'gzip', bytes: frame.subarray(1) };
 }
 
-export function parseContentValue(bytes: Uint8Array): ContentValueResult {
+/** Native content codecs can supply their already-decoded JSON without a UTF-8 round trip. */
+export function parseContentValue(bytes: Uint8Array | string): ContentValueResult {
   try {
-    return { status: 'authenticated', value: parseSerializedJsonValue(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) };
+    return { status: 'authenticated', value: parseSerializedJsonValue(typeof bytes === 'string' ? bytes : new TextDecoder('utf-8', { fatal: true }).decode(bytes)) };
   } catch {
     return { status: 'invalid_payload' };
   }

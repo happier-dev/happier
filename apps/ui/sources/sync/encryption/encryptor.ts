@@ -17,7 +17,7 @@ import {
     type NativeJsonDecryptWorkerBinding,
 } from './nativeCryptoWorker/nativeJsonDecryptBatch';
 
-import { createWebSessionDataKeyOpener, encodeSessionMessageContent, decodeSessionMessageContent, sealSessionMessageContent, sealSessionMessageContentNativeBatch, openSessionMessageContent } from './sessionMessageContent';
+import { createWebSessionDataKeyOpener, encodeSessionMessageContent, decodeSessionMessageContent, sealSessionMessageContent, openSessionMessageContent } from './sessionMessageContent';
 
 export type EncryptOptions = Readonly<{ contentCodec?: 'session-message' }>;
 
@@ -342,8 +342,6 @@ export class AES256Encryption implements Encryptor, Decryptor {
 
     async encrypt(data: any[], options: EncryptOptions = {}): Promise<Uint8Array[]> {
         if (options.contentCodec === 'session-message') {
-            const nativeBatch = sealSessionMessageContentNativeBatch(data, this.secretKey);
-            if (nativeBatch) return await nativeBatch;
             return await mapWithConcurrency(data, this.batchConcurrencyLimit, value => sealSessionMessageContent(value, this.secretKey));
         }
         return syncPerformanceTelemetry.measureAsync(

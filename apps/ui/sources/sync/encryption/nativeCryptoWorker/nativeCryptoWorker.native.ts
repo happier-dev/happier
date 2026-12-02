@@ -61,21 +61,11 @@ export async function decodeNativeContentValue(frame: Uint8Array): Promise<strin
 }
 
 export async function sealNativeSessionMessageContent(json: Uint8Array, key: Uint8Array, nonce: Uint8Array): Promise<Uint8Array> {
-    const [sealed] = await sealNativeSessionMessageContentBatch([{ json, nonce }], key);
-    return sealed;
-}
-
-export async function sealNativeSessionMessageContentBatch(items: readonly Readonly<{ json: Uint8Array; nonce: Uint8Array }>[], key: Uint8Array): Promise<Uint8Array[]> {
-    if (items.length === 0) return [];
     const module = getNativeModule();
     if (!module?.encryptAesGcmContentBatch) throw new NativeCryptoWorkerUnavailableError(NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON.missing);
-    const keyBase64 = encodeBase64(key);
-    const sealed = await module.encryptAesGcmContentBatch(items.map(({ json, nonce }) => ({ jsonBase64: encodeBase64(json), keyBase64, nonceBase64: encodeBase64(nonce) })));
-    return items.map((_, index) => {
-        const value = sealed[index];
-        if (value == null) throw new Error('Native content encryption failed');
-        return decodeBase64(value);
-    });
+    const [sealed] = await module.encryptAesGcmContentBatch([{ jsonBase64: encodeBase64(json), keyBase64: encodeBase64(key), nonceBase64: encodeBase64(nonce) }]);
+    if (sealed == null) throw new Error('Native content encryption failed');
+    return decodeBase64(sealed);
 }
 
 export async function openNativeSessionMessageContent(bundle: Uint8Array, key: Uint8Array): Promise<NativeContentOpenResult> {
