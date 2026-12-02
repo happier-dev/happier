@@ -3950,14 +3950,20 @@ export async function resolveExecutablePluginRuntimeRegistry(
                             || !seed.externalActionContext?.externalActionExecutionAuthorization ? {}
                             : { externalActionExecutionAuthorization: seed.externalActionContext.externalActionExecutionAuthorization }),
                         signal: seed.signal };
+                    const isOwnRuntimeAccountWork = async () => Boolean(scopedActionRuntime || params?.accountExecution)
+                        || await canUseLocalRuntimeAccount(ambientAuthority,
+                            readAccountIdFromToken(sessionCredentials.token), sessionCredentialsServerId);
                     const readInventoryCredentials = requesterCredentials
                         ? async () => await seed.requesterAccount!.isCurrent(seed.signal) ? requesterCredentials : null
-                        : scopedActionRuntime || params?.accountExecution ? readSessionCredentials
-                        : async () => await canUseLocalRuntimeAccount(ambientAuthority,
-                            readAccountIdFromToken(sessionCredentials.token), sessionCredentialsServerId)
-                            ? await readSessionCredentials() : null;
+                        : async () => await isOwnRuntimeAccountWork() ? await readSessionCredentials() : null;
                     return createPluginSessionsInventory({
                         materializeAttachment: async (input) => {
+                            // The local transfer carries no requester; only this runtime's own
+                            // Account may stage files into a Session workspace through it.
+                            if (!await isOwnRuntimeAccountWork()) throw new PluginError({
+                                code: 'plugin_sessions_not_authenticated',
+                                message: 'Session inventory authentication is unavailable',
+                            });
                             const rpc = params?.resolveComposerMediaStageTransferRpcHandler?.();
                             if (!rpc) throw new PluginError({
                                 code: 'plugin_session_attachment_unavailable',
@@ -3975,6 +3981,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                                 contributionLocalId: seed.contribution.id,
                                 occurrenceId,
                                 sourceCustody,
+                                admittedAuthority: ambientAuthority,
                                 ...(seed.initiatingActionCaller ? { initiatingActionCaller: seed.initiatingActionCaller } : {}),
                                 ...(seed.resolveCurrentPluginMaterializationRef
                                     ? {

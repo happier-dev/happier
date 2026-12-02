@@ -28,6 +28,12 @@ export async function executePluginSessionMessageAction(params: Readonly<{
    * session handle must never recreate this authority from its plugin id.
    */
   resolveCallerMaterialization?(): PluginMachineMaterializationRefV1 | null;
+  /**
+   * The invocation's admitted requester authority (signed root, Machine
+   * admission) from the host service seed, never SDK input. The Session writer
+   * signs as that requester; without it the write is this runtime's own work.
+   */
+  admittedAuthority?: Omit<ActionExecutorContext, 'surface' | 'authority' | 'actionCaller' | 'signal'>;
   sessionId: string;
   /** Public SDK input is validated and narrowed at this host boundary. */
   request: unknown;
@@ -87,6 +93,7 @@ export async function executePluginSessionMessageAction(params: Readonly<{
               ...(request.data.toolAnswerDelivery ? { toolAnswerDelivery: request.data.toolAnswerDelivery } : {}),
             },
       {
+        ...params.admittedAuthority,
         surface: 'plugin',
         authority: 'account_automation',
         actionCaller,

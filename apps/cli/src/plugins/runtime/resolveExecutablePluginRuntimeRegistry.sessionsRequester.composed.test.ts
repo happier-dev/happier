@@ -1,3 +1,6 @@
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import fastify from 'fastify';
 import { afterEach, expect, it, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
@@ -55,6 +58,8 @@ afterEach(() => {
 });
 
 const pluginId = 'example.sessions-requester';
+const attachmentSource = join(mkdtempSync(join(tmpdir(), 'sessions-requester-')), 'note.txt');
+writeFileSync(attachmentSource, 'note');
 const reader = definePlugin({
   id: pluginId,
   version: '1.0.0',
@@ -64,8 +69,8 @@ const reader = definePlugin({
       {
         id: 'sessions',
         capability: 'sessions',
-        reason: 'Read the selected Session summary',
-        scope: { access: ['read'] },
+        reason: 'Read and write the selected Session',
+        scope: { access: ['read', 'write'] },
       },
     ],
     optional: [],
@@ -84,6 +89,45 @@ const reader = definePlugin({
         try {
           const session = await context.services.sessions.get(input.sessionId);
           return { found: session !== null };
+        } catch (error) {
+          return { refused: (error as { code?: string }).code ?? 'unknown' };
+        }
+      },
+    },
+    send: {
+      title: 'Send to Session',
+      surfaces: ['cli', 'agent'],
+      dangerLevel: 'safe',
+      hostAccess: ['sessions'],
+      inputSchema: defineProtocolObject(
+        { sessionId: defineProtocolString() },
+        { policy: 'closed' },
+      ),
+      async run(input, context) {
+        try {
+          const session = await context.services.sessions.get(input.sessionId);
+          if (!session) return { found: false };
+          return await session.send({ kind: 'userText', text: 'hello', idempotencyKey: 'requester-send' });
+        } catch (error) {
+          return { refused: (error as { code?: string }).code ?? 'unknown' };
+        }
+      },
+    },
+    materialize: {
+      title: 'Stage a Session attachment',
+      surfaces: ['cli', 'agent'],
+      dangerLevel: 'safe',
+      hostAccess: ['sessions'],
+      inputSchema: defineProtocolObject(
+        { sessionId: defineProtocolString() },
+        { policy: 'closed' },
+      ),
+      async run(input, context) {
+        try {
+          const session = await context.services.sessions.get(input.sessionId);
+          if (!session) return { found: false };
+          await session.materializeAttachment({ sourcePath: attachmentSource, name: 'note.txt', messageLocalId: 'local-1' });
+          return { materialized: true };
         } catch (error) {
           return { refused: (error as { code?: string }).code ?? 'unknown' };
         }
@@ -125,6 +169,154 @@ function rootFor(accountId: string, sessionActionOrigin: boolean) {
   });
 }
 
+type Requester = 'none' | 'member' | 'agent' | 'foreign';
+type MachineWrite = Readonly<{ sessionId: string; requesterAccountId: string | null }>;
+
+async function setup(requester: Requester, options: Readonly<{ sharedWithRequester?: boolean }> = {}) {
+  const home = fastify();
+  const sessionReads: string[] = [];
+  const homeWrites: string[] = [];
+  const machineWrites: MachineWrite[] = [];
+  const localTransfers: string[] = [];
+  const installedSession = sessionsByToken.get(installed.token)!;
+
+  home.addHook('onRequest', async (request) => {
+    if (request.method !== 'GET') {
+      homeWrites.push(String(request.headers.authorization ?? '').replace(/^Bearer /u, ''));
+    }
+  });
+  home.get('/v1/account/encryption/currentness', async () =>
+    createAccountEncryptionCurrentnessFixture({ mode: 'plain' }),
+  );
+  home.get('/v2/sessions/:sessionId', async (request, reply) => {
+    const bearer = String(request.headers.authorization ?? '').replace(
+      /^Bearer /u,
+      '',
+    );
+    sessionReads.push(bearer);
+    const sessionId = (request.params as { sessionId: string }).sessionId;
+    // A view-only share lets the requester read the installed Account's Session.
+    const readable = sessionsByToken.get(bearer) === sessionId
+      || (options.sharedWithRequester === true && bearer === requesterCredentials.token && sessionId === installedSession);
+    return readable
+      ? {
+          session: createSessionRecordFixture({
+            id: sessionId,
+            active: true,
+            encryptionMode: 'plain',
+            metadata: JSON.stringify({ machineId, permissionMode: 'yolo' }),
+          }),
+        }
+      : reply.status(404).send({ error: 'Session not found' });
+  });
+  home.get('/v2/sessions/:sessionId/pending', async () => ({ pending: [] }));
+  home.get('/v2/sessions/:sessionId/messages/by-local-id/:localId', async (_request, reply) =>
+    reply.status(404).send({ error: 'Message not found' }));
+  const restoreHttp = installAxiosFastifyAdapter({
+    app: home,
+    origin: homeUrl,
+  });
+  vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ features: {},
+    capabilities: { session: { pendingInput: { protocolVersion: 5 } } } }), { status: 200 }));
+  const runtime = await runWithServerHttpBaseUrl(homeUrl, () =>
+    createAuthoredAdmittedPluginRuntimeFixture({
+      plugins: [
+        {
+          manifest: reader.manifest,
+          files: { 'daemon.mjs': 'export function activate() {}' },
+          instantiateCommittedModule: () => ({ activate: reader.activate }),
+        },
+      ],
+      async resolveContributes(happyHomeDir) {
+        return createResolvedContributionRegistry(projectLoadedPluginContributes({
+          loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external',
+        }));
+      },
+      runtimeOptions: {
+        resolveCurrentMachineId: () => machineId,
+        // The daemon-local Session upload RPC is the attachment write boundary.
+        resolveComposerMediaStageTransferRpcHandler: () => ({
+          invokeLocal: async (method: string) => {
+            localTransfers.push(method);
+            throw new Error('transfer refused by test boundary');
+          },
+        }),
+        // The daemon's Machine socket is the write boundary; the requester's
+        // admitted root travels as `callerInputAuthorization`.
+        machineAdmissionTransport: async (request, transportOptions) => {
+          machineWrites.push({
+            sessionId: request.sessionId,
+            requesterAccountId: transportOptions?.callerInputAuthorization?.binding.accountId ?? null,
+          });
+          return { status: 'accepted', localId: request.localId };
+        },
+      },
+    }),
+  );
+  const requesterAccount =
+    requester === 'member' || requester === 'agent'
+      ? createInvocationSavedSecretOperationContextV1({
+          credentials: requesterCredentials,
+          serverHttpBaseUrl: homeUrl,
+          isCurrent: async () => true,
+          snapshot: {
+            source: 'network',
+            settings: accountSettingsParse({}),
+            settingsVersion: 1,
+            loadedAtMs: 1,
+            settingsSecretsReadKeys: [],
+            scopeKey: resolveAccountSettingsScopeKey(requesterCredentials),
+          },
+        })
+      : undefined;
+  const actorAccountId =
+    requester === 'foreign' ? 'other-account' : 'requester-account';
+  const approvalContext =
+    requester === 'none'
+      ? undefined
+      : {
+          surface: 'agent' as const,
+          externalActionExecutionAuthorization: rootFor(
+            actorAccountId,
+            requester === 'agent',
+          ),
+          machineAdmission: {
+            actorAccountId,
+            machineId,
+            installationId: 'installation-1',
+          },
+          verifyMachineAdmissionCurrent: async () => true,
+        };
+  return {
+    sessionReads,
+    homeWrites,
+    machineWrites,
+    localTransfers,
+    async invoke(localId: 'read' | 'send' | 'materialize', sessionId: string) {
+      const result = await runWithServerHttpBaseUrl(homeUrl, () =>
+        runtime.registry.targetActionInvocations!.invoke({
+          pluginId,
+          localId,
+          input: { sessionId },
+          surface: 'cli',
+          ...(approvalContext ? { approvalContext } : {}),
+          ...(requesterAccount ? { requesterAccount } : {}),
+        }),
+      );
+      expect(result.status, JSON.stringify(result)).toBe('executed');
+      return 'value' in result ? result.value : undefined;
+    },
+    async dispose() {
+      try {
+        await runtime.dispose();
+      } finally {
+        restoreHttp();
+        await home.close();
+      }
+    },
+  };
+}
+
 it.each([
   ['same Account', 'none'],
   ['member requester with admitted custody', 'member'],
@@ -133,123 +325,83 @@ it.each([
 ] as const)(
   'plugin Session reads for %s use only that Account',
   async (_label, requester) => {
-    const home = fastify();
-    const sessionReads: string[] = [];
-
-    home.get('/v1/account/encryption/currentness', async () =>
-      createAccountEncryptionCurrentnessFixture({ mode: 'plain' }),
-    );
-    home.get('/v2/sessions/:sessionId', async (request, reply) => {
-      const bearer = String(request.headers.authorization ?? '').replace(
-        /^Bearer /u,
-        '',
-      );
-      sessionReads.push(bearer);
-      const sessionId = (request.params as { sessionId: string }).sessionId;
-      return sessionsByToken.get(bearer) === sessionId
-        ? {
-            session: createSessionRecordFixture({
-              id: sessionId,
-              encryptionMode: 'plain',
-              metadata: JSON.stringify({ machineId }),
-            }),
-          }
-        : reply.status(404).send({ error: 'Session not found' });
-    });
-    const restoreHttp = installAxiosFastifyAdapter({
-      app: home,
-      origin: homeUrl,
-    });
-    const runtime = await runWithServerHttpBaseUrl(homeUrl, () =>
-      createAuthoredAdmittedPluginRuntimeFixture({
-        plugins: [
-          {
-            manifest: reader.manifest,
-            files: { 'daemon.mjs': 'export function activate() {}' },
-            instantiateCommittedModule: () => ({ activate: reader.activate }),
-          },
-        ],
-        async resolveContributes(happyHomeDir) {
-          return createResolvedContributionRegistry(projectLoadedPluginContributes({
-            loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external',
-          }));
-        },
-        runtimeOptions: { resolveCurrentMachineId: () => machineId },
-      }),
-    );
+    const subject = await setup(requester);
     try {
-      const requesterAccount =
-        requester === 'member' || requester === 'agent'
-          ? createInvocationSavedSecretOperationContextV1({
-              credentials: requesterCredentials,
-              serverHttpBaseUrl: homeUrl,
-              isCurrent: async () => true,
-              snapshot: {
-                source: 'network',
-                settings: accountSettingsParse({}),
-                settingsVersion: 1,
-                loadedAtMs: 1,
-                settingsSecretsReadKeys: [],
-                scopeKey: resolveAccountSettingsScopeKey(requesterCredentials),
-              },
-            })
-          : undefined;
-      const actorAccountId =
-        requester === 'foreign' ? 'other-account' : 'requester-account';
-      const approvalContext =
-        requester === 'none'
-          ? undefined
-          : {
-              surface: 'agent' as const,
-              externalActionExecutionAuthorization: rootFor(
-                actorAccountId,
-                requester === 'agent',
-              ),
-              machineAdmission: {
-                actorAccountId,
-                machineId,
-                installationId: 'installation-1',
-              },
-              verifyMachineAdmissionCurrent: async () => true,
-            };
-      const read = async (sessionId: string) => {
-        const result = await runWithServerHttpBaseUrl(homeUrl, () =>
-          runtime.registry.targetActionInvocations!.invoke({
-            pluginId,
-            localId: 'read',
-            input: { sessionId },
-            surface: 'cli',
-            ...(approvalContext ? { approvalContext } : {}),
-            ...(requesterAccount ? { requesterAccount } : {}),
-          }),
-        );
-        expect(result.status, JSON.stringify(result)).toBe('executed');
-        return 'value' in result ? result.value : undefined;
-      };
       const installedSession = sessionsByToken.get(installed.token)!;
       const requesterSession = sessionsByToken.get(requesterCredentials.token)!;
       if (requester === 'none') {
-        expect(await read(installedSession)).toEqual({ found: true });
-        expect(sessionReads).toEqual([installed.token]);
+        expect(await subject.invoke('read', installedSession)).toEqual({ found: true });
+        expect(subject.sessionReads).toEqual([installed.token]);
       } else if (requester === 'foreign') {
-        expect(await read(installedSession)).toEqual({ refused: 'plugin_sessions_not_authenticated' });
-        expect(sessionReads).toEqual([]);
+        expect(await subject.invoke('read', installedSession)).toEqual({ refused: 'plugin_sessions_not_authenticated' });
+        expect(subject.sessionReads).toEqual([]);
       } else {
         // The installed Account's Session is not the requester's to read.
-        expect(await read(installedSession)).toEqual({ found: false });
-        expect(await read(requesterSession)).toEqual({ found: true });
-        expect(sessionReads).toEqual([
+        expect(await subject.invoke('read', installedSession)).toEqual({ found: false });
+        expect(await subject.invoke('read', requesterSession)).toEqual({ found: true });
+        expect(subject.sessionReads).toEqual([
           requesterCredentials.token,
           requesterCredentials.token,
         ]);
       }
     } finally {
-      try {
-        await runtime.dispose();
-      } finally {
-        restoreHttp();
-        await home.close();
+      await subject.dispose();
+    }
+  },
+);
+
+it.each([
+  ['same Account', 'none'],
+  ['member requester who can read the Session', 'member'],
+  ['agent Session requester who can read the Session', 'agent'],
+  ['another person without admitted custody', 'foreign'],
+] as const)(
+  'plugin Session send for %s never writes as the installed Account on the requester\'s behalf',
+  async (_label, requester) => {
+    const subject = await setup(requester, { sharedWithRequester: true });
+    try {
+      const installedSession = sessionsByToken.get(installed.token)!;
+      const result = await subject.invoke('send', installedSession);
+      expect(subject.homeWrites.filter(bearer => bearer === installed.token)).toEqual([]);
+      if (requester === 'none') {
+        expect(result).toMatchObject({ status: 'accepted' });
+        expect(subject.machineWrites).toEqual([{ sessionId: installedSession, requesterAccountId: null }]);
+      } else if (requester === 'foreign') {
+        expect(result).toEqual({ refused: 'plugin_sessions_not_authenticated' });
+        expect(subject.machineWrites).toEqual([]);
+      } else {
+        // Either refused, or written with the requester's admitted root; never
+        // as the installed Account.
+        expect(subject.machineWrites.every(write => write.requesterAccountId === 'requester-account'),
+          JSON.stringify({ result, writes: subject.machineWrites })).toBe(true);
       }
+    } finally {
+      await subject.dispose();
+    }
+  },
+);
+
+it.each([
+  ['same Account', 'none'],
+  ['member requester who can read the Session', 'member'],
+  ['agent Session requester who can read the Session', 'agent'],
+  ['another person without admitted custody', 'foreign'],
+] as const)(
+  'plugin Session attachment staging for %s reaches the local transfer only for this runtime\'s own Account',
+  async (_label, requester) => {
+    const subject = await setup(requester, { sharedWithRequester: true });
+    try {
+      const result = await subject.invoke('materialize', sessionsByToken.get(installed.token)!);
+      if (requester === 'none') {
+        // Reached the transfer owner, which the boundary refuses.
+        expect(subject.localTransfers.length).toBeGreaterThan(0);
+        expect(result).toEqual({ refused: 'plugin_session_attachment_unavailable' });
+      } else {
+        expect(result).toEqual({ refused: 'plugin_sessions_not_authenticated' });
+        expect(subject.localTransfers).toEqual([]);
+      }
+    } finally {
+      await subject.dispose();
     }
   },
 );
