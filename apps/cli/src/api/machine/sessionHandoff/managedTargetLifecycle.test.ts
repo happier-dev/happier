@@ -15,8 +15,91 @@ import { registerMachineSessionHandoffRpcHandlers } from './handlers';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
+import { SessionHandoffCommitResponseSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
+import { SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { registerSessionLifecycleRpcHandlers } from '@/rpc/handlers/sessionLifecycle';
 
 describe('managed handoff target lifecycle', () => {
+  it('settles only the exact admitted member handoff when the target phase omits Session and continuation', async () => {
+    const sessionId = `c${'a'.repeat(24)}`;
+    const session = await createProjectSessionRuntimeFixture({ accountId: 'requester', boundSessionId: sessionId,
+      machineAccess: { custodianAccountId: 'custodian', role: 'use' } });
+    const activeServerDir = session.directory;
+    const { accountId, machineId, installationId, serverId } = session.bootstrap.attribution;
+    const handoffId = 'admitted-handoff';
+    const requestId = 'original-request';
+    const binding = { accountId, authentication: { kind: 'account' as const, tokenEpoch: 1 }, serverIdentityId: serverId,
+      machineId, installationId, custodianAccountId: 'custodian', admittedMachineRole: 'use' as const,
+      actionId: SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, requestId, requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine' as const, machineId }, handoffAdmission: { sessionId, sourceMachineId: 'source',
+        sourceInstallationId: 'source-installation', targetMachineId: machineId, targetInstallationId: installationId } };
+    const authorization = { v: 1 as const, token: 'home-admitted-target', binding };
+    const store = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
+    const exports = createSessionHandoffSourceExportStore({ activeServerDir });
+    for (const id of [handoffId, 'other-handoff']) {
+      const jobId = `prepare_${id}`;
+      await exports.save({ handoffId: id, sessionId, sourceMachineId: 'source', targetMachineId: machineId, exportedAtMs: 1,
+        requesterSessionCredentialBinding: { sessionId, attribution: session.bootstrap.attribution } });
+      const status = { handoffId: id, jobId, status: 'ready_for_cutover' as const, phase: 'staging_target' as const, recoveryActions: [] };
+      await store.write({ jobId, handoffId: id, createdAtMs: 1, updatedAtMs: 1, status,
+        prepareTargetResult: { handoffId: id, status, remoteSessionId: 'target-native',
+          directSource: { kind: 'claudeConfig', configDir: null, projectId: null },
+          resume: { directory: activeServerDir, agent: 'claude', resume: 'target-native', transcriptStorage: 'persisted',
+            approvedNewDirectoryCreation: true } },
+        prepareTargetAuthorization: { ...authorization, token: id === handoffId ? authorization.token : 'another-job-token',
+          binding: { ...binding, handoffContinuation: { handoffId: id, holdTarget: true, rootRequestId: requestId,
+            rootRequestEnvelopeDigest: 'b'.repeat(43) } } } });
+      await store.upgradeReadyV1ToPreparedV2({ jobId, sessionId });
+    }
+    const resolvedSessions: string[] = [];
+    const requesterSessionRuntime = { serverId,
+      // The installed runner is the boundary. Session bootstrap admission and job settlement stay real.
+      resolve: async (resolvedSessionId: string) => {
+        resolvedSessions.push(resolvedSessionId);
+        expect(resolvedSessionId).toBe(sessionId);
+        return { bootstrap: session.bootstrap } as RequesterSessionRuntimeContext;
+      },
+      release: async () => undefined,
+    };
+    const manager = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain',
+      authorizeRequest: async () => ({ ok: true }), logger: () => undefined });
+    registerMachineSessionHandoffRpcHandlers({ rpcHandlerManager: manager, localMachineId: machineId,
+      runtimeConfig: { activeServerDir }, requesterSessionRuntime });
+    registerSessionLifecycleRpcHandlers({ rpcHandlerManager: manager, requesterSessionRuntime, actionIds: ['session.stop'],
+      actionExecutor: { execute: async () => { throw new Error('Handoff proof must not reach Session stop'); } } });
+    const invoke = (method: string, input: unknown, callerInputAuthorization: ExternalActionExecutionAuthorizationV1 = authorization) =>
+      manager.invokeLocal(method, input, { signal: session.signal, rpcContext: { callerInputAuthorization,
+        callerAuthority: 'account_automation', verifyMachineAdmissionCurrent: async () => true,
+        machineAdmission: { actorAccountId: accountId, custodianAccountId: 'custodian', machineId, installationId,
+          role: 'use', encryptionMode: 'plain' } } });
+    const commit = RPC_METHODS.DAEMON_SESSION_HANDOFF_COMMIT_V3;
+    const commitInput = { handoffId, mode: 'target' };
+    const refusal = { ok: false, errorCode: 'target_unavailable' };
+    await expect(invoke(commit, { ...commitInput, handoffId: 'other-handoff' })).resolves.toMatchObject(refusal);
+    await expect(invoke(commit, { ...commitInput, mode: 'source_cleanup' })).resolves.toMatchObject(refusal);
+    await expect(invoke(commit, commitInput, { ...authorization, binding: { ...binding, handoffAdmission: {
+      ...binding.handoffAdmission, targetMachineId: 'wrong-machine' } } })).resolves.toMatchObject(refusal);
+    await expect(invoke(commit, commitInput, { ...authorization, binding: { ...binding, admittedMachineRole: 'manage' } }))
+      .resolves.toMatchObject(refusal);
+    await expect(invoke(RPC_METHODS.STOP_SESSION, { handoffId })).resolves.toMatchObject(refusal);
+    const retainedAuthorization = (await store.findByHandoffId(handoffId))!.prepareTargetAuthorization!;
+    await expect(invoke(RPC_METHODS.STOP_SESSION, { handoffId }, retainedAuthorization)).resolves.toMatchObject(refusal);
+    expect(resolvedSessions).toEqual([]);
+    expect((await store.findByHandoffId('other-handoff'))?.status.status).toBe('ready_for_cutover');
+
+    await expect(invoke(RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESULT_GET_V3, { handoffId }))
+      .resolves.toMatchObject({ handoffId, remoteSessionId: 'target-native' });
+    const result = await invoke(commit, commitInput);
+    expect(result).toMatchObject({ handoffId, status: { status: 'completed' } });
+    expect(SessionHandoffCommitResponseSchema.parse(result).handoffId).toBe(handoffId);
+    expect((await store.findByHandoffId(handoffId))?.status.status).toBe('completed');
+    await expect(invoke(RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3,
+      { handoffId: 'other-handoff', reason: 'cancel admitted handoff' }, { ...authorization, token: 'another-job-token' }))
+      .resolves.toMatchObject({ handoffId: 'other-handoff', status: { status: 'aborted' } });
+  });
+
   it.each(['requester', 'custodian', undefined])('binds a Use member’s standalone follow-up to the recorded Account %s', async recordedAccountId => {
     const sessionId = 'requester-session';
     const session = await createProjectSessionRuntimeFixture({

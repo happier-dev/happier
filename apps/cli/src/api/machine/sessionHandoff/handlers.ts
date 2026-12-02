@@ -506,6 +506,8 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
       },
     },
     ...(params.requesterSessionRuntime ? { requesterSessionRuntime: params.requesterSessionRuntime } : {}),
+    readHandoffPrepareAuthorization: async handoffId =>
+      (await readPersistedPrepareJob({ handoffId, jobStore: prepareJobStore }))?.prepareTargetAuthorization,
     ...(params.requesterBootstrapBoundary ? { requesterBootstrapBoundary: { ...params.requesterBootstrapBoundary,
       readActiveHandoffPrepareJob: jobId => activePrepareJobs.get(jobId),
       retainHandoffRequesterCustody: async (request, bootstrap) => {

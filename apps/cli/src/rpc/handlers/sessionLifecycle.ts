@@ -106,8 +106,10 @@ async function withRequesterSessionRuntime(input: unknown, context: RpcHandlerCo
     } finally { releaseOperation(); await owner.release(runtime); }
 }
 
-function isHandoffPhaseBound(input: unknown, context: RpcHandlerContext | undefined): boolean {
-    const binding = context?.callerInputAuthorization?.binding;
+type HandoffPhaseAuthorization = NonNullable<RpcHandlerContext['callerInputAuthorization']>;
+type ReadHandoffPrepareAuthorization = (handoffId: string) => Promise<HandoffPhaseAuthorization | undefined>;
+
+function isHandoffPhaseBound(input: unknown, binding: HandoffPhaseAuthorization['binding'] | undefined): boolean {
     if (binding?.handoffPreflight) {
         const admission = binding.handoffAdmission;
         return !!admission && !!input && typeof input === 'object'
@@ -122,6 +124,45 @@ function isHandoffPhaseBound(input: unknown, context: RpcHandlerContext | undefi
     return [['sessionId', admission.sessionId], ['sourceMachineId', admission.sourceMachineId],
         ['targetMachineId', admission.targetMachineId]].every(([key, expected]) =>
         !Object.hasOwn(input, key!) || Reflect.get(input, key!) === expected);
+}
+
+async function readAdmittedHandoffTargetSessionId(
+    method: string, input: unknown, context: RpcHandlerContext, readPrepareAuthorization?: ReadHandoffPrepareAuthorization,
+): Promise<string | undefined> {
+    switch (method) {
+        case RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3:
+        case RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESUME_V3:
+        case RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESULT_GET_V3:
+        case RPC_METHODS.DAEMON_SESSION_HANDOFF_STATUS_GET_V3:
+        case RPC_METHODS.DAEMON_SESSION_HANDOFF_COMMIT_V3:
+        case RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3:
+            break;
+        default:
+            return undefined;
+    }
+    const { machineAdmission, callerInputAuthorization } = context;
+    if (!machineAdmission || !callerInputAuthorization || !input || typeof input !== 'object') return undefined;
+    const { binding } = callerInputAuthorization;
+    const handoff = binding.handoffAdmission;
+    if (!handoff || binding.handoffPreflight || binding.accountId !== machineAdmission.actorAccountId || binding.custodianAccountId !== machineAdmission.custodianAccountId
+        || binding.admittedMachineRole !== machineAdmission.role
+        || handoff.targetMachineId !== machineAdmission.machineId || handoff.targetInstallationId !== machineAdmission.installationId
+        || binding.machineId !== handoff.targetMachineId || binding.installationId !== handoff.targetInstallationId
+        || binding.target.kind !== 'machine' || binding.target.machineId !== handoff.targetMachineId
+        || Reflect.get(input, 'mode') === 'source_cleanup') return undefined;
+    const handoffId = Reflect.get(input, 'handoffId');
+    if (typeof handoffId !== 'string' || !handoffId) return undefined;
+    // Ingress has already matched a transported continuation to this phase.
+    if (binding.handoffContinuation) return handoff.sessionId;
+
+    // Admission names the Session and peers. The retained prepare proof supplies
+    // the exact handoff ID when the incoming binding omits its continuation.
+    const retained = await readPrepareAuthorization?.(handoffId);
+    if (!retained || retained.token !== callerInputAuthorization.token) return undefined;
+    const { handoffContinuation, ...retainedBinding } = retained.binding;
+    if (!handoffContinuation || !sameStrictJsonValue(retainedBinding, binding)
+        || !isHandoffPhaseBound(input, retained.binding)) return undefined;
+    return handoff.sessionId;
 }
 
 type SessionLifecycleActionId =
@@ -181,7 +222,7 @@ export async function withSessionHandoffRequesterBootstrap(params: Readonly<{
         : RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3) || !parsed.success
         || !boundary || !context?.machineAdmission || !context.verifyMachineAdmissionCurrent
         || parsed.data.input.targetMachineId !== context.machineAdmission.machineId
-        || !await context.verifyMachineAdmissionCurrent() || !isHandoffPhaseBound(parsed.data.input, context)) return refused();
+        || !await context.verifyMachineAdmissionCurrent() || !isHandoffPhaseBound(parsed.data.input, context.callerInputAuthorization?.binding)) return refused();
     let bootstrap = parsed.data.requesterBootstrap;
     if ('kind' in bootstrap) {
         const installation = await boundary.readInstallation?.().catch(() => null);
@@ -323,6 +364,7 @@ export function registerSessionLifecycleRpcHandlers(params: Readonly<{
     mapRequestForMethod?: RegisterActionSpecRpcHandlersParams['mapRequestForMethod'];
     requesterBootstrapBoundary?: SessionHandoffRequesterBootstrapBoundary;
     requesterSessionRuntime?: RequesterSessionRuntimeOwner;
+    readHandoffPrepareAuthorization?: ReadHandoffPrepareAuthorization;
 }>): void {
     registerActionSpecRpcHandlers({
         rpcHandlerManager: { registerHandler: (method, handler) => params.rpcHandlerManager.registerHandler(method, async (input, context) => {
@@ -333,7 +375,7 @@ export function registerSessionLifecycleRpcHandlers(params: Readonly<{
             const admission = context?.machineAdmission;
             const phaseInput = input && typeof input === 'object' && Reflect.get(input, 'kind') === 'targeted_action_rpc'
                 ? Reflect.get(input, 'input') : input;
-            if (!isHandoffPhaseBound(phaseInput, context)) return { ok: false, errorCode: 'invalid_request' };
+            if (!isHandoffPhaseBound(phaseInput, context?.callerInputAuthorization?.binding)) return { ok: false, errorCode: 'invalid_request' };
             if (context?.callerInputAuthorization?.binding.handoffContinuation?.holdTarget
                 && method === RPC_METHODS.DAEMON_SESSION_HANDOFF_COMMIT_V3
                 && phaseInput && typeof phaseInput === 'object' && Reflect.get(phaseInput, 'mode') === 'source_cleanup') {
@@ -356,8 +398,7 @@ export function registerSessionLifecycleRpcHandlers(params: Readonly<{
             const sessionId = readDefaultSessionIdFromRpcInput(lifecycleInput)
                 ?? (replay && typeof replay === 'object' && typeof Reflect.get(replay, 'previousSessionId') === 'string'
                     ? String(Reflect.get(replay, 'previousSessionId')).trim() : undefined)
-                ?? (context.callerInputAuthorization?.binding.handoffContinuation
-                    ? context.callerInputAuthorization.binding.handoffAdmission?.sessionId : undefined);
+                ?? await readAdmittedHandoffTargetSessionId(method, lifecycleInput, context, params.readHandoffPrepareAuthorization);
             if (!sessionId) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
             return await withRequesterSessionRuntime(input, context, sessionId, params.requesterSessionRuntime, handler);
         }) },
