@@ -49,5 +49,6 @@ export { resolvePublishTargetRecommendation, type PublishTargetRecommendationInp
 export { readDeploymentDatabaseSizesV1 } from './projection/deploymentDatabaseSize.js';
 export * from './actions/contentRecipients.js';
 export * from './actions/projectSourceTeamMove.js';
+export * from './actions/detachAbsentAccountErasureTargets.js';
 export * from './targets/targetLinkComparison.js';
 export * from './artifacts/deploymentArtifacts.js';

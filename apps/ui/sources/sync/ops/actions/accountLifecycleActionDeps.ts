@@ -3,11 +3,18 @@ import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Sc
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListResultV1Schema, DeploymentTargetUnlinkResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { detachConfirmedAbsentDeploymentTargetsForAccountErasureV1, listDeploymentTargetsFromManifestsV1, selectDeploymentTargetObserveActionIdV1 } from '@happier-dev/deployments';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { presentFirstKeyCredentialLifecycle } from '@/components/account/presentFirstKeyCredentialLifecycle';
 import { AccountDeletedLocalCleanupError, completeAccountDeletion, type AccountDeletionLifecycleResult } from '@/components/settings/account/accountDeletionLifecycle';
 import { Modal } from '@/modal';
+import { randomUUID } from '@/platform/randomUUID';
 import { deleteCurrentAccount } from '@/sync/api/account/deleteCurrentAccount';
+import { createUiDeploymentActionDeps, isDeploymentActionFailure } from '@/sync/api/deployments/deploymentActions';
+import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
+import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { t } from '@/text';
@@ -89,8 +96,65 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
             normalizeActionsSettingsV1(context.actionsSettings), { surface: context.surface });
         account.assertCurrent();
         context.signal?.throwIfAborted();
+        const detachAbsentDeploymentTargets = async (blocker: Parameters<typeof detachConfirmedAbsentDeploymentTargetsForAccountErasureV1>[0]['blocker']) => {
+            const deploymentAction = createUiDeploymentActionDeps(account).deploymentAction;
+            if (!deploymentAction) return { detachedCount: 0 };
+            let targetsPromise: Promise<ReturnType<typeof listDeploymentTargetsFromManifestsV1> | null> | undefined;
+            const readTargets = () => targetsPromise ??= readPluginAccountAvailability(account.accountLifetime.scope)
+                .ensureCurrentAccountExecutionDeclarations({ family: 'deploymentTargets' })
+                .then(read => read.kind === 'available' ? listDeploymentTargetsFromManifestsV1(read.declarations) : null)
+                .catch(() => null);
+            return detachConfirmedAbsentDeploymentTargetsForAccountErasureV1({
+                blocker,
+                createRequestKey: () => randomUUID(),
+            }, {
+                assertCurrent: () => {
+                    account.assertCurrent();
+                    context.signal?.throwIfAborted();
+                },
+                listEnvironments: async () => {
+                    const result = await deploymentAction('deployments.environments.list', { serverId: account.serverId }, context);
+                    return isDeploymentActionFailure(result) ? result : DeploymentEnvironmentListResultV1Schema.parse(result);
+                },
+                readEnvironment: async environmentId => {
+                    const result = await deploymentAction('deployments.environments.get', { serverId: account.serverId, environmentId }, context);
+                    return isDeploymentActionFailure(result) ? result : DeploymentEnvironmentGetResultV1Schema.parse(result);
+                },
+                readTargetLinkContent: contentArtifactId => account.readArtifactContent(contentArtifactId, { signal: context.signal }),
+                readObserveActionId: async (source, targetKind, role) => {
+                    const targets = await readTargets();
+                    return targets ? selectDeploymentTargetObserveActionIdV1(targets, source, targetKind, role) : null;
+                },
+                observeProviderResource: async ({ machineId, actionId: observeActionId, input: observeInput }) => {
+                    const needsInvocation = context.surface !== undefined && context.surface !== 'plugin';
+                    const invocation = needsInvocation ? projectExternalActionRequesterInvocationV1({
+                        actionId: observeActionId,
+                        context,
+                        account,
+                        target: { kind: 'machine', machineId },
+                    }) : null;
+                    if (needsInvocation && !invocation) return { ok: false, errorCode: 'admission_unavailable' };
+                    return executeOriginalAccountMachineAction({
+                        account,
+                        actionId: observeActionId,
+                        machineId,
+                        requestId: randomUUID(),
+                        input: observeInput,
+                        actionCaller: context.actionCaller,
+                        authority: context.authority,
+                        ...(invocation ? { invocation } : {}),
+                        signal: context.signal,
+                    });
+                },
+                unlinkTarget: async unlinkInput => {
+                    const result = await deploymentAction('deployments.targets.unlink', unlinkInput, context);
+                    return isDeploymentActionFailure(result) ? result : DeploymentTargetUnlinkResultV1Schema.parse(result);
+                },
+            });
+        };
         let run = () => completeAccountDeletion({ target: account.accountLifetime, confirmManagedResourceRemoval,
             deleteCurrentAccount: options => deleteCurrentAccount(account.credentials, { ...options, request: account.request }),
+            detachAbsentDeploymentTargets,
             logout: options => auth.logout({ ...options, target, expectedCredentials: account.credentials }),
             replace: () => leave(),
         });

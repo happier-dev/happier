@@ -359,74 +359,81 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
     let receipt: DeploymentReceiptDetailV1 | undefined;
     let workloadControl: MachineNativeEffectOperation | undefined;
     if (!preparation && 'deploymentId' in input) {
-        receipt = await host.readReceipt({ environmentId: environment.id, deploymentId: input.deploymentId, context: request.context });
-        const header = receipt.deployment;
-        if (header.id !== input.deploymentId || header.environmentId !== environment.id || header.targetLinkId !== input.targetLinkId
-            || header.actionOperationId !== input.actionOperationId) return refuse('target_mismatch');
-        if (input.operation !== undefined && input.operation !== header.operation
-            || candidates.some(({ binding }) => binding.role === 'observe')
-                && (header.operation === 'promote' || header.operation === 'rollback') && input.operation !== header.operation) {
-            return refuse('target_mismatch');
-        }
-        if (header.revision !== input.expectedDeploymentRevision) return refuse('deployment_conflict');
-        const observe = candidates.every(({ binding }) => binding.role === 'observe' || binding.role.startsWith('logs.'));
-        const cancel = candidates.every(({ binding }) => binding.role === 'cancel');
-        if (!observe) {
-            const accepted = header.acceptedExecution;
-            if (!accepted || accepted.controller.machineId !== environment.controllerMachineId
-                || (accepted.controller.machineId === host.machineId
-                    ? !host.installationId || accepted.controller.installationId !== host.installationId
-                    : !executionEnvironment)) return refuse('machine_unavailable');
-            if (cancel ? ['succeeded', 'running_unverified', 'failed', 'cancelled'].includes(header.state)
-                : header.state !== 'queued') return refuse('deployment_conflict');
-            if (!cancel && header.cancelRequestedAtMs !== undefined) return refuse('cancelled');
-            if (!cancel && request.context.operationAcceptance?.operationId !== input.actionOperationId) return refuse('operation_unavailable');
-            const operations: readonly string[] = candidates.map(({ binding }) => binding.role === 'uploadDeploy' ? 'deploy' : binding.role);
-            if (!cancel && !operations.includes(header.operation)) return refuse('target_mismatch');
-            workloadControl = { operationId: header.actionOperationId,
-                kind: `deployments.${candidates[0]!.binding.role}`,
-                ...(request.context.signal ? { signal: request.context.signal } : {}) };
-        }
-        const platform = receipt.content.platform;
-        // Logs read the receipt's recorded deployment; Link edits do not change that identity.
-        // Account/target provenance is still compared against both the live Link and this receipt.
-        const logsRead = candidates.every(({ binding }) => binding.role.startsWith('logs.'));
-        if (!platform || !logsRead && platform.targetLinkRevision !== input.expectedTargetLinkRevision)
-            return refuse('deployment_access_denied', 'deployment.target.admission.receipt.target_link_revision');
-        assertProviderProvenance('receipt', platform, input);
-        if ('sourceIntent' in input && (!isDeepStrictEqual(receipt.content.sourceIntent, input.sourceIntent)
-            || receipt.content.sourceMethod !== input.sourceMethod)) return refuse('deployment_conflict');
-        if (input.providerDeploymentId !== undefined && platform.observation.providerDeploymentId !== input.providerDeploymentId) return refuse('target_mismatch');
-        if ('priorDeployment' in input) {
-            const prior = input.priorDeployment;
-            const expected = candidates.some(candidate => candidate.binding.role === 'rollback')
-                ? header.rollbackOfDeploymentId : header.promotedFromDeploymentId;
-            if (expected !== prior.deploymentId) return refuse('target_mismatch');
-            const needsPriorEnvironmentCheck = !candidates.some(({ binding }) => binding.role === admittedOperation);
-            let previous: DeploymentReceiptDetailV1;
-            if (needsPriorEnvironmentCheck && prior.environmentId === environment.id) {
-                if (environment.deletedAtMs !== undefined || !environment.capabilities.deploy) {
-                    return refuse('deployment_access_denied', 'deployment.target.admission.prior_environment');
-                }
-                previous = await host.readReceipt({ environmentId: prior.environmentId, deploymentId: prior.deploymentId, context: request.context });
-            } else if (needsPriorEnvironmentCheck) {
-                const [sourceOutcome, previousOutcome] = await Promise.allSettled([
-                    host.readEnvironment({ environmentId: prior.environmentId, context: request.context }),
-                    host.readReceipt({ environmentId: prior.environmentId, deploymentId: prior.deploymentId, context: request.context }),
-                ]);
-                if (sourceOutcome.status === 'rejected') throw sourceOutcome.reason;
-                const source = sourceOutcome.value;
-                if (source.environment.id !== prior.environmentId || source.environment.deletedAtMs !== undefined
-                    || !source.environment.capabilities.deploy)
-                    return refuse('deployment_access_denied', 'deployment.target.admission.prior_environment');
-                if (previousOutcome.status === 'rejected') throw previousOutcome.reason;
-                previous = previousOutcome.value;
-            } else {
-                previous = await host.readReceipt({ environmentId: prior.environmentId, deploymentId: prior.deploymentId, context: request.context });
+        const linkAbsenceObserve = candidates.every(({ binding }) => binding.role === 'observe')
+            && input.operation === 'teardown'
+            && input.deploymentId === input.targetLinkId
+            && input.expectedDeploymentRevision === input.expectedTargetLinkRevision
+            && input.providerDeploymentId === undefined;
+        if (!linkAbsenceObserve) {
+            receipt = await host.readReceipt({ environmentId: environment.id, deploymentId: input.deploymentId, context: request.context });
+            const header = receipt.deployment;
+            if (header.id !== input.deploymentId || header.environmentId !== environment.id || header.targetLinkId !== input.targetLinkId
+                || header.actionOperationId !== input.actionOperationId) return refuse('target_mismatch');
+            if (input.operation !== undefined && input.operation !== header.operation
+                || candidates.some(({ binding }) => binding.role === 'observe')
+                    && (header.operation === 'promote' || header.operation === 'rollback') && input.operation !== header.operation) {
+                return refuse('target_mismatch');
             }
-            if (previous.deployment.id !== prior.deploymentId || previous.deployment.environmentId !== prior.environmentId
-                || previous.deployment.revision !== prior.expectedRevision
-                || previous.content.platform?.observation.providerDeploymentId !== prior.providerDeploymentId) return refuse('deployment_conflict');
+            if (header.revision !== input.expectedDeploymentRevision) return refuse('deployment_conflict');
+            const observe = candidates.every(({ binding }) => binding.role === 'observe' || binding.role.startsWith('logs.'));
+            const cancel = candidates.every(({ binding }) => binding.role === 'cancel');
+            if (!observe) {
+                const accepted = header.acceptedExecution;
+                if (!accepted || accepted.controller.machineId !== environment.controllerMachineId
+                    || (accepted.controller.machineId === host.machineId
+                        ? !host.installationId || accepted.controller.installationId !== host.installationId
+                        : !executionEnvironment)) return refuse('machine_unavailable');
+                if (cancel ? ['succeeded', 'running_unverified', 'failed', 'cancelled'].includes(header.state)
+                    : header.state !== 'queued') return refuse('deployment_conflict');
+                if (!cancel && header.cancelRequestedAtMs !== undefined) return refuse('cancelled');
+                if (!cancel && request.context.operationAcceptance?.operationId !== input.actionOperationId) return refuse('operation_unavailable');
+                const operations: readonly string[] = candidates.map(({ binding }) => binding.role === 'uploadDeploy' ? 'deploy' : binding.role);
+                if (!cancel && !operations.includes(header.operation)) return refuse('target_mismatch');
+                workloadControl = { operationId: header.actionOperationId,
+                    kind: `deployments.${candidates[0]!.binding.role}`,
+                    ...(request.context.signal ? { signal: request.context.signal } : {}) };
+            }
+            const platform = receipt.content.platform;
+            // Logs read the receipt's recorded deployment; Link edits do not change that identity.
+            // Account/target provenance is still compared against both the live Link and this receipt.
+            const logsRead = candidates.every(({ binding }) => binding.role.startsWith('logs.'));
+            if (!platform || !logsRead && platform.targetLinkRevision !== input.expectedTargetLinkRevision)
+                return refuse('deployment_access_denied', 'deployment.target.admission.receipt.target_link_revision');
+            assertProviderProvenance('receipt', platform, input);
+            if ('sourceIntent' in input && (!isDeepStrictEqual(receipt.content.sourceIntent, input.sourceIntent)
+                || receipt.content.sourceMethod !== input.sourceMethod)) return refuse('deployment_conflict');
+            if (input.providerDeploymentId !== undefined && platform.observation.providerDeploymentId !== input.providerDeploymentId) return refuse('target_mismatch');
+            if ('priorDeployment' in input) {
+                const prior = input.priorDeployment;
+                const expected = candidates.some(candidate => candidate.binding.role === 'rollback')
+                    ? header.rollbackOfDeploymentId : header.promotedFromDeploymentId;
+                if (expected !== prior.deploymentId) return refuse('target_mismatch');
+                const needsPriorEnvironmentCheck = !candidates.some(({ binding }) => binding.role === admittedOperation);
+                let previous: DeploymentReceiptDetailV1;
+                if (needsPriorEnvironmentCheck && prior.environmentId === environment.id) {
+                    if (environment.deletedAtMs !== undefined || !environment.capabilities.deploy) {
+                        return refuse('deployment_access_denied', 'deployment.target.admission.prior_environment');
+                    }
+                    previous = await host.readReceipt({ environmentId: prior.environmentId, deploymentId: prior.deploymentId, context: request.context });
+                } else if (needsPriorEnvironmentCheck) {
+                    const [sourceOutcome, previousOutcome] = await Promise.allSettled([
+                        host.readEnvironment({ environmentId: prior.environmentId, context: request.context }),
+                        host.readReceipt({ environmentId: prior.environmentId, deploymentId: prior.deploymentId, context: request.context }),
+                    ]);
+                    if (sourceOutcome.status === 'rejected') throw sourceOutcome.reason;
+                    const source = sourceOutcome.value;
+                    if (source.environment.id !== prior.environmentId || source.environment.deletedAtMs !== undefined
+                        || !source.environment.capabilities.deploy)
+                        return refuse('deployment_access_denied', 'deployment.target.admission.prior_environment');
+                    if (previousOutcome.status === 'rejected') throw previousOutcome.reason;
+                    previous = previousOutcome.value;
+                } else {
+                    previous = await host.readReceipt({ environmentId: prior.environmentId, deploymentId: prior.deploymentId, context: request.context });
+                }
+                if (previous.deployment.id !== prior.deploymentId || previous.deployment.environmentId !== prior.environmentId
+                    || previous.deployment.revision !== prior.expectedRevision
+                    || previous.content.platform?.observation.providerDeploymentId !== prior.providerDeploymentId) return refuse('deployment_conflict');
+            }
         }
     }
     await host.assertCurrent(request.context);

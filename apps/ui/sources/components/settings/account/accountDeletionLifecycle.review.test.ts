@@ -133,4 +133,58 @@ describe('ordinary Account erasure managed-resource review', () => {
         expect(credentialsRemoved).toBe(false);
         expect(replace).not.toHaveBeenCalled();
     });
+
+    it('detaches confirmed-absent provider targets and retries Account erasure once (R5/R6 sequence)', async () => {
+        const blocker = { reason: 'provider_resource' as const, environmentId: 'env-1', targetLinkId: 'link-1', targetKind: 'vercel' };
+        const requests: unknown[] = [];
+        setRuntimeFetch(async (url, init) => {
+            if (new URL(String(url)).pathname !== '/v1/auth/account/delete') return new Response('{}', { status: 404 });
+            requests.push(JSON.parse(String(init?.body)));
+            return requests.length === 1
+                ? Response.json({ error: 'account_erasure_deployment_cleanup_required', blocker }, { status: 409 })
+                : Response.json({ status: 'deleted' });
+        });
+        const detachAbsentDeploymentTargets = vi.fn(async () => ({ detachedCount: 2 }));
+        let credentialsRemoved = false;
+        const replace = vi.fn();
+        await expect(completeAccountDeletion({ target,
+            deleteCurrentAccount: async options => await deleteCurrentAccount(credentials, options),
+            detachAbsentDeploymentTargets,
+            logout: async options => { await options?.beforeMutation?.(); credentialsRemoved = true; return { kind: 'completed' }; }, replace,
+        })).resolves.toEqual({ kind: 'completed', erasure: { status: 'deleted' } });
+        expect(detachAbsentDeploymentTargets).toHaveBeenCalledTimes(1);
+        expect(detachAbsentDeploymentTargets).toHaveBeenCalledWith(blocker);
+        expect(requests).toHaveLength(2);
+        expect(credentialsRemoved).toBe(true);
+        expect(replace).toHaveBeenCalledWith('/');
+    });
+
+    it.each([
+        { name: 'no absent targets confirmed', detachedCount: 0, expectedRequests: 1, blocker: { reason: 'provider_resource' as const, environmentId: 'env-1', targetLinkId: 'link-1', targetKind: 'vercel' } },
+        { name: 'retry still blocked (no loop)', detachedCount: 1, expectedRequests: 2, blocker: { reason: 'provider_resource' as const, environmentId: 'env-1', targetLinkId: 'link-1', targetKind: 'vercel' } },
+        { name: 'non-provider_resource blocker', detachedCount: 1, expectedRequests: 1, blocker: { reason: 'teardown_incomplete' as const, environmentId: 'env-1', targetLinkId: 'link-1', targetKind: 'vercel' } },
+    ])('preserves the exact deployment cleanup refusal when $name', async ({ detachedCount, expectedRequests, blocker }) => {
+        const requests: unknown[] = [];
+        setRuntimeFetch(async (url, init) => {
+            if (new URL(String(url)).pathname !== '/v1/auth/account/delete') return new Response('{}', { status: 404 });
+            requests.push(JSON.parse(String(init?.body)));
+            return Response.json({ error: 'account_erasure_deployment_cleanup_required', blocker }, { status: 409 });
+        });
+        const detachAbsentDeploymentTargets = vi.fn(async () => ({ detachedCount }));
+        let credentialsRemoved = false;
+        const replace = vi.fn();
+        await expect(completeAccountDeletion({ target,
+            deleteCurrentAccount: async options => await deleteCurrentAccount(credentials, options),
+            detachAbsentDeploymentTargets,
+            logout: async options => { await options?.beforeMutation?.(); credentialsRemoved = true; return { kind: 'completed' }; }, replace,
+        })).rejects.toMatchObject({
+            code: 'account_erasure_deployment_cleanup_required',
+            status: 409,
+            details: { error: 'account_erasure_deployment_cleanup_required', blocker },
+        });
+        expect(detachAbsentDeploymentTargets).toHaveBeenCalledTimes(blocker.reason === 'provider_resource' ? 1 : 0);
+        expect(requests).toHaveLength(expectedRequests);
+        expect(credentialsRemoved).toBe(false);
+        expect(replace).not.toHaveBeenCalled();
+    });
 });

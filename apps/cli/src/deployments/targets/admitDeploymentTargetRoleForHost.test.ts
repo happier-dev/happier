@@ -1017,4 +1017,26 @@ describe('deployment role host admission', () => {
         fixture.state.receipt.deployment.state = 'succeeded';
         await expect(admitDeploymentTargetRoleForHost(fixture.request, fixture.host)).resolves.toMatchObject({ input: { deploymentId: fixture.input.deploymentId } });
     });
+    it('allows read-only teardown absence observe on a live plugin Link without requiring a receipt, while refusing non-teardown or mismatched inputs', async () => {
+        const fixture = createDeploymentTargetRoleAdmissionFixture('observe');
+        const readReceipt = vi.fn(async () => { throw new Error('receipt_not_found'); });
+        const host = { ...fixture.host, readReceipt };
+        const baseInput = {
+            ...fixture.input,
+            deploymentId: fixture.input.targetLinkId,
+            expectedDeploymentRevision: fixture.input.expectedTargetLinkRevision,
+            operation: 'teardown' as const,
+            providerDeploymentId: undefined,
+        };
+        await expect(admitDeploymentTargetRoleForHost({ ...fixture.request, input: baseInput }, host))
+            .resolves.toMatchObject({ role: 'observe', input: { targetLinkId: fixture.input.targetLinkId, operation: 'teardown' } });
+        expect(readReceipt).not.toHaveBeenCalled();
+
+        await expect(admitDeploymentTargetRoleForHost({ ...fixture.request, input: { ...baseInput, operation: 'deploy' as const } }, host))
+            .rejects.toThrow('receipt_not_found');
+        await expect(admitDeploymentTargetRoleForHost({ ...fixture.request, input: { ...baseInput, providerDeploymentId: 'dpl_1' } }, host))
+            .rejects.toThrow('receipt_not_found');
+        await expect(admitDeploymentTargetRoleForHost({ ...fixture.request, input: { ...baseInput, deploymentId: 'other-id' } }, host))
+            .rejects.toThrow('receipt_not_found');
+    });
 });

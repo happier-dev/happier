@@ -193,9 +193,9 @@ async function hasCompleteTeardownProofInTx(tx: Tx, link: Link, teardownDeployme
     const subjects = await readDeploymentTeardownSubjectsInTx(tx, link, teardown.accepted, runtimeTargetLinkId, knownLinks);
     const dispositionRevision = teardownDeploymentIds === undefined && link.deletedAt !== null ? 1 : 0;
     const subject = { teardownDeploymentIds, targetLinkRevision: link.revision - 1 - dispositionRevision, machines: subjects };
-    // Erasure consumes completed disposition for the tombstone. Later changes to
-    // the Machine installation cannot undo teardown of the recorded subjects.
-    return purpose === 'accountCleanup' && dispositionRevision === 1 && !proof.retainedProviderResource
+    // Erasure consumes completed teardown proof whether tombstoned or not. Later
+    // changes to the Machine installation cannot undo confirmed absence of the recorded subjects.
+    return purpose === 'accountCleanup' && !proof.retainedProviderResource
         ? matchesDeploymentTeardownProof(teardown, subject)
         : hasCurrentDeploymentTeardownProofInTx(tx, teardown, subject, readInstallations);
 }

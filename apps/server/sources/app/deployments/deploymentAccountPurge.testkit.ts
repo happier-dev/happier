@@ -408,6 +408,25 @@ export function deploymentAccountPurgeCases() {
         expect(await db.deploymentTargetLink.findUnique({ where: { id: f.link.id } })).toBeNull();
     });
 
+    it('erases an undeleted Link after completed provider-absent teardown even when its controller installation changed', async () => {
+        const f = await fixture(false);
+        await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: {
+            sourceKind: 'plugin', hostTargetId: null, pluginId: 'happier.deploy.vercel', contributionLocalId: 'vercel',
+            targetKind: 'vercel', state: 'configured', revision: 2, deletedAt: null, detachedAt: null,
+            machineId: f.machine.id, installationId: f.machine.installationId!,
+            machines: { deleteMany: {} },
+        } });
+        await db.deployment.update({ where: { id: f.receipt.id }, data: {
+            operation: 'teardown', state: 'succeeded', settledAt: new Date(),
+            teardownProof: teardownProof(f.machine, false),
+        } });
+        await db.machine.update({ where: { id: f.machine.id }, data: { installationId: randomUUID() } });
+
+        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted' });
+        expect(await db.account.findUnique({ where: { id: f.account.id } })).toBeNull();
+        expect(await db.deploymentTargetLink.findUnique({ where: { id: f.link.id } })).toBeNull();
+    });
+
     it('refuses a retired graph when teardown retained a provider resource', async () => {
         const f = await fixture(true);
         await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { sourceKind: 'plugin', hostTargetId: null,
