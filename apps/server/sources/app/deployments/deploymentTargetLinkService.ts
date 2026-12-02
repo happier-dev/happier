@@ -8,13 +8,18 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { defaultRepeatKeyExpiresAt, fetchRepeatKey, saveRepeatKey } from '@/storage/queue/repeatKey';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
-import { admitDeploymentDefinitionMachinesInTx, projectDeploymentDefinitionMachines, deploymentFailure, type DeploymentAuthentication } from './deploymentAdmission';
+import { admitDeploymentDefinitionMachinesInTx, projectDeploymentDefinitionMachines, deploymentFailure, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { admitDeploymentStoredContentInTx, deploymentContentReference } from './deploymentStoredContent';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx, type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import type { DeploymentContentReference } from './deploymentStoredContent';
-import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx } from './deploymentPublication';
+import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, readDeploymentTelemetryMachineAudiencesInTx } from './deploymentPublication';
 import { deploymentInProgressStates } from './deploymentAcceptedExecution';
 import { readLatestDeploymentTeardownInTx, hasCurrentDeploymentTeardownProofInTx } from './deploymentTeardownProof';
+import { acquireArtifactPublicationLocksInTx } from '@/app/artifacts/artifactAccessService';
+import { readArtifactAudienceForPublicationInTx } from '@/app/artifacts/artifactGrantStorageAdapter';
+import { readReceiptLinkGranteesInTx } from '@/app/artifacts/artifactSourceReaders';
+import { markAccountsChanged } from '@/app/changes/markAccountChanged';
+import { resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
 
 type RuntimePlacement = Readonly<{
     sourceKind: string;
@@ -203,6 +208,94 @@ export async function readDeploymentTargetsInTx(tx: Tx, environmentId: string) {
     return rows.map(projectDeploymentTargetHeader);
 }
 
+/**
+ * Migrate non-custody ArtifactGrant rows (e.g. Guest Link View grants) from a superseded or
+ * unlinked predecessor Link onto its successor Link atomically in the same transaction, leaving
+ * zero zombie grants on the predecessor so revoking on the active head revokes the whole lineage.
+ */
+async function migrateTargetLinkArtifactGrantsInTx(
+    tx: Tx,
+    input: Readonly<{
+        actorAccountId: string;
+        fromArtifactId: string;
+        toArtifactId: string;
+        toLinkId: string;
+        owner: DeploymentSourceAdmission['owner'];
+        additionalPublicationAccountIds?: readonly string[];
+    }>,
+): Promise<void> {
+    if (input.fromArtifactId === input.toArtifactId) return;
+    // Pre-compute the complete prospective publication Account cohort across BOTH Artifacts
+    // plus any enclosing deployment/telemetry publication audiences BEFORE acquiring either
+    // Artifact lock, so call 1 locks the full sorted Account cohort once (Account -> Artifact
+    // order) and call 2 hits the held-cohort fast path even when toArtifactId < fromArtifactId.
+    const [fromAudience, toAudience] = await Promise.all([
+        readArtifactAudienceForPublicationInTx(tx, input.fromArtifactId),
+        readArtifactAudienceForPublicationInTx(tx, input.toArtifactId),
+    ]);
+    const lockAccountIds = [...new Set([
+        input.actorAccountId,
+        ...fromAudience.accountIds,
+        ...toAudience.accountIds,
+        ...(input.additionalPublicationAccountIds ?? []),
+    ])];
+    for (const artifactId of [input.fromArtifactId, input.toArtifactId].sort()) {
+        await acquireArtifactPublicationLocksInTx(tx, artifactId, lockAccountIds);
+    }
+    // A reused document grant cannot identify which Link was shared.
+    const linkCount = await tx.deploymentTargetLink.count({ where: { contentArtifactId: input.fromArtifactId } });
+    if (linkCount !== 1) return;
+    const sourceGrants = await tx.artifactGrant.findMany({
+        where: { artifactId: input.fromArtifactId },
+        select: {
+            id: true,
+            principalKind: true,
+            accountId: true,
+            teamId: true,
+            teamGroupId: true,
+            accessLevel: true,
+            createdByAccountId: true,
+            requiredByTeamPolicy: true,
+        },
+    });
+    const isCustodyGrant = (grant: (typeof sourceGrants)[number]) =>
+        grant.requiredByTeamPolicy
+        || (input.owner.kind === 'team' && grant.principalKind === 'team' && grant.teamId === input.owner.teamId && grant.accessLevel === 'admin')
+        || (input.owner.kind === 'account' && grant.principalKind === 'account' && grant.accountId === input.owner.accountId && grant.accessLevel === 'admin');
+    const toMigrate = sourceGrants.filter(grant => !isCustodyGrant(grant));
+    if (toMigrate.length === 0) return;
+    const existing = await tx.artifactGrant.findMany({
+        where: { artifactId: input.toArtifactId },
+        select: { principalKind: true, accountId: true, teamId: true, teamGroupId: true },
+    });
+    const grantKey = (grant: Readonly<{ principalKind: string; accountId: string | null; teamId: string | null; teamGroupId: string | null }>) =>
+        `${grant.principalKind}:${grant.accountId ?? ''}:${grant.teamId ?? ''}:${grant.teamGroupId ?? ''}`;
+    const existingKeys = new Set(existing.map(grantKey));
+    const toCreate = toMigrate.filter(grant => !existingKeys.has(grantKey(grant)));
+    if (toCreate.length > 0) {
+        await tx.artifactGrant.createMany({
+            data: toCreate.map(grant => ({
+                artifactId: input.toArtifactId,
+                principalKind: grant.principalKind,
+                accountId: grant.accountId,
+                teamId: grant.teamId,
+                teamGroupId: grant.teamGroupId,
+                accessLevel: grant.accessLevel,
+                createdByAccountId: grant.createdByAccountId,
+            })),
+        });
+    }
+    await tx.artifactGrant.deleteMany({
+        where: { id: { in: toMigrate.map(grant => grant.id) } },
+    });
+    const migratedGrantees = await readReceiptLinkGranteesInTx(tx, { linkIds: [input.toLinkId] });
+    const migratedAccountIds = [...(migratedGrantees.get(input.toLinkId) ?? [])];
+    if (migratedAccountIds.length > 0) {
+        await markAccountsChanged(tx, { accountIds: migratedAccountIds, kind: 'artifact', entityId: input.toArtifactId });
+        await markAccountsChanged(tx, { accountIds: migratedAccountIds, kind: 'artifact', entityId: input.fromArtifactId });
+    }
+}
+
 /** Source-admitted associations keep one selected runtime and independent data links with retained predecessors. */
 export async function linkDeploymentTargetInTx(tx: Tx, actorAccountId: string, input: DeploymentTargetLinkInputV1,
     authentication: DeploymentAuthentication = {},
@@ -298,6 +391,21 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
             }
         }
     } else if (input.drainedDeploymentId !== undefined) return deploymentFailure('deployment_conflict');
+    const unlinkedPredecessor = input.role === 'runtime' && previous === null && !preparation?.creatingEnvironment
+        ? await tx.deploymentTargetLink.findFirst({
+            where: {
+                environmentId: input.environmentId,
+                role: 'runtime',
+                OR: [{ deletedAt: { not: null } }, { detachedAt: { not: null } }],
+                // Restrict to true runtime chain heads so retiring an older superseded
+                // predecessor after Move + Unlink never eclipses the latest head.
+                successorTargetLinks: { none: { role: 'runtime' } },
+            },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            select: { id: true, contentArtifactId: true },
+        })
+        : null;
+    const predecessorForLineage = previous ?? unlinkedPredecessor;
     const link = replacesPreviewData && previous
         ? await tx.deploymentTargetLink.update({ where: { id: previous.id }, data: {
             ...deploymentContentReference(input), revision: { increment: 1 },
@@ -310,21 +418,44 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
         targetKind: plugin ? input.targetKind! : 'ownServer',
         state: retainsOwnServer ? previous.state : input.provisioned ? 'provisioned' : 'configured',
         createdByAccountId: actorAccountId, ...deploymentContentReference(input),
-        ...(previous ? { predecessorTargetLinkId: previous.id,
-            ...(retainsOwnServer ? { activeDeploymentId: previous.activeDeploymentId } : {}) } : {}),
+        ...(predecessorForLineage ? { predecessorTargetLinkId: predecessorForLineage.id,
+            ...(retainsOwnServer && previous ? { activeDeploymentId: previous.activeDeploymentId } : {}) } : {}),
         machines: { create: input.machines.map((machine, position) => ({ ...machine, position,
             state: previous?.machines.find(member => member.machineId === machine.machineId && member.installationId === machine.installationId)?.state ?? 'joining' })) },
     } });
+    const willPublishTelemetry = !preparation?.creatingEnvironment
+        && input.role === 'runtime' && Boolean(loaded.row.telemetryMachineId) && loaded.row.telemetryPendingTokenHash !== null;
+    const sourcePublicationAccountIds = !preparation?.creatingEnvironment
+        ? await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source])
+        : undefined;
+    const telemetryAudiences = willPublishTelemetry
+        ? await readDeploymentTelemetryMachineAudiencesInTx(tx, [loaded.row.telemetryMachineId])
+        : undefined;
+    if (!replacesPreviewData && predecessorForLineage) {
+        const additionalPublicationAccountIds = [
+            ...(sourcePublicationAccountIds ?? []),
+            ...(telemetryAudiences ? [...telemetryAudiences.values()].flat() : []),
+        ];
+        await migrateTargetLinkArtifactGrantsInTx(tx, {
+            actorAccountId,
+            fromArtifactId: predecessorForLineage.contentArtifactId,
+            toArtifactId: link.contentArtifactId,
+            toLinkId: link.id,
+            owner: loaded.admission.owner,
+            additionalPublicationAccountIds,
+        });
+    }
     if (!preparation?.creatingEnvironment) {
         await updateDeploymentEnvironmentForLinkedTargetsInTx(tx, loaded.row.id, input.expectedRevision, 1,
             input.role === 'runtime' ? link.id : undefined);
     }
     await saveRepeatKey(tx, repeatKey, `${digest}:${link.id}`, defaultRepeatKeyExpiresAt(now));
     if (!preparation?.creatingEnvironment) {
-        if (input.role === 'runtime' && loaded.row.telemetryMachineId && loaded.row.telemetryPendingTokenHash !== null) {
-            await publishDeploymentTelemetryMachinesInTx(tx, [loaded.row.telemetryMachineId]);
+        if (willPublishTelemetry) {
+            await publishDeploymentTelemetryMachinesInTx(tx, [loaded.row.telemetryMachineId], telemetryAudiences);
         }
-        await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision + 1);
+        await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision + 1,
+            undefined, false, sourcePublicationAccountIds);
     }
     return { ok: true as const, environmentId: loaded.row.id, revision: loaded.row.revision + 1,
         targetLinkId: link.id, targetLinkRevision: link.revision };

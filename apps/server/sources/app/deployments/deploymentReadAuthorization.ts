@@ -19,7 +19,7 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { loadDeploymentEnvironmentInTx, readDeploymentDatabasePolicyInTx, readDeploymentPreviewTemplateEnvironmentId } from './deploymentEnvironmentService';
+import { loadDeploymentEnvironmentForReadInTx, loadDeploymentEnvironmentInTx, readDeploymentDatabasePolicyInTx, readDeploymentPreviewTemplateEnvironmentId } from './deploymentEnvironmentService';
 import { readCurrentManagedDataTargetLinksInTx } from './deploymentTargetLinkService';
 import { resolveProjectSourceAccessInTx, resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
 import { canEditDeploymentEnvironmentData, projectDeploymentRuntimeInstallationReplacedFailure, type DeploymentAuthentication } from './deploymentAdmission';
@@ -171,8 +171,12 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
             });
             return facts.every(fact => fact !== null) ? { ok: true, artifactIds: [], deploymentTelemetryRead: facts } : null;
         }
-        const loaded = await loadDeploymentEnvironmentInTx(tx, binding.accountId, binding.serverIdentityId,
-            admission.environmentId, authentication);
+        const loaded = await loadDeploymentEnvironmentForReadInTx(tx, binding.accountId, binding.serverIdentityId,
+            admission.environmentId, authentication, {
+                linkGrant: 'databaseTarget' in admission
+                    ? { kind: 'link', targetLinkId: admission.targetLinkId }
+                    : { kind: 'environment' },
+            });
         if (!loaded.ok || loaded.row.deletedAt) return null;
         const setup = readDeploymentDatabaseReadAccessSetupV1(admission);
         if (setup && !loaded.admission.canManage) return null;
@@ -195,7 +199,7 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                     deploymentId: target.deploymentId, targetLinkId: target.targetLinkId,
                     machineId: binding.machineId, installationId: binding.installationId,
                 }, undefined, binding);
-                if (selected?.ok && !await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, selected.receiptTargetLinkId)) return null;
+                if (selected?.ok && !loaded.linkGrantOnly && !await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, selected.receiptTargetLinkId)) return null;
                 return selected?.ok ? { ...selected, deploymentDatabaseAccess } : selected;
             }
         }
@@ -207,7 +211,8 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
         if ('databaseEnvironment' in admission) return admission.databaseEnvironment.serverId === binding.serverIdentityId
             && admission.databaseEnvironment.projectSourceId === loaded.row.projectSourceId ? { ok: true, artifactIds: [] } : null;
         const scope = await readAdmittedDeploymentReadScopeInTx(tx, admission);
-        return scope && await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, scope.receiptTargetLinkId)
+        const scopeTargetLinkId = scope?.receiptTargetLinkId ?? ('databaseTarget' in admission ? admission.targetLinkId : undefined);
+        return scope && (loaded.linkGrantOnly || await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, scopeTargetLinkId))
             ? { ok: true, artifactIds: scope.artifactContents.map(reference => reference.contentArtifactId),
             ...(deploymentDatabaseAccess ? { deploymentDatabaseAccess } : {}) } : null;
     }
@@ -252,11 +257,19 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
         const failures = await admitDeploymentStoredContentsInTx(tx, binding.accountId, source.owner, reads);
         return failures.some(failure => failure !== null) ? null : { ok: true, artifactIds: reads.map(read => read.reference.contentArtifactId) };
     }
-    const loaded = await loadDeploymentEnvironmentInTx(tx, binding.accountId, binding.serverIdentityId,
-        admission.environmentId, authentication);
+    const targetLinkId = 'targetLinkId' in admission && admission.targetLinkId !== undefined
+        ? admission.targetLinkId
+        : 'deploymentId' in admission
+            ? (await tx.deployment.findUnique({ where: { id: admission.deploymentId }, select: { targetLinkId: true } }))?.targetLinkId
+            : undefined;
+    const loaded = await loadDeploymentEnvironmentForReadInTx(tx, binding.accountId, binding.serverIdentityId,
+        admission.environmentId, authentication, {
+            ...(targetLinkId ? { linkGrant: { kind: 'link', targetLinkId } } : {}),
+        });
     if (!loaded.ok) return null;
     const target = await readDeploymentTargetAuthorizationInTx(tx, loaded.row, admission, undefined, binding);
-    return target?.ok && !await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, target.receiptTargetLinkId)
+    const effectiveLinkId = target?.ok ? (target.receiptTargetLinkId ?? targetLinkId) : undefined;
+    return target?.ok && !loaded.linkGrantOnly && !await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, effectiveLinkId)
         ? null : target;
 }
 

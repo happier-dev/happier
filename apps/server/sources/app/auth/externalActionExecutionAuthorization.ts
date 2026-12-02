@@ -67,6 +67,7 @@ import { isDeploymentReadActionIdV1, isDeploymentPreparationActionIdV1,
 import { readDeploymentReadAuthorizationInTx, readAdmittedRegistryAppUpdateScopeInTx,
     readAdmittedDeploymentReadScopeInTx, readAdmittedProjectReadinessScopeInTx, readDeploymentTargetAuthorizationInTx } from '@/app/deployments/deploymentReadAuthorization';
 import { loadDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
+import { hasReceiptLinkGrantInTx, readReceiptLinkGranteesInTx } from '@/app/artifacts/artifactSourceReaders';
 import { liveDeploymentTargetLinkWhere } from '@/app/deployments/deploymentTargetLinkReadService';
 import { readDeploymentReviewedSetupHttpPurpose } from '@/app/deployments/deploymentReviewedChildAuthorization';
 import { admitDeploymentMachineInTx, canDeployDeploymentEnvironment } from '@/app/deployments/deploymentAdmission';
@@ -522,18 +523,133 @@ export function projectExternalActionMachineAdmissionRefusalCause(
         errorCode: denial.requiredRole === 'manage' ? 'machine_manage_required' : denial.code };
 }
 
-/** A read or write of an Environment's database, as its one admission projector names it: a database
- * Action on `databaseTarget`, the Environment listing (`databaseEnvironment`), or a service's size read. */
-function isEnvironmentDatabaseAction(input: ExternalActionExecutionMachineAdmissionInput): boolean {
-    if (input.actionId !== ACTION_INVOKE_ACTION_ID_V1 && input.actionId !== DEPLOYMENT_DATA_SIZE_ACTION_ID_V1) return false;
+/** A read or write of an Environment's database, or a Link-scoped deployment read whose
+ * Environment/Link owner authorizes the requester at mint (never Machine-local database actions). */
+function readDeploymentReadCarrierScope(
+    input: ExternalActionExecutionMachineAdmissionInput,
+): DeploymentReadAdmissionV1 | undefined {
+    const isDb = input.actionId === ACTION_INVOKE_ACTION_ID_V1 || input.actionId === DEPLOYMENT_DATA_SIZE_ACTION_ID_V1;
+    const isLinkRead = input.actionId === 'deployments.health.current'
+        || input.actionId === 'deployments.health.read'
+        || input.actionId === 'deployments.drift.read'
+        || input.actionId === DEPLOYMENT_LOGS_READ_ACTION_ID_V1;
+    if (!isDb && !isLinkRead) return undefined;
     let admission: DeploymentReadAdmissionV1 | undefined;
     try {
-        admission = input.envelope ? projectExternalActionDeploymentReadEnvelopeAdmissionV1({ actionId: input.actionId, envelope: input.envelope })
+        admission = input.envelope
+            ? projectExternalActionDeploymentReadEnvelopeAdmissionV1({ actionId: input.actionId, envelope: input.envelope })
             : input.executionBinding?.actionId === input.actionId ? input.executionBinding.deploymentReadAdmission : undefined;
     } catch {
-        return false;
+        return undefined;
     }
-    return isEnvironmentDatabaseAdmissionV1(admission);
+    if (!admission) return undefined;
+    if (isDb) return isEnvironmentDatabaseAdmissionV1(admission) ? admission : undefined;
+    return 'environmentId' in admission && !('projectId' in admission) ? admission : undefined;
+}
+
+/**
+ * Authorize a Link-only Guest for a specific carrier Machine BEFORE reading Machine
+ * existence/availability/capabilities, preventing cross-account Machine probing oracles.
+ */
+async function hasLinkGrantForDeploymentReadCarrierInTx(
+    reader: Tx,
+    actorAccountId: string,
+    machineId: string,
+    scope: DeploymentReadAdmissionV1,
+): Promise<boolean> {
+    if ('databaseTarget' in scope) {
+        if (!await hasReceiptLinkGrantInTx(reader, scope.targetLinkId, actorAccountId)) return false;
+        if (scope.databaseTarget.kind === 'managed_deployment') {
+            return await reader.deploymentEnvironment.findFirst({
+                where: {
+                    id: scope.environmentId,
+                    controllerMachineId: machineId,
+                    deletedAt: null,
+                    targetLinks: {
+                        some: {
+                            id: scope.targetLinkId,
+                            role: 'data',
+                            sourceKind: 'plugin',
+                            deletedAt: null,
+                            detachedAt: null,
+                        },
+                    },
+                },
+                select: { id: true },
+            }) !== null;
+        }
+        return await reader.deploymentTargetLink.findFirst({
+            where: {
+                id: scope.targetLinkId,
+                environmentId: scope.environmentId,
+                role: 'runtime',
+                deletedAt: null,
+                detachedAt: null,
+                environment: { deletedAt: null, runtimeTargetLinkId: scope.targetLinkId },
+                machines: { some: { machineId, state: 'active' } },
+            },
+            select: { id: true },
+        }) !== null;
+    }
+    if ('databaseEnvironment' in scope) {
+        const environment = await reader.deploymentEnvironment.findFirst({
+            where: { id: scope.environmentId, controllerMachineId: machineId, deletedAt: null },
+            select: { id: true },
+        });
+        if (!environment) return false;
+        const grantees = await readReceiptLinkGranteesInTx(reader, { environmentId: scope.environmentId }, actorAccountId);
+        return [...grantees.values()].some(accounts => accounts.has(actorAccountId));
+    }
+    if (scope.actionId === 'deployments.health.current') {
+        if (scope.machineId !== machineId) return false;
+        if (!await hasReceiptLinkGrantInTx(reader, scope.targetLinkId, actorAccountId)) return false;
+        return await reader.deploymentEnvironment.findFirst({
+            where: {
+                id: scope.environmentId,
+                controllerMachineId: machineId,
+                deletedAt: null,
+                runtimeTargetLinkId: scope.targetLinkId,
+            },
+            select: { id: true },
+        }) !== null;
+    }
+    if (!('deploymentId' in scope)) return false;
+    const receipt = await reader.deployment.findFirst({
+        where: { id: scope.deploymentId, environmentId: scope.environmentId },
+        select: { targetLinkId: true, acceptedControllerMachineId: true, acceptedBuildMachineId: true },
+    });
+    const targetLinkId = 'targetLinkId' in scope && scope.targetLinkId !== undefined ? scope.targetLinkId : receipt?.targetLinkId;
+    if (!receipt || !targetLinkId || receipt.targetLinkId !== targetLinkId) return false;
+    if (!await hasReceiptLinkGrantInTx(reader, targetLinkId, actorAccountId)) return false;
+    if (scope.actionId === DEPLOYMENT_LOGS_READ_ACTION_ID_V1) {
+        if (receipt.acceptedControllerMachineId === machineId || receipt.acceptedBuildMachineId === machineId) return true;
+        return await reader.deploymentEnvironment.findFirst({
+            where: {
+                id: scope.environmentId,
+                OR: [
+                    { controllerMachineId: machineId },
+                    { buildMachineId: machineId },
+                    { targetLinks: { some: { id: targetLinkId, machines: { some: { machineId } } } } },
+                ],
+            },
+            select: { id: true },
+        }) !== null;
+    }
+    return await reader.deploymentTargetLink.findFirst({
+        where: {
+            id: targetLinkId,
+            environmentId: scope.environmentId,
+            role: 'runtime',
+            deletedAt: null,
+            detachedAt: null,
+            environment: { deletedAt: null, runtimeTargetLinkId: targetLinkId },
+            OR: [
+                { machines: { some: { machineId, state: 'active' } } },
+                ...(scope.actionId === DEPLOYMENT_DATA_SIZE_ACTION_ID_V1 ? [{ environment: { controllerMachineId: machineId } }] : []),
+            ],
+        },
+        select: { id: true },
+    }) !== null;
 }
 
 /** A stored-Domain maintenance replacement (`deployments.domains.add` carrying `maintenanceSource`),
@@ -582,9 +698,7 @@ async function resolveExternalActionExecutionMachineAccessInTx(
     const native = input.executionBinding;
     const requesterOperationRead = input.requesterOperationRead || native?.requesterOperationRead;
     const telemetryRead = input.telemetryCollectorCodec || native?.telemetryCollectorCodec;
-    if (requesterOperationRead || telemetryRead) {
-        // Select the installed carrier. The deployment Environment or operation
-        // owner authorizes access to the exact resource under the original Account.
+    const selectInstalledCarrierInTx = async (): Promise<ExternalActionExecutionMachineAdmission> => {
         const machine = await reader.machine.findUnique({ where: { id: input.machineId }, select: {
             accountId: true, kind: true, installationId: true, revokedAt: true, replacedByMachineId: true,
             installationPublicKey: true, account: { select: { encryptionMode: true } },
@@ -604,6 +718,11 @@ async function resolveExternalActionExecutionMachineAccessInTx(
             custodianAccountId: machine.accountId, installationId: machine.installationId, encryptionMode: mode.mode,
             ...(input.requesterOperationRead || input.telemetryCollectorCodec
                 ? { selectedInstallationPublicKey: machine.installationPublicKey } : {}) };
+    };
+    if (requesterOperationRead || telemetryRead) {
+        // Select the installed carrier. The deployment Environment or operation
+        // owner authorizes access to the exact resource under the original Account.
+        return selectInstalledCarrierInTx();
     }
     if (native?.managedContinuation && input.actionId === native.actionId && input.actorAccountId === native.accountId
         && input.machineId === native.machineId) {
@@ -643,15 +762,21 @@ async function resolveExternalActionExecutionMachineAccessInTx(
     // Exact native binding admission is mandatory even for a controller manager.
     if (input.actionId === 'machines.managed.credentials.install') return resolveManagedNativeCredentialActionMachineAdmissionInTx(reader, { ...input, actionId: input.actionId });
     if (input.actionId === MANAGED_EXEC_ACTION_ID_V1) return resolveManagedActionMachineAdmissionInTx(reader, input);
-    if (isEnvironmentDatabaseAction(input) || isDeploymentDomainMaintenanceAction(input)) {
-        // P3 M7: the Environment owner admits the person for its database target at
-        // mint, and the receiving daemon runs only that exact Action and target.
-        // This Machine carries it with Use, like other stored deployment work.
-        return resolveMachineAdmissionInTx(reader, { actorAccountId: input.actorAccountId, machineId: input.machineId,
+    const deploymentReadScope = readDeploymentReadCarrierScope(input);
+    if (deploymentReadScope || isDeploymentDomainMaintenanceAction(input)) {
+        // First try ordinary Machine Use admission. Only when absent AND the actor holds
+        // a Link View grant targeting this exact carrier Machine do we select the installed
+        // carrier (zero cross-account Machine existence/availability/capability oracle).
+        const ordinaryCarrier = await resolveMachineAdmissionInTx(reader, { actorAccountId: input.actorAccountId, machineId: input.machineId,
             callerAuthority: input.callerAuthority ?? input.authentication?.authenticationAuthority
                 ?? (input.executionBinding ? readExternalActionBindingAuthority(input.executionBinding) : undefined),
             sessionActionOrigin: input.sessionActionOrigin ?? input.executionBinding?.sessionActionOrigin,
             executionBinding: input.executionBinding, requireOnline: input.requireOnline ?? false });
+        if (ordinaryCarrier.kind === 'admitted' || !deploymentReadScope) return ordinaryCarrier;
+        if (!await hasLinkGrantForDeploymentReadCarrierInTx(reader, input.actorAccountId, input.machineId, deploymentReadScope)) {
+            return ordinaryCarrier;
+        }
+        return selectInstalledCarrierInTx();
     }
     const action = SignedRootActionIdSchema.safeParse(input.actionId);
     const spec = action.success ? getActionSpec(action.data) : null;

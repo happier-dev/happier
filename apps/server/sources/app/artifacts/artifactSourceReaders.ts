@@ -1,6 +1,7 @@
 import type { ResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { projectResourceGrantRows } from '@/app/teams/resourceGrantAccess';
-import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
+    DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol';
 import type { AccountStatus } from '@/storage/enums.generated';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -11,9 +12,8 @@ import { PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/pro
 import { resolveResourceGrantAccessFromFacts, resolveResourceGrantAudienceFromFacts, resourceGrantRelationsSelect } from '@/app/teams/resourceGrantAccess';
 import { artifactVisibleWhere } from './artifactClassification';
 import { artifactGrantFacts, type StoredArtifactAccessFacts, type StoredArtifactAudienceFacts } from './artifactGrantStorageAdapter';
-import type { ProjectSourceOwnerV1, ProjectSourcePublicationPatchV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import type { ProjectSourceOwnerV1, ProjectSourcePublicationPatchV1, ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { ProjectSourceContentReference } from '@/app/projects/sources/projectSourceContentReferences';
-import { getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
 
 type ArtifactIdentity = StoredArtifactAccessFacts;
 
@@ -22,67 +22,147 @@ export interface ArtifactSourceReader {
     readonly account: Readonly<{ status: AccountStatus }>;
 }
 
-/** A live Link grant extends to receipts of that Link and its successors. */
-export async function readReceiptLinkGranteesInTx(tx: Tx,
-    input: Readonly<{ linkIds: readonly string[] } | { environmentId: string }>, actorAccountId?: string,
-) {
+/**
+ * Resolve Link View grantees across each Link's lineage (both current head and any retained
+ * ancestors) so migrated head grants cover historical receipts and clean revocation on the head
+ * removes access across the whole lineage.
+ */
+async function readReceiptLinkGranteesWithEnvironmentsInTx(tx: Tx,
+    input: Readonly<{ linkIds: readonly string[] } | { environmentId: string } | { environmentIds: readonly string[] }>,
+    actorAccountId?: string,
+): Promise<Readonly<{
+    byLink: Map<string, ReadonlySet<string>>;
+    byEnvironment: Map<string, Map<string, ReadonlySet<string>>>;
+}>> {
+    const byLink = new Map<string, ReadonlySet<string>>();
+    const byEnvironment = new Map<string, Map<string, ReadonlySet<string>>>();
     const select = { id: true, environmentId: true, predecessorTargetLinkId: true } as const;
-    const linkScopes = (values: readonly string[]) => portableQueryChunks({ values: [...new Set(values)],
-        bindingsPerValue: 1, fixedBindings: 6 }).map(ids => ({ id: { in: [...ids] } }));
-    const readDirect = async (scopes: readonly ({ environmentId: string } | ReturnType<typeof linkScopes>[number])[]) => {
-        const direct = [];
-        for (const scope of scopes) {
-            const rows = await tx.deploymentTargetLink.findMany({
-                where: { ...scope, contentArtifact: { ...artifactVisibleWhere, kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } },
-                select: { ...select, contentArtifact: { select: {
-                    id: true, kind: true, accountId: true, ...resourceGrantRelationsSelect(actorAccountId),
-                    _count: { select: { deploymentTargetLinks: true } },
-                } } },
-            });
-            for (const { contentArtifact, ...link } of rows) {
-                // A reused document grant cannot identify which Link was shared.
-                if (contentArtifact._count.deploymentTargetLinks !== 1) continue;
-                const audience = new Set(resolveResourceGrantAudienceFromFacts(artifactGrantFacts({ ...contentArtifact, sourceReaderAccounts: [] })));
-                audience.delete(contentArtifact.accountId);
-                direct.push({ ...link, audience });
+    let envIds: string[];
+    let requestedLinkIds: Set<string> | null = null;
+    if ('environmentId' in input) {
+        envIds = [input.environmentId];
+    } else if ('environmentIds' in input) {
+        envIds = [...new Set(input.environmentIds)];
+    } else {
+        const uniqueLinkIds = [...new Set(input.linkIds)];
+        if (uniqueLinkIds.length === 0) return { byLink, byEnvironment };
+        requestedLinkIds = new Set(uniqueLinkIds);
+        const seedEnvIds = new Set<string>();
+        for (const ids of portableQueryChunks({ values: uniqueLinkIds, bindingsPerValue: 1 })) {
+            const rows = await tx.deploymentTargetLink.findMany({ where: { id: { in: [...ids] } }, select: { id: true, environmentId: true } });
+            for (const row of rows) seedEnvIds.add(row.environmentId);
+        }
+        envIds = [...seedEnvIds];
+    }
+    if (envIds.length === 0) return { byLink, byEnvironment };
+
+    const allLinks: Array<{ id: string; environmentId: string; predecessorTargetLinkId: string | null }> = [];
+    for (const ids of portableQueryChunks({ values: envIds, bindingsPerValue: 1 })) {
+        allLinks.push(...await tx.deploymentTargetLink.findMany({ where: { environmentId: { in: [...ids] } }, select }));
+    }
+    if (allLinks.length === 0) return { byLink, byEnvironment };
+
+    const linkById = new Map(allLinks.map(link => [link.id, link]));
+    const successorsOf = new Map<string, string[]>();
+    for (const link of allLinks) {
+        if (!link.predecessorTargetLinkId) continue;
+        const predecessor = linkById.get(link.predecessorTargetLinkId);
+        if (predecessor?.environmentId !== link.environmentId) continue;
+        const list = successorsOf.get(predecessor.id);
+        if (list) list.push(link.id);
+        else successorsOf.set(predecessor.id, [link.id]);
+    }
+
+    const collectLineage = (startId: string): ReadonlySet<string> => {
+        const start = linkById.get(startId);
+        if (!start) return new Set();
+        const lineage = new Set<string>([startId]);
+        let currentPredecessor = start.predecessorTargetLinkId;
+        while (currentPredecessor && !lineage.has(currentPredecessor)) {
+            const pred = linkById.get(currentPredecessor);
+            if (!pred || pred.environmentId !== start.environmentId) break;
+            lineage.add(pred.id);
+            currentPredecessor = pred.predecessorTargetLinkId;
+        }
+        const queue = [startId];
+        while (queue.length > 0) {
+            const current = queue.pop()!;
+            for (const nextId of successorsOf.get(current) ?? []) {
+                if (!lineage.has(nextId)) {
+                    lineage.add(nextId);
+                    queue.push(nextId);
+                }
             }
         }
-        return direct;
+        return lineage;
     };
-    const links = await readDirect('environmentId' in input ? [input] : linkScopes(input.linkIds));
-    const grantees = new Map<string, ReadonlySet<string>>(links.map(link => [link.id, link.audience]));
-    const successors = links.filter(link => link.predecessorTargetLinkId !== null);
-    if (successors.length === 0) return grantees;
 
-    // Read topology independently of Artifact visibility so an intermediate Link
-    // without a usable Artifact can still connect a retained predecessor grant.
-    const retained = new Map<string, { id: string; environmentId: string; predecessorTargetLinkId: string | undefined }[]>();
-    for (const ids of portableQueryChunks({ values: [...new Set(successors.map(link => link.environmentId))], bindingsPerValue: 1 })) {
-        const rows = await tx.deploymentTargetLink.findMany({ where: { environmentId: { in: [...ids] } }, select });
-        for (const row of rows) {
-            const environmentLinks = retained.get(row.environmentId) ?? [];
-            environmentLinks.push({ ...row, predecessorTargetLinkId: row.predecessorTargetLinkId ?? undefined });
-            retained.set(row.environmentId, environmentLinks);
+    const targetLinks = requestedLinkIds
+        ? allLinks.filter(link => requestedLinkIds!.has(link.id))
+        : allLinks;
+    const lineageByLink = new Map<string, ReadonlySet<string>>();
+    const neededDirectIds = new Set<string>();
+    for (const link of targetLinks) {
+        const lineage = collectLineage(link.id);
+        lineageByLink.set(link.id, lineage);
+        for (const id of lineage) neededDirectIds.add(id);
+    }
+
+    const direct = new Map<string, Readonly<{ environmentId: string; audience: ReadonlySet<string> }>>();
+    for (const ids of portableQueryChunks({ values: [...neededDirectIds], bindingsPerValue: 1, fixedBindings: 6 })) {
+        const rows = await tx.deploymentTargetLink.findMany({
+            where: { id: { in: [...ids] }, contentArtifact: { ...artifactVisibleWhere, kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } },
+            select: {
+                id: true,
+                environmentId: true,
+                contentArtifact: {
+                    select: {
+                        id: true, kind: true, accountId: true, ...resourceGrantRelationsSelect(actorAccountId),
+                        _count: { select: { deploymentTargetLinks: true } },
+                    },
+                },
+            },
+        });
+        for (const { contentArtifact, ...link } of rows) {
+            // A reused document grant cannot identify which Link was shared.
+            if (contentArtifact._count.deploymentTargetLinks !== 1) continue;
+            const audience = new Set(resolveResourceGrantAudienceFromFacts(artifactGrantFacts({ ...contentArtifact, sourceReaderAccounts: [] })));
+            audience.delete(contentArtifact.accountId);
+            direct.set(link.id, { environmentId: link.environmentId, audience });
         }
     }
-    const lineages = successors.map(link => ({ link, ids: getDeploymentTargetLinkLineageV1({ ...link,
-        predecessorTargetLinkId: link.predecessorTargetLinkId ?? undefined }, retained.get(link.environmentId) ?? []) }));
-    const direct = new Map(links.map(link => [link.id, link]));
-    if ('linkIds' in input) {
-        const predecessorIds = lineages.flatMap(({ ids }) => [...ids].filter(id => !direct.has(id)));
-        for (const link of await readDirect(linkScopes(predecessorIds))) direct.set(link.id, link);
-    }
-    for (const { link, ids } of lineages) {
-        const audience = new Set(link.audience);
-        for (const id of ids) {
+
+    for (const link of targetLinks) {
+        const audience = new Set<string>();
+        for (const id of lineageByLink.get(link.id) ?? []) {
             const grant = direct.get(id);
             if (grant?.environmentId === link.environmentId) {
                 for (const accountId of grant.audience) audience.add(accountId);
             }
         }
-        grantees.set(link.id, audience);
+        byLink.set(link.id, audience);
+        let envMap = byEnvironment.get(link.environmentId);
+        if (!envMap) {
+            envMap = new Map();
+            byEnvironment.set(link.environmentId, envMap);
+        }
+        envMap.set(link.id, audience);
     }
-    return grantees;
+    return { byLink, byEnvironment };
+}
+
+/** A live Link grant extends to receipts of that Link and its lineage. */
+export async function readReceiptLinkGranteesInTx(tx: Tx,
+    input: Readonly<{ linkIds: readonly string[] } | { environmentId: string }>, actorAccountId?: string,
+) {
+    return (await readReceiptLinkGranteesWithEnvironmentsInTx(tx, input, actorAccountId)).byLink;
+}
+
+/** Batch Environment-scoped Link grantees for Environment artifact and list admission. */
+export async function readEnvironmentReceiptLinkGranteesInTx(tx: Tx,
+    environmentIds: readonly string[], actorAccountId?: string,
+): Promise<Map<string, Map<string, ReadonlySet<string>>>> {
+    return (await readReceiptLinkGranteesWithEnvironmentsInTx(tx, { environmentIds }, actorAccountId)).byEnvironment;
 }
 
 export async function hasReceiptLinkGrantInTx(tx: Tx, linkId: string, accountId: string): Promise<boolean> {
@@ -131,21 +211,45 @@ export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudi
             .filter(reference => byId.get(reference.contentArtifactId)?.kind === reference.expectedStoredKind);
         const sourceIds = [...new Set(references.map(reference => reference.projectSourceId))];
         const admitted = actorAccountId === undefined ? undefined : await resolveProjectSourcesAccessInTx(tx, actorAccountId, sourceIds);
-        const sources = admitted === undefined ? await readProjectSourcesCustodyInTx(tx, sourceIds)
+        const admittedSources = admitted === undefined ? undefined
             : new Map([...admitted].flatMap(([id, admission]) => admission.ok ? [[id, admission] as const] : []));
+        const missingCustodySourceIds = admittedSources === undefined
+            ? sourceIds
+            : sourceIds.filter(id => !admittedSources.has(id));
+        const extraCustody = missingCustodySourceIds.length
+            ? await readProjectSourcesCustodyInTx(tx, missingCustodySourceIds)
+            : new Map<string, Readonly<{ source: ProjectSourceV1; owner: ProjectSourceOwnerV1 }>>();
+        const sources = new Map<string, Readonly<{ source: ProjectSourceV1; owner: ProjectSourceOwnerV1 }>>();
+        if (admittedSources) for (const [id, admission] of admittedSources) sources.set(id, admission);
+        for (const [id, custody] of extraCustody) sources.set(id, custody);
         const sourceValues = [...sources.values()];
-        const audiences = actorAccountId === undefined
-            ? await resolveProjectSourceAudienceScopesInTx(tx, sourceValues.map(value => value.source))
-            : sourceValues.map(({ source }) => {
-                const admission = admitted?.get(source.id);
-                return [{ accountId: actorAccountId, fullReceiptHistory: admission?.ok === true && admission.canDeployMember }];
-            });
-        const audienceBySource = new Map(sourceValues.map((value, index) => [value.source.id, audiences[index]!]));
-        const guestSources = new Set(sourceValues.filter((_, index) => audiences[index]!.some(reader => !reader.fullReceiptHistory))
-            .map(value => value.source.id));
-        const linkIds = references.flatMap(reference =>
-            reference.receiptTargetLinkId && guestSources.has(reference.projectSourceId) ? [reference.receiptTargetLinkId] : []);
-        const linkGrantees = await readReceiptLinkGranteesInTx(tx, { linkIds }, actorAccountId);
+        const audienceBySource = new Map<string, readonly Readonly<{ accountId: string; fullReceiptHistory: boolean }>[]>();
+        if (actorAccountId === undefined) {
+            const audiences = await resolveProjectSourceAudienceScopesInTx(tx, sourceValues.map(value => value.source));
+            for (const [index, value] of sourceValues.entries()) audienceBySource.set(value.source.id, audiences[index]!);
+        } else {
+            for (const [id, admission] of admittedSources ?? []) {
+                audienceBySource.set(id, [{ accountId: actorAccountId, fullReceiptHistory: admission.canDeployMember }]);
+            }
+        }
+        const linkIds = references.flatMap(reference => {
+            if (reference.expectedStoredKind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 && reference.receiptTargetLinkId) {
+                return [reference.receiptTargetLinkId];
+            }
+            if (reference.expectedStoredKind === DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 && reference.targetLinkId) {
+                return [reference.targetLinkId];
+            }
+            return [];
+        });
+        const linkGrantees = linkIds.length
+            ? await readReceiptLinkGranteesInTx(tx, { linkIds }, actorAccountId)
+            : new Map<string, ReadonlySet<string>>();
+        const environmentIds = [...new Set(references.flatMap(reference =>
+            reference.expectedStoredKind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 && reference.environmentId
+                ? [reference.environmentId] : []))];
+        const envLinkGrantees = environmentIds.length
+            ? await readEnvironmentReceiptLinkGranteesInTx(tx, environmentIds, actorAccountId)
+            : new Map<string, Map<string, ReadonlySet<string>>>();
         const accountControlled = new Map<string, Set<string>>();
         const controlledIds = [...new Set(references.filter(reference => {
             const source = sources.get(reference.projectSourceId);
@@ -166,14 +270,27 @@ export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudi
             const source = sources.get(reference.projectSourceId);
             if (!source) continue;
             const artifact = byId.get(reference.contentArtifactId)!;
+            const candidateAccountIds = new Set<string>();
+            for (const reader of audienceBySource.get(source.source.id) ?? []) {
+                if (reference.expectedStoredKind !== DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 || reader.fullReceiptHistory) {
+                    candidateAccountIds.add(reader.accountId);
+                }
+            }
+            if (reference.expectedStoredKind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 && reference.receiptTargetLinkId) {
+                for (const accountId of linkGrantees.get(reference.receiptTargetLinkId) ?? []) candidateAccountIds.add(accountId);
+            } else if (reference.expectedStoredKind === DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 && reference.targetLinkId) {
+                for (const accountId of linkGrantees.get(reference.targetLinkId) ?? []) candidateAccountIds.add(accountId);
+            } else if (reference.expectedStoredKind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 && reference.environmentId) {
+                for (const accounts of envLinkGrantees.get(reference.environmentId)?.values() ?? []) {
+                    for (const accountId of accounts) candidateAccountIds.add(accountId);
+                }
+            }
             const readers = projectArtifactSourceReadersFromFacts({
                 artifact: { ...artifact, grants: [...artifact.grants,
                     ...[...(accountControlled.get(artifact.id) ?? [])].map(accountId => ({ principalKind: 'account', accountId, teamId: null, teamGroupId: null,
                         accessLevel: 'admin' as const }))] },
                 reference, admittedSource: source,
-                readers: (audienceBySource.get(source.source.id) ?? []).filter(reader =>
-                    reference.expectedStoredKind !== DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 || reader.fullReceiptHistory
-                    || reference.receiptTargetLinkId !== undefined && linkGrantees.get(reference.receiptTargetLinkId)?.has(reader.accountId)),
+                readers: [...candidateAccountIds].map(accountId => ({ accountId })),
             });
             const accounts = accountIdsByArtifact.get(artifact.id) ?? new Set<string>();
             for (const { accountId } of readers) accounts.add(accountId);

@@ -347,8 +347,11 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
         .toEqual({ status: 'authenticated', value: movedReceipt.content.document });
       expect((await deploymentRead(`${historyPath}/${ungrantedDeploymentIds[1]}`, guest.id)).statusCode).toBe(404);
 
-      const revoked = await app.inject({ method: 'DELETE', url: `/v1/artifacts/${linkContent.id}/access/grants`,
-        headers: { 'x-test-user-id': owner.id, ...protocolHeaders }, payload: { artifactId: linkContent.id,
+      // Move migrated the non-custody group grant from the superseded Link onto the new head Link.
+      expect(await db.artifactGrant.count({ where: { artifactId: linkContent.id, teamGroupId: group.id } })).toBe(0);
+      expect(await db.artifactGrant.count({ where: { artifactId: destinationContent.id, teamGroupId: group.id, accessLevel: 'view' } })).toBe(1);
+      const revoked = await app.inject({ method: 'DELETE', url: `/v1/artifacts/${destinationContent.id}/access/grants`,
+        headers: { 'x-test-user-id': owner.id, ...protocolHeaders }, payload: { artifactId: destinationContent.id,
           principal: { kind: 'group', teamId: team.id, groupId: group.id } } });
       expect(revoked.statusCode, revoked.body).toBe(200);
       expect((await deploymentRead(movedReceipt.path, guest.id)).statusCode).toBe(404);

@@ -741,7 +741,7 @@ export async function isDeploymentCandidatePublicationHttpPurposeInTx(tx: Tx,
     return await readDeploymentCandidatePublicationHttpPurposeInTx(tx, binding, effectActionId, proof) !== null;
 }
 
-/** Pre-deployment receipt candidates inherit their Source audience without persisting ArtifactGrant rows. */
+/** Pre-deployment receipt candidates inherit their Source audience and Link View grants without persisting ArtifactGrant rows. */
 async function readCandidateReceiptSourceReadersInTx(tx: Tx, input: Readonly<{
     artifactId: string;
     custody: Readonly<{ source: ProjectSourceV1; owner: ProjectSourceOwnerV1 }>;
@@ -753,15 +753,19 @@ async function readCandidateReceiptSourceReadersInTx(tx: Tx, input: Readonly<{
     });
     if (!artifact || artifact.kind !== DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1) return [];
     const [audience = []] = await resolveProjectSourceAudienceScopesInTx(tx, [input.custody.source]);
-    const hasGuests = audience.some(reader => !reader.fullReceiptHistory);
-    const linkGrantees = hasGuests && input.targetLinkId
+    const linkGrantees = input.targetLinkId
         ? await readReceiptLinkGranteesInTx(tx, { linkIds: [input.targetLinkId] })
         : null;
-    const eligible = audience.filter(reader =>
-        reader.fullReceiptHistory
-        || (input.targetLinkId !== undefined && linkGrantees?.get(input.targetLinkId)?.has(reader.accountId) === true),
-    );
-    if (eligible.length === 0) return [];
+    const eligibleAccountIds = new Set<string>();
+    for (const reader of audience) {
+        if (reader.fullReceiptHistory) eligibleAccountIds.add(reader.accountId);
+    }
+    if (input.targetLinkId) {
+        for (const accountId of linkGrantees?.get(input.targetLinkId) ?? []) {
+            eligibleAccountIds.add(accountId);
+        }
+    }
+    if (eligibleAccountIds.size === 0) return [];
     return projectArtifactSourceReadersFromFacts({
         artifact,
         reference: {
@@ -770,7 +774,7 @@ async function readCandidateReceiptSourceReadersInTx(tx: Tx, input: Readonly<{
             expectedStoredKind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
         },
         admittedSource: input.custody,
-        readers: eligible.map(reader => ({ accountId: reader.accountId, account: { status: 'active' as const } })),
+        readers: [...eligibleAccountIds].map(accountId => ({ accountId, account: { status: 'active' as const } })),
     });
 }
 

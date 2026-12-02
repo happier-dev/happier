@@ -50,6 +50,7 @@ import { admitDeploymentEnvironmentPrincipalsInTx, createDeploymentEnvironmentPr
     type DeploymentEnvironmentPrincipalRow } from './deploymentEnvironmentDeployers';
 import { admitPreviewEnvironmentRelationInTx } from './previewEnvironmentRelation';
 import { readDeploymentDomainInventoryInTx } from './deploymentDomainService';
+import { hasReceiptLinkGrantInTx, readReceiptLinkGranteesInTx } from '@/app/artifacts/artifactSourceReaders';
 
 export type DeploymentEnvironmentRow = NonNullable<Awaited<ReturnType<Tx['deploymentEnvironment']['findUnique']>>>;
 export type AdmittedDeploymentEnvironment = Extract<Awaited<ReturnType<typeof loadDeploymentEnvironmentInTx>>, { ok: true }>;
@@ -196,6 +197,74 @@ export async function loadDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
     const source = await resolveDeploymentEnvironmentAdmissionInTx(tx, actorAccountId, { serverId, projectSourceId: row.projectSourceId }, authentication);
     if (!source.ok) return source;
     return { ok: true as const, row, admission: source.admission };
+}
+
+export type DeploymentLinkGrantReadScope =
+    | Readonly<{ kind: 'link'; targetLinkId: string }>
+    | Readonly<{ kind: 'environment' }>;
+
+/**
+ * Canonical read-only Environment loader with standalone Link View grant fallback.
+ * When Project Source access is absent, admits read-only access iff the actor holds a
+ * Link View grant on the exact Link or on at least one Link in the Environment.
+ */
+export async function loadDeploymentEnvironmentForReadInTx(
+    tx: Tx,
+    actorAccountId: string,
+    serverId: string,
+    environmentId: string,
+    authentication: DeploymentAuthentication = {},
+    options?: Readonly<{
+        acceptedRead?: Readonly<{ environmentId: string }>;
+        linkGrant?: DeploymentLinkGrantReadScope;
+    }>,
+) {
+    const loaded = await loadDeploymentEnvironmentInTx(
+        tx, actorAccountId, serverId, environmentId, authentication, options?.acceptedRead,
+    );
+    if (loaded.ok) {
+        return { ...loaded, linkGrantOnly: false as const, grantedLinkIds: undefined };
+    }
+    if (!options?.linkGrant) return loaded;
+    if (await readCurrentServerIdentityId(process.env, tx) !== serverId) {
+        return deploymentFailure('deployment_unavailable', { phase: 'deployment.source.admission.server', causeKind: 'server_mismatch' });
+    }
+    const row = await tx.deploymentEnvironment.findUnique({
+        where: { id: environmentId },
+        include: {
+            principals: deploymentEnvironmentPrincipalSelect,
+            previewCompanionOfEnvironment: { select: { previewTemplateEnvironmentId: true } },
+        },
+    });
+    if (!row) return loaded;
+    let grantedLinkIds: ReadonlySet<string>;
+    if (options.linkGrant.kind === 'link') {
+        const link = await tx.deploymentTargetLink.findFirst({
+            where: { id: options.linkGrant.targetLinkId, environmentId: row.id },
+            select: { id: true },
+        });
+        if (!link || !await hasReceiptLinkGrantInTx(tx, link.id, actorAccountId)) return loaded;
+        grantedLinkIds = new Set([link.id]);
+    } else {
+        const grantees = await readReceiptLinkGranteesInTx(tx, { environmentId: row.id }, actorAccountId);
+        const ids = [...grantees].flatMap(([linkId, accounts]) => accounts.has(actorAccountId) ? [linkId] : []);
+        if (ids.length === 0) return loaded;
+        grantedLinkIds = new Set(ids);
+    }
+    const custody = await readProjectSourceCustodyInTx(tx, row.projectSourceId);
+    if (!custody) return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.load.source_custody', causeKind: 'binding_missing' });
+    return {
+        ok: true as const,
+        row,
+        admission: {
+            ...custody,
+            canManage: false,
+            canDeployMember: false,
+            effectivePrincipals: [],
+        } satisfies DeploymentSourceAdmission,
+        linkGrantOnly: true as const,
+        grantedLinkIds,
+    };
 }
 
 /** Captured receipt admission needs current Environment/Source custody, without re-admitting its work. */

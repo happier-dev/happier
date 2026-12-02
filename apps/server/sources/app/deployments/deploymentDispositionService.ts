@@ -156,10 +156,26 @@ async function hasCompleteTeardownProofInTx(tx: Tx, link: Link, teardownDeployme
     if (state === 'configured' && !link.activeDeploymentId) {
         if (!latest) return true;
         // A native rollout must publish running before any build or activation.
-        // A settled first-deploy refusal on a fresh link never held native custody.
+        // A settled first-deploy refusal on a fresh link (including after Unlink -> Link,
+        // where any predecessor was already unlinked/detached) never held native custody.
+        let activePredecessorId: string | null = link.predecessorTargetLinkId;
+        if (activePredecessorId) {
+            const knownPredecessor = knownLinks?.find(candidate => candidate.id === activePredecessorId);
+            if (knownPredecessor) {
+                if (knownPredecessor.deletedAtMs !== undefined || knownPredecessor.detachedAtMs !== undefined) {
+                    activePredecessorId = null;
+                }
+            } else {
+                const predecessor = await tx.deploymentTargetLink.findFirst({
+                    where: { id: activePredecessorId, environmentId: link.environmentId, deletedAt: null, detachedAt: null },
+                    select: { id: true },
+                });
+                if (!predecessor) activePredecessorId = null;
+            }
+        }
         if (isUnstartedDeploymentFirstDeployFailureV1({
             isOwnServer: isOwnServerDeploymentTarget(link),
-            predecessorTargetLinkId: link.predecessorTargetLinkId,
+            predecessorTargetLinkId: activePredecessorId,
             latest: { operation: latest.operation, state: latest.state,
                 started: Boolean(latest.startedAt), settled: Boolean(latest.settledAt) },
             hasEarlierNonSkipped: false,

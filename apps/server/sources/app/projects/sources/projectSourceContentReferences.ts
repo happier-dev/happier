@@ -15,6 +15,8 @@ export interface ProjectSourceContentReference {
     readonly contentHeaderVersion: number;
     readonly contentBodyVersion: number;
     readonly expectedStoredKind: string;
+    readonly environmentId?: string;
+    readonly targetLinkId?: string;
     readonly receiptTargetLinkId?: string;
 }
 
@@ -57,9 +59,9 @@ export async function readProjectSourceContentReferencesInTx(tx: Tx,
             tx.projectDeploymentDefaults.findMany({ where: { ...sourceWhere, ...artifactWhere },
                 select: { projectSourceId: true, ...contentSelect } }),
             tx.deploymentEnvironment.findMany({ where: { ...sourceWhere, ...artifactWhere },
-                select: { projectSourceId: true, ...contentSelect } }),
+                select: { id: true, projectSourceId: true, ...contentSelect } }),
             tx.deploymentTargetLink.findMany({ where: { ...environmentWhere, ...artifactWhere },
-                select: { environment: { select: { projectSourceId: true } }, ...contentSelect } }),
+                select: { id: true, environment: { select: { projectSourceId: true } }, ...contentSelect } }),
             tx.deployment.findMany({ where: { ...environmentWhere, ...artifactWhere,
                 ...(receiptStates ? { state: { in: [...receiptStates] } } : {}) },
                 select: { environment: { select: { projectSourceId: true } }, targetLinkId: true, ...contentSelect } }),
@@ -71,17 +73,23 @@ export async function readProjectSourceContentReferencesInTx(tx: Tx,
                 contentHeaderVersion: row.contentHeaderVersion, contentBodyVersion: row.contentBodyVersion,
                 expectedStoredKind: PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1 });
         }
-        for (const row of environments) references.push({ ...row, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 });
+        for (const { id, ...row } of environments) {
+            references.push({ ...row, environmentId: id, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 });
+        }
         for (const { environment, targetLinkId, ...content } of receipts) if (content.contentArtifactId !== null) {
             references.push({ ...content, contentArtifactId: content.contentArtifactId, projectSourceId: environment.projectSourceId,
                 expectedStoredKind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, receiptTargetLinkId: targetLinkId });
         }
-        for (const [rows, expectedStoredKind] of [
-            [links, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1],
-            [domains, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1],
-        ] as const) for (const { environment, ...content } of rows) {
+        for (const { id, environment, ...content } of links) {
             if (content.contentArtifactId !== null) {
-                references.push({ ...content, contentArtifactId: content.contentArtifactId, projectSourceId: environment.projectSourceId, expectedStoredKind });
+                references.push({ ...content, contentArtifactId: content.contentArtifactId, projectSourceId: environment.projectSourceId,
+                    targetLinkId: id, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 });
+            }
+        }
+        for (const { environment, ...content } of domains) {
+            if (content.contentArtifactId !== null) {
+                references.push({ ...content, contentArtifactId: content.contentArtifactId, projectSourceId: environment.projectSourceId,
+                    expectedStoredKind: DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1 });
             }
         }
     }

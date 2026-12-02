@@ -1,0 +1,1103 @@
+import { afterAll, assert, beforeAll, describe, expect, it, vi } from 'vitest';
+import * as privacyKit from 'privacy-kit';
+import tweetnacl from 'tweetnacl';
+import {
+    CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+    DeploymentReceiptGetResultV1Schema,
+    DeploymentTargetLinkResultV1Schema,
+    computeExternalActionRequestEnvelopeDigestV1,
+    openEncryptedDataKeyEnvelopeV1,
+    openSessionDataKeyBundleV0,
+    sealEncryptedDataKeyEnvelopeV1,
+    sealSessionDataKeyBundleV0,
+} from '@happier-dev/protocol';
+import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { prepareOwedArtifactRecipientKeysV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
+import {
+    DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
+    DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+    DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
+    DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
+    DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+    DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
+} from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import {
+    DATABASE_STATEMENT_RUN_ACTION_ID_V1,
+    DATABASE_TARGETS_LIST_ACTION_ID_V1,
+} from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { auth } from '@/app/auth/auth';
+import { resolveExternalActionExecutionMachineAdmissionInTx } from '@/app/auth/externalActionExecutionAuthorization';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
+import {
+    listDeploymentEnvironmentsInTx,
+    listDeploymentReceiptsInTx,
+    readDeploymentEnvironmentInTx,
+    readDeploymentReceiptInTx,
+} from './deploymentReadService';
+import { readCompleteTeardownTargetLinkIdsInTx } from './deploymentDispositionService';
+import { projectDeploymentTargetHeader } from './deploymentTargetLinkService';
+import * as artifactAccessService from '@/app/artifacts/artifactAccessService';
+
+describe('Q020 standalone Link View grant admission & carryover across Unlink -> Link and Move (real SQLite)', () => {
+    const serverId = `srv_${'e'.repeat(32)}`;
+    let harness: LightSqliteHarness;
+
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: 'happier-q020-link-grant-',
+            initEncrypt: true,
+            initAuth: true,
+            env: { HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_SERVER_IDENTITY_ID: serverId },
+        });
+    }, 180_000);
+
+    afterAll(async () => {
+        if (harness) await harness.close();
+    });
+
+    const protocolHeaders = { 'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) };
+
+    async function e2eeAccount() {
+        const content = tweetnacl.box.keyPair();
+        const account = await db.account.create({
+            data: { ...createSignedAccountContentBinding(content.publicKey), encryptionMode: 'e2ee' },
+        });
+        return { id: account.id, tokenEpoch: account.tokenEpoch, secretKey: content.secretKey, publicKey: content.publicKey };
+    }
+
+    type App = Parameters<Parameters<typeof withAuthenticatedTestApp>[1]>[0];
+
+    function createWake(app: App, owner: Readonly<{ id: string; secretKey: Uint8Array }>) {
+        const request = async (method: 'GET' | 'POST', url: string, payload?: object) => {
+            const response = await app.inject({
+                method,
+                url,
+                headers: { 'x-test-user-id': owner.id, ...protocolHeaders },
+                ...(payload ? { payload } : {}),
+            });
+            if (response.statusCode !== 200) throw Object.assign(new Error(response.body), { status: response.statusCode });
+            return response.json();
+        };
+        return () => prepareOwedArtifactRecipientKeysV1({
+            randomBytes: tweetnacl.randomBytes,
+            readOwedPage: cursor => request('GET', `/v1/artifacts/access/recipients/owed${cursor === null ? '' : `?cursor=${encodeURIComponent(cursor)}`}`),
+            openKeys: async census => {
+                const dataKey = census.dataEncryptionKey ? openEncryptedDataKeyEnvelopeV1({
+                    envelope: privacyKit.decodeBase64(census.dataEncryptionKey),
+                    recipientSecretKeyOrSeed: owner.secretKey,
+                }) : null;
+                return dataKey ? { dataKey, provenanceDataKey: null } : null;
+            },
+            commit: input => request('POST', `/v1/artifacts/${input.artifactId}/access/key-envelopes`, input),
+        });
+    }
+
+    async function createDeploymentArtifact(
+        owner: Readonly<{ id: string; publicKey: Uint8Array }>,
+        teamId: string,
+        kind: string,
+        storedKind: string,
+        label: string,
+        explicitId?: string,
+    ) {
+        const dataKey = tweetnacl.randomBytes(32);
+        const document = { v: 1, kind, label };
+        const header = await sealSessionDataKeyBundleV0({ v: 1, kind }, dataKey);
+        const body = await sealSessionDataKeyBundleV0(document, dataKey);
+        const artifact = await db.artifact.create({
+            data: {
+                id: explicitId ?? crypto.randomUUID(),
+                accountId: owner.id,
+                kind: storedKind,
+                header: new Uint8Array(header),
+                body: new Uint8Array(body),
+                dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                    dataKey,
+                    recipientPublicKey: owner.publicKey,
+                    randomBytes: tweetnacl.randomBytes,
+                })),
+                headerVersion: 1,
+                bodyVersion: 1,
+            },
+        });
+        await db.artifactGrant.create({
+            data: {
+                principalKind: 'team',
+                artifactId: artifact.id,
+                teamId,
+                accessLevel: 'admin',
+                createdByAccountId: owner.id,
+            },
+        });
+        return {
+            id: artifact.id,
+            document,
+            ref: { contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 },
+        };
+    }
+
+    async function createMachine(ownerId: string, installationId: string, shareWithTeamId?: string) {
+        const machineId = `machine-${crypto.randomUUID()}`;
+        const keyPair = tweetnacl.sign.keyPair();
+        await db.machine.create({
+            data: {
+                id: machineId,
+                accountId: ownerId,
+                metadata: 'meta',
+                installationId,
+                installationPublicKey: privacyKit.encodeBase64(keyPair.publicKey),
+                active: true,
+                lastActiveAt: new Date(),
+            },
+        });
+        if (shareWithTeamId) {
+            await db.machineGrant.create({
+                data: {
+                    machineId,
+                    principalKind: 'team',
+                    teamId: shareWithTeamId,
+                    accessLevel: 'admin',
+                    createdByAccountId: ownerId,
+                },
+            });
+        }
+        return { id: machineId, installationId };
+    }
+
+    it('admits a standalone Link View grant without Project Source audience or Machine share, while refusing writes and sibling Links', async () => {
+        const owner = await e2eeAccount();
+        const guest = await e2eeAccount();
+        const outsider = await e2eeAccount();
+
+        // Owner's team owns the Project Source; Guest is NOT a member of this team and has NO Project Source grant
+        // and NO Machine share. Guest is only in a separate group that receives a Link View grant.
+        const ownerTeam = await db.team.create({ data: { name: 'DBW Owners' } });
+        await db.teamMembership.create({ data: { teamId: ownerTeam.id, accountId: owner.id, role: 'owner' } });
+
+        const guestTeam = await db.team.create({ data: { name: 'DBW Guests Team' } });
+        await db.teamMembership.createMany({
+            data: [
+                { teamId: guestTeam.id, accountId: owner.id, role: 'owner' },
+                { teamId: guestTeam.id, accountId: guest.id, role: 'member' },
+            ],
+        });
+        const guestGroup = await db.teamGroup.create({
+            data: { teamId: guestTeam.id, name: storedPlainPrivateLabel('DBW Guests') },
+        });
+        const guestMembership = await db.teamMembership.findUniqueOrThrow({
+            where: { teamId_accountId: { teamId: guestTeam.id, accountId: guest.id } },
+        });
+        await db.teamGroupMembership.create({ data: { teamId: guestTeam.id, teamGroupId: guestGroup.id, teamMembershipId: guestMembership.id } });
+
+        const machine = await createMachine(owner.id, `inst-${crypto.randomUUID()}`);
+        const sourceId = crypto.randomUUID();
+        await db.projectSource.create({
+            data: {
+                id: sourceId,
+                name: 'dbw-project',
+                owner: { kind: 'team', teamId: ownerTeam.id },
+                attachments: [],
+                audience: [],
+                revision: 1,
+                createdByAccountId: owner.id,
+            },
+        });
+
+        // Primary Environment with Link A (runtime, granted to guest) and sibling Link B (data, NOT granted).
+        const envContent = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, 'primary-env');
+        const linkAContent = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, 'link-a');
+        const linkBContent = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, 'link-b');
+        const receiptAContent = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, 'receipt-a');
+        const receiptBContent = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, 'receipt-b');
+
+        const buildMachine = await createMachine(owner.id, `inst-build-${crypto.randomUUID()}`);
+        const revokedVictimMachine = await createMachine(owner.id, `inst-revoked-${crypto.randomUUID()}`);
+        await db.machine.update({ where: { id: revokedVictimMachine.id }, data: { revokedAt: new Date() } });
+
+        const environment = await db.deploymentEnvironment.create({
+            data: {
+                projectSourceId: sourceId,
+                createdByAccountId: owner.id,
+                controllerMachineId: machine.id,
+                buildMachineId: buildMachine.id,
+                telemetryMachineId: buildMachine.id,
+                protection: 'nonProduction',
+                purpose: 'standard',
+                deployerMode: 'chosen',
+                dataEditorMode: 'chosen',
+                dataAgentAccess: 'read',
+                principals: {
+                    create: [
+                        { purpose: 'deploy', principalKind: 'account', principalId: owner.id, createdByAccountId: owner.id },
+                        { purpose: 'dataEdit', principalKind: 'account', principalId: owner.id, createdByAccountId: owner.id },
+                    ],
+                },
+                ...envContent.ref,
+            },
+        });
+        const linkA = await db.deploymentTargetLink.create({
+            data: {
+                environmentId: environment.id,
+                role: 'runtime',
+                sourceKind: 'host',
+                hostTargetId: 'own-server',
+                targetKind: 'ownServer',
+                state: 'deployed',
+                createdByAccountId: owner.id,
+                ...linkAContent.ref,
+                machines: { create: [{ machineId: machine.id, installationId: machine.installationId, position: 0, state: 'active' }] },
+            },
+        });
+        const linkB = await db.deploymentTargetLink.create({
+            data: {
+                environmentId: environment.id,
+                role: 'data',
+                sourceKind: 'plugin',
+                pluginId: 'happier.neon',
+                contributionLocalId: 'database',
+                targetKind: 'managed',
+                state: 'deployed',
+                createdByAccountId: owner.id,
+                ...linkBContent.ref,
+            },
+        });
+        const receiptA = await db.deployment.create({
+            data: {
+                environmentId: environment.id,
+                targetLinkId: linkA.id,
+                operation: 'deploy',
+                state: 'succeeded',
+                requestKey: crypto.randomUUID(),
+                requestedByAccountId: owner.id,
+                actionOperationId: crypto.randomUUID(),
+                ...receiptAContent.ref,
+            },
+        });
+        const receiptB = await db.deployment.create({
+            data: {
+                environmentId: environment.id,
+                targetLinkId: linkB.id,
+                operation: 'deploy',
+                state: 'succeeded',
+                requestKey: crypto.randomUUID(),
+                requestedByAccountId: owner.id,
+                actionOperationId: crypto.randomUUID(),
+                ...receiptBContent.ref,
+            },
+        });
+        await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: linkA.id } });
+        await db.deploymentTargetLink.update({ where: { id: linkA.id }, data: { activeDeploymentId: receiptA.id } });
+
+        // Sibling Environment in the same Project (NO grant for Guest).
+        const siblingEnvContent = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, 'sibling-env');
+        const siblingEnv = await db.deploymentEnvironment.create({
+            data: {
+                projectSourceId: sourceId,
+                createdByAccountId: owner.id,
+                controllerMachineId: machine.id,
+                protection: 'nonProduction',
+                purpose: 'standard',
+                deployerMode: 'managers',
+                ...siblingEnvContent.ref,
+            },
+        });
+
+        // Grant ONLY Link A `view` to DBW Guests group.
+        await db.artifactGrant.create({
+            data: {
+                principalKind: 'group',
+                artifactId: linkAContent.id,
+                teamGroupId: guestGroup.id,
+                accessLevel: 'view',
+                createdByAccountId: owner.id,
+            },
+        });
+
+        await withAuthenticatedTestApp(app => {
+            artifactsRoutes(app);
+            registerDeploymentRoutes(app);
+        }, async app => {
+            // Wake repair seals E2EE keys for Guest on Environment, Link A, and Receipt A — never Sibling Link B or Sibling Env.
+            await createWake(app, owner)();
+
+            const readArtifact = (artifactId: string, accountId: string) =>
+                app.inject({ method: 'GET', url: `/v1/artifacts/${artifactId}`, headers: { 'x-test-user-id': accountId, ...protocolHeaders } });
+
+            for (const item of [envContent, linkAContent, receiptAContent]) {
+                const res = await readArtifact(item.id, guest.id);
+                expect(res.statusCode, `${item.document.label}: ${res.body}`).toBe(200);
+                const dataKey = openEncryptedDataKeyEnvelopeV1({
+                    envelope: privacyKit.decodeBase64(res.json().dataEncryptionKey),
+                    recipientSecretKeyOrSeed: guest.secretKey,
+                });
+                assert(dataKey);
+                expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(res.json().body), dataKey))
+                    .toEqual({ status: 'authenticated', value: item.document });
+            }
+            expect((await readArtifact(linkBContent.id, guest.id)).statusCode).toBe(404);
+            expect((await readArtifact(receiptBContent.id, guest.id)).statusCode).toBe(404);
+            expect((await readArtifact(siblingEnvContent.id, guest.id)).statusCode).toBe(404);
+
+            // Environment read succeeds for Guest, read-only capabilities, ONLY Link A visible (Sibling Link B hidden),
+            // and Environment-wide / ungranted-Link metadata redacted (MEDIUM #3).
+            const envRead = await inTx(tx => readDeploymentEnvironmentInTx(tx, guest.id, { serverId, environmentId: environment.id }));
+            assert(envRead.ok);
+            expect(envRead.environment.capabilities).toMatchObject({
+                read: true,
+                deploy: false,
+                editData: false,
+                manage: false,
+                manageTargets: false,
+                delete: false,
+            });
+            expect(envRead.targetLinks.map(l => l.id)).toEqual([linkA.id]);
+            expect(envRead.environment.deployerPrincipals).toEqual([]);
+            expect(envRead.environment.dataEditors).toEqual([]);
+            expect(envRead.environment.telemetryMachineId).toBeNull();
+            expect(envRead.environment.buildMachineId).toBeUndefined();
+            expect(envRead.environment.ingress).toBeUndefined();
+            expect(envRead.controller).toBeUndefined();
+            expect(envRead.secretScope).toBeUndefined();
+            expect(envRead.runtimeReinstall).toBeUndefined();
+            expect(envRead.savedSecretRevisions).toBeUndefined();
+            expect(envRead.pendingDeploy).toBeUndefined();
+
+            // Sibling Environment read refused for Guest.
+            const siblingEnvRead = await inTx(tx => readDeploymentEnvironmentInTx(tx, guest.id, { serverId, environmentId: siblingEnv.id }));
+            expect(siblingEnvRead.ok).toBe(false);
+
+            // Receipt read & list: Link A succeeds, Sibling Link B refused/hidden.
+            const receiptRead = await inTx(tx => readDeploymentReceiptInTx(tx, guest.id, { serverId, environmentId: environment.id, deploymentId: receiptA.id }));
+            expect(receiptRead).toMatchObject({ ok: true, deployment: { id: receiptA.id }, cancellable: false });
+            const siblingReceiptRead = await inTx(tx => readDeploymentReceiptInTx(tx, guest.id, { serverId, environmentId: environment.id, deploymentId: receiptB.id }));
+            expect(siblingReceiptRead.ok).toBe(false);
+            const receiptList = await inTx(tx => listDeploymentReceiptsInTx(tx, guest.id, { serverId, environmentId: environment.id }));
+            assert(receiptList.ok);
+            expect(receiptList.items.map(item => item.id)).toEqual([receiptA.id]);
+
+            // Environment inventory list: Guest sees ONLY Primary Environment (and NOT Sibling Environment).
+            const envList = await inTx(tx => listDeploymentEnvironmentsInTx(tx, guest.id, { serverId }));
+            assert(envList.ok);
+            expect(envList.items.map(item => item.id)).toEqual([environment.id]);
+            expect(envList.runtimeTargetLinks.map(item => item.id)).toEqual([linkA.id]);
+
+            // Carrier & mint admission WITHOUT Machine share:
+            const statementAction = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1)!;
+            const listAction = parseQualifiedPluginActionId(DATABASE_TARGETS_LIST_ACTION_ID_V1)!;
+            const target = { kind: 'machine' as const, machineId: machine.id };
+            const linkADbTarget = {
+                kind: 'deployment_service' as const,
+                environment: { serverId, projectSourceId: sourceId, environmentId: environment.id },
+                deploymentId: receiptA.id,
+                targetLinkId: linkA.id,
+                serviceId: 'postgres',
+                database: 'app',
+            };
+            const linkBDbTarget = {
+                kind: 'managed_deployment' as const,
+                environment: { serverId, projectSourceId: sourceId, environmentId: environment.id },
+                targetLinkId: linkB.id,
+                contribution: { pluginId: 'happier.neon', contributionId: 'database' },
+                platformProjectId: 'proj',
+                branchId: 'main',
+                database: 'app',
+            };
+
+            // Standalone Machine-local database target MUST STILL be refused for Guest without Machine Manage.
+            const manualCarrier = await inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+                actorAccountId: guest.id,
+                machineId: machine.id,
+                actionId: 'action.invoke',
+                envelope: {
+                    v: 1,
+                    requestId: crypto.randomUUID(),
+                    target,
+                    input: { action: statementAction, input: { operation: 'statement.run', mode: 'read', target: { kind: 'manual', associationId: 'local-db' }, statement: { sql: 'SELECT 1', parameters: [] } } },
+                },
+                authentication: { authenticationAuthority: 'present_user' },
+            }));
+            expect(manualCarrier).toEqual({ kind: 'denied', code: 'access_denied' });
+
+            const readInput = { action: statementAction, input: { operation: 'statement.run', mode: 'read', target: linkADbTarget, statement: { sql: 'SELECT 1', parameters: [] } } };
+            // HIGH #1: Zero cross-account Machine existence/availability/capability oracle.
+            // A stranger probing nonexistent, revoked/unavailable, and available victim Machines gets the exact same denial.
+            const probeCarrier = (actorAccountId: string, machineId: string) =>
+                inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+                    actorAccountId,
+                    machineId,
+                    actionId: 'action.invoke',
+                    envelope: { v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId }, input: readInput },
+                    authentication: { authenticationAuthority: 'present_user' },
+                }));
+            const probeNonexistent = await probeCarrier(outsider.id, `machine-missing-${crypto.randomUUID()}`);
+            const probeRevoked = await probeCarrier(outsider.id, revokedVictimMachine.id);
+            const probeAvailable = await probeCarrier(outsider.id, machine.id);
+            expect(probeNonexistent).toEqual({ kind: 'denied', code: 'access_denied' });
+            expect(probeRevoked).toEqual(probeNonexistent);
+            expect(probeAvailable).toEqual(probeNonexistent);
+            // Guest with Link A grant probing a Machine that is NOT Link A's carrier also gets the exact same denial.
+            expect(await probeCarrier(guest.id, buildMachine.id)).toEqual(probeNonexistent);
+            expect(await probeCarrier(guest.id, revokedVictimMachine.id)).toEqual(probeNonexistent);
+
+            // Environment database READ on Link A: carrier admitted AND mint succeeds!
+            const readEnvelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input: readInput };
+            const guestDbCarrier = await inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+                actorAccountId: guest.id,
+                machineId: machine.id,
+                actionId: 'action.invoke',
+                envelope: readEnvelope,
+                authentication: { authenticationAuthority: 'present_user' },
+            }));
+            expect(guestDbCarrier).toMatchObject({ kind: 'admitted', role: 'use', actorAccountId: guest.id, machineId: machine.id });
+
+            const mintedRead = await auth.mintExternalActionExecutionAuthorization({
+                accountId: guest.id,
+                serverIdentityId: serverId,
+                authentication: { kind: 'account', tokenEpoch: guest.tokenEpoch },
+                actionId: 'action.invoke',
+                machineId: machine.id,
+                target,
+                requestId: readEnvelope.requestId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(readEnvelope),
+                deploymentReadAdmission: projectDeploymentReadAdmissionV1('action.invoke', readInput),
+            });
+            expect(mintedRead.binding.deploymentDatabaseAccess?.summary).toEqual({
+                canRead: true,
+                canWrite: false,
+                reason: 'database_not_an_editor',
+            });
+
+            // Environment database listing (`databaseEnvironment`) succeeds for Guest, refused for Outsider.
+            const listInput = { action: listAction, input: { scope: { kind: 'environment', environment: { serverId, projectSourceId: sourceId, environmentId: environment.id } } } };
+            const listEnvelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input: listInput };
+            await expect(auth.mintExternalActionExecutionAuthorization({
+                accountId: guest.id,
+                serverIdentityId: serverId,
+                authentication: { kind: 'account', tokenEpoch: guest.tokenEpoch },
+                actionId: 'action.invoke',
+                machineId: machine.id,
+                target,
+                requestId: listEnvelope.requestId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(listEnvelope),
+                deploymentReadAdmission: projectDeploymentReadAdmissionV1('action.invoke', listInput),
+            })).resolves.toMatchObject({ binding: { actionId: 'action.invoke' } });
+
+            await expect(auth.mintExternalActionExecutionAuthorization({
+                accountId: outsider.id,
+                serverIdentityId: serverId,
+                authentication: { kind: 'account', tokenEpoch: outsider.tokenEpoch },
+                actionId: 'action.invoke',
+                machineId: machine.id,
+                target,
+                requestId: listEnvelope.requestId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(listEnvelope),
+                deploymentReadAdmission: projectDeploymentReadAdmissionV1('action.invoke', listInput),
+            })).rejects.toMatchObject({ code: 'credential_scope_denied' });
+
+            // Sibling Link B database read MUST be refused `credential_scope_denied`.
+            const siblingDbInput = { action: statementAction, input: { operation: 'statement.run', mode: 'read', target: linkBDbTarget, statement: { sql: 'SELECT 1', parameters: [] } } };
+            const siblingDbEnvelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input: siblingDbInput };
+            await expect(auth.mintExternalActionExecutionAuthorization({
+                accountId: guest.id,
+                serverIdentityId: serverId,
+                authentication: { kind: 'account', tokenEpoch: guest.tokenEpoch },
+                actionId: 'action.invoke',
+                machineId: machine.id,
+                target,
+                requestId: siblingDbEnvelope.requestId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(siblingDbEnvelope),
+                deploymentReadAdmission: projectDeploymentReadAdmissionV1('action.invoke', siblingDbInput),
+            })).rejects.toMatchObject({ code: 'credential_scope_denied' });
+
+            // Guest attempting WRITE on Link A carries `canWrite: false, reason: 'database_not_an_editor'`.
+            const writeInput = {
+                action: statementAction,
+                input: {
+                    operation: 'statement.run',
+                    mode: 'write',
+                    target: linkADbTarget,
+                    executionMode: 'transaction',
+                    statements: [{ sql: 'DELETE FROM t', parameters: [] }],
+                },
+            };
+            const writeEnvelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input: writeInput };
+            const mintedWrite = await auth.mintExternalActionExecutionAuthorization({
+                accountId: guest.id,
+                serverIdentityId: serverId,
+                authentication: { kind: 'account', tokenEpoch: guest.tokenEpoch },
+                actionId: 'action.invoke',
+                machineId: machine.id,
+                target,
+                requestId: writeEnvelope.requestId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(writeEnvelope),
+                deploymentReadAdmission: projectDeploymentReadAdmissionV1('action.invoke', writeInput),
+            });
+            expect(mintedWrite.binding.deploymentDatabaseAccess?.summary).toEqual({
+                canRead: true,
+                canWrite: false,
+                reason: 'database_not_an_editor',
+            });
+
+            // Deployment health current & logs read on Link A succeed for Guest without Machine share.
+            const healthInput = { serverId, environmentId: environment.id, targetLinkId: linkA.id, machineId: machine.id };
+            const healthEnvelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input: healthInput };
+            await expect(auth.mintExternalActionExecutionAuthorization({
+                accountId: guest.id,
+                serverIdentityId: serverId,
+                authentication: { kind: 'account', tokenEpoch: guest.tokenEpoch },
+                actionId: 'deployments.health.current',
+                machineId: machine.id,
+                target,
+                requestId: healthEnvelope.requestId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(healthEnvelope),
+                deploymentReadAdmission: projectDeploymentReadAdmissionV1('deployments.health.current', healthInput),
+            })).resolves.toMatchObject({ binding: { actionId: 'deployments.health.current' } });
+        });
+    });
+
+    it.each([
+        { mode: 'detachKeepRunning', detachKeepRunning: true },
+        { mode: 'unlinkRemoved', detachKeepRunning: false },
+    ])('carries Link View grant across Unlink ($mode) -> Link without zombie grants, and preserves unstarted first-deploy failure disposition', async ({ detachKeepRunning }) => {
+        const owner = await e2eeAccount();
+        const guest = await e2eeAccount();
+        const ownerTeam = await db.team.create({ data: { name: `Unlink Owners ${detachKeepRunning}` } });
+        await db.teamMembership.create({ data: { teamId: ownerTeam.id, accountId: owner.id, role: 'owner' } });
+        const machine1 = await createMachine(owner.id, `inst-1-${crypto.randomUUID()}`, ownerTeam.id);
+        const machine2 = await createMachine(owner.id, `inst-2-${crypto.randomUUID()}`, ownerTeam.id);
+        const sourceId = crypto.randomUUID();
+        await db.projectSource.create({
+            data: {
+                id: sourceId,
+                name: 'unlink-project',
+                owner: { kind: 'team', teamId: ownerTeam.id },
+                attachments: [],
+                audience: [],
+                revision: 1,
+                createdByAccountId: owner.id,
+            },
+        });
+
+        const envContent = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, 'env');
+        const link1Content = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, 'link-1');
+        const link2Content = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, 'link-2');
+        const receipt1Content = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, 'receipt-1');
+        const receipt2Content = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, 'receipt-2');
+
+        const environment = await db.deploymentEnvironment.create({
+            data: {
+                projectSourceId: sourceId,
+                createdByAccountId: owner.id,
+                controllerMachineId: machine1.id,
+                protection: 'nonProduction',
+                purpose: 'standard',
+                deployerMode: 'managers',
+                ...envContent.ref,
+            },
+        });
+        const link1 = await db.deploymentTargetLink.create({
+            data: {
+                environmentId: environment.id,
+                role: 'runtime',
+                sourceKind: 'host',
+                hostTargetId: 'own-server',
+                targetKind: 'ownServer',
+                state: 'deployed',
+                createdByAccountId: owner.id,
+                ...link1Content.ref,
+                machines: { create: [{ machineId: machine1.id, installationId: machine1.installationId, position: 0, state: 'active' }] },
+            },
+        });
+        const receipt1 = await db.deployment.create({
+            data: {
+                environmentId: environment.id,
+                targetLinkId: link1.id,
+                operation: 'deploy',
+                state: 'succeeded',
+                requestKey: crypto.randomUUID(),
+                requestedByAccountId: owner.id,
+                actionOperationId: crypto.randomUUID(),
+                ...receipt1Content.ref,
+            },
+        });
+        await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link1.id } });
+        await db.deploymentTargetLink.update({ where: { id: link1.id }, data: { activeDeploymentId: receipt1.id } });
+
+        // Direct Guest Link View grant on Link 1.
+        await db.artifactGrant.create({
+            data: {
+                principalKind: 'account',
+                artifactId: link1Content.id,
+                accountId: guest.id,
+                accessLevel: 'view',
+                createdByAccountId: owner.id,
+            },
+        });
+
+        // Simulate Unlink (either detached or deleted) and clear runtimeTargetLinkId.
+        const unlinkedAt = new Date();
+        await db.deploymentTargetLink.update({
+            where: { id: link1.id },
+            data: detachKeepRunning
+                ? { detachedAt: unlinkedAt, state: 'detached', activeDeploymentId: null }
+                : { deletedAt: unlinkedAt, state: 'configured', activeDeploymentId: null },
+        });
+        await db.deploymentEnvironment.update({
+            where: { id: environment.id },
+            data: { runtimeTargetLinkId: null, revision: { increment: 1 } },
+        });
+
+        await withAuthenticatedTestApp(app => {
+            artifactsRoutes(app);
+            registerDeploymentRoutes(app);
+        }, async app => {
+            const currentEnv = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environment.id } });
+            const linked = await app.inject({
+                method: 'POST',
+                url: `/v1/deployments/environments/${environment.id}/targets`,
+                headers: { 'x-test-user-id': owner.id, ...protocolHeaders },
+                payload: {
+                    serverId,
+                    environmentId: environment.id,
+                    expectedRevision: currentEnv.revision,
+                    requestKey: crypto.randomUUID(),
+                    role: 'runtime',
+                    targetId: 'own-server',
+                    ...link2Content.ref,
+                    machines: [{ machineId: machine2.id, installationId: machine2.installationId }],
+                },
+            });
+            expect(linked.statusCode, linked.body).toBe(200);
+            const linkedBody = DeploymentTargetLinkResultV1Schema.parse(linked.json());
+            assert(linkedBody.ok);
+
+            const link2Row = await db.deploymentTargetLink.findUniqueOrThrow({
+                where: { id: linkedBody.targetLinkId },
+                include: { machines: true },
+            });
+            expect(link2Row.predecessorTargetLinkId).toBe(link1.id);
+            expect(link2Row.state).toBe('configured');
+            expect(link2Row.activeDeploymentId).toBeNull();
+
+            // Non-custody grant migrated from Link 1 to Link 2; zero zombie grant on Link 1!
+            expect(await db.artifactGrant.count({ where: { artifactId: link1Content.id, accountId: guest.id } })).toBe(0);
+            expect(await db.artifactGrant.count({ where: { artifactId: link2Content.id, accountId: guest.id, accessLevel: 'view' } })).toBe(1);
+            // Custody grant on Link 1 remains intact.
+            expect(await db.artifactGrant.count({ where: { artifactId: link1Content.id, teamId: ownerTeam.id, accessLevel: 'admin' } })).toBe(1);
+
+            // Unstarted first-deploy failure on Link 2 still does NOT require teardown (because Link 1 was already unlinked/detached).
+            const failedFirstDeploy = await db.deployment.create({
+                data: {
+                    environmentId: environment.id,
+                    targetLinkId: link2Row.id,
+                    operation: 'deploy',
+                    state: 'failed',
+                    requestedAt: new Date(Date.now() - 1_000),
+                    startedAt: null,
+                    settledAt: new Date(),
+                    requestKey: crypto.randomUUID(),
+                    requestedByAccountId: owner.id,
+                    actionOperationId: crypto.randomUUID(),
+                    ...receipt2Content.ref,
+                },
+            });
+            const link1Row = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: link1.id }, include: { machines: true } });
+            const completeCleanupIds = await inTx(tx => readCompleteTeardownTargetLinkIdsInTx(
+                tx,
+                environment.id,
+                [link2Row],
+                link2Row.id,
+                [projectDeploymentTargetHeader(link1Row), projectDeploymentTargetHeader(link2Row)],
+            ));
+            expect(completeCleanupIds).toContain(link2Row.id);
+
+            // Wake repair seals E2EE keys for Guest on Link 2, new receipt, and historical receipt 1!
+            await createWake(app, owner)();
+            const readReceipt = (id: string) => app.inject({
+                method: 'GET',
+                url: `/v1/deployments/environments/${environment.id}/deployments/${id}?serverId=${encodeURIComponent(serverId)}`,
+                headers: { 'x-test-user-id': guest.id, ...protocolHeaders },
+            });
+            expect((await readReceipt(failedFirstDeploy.id)).statusCode).toBe(200);
+            expect(DeploymentReceiptGetResultV1Schema.parse((await readReceipt(receipt1.id)).json())).toMatchObject({ ok: true, deployment: { id: receipt1.id } });
+
+            // Revoking on Link 2's contentArtifactId cleanly revokes BOTH Link 2 AND historical Link 1 receipts!
+            const revoked = await app.inject({
+                method: 'DELETE',
+                url: `/v1/artifacts/${link2Content.id}/access/grants`,
+                headers: { 'x-test-user-id': owner.id, ...protocolHeaders },
+                payload: { artifactId: link2Content.id, principal: { kind: 'account', accountId: guest.id } },
+            });
+            expect(revoked.statusCode, revoked.body).toBe(200);
+            expect((await readReceipt(failedFirstDeploy.id)).statusCode).toBe(404);
+            expect((await readReceipt(receipt1.id)).statusCode).toBe(404);
+        });
+    });
+
+    it('migrates Link View grant atomically on Move (replacesLinkId) and cleanly revokes from the new head Link', async () => {
+        const owner = await e2eeAccount();
+        const teamMember = await e2eeAccount();
+        const guest = await e2eeAccount();
+        const ownerTeam = await db.team.create({ data: { name: 'Move Owners' } });
+        await db.teamMembership.createMany({
+            data: [
+                { teamId: ownerTeam.id, accountId: owner.id, role: 'owner' },
+                { teamId: ownerTeam.id, accountId: teamMember.id, role: 'member' },
+            ],
+        });
+        const machine1 = await createMachine(owner.id, `inst-m1-${crypto.randomUUID()}`, ownerTeam.id);
+        const machine2 = await createMachine(owner.id, `inst-m2-${crypto.randomUUID()}`, ownerTeam.id);
+        const sourceId = crypto.randomUUID();
+        await db.projectSource.create({
+            data: {
+                id: sourceId,
+                name: 'move-project',
+                owner: { kind: 'team', teamId: ownerTeam.id },
+                attachments: [],
+                audience: [],
+                revision: 1,
+                createdByAccountId: owner.id,
+            },
+        });
+
+        // Force toArtifactId < fromArtifactId so the PostgreSQL publication-lock cohort union is exercised
+        // when the destination Artifact sorts before the source Artifact.
+        const envContent = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, 'env');
+        const link1Content = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, 'link-1', `ffffffff-${crypto.randomUUID().slice(9)}`);
+        const link2Content = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, 'link-2', `00000000-${crypto.randomUUID().slice(9)}`);
+        expect(link2Content.id < link1Content.id).toBe(true);
+        const receipt1Content = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, 'receipt-1');
+        const receipt2Content = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, 'receipt-2');
+
+        const environment = await db.deploymentEnvironment.create({
+            data: {
+                projectSourceId: sourceId,
+                createdByAccountId: owner.id,
+                controllerMachineId: machine1.id,
+                protection: 'nonProduction',
+                purpose: 'standard',
+                deployerMode: 'managers',
+                ...envContent.ref,
+            },
+        });
+        const link1 = await db.deploymentTargetLink.create({
+            data: {
+                environmentId: environment.id,
+                role: 'runtime',
+                sourceKind: 'host',
+                hostTargetId: 'own-server',
+                targetKind: 'ownServer',
+                state: 'deployed',
+                createdByAccountId: owner.id,
+                ...link1Content.ref,
+                machines: { create: [{ machineId: machine1.id, installationId: machine1.installationId, position: 0, state: 'active' }] },
+            },
+        });
+        const receipt1 = await db.deployment.create({
+            data: {
+                environmentId: environment.id,
+                targetLinkId: link1.id,
+                operation: 'deploy',
+                state: 'succeeded',
+                requestKey: crypto.randomUUID(),
+                requestedByAccountId: owner.id,
+                actionOperationId: crypto.randomUUID(),
+                ...receipt1Content.ref,
+            },
+        });
+        await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link1.id } });
+        await db.deploymentTargetLink.update({ where: { id: link1.id }, data: { activeDeploymentId: receipt1.id } });
+
+        await db.artifactGrant.create({
+            data: {
+                principalKind: 'account',
+                artifactId: link1Content.id,
+                accountId: guest.id,
+                accessLevel: 'view',
+                createdByAccountId: owner.id,
+            },
+        });
+
+        await withAuthenticatedTestApp(app => {
+            artifactsRoutes(app);
+            registerDeploymentRoutes(app);
+        }, async app => {
+            const lockSpy = vi.spyOn(artifactAccessService, 'acquireArtifactPublicationLocksInTx');
+            const moved = await app.inject({
+                method: 'POST',
+                url: `/v1/deployments/environments/${environment.id}/targets`,
+                headers: { 'x-test-user-id': owner.id, ...protocolHeaders },
+                payload: {
+                    serverId,
+                    environmentId: environment.id,
+                    expectedRevision: environment.revision,
+                    replacesLinkId: link1.id,
+                    expectedTargetLinkRevision: link1.revision,
+                    requestKey: crypto.randomUUID(),
+                    role: 'runtime',
+                    targetId: 'own-server',
+                    ...link2Content.ref,
+                    machines: [{ machineId: machine2.id, installationId: machine2.installationId }],
+                },
+            });
+            expect(moved.statusCode, moved.body).toBe(200);
+            const movedBody = DeploymentTargetLinkResultV1Schema.parse(moved.json());
+            assert(movedBody.ok);
+
+            // Verify PostgreSQL publication-lock contract: both calls run in sorted Artifact order
+            // (toArtifactId < fromArtifactId) and BOTH pass the full pre-computed Account cohort
+            // (owner + teamMember + guest) so call 1 locks every Account before either Artifact lock.
+            expect(lockSpy.mock.calls.map(call => call[1])).toEqual([link2Content.id, link1Content.id]);
+            for (const call of lockSpy.mock.calls) {
+                const cohort = new Set(call[2] ?? []);
+                expect(cohort.has(owner.id)).toBe(true);
+                expect(cohort.has(teamMember.id)).toBe(true);
+                expect(cohort.has(guest.id)).toBe(true);
+            }
+            lockSpy.mockRestore();
+
+            // Grant migrated atomically from Link 1 to Link 2; zero zombie grant on Link 1!
+            expect(await db.artifactGrant.count({ where: { artifactId: link1Content.id, accountId: guest.id } })).toBe(0);
+            expect(await db.artifactGrant.count({ where: { artifactId: link2Content.id, accountId: guest.id, accessLevel: 'view' } })).toBe(1);
+
+            const receipt2 = await db.deployment.create({
+                data: {
+                    environmentId: environment.id,
+                    targetLinkId: movedBody.targetLinkId,
+                    operation: 'deploy',
+                    state: 'succeeded',
+                    requestKey: crypto.randomUUID(),
+                    requestedByAccountId: owner.id,
+                    actionOperationId: crypto.randomUUID(),
+                    ...receipt2Content.ref,
+                },
+            });
+
+            await createWake(app, owner)();
+            const readReceipt = (id: string) => app.inject({
+                method: 'GET',
+                url: `/v1/deployments/environments/${environment.id}/deployments/${id}?serverId=${encodeURIComponent(serverId)}`,
+                headers: { 'x-test-user-id': guest.id, ...protocolHeaders },
+            });
+            expect((await readReceipt(receipt2.id)).statusCode).toBe(200);
+            expect((await readReceipt(receipt1.id)).statusCode).toBe(200);
+
+            // Revoke on new head Link 2 revokes BOTH Link 2 and historical Link 1!
+            const revoked = await app.inject({
+                method: 'DELETE',
+                url: `/v1/artifacts/${link2Content.id}/access/grants`,
+                headers: { 'x-test-user-id': owner.id, ...protocolHeaders },
+                payload: { artifactId: link2Content.id, principal: { kind: 'account', accountId: guest.id } },
+            });
+            expect(revoked.statusCode, revoked.body).toBe(200);
+            expect((await readReceipt(receipt2.id)).statusCode).toBe(404);
+            expect((await readReceipt(receipt1.id)).statusCode).toBe(404);
+        });
+    });
+
+    it('HIGH #2: after Move (Link 1 -> Link 2) -> Unlink Link 2 -> Unlink retiring Link 1 -> Link 3, picks chain head Link 2 (never superseded Link 1)', async () => {
+        const owner = await e2eeAccount();
+        const guest = await e2eeAccount();
+        const ownerTeam = await db.team.create({ data: { name: 'Chain Head Owners' } });
+        await db.teamMembership.create({ data: { teamId: ownerTeam.id, accountId: owner.id, role: 'owner' } });
+        const machine1 = await createMachine(owner.id, `inst-ch1-${crypto.randomUUID()}`, ownerTeam.id);
+        const machine2 = await createMachine(owner.id, `inst-ch2-${crypto.randomUUID()}`, ownerTeam.id);
+        const machine3 = await createMachine(owner.id, `inst-ch3-${crypto.randomUUID()}`, ownerTeam.id);
+        const sourceId = crypto.randomUUID();
+        await db.projectSource.create({
+            data: {
+                id: sourceId,
+                name: 'chain-head-project',
+                owner: { kind: 'team', teamId: ownerTeam.id },
+                attachments: [],
+                audience: [],
+                revision: 1,
+                createdByAccountId: owner.id,
+            },
+        });
+
+        const envContent = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, 'env');
+        const link1Content = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, 'link-1');
+        const link2Content = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, 'link-2');
+        const link3Content = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, 'link-3');
+        const receipt1Content = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, 'receipt-1');
+        const receipt2Content = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, 'receipt-2');
+        const receipt3Content = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, 'receipt-3');
+
+        const environment = await db.deploymentEnvironment.create({
+            data: {
+                projectSourceId: sourceId,
+                createdByAccountId: owner.id,
+                controllerMachineId: machine1.id,
+                protection: 'nonProduction',
+                purpose: 'standard',
+                deployerMode: 'managers',
+                ...envContent.ref,
+            },
+        });
+        const link1 = await db.deploymentTargetLink.create({
+            data: {
+                environmentId: environment.id,
+                role: 'runtime',
+                sourceKind: 'host',
+                hostTargetId: 'own-server',
+                targetKind: 'ownServer',
+                state: 'deployed',
+                createdByAccountId: owner.id,
+                ...link1Content.ref,
+                machines: { create: [{ machineId: machine1.id, installationId: machine1.installationId, position: 0, state: 'active' }] },
+            },
+        });
+        const receipt1 = await db.deployment.create({
+            data: {
+                environmentId: environment.id,
+                targetLinkId: link1.id,
+                operation: 'deploy',
+                state: 'succeeded',
+                requestKey: crypto.randomUUID(),
+                requestedByAccountId: owner.id,
+                actionOperationId: crypto.randomUUID(),
+                ...receipt1Content.ref,
+            },
+        });
+        await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link1.id } });
+        await db.deploymentTargetLink.update({ where: { id: link1.id }, data: { activeDeploymentId: receipt1.id } });
+        await db.artifactGrant.create({
+            data: {
+                principalKind: 'account',
+                artifactId: link1Content.id,
+                accountId: guest.id,
+                accessLevel: 'view',
+                createdByAccountId: owner.id,
+            },
+        });
+
+        await withAuthenticatedTestApp(app => {
+            artifactsRoutes(app);
+            registerDeploymentRoutes(app);
+        }, async app => {
+            // 1. Move Link 1 -> Link 2 (grant migrates Link 1 -> Link 2).
+            const moved = await app.inject({
+                method: 'POST',
+                url: `/v1/deployments/environments/${environment.id}/targets`,
+                headers: { 'x-test-user-id': owner.id, ...protocolHeaders },
+                payload: {
+                    serverId,
+                    environmentId: environment.id,
+                    expectedRevision: environment.revision,
+                    replacesLinkId: link1.id,
+                    expectedTargetLinkRevision: link1.revision,
+                    requestKey: crypto.randomUUID(),
+                    role: 'runtime',
+                    targetId: 'own-server',
+                    ...link2Content.ref,
+                    machines: [{ machineId: machine2.id, installationId: machine2.installationId }],
+                },
+            });
+            expect(moved.statusCode, moved.body).toBe(200);
+            const movedBody = DeploymentTargetLinkResultV1Schema.parse(moved.json());
+            assert(movedBody.ok);
+            const link2Id = movedBody.targetLinkId;
+
+            const receipt2 = await db.deployment.create({
+                data: {
+                    environmentId: environment.id,
+                    targetLinkId: link2Id,
+                    operation: 'deploy',
+                    state: 'succeeded',
+                    requestKey: crypto.randomUUID(),
+                    requestedByAccountId: owner.id,
+                    actionOperationId: crypto.randomUUID(),
+                    ...receipt2Content.ref,
+                },
+            });
+
+            // 2. Unlink Link 2 at T1, then later unlink retiring Link 1 at T2 > T1 (so Link 1 has a newer updatedAt!).
+            const t1 = new Date(Date.now() - 5_000);
+            const t2 = new Date();
+            await db.deploymentTargetLink.update({
+                where: { id: link2Id },
+                data: { detachedAt: t1, state: 'detached', activeDeploymentId: null, updatedAt: t1 },
+            });
+            await db.deploymentTargetLink.update({
+                where: { id: link1.id },
+                data: { deletedAt: t2, state: 'configured', activeDeploymentId: null, updatedAt: t2 },
+            });
+            await db.deploymentEnvironment.update({
+                where: { id: environment.id },
+                data: { runtimeTargetLinkId: null, revision: { increment: 1 } },
+            });
+
+            // 3. Link 3 (fresh runtime link without replacesLinkId) MUST pick chain head Link 2, NOT Link 1!
+            const currentEnv = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environment.id } });
+            const linked3 = await app.inject({
+                method: 'POST',
+                url: `/v1/deployments/environments/${environment.id}/targets`,
+                headers: { 'x-test-user-id': owner.id, ...protocolHeaders },
+                payload: {
+                    serverId,
+                    environmentId: environment.id,
+                    expectedRevision: currentEnv.revision,
+                    requestKey: crypto.randomUUID(),
+                    role: 'runtime',
+                    targetId: 'own-server',
+                    ...link3Content.ref,
+                    machines: [{ machineId: machine3.id, installationId: machine3.installationId }],
+                },
+            });
+            expect(linked3.statusCode, linked3.body).toBe(200);
+            const link3Body = DeploymentTargetLinkResultV1Schema.parse(linked3.json());
+            assert(link3Body.ok);
+
+            const link3Row = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: link3Body.targetLinkId } });
+            expect(link3Row.predecessorTargetLinkId).toBe(link2Id);
+            // Grant migrated cleanly to Link 3; ZERO zombie grants on Link 1 or Link 2!
+            expect(await db.artifactGrant.count({ where: { artifactId: link1Content.id, accountId: guest.id } })).toBe(0);
+            expect(await db.artifactGrant.count({ where: { artifactId: link2Content.id, accountId: guest.id } })).toBe(0);
+            expect(await db.artifactGrant.count({ where: { artifactId: link3Content.id, accountId: guest.id, accessLevel: 'view' } })).toBe(1);
+
+            const receipt3 = await db.deployment.create({
+                data: {
+                    environmentId: environment.id,
+                    targetLinkId: link3Row.id,
+                    operation: 'deploy',
+                    state: 'succeeded',
+                    requestKey: crypto.randomUUID(),
+                    requestedByAccountId: owner.id,
+                    actionOperationId: crypto.randomUUID(),
+                    ...receipt3Content.ref,
+                },
+            });
+
+            await createWake(app, owner)();
+            const readReceipt = (id: string) => app.inject({
+                method: 'GET',
+                url: `/v1/deployments/environments/${environment.id}/deployments/${id}?serverId=${encodeURIComponent(serverId)}`,
+                headers: { 'x-test-user-id': guest.id, ...protocolHeaders },
+            });
+            expect((await readReceipt(receipt1.id)).statusCode).toBe(200);
+            expect((await readReceipt(receipt2.id)).statusCode).toBe(200);
+            expect((await readReceipt(receipt3.id)).statusCode).toBe(200);
+
+            // Revoking on Link 3 immediately revokes Link 3 AND all historical receipts (Link 1 & Link 2)!
+            const revoked = await app.inject({
+                method: 'DELETE',
+                url: `/v1/artifacts/${link3Content.id}/access/grants`,
+                headers: { 'x-test-user-id': owner.id, ...protocolHeaders },
+                payload: { artifactId: link3Content.id, principal: { kind: 'account', accountId: guest.id } },
+            });
+            expect(revoked.statusCode, revoked.body).toBe(200);
+            expect((await readReceipt(receipt3.id)).statusCode).toBe(404);
+            expect((await readReceipt(receipt2.id)).statusCode).toBe(404);
+            expect((await readReceipt(receipt1.id)).statusCode).toBe(404);
+        });
+    });
+});
