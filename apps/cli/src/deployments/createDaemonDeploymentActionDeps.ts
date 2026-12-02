@@ -1202,7 +1202,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 ?? context.serverIdentityId ?? host.serverId;
             try {
                 return await waitForPlatformDeploymentReceiptForHost({ serverId, initial, context, events: result.events }, {
-                    readReceipt: async () => (await readReceiptMetadata(initial.environmentId, initial.deploymentId, context)).deployment,
+                    readReceipt: async signal => (await readReceiptMetadata(initial.environmentId, initial.deploymentId, { ...context, signal })).deployment,
                     readEnvironmentRevision: async () => (await readEnvironmentMetadata({ environmentId: initial.environmentId, context })).environment.revision,
                 });
             } catch (error) {

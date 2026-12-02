@@ -210,7 +210,7 @@ export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<
     serverId: string; initial: Extract<DeploymentReceiptResultV1, { ok: true; deploymentId: string }>;
     context: ActionExecutorContext; events: StablePluginEventsBroker;
 }>, host: Readonly<{
-    readReceipt(): Promise<DeploymentReceiptHeaderV1>;
+    readReceipt(signal: AbortSignal): Promise<DeploymentReceiptHeaderV1>;
     readEnvironmentRevision(): Promise<number>;
 }>) {
     const { context, initial, serverId } = request;
@@ -223,7 +223,10 @@ export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<
         const promise = new Promise<T>(res => { resolve = res; });
         return { promise, resolve };
     };
-    let changed = createDeferred<DeploymentReceiptCompletionV1 | undefined>();
+    const settled = createDeferred<DeploymentReceiptCompletionV1>();
+    let invalidated = createDeferred<void>();
+    const catchUp = new AbortController();
+    const signal = context.signal ? AbortSignal.any([context.signal, catchUp.signal]) : catchUp.signal;
     const isCurrent = () => context.signal?.aborted !== true;
     const receipt = request.events.subscribeHost({
         target: { eventId: HAPPIER_DEPLOYMENT_RECEIPT_INVALIDATED_HOST_EVENT_ID_V1, scope: { kind: 'account' } },
@@ -231,8 +234,10 @@ export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<
         listener: event => {
             if (event.eventId !== HAPPIER_DEPLOYMENT_RECEIPT_INVALIDATED_HOST_EVENT_ID_V1) return;
             const address = event.payload;
-            if (address.serverId === serverId && address.environmentId === environmentId
-                && address.deploymentId === deploymentId && address.completion !== null) changed.resolve(address.completion);
+            if (address.serverId !== serverId || address.environmentId !== environmentId
+                || address.deploymentId !== deploymentId) return;
+            if (address.completion) settled.resolve(address.completion);
+            else if (address.completion === undefined) invalidated.resolve();
         },
     });
     const reconnect = request.events.subscribeHost({
@@ -240,30 +245,29 @@ export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<
         isCurrent,
         listener: event => {
             if (event.eventId === HAPPIER_AUTOMATION_EVENT_SOURCES_INVALIDATED_HOST_EVENT_ID_V1
-                && event.payload.reason === 'reconnect') changed.resolve(undefined);
+                && event.payload.reason === 'reconnect') invalidated.resolve();
         },
     });
     try {
         acceptance.accept({ ok: true, kind: 'pending', environmentId, revision: initial.revision,
             actionOperationId: acceptance.operationId });
-        const readCompletion = async () => {
-            context.signal?.throwIfAborted();
-            const current = await host.readReceipt();
-            return projectDeploymentReceiptCompletionV1(initial.state, {
-                state: current.state,
-                settledAt: current.settledAtMs === undefined ? null : new Date(current.settledAtMs),
-                cancelRequestedAt: current.cancelRequestedAtMs === undefined ? null : new Date(current.cancelRequestedAtMs),
-            }, current.revision, current.startedAtMs ?? current.requestedAtMs);
+        const reconcile = async () => {
+            for (;;) {
+                signal.throwIfAborted();
+                const current = await host.readReceipt(signal);
+                const completion = projectDeploymentReceiptCompletionV1(initial.state, {
+                    state: current.state,
+                    settledAt: current.settledAtMs === undefined ? null : new Date(current.settledAtMs),
+                    cancelRequestedAt: current.cancelRequestedAtMs === undefined ? null : new Date(current.cancelRequestedAtMs),
+                }, current.revision, current.startedAtMs ?? current.requestedAtMs);
+                if (completion) return completion;
+                await raceWithAbort(invalidated.promise, signal);
+                invalidated = createDeferred<void>();
+            }
         };
-        // Subscriptions precede the catch-up read so early settlement is retained.
-        let completion = await readCompletion();
-        while (!completion) {
-            const delivered = await raceWithAbort(changed.promise, context.signal);
-            changed = createDeferred<DeploymentReceiptCompletionV1 | undefined>();
-            // A committed wake carries the Receipt owner's result. Reconnects
-            // and old senders only invalidate and need one exact read.
-            completion = delivered ?? await readCompletion();
-        }
+        // A committed wake can settle the receipt even while a catch-up read is in flight.
+        const completion = await raceWithAbort(Promise.race([settled.promise, reconcile()]), context.signal);
+        catchUp.abort();
         const terminal = { ...initial, deploymentRevision: completion.revision, state: completion.state };
         // Refresh the Environment revision when available. The Receipt already settled independently.
         try {
@@ -272,6 +276,7 @@ export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<
             return terminal;
         }
     } finally {
+        catchUp.abort();
         receipt.dispose();
         reconnect.dispose();
     }

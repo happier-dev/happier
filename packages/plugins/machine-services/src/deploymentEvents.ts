@@ -139,7 +139,8 @@ function readReceiptObservationFailure(error: unknown, revision: number): Receip
     const failure = isPluginError(error) ? error : undefined;
     const diagnostic = failure ? undefined : readUnexpectedActionErrorDiagnosticV1(error);
     const code = failure?.code ?? diagnostic?.errorCode ?? diagnostic?.errorClass.replace(/^\$/u, '') ?? 'Error';
-    return { revision, code, retryOnWake: canRetryDeploymentReceiptObservationOnWake({
+    // Home can refuse a stale transition even when the receipt revision has not changed.
+    return { revision, code, retryOnWake: code === 'deployment_conflict' || canRetryDeploymentReceiptObservationOnWake({
         code, details: failure?.details, retryable: failure?.retryable, httpStatus: failure?.data.failureCause?.httpStatus,
     }) };
 }

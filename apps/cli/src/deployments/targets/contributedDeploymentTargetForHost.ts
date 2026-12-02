@@ -420,7 +420,9 @@ export function createContributedDeploymentTargetForHost(host: Host) {
         observation: ReturnType<typeof DeploymentTargetRoleResultV1Schema.parse>, context: ActionExecutorContext,
         environmentRevision: number,
         controller: NonNullable<DeploymentReceiptDetailV1['deployment']['acceptedExecution']>['controller'],
-        providerRefusal?: ActionExecuteFailure, observedTargetLinkRevision?: number) {
+        options: Readonly<{ providerRefusal?: ActionExecuteFailure; observedTargetLinkRevision?: number | undefined;
+            providerEffectAttempted?: true }> = {}) {
+        const { providerRefusal, observedTargetLinkRevision, providerEffectAttempted } = options;
         const absenceFailure = receipt.deployment.operation === 'teardown' ? readProviderTeardownAbsenceFailure(observation) : null;
         if (absenceFailure) {
             await host.writeTransition({ environmentId: receipt.deployment.environmentId, deploymentId: receipt.deployment.id,
@@ -451,8 +453,9 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             } } : {}),
             content: observed, context,
             ...(observedTargetLinkRevision === undefined ? {} : { observedTargetLinkRevision }) });
-        return written.ok ? written : { ...failure('outcome_unknown'), effectAttempted: true,
-            failureCause: written.failureCause };
+        return written.ok || !providerEffectAttempted ? written : {
+            ...failure('outcome_unknown'), effectAttempted: true, failureCause: written.failureCause,
+        };
     }
 
     /** Stop claims the existing Home receipt transition before issuing the admitted provider write. */
@@ -569,7 +572,8 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                                 // without asserting that the provider build itself failed.
                                 const written = await writeObservation(receipt, content, {
                                     ...content.platform.observation, state: 'outcome_unknown', observedAtMs: Date.now(),
-                                }, context, environment.environment.revision, accepted.controller, { ...result, effectAttempted: true });
+                                }, context, environment.environment.revision, accepted.controller,
+                                { providerRefusal: { ...result, effectAttempted: true } });
                                 return written.ok ? { ok: true, result: written } : written;
                             }
                             const observation = DeploymentTargetRoleResultV1Schema.safeParse(result.result);
@@ -577,8 +581,8 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                                 && observation.data.providerDeploymentId !== content.platform.observation.providerDeploymentId)
                                 return failure('outcome_unknown');
                             const written = await writeObservation(receipt, content, observation.data, context, environment.environment.revision,
-                                accepted.controller, undefined, receipt.deployment.operation === 'deploy'
-                                    && receipt.deployment.cancelRequestedAtMs !== undefined ? scope.common.expectedTargetLinkRevision : undefined);
+                                accepted.controller, { observedTargetLinkRevision: receipt.deployment.operation === 'deploy'
+                                    && receipt.deployment.cancelRequestedAtMs !== undefined ? scope.common.expectedTargetLinkRevision : undefined });
                             return written.ok ? { ok: true, result: written } : written;
                         } catch (error) { return projectDeploymentException(error, { signal: context.signal }); }
                     } };
@@ -743,7 +747,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 effectContent = observedReceiptContent(content, observedProgress);
                 transitionAttempted = true;
                 const written = await writeObservation(receipt!, content, observedProgress, request.context,
-                    environment.environment.revision, accepted.controller);
+                    environment.environment.revision, accepted.controller, { providerEffectAttempted: true });
                 if (request.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && scope.pendingReceiptEvents && written.ok
                     && deploymentInProgressStates().includes(written.state)
                     && request.context.operationAcceptance?.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1) {

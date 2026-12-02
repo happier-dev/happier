@@ -19,6 +19,9 @@ import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugi
 import { observePagesDeployment } from '../../../../packages/plugins/deploy-cloudflare/src/platform/pages';
 import { observeVercelDeployment } from '../../../../packages/plugins/deploy-vercel/src/platform/operations';
 import { settleInterruptedDeploymentReceiptForHost } from './receiptRecovery';
+import { waitForPlatformDeploymentReceiptForHost } from './pendingDeploy';
+import { createStablePluginEventsBroker } from '@/plugins/runtime/invocation/services/events';
+import { buildDeploymentReceiptCompletionWakeV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
 
 const materialization = { pluginId: 'happier.machine.services', machineId: 'observer', materializationId: 'installed' };
 const setupInput = { v: 1 as const, serverId: 'home', environmentId: 'env' };
@@ -124,6 +127,44 @@ function fixture(event: string | readonly string[] = 'deployment-failed', pageSi
         } };
 }
 describe('deployment receipt Events through canonical admission', () => {
+    it('settles an accepted Deploy from its committed receipt wake while catch-up cannot read Home', async () => {
+        const events = createStablePluginEventsBroker();
+        const controller = new AbortController();
+        const header = createDeploymentReceiptHeaderV1({ state: 'running', revision: 1 });
+        const serverId = 'home';
+        const environmentId = header.environmentId;
+        const deploymentId = header.id;
+        const reads: AbortSignal[] = [];
+        const result = waitForPlatformDeploymentReceiptForHost({ serverId, events, context: {
+            signal: controller.signal, operationAcceptance: { operationId: header.actionOperationId, accept() {} },
+        }, initial: { ok: true, environmentId, deploymentId, revision: 1, deploymentRevision: 1, state: 'running' } }, {
+            readReceipt: (signal = controller.signal) => new Promise<never>((_, reject) => {
+                reads.push(signal);
+                signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            }),
+            async readEnvironmentRevision() { return 3; },
+        });
+        const failure = result.catch(() => undefined);
+        try {
+            const change = buildDeploymentAccountChangeV1({ environmentId, deploymentId, revision: 2 });
+            const completion = buildDeploymentReceiptCompletionWakeV1(environmentId, deploymentId, {
+                state: 'failed', revision: 2, occurredAt: 10,
+            });
+            for (const event of await projectDeploymentReceiptInvalidationsForHost({ t: 'account-change',
+                entityIds: [change.entityId, completion] }, async () => serverId)) events.publishHostEventEnvelope(event);
+            await vi.waitFor(async () => {
+                const pending = Symbol('pending');
+                expect(await Promise.race([result, new Promise(resolve => setImmediate(() => resolve(pending)))])).toMatchObject({
+                    ok: true, deploymentId, deploymentRevision: 2, state: 'failed',
+                });
+            }, { timeout: 500 });
+            expect(reads.map(signal => signal.aborted)).toEqual([true]);
+        } finally {
+            controller.abort();
+            await failure;
+        }
+    });
+
     it('publishes recovered unknown and a later failed observation at their committed times for After Deploy', async () => {
         const f = fixture(['deployment-outcome-unknown'], 10, true);
         const controller = { machineId: 'controller', installationId: 'installation' };
@@ -283,6 +324,34 @@ describe('deployment receipt Events through canonical admission', () => {
         expect(f.execute.mock.calls.filter(([id]) => id === 'deployments.receipts.get')).toHaveLength(1);
         expect(f.admissions.at(-1)).toMatchObject({ eventRef: { localId: 'deployment-succeeded' },
             payload: { state: 'succeeded', receiptRevision: 2, observedAt: 4 } });
+    });
+    it('retries a typed Home transition conflict at the same receipt revision', async () => {
+        const f = fixture(['deployment-failed', 'deployment-succeeded']);
+        const pending = createDeploymentReceiptHeaderV1({ ...f.rows[0], state: 'running', settledAtMs: undefined });
+        f.rows.splice(0, f.rows.length, pending);
+        const credentialPrincipal = { kind: 'account', accountId: 'owner',
+            purpose: { consumer: { pluginId: 'happier.deploy.vercel', localId: 'observe' }, purpose: 'deploy.manage' },
+            target: { kind: 'account', account: { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' },
+                accountId: 'provider-account' } } };
+        f.sources(['deployment-failed', 'deployment-succeeded'].map(event => ({ ...definition(event),
+            sourceConfig: { ...config, targetLinkId: pending.targetLinkId, credentialPrincipal } })));
+        let conflict = true;
+        const context = { ...f.context, services: { ...f.context.services, actions: {
+            execute: async (id: string, input: Record<string, unknown>) => {
+                if (id !== 'deployments.receipts.observe') return f.execute(id, input);
+                if (conflict) return { ok: false, error: 'deployment_conflict' };
+                f.rows[0] = createDeploymentReceiptHeaderV1({ ...pending, revision: pending.revision + 1,
+                    state: 'succeeded', settledAtMs: 10 });
+                return { ok: true, state: 'succeeded' };
+            },
+        } } } as unknown as BackgroundServiceContext;
+        const adapter = createDeploymentReceiptEventSourceAdapter(context.services.events.host, () => 10);
+        await f.cycle(adapter, context);
+        expect(f.rows[0]).toMatchObject({ state: 'running', revision: pending.revision });
+        conflict = false;
+        await f.wake(pending.environmentId, pending.id);
+        await f.cycle(adapter, context);
+        expect(f.rows[0]).toMatchObject({ state: 'succeeded', revision: pending.revision + 1 });
     });
     it.each(['pages', 'vercel-preview', 'vercel-production'] as const)(
         'follows the ordinary %s receipt at its saved cadence, resumes on adoption and goes idle at success',

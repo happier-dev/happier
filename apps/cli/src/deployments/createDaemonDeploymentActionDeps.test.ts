@@ -3545,7 +3545,7 @@ describe('installed deployment storage and target composition', () => {
                     await expect(executor.execute('deployments.receipts.observe', input, observationContext))
                         .resolves.toMatchObject({ ok: true, result: { state: 'queued' } });
                     const result = await executor.execute('deployments.receipts.observe', input, observationContext);
-                    expect(result).toMatchObject({ ok: false, errorCode: 'outcome_unknown', effectAttempted: true,
+                    expect(result).toMatchObject({ ok: false, errorCode: 'deployment_conflict',
                         failureCause: { phase: 'deployment.transition', errorCode: 'deployment_conflict', httpStatus: 409 } });
                     const module = runtime.modulesByPluginId.get(pluginId);
                     if (!module || !('readObservationCount' in module) || typeof module.readObservationCount !== 'function')
