@@ -137,6 +137,26 @@ class EventRouter {
         return this.userConnections.get(userId);
     }
 
+    /** Whether any connected user-scoped or machine-scoped socket lacks Account Stored Content V3. */
+    async hasLegacyAccountProfileRecipients(userId: string): Promise<boolean> {
+        if (this.io?.in) {
+            try {
+                const rooms = [`user-scoped:${userId}`, getUserMachinesSocketRoom(userId)];
+                const sockets = await this.io.in(rooms).fetchSockets();
+                return sockets.some(socket => !readAccountStoredContentCompatibilityForSocket(socket).supportsPluginDataProtocol);
+            } catch {
+                // Unknown cluster room membership preserves legacy 0.2 delivery rather than dropping it.
+                return true;
+            }
+        }
+        const connections = this.userConnections.get(userId);
+        if (!connections || connections.size === 0) return false;
+        for (const connection of connections) {
+            if (this.shouldSendToConnection(connection, { type: 'legacy-account-profile' })) return true;
+        }
+        return false;
+    }
+
     async hasFocusedComputerUi(userId: string): Promise<boolean> {
         return (await this.hasFocusedComputerUiForAccounts([userId])).has(userId);
     }

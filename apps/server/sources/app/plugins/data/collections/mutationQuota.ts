@@ -78,14 +78,17 @@ export function createPluginCollectionMutationQuotaInTx(input: Readonly<{
     const snapshots: PluginCollectionUsageSnapshot[] = [];
     const written = new Map<string, PluginCollectionUsageSnapshot>();
     return {
-        async captureBefore(collections: readonly (ChangedCollectionRows & Readonly<{ indexStateIds: readonly string[] }>)[]): Promise<void> {
+        async captureBefore(collections: readonly (ChangedCollectionRows & Readonly<{ indexStateIds: readonly string[] }>)[]): Promise<PluginCollectionUsageSnapshot> {
             const unseen = collections.map(group => ({ ...group, rowIds: group.rowIds.filter(rowId => {
                 const key = `${group.pluginId}\u0000${group.collectionId}\u0000${rowId}`;
                 if (captured.has(key)) return false;
                 captured.add(key);
                 return true;
             }) })).filter(group => group.rowIds.length > 0);
-            if (unseen.length > 0) snapshots.push(await capturePluginCollectionUsageInTx({ ...input, collections: unseen }));
+            if (unseen.length === 0) return { rows: [], indexEntries: [] };
+            const snapshot = await capturePluginCollectionUsageInTx({ ...input, collections: unseen });
+            snapshots.push(snapshot);
+            return snapshot;
         },
         recordAfter(change: PluginCollectionQuotaRowWrite): void {
             const { contract, contractId } = change.resolved;

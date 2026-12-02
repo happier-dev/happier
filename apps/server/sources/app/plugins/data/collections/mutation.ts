@@ -860,13 +860,18 @@ export async function replaceIndexEntriesForRowTx(input: Readonly<{
     rowId: string;
     revision: number;
     projection: PluginCollectionProjectionV1 | null;
+    skipDelete?: boolean;
 }>): Promise<readonly PluginCollectionIndexEntryWrite[]> {
     const entries = buildPluginCollectionIndexEntries(input);
+    const stateIds: string[] = [];
     for (const index of input.resolved.contract.indexes) {
         const state = input.resolved.indexStates.find((candidate) => candidate.indexId === index.id);
         if (!state) throw new PluginCollectionMutationOperationError("collection_index_not_ready");
+        stateIds.push(state.id);
+    }
+    if (!input.skipDelete && stateIds.length > 0) {
         await input.tx.pluginCollectionIndexEntry.deleteMany({
-            where: { indexStateId: state.id, rowId: input.rowId },
+            where: { indexStateId: { in: stateIds }, rowId: input.rowId },
         });
     }
     if (entries.length > 0) {
@@ -1749,10 +1754,13 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
     }
 
     const quota = createPluginCollectionMutationQuotaInTx(input);
+    const changedRowIds = operations.filter(operation => operation.kind !== "assert").map(operation => operation.rowId);
+    let previousIndexEntries: readonly { indexStateId: string; encodedSortKey: Uint8Array }[] = [];
     try {
-        await quota.captureBefore([{ pluginId: resolved.contract.pluginId, collectionId: resolved.contract.collectionId,
-            rowIds: operations.filter(operation => operation.kind !== 'assert').map(operation => operation.rowId),
+        const beforeSnapshot = await quota.captureBefore([{ pluginId: resolved.contract.pluginId, collectionId: resolved.contract.collectionId,
+            rowIds: changedRowIds,
             indexStateIds: resolved.indexStates.map(state => state.id) }]);
+        previousIndexEntries = beforeSnapshot.indexEntries;
     } catch (error) {
         rethrowPluginCollectionQuotaCensusError(error);
     }
@@ -1761,11 +1769,6 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
     // Capture both sides of membership before replacing index entries. Keys
     // already belong to the server-readable projection; private bodies never
     // enter the invalidation. Assertions do not publish changes.
-    const changedRowIds = operations.filter(operation => operation.kind !== "assert").map(operation => operation.rowId);
-    const previousIndexEntries = changedRowIds.length === 0 ? [] : await input.tx.pluginCollectionIndexEntry.findMany({
-        where: { indexStateId: { in: resolved.indexStates.map(state => state.id) }, rowId: { in: changedRowIds } },
-        select: { indexStateId: true, encodedSortKey: true },
-    });
     const currentIndexEntries: PluginCollectionIndexEntryWrite[] = [];
     const relationChanges: RelationRowChange[] = [];
     // One resolved contract serves the whole batch: prepare its validators once
@@ -1822,25 +1825,30 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
                     },
                     select: { id: true },
                 });
-            await input.tx.pluginCollectionProjection.deleteMany({ where: { rowDbId: row.id } });
-            await input.tx.pluginCollectionProjection.createMany({
-                data: resolved.contract.serverReadable.map((field) => ({
-                    rowDbId: row.id,
-                    accountId: input.accountId,
-                    pluginId: resolved.contract.pluginId,
-                    collectionId: resolved.contract.collectionId,
-                    rowId: operation.rowId,
-                    fieldId: field,
-                    typedEncodedValue: JSON.stringify(projection[field]),
-                    rowRevision: revision,
-                })),
-            });
+            if (existing) {
+                await input.tx.pluginCollectionProjection.deleteMany({ where: { rowDbId: row.id } });
+            }
+            if (resolved.contract.serverReadable.length > 0) {
+                await input.tx.pluginCollectionProjection.createMany({
+                    data: resolved.contract.serverReadable.map((field) => ({
+                        rowDbId: row.id,
+                        accountId: input.accountId,
+                        pluginId: resolved.contract.pluginId,
+                        collectionId: resolved.contract.collectionId,
+                        rowId: operation.rowId,
+                        fieldId: field,
+                        typedEncodedValue: JSON.stringify(projection[field]),
+                        rowRevision: revision,
+                    })),
+                });
+            }
             const indexEntries = await replaceIndexEntriesForRowTx({
                 tx: input.tx,
                 resolved,
                 rowId: operation.rowId,
                 revision,
                 projection,
+                skipDelete: !existing,
             });
             currentIndexEntries.push(...indexEntries);
             quota.recordAfter({ resolved, rowId: operation.rowId, contentEnvelope: operation.content, projection, indexEntries });

@@ -7,7 +7,7 @@ import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import type { Tx } from '@/storage/inTx';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { validateAccountSettingsVersionAtPublicationInTx } from '@/app/accountSettings/writeAccountSettingsInTx';
-import { mutateReservedAccountScopedKvRowInTx, readReservedAccountScopedKvRowInTx,
+import { mutateReservedAccountScopedKvRowInTx, readReservedAccountScopedKvRowInSnapshot,
   type ReservedAccountScopedKvRowDomain } from '@/app/kv/reservedAccountScopedKvRow';
 import { validateSavedSecretResourceReferencesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
@@ -41,7 +41,7 @@ export function markProviderConnectionsRowChangedInTx(tx: Tx, input: Readonly<{ 
 }
 
 export async function readProviderConnectionsRowInTx(tx: Tx, input: Readonly<{ accountId: string }>) {
-  const row = await readReservedAccountScopedKvRowInTx(tx, { ...input,
+  const row = await readReservedAccountScopedKvRowInSnapshot(tx, { ...input,
     physicalKey: PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1, domain: providerConnectionsRowDomain });
   return row.status === 'present' ? { status: 'present' as const, revision: row.revision, content: row.envelope } : row;
 }

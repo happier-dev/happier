@@ -787,20 +787,25 @@ export async function createQualifiedConnectedAccountGroup(
         const credentials = new Map<string, Awaited<ReturnType<
             typeof tx.serviceAccountToken.findUnique
         >>>();
-        for (const member of initialMembers) {
-            const qualifiedIdentityDigest =
-                createQualifiedConnectedAccountIdentityDigest({
-                    service: parsed.service,
-                    accountId: member.connectedAccountId,
-                });
-            const credential = await tx.serviceAccountToken.findUnique({
+        const digestsByMemberId = new Map(initialMembers.map((member) => [
+            member.connectedAccountId,
+            createQualifiedConnectedAccountIdentityDigest({
+                service: parsed.service,
+                accountId: member.connectedAccountId,
+            }),
+        ]));
+        const fetchedCredentials = initialMembers.length === 0
+            ? []
+            : await tx.serviceAccountToken.findMany({
                 where: {
-                    accountId_qualifiedIdentityDigest: {
-                        accountId: params.accountId,
-                        qualifiedIdentityDigest,
-                    },
+                    accountId: params.accountId,
+                    qualifiedIdentityDigest: { in: [...new Set(digestsByMemberId.values())] },
                 },
             });
+        const credentialByDigest = new Map(fetchedCredentials.map((row) => [row.qualifiedIdentityDigest, row]));
+        for (const member of initialMembers) {
+            const qualifiedIdentityDigest = digestsByMemberId.get(member.connectedAccountId)!;
+            const credential = credentialByDigest.get(qualifiedIdentityDigest) ?? null;
             if (
                 !credential
                 || credential.servicePluginId !== parsed.service.pluginId

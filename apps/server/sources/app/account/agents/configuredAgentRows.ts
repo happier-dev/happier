@@ -16,9 +16,10 @@ import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/ac
 import { openPlainAccountSettingsDbValue, PlainAccountSettingsStorageUnavailableError } from '@/app/encryption/accountSettingsStorage';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import { inTx, type TransactionResult, type Tx } from '@/storage/inTx';
-import { mutateReservedAccountScopedKvRowInTx, readReservedAccountScopedKvRowInTx,
+import { mutateReservedAccountScopedKvRowInTx, readReservedAccountScopedKvRowInSnapshot,
     readReservedAccountScopedKvRowMutationConflict,
     type ReservedAccountScopedKvRowDomain } from '@/app/kv/reservedAccountScopedKvRow';
+import { decodeAccountScopedKvJson } from '@/app/kv/accountScopedKv';
 
 /** Reads retain the original inventory; only current, complete records are new writes. */
 export const configuredAgentCatalogRowDomain: ReservedAccountScopedKvRowDomain<StoredAcpCatalogContentV1, AcpCatalogContentV1> = {
@@ -40,9 +41,26 @@ export function markConfiguredAgentCatalogRowChangedInTx(tx: Tx, input: Readonly
 }
 
 export async function readConfiguredAgentCatalogRowInTx(tx: Tx, input: Readonly<{ accountId: string }>): Promise<ReturnType<typeof AcpCatalogRowReadResponseV1Schema.parse>> {
-    const result = await readReservedAccountScopedKvRowInTx(tx, { ...input,
+    const result = await readReservedAccountScopedKvRowInSnapshot(tx, { ...input,
         physicalKey: ACP_CATALOG_ACCOUNT_ROW_KEY_V1, domain: configuredAgentCatalogRowDomain });
     return result.status === 'present' ? { status: 'present', revision: result.revision, content: result.envelope } : result;
+}
+
+async function readFencedConfiguredAgentCatalogRowInTx(tx: Tx, input: Readonly<{ accountId: string; mode: 'plain' | 'e2ee' }>) {
+    const row = await tx.userKVStore.findUnique({
+        where: { accountId_key: { accountId: input.accountId, key: ACP_CATALOG_ACCOUNT_ROW_KEY_V1 } },
+        select: { version: true, value: true },
+    });
+    if (row === null) return { status: 'absent' as const };
+    if (row.value === null) return { status: 'deleted' as const, revision: row.version };
+    let decoded: unknown;
+    try { decoded = decodeAccountScopedKvJson(row.value); }
+    catch { return { status: 'invalid-stored-content' as const }; }
+    const parsed = configuredAgentCatalogRowDomain.parseStoredEnvelope(decoded);
+    if (parsed === null) return { status: 'invalid-stored-content' as const };
+    try { configuredAgentCatalogRowDomain.assertEnvelopeForMode(parsed, input.mode); }
+    catch { return { status: 'account-mode-mismatch' as const }; }
+    return { status: 'present' as const, revision: row.version, content: parsed };
 }
 
 type MutationInput = Readonly<{ accountId: string; authentication?: TeamOperationAuthenticationContext }>
@@ -73,7 +91,7 @@ async function applyConfiguredAgentCatalogMutationInTx(tx: Tx, input: MutationIn
     if (fence.status === 'account_inconsistent') return { status: 'account-inconsistent', reason: fence.reason };
     try { assertAcpCatalogContentForModeV1(mutation.content, fence.account.currentness.encryptionMode); }
     catch { return { status: 'account-mode-mismatch' }; }
-    const current = await readConfiguredAgentCatalogRowInTx(tx, { accountId: input.accountId });
+    const current = await readFencedConfiguredAgentCatalogRowInTx(tx, { accountId: input.accountId, mode: fence.account.currentness.encryptionMode });
     if (current.status !== 'present' && current.status !== 'absent' && current.status !== 'deleted') return current;
     const currentRevision = current.status === 'absent' ? 'absent' : current.revision;
     if (currentRevision !== mutation.expectedRevision) return { status: 'conflict', revision: currentRevision === 'absent' ? -1 : currentRevision };
@@ -130,6 +148,7 @@ async function applyConfiguredAgentCatalogMutationInTx(tx: Tx, input: MutationIn
         references, savedSecretRevisions: mutation.savedSecretRevisions ?? [] }))) return { status: 'invalid-reference' };
     const result = await mutateReservedAccountScopedKvRowInTx(tx, { accountId: input.accountId, physicalKey: ACP_CATALOG_ACCOUNT_ROW_KEY_V1,
         expectedRevision: mutation.expectedRevision, envelope: mutation.content, domain: configuredAgentCatalogRowDomain,
+        admission: { fence },
         markChanged: ({ tx: changeTx, revision }) => markConfiguredAgentCatalogRowChangedInTx(changeTx, { accountId: input.accountId, revision }) });
     return result.status === 'updated' ? { ...result, ...(mutation.settingsCleanup ? { settingsCleanup: mutation.settingsCleanup } : {}) } : result;
 }

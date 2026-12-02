@@ -1158,13 +1158,10 @@ export async function recordTeamCredentialAdmissionUsageEventInTx(
     }
     const groupIds = Array.from(new Set(params.authority.groupIds.filter((id) => id.trim().length > 0)));
     if (groupIds.length > 0) {
-        for (const teamGroupId of groupIds) {
-            await tx.usageEventTeamCredentialGroupAttribution.upsert({
-                where: { usageEventId_teamGroupId: { usageEventId: event.id, teamGroupId } },
-                create: { usageEventId: event.id, teamGroupId },
-                update: {},
-            });
-        }
+        await tx.usageEventTeamCredentialGroupAttribution.createMany({
+            data: groupIds.map((teamGroupId) => ({ usageEventId: event.id, teamGroupId })),
+            skipDuplicates: true,
+        });
     }
     if (params.authority.externalApiKeyId !== null) {
         const updatedKey = await tx.teamCredentialExternalApiKey.updateMany({

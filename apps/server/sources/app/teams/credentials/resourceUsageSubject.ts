@@ -8,8 +8,63 @@ import { resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } 
 import { resolveTeamCredentialCapabilities } from '../capabilities';
 import { qualifyTeamCredentialOperationInTx } from './resourceRead';
 import { resolveTeamCredentialEntitlementInTx } from './resourceAccess';
-import { hasTeamCredentialNonBrokeredRoute } from './resourceDeliveryRead';
+import { hasTeamCredentialNonBrokeredRoute, readTeamCredentialAllowedRoutes } from './resourceDeliveryRead';
 import { hasTeamCredentialDirectDeliveryActivityInTx, hasTeamCredentialResourceDirectDeliveryActivityInTx } from './resourceActivity';
+
+const BROKERED_ONLY_DELIVERY_MODES = ['brokered', '["brokered"]'] as const;
+
+async function hasHomeNonBrokeredTeamCredentialRouteInTx(tx: Tx): Promise<boolean> {
+    const resourceCandidate = await tx.teamCredentialResource.findFirst({
+        where: { allMembersDeliveryMode: { not: null, notIn: [...BROKERED_ONLY_DELIVERY_MODES] } },
+        select: { allMembersDeliveryMode: true },
+    });
+    if (resourceCandidate?.allMembersDeliveryMode) {
+        const parsed = readTeamCredentialAllowedRoutes(resourceCandidate.allMembersDeliveryMode);
+        if (parsed.success && parsed.data.some(route => route !== 'brokered')) return true;
+        // Corrupt stored mode cannot mask a later valid non-brokered row; check only non-brokered candidates.
+        const candidates = await tx.teamCredentialResource.findMany({
+            where: { allMembersDeliveryMode: { not: null, notIn: [...BROKERED_ONLY_DELIVERY_MODES] } },
+            select: { allMembersDeliveryMode: true },
+        });
+        if (candidates.some(row => {
+            const routes = row.allMembersDeliveryMode ? readTeamCredentialAllowedRoutes(row.allMembersDeliveryMode) : null;
+            return routes?.success === true && routes.data.some(route => route !== 'brokered');
+        })) return true;
+    }
+    const groupCandidate = await tx.teamCredentialGroupGrant.findFirst({
+        where: { deliveryMode: { notIn: [...BROKERED_ONLY_DELIVERY_MODES] } },
+        select: { deliveryMode: true },
+    });
+    if (groupCandidate) {
+        const parsed = readTeamCredentialAllowedRoutes(groupCandidate.deliveryMode);
+        if (parsed.success && parsed.data.some(route => route !== 'brokered')) return true;
+        const candidates = await tx.teamCredentialGroupGrant.findMany({
+            where: { deliveryMode: { notIn: [...BROKERED_ONLY_DELIVERY_MODES] } },
+            select: { deliveryMode: true },
+        });
+        if (candidates.some(row => {
+            const routes = readTeamCredentialAllowedRoutes(row.deliveryMode);
+            return routes.success && routes.data.some(route => route !== 'brokered');
+        })) return true;
+    }
+    const memberCandidate = await tx.teamCredentialMemberGrant.findFirst({
+        where: { deliveryMode: { notIn: [...BROKERED_ONLY_DELIVERY_MODES] } },
+        select: { deliveryMode: true },
+    });
+    if (memberCandidate) {
+        const parsed = readTeamCredentialAllowedRoutes(memberCandidate.deliveryMode);
+        if (parsed.success && parsed.data.some(route => route !== 'brokered')) return true;
+        const candidates = await tx.teamCredentialMemberGrant.findMany({
+            where: { deliveryMode: { notIn: [...BROKERED_ONLY_DELIVERY_MODES] } },
+            select: { deliveryMode: true },
+        });
+        if (candidates.some(row => {
+            const routes = readTeamCredentialAllowedRoutes(row.deliveryMode);
+            return routes.success && routes.data.some(route => route !== 'brokered');
+        })) return true;
+    }
+    return false;
+}
 
 const usageResourceSelect = {
     id: true, teamId: true, custodianAccountId: true, allMembersDeliveryMode: true,
@@ -75,20 +130,26 @@ export async function authorizeTeamCredentialUsageSubjectInTx(tx: Tx, accountId:
         const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, authentication);
         if (!qualification.ok) return qualification;
     }
-    const resources = await tx.teamCredentialResource.findMany({
-        where: subject.kind === 'team' ? { teamId: subject.teamId } : {}, select: usageResourceSelect,
-    });
-    // Activity already retains the Team identity after resource deletion.
-    const retained = subject.kind === 'team' ? await tx.teamCredentialActivityEvent.findMany({
-        where: { subjectKind: 'team_credential', teamId: subject.teamId },
-        select: { resourceId: true }, distinct: ['resourceId'],
-    }) : [];
+    if (subject.kind === 'home') {
+        const directUsePossible = await hasHomeNonBrokeredTeamCredentialRouteInTx(tx)
+            || await hasTeamCredentialResourceDirectDeliveryActivityInTx(tx, { kind: 'home' });
+        return { ok: true as const, resource: null, manager: true as const, resourceIds: null, directUsePossible };
+    }
+    const [resources, retained] = await Promise.all([
+        tx.teamCredentialResource.findMany({
+            where: { teamId: subject.teamId }, select: usageResourceSelect,
+        }),
+        // Activity already retains the Team identity after resource deletion.
+        tx.teamCredentialActivityEvent.findMany({
+            where: { subjectKind: 'team_credential', teamId: subject.teamId },
+            select: { resourceId: true }, distinct: ['resourceId'],
+        }),
+    ]);
     return { ok: true as const, resource: null, manager: true as const,
-        resourceIds: subject.kind === 'home' ? null : [...new Set([
+        resourceIds: [...new Set([
             ...resources.map(resource => resource.id), ...retained.map(event => event.resourceId),
         ])],
         directUsePossible: resources.some(hasTeamCredentialNonBrokeredRoute)
-            || await hasTeamCredentialResourceDirectDeliveryActivityInTx(tx,
-                subject.kind === 'team' ? { teamId: subject.teamId } : { kind: 'home' }),
+            || await hasTeamCredentialResourceDirectDeliveryActivityInTx(tx, { teamId: subject.teamId }),
     };
 }

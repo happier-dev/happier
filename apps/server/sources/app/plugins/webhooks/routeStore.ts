@@ -140,17 +140,45 @@ function projectActiveEndpointV1(
 }
 
 async function readEndpointForRouteV1(routeId: string, routingKind: PluginWebhookRoutingKindV1, providerInstallationId?: string) {
+    const baseSelect = {
+        enabled: true,
+        revokedAt: true,
+        verifierKind: true,
+        routingKind: true,
+        operatorPluginId: true,
+        operatorWebhookContributionId: true,
+        accountEndpointId: true,
+    } as const;
+    if (routingKind === "accountEndpoint") {
+        const route = await db.pluginWebhookRoute.findUnique({
+            where: { id: routeId },
+            select: {
+                ...baseSelect,
+                accountEndpoint: { select: ENDPOINT_ROUTE_SELECT_V1 },
+            },
+        });
+        if (
+            !route
+            || !route.enabled
+            || route.revokedAt !== null
+            || (!isPluginWebhookSignedVerifierKindV1(route.verifierKind) && route.verifierKind !== "capabilityUrl_v1")
+            || route.routingKind !== routingKind
+            || providerInstallationId !== undefined
+            || route.operatorPluginId !== null
+            || route.operatorWebhookContributionId !== null
+            || route.accountEndpointId === null
+            || route.accountEndpoint?.id !== route.accountEndpointId
+            || route.accountEndpoint.routeId !== routeId
+        ) {
+            return null;
+        }
+        return route.accountEndpoint;
+    }
+
     const route = await db.pluginWebhookRoute.findUnique({
         where: { id: routeId },
         select: {
-            enabled: true,
-            revokedAt: true,
-            verifierKind: true,
-            routingKind: true,
-            operatorPluginId: true,
-            operatorWebhookContributionId: true,
-            accountEndpointId: true,
-            accountEndpoint: { select: ENDPOINT_ROUTE_SELECT_V1 },
+            ...baseSelect,
             endpoints: {
                 where: { providerInstallationId: providerInstallationId ?? null },
                 take: 2,
@@ -164,26 +192,7 @@ async function readEndpointForRouteV1(routeId: string, routingKind: PluginWebhoo
         || route.revokedAt !== null
         || (!isPluginWebhookSignedVerifierKindV1(route.verifierKind) && route.verifierKind !== "capabilityUrl_v1")
         || route.routingKind !== routingKind
-    ) {
-        return null;
-    }
-
-    if (routingKind === "accountEndpoint") {
-        if (
-            providerInstallationId !== undefined
-            || route.operatorPluginId !== null
-            || route.operatorWebhookContributionId !== null
-            || route.accountEndpointId === null
-            || route.accountEndpoint?.id !== route.accountEndpointId
-            || route.accountEndpoint.routeId !== routeId
-        ) {
-            return null;
-        }
-        return route.accountEndpoint;
-    }
-
-    if (
-        providerInstallationId === undefined
+        || providerInstallationId === undefined
         || providerInstallationId.length === 0
         || route.accountEndpointId !== null
         || route.operatorPluginId === null

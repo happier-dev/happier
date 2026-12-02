@@ -15,7 +15,7 @@ import { openPlainAccountSettingsDbValue } from '@/app/encryption/accountSetting
 import { AccountSettingsPublicationConflict, validateAccountSettingsVersionAtPublicationInTx, writeAccountSettingsInTx } from '@/app/accountSettings/writeAccountSettingsInTx';
 import { inTx, transactionResult, type TransactionResult, type Tx } from '@/storage/inTx';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
-import { mutateReservedAccountScopedKvRowInTx, readReservedAccountScopedKvRowInTx,
+import { mutateReservedAccountScopedKvRowInTx, readReservedAccountScopedKvRowInSnapshot,
     readReservedAccountScopedKvRowMutationConflict,
     type ReservedAccountScopedKvRowDomain } from '@/app/kv/reservedAccountScopedKvRow';
 
@@ -57,7 +57,7 @@ export function markConnectedAccountCatalogRowChangedInTx(tx: Tx,
         hint: { connectedAccountCatalog: true, key: input.key, revision: input.revision } });
 }
 export async function readConnectedAccountCatalogRowInTx(tx: Tx, input: Readonly<{ accountId: string; key: ConnectedAccountCatalogKeyV1 }>) {
-    const result = await readReservedAccountScopedKvRowInTx(tx, { accountId: input.accountId,
+    const result = await readReservedAccountScopedKvRowInSnapshot(tx, { accountId: input.accountId,
         physicalKey: buildConnectedAccountCatalogPhysicalKeyV1(input.key), domain: connectedAccountCatalogRowReadDomain(input.key) });
     if (result.status !== 'present') return result;
     return { status: 'present' as const, revision: result.revision, content: result.envelope };
@@ -113,6 +113,7 @@ export async function mutateConnectedAccountCatalogRowInTx(tx: Tx, input: Mutati
         savedSecretRevisions: mutation.savedSecretRevisions ?? [] })) return { status: 'invalid-reference' };
     const result = await mutateReservedAccountScopedKvRowInTx(tx, { accountId, physicalKey: buildConnectedAccountCatalogPhysicalKeyV1(key),
         expectedRevision: mutation.expectedRevision, envelope: mutation.content, domain: connectedAccountCatalogRowDomain(key),
+        admission: { fence },
         markChanged: ({ tx: changeTx, revision }) => markConnectedAccountCatalogRowChangedInTx(changeTx, { accountId, key, revision }) });
     if (result.status !== 'updated' || !mutation.settingsMutation) return result;
     const settings = await writeAccountSettingsInTx({ tx, accountId, expectedVersion: mutation.settingsMutation.expectedSettingsVersion,

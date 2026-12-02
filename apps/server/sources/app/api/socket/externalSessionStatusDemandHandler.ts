@@ -39,7 +39,7 @@ export function externalSessionStatusDemandHandler(
     if (socket.data.clientType !== 'user-scoped') return;
 
     let currentRevision: number | null = null;
-    let currentMachineIds = new Set<string>();
+    let currentEntriesByMachineId = new Map<string, string>();
 
     socket.on(EXTERNAL_SESSION_STATUS_DEMAND_EVENT_V1, (payload) => {
         const parsed = ExternalSessionStatusDemandReplaceV1Schema.safeParse(payload);
@@ -59,12 +59,30 @@ export function externalSessionStatusDemandHandler(
             entriesByMachineId.set(entry.machineId, entries);
         }
 
-        const nextMachineIds = new Set(entriesByMachineId.keys());
+        const nextEntriesByMachineId = new Map<string, string>();
+        for (const [machineId, entries] of entriesByMachineId) {
+            const normalized = entries
+                .map((entry) => ({
+                    sessionId: entry.sessionId,
+                    linkGeneration: entry.linkGeneration,
+                    demand: entry.demand,
+                }))
+                .sort((a, b) => a.sessionId.localeCompare(b.sessionId)
+                    || a.linkGeneration.localeCompare(b.linkGeneration)
+                    || a.demand.localeCompare(b.demand));
+            nextEntriesByMachineId.set(machineId, JSON.stringify(normalized));
+        }
+
         const affectedMachineIds = [...new Set([
-            ...currentMachineIds,
-            ...nextMachineIds,
+            ...currentEntriesByMachineId.keys(),
+            ...nextEntriesByMachineId.keys(),
         ])].sort();
         for (const machineId of affectedMachineIds) {
+            const previousKey = currentEntriesByMachineId.get(machineId);
+            const nextKey = nextEntriesByMachineId.get(machineId);
+            if (previousKey !== undefined && previousKey === nextKey) {
+                continue;
+            }
             deps.io.to(machineRoom(userId, machineId)).emit(
                 EXTERNAL_SESSION_STATUS_DEMAND_EVENT_V1,
                 {
@@ -81,11 +99,11 @@ export function externalSessionStatusDemandHandler(
             );
         }
         currentRevision = message.revision;
-        currentMachineIds = nextMachineIds;
+        currentEntriesByMachineId = nextEntriesByMachineId;
     });
 
     socket.on('disconnect', () => {
-        for (const machineId of [...currentMachineIds].sort()) {
+        for (const machineId of [...currentEntriesByMachineId.keys()].sort()) {
             deps.io.to(machineRoom(userId, machineId)).emit(
                 EXTERNAL_SESSION_STATUS_DEMAND_EVENT_V1,
                 {
@@ -95,6 +113,6 @@ export function externalSessionStatusDemandHandler(
                 },
             );
         }
-        currentMachineIds.clear();
+        currentEntriesByMachineId.clear();
     });
 }

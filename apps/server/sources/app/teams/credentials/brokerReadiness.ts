@@ -11,6 +11,7 @@ import { getMachinePoolCandidateSnapshots, type MachinePoolCandidateSnapshot } f
 
 import { readTeamCredentialBrokerPlacement, resolveTeamCredentialBrokerPlacementInTx,
     type TeamCredentialBrokerPlacementResource } from './brokerPlacementResolver';
+import { readBrokerMachinesForReadinessInTx } from './brokerMachineEligibility';
 import type { readTeamCredentialCatalogInTx } from './resourceRead';
 
 type CatalogRead = Extract<Awaited<ReturnType<typeof readTeamCredentialCatalogInTx>>, { ok: true }>;
@@ -125,12 +126,20 @@ export async function readTeamCredentialBrokerReadiness(
     }));
     if (demands.length === 0) return { unavailable, presenceByAccount, poolSnapshots, candidateMachineIds };
     await inReadSnapshot(async tx => {
+        const machineTargets = [...machineIdsByAccount].flatMap(([custodianAccountId, ids]) =>
+            [...ids].map(brokerMachineId => ({ custodianAccountId, brokerMachineId })),
+        );
+        const prefetchedMachines = await readBrokerMachinesForReadinessInTx(tx, machineTargets);
         for (const { resource, group } of demands) {
+            const machineKey = resource.brokerMachineId !== null && resource.brokerPoolId === null
+                ? `${resource.custodianAccountId}\u0000${resource.brokerMachineId}`
+                : null;
             const placement = await resolveTeamCredentialBrokerPlacementInTx(tx, {
                 resource, presence: presenceByAccount.get(resource.custodianAccountId) ?? { state: 'unavailable' },
                 requestKey: `credential-catalog\u0000${resource.id}`,
                 ...(resource.brokerPoolId && poolSnapshots.has(`${resource.custodianAccountId}\u0000${resource.brokerPoolId}`)
                     ? { poolSnapshotForProjection: poolSnapshots.get(`${resource.custodianAccountId}\u0000${resource.brokerPoolId}`)! } : {}),
+                ...(machineKey !== null ? { prefetchedBrokerMachine: prefetchedMachines.get(machineKey) ?? null } : {}),
             });
             if (placement.ok && placement.poolSnapshot && resource.brokerPoolId) {
                 poolSnapshots.set(`${resource.custodianAccountId}\u0000${resource.brokerPoolId}`, placement.poolSnapshot);

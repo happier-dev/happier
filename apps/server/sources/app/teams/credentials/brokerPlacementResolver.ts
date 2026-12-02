@@ -19,6 +19,7 @@ import {
     resolveTeamCredentialBrokerMachinePresentInTx,
     resolveTeamCredentialBrokerMachineForSaveInTx,
     type TeamCredentialBrokerMachineEligibilityError,
+    type TeamCredentialBrokerMachineProjection,
     type TeamCredentialBrokerMachineRefusal,
 } from "./brokerMachineEligibility";
 
@@ -361,6 +362,8 @@ export async function resolveTeamCredentialBrokerPlacementInTx(
         expectedPoolMachineId?: string;
         /** Read projections reuse their already acquired canonical Pool snapshot. Launch admission omits this. */
         poolSnapshotForProjection?: MachinePoolCandidateSnapshot;
+        /** Read projections reuse their batch-loaded Machine row. Launch admission omits this. */
+        prefetchedBrokerMachine?: (TeamCredentialBrokerMachineProjection & Readonly<{ id: string }>) | null;
     }>,
 ): Promise<TeamCredentialBrokerPlacementResolution> {
     const read = readTeamCredentialBrokerPlacement(input.resource);
@@ -434,6 +437,7 @@ export async function resolveTeamCredentialBrokerPlacementInTx(
         brokerMachineId: selectedMachineId,
         presence: input.presence,
         ...(input.requiredProtocolVersion === undefined ? {} : { requiredProtocolVersion: input.requiredProtocolVersion }),
+        ...(input.prefetchedBrokerMachine !== undefined ? { prefetchedMachine: input.prefetchedBrokerMachine } : {}),
     });
     if (!broker.ok) return broker;
     return {

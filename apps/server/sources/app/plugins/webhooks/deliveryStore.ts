@@ -142,28 +142,30 @@ export async function movePendingPluginWebhookDeliveriesV1(params: Readonly<{
             select: { id: true, state: true, revision: true },
         });
         const page = scanned.slice(0, pageSize);
-        let moved = 0;
+        const movableIds: string[] = [];
         let skippedClaimed = 0;
         for (const row of page) {
             if (row.state === "claimed") {
                 skippedClaimed += 1;
                 continue;
             }
+            movableIds.push(row.id);
+        }
+        let moved = 0;
+        if (movableIds.length > 0) {
+            // Same difference predicate as the scan inside the Serializable tx:
+            // all movable rows on this page share the same target update.
             const updated = await tx.pluginWebhookDelivery.updateMany({
                 where: {
-                    id: row.id,
+                    id: { in: movableIds },
                     endpointId: endpoint.id,
-                    revision: row.revision,
-                    state: row.state,
+                    state: { in: ["queued", "dead_letter"] },
                     payloadBytes: { gt: 0n },
-                    // Same difference predicate as the scan: a row another
-                    // page or writer already moved no longer matches, so
-                    // repeating a cursor stays monotonic.
                     NOT: currentTargetWhere,
                 },
                 data: { ...currentTargetWhere, revision: { increment: 1 } },
             });
-            moved += updated.count;
+            moved = updated.count;
         }
         if (moved > 0) {
             await markPluginWebhookAccountChangedInTxV1(tx, {

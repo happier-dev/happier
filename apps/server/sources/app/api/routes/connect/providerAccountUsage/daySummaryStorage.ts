@@ -87,7 +87,7 @@ async function readLegacySummaryDays(params: Readonly<{ accountId: string; recor
 }
 
 /** Coverage readers retain stored prefixes and expose pending work; producers load only missing bodies and predecessors. */
-export async function readProviderAccountUsageDaySummaries(params: Readonly<{ accountId: string }> & Read,
+export async function readProviderAccountUsageDaySummaries(params: Readonly<{ accountId: string; indexedPendingDays?: readonly number[] | null }> & Read,
     storage: SummaryStorage): Promise<Response> {
     const range = params.range ? {
         startAtMs: Math.floor(params.range.startAtMs / PROVIDER_ACCOUNT_USAGE_DAY_MS) * PROVIDER_ACCOUNT_USAGE_DAY_MS,
@@ -97,7 +97,9 @@ export async function readProviderAccountUsageDaySummaries(params: Readonly<{ ac
         ...(range ? { dayStartAt: { gte: new Date(range.startAtMs), lt: new Date(range.endAtMs) } } : {}) };
     let missingDays: Response['missingDays'] = [];
     if (params.includeMissingDays || params.includeCoverage) {
-        const indexedPending = await readProviderAccountUsagePendingDays(params, storage);
+        const indexedPending = params.indexedPendingDays !== undefined
+            ? params.indexedPendingDays
+            : await readProviderAccountUsagePendingDays(params, storage);
         const rangeStartAtMs = range?.startAtMs ?? 0;
         const unreadAtMs = params.includeMissingDays && !hasConnectedServiceQuotaObservationTime(rangeStartAtMs)
             ? rangeStartAtMs : undefined;

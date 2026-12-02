@@ -201,7 +201,7 @@ export async function listTeamCredentialUsageLimitsInTx(
     if (parsed.data.cursor && (decoded?.status !== 'ok' || afterCreatedAt === null || afterId === null)) {
         return { ok: false as const, error: 'invalid_limit' as const };
     }
-    const groupIds = await resolveEffectiveTeamGroupIdsForAccountInTx(tx, {
+    const groupIds = auth.manager ? [] : await resolveEffectiveTeamGroupIdsForAccountInTx(tx, {
         teamId: auth.resource.teamId,
         accountId: input.actorAccountId,
     });

@@ -21,7 +21,7 @@ export function registerProviderConnectionsRoutes(app: Fastify): void {
     schema: { response: { 200: asServerProtocolZod(ProviderConnectionsRowReadResponseV1Schema), 500: internal } },
   }, async (request, reply) => {
     try { return reply.send(await inReadSnapshot(tx => readProviderConnectionsRowInTx(tx, { accountId: request.userId }),
-      { transactionClass: 'provider-catalog-read' })); }
+      { transactionClass: 'provider-catalog-read', singleStatementRead: true })); }
     catch (error) {
       if (isTransactionStorageError(error)) throw error;
       return reply.code(500).send({ error: 'internal' });

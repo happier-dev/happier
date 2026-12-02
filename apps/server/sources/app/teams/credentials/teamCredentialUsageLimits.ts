@@ -94,7 +94,8 @@ async function evaluateFromDatabaseInTx(
     const parsedLimits = parseUsageLimitRows(limits);
 
     const groupLimits = parsedLimits.filter((limit) => limit.subjectKind === 'team_group');
-    const resource = groupLimits.length > 0
+    const needsActorGroupLookup = !input.includeAllSubjects && input.currentGroupIds === undefined && groupLimits.length > 0;
+    const resource = needsActorGroupLookup
         ? await tx.teamCredentialResource.findUnique({ where: { id: input.resourceId }, select: { teamId: true } })
         : null;
     const currentGroupIds = input.currentGroupIds ?? (resource

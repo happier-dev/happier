@@ -20,10 +20,11 @@ import {
 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import {
-    readReservedAccountScopedKvRowInTx,
+    readReservedAccountScopedKvRowInSnapshot,
     mutateReservedAccountScopedKvRowInTx,
     type ReservedAccountScopedKvRowDomain,
 } from '@/app/kv/reservedAccountScopedKvRow';
+import { decodeAccountScopedKvJson } from '@/app/kv/accountScopedKv';
 import type { Tx } from '@/storage/inTx';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { listAllQualifiedConnectedAccountsInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
@@ -80,15 +81,34 @@ export function markConnectedAcknowledgementsRowChangedInTx(tx: Tx, input: Reado
 }
 
 export async function readConnectedPresentationRowInTx(tx: Tx, input: Readonly<{ accountId: string }>) {
-    const row = await readReservedAccountScopedKvRowInTx(tx, { ...input,
+    const row = await readReservedAccountScopedKvRowInSnapshot(tx, { ...input,
         physicalKey: CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1, domain: connectedPresentationRowDomain });
     return row.status === 'present' ? { status: 'present' as const, revision: row.revision, content: row.envelope } : row;
 }
 
 export async function readConnectedAcknowledgementsRowInTx(tx: Tx, input: Readonly<{ accountId: string }>) {
-    const row = await readReservedAccountScopedKvRowInTx(tx, { ...input,
+    const row = await readReservedAccountScopedKvRowInSnapshot(tx, { ...input,
         physicalKey: CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1, domain: connectedAcknowledgementsRowDomain });
     return row.status === 'present' ? { status: 'present' as const, revision: row.revision, content: row.envelope } : row;
+}
+
+async function readFencedConnectedMetadataRowInTx<TEnvelope>(tx: Tx, input: Readonly<{
+    accountId: string; physicalKey: string; mode: 'plain' | 'e2ee'; domain: ReservedAccountScopedKvRowDomain<TEnvelope>;
+}>) {
+    const row = await tx.userKVStore.findUnique({
+        where: { accountId_key: { accountId: input.accountId, key: input.physicalKey } },
+        select: { version: true, value: true },
+    });
+    if (row === null) return { status: 'absent' as const };
+    if (row.value === null) return { status: 'deleted' as const, revision: row.version };
+    let decoded: unknown;
+    try { decoded = decodeAccountScopedKvJson(row.value); }
+    catch { return { status: 'invalid-stored-content' as const }; }
+    const parsed = input.domain.parseStoredEnvelope(decoded);
+    if (parsed === null) return { status: 'invalid-stored-content' as const };
+    try { input.domain.assertEnvelopeForMode(parsed, input.mode); }
+    catch { return { status: 'account-mode-mismatch' as const }; }
+    return { status: 'present' as const, revision: row.version, content: parsed };
 }
 
 async function admitConnectedMetadataMutationInTx<TEnvelope>(tx: Tx, input: Readonly<{
@@ -112,7 +132,7 @@ async function admitConnectedMetadataMutationInTx<TEnvelope>(tx: Tx, input: Read
     } else if (input.sourceSettingsVersion !== undefined) {
         throw new Error('Only connected metadata initialization admits a source Settings version');
     }
-    return { status: 'ready' as const };
+    return { status: 'ready' as const, fence };
 }
 
 /** Initializes or edits the Account's presentation catalog; credential tables retain their own authority. */
@@ -120,7 +140,12 @@ export async function mutateConnectedPresentationRowInTx(tx: Tx, input: Connecte
     const admitted = await admitConnectedMetadataMutationInTx(tx, { ...input, domain: connectedPresentationRowDomain });
     if (admitted.status !== 'ready') return admitted;
     if (input.content?.t === 'plain') {
-        const previous = await readConnectedPresentationRowInTx(tx, { accountId: input.accountId });
+        const previous = await readFencedConnectedMetadataRowInTx(tx, {
+            accountId: input.accountId,
+            physicalKey: CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1,
+            mode: admitted.fence.account.currentness.encryptionMode,
+            domain: connectedPresentationRowDomain,
+        });
         if (previous.status !== 'present' && previous.status !== 'absent' && previous.status !== 'deleted') return previous;
         const opened = previous.status === 'present'
             ? openConnectedPresentationContentV1({ content: previous.content, mode: 'plain', material: null }) : null;
@@ -142,6 +167,7 @@ export async function mutateConnectedPresentationRowInTx(tx: Tx, input: Connecte
     return mutateReservedAccountScopedKvRowInTx(tx, { accountId: input.accountId,
         physicalKey: CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1, expectedRevision: input.expectedRevision,
         envelope: input.content, domain: connectedPresentationRowDomain,
+        admission: { fence: admitted.fence },
         markChanged: ({ tx: changeTx, revision }) => markConnectedPresentationRowChangedInTx(changeTx, { accountId: input.accountId, revision }) });
 }
 
@@ -150,7 +176,12 @@ export async function mutateConnectedAcknowledgementsRowInTx(tx: Tx, input: Conn
     const admitted = await admitConnectedMetadataMutationInTx(tx, { ...input, domain: connectedAcknowledgementsRowDomain });
     if (admitted.status !== 'ready') return admitted;
     if (input.content?.t === 'plain') {
-        const previous = await readConnectedAcknowledgementsRowInTx(tx, { accountId: input.accountId });
+        const previous = await readFencedConnectedMetadataRowInTx(tx, {
+            accountId: input.accountId,
+            physicalKey: CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1,
+            mode: admitted.fence.account.currentness.encryptionMode,
+            domain: connectedAcknowledgementsRowDomain,
+        });
         if (previous.status !== 'present' && previous.status !== 'absent' && previous.status !== 'deleted') return previous;
         const opened = previous.status === 'present'
             ? openConnectedAcknowledgementsContentV1({ content: previous.content, mode: 'plain', material: null }) : null;
@@ -171,5 +202,6 @@ export async function mutateConnectedAcknowledgementsRowInTx(tx: Tx, input: Conn
     return mutateReservedAccountScopedKvRowInTx(tx, { accountId: input.accountId,
         physicalKey: CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1, expectedRevision: input.expectedRevision,
         envelope: input.content, domain: connectedAcknowledgementsRowDomain,
+        admission: { fence: admitted.fence },
         markChanged: ({ tx: changeTx, revision }) => markConnectedAcknowledgementsRowChangedInTx(changeTx, { accountId: input.accountId, revision }) });
 }

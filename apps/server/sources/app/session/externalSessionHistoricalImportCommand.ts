@@ -20,7 +20,8 @@ import {
     writeExternalSessionHistoricalImportRecordInTx,
     type ExactHostSessionSystemRecordLookup,
 } from "@/app/session/systemRecords/sessionSystemRecordService";
-import { afterTx, inTx, type Tx } from "@/storage/inTx";
+import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import type { Prisma } from "@prisma/client";
 import { notifySessionTranscriptMutationAfterCommit } from './sessionTranscriptMutationObserver';
@@ -435,6 +436,7 @@ async function bindCommandOwnerInTx(
     actorUserId: string,
     job: HistoricalImportJob,
     command: ExternalSessionOperationSocketCommandV1,
+    observed?: ExactHostSessionSystemRecordLookup,
 ): Promise<HistoricalImportJob> {
     if (
         claimsEqual(job.claim, command.claim)
@@ -447,7 +449,7 @@ async function bindCommandOwnerInTx(
         claim: command.claim,
         revision: Math.max(job.revision, command.expectedRevision),
     };
-    await writeJobInTx(tx, actorUserId, bound);
+    await writeJobInTx(tx, actorUserId, bound, observed);
     return bound;
 }
 
@@ -736,7 +738,8 @@ async function readJobInTx(
     actorUserId: string,
     command: ExternalSessionOperationSocketCommandV1,
 ): Promise<
-    | Exclude<DurableAuthorityRead<HistoricalImportJob>, { kind: "valid" }>
+    | Exclude<DurableAuthorityRead<HistoricalImportJob>, { kind: "valid" } | { kind: "missing" }>
+    | Readonly<{ kind: "missing"; observed: ExactHostSessionSystemRecordLookup }>
     | Readonly<{ kind: "valid"; record: HistoricalImportJob; observed: ExactHostSessionSystemRecordLookup }>
 > {
     const lookup = await findExactHostSessionSystemRecordInTx(tx, {
@@ -746,7 +749,7 @@ async function readJobInTx(
         localId: localIdForOperation(command.claim.operationId),
     });
     if (!lookup.ok) throw new HistoricalImportSystemRecordAddressCollisionError();
-    if (!lookup.row) return { kind: "missing" };
+    if (!lookup.row) return { kind: "missing", observed: lookup };
     if (lookup.row.kind !== HISTORICAL_IMPORT_KIND) {
         throw new HistoricalImportSystemRecordKindConflictError();
     }
@@ -1053,6 +1056,75 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
     }
 
     try {
+        if (command.kind === "inspect") {
+            return await inReadSnapshot(async (tx) => {
+                const [session, jobRead] = await Promise.all([
+                    tx.session.findFirst({
+                        where: { id: command.claim.sessionId, accountId: params.actorUserId },
+                        select: {
+                            id: true,
+                            createdAt: true,
+                            metadataVersion: true,
+                            currentStorageState: true,
+                            seq: true,
+                            acceptedThroughServerSeq: true,
+                            materializationPublicationId: true,
+                            materializedThroughSourceAt: true,
+                            publishedThroughServerSeq: true,
+                            pendingVersion: true,
+                            pendingCount: true,
+                            pendingBlockedCount: true,
+                            active: true,
+                            thinking: true,
+                        },
+                    }),
+                    readJobInTx(tx, params.actorUserId, command),
+                ]);
+                if (!session) return errorResponse("wrong_session", "Session is unavailable.");
+                if (jobRead.kind === "invalid_present") {
+                    return errorResponse("upgrade_required", DURABLE_AUTHORITY_UNREADABLE_MESSAGE);
+                }
+                const job = jobRead.kind === "valid" ? jobRead.record : null;
+                if (job) {
+                    const rejection = authorizeResumeJob(
+                        job,
+                        params.transportMachineId,
+                        command,
+                    );
+                    if (rejection) return rejection;
+                    const priorStableStorage = job.priorStorageState === "machine_only"
+                        ? { state: "machine_only" as const }
+                        : job.state === "importing"
+                            ? readPriorStableStorage(job, session)
+                            : null;
+                    return priorStableStorage
+                        ? {
+                            v: 1,
+                            kind: "authority",
+                            claim: command.claim,
+                            revision: command.expectedRevision,
+                            priorStableStorage,
+                        }
+                        : errorResponse(
+                            "internal_error",
+                            "Historical import prior storage authority is unavailable.",
+                        );
+                }
+                const priorStableStorage = inspectPriorStableStorage(session);
+                return priorStableStorage
+                    ? {
+                        v: 1,
+                        kind: "authority",
+                        claim: command.claim,
+                        revision: command.expectedRevision,
+                        priorStableStorage,
+                    }
+                    : errorResponse(
+                        "storage_mode_conflict",
+                        "Session has no inspectable historical storage authority.",
+                    );
+            });
+        }
         return await inTx(async (tx) => {
         if (command.kind === "admit_persisted_takeover") {
             if (command.publisherPrecondition.machineId !== params.transportMachineId) {
@@ -1203,7 +1275,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                     state: "importing",
                     admission: null,
                 };
-                await writeJobInTx(tx, params.actorUserId, job);
+                await writeJobInTx(tx, params.actorUserId, job, jobRead.observed);
             } else {
                 const rejection = authorizeResumeJob(
                     job,
@@ -1212,7 +1284,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                 );
                 if (rejection) return rejection;
                 if (job.state === "finalized") {
-                    job = await bindCommandOwnerInTx(tx, params.actorUserId, job, command);
+                    job = await bindCommandOwnerInTx(tx, params.actorUserId, job, command, jobRead.observed);
                     return terminalResponse(job)!;
                 }
                 const priorStableStorage = readPriorStableStorage(job, session);
@@ -1228,7 +1300,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                         "Historical import prior storage authority no longer matches begin.",
                     );
                 }
-                job = await bindCommandOwnerInTx(tx, params.actorUserId, job, command);
+                job = await bindCommandOwnerInTx(tx, params.actorUserId, job, command, jobRead.observed);
             }
             const rejection = authorizeJob(job, params.transportMachineId, command);
             if (rejection) return rejection;
@@ -1426,7 +1498,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                     expectedPublication: command.expectedPublication,
                 },
             };
-            await writeJobInTx(tx, params.actorUserId, job);
+            await writeJobInTx(tx, params.actorUserId, job, jobRead.observed);
             return takeoverAdmittedResponse(job, command.attemptId);
         }
 
@@ -1625,7 +1697,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                 publication,
                 state: "finalized",
             };
-            await writeJobInTx(tx, params.actorUserId, job);
+            await writeJobInTx(tx, params.actorUserId, job, jobRead.observed);
             return terminalResponse(job)!;
         }
 
@@ -1655,13 +1727,17 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
             }
             const discardedMessageIds: string[] = [];
             if (job.insertedMessageIds !== null && job.insertedMessageIds.length > 0) {
-                const deleted = await tx.sessionMessage.deleteMany({
-                    where: {
-                        sessionId: session.id,
-                        id: { in: [...job.insertedMessageIds] },
-                    },
-                });
-                if (deleted.count !== job.insertedMessageIds.length) {
+                let deletedCount = 0;
+                for (const chunk of portableQueryChunks({ values: job.insertedMessageIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+                    const deleted = await tx.sessionMessage.deleteMany({
+                        where: {
+                            sessionId: session.id,
+                            id: { in: [...chunk] },
+                        },
+                    });
+                    deletedCount += deleted.count;
+                }
+                if (deletedCount !== job.insertedMessageIds.length) {
                     throw new HistoricalImportDiscardConflictError();
                 }
                 discardedMessageIds.push(...job.insertedMessageIds);
@@ -1734,7 +1810,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                 insertedSequenceSpans: [],
                 state: "discarded",
             };
-            await writeJobInTx(tx, params.actorUserId, job);
+            await writeJobInTx(tx, params.actorUserId, job, jobRead.observed);
             return terminalResponse(job)!;
         }
 
