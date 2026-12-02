@@ -1970,6 +1970,7 @@ export const fr: TranslationStructure = {
             workflowSave: 'Enregistrer le flux de travail',
             filesEditorSave: 'Enregistrer les modifications du fichier',
             workflowRun: 'Exécuter le flux de travail',
+            databaseConsoleRun: 'Exécuter l\'instruction de base de données',
 
             permissionCycle: "Changer de mode d’autorisation",
             splitCanvasCloseLeaf: "Fermer le split",

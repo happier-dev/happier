@@ -2178,6 +2178,7 @@ export const pt: TranslationStructure = {
             workflowSave: 'Salvar fluxo de trabalho',
             filesEditorSave: 'Salvar alterações do arquivo',
             workflowRun: 'Executar fluxo de trabalho',
+            databaseConsoleRun: 'Executar instrução do banco de dados',
 
             permissionCycle: "Modo de permissão de ciclo",
             splitCanvasCloseLeaf: "Fechar divisão",

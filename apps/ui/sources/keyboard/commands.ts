@@ -2,6 +2,7 @@ import type { KeyboardCommand, KeyboardCommandId, KeyboardCommandSettingsTitleKe
 import { canonicalKeyboardCommandId } from './commandAliases';
 import { DERIVED_KEYBOARD_COMMAND_METADATA, readCatalogActionKeyboardCommandMetadata, readSavedWorkflowKeyboardCommandId } from '@happier-dev/protocol/actions/settings/keyboardCommandMetadata';
 import { PANE_FOCUS_KEYBOARD_COMMAND_METADATA } from '@happier-dev/protocol/actions/settings/paneFocusKeyboardCommandMetadata';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { defaultAppDestinationKeyboardCommands, readAppDestinationKeyboardCommand } from './appDestinationCommands';
 import { RIGHT_SIDEBAR_DESTINATION_METADATA } from '@happier-dev/protocol/actions/settings/rightSidebarDestinationMetadata';
@@ -987,7 +988,25 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
             conflictScope: 'workflowEditor',
         },
     },
+    // Run in the Database Console. The Console's Run control registers it while mounted and its editor forwards it, so
+    // it fires with the caret in the statement. Like `workflow.run`, it has its own conflict scope: the Session composer's
+    // Mod+Enter is not reachable from the Console page.
+    {
+        id: 'database.console.run',
+        settingsTitleKey: 'settingsKeyboard.commands.databaseConsoleRun',
+        defaultBinding: {
+            binding: 'Mod+Enter',
+            allowInEditable: true,
+            nativeConsumable: true,
+            conflictScope: 'databaseConsole',
+        },
+    },
 ];
+
+/** The keyboard command that presses a mounted plugin Action control; only the Console's Run has one. */
+export function readActionControlKeyboardCommandId(qualifiedActionId: string): 'database.console.run' | undefined {
+    return qualifiedActionId === DATABASE_STATEMENT_RUN_ACTION_ID_V1 ? 'database.console.run' : undefined;
+}
 
 const keyboardCommandsById: ReadonlyMap<string, KeyboardCommand> = new Map(defaultKeyboardCommands.map(command => [command.id, command]));
 

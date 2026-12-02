@@ -1751,6 +1751,7 @@ export const de: TranslationStructure = {
             workflowSave: 'Workflow speichern',
             filesEditorSave: 'Dateiänderungen speichern',
             workflowRun: 'Workflow ausführen',
+            databaseConsoleRun: 'Datenbankanweisung ausführen',
 
             permissionCycle: "Berechtigungsmodus wechseln",
             splitCanvasCloseLeaf: "Split schließen",

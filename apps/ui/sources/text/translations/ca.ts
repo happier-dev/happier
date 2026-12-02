@@ -1977,6 +1977,7 @@ export const ca: TranslationStructure = {
             workflowSave: 'Desa el flux de treball',
             filesEditorSave: 'Desa els canvis del fitxer',
             workflowRun: 'Executa el flux de treball',
+            databaseConsoleRun: 'Executa la sentència de la base de dades',
 
             permissionCycle: "Mode de permís de cicle",
             splitCanvasCloseLeaf: "Tancament dividit",

@@ -1956,6 +1956,7 @@ export const it: TranslationStructure = {
             workflowSave: 'Salva il flusso di lavoro',
             filesEditorSave: 'Salva le modifiche del file',
             workflowRun: 'Esegui il flusso di lavoro',
+            databaseConsoleRun: 'Esegui l\'istruzione del database',
 
             permissionCycle: "Modalità di autorizzazione del ciclo",
             splitCanvasCloseLeaf: "Chiudi divisione",

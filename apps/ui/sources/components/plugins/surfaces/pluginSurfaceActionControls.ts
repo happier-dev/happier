@@ -31,6 +31,8 @@ import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actio
 export type MountedPluginActionControl = Readonly<{
     id: string;
     contributedPluginId?: string;
+    /** The contributed Action's qualified id, so the host can bind its keyboard command to this control. */
+    contributedActionId?: string;
     presentation: PluginUiActionControlPresentationV1;
     busy: boolean;
 }>;
@@ -191,7 +193,8 @@ export function createPluginSurfaceActionControls(input: Readonly<{
             const binding: Binding = { action, publish: subscription.publish,
                 abort: new AbortController(),
                 view: Object.freeze({ id: payload.subscriptionId, presentation: payload.presentation, busy: false,
-                    ...(action.contributed ? { contributedPluginId: action.contributed.pluginId } : {}) }) };
+                    ...(action.contributed ? { contributedPluginId: action.contributed.pluginId,
+                        contributedActionId: formatQualifiedPluginActionId(action.contributed) } : {}) }) };
             controls.set(payload.subscriptionId, binding);
             subscription.retain(() => release(payload.subscriptionId, binding));
             publish();

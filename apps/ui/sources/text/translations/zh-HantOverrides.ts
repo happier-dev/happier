@@ -1973,6 +1973,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
           workflowSave: '儲存工作流程',
           filesEditorSave: '儲存檔案編輯',
           workflowRun: '執行工作流程',
+          databaseConsoleRun: '執行資料庫陳述式',
       },
   },
 

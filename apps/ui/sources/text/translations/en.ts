@@ -1568,6 +1568,7 @@ const enSettingsKeyboard = {
     workflowSave: 'Save workflow',
     filesEditorSave: 'Save file edits',
     workflowRun: 'Run workflow',
+    databaseConsoleRun: 'Run database statement',
 
     permissionCycle: 'Cycle permission mode',
     splitCanvasCloseLeaf: 'Close split',

@@ -2124,6 +2124,7 @@ export const ja: TranslationStructure = {
             workflowSave: 'ワークフローを保存',
             filesEditorSave: 'ファイルの編集を保存',
             workflowRun: 'ワークフローを実行',
+            databaseConsoleRun: 'データベースのステートメントを実行',
 
             permissionCycle: "サイクル許可モード",
             splitCanvasCloseLeaf: "スプリットを閉じる",

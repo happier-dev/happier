@@ -1955,6 +1955,7 @@ export const zhHans: TranslationStructure = {
             workflowSave: '保存工作流',
             filesEditorSave: '保存文件编辑',
             workflowRun: '运行工作流',
+            databaseConsoleRun: '运行数据库语句',
 
             permissionCycle: "循环权限模式",
             splitCanvasCloseLeaf: "关闭分割",

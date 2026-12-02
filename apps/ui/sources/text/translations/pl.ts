@@ -1970,6 +1970,7 @@ export const pl: TranslationStructure = {
             workflowSave: 'Zapisz przepływ pracy',
             filesEditorSave: 'Zapisz zmiany pliku',
             workflowRun: 'Uruchom przepływ pracy',
+            databaseConsoleRun: 'Uruchom instrukcję bazy danych',
 
             permissionCycle: "Tryb uprawnień rowerowych",
             splitCanvasCloseLeaf: "Zamknij podział",

@@ -1971,6 +1971,7 @@ export const ru: TranslationStructure = {
             workflowSave: 'Сохранить рабочий процесс',
             filesEditorSave: 'Сохранить изменения файла',
             workflowRun: 'Запустить рабочий процесс',
+            databaseConsoleRun: 'Выполнить инструкцию базы данных',
 
             permissionCycle: "Режим разрешения цикла",
             splitCanvasCloseLeaf: "Закрыть раскол",

@@ -5,6 +5,8 @@ import { useUnistyles } from 'react-native-unistyles';
 import { RoundButton, type RoundButtonDisplay } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
+import { readActionControlKeyboardCommandId } from '@/keyboard/commands';
+import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
 import { resolvePluginUiIconName } from './iconToken/resolvePluginUiIconToken';
 import {
     readPluginActionControlPlacement,
@@ -16,11 +18,12 @@ import { PluginSurfaceProjectionDemand } from './PluginSurfaceProjectionDemand';
 const DISPLAY = { primary: 'default', secondary: 'secondary', plain: 'inverted', destructive: 'destructive' } as const satisfies Record<string, RoundButtonDisplay>;
 
 /** The one physical host button for a registered control, in the slot or at its declaration. */
-function PluginActionControlButton({ controls, id, contributedPluginId, presentation, busy, reviewedInput }: Readonly<{
+function PluginActionControlButton({ controls, id, contributedPluginId, contributedActionId, presentation, busy, reviewedInput }: Readonly<{
     controls: PluginSurfaceActionControls;
     /** Absent until the host admits the registration: the button holds its place but does nothing. */
     id: string | undefined;
     contributedPluginId?: string;
+    contributedActionId?: string;
     presentation: PluginUiActionControlPresentationV1;
     busy: boolean;
     reviewedInput?: PluginUiJsonValueV1;
@@ -28,6 +31,14 @@ function PluginActionControlButton({ controls, id, contributedPluginId, presenta
     const { theme } = useUnistyles();
     const testID = id === undefined ? {} : { testID: `plugin-surface-action-control:${id}` };
     const onPress = () => { if (id !== undefined) void controls.press(id, reviewedInput); };
+    // The shortcut presses this same host button, so it prepares and executes exactly like a click and is ignored while the
+    // control is busy or disabled.
+    const shortcutCommandId = contributedActionId === undefined ? undefined : readActionControlKeyboardCommandId(contributedActionId);
+    const shortcutPressable = !busy && presentation.disabled !== true;
+    useKeyboardShortcutHandlers(React.useMemo(
+        () => shortcutCommandId !== undefined && id !== undefined && shortcutPressable
+            ? { [shortcutCommandId]: () => { void controls.press(id, reviewedInput); } } : {},
+        [shortcutCommandId, shortcutPressable, controls, id, reviewedInput]));
     // A described control is a row (glyph, title over its line, the disclosure when it leads somewhere): the list
     // row's own anatomy, so it reads like every other row that opens something.
     // The host's button for an author's Action.Control stands at the plugin Button's own default size (`normal`, the page
@@ -64,7 +75,7 @@ export function MountedPluginActionControls({ controls }: Readonly<{ controls: P
     if (snapshot.length === 0) return null;
     // A press at the surface's end, its own width: never a bar across the pane.
     return <View style={BAND_STYLE}>{snapshot.map(control => <View key={control.id}>
-        <PluginActionControlButton controls={controls} id={control.id} contributedPluginId={control.contributedPluginId} presentation={control.presentation} busy={control.busy} />
+        <PluginActionControlButton controls={controls} id={control.id} contributedPluginId={control.contributedPluginId} contributedActionId={control.contributedActionId} presentation={control.presentation} busy={control.busy} />
     </View>)}</View>;
 }
 
@@ -88,7 +99,7 @@ export function PluginInlineActionControl({ controls, control, presentation, rev
         () => id === undefined ? NO_CONTROL : controls.getSnapshot().find(entry => entry.id === id));
     // A bound control the mount no longer offers (Actions unavailable, released) draws nothing, as in the slot.
     if (id !== undefined && view === undefined) return null;
-    return <PluginActionControlButton controls={controls} id={view?.id} contributedPluginId={view?.contributedPluginId}
+    return <PluginActionControlButton controls={controls} id={view?.id} contributedPluginId={view?.contributedPluginId} contributedActionId={view?.contributedActionId}
         presentation={view?.presentation ?? presentation} busy={view?.busy ?? false} reviewedInput={reviewedInput} />;
 }
 

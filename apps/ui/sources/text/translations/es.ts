@@ -2143,6 +2143,7 @@ export const es: TranslationStructure = {
             workflowSave: 'Guardar flujo de trabajo',
             filesEditorSave: 'Guardar cambios del archivo',
             workflowRun: 'Ejecutar flujo de trabajo',
+            databaseConsoleRun: 'Ejecutar sentencia de base de datos',
 
             permissionCycle: "Modo de permiso de ciclo",
             splitCanvasCloseLeaf: "Cerrar división",

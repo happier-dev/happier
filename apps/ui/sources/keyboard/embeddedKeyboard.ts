@@ -12,5 +12,6 @@ export function selectEmbeddedKeyboardHandlers(handlers: KeyboardShortcutHandler
         ...find,
         'files.editor.save': handlers['files.editor.save'],
         'editor.selection.ask': handlers['editor.selection.ask'],
+        'database.console.run': handlers['database.console.run'],
     } : find;
 }
