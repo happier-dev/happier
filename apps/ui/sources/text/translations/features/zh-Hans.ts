@@ -4850,6 +4850,7 @@ const en = Shared_connectedServicesCollectionTranslations.en;
 const zhHans: ConnectedServicesCollectionCopy = {
     accountLabel: ({ service }) => `${service} 账户`,
     accountLabelNumbered: ({ service, number }) => `${service} 账户 ${number}`,
+    accountNumbered: ({ number }) => `账户 ${number}`,
     meterResetsIn: ({ time }) => `${time}后`,
     meterNextResetIn: ({ time }) => `下次在${time}后`,
     meterResetsAt: ({ countdown, time }) => `${countdown} · ${time}`,

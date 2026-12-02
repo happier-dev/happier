@@ -64,8 +64,8 @@ describe('presentQualifiedConnectedAccountTarget', () => {
     }).secondaryLabel);
     // The same Vercel identity twice: only their number tells them apart.
     const numbered = present([connection('first', 'team_same'), connection('second', 'team_same')]);
-    expect(numbered).toEqual([t('connectedServicesCollection.accountLabelNumbered', { service: 'Vercel', number: 1 }),
-      t('connectedServicesCollection.accountLabelNumbered', { service: 'Vercel', number: 2 })]);
+    expect(numbered).toEqual([t('connectedServicesCollection.accountNumbered', { number: 1 }),
+      t('connectedServicesCollection.accountNumbered', { number: 2 })]);
     // Two identities: each one's identity hint.
     const identities = present([connection('first', 'team_one'), connection('second', 'team_two')]);
     expect(identities[0]).toBeTruthy();

@@ -334,7 +334,7 @@ export function presentQualifiedConnectedAccountTarget(input: Readonly<{
       secondaryParts: [
         name.serviceFallback ? null : serviceSecondary(serviceTitle),
         name.email,
-        name.numbered ? t('connectedServicesCollection.accountLabelNumbered', { service: serviceTitle, number: name.numbered.number })
+        name.numbered ? t('connectedServicesCollection.accountNumbered', { number: name.numbered.number })
           : name.inlineLabel && name.identityLabel !== name.email ? name.identityLabel : null,
       ],
     });

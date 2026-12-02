@@ -4910,6 +4910,7 @@ const en = Shared_connectedServicesCollectionTranslations.en;
 const ja: ConnectedServicesCollectionCopy = {
     accountLabel: ({ service }) => `${service} アカウント`,
     accountLabelNumbered: ({ service, number }) => `${service} アカウント ${number}`,
+    accountNumbered: ({ number }) => `アカウント ${number}`,
     meterResetsIn: ({ time }) => `${time}後`,
     meterNextResetIn: ({ time }) => `次は${time}後`,
     meterResetsAt: ({ countdown, time }) => `${countdown} · ${time}`,

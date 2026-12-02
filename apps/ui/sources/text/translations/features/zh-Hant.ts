@@ -4851,6 +4851,7 @@ const en = Shared_connectedServicesCollectionTranslations.en;
 const zhHant: ConnectedServicesCollectionCopy = {
     accountLabel: ({ service }) => `${service} 帳戶`,
     accountLabelNumbered: ({ service, number }) => `${service} 帳戶 ${number}`,
+    accountNumbered: ({ number }) => `帳戶 ${number}`,
     meterResetsIn: ({ time }) => `${time}後`,
     meterNextResetIn: ({ time }) => `下次在${time}後`,
     meterResetsAt: ({ countdown, time }) => `${countdown} · ${time}`,

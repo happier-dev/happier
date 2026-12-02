@@ -4946,6 +4946,7 @@ const en = Shared_connectedServicesCollectionTranslations.en;
 const pt: ConnectedServicesCollectionCopy = {
     accountLabel: ({ service }) => `Conta ${service}`,
     accountLabelNumbered: ({ service, number }) => `Conta ${service} ${number}`,
+    accountNumbered: ({ number }) => `Conta ${number}`,
     meterResetsIn: ({ time }) => `em ${time}`,
     meterNextResetIn: ({ time }) => `o próximo em ${time}`,
     meterResetsAt: ({ countdown, time }) => `${countdown} · ${time}`,

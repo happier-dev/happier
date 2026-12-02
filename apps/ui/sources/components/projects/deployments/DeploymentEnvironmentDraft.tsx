@@ -1900,7 +1900,8 @@ export const DeploymentEnvironmentDraft = React.memo(
             <ItemGroup testID="project-deployments.draft.deployReview" surface="none" header="none">
               <SurfaceStateCard testID="project-deployments.draft.deployAsk" size="line" kind="warning"
                 title={deployAskLine.title} {...(deployAskLine.reason ? { reason: deployAskLine.reason } : {})}
-                action={{ label: t('newApp.deploy.details'),
+                // Its facts are the review's technical details, named so (the result line above keeps Setup's own Details).
+                action={{ label: t('approvals.technicalDetails'),
                   testID: 'project-deployments.draft.deployAsk.details', onPress: () => setDeployAskOpen(open => !open) }} />
             </ItemGroup>
             {deployAskOpen ? reviewFacts : null}
