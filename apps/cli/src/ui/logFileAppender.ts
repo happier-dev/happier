@@ -1,7 +1,6 @@
 import { appendFileSync, closeSync, fstatSync, ftruncateSync, mkdirSync, openSync, readSync, statSync, writeSync } from 'node:fs';
 import { appendFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import type { setTimeout as nodeSetTimeout } from 'node:timers';
 
 export const DEFAULT_LOG_FLUSH_INTERVAL_MS = 250;
 export const DEFAULT_LOG_MAX_BUFFERED_BYTES = 256 * 1024;
@@ -73,7 +72,7 @@ export class BufferedFileAppender {
 
     private scheduleFlush(): void {
         if (this.flushTimer) return;
-        const timer = (setTimeout as typeof nodeSetTimeout)(() => {
+        const timer = setTimeout<[]>(() => {
             this.flushTimer = null;
             void this.flushAsync();
         }, this.flushIntervalMs);
