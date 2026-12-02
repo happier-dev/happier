@@ -240,10 +240,61 @@ export async function discover(token: string, context: ConnectedAccountAuthentic
       return { status: 'unavailable', diagnostic: { ...diagnostic('vercel_configuration_unavailable', 'The Vercel team could not be saved. Try the connection again.'),
         details: { failureCause: projectActionFailureCauseV1(error, 'machine.account.stage_configuration') } } };
     }
-    return await stageToken(context, token, signal) ?? result;
+    return await stageToken(context, token, signal) ?? await offerProject(context, token, only.id, null, signal) ?? result;
   }
   const staged = await stageToken(context, token, signal);
   if (staged) return staged;
   return { status: 'configurationRequired',
     fields: teams.length > 0 ? [teamField(teams)] : unlistedScopeFields };
+}
+
+/** Attempt custody naming the team whose projects this attempt already offered. */
+export const projectChoiceKey = 'projectChoiceTeamId';
+type Configuration = Extract<ConnectedAccountAuthCompletionResult, { status: 'configurationRequired' }>;
+
+function projectField(projects: readonly Choice[] | null): PluginConnectedAccountConfigurationFieldV2 {
+  return { id: 'projectId', title: 'Vercel project', required: false, secret: false,
+    description: 'Sandboxes need a project. Deployments and AI Gateway work without one.',
+    schema: projects ? { type: 'string', enum: projects.map((project) => project.id) } : { type: 'string', minLength: 1 },
+    presentation: projects
+      ? { order: 2, options: projects.map((project) => ({ value: project.id, title: project.name })) }
+      : { order: 2, placeholder: 'prj_…' } };
+}
+
+/**
+ * Offers the chosen team's projects once per attempt, for a pasted token and a sign-in alike. The project is
+ * optional: Sandboxes need one, Deployments and AI Gateway do not. A listing that cannot answer falls back to
+ * typing the project ID; the chosen project is probed.
+ */
+export async function offerProject(
+  context: ConnectedAccountAuthenticationContext,
+  token: string,
+  teamId: string,
+  team: Choice | null,
+  signal: AbortSignal,
+): Promise<Failure | Configuration | null> {
+  const listed = await listProjects(token, teamId, context, signal);
+  if (listed !== 'unlisted' && 'status' in listed && listed.status === 'rejected'
+    && listed.diagnostic.code === 'vercel_invalid_token') return listed;
+  const projects = Array.isArray(listed) ? listed : null;
+  if (projects?.length === 0) return null;
+  await context.attemptCredentials.set(projectChoiceKey, teamId, { signal });
+  signal.throwIfAborted();
+  return { status: 'configurationRequired', fields: [...(team ? [teamField([team])] : []), projectField(projects)] };
+}
+
+/**
+ * The attempt's final scope probe: a connected team without a project offers the team's projects once, and a
+ * connected attempt drops the offer marker (the public team id used as attempt state would otherwise be
+ * redacted from later Action results).
+ */
+export async function settleScope(context: ConnectedAccountAuthenticationContext, token: string, scope: Scope | null,
+  checked: ProbeResult, signal: AbortSignal): Promise<ConnectedAccountAuthCompletionResult> {
+  if (scope && checked.status === 'connected' && scope.projectId === undefined
+    && await context.attemptCredentials.get(projectChoiceKey, { signal }) !== scope.teamId) {
+    const offered = await offerProject(context, token, scope.teamId, null, signal);
+    if (offered) return offered;
+  }
+  if (checked.status === 'connected') await context.attemptCredentials.delete(projectChoiceKey, { signal });
+  return checked;
 }

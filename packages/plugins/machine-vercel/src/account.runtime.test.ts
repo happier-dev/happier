@@ -135,11 +135,13 @@ describe('activated Vercel vendor Connected Account', () => {
   });
 
   it('probes team-scoped personal tokens without requiring an existing project or user-level metadata', async () => {
-    const h = await host({ values: { teamId } });
+    // A team with no project to offer connects as the team.
+    const h = await host({ values: { teamId }, route: request => new URL(request.url).pathname === '/v10/projects'
+      ? { status: 200, body: { projects: [], pagination: { count: 0, next: null, prev: null } } } : { status: 200, body: team } });
     try {
       expect(await h.mode.complete({ fields: { token: secret } }, h.authentication))
         .toMatchObject({ status: 'connected', displayName: 'Example team', scopes: [] });
-      expect(h.requests.map(r => r.url)).toEqual(['https://api.vercel.com/v2/teams/team_example']);
+      expect(h.requests.map(r => new URL(r.url).pathname)).toEqual(['/v2/teams/team_example', '/v10/projects']);
       expect(h.staged.get('token')).toBe(secret);
     } finally { await h.kit.dispose(); }
   });
@@ -367,6 +369,8 @@ describe('Vercel team picker from a pasted token', () => {
       teams: url.searchParams.has('until') ? [{ id: 'team_second', name: 'Second team' }] : [{ id: 'team_first', name: 'First team' }],
       pagination: { count: 1, next: url.searchParams.has('until') ? null : 1234, prev: null },
     } };
+    // The chosen team has no project to offer, so it connects as the team.
+    if (url.pathname === '/v10/projects') return { status: 200, body: { projects: [], pagination: { count: 0, next: null, prev: null } } };
     return { status: 200, body: { id: 'team_second', name: 'Second team' } };
   }
 
@@ -387,7 +391,7 @@ describe('Vercel team picker from a pasted token', () => {
       const chosen = { ...h.authentication, configuration: { ...h.authentication.configuration, values: { teamId: 'team_second' } } };
       expect(await h.mode.reconcile?.(chosen))
         .toMatchObject({ status: 'connected', credentialKind: 'token', displayName: 'Second team', providerIdentity: { organizationId: 'team_second' } });
-      expect(h.requests.at(-1)?.url).toBe('https://api.vercel.com/v2/teams/team_second');
+      expect(h.requests.slice(-2).map(request => new URL(request.url).pathname)).toEqual(['/v2/teams/team_second', '/v10/projects']);
     } finally { await h.kit.dispose(); }
   });
 
@@ -396,12 +400,14 @@ describe('Vercel team picker from a pasted token', () => {
     const h = await host({ values: {}, stageAccountConfiguration: async replacement => { stagedConfiguration.push(replacement); },
       route: request => new URL(request.url).pathname === '/v2/teams'
         ? { status: 200, body: { teams: [{ id: teamId, name: 'Example team' }], pagination: { count: 1, next: null, prev: null } } }
-        : { status: 200, body: team } });
+        : new URL(request.url).pathname === '/v10/projects'
+          ? { status: 200, body: { projects: [], pagination: { count: 0, next: null, prev: null } } }
+          : { status: 200, body: team } });
     try {
       expect(await h.mode.complete({ fields: { token: secret } }, h.authentication))
         .toMatchObject({ status: 'connected', credentialKind: 'token', displayName: 'Example team', providerIdentity: { organizationId: teamId } });
       expect(stagedConfiguration).toEqual([expect.objectContaining({ values: { teamId } })]);
-      expect(h.requests.map(request => request.url)).toEqual([teamsUrl, 'https://api.vercel.com/v2/teams/team_example']);
+      expect(h.requests.map(request => new URL(request.url).pathname)).toEqual(['/v2/teams', '/v2/teams/team_example', '/v10/projects']);
       expect(h.staged.get('token')).toBe(secret);
     } finally { await h.kit.dispose(); }
   });
@@ -450,6 +456,56 @@ describe('Vercel team picker from a pasted token', () => {
       expect(result).toMatchObject({ diagnostic: { code: vector.code } });
       expect(h.staged.size).toBe(0);
       expect(JSON.stringify(result)).not.toContain(secret);
+    } finally { await h.kit.dispose(); }
+  });
+
+  // Sandboxes need a project (DESIGN-ACCEPT-OWNED-1202 §3: a team-only token connection dead-ended at
+  // "Choose a Vercel project" with no project field). The token mode offers the team's projects as sign-in does.
+  function projectRoutes(request: HttpRequest) {
+    const url = new URL(request.url);
+    if (url.pathname === '/v10/projects') return { status: 200, body: {
+      projects: [{ id: projectId, accountId: teamId, name: 'Example project' }], pagination: { count: 1, next: null, prev: null } } };
+    if (url.pathname === `/v9/projects/${projectId}`) return { status: 200, body: project };
+    if (url.pathname === '/v2/teams') return { status: 200, body: { teams: [{ id: teamId, name: 'Example team' }], pagination: { count: 1, next: null, prev: null } } };
+    return { status: 200, body: team };
+  }
+
+  it('offers the typed team\'s projects once and connects the chosen project with the staged token', async () => {
+    const h = await host({ values: { teamId }, route: projectRoutes });
+    try {
+      const offered = await h.mode.complete({ fields: { token: secret } }, h.authentication);
+      expect(offered).toMatchObject({ status: 'configurationRequired', fields: [expect.objectContaining({
+        id: 'projectId', required: false, schema: { type: 'string', enum: [projectId] },
+        presentation: expect.objectContaining({ options: [{ value: projectId, title: 'Example project' }] }),
+      })] });
+      admitsDiscoveredFields(offered);
+      expect(h.staged.get('token')).toBe(secret);
+      expect(JSON.stringify(offered)).not.toContain(secret);
+      const chosen = { ...h.authentication, configuration: { ...h.authentication.configuration, values: { teamId, projectId } } };
+      expect(await h.mode.reconcile?.(chosen)).toMatchObject({ status: 'connected', displayName: 'Example project',
+        providerIdentity: { organizationId: teamId } });
+      expect(h.requests.at(-1)?.url).toBe(`https://api.vercel.com/v9/projects/${projectId}?teamId=${teamId}`);
+      // The public team id used as attempt state never stays in credential custody.
+      expect([...h.staged.keys()]).toEqual(['token']);
+    } finally { await h.kit.dispose(); }
+  });
+
+  it('connects the team alone when the person skips the offered project', async () => {
+    const h = await host({ values: { teamId }, route: projectRoutes });
+    try {
+      expect(await h.mode.complete({ fields: { token: secret } }, h.authentication)).toMatchObject({ status: 'configurationRequired' });
+      const listings = h.requests.length;
+      expect(await h.mode.reconcile?.(h.authentication)).toMatchObject({ status: 'connected', displayName: 'Example team' });
+      expect(h.requests.slice(listings).map(request => new URL(request.url).pathname)).toEqual([`/v2/teams/${teamId}`]);
+      expect([...h.staged.keys()]).toEqual(['token']);
+    } finally { await h.kit.dispose(); }
+  });
+
+  it('offers the projects after choosing the only team in place', async () => {
+    const h = await host({ values: {}, stageAccountConfiguration: async () => {}, route: projectRoutes });
+    try {
+      expect(await h.mode.complete({ fields: { token: secret } }, h.authentication)).toMatchObject({ status: 'configurationRequired',
+        fields: [expect.objectContaining({ id: 'projectId' })] });
     } finally { await h.kit.dispose(); }
   });
 

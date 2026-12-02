@@ -5,7 +5,7 @@ import type {
   ConnectedAccountPortableReadContext, ConnectedAccountPortableRuntime, ConnectedAccountReadContext, ConnectedAccountRuntime,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { readVercelQuota } from './quota.js';
-import { diagnostic, discover, identifier, object, operationSignal, origin, parseBody, probe, scopeOf, send, stageToken, validToken } from './probe.js';
+import { diagnostic, discover, identifier, object, operationSignal, origin, parseBody, probe, scopeOf, send, settleScope, stageToken, validToken } from './probe.js';
 import { refreshVercelOAuth, revokeVercelOAuth, vercelOAuthMode, vercelOAuthStatus } from './oauth.js';
 
 export const ACCOUNT_ID = 'vercel-account';
@@ -99,9 +99,11 @@ export const connectedAccountRuntime: ConnectedAccountRuntime = {
       return { status: 'rejected', diagnostic: diagnostic('vercel_invalid_token', 'Enter a Vercel personal access token.') };
     }
     if (context.configuration.values.teamId === undefined) return await discover(token, context, signal);
-    const result = await probe(token, scopeOf(context), context, signal);
+    const scope = scopeOf(context);
+    const result = await probe(token, scope, context, signal);
     if (result.status !== 'connected') return result;
-    return await stageToken(context, token, signal) ?? result;
+    // A team without a project offers its projects next: Sandboxes need one (DESIGN-ACCEPT-OWNED-1202 §3).
+    return await stageToken(context, token, signal) ?? await settleScope(context, token, scope, result, signal);
   },
   // Continues a discovered team choice with the token already staged in this attempt.
   async reconcile(context, options) {
@@ -114,7 +116,8 @@ export const connectedAccountRuntime: ConnectedAccountRuntime = {
       return { status: 'unavailable', diagnostic: diagnostic('vercel_credential_storage_unavailable', 'The Vercel token could not be read from this connection attempt. Try the connection again.') };
     }
     if (!validToken(token)) return { status: 'rejected', diagnostic: diagnostic('vercel_invalid_token', 'Paste the Vercel access token again.') };
-    return await probe(token, scopeOf(context), context, signal);
+    const scope = scopeOf(context);
+    return await settleScope(context, token, scope, await probe(token, scope, context, signal), signal);
   } }, oauth: vercelOAuthMode } },
   status: (context, options) => context.configuration.target.modeId === 'oauth' ? vercelOAuthStatus(context, options) : health(context, options),
   quota: readVercelQuota,

@@ -18,18 +18,19 @@ import type {
   ConnectedAccountMutationContext,
   ConnectedAccountReadContext,
   ConnectedAccountRuntime,
-  PluginConnectedAccountConfigurationFieldV2,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { HttpResponse } from '@happier-dev/plugin-sdk/http';
 import {
   type Choice,
   diagnostic,
-  listProjects,
   listTeams,
   object,
+  offerProject,
   origin,
   parseBody,
   probe,
+  projectChoiceKey,
+  settleScope,
   scopeOf,
   stageToken,
   teamField,
@@ -296,19 +297,8 @@ function signedIn(
   };
 }
 
-/** Attempt custody naming the team whose projects this attempt already offered. */
-const projectChoiceKey = 'projectChoiceTeamId';
 type Configuration = Extract<ConnectedAccountAuthCompletionResult, { status: 'configurationRequired' }>;
 type Connected = Extract<ConnectedAccountAuthCompletionResult, { status: 'connected' }>;
-
-function projectField(projects: readonly Choice[] | null): PluginConnectedAccountConfigurationFieldV2 {
-  return { id: 'projectId', title: 'Vercel project', required: false, secret: false,
-    description: 'Sandboxes need a project. Deployments and AI Gateway work without one.',
-    schema: projects ? { type: 'string', enum: projects.map((project) => project.id) } : { type: 'string', minLength: 1 },
-    presentation: projects
-      ? { order: 2, options: projects.map((project) => ({ value: project.id, title: project.name })) }
-      : { order: 2, placeholder: 'prj_…' } };
-}
 
 /**
  * `/v2/teams` lists memberships, not grants: each listed team is probed with
@@ -344,28 +334,6 @@ async function chooseGrantedTeam(
       details: { failureCause: projectActionFailureCauseV1(error, 'machine.account.stage_configuration') } } };
   }
   return { status: 'chosen', team: only.team, result: only.result };
-}
-
-/**
- * Offers the chosen team's projects once per attempt. The project is optional:
- * Sandboxes need one, Deployments and AI Gateway do not. A listing that cannot
- * answer falls back to typing the project ID; the chosen project is probed.
- */
-async function offerProject(
-  context: ConnectedAccountAuthenticationContext,
-  token: string,
-  teamId: string,
-  team: Choice | null,
-  signal: AbortSignal,
-): Promise<Failure | Configuration | null> {
-  const listed = await listProjects(token, teamId, context, signal);
-  if (listed !== 'unlisted' && 'status' in listed && listed.status === 'rejected'
-    && listed.diagnostic.code === 'vercel_invalid_token') return listed;
-  const projects = Array.isArray(listed) ? listed : null;
-  if (projects?.length === 0) return null;
-  await context.attemptCredentials.set(projectChoiceKey, teamId, { signal });
-  signal.throwIfAborted();
-  return { status: 'configurationRequired', fields: [...(team ? [teamField([team])] : []), projectField(projects)] };
 }
 
 export const vercelOAuthMode: Extract<
@@ -481,18 +449,8 @@ export const vercelOAuthMode: Extract<
       // Validate the scope before reading the choice marker. Reading it registers
       // its team ID for redaction, and the probe requires the exact response URL.
       const checked = await probe(token, scope, context, signal, true);
-      if (scope && checked.status === 'connected' && scope.projectId === undefined
-        && await context.attemptCredentials.get(projectChoiceKey, { signal }) !== scope.teamId) {
-        const offered = await offerProject(context, token, scope.teamId, null, signal);
-        if (offered?.status === 'configurationRequired') return offered;
-        if (offered) return signedIn(offered, identity);
-      }
-      if (checked.status === 'connected') {
-        // The prompt used the public Team ID as attempt state. Leaving it in
-        // credential custody would redact that Team in later Action results.
-        await context.attemptCredentials.delete(projectChoiceKey, { signal });
-      }
-      return signedIn(checked, identity);
+      const settled = await settleScope(context, token, scope, checked, signal);
+      return settled.status === 'configurationRequired' ? settled : signedIn(settled, identity);
     } catch (error) {
       return failure(error, signal);
     }
