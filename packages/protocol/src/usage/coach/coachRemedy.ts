@@ -1,3 +1,4 @@
+import { SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '../../actions/actionIds.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { SettingsDeclarationValueV1Schema } from '../../actions/settingsDeclarationActionFamily.js';
@@ -24,7 +25,6 @@ export const UsageCoachRemedySchema = lazyZodSchema(() => z.discriminatedUnion('
         expectedRevision: z.union([z.number().check(z.int(), z.nonnegative(), z.int()), z.literal('absent')]) }),
     z.strictObject({ kind: z.literal('prepared_session'), input: preparedReview }),
     z.strictObject({ kind: z.literal('recovery'), sessionId: identity,
-        actionId: z.enum(['session.usageLimit.waitResume.enable', 'session.usageLimit.waitResume.cancel',
-            'session.usageLimit.checkNow', 'session.usageLimit.consumeResetCredit']) }),
+        actionId: z.enum(Object.values(SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1)) }),
 ]));
 export type UsageCoachRemedy = z.infer<typeof UsageCoachRemedySchema>;

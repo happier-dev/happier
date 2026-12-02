@@ -435,6 +435,13 @@ const otherReviewCommentMutationActionIds = REVIEW_COMMENT_MUTATION_ACTION_IDS_V
 
 export const CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID = 'ui.current_context.command.invoke' as const;
 
+export const SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 = Object.freeze({
+  waitResumeEnable: 'session.usageLimit.waitResume.enable',
+  waitResumeCancel: 'session.usageLimit.waitResume.cancel',
+  checkNow: 'session.usageLimit.checkNow',
+  consumeResetCredit: 'session.usageLimit.consumeResetCredit',
+} as const);
+
 export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   plugin_collection_sharing: PLUGIN_COLLECTION_SHARING_ACTION_IDS_V1,
   deployments: [...DEPLOYMENT_ACTION_IDS_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1],
@@ -688,10 +695,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.goal.set',
     'session.goal.clear',
     SESSION_TASKS_SET_ACTION_ID_V1,
-    'session.usageLimit.waitResume.enable',
-    'session.usageLimit.waitResume.cancel',
-    'session.usageLimit.checkNow',
-    'session.usageLimit.consumeResetCredit',
+    ...Object.values(SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1),
     'session.terminalComposer.clear',
     'session.pendingInput.interruptAndRun',
     'session.vendor_plugin_catalog.list',

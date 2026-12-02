@@ -1,5 +1,5 @@
 import { z } from '../../zodRuntimePolicy.js';
-import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1, SIDE_QUESTION_START_ACTION_ID, type ActionId } from '../actionIds.js';
+import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, SIDE_QUESTION_START_ACTION_ID, type ActionId } from '../actionIds.js';
 import { type ActionContextualDefaults } from '../contextualDefaults.js';
 
 
@@ -85,10 +85,7 @@ export const CURRENT_SESSION_CONTEXT_ACTION_IDS = new Set<ActionId>([
   'session.goal.get',
   'session.goal.set',
   'session.goal.clear',
-  'session.usageLimit.waitResume.enable',
-  'session.usageLimit.waitResume.cancel',
-  'session.usageLimit.checkNow',
-  'session.usageLimit.consumeResetCredit',
+  ...Object.values(SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1),
   'session.vendor_plugin_catalog.list',
   'session.skill_catalog.list',
   'session.history.get',
