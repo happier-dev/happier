@@ -4,10 +4,11 @@ import type {
   DeploymentActivityPageV1,
 } from '@happier-dev/deployments';
 
-import { readDeploymentActivityPage } from '@/components/projects/deployments/deploymentActivityRead';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { DeploymentActivityQueryV1 } from '@happier-dev/protocol/deployments/deploymentActivityPageV1';
 import { useMachinePresenceMembership } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
+import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 /** One screen of history; the page asks for the next one only when the person does. */
 const ACTIVITY_PAGE_SIZE = 30;
@@ -41,10 +42,25 @@ const codeOf = (error: unknown) =>
     ? error.code
     : 'activity_unavailable';
 
-/**
- * Machines → Activity's read: deploy receipts and Machine Action operations through the one activity read owner
- * (`readDeploymentActivityPage`), read when the page is presented, kept while it is not, and paged on request.
- */
+const execute = createFrontDoorActionExecute();
+
+function readFleetActivityPage(
+  accountLifetime: ServerAccountScopeLifetime,
+  query: DeploymentActivityQueryV1,
+  signal: AbortSignal,
+) {
+  const { serverId, accountId } = accountLifetime.scope;
+  return withActionAccountRequestSignal({ accountLifetime }, signal, async (requestSignal) => {
+    const result = await execute('machines.activity.list', { ...query, serverId }, {
+      surface: 'ui', serverId, expectedAccountId: accountId, signal: requestSignal,
+    });
+    requireActionSuccess(result);
+    requestSignal?.throwIfAborted();
+    // The Action owner validates the declared Activity page output.
+    return result.result as DeploymentActivityPageV1;
+  });
+}
+
 /** What the read itself narrows by; the page never filters rows it already holds. */
 export type FleetActivityFilter = Readonly<{ machineId: string | null } & Pick<DeploymentActivityQueryV1,
   'actorAccountId' | 'kind' | 'requestedAtFromMs' | 'requestedAtToMs'>>;
@@ -79,11 +95,10 @@ export function useFleetActivityPage(
     if (!presented || !lifetime) return;
     const controller = new AbortController();
     pageAbort.current?.abort();
-    readDeploymentActivityPage(
+    readFleetActivityPage(
       lifetime,
       { limit: ACTIVITY_PAGE_SIZE, ...filterQuery },
-      machineKey ? machineKey.split('\n') : [],
-      { signal: controller.signal },
+      controller.signal,
     )
       .then((page) => {
         if (controller.signal.aborted) return;
@@ -116,11 +131,10 @@ export function useFleetActivityPage(
     pageAbort.current = controller;
     const cursor = state.nextCursor;
     setState((previous) => ({ ...previous, loadingMore: true }));
-    readDeploymentActivityPage(
+    readFleetActivityPage(
       lifetime,
       { limit: ACTIVITY_PAGE_SIZE, cursor, ...filterQuery },
-      machineKey ? machineKey.split('\n') : [],
-      { signal: controller.signal },
+      controller.signal,
     )
       .then((page) => {
         if (controller.signal.aborted) return;
@@ -133,6 +147,7 @@ export function useFleetActivityPage(
             ...previous.unavailableSources,
             ...page.unavailableSources,
           ],
+          failureCode: null,
           loadingMore: false,
         }));
       })
@@ -144,7 +159,7 @@ export function useFleetActivityPage(
           loadingMore: false,
         }));
       });
-  }, [filterQuery, lifetime, machineKey, state.loadingMore, state.nextCursor]);
+  }, [filterQuery, lifetime, state.loadingMore, state.nextCursor]);
 
   React.useEffect(() => () => pageAbort.current?.abort(), []);
   const retry = React.useCallback(

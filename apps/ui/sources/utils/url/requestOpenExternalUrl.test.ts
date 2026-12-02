@@ -16,7 +16,7 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { Modal } = await import('@/modal');
 const { router } = await import('expo-router');
 const { t } = await import('@/text');
-const { requestOpenExternalUrl } = await import('./requestOpenExternalUrl');
+const { openSharedMachinesHelp } = await import('@/components/machines/managed/requesterDisclosureNotice');
 const { SessionPublicLinkCard } = await import('@/components/sessions/collaboration/SessionPublicLinkSection');
 const initialState = storage.getState();
 
@@ -39,7 +39,7 @@ it('opens the issued public link from the Share card through the external-link A
 
 afterEach(() => { standardCleanup(); vi.unstubAllGlobals(); storage.setState(initialState, true); });
 
-it('explains a disabled guide-link Action and leads to its setting before an allowed open', async () => {
+it('explains a disabled shared Machine guide and leads to the link Action setting before an allowed open', async () => {
   await homes.reset();
   const serverId = await homes.addHome({ name: 'Guide', serverUrl: 'https://guide-links.test', accountId: 'alice', currentAccount: true });
   await storage.getState().activateSettingsScope({ serverId, accountId: 'alice' });
@@ -57,14 +57,18 @@ it('explains a disabled guide-link Action and leads to its setting before an all
   const alert = vi.mocked(Modal.alert);
   alert.mockClear();
   setPolicy(true);
-  expect(await requestOpenExternalUrl('https://provider.test/guide', { serverId })).toBe(false);
+  openSharedMachinesHelp();
+  await vi.waitFor(() => expect(alert).toHaveBeenCalledWith(
+    expect.any(String), t('actionConfirmations.turnedOffMessage'), expect.any(Array),
+  ));
   expect(opened).not.toHaveBeenCalled();
-  expect(alert).toHaveBeenCalledWith(expect.any(String), t('actionConfirmations.turnedOffMessage'), expect.any(Array));
   const recovery = alert.mock.calls.at(-1)?.[2]?.find(button => button.text === t('actionConfirmations.openActionSettings'));
   expect(recovery).toBeDefined();
   recovery?.onPress?.();
   expect(router.push).toHaveBeenCalledWith('/settings/actions/links.openExternal');
   setPolicy(false);
-  expect(await requestOpenExternalUrl('https://provider.test/guide', { serverId })).toBe(true);
-  expect(opened).toHaveBeenCalledExactlyOnceWith('https://provider.test/guide', '_blank', 'noopener,noreferrer');
+  openSharedMachinesHelp();
+  await vi.waitFor(() => expect(opened).toHaveBeenCalledExactlyOnceWith(
+    'https://docs.happier.dev/accounts/session-sharing', '_blank', 'noopener,noreferrer',
+  ));
 });

@@ -32,7 +32,10 @@ export async function readManagedMachineMoveCandidates(input: Readonly<{
         const controller = currentManagedMoveController(row, machine.custodianAccountId, current() ? binding.scope : null);
         const unavailable = { id: row.id, controller, reachable: false };
         if (!controller || !current() || !machine.launch.credentials?.length) return unavailable;
-        const catalog = await client.read('machines.provisioners.list', { homeId: machine.homeId, controller }, options);
+        // The exact credential check does not qualify the retained schema or cloud placement.
+        const catalog = await client.read('machines.provisioners.list', {
+            homeId: machine.homeId, controller, contribution: machine.launch.provider,
+        }, options);
         if (!current()) return unavailable;
         if (catalog.kind === 'failed') return { ...unavailable, failure: catalog };
         const provisioner = catalog.value.provisioners.find(candidate => sameStrictJsonValue(candidate.contribution, machine.launch.provider)

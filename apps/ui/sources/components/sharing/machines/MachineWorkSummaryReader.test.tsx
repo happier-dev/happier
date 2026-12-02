@@ -25,6 +25,37 @@ const createActionExecutor = (ports: Partial<ActionExecutorDeps>) =>
     createProtocolActionExecutor(createActionExecutorBoundaryFixture(ports));
 
 describe('MachineWorkSummaryReader', () => {
+    it('keeps the published snapshot across equal background reads and publishes a real change once', async () => {
+        const { useMachineWorkSummaries } = await import('./machineWorkSummary');
+        const { renderHook } = await import('@/dev/testkit/hooks/renderHook');
+        const target = { scope: { serverId: 'work-summary-identity', accountId: 'alice' }, machineId: 'machine', online: true };
+        let sessions = 1;
+        const answer = () => ({ kind: 'current', requesters: [{ accountId: 'bob', displayName: 'Bob', sessions, tasks: 0, terminals: 0 }] });
+        let finish: ((value: unknown) => void) | undefined;
+        const read = vi.fn(async (): Promise<unknown> => answer());
+        const executor = createActionExecutor({ machineWorkSummaryGet: read });
+        const hook = await renderHook(() => useMachineWorkSummaries([target], executor.execute).states);
+        const settled = hook.getCurrent();
+        expect(settled.values().next().value).toMatchObject({ summary: answer() });
+        const commits = vi.fn();
+        const unsubscribe = hook.subscribe(commits);
+        for (let index = 0; index < 3; index++) {
+            read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+            await act(async () => publishHomeAccountChange(target.scope.serverId, [target.machineId]));
+            await act(async () => { finish?.(answer()); });
+        }
+        expect.soft(read).toHaveBeenCalledTimes(4);
+        expect.soft(commits).not.toHaveBeenCalled();
+        expect.soft(hook.getCurrent()).toBe(settled);
+
+        commits.mockClear();
+        sessions = 2;
+        await act(async () => publishHomeAccountChange(target.scope.serverId, [target.machineId]));
+        expect(commits).toHaveBeenCalledTimes(1);
+        expect(hook.getCurrent().values().next().value).toMatchObject({ summary: answer() });
+        unsubscribe();
+    });
+
     it('uses the shared native presence word for an asleep Machine instead of calling it offline', async () => {
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { MachineWorkSummaryReader } = await import('./MachineWorkSummaryReader');
@@ -135,7 +166,7 @@ describe('MachineWorkSummaryReader', () => {
             storage.setState(previousState);
         }
     });
-    it('keeps heartbeats read-free and retains its last answer during an explicit refresh', async () => {
+    it('keeps heartbeats read-free and retains its last answer during a Home wake', async () => {
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { MachineWorkSummaryReader } = await import('./MachineWorkSummaryReader');
         const previousState = storage.getState();
@@ -143,7 +174,7 @@ describe('MachineWorkSummaryReader', () => {
         const machine = createMachineFixture({ id: 'machine', activeAt: Date.now() });
         let reads = 0;
         let finish: ((value: unknown) => void) | undefined;
-        // First read answers unavailable; the explicit refresh is held at the RPC boundary.
+        // First read answers unavailable; the wake's refresh is held at the RPC boundary.
         const executor = createActionExecutor({ machineWorkSummaryGet: async () => {
             reads++;
             return reads === 1 ? { kind: 'unavailable' } : new Promise<unknown>(resolve => { finish = resolve; });
@@ -178,7 +209,7 @@ describe('MachineWorkSummaryReader', () => {
             await act(async () => { publishHomeAccountChange(serverId, ['machine']); });
             expect(reads).toBe(3);
             expect(screen.findByTestId('machine-work-summary.bob')).not.toBeNull();
-            expect(screen.findByTestId('machine-work-summary.stale')).not.toBeNull();
+            expect(screen.findByTestId('machine-work-summary.stale')).toBeNull();
             expect(screen.findByTestId('machine-work-summary.loading')).toBeNull();
             await act(async () => { finish?.({ kind: 'current', requesters: [] }); });
             expect(screen.findByTestId('machine-work-summary.bob')).toBeNull();
@@ -340,6 +371,10 @@ describe('MachineWorkSummaryReader', () => {
         expect(screen.findByTestId('machine-work-summary.bob')).not.toBeNull();
         expect(screen.findByTestId('machine-work-summary.stale')).not.toBeNull();
         expect(screen.findByTestId('machine-work-summary.empty')).toBeNull();
+        response = { kind: 'current', requesters: [{ accountId: 'bob', displayName: 'Bob', sessions: 1, tasks: 0, terminals: 0 }] };
+        await act(async () => { publishHomeAccountChange('home', undefined, { source: 'connected', changesCatchUp: true }); });
+        expect(screen.findByTestId('machine-work-summary.bob')).not.toBeNull();
+        expect(screen.findByTestId('machine-work-summary.stale')).toBeNull();
         response = { kind: 'refused', code: 'access_denied' };
         await act(async () => { publishHomeAccountChange('home', ['machine']); });
         expect(screen.findByTestId('machine-work-summary.bob')).toBeNull();

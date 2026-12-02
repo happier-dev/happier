@@ -2708,13 +2708,16 @@ describe('managed Machine detail', () => {
         expect(screen.getTextContent()).not.toContain(code);
         await screen.unmount();
     });
-    it.each(['offline', 'missing', 'missing-local', 'missing-nonmanager', ...providerRefusalCases] as const)('offers Move only with current authority and a same-credential destination (%s)', async controllerState => {
+    it.each(['offline', 'missing', 'missing-local', 'missing-nonmanager', 'wrong-schema', 'wrong-placement',
+        'unsupported-platform', ...providerRefusalCases] as const)('offers Move only with current authority and a same-credential destination (%s)', async controllerState => {
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-move-candidates.test', scope: 'tab' });
         await setServerProfileIdentityForUrl(target.serverUrl, 'srv_managed_move');
         await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests(
             controllerState === 'missing-nonmanager' ? 'viewer' : 'owner', { currentAccount: true }) });
         const refusal = providerRefusalCases.find(code => code === controllerState);
-        const missingController = controllerState === 'missing' || refusal !== undefined;
+        const catalogMismatch = controllerState === 'wrong-schema' || controllerState === 'wrong-placement'
+            || controllerState === 'unsupported-platform';
+        const missingController = controllerState === 'missing' || catalogMismatch || refusal !== undefined;
         const controller = { machineId: 'original', installationId: 'original-installation' };
         const next = { machineId: 'reachable', installationId: 'reachable-installation' };
         const blocked = { machineId: 'blocked', installationId: 'blocked-installation' };
@@ -2742,6 +2745,7 @@ describe('managed Machine detail', () => {
             retention: { supportedIntents: ['start', 'stop', 'delete'] },
             actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy' } } };
         const checked: unknown[] = [];
+        const catalogReads: unknown[] = [];
         const moves: unknown[] = [];
         const moveTargets: unknown[] = [];
         setRuntimeFetch(async (input, init) => {
@@ -2761,10 +2765,21 @@ describe('managed Machine detail', () => {
                     return Response.json({ error: 'target_unavailable', code: 'target_unavailable', requestId: request.requestId }, { status: 409 });
                 }
                 if (actionId === 'machines.provisioners.check') checked.push(request.input);
+                if (actionId === 'machines.provisioners.list') catalogReads.push(request.input);
                 if (actionId === 'machines.managed.controller.update') { moves.push(request.input); moveTargets.push(request.target); }
-                const result = actionId === 'machines.provisioners.list' ? { provisioners: [provisioner] }
+                const blockedDestination = request.target?.kind === 'machine' && request.target.machineId === blocked.machineId;
+                const candidateProvisioner = blockedDestination && catalogMismatch ? {
+                    ...provisioner, descriptor: { ...provisioner.descriptor,
+                        schemaVersion: controllerState === 'wrong-schema' ? 2 : provisioner.descriptor.schemaVersion,
+                        billing: controllerState === 'wrong-placement' ? { location: 'local', stoppedBilling: 'not-billed' } : provisioner.descriptor.billing,
+                    },
+                } : provisioner;
+                const result = actionId === 'machines.provisioners.list' ? {
+                    provisioners: blockedDestination && controllerState === 'unsupported-platform' ? [] : [candidateProvisioner],
+                }
                     : actionId === 'machines.provisioners.check' ? {
-                        available: request.target?.kind === 'machine' && request.target.machineId !== blocked.machineId,
+                        // The credential check can succeed even when this destination fails descriptor qualification.
+                        available: request.target?.kind === 'machine' && (!blockedDestination || catalogMismatch),
                         ...(refusal && request.target?.kind === 'machine' && request.target.machineId === blocked.machineId ? { code: refusal, status: providerRefusals[refusal] } : {}),
                     }
                         : actionId === 'machines.provisioners.options' ? createMachineProvisionerOptionsFixture({ base: { launch: machine.launch.choices } })
@@ -2798,6 +2813,8 @@ describe('managed Machine detail', () => {
         expect(move.kind).toBe('movable');
         expect(checked).toContainEqual({ homeId: machine.homeId, controller: next, contribution: provider, credentials: [credential] });
         expect(screen.tree.findByType(ManagedMachinePolicySection).props.keep.defaultPolicy).toBeDefined();
+        const readsBeforeMove = catalogReads.length;
+        const checksBeforeMove = checked.length;
         await act(async () => move.onPress());
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
@@ -2805,12 +2822,17 @@ describe('managed Machine detail', () => {
                 .find((candidate: { id: string; reachable: boolean }) => candidate.id === next.machineId)?.reachable).toBe(true);
         });
         const list = screen.tree.findByType(ManagedControllerMoveList);
+        expect(catalogReads.slice(readsBeforeMove)).toEqual(expect.arrayContaining([
+            { homeId: machine.homeId, controller: next, contribution: provider },
+            { homeId: machine.homeId, controller: blocked, contribution: provider },
+        ]));
         const reachable = list.props.candidates.find((candidate: { id: string; reachable: boolean }) => candidate.reachable && !candidate.id.includes('original'));
         expect(reachable).toBeDefined();
         expect(reachable.subtitle).not.toContain(credential.account.accountId);
         expect(reachable.subtitle).toContain(screen.tree.findByType(MachineConfigurationReceipt).props.model.facts
             .find((fact: { id: string; value: string }) => fact.id === 'credential:0').value);
         expect(list.props.candidates.find((candidate: { id: string; reachable: boolean }) => candidate.id.includes('blocked'))?.reachable).toBe(false);
+        if (catalogMismatch) expect(checked.slice(checksBeforeMove)).not.toContainEqual(expect.objectContaining({ controller: blocked }));
         if (refusal) {
             expect(screen.getTextContent()).toContain((providerRefusals[refusal] ?? t('errors.networkError')));
             expect(screen.findByTestId('managed-machine.move-candidates.blocked.move')).toBeNull();

@@ -27,6 +27,55 @@ const { useFleetActivityPage } = await import('./useFleetActivityPage');
 beforeEach(() => homes.reset());
 afterEach(() => standardCleanup());
 
+it('keeps the mounted Account’s Activity policy on the first page and on continuation', async () => {
+  const serverId = await homes.addHome({
+    name: 'Activity policy', serverUrl: 'https://fleet-activity-policy.test',
+    accountId: 'account-owner', accountEncryptionMode: 'plain',
+  });
+  const scope = { serverId, accountId: 'account-owner' };
+  const lifetime: ServerAccountScopeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+  const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+  const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+  const { act } = await import('react-test-renderer');
+  const machine = createMachineFixture({ id: 'paged-machine', active: true, activeAt: Date.now() });
+  await publishMachineInventoryForTest(scope, [machine]);
+  homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: [], nextCursor: null } });
+  machineRpc.mockReset();
+  machineRpc.mockResolvedValue({
+    items: Array.from({ length: 31 }, (_, index) => ({
+      version: 1, operationId: `paged-${index}`, revision: 1, actionId: 'machines.reboot',
+      state: 'succeeded', scope: { accountId: scope.accountId, machineId: machine.id }, title: 'Reboot',
+      createdAt: index + 1, startedAt: index + 1, settledAt: index + 2, cancellation: 'unsupported',
+    })),
+    nextCursor: null,
+  });
+  await homes.setActionPolicy(serverId, 'machines.activity.list', 'ui', 'off');
+  const hook = await renderHook(() => useFleetActivityPage(lifetime, [machine.id], true, { machineId: machine.id }));
+  await vi.waitFor(() => expect(hook.getCurrent().state.status).not.toBe('loading'));
+  expect.soft(hook.getCurrent().state.failureCode).toBe('action_disabled');
+  expect.soft(machineRpc).not.toHaveBeenCalled();
+
+  await homes.setActionPolicy(serverId, 'machines.activity.list', 'ui', 'allowed');
+  await act(async () => hook.getCurrent().retry());
+  await vi.waitFor(() => expect(hook.getCurrent().state.items).toHaveLength(30));
+  expect(hook.getCurrent().state.nextCursor).toMatchObject({ id: 'operation:paged-machine:paged-1', requestedAtMs: 2 });
+  const reads = machineRpc.mock.calls.length;
+
+  await homes.setActionPolicy(serverId, 'machines.activity.list', 'ui', 'off');
+  await act(async () => hook.getCurrent().loadMore());
+  await vi.waitFor(() => expect(hook.getCurrent().state.loadingMore).toBe(false));
+  expect.soft(hook.getCurrent().state.failureCode).toBe('action_disabled');
+  expect.soft(machineRpc).toHaveBeenCalledTimes(reads);
+  expect.soft(hook.getCurrent().state.items).toHaveLength(30);
+
+  await homes.setActionPolicy(serverId, 'machines.activity.list', 'ui', 'allowed');
+  await act(async () => hook.getCurrent().loadMore());
+  await vi.waitFor(() => expect(hook.getCurrent().state.items).toHaveLength(31));
+  expect(hook.getCurrent().state.nextCursor).toBeNull();
+  expect(hook.getCurrent().state.failureCode).toBeNull();
+  expect(hook.getCurrent().state.items.at(-1)).toMatchObject({ operation: { operationId: 'paged-0' } });
+});
+
 it('reads Activity only while presented, and keeps the rows it read once hidden', async () => {
   const serverId = await homes.addHome({
     name: 'Activity',
@@ -82,6 +131,8 @@ it('reads Activity only while presented, and keeps the rows it read once hidden'
     isCurrent: () => true,
     onRetire: () => ({ dispose() {} }),
   };
+  const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+  await publishMachineInventoryForTest(lifetime.scope, []);
 
   const hook = await renderHook(
     (presented: boolean) => useFleetActivityPage(lifetime, [], presented),
@@ -221,7 +272,14 @@ it('opens Activity with one daemon read for one online Machine among ten, then l
   await vi.waitFor(() => expect(hook.getCurrent().state.status).toBe('ready'));
   expect(hook.getCurrent().state.items).toMatchObject([{ kind: 'operation', operation: { operationId: 'operation-machine-0' } }]);
   expect(hook.getCurrent().state.coverage).toBe('partial');
-  expect(hook.getCurrent().state.unavailableSources).toHaveLength(9);
+  expect(hook.getCurrent().state.unavailableSources).toMatchObject(
+    machines.slice(1).map(machine => ({ kind: 'machine', id: machine.id, code: 'machine_rpc_unavailable' })),
+  );
+  const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+  const { actionOperationAddressKey } = await import('@/sync/domains/actionOperations/qualifiedActionOperation');
+  expect(actionOperationStore.getSnapshot().operationsByKey.get(actionOperationAddressKey({
+    ...scope, machineId: machines[0]!.id, operationId: 'operation-machine-0',
+  }))?.snapshot.operationId).toBe('operation-machine-0');
 
   machineRpc.mockClear();
   await act(async () => publishMachineInventoryForTest(scope, machines.map((machine, index) => index === 1
