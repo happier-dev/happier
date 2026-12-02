@@ -1108,7 +1108,7 @@ describe('GitHub triage scan', () => {
         : emptyPage()),
     });
 
-    expect(transport.requests).toHaveLength(GITHUB_SCAN_LANE_ORDER_V1.length);
+    expect(transport.requests).toHaveLength(2);
     expect(result).toEqual({
       kind: 'failed',
       failure: { class: 'rateLimit', code: 'github_rate_limited', retryNotBeforeMs: 61_000 },
@@ -1344,12 +1344,10 @@ describe('GitHub triage scan', () => {
   it('batches open unsorted lanes concurrently when scanLimit <= 100 with deterministic order, budget cap, and error isolation', async () => {
     let inFlight = 0;
     let maxInFlight = 0;
-    let released = false;
     const perPageByLane = new Map<string, number>();
-    const resolvers = new Map<string, () => void>();
     const startedLanes: string[] = [];
 
-    const scanPromise = runScan({
+    const { result } = await runScan({
       limit: CONTRACT_LIMIT,
       respond: (request) => {
         const lane = laneOf(request);
@@ -1374,34 +1372,18 @@ describe('GitHub triage scan', () => {
               }),
             }
         );
-        if (released) {
-          inFlight -= 1;
-          return makeResponse();
-        }
+        // Resolve even-indexed lanes slightly slower so paired lanes finish out of order.
+        const delayMs = laneIndex % 2 === 0 ? 15 : 5;
         return new Promise<StubHttpResponse>((resolve) => {
-          resolvers.set(lane, () => {
+          setTimeout(() => {
             inFlight -= 1;
             resolve(makeResponse());
-          });
-          if (resolvers.size === GITHUB_SCAN_LANE_ORDER_V1.length) {
-            released = true;
-            // Resolve out of order to verify deterministic output ordering.
-            for (const key of [...GITHUB_SCAN_LANE_ORDER_V1].reverse()) {
-              resolvers.get(key)?.();
-            }
-          }
+          }, delayMs);
         });
       },
     });
 
-    // If the implementation serializes lanes, only 1 resolver will ever register.
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    const overlapped = maxInFlight;
-    released = true;
-    for (const release of resolvers.values()) release();
-
-    const { result } = await scanPromise;
-    expect(overlapped).toBe(GITHUB_SCAN_LANE_ORDER_V1.length);
+    expect(maxInFlight).toBe(2);
     expect(startedLanes).toEqual([...GITHUB_SCAN_LANE_ORDER_V1]);
     const totalReserved = [...perPageByLane.values()].reduce((sum, value) => sum + value, 0);
     expect(totalReserved).toBeLessThanOrEqual(CONTRACT_LIMIT);
@@ -1409,5 +1391,47 @@ describe('GitHub triage scan', () => {
     if (result.kind === 'failed') return;
     expect(result.observations.map((obs) => obs.localRef.entryId)).toEqual(['6000', '6001', '6003', '6004']);
     expect(result.laneFailures).toHaveLength(1);
+  });
+
+  it('caps concurrent /search/issues requests per batch to 2 while preserving deterministic lane order', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const startedLanes: string[] = [];
+
+    const { result } = await runScan({
+      limit: CONTRACT_LIMIT,
+      respond: (request) => {
+        const lane = laneOf(request);
+        if (lane === null) return undefined;
+        const laneIndex = GITHUB_SCAN_LANE_ORDER_V1.indexOf(lane as (typeof GITHUB_SCAN_LANE_ORDER_V1)[number]);
+        startedLanes.push(lane);
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        // Stagger resolution so earlier lanes settle after later paired lanes.
+        const delayMs = laneIndex % 2 === 0 ? 15 : 5;
+        return new Promise<StubHttpResponse>((resolve) => {
+          setTimeout(() => {
+            inFlight -= 1;
+            resolve({
+              status: 200,
+              body: githubSearchResponse({
+                items: [{
+                  ...GITHUB_SEARCH_ISSUE_ITEM,
+                  number: 7000 + laneIndex,
+                  id: 9_000_000 + laneIndex,
+                }],
+              }),
+            });
+          }, delayMs);
+        });
+      },
+    });
+
+    expect(maxInFlight).toBeLessThanOrEqual(2);
+    expect(maxInFlight).toBe(2);
+    expect(startedLanes).toEqual([...GITHUB_SCAN_LANE_ORDER_V1]);
+    expect(result.kind).toBe('complete');
+    if (result.kind === 'failed') return;
+    expect(result.observations.map((obs) => obs.localRef.entryId)).toEqual(['7000', '7001', '7002', '7003', '7004']);
   });
 });

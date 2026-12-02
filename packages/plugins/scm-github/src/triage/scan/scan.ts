@@ -124,6 +124,12 @@ const CANCELLED_SCAN = Object.freeze({
   failure: Object.freeze({ class: 'transient' as const, code: 'github_request_cancelled' }),
 });
 
+/**
+ * GitHub REST `/search/issues` enforces a secondary rate-limit concurrency boundary
+ * (reproduced HTTP 403 on 5-wide concurrent bursts even at `x-ratelimit-remaining: 24`).
+ */
+const GITHUB_SEARCH_MAX_CONCURRENCY_V1 = 2;
+
 /** This call's own non-sticky page-shape facts, plus the rows it could not map. */
 type ScanHealth = {
   reasons: Set<GithubTriageScanPartialReasonV1>;
@@ -355,14 +361,29 @@ export async function runGithubTriageScan(
       }
     }
 
-    const settled = await Promise.all(batch.map(async (entry) => {
-      try {
-        const response = await dependencies.client.request({ url: entry.url });
-        return { entry, ok: true as const, response };
-      } catch (error) {
-        return { entry, ok: false as const, failure: classifyGithubTransportFailure(error) };
+    type BatchOutcome =
+      | { entry: (typeof batch)[number]; ok: true; response: GithubApiResponseV1 }
+      | { entry: (typeof batch)[number]; ok: false; failure: GithubTriageFailureV1 };
+    const settled: BatchOutcome[] = new Array(batch.length);
+    let nextBatchIndex = 0;
+    const workerCount = Math.min(GITHUB_SEARCH_MAX_CONCURRENCY_V1, batch.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (!dependencies.signal.aborted) {
+        const index = nextBatchIndex;
+        if (index >= batch.length) break;
+        nextBatchIndex += 1;
+        const entry = batch[index]!;
+        try {
+          const response = await dependencies.client.request({ url: entry.url });
+          settled[index] = { entry, ok: true, response };
+        } catch (error) {
+          settled[index] = { entry, ok: false, failure: classifyGithubTransportFailure(error) };
+        }
       }
     }));
+    if (dependencies.signal.aborted) {
+      return CANCELLED_SCAN;
+    }
 
     for (const outcome of settled) {
       const { lane, perPage, url } = outcome.entry;
