@@ -45,13 +45,4 @@ if [ "$upload_status" -ne 0 ] \
   upload_status=${PIPESTATUS[0]}
   set -e
 fi
-if [ "$upload_status" -eq 0 ]; then
-  exit 0
-fi
-if [ "$deploy_environment" != preview ] || ! grep -Fq 'You cannot upload a new version of a Worker that does not yet exist.' "$failure_log"; then
-  exit "$upload_status"
-fi
-
-echo "Cloudflare Worker does not exist; creating its route-free initial deployment before publishing the preview alias."
-npx --yes wrangler@4 deploy --message "bootstrap $release_sha"
-npx --yes wrangler@4 versions upload --preview-alias preview --message "promote $release_sha"
+exit "$upload_status"

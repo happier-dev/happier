@@ -76,17 +76,13 @@ test('preview uploads a version without changing the deployment when the Worker 
   assert.deepEqual(result.commands, [`--yes wrangler@4 versions upload --preview-alias preview --message promote ${'a'.repeat(40)}`]);
 });
 
-test('preview bootstraps only a Worker proven missing, then creates its preview alias', () => {
+test('preview keeps a missing Worker terminal without creating a deployment', () => {
   const result = runPublisher('missing');
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(result.commands, [
-    `--yes wrangler@4 versions upload --preview-alias preview --message promote ${'a'.repeat(40)}`,
-    `--yes wrangler@4 deploy --message bootstrap ${'a'.repeat(40)}`,
-    `--yes wrangler@4 versions upload --preview-alias preview --message promote ${'a'.repeat(40)}`,
-  ]);
+  assert.equal(result.status, 1, result.stderr);
+  assert.deepEqual(result.commands, [`--yes wrangler@4 versions upload --preview-alias preview --message promote ${'a'.repeat(40)}`]);
 });
 
-test('preview does not bootstrap after an unrelated Wrangler failure', () => {
+test('preview preserves an unrelated Wrangler failure', () => {
   const result = runPublisher('denied');
   assert.equal(result.status, 42);
   assert.deepEqual(result.commands, [`--yes wrangler@4 versions upload --preview-alias preview --message promote ${'a'.repeat(40)}`]);
