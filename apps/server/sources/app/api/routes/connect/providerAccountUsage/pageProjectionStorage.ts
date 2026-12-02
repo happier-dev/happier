@@ -10,7 +10,7 @@ import { isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/cryp
 import { log } from '@/utils/logging/log';
 import { readProviderAccountUsageHistoryCoverage, sameProviderAccountUsageHistoryCoverage as sameCoverage } from './historyCoverage';
 
-type ProjectionStorage = Pick<TransactionClient, 'providerAccountUsageRecord' | 'providerAccountUsageHistory'>;
+type ProjectionStorage = Pick<TransactionClient, 'providerAccountUsageRecord' | 'providerAccountUsageHistory' | '$queryRaw'>;
 type ProjectionWrite = z.infer<typeof ProviderAccountUsagePageProjectionWriteV1Schema>;
 type StoredProjection = z.infer<typeof StoredProviderAccountUsagePageProjectionV1Schema>;
 
@@ -76,13 +76,8 @@ export async function readProviderAccountUsagePageProjection(
 
 async function hasAcceptedPrefix(params: Readonly<{ accountId: string; recordId: string }>,
     value: Pick<ProjectionWrite, 'demand' | 'frontier' | 'observationCount'>, storage: ProjectionStorage) {
-    const where = { accountId: params.accountId, recordId: params.recordId,
-        observedAt: { gte: new Date(value.demand.range.startAtMs), lt: new Date(value.demand.range.endAtMs) },
-        ...(value.frontier ? { OR: [
-            { observedAt: { lt: new Date(value.frontier.observedAtMs) } },
-            { observedAt: new Date(value.frontier.observedAtMs), id: { lte: value.frontier.id } },
-        ] } : {}) };
-    const coverage = await readProviderAccountUsageHistoryCoverage(where, storage);
+    const coverage = await readProviderAccountUsageHistoryCoverage({ ...params,
+        range: value.demand.range, through: value.frontier ?? undefined }, storage);
     return sameCoverage(value, coverage);
 }
 
@@ -96,9 +91,8 @@ export async function writeProviderAccountUsagePageProjection(
     // metadata writer changes this same full-content guard before we publish.
     const captured = await readProviderAccountUsageRecordWithCurrentGuard({ accountId: params.accountId, recordId: value.recordId }, storage);
     if (!captured) return null;
-    const where = { accountId: params.accountId, recordId: value.recordId,
-        observedAt: { gte: new Date(value.demand.range.startAtMs), lt: new Date(value.demand.range.endAtMs) } };
-    const coverage = await readProviderAccountUsageHistoryCoverage(where, storage);
+    const coverage = await readProviderAccountUsageHistoryCoverage({ accountId: params.accountId,
+        recordId: value.recordId, range: value.demand.range }, storage);
     if (!sameCoverage(value, coverage)) return null;
     const metadata = captured.rawMetadata && typeof captured.rawMetadata === 'object' && !Array.isArray(captured.rawMetadata) ? captured.rawMetadata : {};
     const retained = 'pageProjection' in metadata ? StoredProviderAccountUsagePageProjectionV1Schema.safeParse(metadata.pageProjection) : null;

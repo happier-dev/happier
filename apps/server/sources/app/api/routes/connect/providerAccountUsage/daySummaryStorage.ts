@@ -10,7 +10,8 @@ import { PROVIDER_ACCOUNT_USAGE_DAY_MS, StoredProviderAccountUsageDaySummaryV1Sc
 import type { z } from 'zod/mini';
 import { hasConnectedServiceQuotaObservationTime } from '@happier-dev/protocol/connect/quotaObservationTime';
 import { ProviderAccountUsagePayloadInvariantError } from './types';
-import { readProviderAccountUsageHistoryCoverage, sameProviderAccountUsageHistoryCoverage } from './historyCoverage';
+import { projectHistoryCoverage, readProviderAccountUsageHistoryCoverage, sameProviderAccountUsageHistoryCoverage,
+    selectProviderAccountUsageHistoryCoverage, type HistoryCoverageRow } from './historyCoverage';
 import { clearProviderAccountUsagePageProjection } from './recordStorage';
 import { readProviderAccountUsagePendingDays, readProviderAccountUsageLegacyPendingDays,
     clearProviderAccountUsagePendingDay, lockProviderAccountUsageCurrentRecord } from './daySummaryPendingStorage';
@@ -39,26 +40,15 @@ function dayWhere(key: ProviderAccountUsageDayKey) {
 /** Select only missing day intervals; completed detail is never grouped again. */
 async function readMissingCoverage(params: Readonly<{ accountId: string; recordId: string;
     intervals: readonly Readonly<{ startAtMs: number; endAtMs: number }>[] }>, storage: SummaryStorage) {
-    const observed = name('observedAt');
-    const observedMs = usageObservedAtMs(observed);
     const rows: Array<{ dayStartAtMs: number; coverage: StoredProviderAccountUsageDaySummaryV1['coverage'] }> = [];
-    // Each interval is one pending UTC day. Independent range seeks avoid an
-    // OR plan that scans all retained detail between nonadjacent pending days.
+    // Each pending UTC day seeks its own range.
     for (const chunk of portableQueryChunks({ values: params.intervals, bindingsPerValue: 5, compoundSelectsPerValue: 1 })) {
         const days = chunk.map(range => prismaRuntime.sql`
-            SELECT ${range.startAtMs} AS ${name('dayStartAtMs')}, ${name('id')}, ${observedMs} AS ${name('observedAtMs')},
-                COUNT(*) OVER () AS ${name('observationCount')},
-                ROW_NUMBER() OVER (ORDER BY ${observed} DESC, ${name('id')} DESC) AS ${name('position')}
-            FROM ${name('ProviderAccountUsageHistory')}
-            WHERE ${name('accountId')} = ${params.accountId} AND ${name('recordId')} = ${params.recordId}
-                AND ${observed} >= ${timestamp(range.startAtMs)} AND ${observed} < ${timestamp(range.endAtMs)}`);
-        const grouped = await storage.$queryRaw<Array<{ dayStartAtMs: number | bigint; id: string; observedAtMs: number | bigint; observationCount: number | bigint }>>(prismaRuntime.sql`
-            SELECT ${name('dayStartAtMs')}, ${name('id')}, ${name('observedAtMs')}, ${name('observationCount')}
-            FROM (${prismaRuntime.join(days, ' UNION ALL ')}) ranked
-            WHERE ${name('position')} = 1`);
-        rows.push(...grouped.map(row => ({ dayStartAtMs: Number(row.dayStartAtMs), coverage: {
-            observationCount: Number(row.observationCount), frontier: { id: row.id, observedAtMs: Number(row.observedAtMs) },
-        } })));
+            SELECT ${range.startAtMs} AS ${name('dayStartAtMs')}, day_coverage.*
+            FROM (${selectProviderAccountUsageHistoryCoverage({ accountId: params.accountId, recordId: params.recordId, range })}) day_coverage`);
+        const grouped = await storage.$queryRaw<Array<{ dayStartAtMs: number | bigint } & HistoryCoverageRow>>(
+            prismaRuntime.join(days, ' UNION ALL '));
+        rows.push(...grouped.map(row => ({ dayStartAtMs: Number(row.dayStartAtMs), coverage: projectHistoryCoverage(row) })));
     }
     return rows.sort((left, right) => left.dayStartAtMs - right.dayStartAtMs);
 }
@@ -201,7 +191,8 @@ export async function writeProviderAccountUsageDaySummary(params: Readonly<{ acc
     await lockProviderAccountUsageCurrentRecord(key, storage);
     const dayStartAt = new Date(key.dayStartAtMs);
     const where = { accountId_recordId_dayStartAt: { accountId: key.accountId, recordId: key.recordId, dayStartAt } };
-    const coverage = await readProviderAccountUsageHistoryCoverage(dayWhere(key), storage);
+    const coverage = await readProviderAccountUsageHistoryCoverage({ accountId: key.accountId, recordId: key.recordId,
+        range: { startAtMs: key.dayStartAtMs, endAtMs: key.dayStartAtMs + PROVIDER_ACCOUNT_USAGE_DAY_MS } }, storage);
     if (!sameProviderAccountUsageHistoryCoverage(value.payload.coverage, coverage)) return 'summary_conflict';
     const row = await storage.providerAccountUsageDaySummary.findUnique({ where, select: { payload: true } });
     const retained = row && StoredProviderAccountUsageDaySummaryV1Schema.safeParse(row.payload);

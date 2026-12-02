@@ -71,20 +71,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('u
                 params: JSON.parse(event.params), actorId: accountId, recordId: snapshot.recordId });
         });
         try {
-            let countedRows = 0;
-            const storage = { providerAccountUsageRecord: client.providerAccountUsageRecord,
-                providerAccountUsageHistory: new Proxy(client.providerAccountUsageHistory, {
-                    get(target, property, receiver) {
-                        if (property === 'count') return async (args: Pick<NonNullable<Parameters<typeof target.count>[0]>, 'where'>) => {
-                            const count = await target.count(args);
-                            countedRows += count;
-                            return count;
-                        };
-                        return Reflect.get(target, property, receiver);
-                    },
-                }) };
             const result = await readProviderAccountUsagePageProjection({ accountId, recordId: snapshot.recordId,
-                projection: demand, heldProjection: { demand, frontier, observationCount: 68000, contentMode: 'encrypted' } }, storage);
+                projection: demand, heldProjection: { demand, frontier, observationCount: 68000, contentMode: 'encrypted' } }, client);
             label = 'current-exists';
             const hasHistory = await hasProviderAccountUsageHistory({ accountId, recordId: snapshot.recordId }, client);
             label = 'baseline-total-count';
@@ -112,9 +100,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('u
             await mkdir(evidenceDir, { recursive: true });
             await writeFile(resolve(evidenceDir, 'history-sql.json'), JSON.stringify({ queries }, null, 2));
             await writeFile(resolve(evidenceDir, 'history-plans.json'), JSON.stringify({ rows: 154000, selectedRecordRows: 68000, plans }, null, 2));
-            console.log('HISTORY_QUERY_EVIDENCE', JSON.stringify({ countedRows, queries, plans }));
+            console.log('HISTORY_QUERY_EVIDENCE', JSON.stringify({ queries, plans }));
             expect(result).toMatchObject({ projection, complete: true, prefix: { complete: true } });
-            expect(countedRows).toBe(68000);
+            const prefixReads = queries.filter(query => query.label === 'current-read' && query.query.includes('COUNT(*)'));
+            expect(prefixReads).toHaveLength(1);
+            expect(queries.filter(query => query.label === 'current-read')).toHaveLength(2);
             expect(hasHistory).toBe(true);
             for (const entry of plans.filter(entry => entry.label.startsWith('current-') && !entry.query.includes('COUNT(*)'))) {
                 // The tuple-after predicate may reject this fixture's single

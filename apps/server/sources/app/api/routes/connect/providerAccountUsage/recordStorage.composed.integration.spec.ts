@@ -407,26 +407,17 @@ describe("provider account usage record storage (integration)", () => {
             }) }) };
         await db.providerAccountUsageRecord.update({ where: { accountId_recordId: params }, data: { metadata: { pageProjection: projection } } });
         const held = { demand, frontier: projection.frontier, observationCount: 2, contentMode: 'plain' as const };
-        let countedRows = 0;
-        // Observe the real database boundary's aggregate work. Recounting a
-        // validated prefix on each polling read multiplied retained-row scans.
-        const storage = { providerAccountUsageRecord: db.providerAccountUsageRecord,
-            providerAccountUsageHistory: new Proxy(db.providerAccountUsageHistory, {
-                get(target, property, receiver) {
-                    if (property === 'count') return async (args: Pick<NonNullable<Parameters<typeof target.count>[0]>, 'where'>) => {
-                        const count = await target.count(args);
-                        countedRows += count;
-                        return count;
-                    };
-                    return Reflect.get(target, property, receiver);
-                },
-            }) };
-        const read = (heldProjection = held) => readProviderAccountUsagePageProjection({ ...params, projection: demand, heldProjection }, storage);
-        expect(await read()).toMatchObject({ projection, complete: true, prefix: { complete: true } });
-        expect(countedRows).toBe(2);
-        countedRows = 0;
-        expect(await writeProviderAccountUsagePageProjection({ accountId: account.id, value: projection }, storage)).toEqual(projection);
-        expect(countedRows).toBe(2);
+        const read = (heldProjection = held) => readProviderAccountUsagePageProjection({ ...params, projection: demand, heldProjection }, db);
+        const statements: string[] = [];
+        const stop = observeSqliteRequests({ before(request) {
+            if (request.model === 'ProviderAccountUsageHistory' || (request.action === 'queryRaw'
+                && JSON.stringify(request.args).includes('ProviderAccountUsageHistory'))) statements.push(request.action);
+        } });
+        try {
+            expect(await read()).toMatchObject({ projection, complete: true, prefix: { complete: true } });
+        } finally { stop(); }
+        expect(statements, 'combined count/frontier and remaining tail').toHaveLength(2);
+        expect(await writeProviderAccountUsagePageProjection({ accountId: account.id, value: projection }, db)).toEqual(projection);
         const retained = await db.providerAccountUsageHistory.findUniqueOrThrow({ where: { id: last.id } });
         await db.providerAccountUsageHistory.create({ data: { ...params, id: 'zzzz-later-at-same-time',
             observedAt: retained.observedAt, payload: retained.payload! } });
@@ -448,7 +439,7 @@ describe("provider account usage record storage (integration)", () => {
         await db.providerAccountUsageRecord.update({ where: { accountId_recordId: params }, data: { metadata: { pageProjection: empty } } });
         const emptyRead = (endAtMs: number) => readProviderAccountUsagePageProjection({ ...params,
             projection: { ...demand, range: { ...range, endAtMs } },
-            heldProjection: { ...held, observationCount: 0, frontier: null } }, storage);
+            heldProjection: { ...held, observationCount: 0, frontier: null } }, db);
         expect(await emptyRead(range.endAtMs)).toMatchObject({ projection: empty, complete: true, prefix: { complete: true } });
         await db.providerAccountUsageHistory.create({ data: { ...params, id: 'outside-original-range',
             observedAt: new Date(range.endAtMs), payload: retained.payload! } });
