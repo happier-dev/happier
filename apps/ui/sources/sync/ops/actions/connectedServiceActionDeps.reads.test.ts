@@ -2,9 +2,15 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { Linking } from 'react-native';
 import { CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import { CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1, TeamCredentialQuotaReadResultSchema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpc/errors';
-import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
+import { socketRpcCodec } from '@happier-dev/sync-client';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { createUiConnectedServiceAction } from './connectedServiceActionDeps';
@@ -15,6 +21,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { storage } from '@/sync/domains/state/storage';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { settingsParse } from '@/sync/domains/settings/settings';
+import { Encryption } from '@/sync/encryption/encryption';
 import * as machineRpc from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import type { ServerScopedMachineRpcParams } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 import { ConnectedPresentationRowMutationV1Schema, type ConnectedPresentationRecordV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
@@ -245,6 +252,71 @@ it.each(['current', 'retired'] as const)('opens provider billing locally only fo
     if (lifetime === 'current') { await expect(result).resolves.toEqual({ opened: true }); expect(opened).toHaveBeenCalledWith(destination); }
     else { await expect(result).rejects.toBeInstanceOf(Error); expect(opened).not.toHaveBeenCalled(); }
   } finally { captured.dispose(); storage.setState(previous, true); await connection.dispose(); bridge.dispose(); }
+});
+
+it('reads brokered quota over the requester’s encrypted Machine RPC from a fresh census and preserves refusal', async () => {
+  const bridge = await loadSyncSingletonForTests();
+  const previous = storage.getState();
+  const accountId = 'quota-recipient';
+  const requesterMachineId = 'recipient-machine';
+  const resourceId = 'custodian-share';
+  const secret = new Uint8Array(32).fill(17);
+  const machineKey = new Uint8Array(32).fill(29);
+  const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+    secret: Buffer.from(secret).toString('base64url') };
+  const daemon = await Encryption.create(secret);
+  await daemon.initializeMachines(new Map([[requesterMachineId, machineKey]]));
+  const content = { mode: 'e2ee' as const, cipher: daemon.getMachineEncryption(requesterMachineId)! };
+  const baseRow = createPlainMachineRowFixture({ id: requesterMachineId, accountId,
+    machine: createMachineFixture({ id: requesterMachineId, activeAt: Date.now(), presenceProtocolVersion: 1 }) });
+  const row = {
+    ...baseRow,
+    access: { ...baseRow.access, resourceMode: 'e2ee' as const },
+    metadata: await content.cipher.encryptRaw({ name: 'Recipient Machine' }),
+    storageMode: 'e2ee' as const,
+    dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: machineKey,
+      recipientPublicKey: daemon.contentDataKey, randomBytes: length => new Uint8Array(length).fill(5) })).toString('base64'),
+  };
+  const foreignRow = { ...row, id: 'custodian-machine', access: { ...row.access,
+    custodian: { accountId: 'quota-custodian', displayName: 'Share custodian' } } };
+  const windows = [{ meterId: 'weekly', label: 'Weekly', windowDurationMs: null, remainingPct: 99, resetsAt: null }];
+  const refusal = { ok: false, reasonCode: 'resource_forbidden' } as const;
+  let allowed = true;
+  const http = createHomeHubArtifactHttpBoundary(accountId);
+  const connection = await restoreServerAccountForTest({ accountId, credentials, serverUrl: 'https://quota-recipient.test',
+    configureSocket: socket => {
+      configureConnectedServerSocketBoundary(socket);
+      vi.spyOn(socket, 'timeout').mockReturnValue(socket);
+      vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event: string, payload: SocketRpcRequestPayload) => {
+        if (event !== SOCKET_RPC_EVENTS.CALL) return { ok: true };
+        expect(payload.method).toBe(`${requesterMachineId}:${RPC_METHODS.DAEMON_TEAM_CREDENTIAL_QUOTA_READ}`);
+        const decoded = await socketRpcCodec.decodeRequestParams(content, payload.params, payload.method);
+        expect(decoded.params).toEqual({ resourceId });
+        const outcome = TeamCredentialQuotaReadResultSchema.parse(allowed ? { ok: true, windows } : refusal);
+        return { ok: true, result: await socketRpcCodec.encodeResponse(content, outcome, decoded.callId) };
+      });
+    },
+    request: async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (path === PROVIDER_BROKER_OPEN_HTTP_PATH_V1) return Response.json({ ok: false, reasonCode: 'machine_required' });
+      if (path === '/v1/account/encryption/currentness') return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
+      if (path === '/v1/machines') return Response.json([foreignRow, row]);
+      if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === row.id ? row : null);
+      if (path === `/v1/machines/${row.id}`) return Response.json({ machine: row });
+      return http.request(url, init);
+    },
+  });
+  const scope = { serverId: connection.home.id, accountId };
+  storage.setState({ profileScope: scope, profile: AccountProfileSchema.parse({ id: accountId }) });
+  try {
+    const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+    const executor = createDefaultActionExecutor();
+    const read = () => executor.execute('connectedServices.quota.get', { teamCredential: { resourceId } },
+      { surface: 'ui', authority: 'present_user', serverId: scope.serverId });
+    await expect(read()).resolves.toEqual({ ok: true, result: { windows } });
+    allowed = false;
+    await expect(read()).resolves.toMatchObject({ ok: false, errorCode: refusal.reasonCode });
+  } finally { storage.setState(previous, true); await connection.dispose(); bridge.dispose(); }
 });
 
 it('reads keyless plain quota and pacing targets from the captured Home without refreshing the provider', async () => {

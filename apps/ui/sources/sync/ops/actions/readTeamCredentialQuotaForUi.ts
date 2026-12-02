@@ -1,4 +1,5 @@
 import { projectTeamCredentialQuotaReadResult } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
+import { isMachineOnlineV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import {
     PROVIDER_BROKER_OPEN_HTTP_PATH_V1, ProviderBrokerQuotaOpenResponseV4Schema, TeamCredentialQuotaReadResultSchema,
     type ProviderBrokerQuotaOpenRequestV4, type TeamCredentialQuotaReadResult,
@@ -6,7 +7,7 @@ import {
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { readProductionMachineRpcLocalMachineId } from '@/sync/domains/machines/peer/mediation/rpc/productionRoute';
-import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePresence';
+import { readMachineOnlineGraceMsFromEnv } from '@/sync/domains/machines/reachability/machinePresence';
 import { isMachineRequestReachabilityFailure } from '@/sync/domains/machines/reachability/machineReachability';
 import { fetchLiveOwnedMachineRows } from '@/sync/engine/machines/syncMachines';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
@@ -36,7 +37,10 @@ export async function readTeamCredentialQuotaForUi(
     const rows = await fetchLiveOwnedMachineRows({ credentials: account.credentials, accountId: account.accountId,
         request: account.request, readTransport: account.readTransport, signal, compactRevoked: true });
     account.assertCurrent();
-    const online = rows.filter(row => isMachineOnline(row) === true);
+    // The census carries Home's presence answer before it is published into the UI store.
+    const now = Date.now();
+    const graceMs = readMachineOnlineGraceMsFromEnv();
+    const online = rows.filter(row => isMachineOnlineV1(row, now, graceMs));
     if (online.length === 0) return { ok: false, reasonCode: 'quota_unavailable', reason: 'no_online_machine' };
     const local = online.find(row => row.id === localMachineId);
     if (!local && mode === 'plain') return { ok: false, reasonCode: 'quota_unavailable', reason: 'confidential_path_unavailable' };
