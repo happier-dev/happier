@@ -433,15 +433,15 @@ describe('Usage settings UI Action admission', () => {
         await act(async () => { screen.pressByTestId(refreshId); });
         await waitForHomeGovernance(() => expect(confirmationControl(screen, 'approve')).toBeTruthy());
         expect(refreshes).toBe(0);
-        expect(screen.findByTestId(refreshId)?.props.disabled).toBe(true);
+        expect(screen.findByTestId(refreshId)?.props.accessibilityState?.disabled).toBe(true);
         await confirm(screen, 'reject');
-        await waitForHomeGovernance(() => expect(screen.findByTestId(refreshId)?.props.disabled).toBe(false));
+        await waitForHomeGovernance(() => expect(screen.findByTestId(refreshId)?.props.accessibilityState?.disabled).toBe(false));
         expect(screen.getTextContent()).not.toContain(t('usage.board.page.pricesFetchFailed'));
         await act(async () => { screen.pressByTestId(refreshId); });
         await confirm(screen);
         await waitForHomeGovernance(() => {
             expect(refreshes).toBe(1);
-            expect(screen.findByTestId(refreshId)?.props.disabled).toBe(false);
+            expect(screen.findByTestId(refreshId)?.props.accessibilityState?.disabled).toBe(false);
         });
         const retiredPress = screen.findByTestId(refreshId)!.props.onPress;
         await act(async () => { await harness.switchAccount(serverId, 'other-account'); });

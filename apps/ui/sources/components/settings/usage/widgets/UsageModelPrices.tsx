@@ -184,6 +184,7 @@ function UsagePriceProvenance(
   const text = usePlanText();
   const rowInset = useModelPriceRowInset();
   const [state, setState] = React.useState<'idle' | 'refreshing' | { failureMessage: string }>('idle');
+  const refreshInFlight = React.useRef(false);
   const fallback = t('usage.board.page.pricesFetchFailed');
   const note =
     props.provenance.fetchStatus === 'disabled'
@@ -193,11 +194,15 @@ function UsagePriceProvenance(
         : props.provenance.fetchStatus === 'error' ? fallback : null;
   const execution = useMountedActionExecution(props.serverId);
   const refreshTitle = t('usage.board.page.pricesRefresh');
-  const refresh = useCurrentUiContextLocalCommands(props.provenance.fetchStatus === 'disabled' || state === 'refreshing' ? [] : [{
+  const refresh = useCurrentUiContextLocalCommands(props.provenance.fetchStatus === 'disabled' ? [] : [{
     key: 'refresh',
     title: refreshTitle,
     invoke: async (_input, _context, invocation) => {
       if (!execution.isCurrent()) return false;
+      if (refreshInFlight.current) return projectActionResultForCurrentUiCommand({
+        ok: false, errorCode: 'action_in_progress', error: 'action_in_progress',
+      });
+      refreshInFlight.current = true;
       setState('refreshing');
       try {
         const result = await invocation.execute(execution, USAGE_PRICE_ACTION_IDS.refresh, {});
@@ -210,6 +215,8 @@ function UsagePriceProvenance(
       } catch (error) {
         if (execution.isCurrent()) setState({ failureMessage: resolveActionExecutionErrorMessage(error, fallback) });
         return false;
+      } finally {
+        refreshInFlight.current = false;
       }
     },
   }], { foregroundOverlay: true, unbound: 'local' });

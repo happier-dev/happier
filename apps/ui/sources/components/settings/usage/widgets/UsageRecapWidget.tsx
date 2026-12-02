@@ -86,8 +86,10 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
   const exportFacts = async (format: UsageExportInput['format'], invocation: CurrentUiContextCommandInvocation,
     commandSignal?: AbortSignal): Promise<CurrentUiContextVoiceInvocationOutcome> => {
     if (!execution.isCurrent()) return { ok: false, code: 'stale_surface' };
+    if (delivery.current !== null) return projectActionResultForCurrentUiCommand({
+      ok: false, errorCode: 'action_in_progress', error: 'action_in_progress',
+    });
     const controller = new AbortController();
-    delivery.current?.abort();
     delivery.current = controller;
     const cancellation = mergeAbortSignals([controller.signal, commandSignal]);
     const isCurrent = () => !cancellation.signal.aborted && execution.isCurrent();
@@ -246,8 +248,8 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
       invoke: (_input: unknown, _context: unknown, invocation: CurrentUiContextCommandInvocation) => openComposer(invocation) },
     { key: 'story', title: t('usage.recap.play'), invoke: playStory },
     { key: 'exports', title: t('common.moreActions'), invoke: (input?: PluginUiJsonValueV1) => setExportsOpen(typeof input === 'boolean' ? input : !exportsOpen) },
-    ...(exporting === null ? exportActions.map(action => ({ key: `export:${action.format}`, title: action.title,
-      invoke: (_input: unknown, context: ActionExecutorContext, invocation: CurrentUiContextCommandInvocation) => exportFacts(action.format, invocation, context.signal) })) : []),
+    ...exportActions.map(action => ({ key: `export:${action.format}`, title: action.title,
+      invoke: (_input: unknown, context: ActionExecutorContext, invocation: CurrentUiContextCommandInvocation) => exportFacts(action.format, invocation, context.signal) })),
   ] : []);
   if (!viewModel)
     return (
