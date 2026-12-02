@@ -1452,6 +1452,8 @@ describe('deployment scoped read transport', () => {
         const beforeExactReceipt = homes.requests.length;
         expect(await transport.readReceipt(scope, environmentHeader.id, receiptHeader.id, options))
             .toEqual({ ok: true, value: { ...receiptDetail, cancellable: false,
+                collectionReceipt: { ...receiptHeader, title: 'Exact revision A', steps: receiptDetail.content.steps,
+                    source: { kind: 'repository', sha: 'a'.repeat(40) }, commitSubject: null },
                 cancellationConsequence: { kind: 'service-down-until-rollback' } } });
         expect(exactArtifactReads(beforeExactReceipt)).toHaveLength(0);
         homes.answer(serverId, `/v1/deployments/receipts/${receiptHeader.id}`,

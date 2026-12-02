@@ -4,10 +4,11 @@ import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createRenderCommitCounter, useRenderCommitCounter } from '@/dev/testkit/performance/counts';
 import { waitForTestEvent } from '@/dev/testkit/hooks/waitForTestEvent';
-import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1,
     createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
-import { buildDeploymentAccountChangeV1, readDeploymentAccountChangeV1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { buildDeploymentAccountChangeV1, readDeploymentAccountChangeV1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
+    DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { useDeploymentActivity, useDeploymentAttemptHistory, useDeploymentCollection, useDeploymentEnvironment,
     useDeploymentEnvironmentDomains, useDeploymentReceipt } from './useDeploymentReads';
 import { ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
@@ -246,6 +247,77 @@ describe('deployment ProjectSource scope', () => {
             await vi.waitFor(() => expect(hook.getCurrent().snapshot.value?.items[0]?.projectSourceName).toBe(sourceName));
             expect(homes.requests.filter(request => request.path.split('?')[0] === '/v1/deployments/environments')).toHaveLength(2);
             expect(homes.requests.filter(request => request.path.startsWith('/v1/projects/sources'))).toEqual([]);
+        } finally { await hook.unmount(); account.dispose(); }
+    });
+
+    it('updates the visible Apps rail from the open Source receipt without rereading the Account collection on progress', async () => {
+        const serverId = await homes.addHome({ name: 'Deploy progress', serverUrl: 'https://deploy-progress.test', accountId: 'alice' });
+        const account = await captureLazyActionAccountContext(serverId);
+        const environment = createDeploymentEnvironmentHeaderV1({ serverId, owner: { kind: 'account', accountId: 'alice' } });
+        let receipt = createDeploymentReceiptHeaderV1({ environmentId: environment.id, state: 'running', settledAtMs: undefined });
+        const { content } = createDeploymentReceiptDetailV1();
+        const step = (id: string, label: string) => ({ id, label, state: 'running' as const });
+        const build = step('build', 'Build');
+        const start = step('start', 'Start');
+        const document = (stage: typeof build) => ({
+            artifactId: receipt.contentArtifactId!,
+            header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Deploy', steps: [stage] },
+            body: JSON.stringify({ ...content, steps: [stage] }),
+        });
+        await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'App' },
+            body: JSON.stringify(createDeploymentEnvironmentDetailV1().content) });
+        const created = await account.createArtifactDocument(document(build));
+        const collectionPath = '/v1/deployments/environments';
+        const receiptPath = `/v1/deployments/receipts/${receipt.id}`;
+        let receiptReadMissing = false;
+        homes.answer(serverId, collectionPath, { select: () => ({ body: {
+            ok: true, items: [environment], currentDeployments: [receipt], nextCursor: null,
+        } }) });
+        homes.answer(serverId, receiptPath, { select: () => ({ body: receiptReadMissing
+            ? { ok: false, error: 'not_found' } : { ok: true, deployment: receipt } }) });
+        const demand = { mounted: true, visible: true, focused: true };
+        const hook = await renderHook(() => {
+            const rail = useServicesDeploymentInventory(account.accountLifetime, demand);
+            const { controller } = useDeploymentProject(account.accountLifetime, environment.projectSourceId, demand);
+            return { rail, receipt: useDeploymentReceipt(controller, environment.id, receipt.id, demand) };
+        });
+        const requestsTo = (path: string) => homes.requests.filter(request => request.path.split('?')[0] === path).length;
+        const publish = () => publishHomeAccountChange(serverId, [buildDeploymentAccountChangeV1({
+            projectSourceId: environment.projectSourceId, environmentId: environment.id, deploymentId: receipt.id, revision: receipt.revision,
+        }).entityId], { changeKinds: ['account'] });
+        const currentRailReceipt = () => hook.getCurrent().rail.snapshot.value?.items[0]?.currentDeployment;
+        try {
+            await vi.waitFor(() => {
+                expect(currentRailReceipt()?.steps).toEqual([build]);
+                expect(hook.getCurrent().receipt.snapshot.value?.deployment.revision).toBe(1);
+            });
+            expect(requestsTo(collectionPath)).toBe(1);
+            expect(requestsTo(receiptPath)).toBe(1);
+
+            const updated = await account.updateArtifactDocument({ ...document(start), expectedRevision: created.revision });
+            if (!updated.ok) throw new Error('Expected the staged receipt update to succeed');
+            receipt = { ...receipt, revision: 2, contentHeaderVersion: updated.revision.headerVersion,
+                contentBodyVersion: updated.revision.bodyVersion };
+            await act(async () => publish());
+            await vi.waitFor(() => expect(currentRailReceipt()?.steps).toEqual([start]));
+            expect(requestsTo(receiptPath)).toBe(2);
+            expect(requestsTo(collectionPath)).toBe(1);
+
+            receiptReadMissing = true;
+            receipt = { ...receipt, revision: 3 };
+            await act(async () => publish());
+            await vi.waitFor(() => expect(currentRailReceipt()?.revision).toBe(3));
+            expect(currentRailReceipt()?.steps).toEqual([start]);
+            expect(requestsTo(receiptPath)).toBe(3);
+            expect(requestsTo(collectionPath)).toBe(2);
+
+            receiptReadMissing = false;
+            receipt = { ...receipt, revision: 4, state: 'succeeded', settledAtMs: 2000 };
+            await act(async () => publish());
+            await vi.waitFor(() => expect(currentRailReceipt()?.state).toBe('succeeded'));
+            expect(requestsTo(receiptPath)).toBe(4);
+            expect(requestsTo(collectionPath)).toBe(3);
         } finally { await hook.unmount(); account.dispose(); }
     });
 

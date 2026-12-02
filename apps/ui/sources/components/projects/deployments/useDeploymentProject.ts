@@ -42,10 +42,12 @@ function getDeploymentProjectOwner(lifetime: ServerAccountScopeLifetime, project
     if (!sources) { sources = new Map(); projects.set(lifetime, sources); }
     const previous = sources.get(projectSourceId);
     if (previous) return previous;
-    const controller = createDeploymentReadControllerV1({ scope: {
-        serverId: getServerProfileById(lifetime.scope.serverId)?.serverIdentityId ?? lifetime.scope.serverId,
-        accountId: lifetime.scope.accountId, projectSourceId,
-    }, transport: createDeploymentReadTransport(lifetime) });
+    const controller = createDeploymentReadControllerV1({
+        scope: { serverId: getServerProfileById(lifetime.scope.serverId)?.serverIdentityId ?? lifetime.scope.serverId,
+            accountId: lifetime.scope.accountId, projectSourceId },
+        transport: createDeploymentReadTransport(lifetime),
+        relatedReceiptController: source => sources?.get(source)?.controller,
+    });
     let retired = false;
     let stopChanges: (() => void) | undefined;
     let presentedBorrowers = 0;

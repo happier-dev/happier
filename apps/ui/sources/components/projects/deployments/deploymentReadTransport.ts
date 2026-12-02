@@ -20,11 +20,12 @@ import {
     readDeploymentReceiptArtifactV1, readDeploymentTargetLinkArtifactV1,
 } from '@happier-dev/deployment-protocol/v1';
 import { projectDeploymentCancellationConsequenceV1, projectDeploymentReceiptCancellableV1,
-    type DeploymentReceiptPresentationV1 } from '@happier-dev/deployments/contracts/v1';
+    type DeploymentReceiptDetailV1, type DeploymentReceiptHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import { readDeploymentEnvironmentArtifactHeaderV1, readDeploymentEnvironmentArtifactV1, readDeploymentReceiptArtifactHeaderV1, readDeploymentDomainArtifactV1 } from '@happier-dev/deployments';
 import type {
     DeploymentReadTransportV1, DeploymentReadScopeV1, DeploymentReadOptionsV1, DeploymentReadResultV1, DeploymentWorkbenchTargetReadV1,
     DeploymentDataServiceReadItemV1, DeploymentSelectedDatabaseV1,
+    DeploymentCollectionReceiptV1, DeploymentObservedReceiptV1,
 } from '@happier-dev/deployments';
 import type { DeploymentEnvironmentCollectionV1, DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -66,6 +67,15 @@ function readEnvironmentPresentation(environment: DeploymentEnvironmentCollectio
     const opened = readDeploymentEnvironmentArtifactV1(environment, artifact);
     const label = opened.ok ? opened : readDeploymentEnvironmentArtifactHeaderV1(environment, artifact);
     return { opened, label, projectSourceName: sourceNames.get(environment.projectSourceId) ?? null };
+}
+
+function projectCollectionReceipt(deployment: DeploymentReceiptHeaderV1,
+    { title, steps }: Pick<DeploymentCollectionReceiptV1, 'title' | 'steps'>,
+    content?: DeploymentReceiptDetailV1['content']): DeploymentCollectionReceiptV1 {
+    const facts = content ? projectDeploymentReceiptSourceFactsV1(content) : null;
+    if (!facts) return { ...deployment, title, steps };
+    const { actor, commitSubject, source } = facts;
+    return { ...deployment, title, steps, commitSubject, source, ...(actor ? { actor } : {}) };
 }
 
 type OpenedArtifactContent = Awaited<ReturnType<LazyActionAccountContext['readArtifactContent']>>;
@@ -340,7 +350,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
         environmentId: string,
         deploymentId: string,
         options: DeploymentReadOptionsV1,
-    ) => scoped<DeploymentReceiptPresentationV1>(scope, options, async account => {
+    ) => scoped<DeploymentObservedReceiptV1>(scope, options, async account => {
         const parsed = DeploymentReceiptGetResultV1Schema.safeParse(await execute('deployments.receipts.get',
             { ...home, environmentId, deploymentId }, { signal: options.signal }));
         if (!parsed.success) return failure('invalid_response');
@@ -358,13 +368,16 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             ? history.documents.get(receipt.deployment.contentArtifactId) : undefined;
         const opened = retained ? readDeploymentReceiptArtifactV1(receipt.deployment, retained) : null;
         const current = opened?.ok ? await account.resolveAccountEncryption(options.signal) : null;
-        const content = opened?.ok && current?.accountMode === history?.accountMode ? opened : readDeploymentReceiptArtifactV1(receipt.deployment,
-            await account.readArtifactContent(receipt.deployment.contentArtifactId, { signal: options.signal }));
+        const reuse = opened?.ok && current?.accountMode === history?.accountMode;
+        const artifact = reuse ? retained : await account.readArtifactContent(receipt.deployment.contentArtifactId, { signal: options.signal });
+        const content = reuse ? opened : readDeploymentReceiptArtifactV1(receipt.deployment, artifact ?? null);
         if (!content.ok) return failure(content.error);
         const openedReceipt = { deployment: receipt.deployment, content: content.content };
+        const presentation = readDeploymentReceiptArtifactHeaderV1(receipt.deployment, artifact ?? null);
         const cancellationConsequence = projectDeploymentCancellationConsequenceV1(openedReceipt);
         const cancellable = projectDeploymentReceiptCancellableV1(openedReceipt, receipt.cancellable);
         return { ok: true, value: { ...openedReceipt,
+            ...(presentation.ok ? { collectionReceipt: projectCollectionReceipt(receipt.deployment, presentation, content.content) } : {}),
             ...(cancellable === undefined ? {} : { cancellable }),
             ...(cancellationConsequence ? { cancellationConsequence } : {}) } };
     });
@@ -837,12 +850,9 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     const projection = readDeploymentReceiptArtifactHeaderV1(current.receipt, artifact);
                     if (projection.ok) {
                         currentReceiptContent = readDeploymentReceiptArtifactV1(current.receipt, artifact);
-                        currentDeployment = { ...current.receipt, title: projection.title, steps: projection.steps };
-                        if (currentReceiptContent.ok) {
-                            const { commitSubject, source } = projectDeploymentReceiptSourceFactsV1(currentReceiptContent.content);
-                            const actor = currentReceiptContent.content.actor;
-                            currentDeployment = { ...currentDeployment, commitSubject, source, ...(actor ? { actor } : {}) };
-                        } else coverage = 'partial';
+                        currentDeployment = projectCollectionReceipt(current.receipt, projection,
+                            currentReceiptContent.ok ? currentReceiptContent.content : undefined);
+                        if (!currentReceiptContent.ok) coverage = 'partial';
                     } else coverage = 'partial';
                 } else if (current) currentDeployment = current.receipt;
                 const runtimeTargetLink = runtimeByEnvironment.get(environment.id) ?? null;

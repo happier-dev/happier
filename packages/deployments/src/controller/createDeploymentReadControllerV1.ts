@@ -12,6 +12,7 @@ import { projectDeploymentChipV1 } from '../projection/deploymentSurfaceFacts.js
 import { projectDeploymentReceiptFactsV1, projectDeploymentReceiptUrlFactsV1 } from '../projection/deploymentReceiptFacts.js';
 import { readDeploymentSecretRevisionFacts } from '../secrets/readDeploymentSecretRevisionFacts.js';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { deploymentInProgressStates } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import { deploymentEnvironmentHealthBasisV1, reconcileDeploymentEnvironmentHealthObservationV1,
     reconcileDeploymentDomainHealthObservationV1,
     stopDeploymentEnvironmentHealthObservationV1, type DeploymentEnvironmentHealthObservationV1 } from './deploymentEnvironmentHealthObservation.js';
@@ -20,6 +21,7 @@ import type {
     DeploymentReadLeaseV1, DeploymentReadResultV1, DeploymentReadScopeV1,
     DeploymentReadSnapshotV1, DeploymentReadTransportV1, DeploymentHistoryPageV1,
     DeploymentEnvironmentReadDetailV1, DeploymentEnvironmentReadCollectionV1, DeploymentReceiptReadDetailV1,
+    DeploymentCollectionReceiptV1, DeploymentObservedReceiptV1,
     DeploymentDomainReadPageV1, DeploymentAccountDomainReadPageV1, DeploymentDataServiceReadPageV1,
     DeploymentAccountDomainPageQueryV1, DeploymentDataServiceQueryV1, DeploymentAccountReadPageV1, DeploymentDataServiceReadItemV1,
 } from './deploymentReadControllerTypes.js';
@@ -76,8 +78,9 @@ function collectionReadPosition(query: DeploymentCollectionQueryV1) {
 }
 
 /** One authenticated Home/Account, optionally narrowed to a Source; no persistence or timer owner. */
-export function createDeploymentReadControllerV1({ scope: suppliedScope, transport }: Readonly<{
+export function createDeploymentReadControllerV1({ scope: suppliedScope, transport, relatedReceiptController }: Readonly<{
     scope: DeploymentReadScopeV1; transport: DeploymentReadTransportV1;
+    relatedReceiptController?: (projectSourceId: string | undefined) => DeploymentReadControllerV1 | undefined;
 }>): DeploymentReadControllerV1 {
     const scope = Object.freeze({ ...suppliedScope });
     const entries = new Map<string, Entry>();
@@ -85,6 +88,49 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
     let retired = false;
     const active = (entry: Entry) => !retired && [...entry.demands].some(demand => isDeploymentReadDemandActiveV1(demand.current));
     const environmentKey = (environmentId: string) => JSON.stringify(['environment', environmentId]);
+    const receiptKey = (environmentId: string, deploymentId: string) => JSON.stringify(['receipt', environmentId, deploymentId]);
+    const inProgressStates = deploymentInProgressStates();
+    function hasActiveReceipt(environmentId: string, deploymentId: string): boolean {
+        const entry = entries.get(receiptKey(environmentId, deploymentId));
+        return entry !== undefined && active(entry);
+    }
+    function observedProgress(row: DeploymentEnvironmentReadCollectionV1['items'][number], deploymentId: string) {
+        const receipt = row.currentDeployment;
+        // The serving receipt also supplies the collection's live address.
+        return receipt?.id === deploymentId && inProgressStates.includes(receipt.state)
+            && row.runtimeTargetLink?.activeDeploymentId !== deploymentId ? receipt : null;
+    }
+    function receiveReceiptObservation(projectSourceId: string | undefined, environmentId: string, deploymentId: string,
+        incoming: DeploymentObservedReceiptV1['deployment'] | null, presentation?: DeploymentCollectionReceiptV1) {
+        if (retired) return;
+        for (const entry of entries.values()) {
+            if (entry.resource.kind !== 'collection') continue;
+            const snapshot = entry.projection.getSnapshot();
+            const page = snapshot.value as DeploymentEnvironmentReadCollectionV1 | null;
+            const row = page?.items.find(item => item.environment.id === environmentId);
+            if (!page || !row || (projectSourceId !== undefined && row.environment.projectSourceId !== projectSourceId)) continue;
+            const previous = observedProgress(row, deploymentId);
+            if (!previous || (incoming && incoming.revision <= previous.revision)) continue;
+            // A settlement may change the serving link. A failed exact read requires the collection's own admission.
+            if (!incoming || !presentation || incoming.state !== previous.state) {
+                entry.dirty = true;
+                void revalidate(entry);
+                continue;
+            }
+            entry.projection.publish({ ...snapshot, value: { ...page, items: page.items.map(item => item === row
+                ? { ...item, currentDeployment: presentation, chip: projectDeploymentChipV1(presentation) } : item) } });
+        }
+    }
+    function publishReceiptObservation(entry: Entry, detail: DeploymentObservedReceiptV1 | null) {
+        const environmentId = entry.resource.environmentId!;
+        const deploymentId = entry.resource.deploymentId!;
+        const incoming = detail?.deployment ?? null;
+        const presentation = detail?.collectionReceipt ?? (detail?.content === null ? detail.deployment : undefined);
+        receiveReceiptObservation(scope.projectSourceId, environmentId, deploymentId, incoming, presentation);
+        if (scope.projectSourceId !== undefined) {
+            relatedReceiptController?.(undefined)?.receiveReceiptObservation(scope.projectSourceId, environmentId, deploymentId, incoming, presentation);
+        }
+    }
     function syncDomainHealth(entry: Entry, environmentId: string) {
         const selected = entries.get(environmentKey(environmentId));
         // Standalone Domain pickers keep the metadata-only read and never open the private Environment body.
@@ -118,7 +164,10 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         entry.projection.publish({ status: 'unavailable', value, failure });
         if (value === null) stopDeploymentEnvironmentHealthObservationV1(entry);
         if (entry.resource.kind === 'environment') syncHealthObservation(entry);
-        if (entry.resource.kind === 'receipt' && value === null) refreshMemberVersions(entry.resource.environmentId!);
+        if (entry.resource.kind === 'receipt') {
+            if (value === null) refreshMemberVersions(entry.resource.environmentId!);
+            publishReceiptObservation(entry, null);
+        }
     }
     function stopRead(entry: Entry) {
         entry.rereadWhenSettled = false;
@@ -136,7 +185,9 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
      * Loading; letting it land means the next borrower joins it and sees the admitted value.
      */
     function pauseRead(entry: Entry) {
+        const unreadReceiptWake = entry.resource.kind === 'receipt' && entry.rereadWhenSettled;
         entry.rereadWhenSettled = false;
+        if (unreadReceiptWake) publishReceiptObservation(entry, null);
     }
     function receipt(entry: Entry): DeploymentReceiptDetailV1 | null {
         if (entry.resource.kind !== 'receipt') return null;
@@ -234,6 +285,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         previous?.stop?.();
     }
     function publishValue(entry: Entry, value: unknown, settled = true) {
+        const observedReceipt = entry.resource.kind === 'receipt' ? value as DeploymentObservedReceiptV1 : null;
         if (settled) entry.dirty = false;
         if (entry.resource.kind === 'domains') {
             const page = value as DeploymentDomainReadPageV1;
@@ -246,8 +298,8 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                     ...(prior.healthUnavailableReason ? { healthUnavailableReason: prior.healthUnavailableReason } : {}) } : item;
             }) };
         }
-        if (entry.resource.kind === 'receipt') {
-            const detail = value as DeploymentReceiptPresentationV1;
+        if (observedReceipt) {
+            const { collectionReceipt: _collectionReceipt, ...detail } = observedReceipt;
             value = { ...detail, chip: projectDeploymentChipV1(detail.deployment),
                 facts: detail.content === null ? null : projectDeploymentReceiptFactsV1(detail) };
         }
@@ -278,19 +330,9 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         }
         entry.projection.publish({ status: 'ready', value, failure: null });
         syncHealthObservation(entry);
-        if (entry.resource.kind === 'receipt') {
-            const detail = value as DeploymentReceiptReadDetailV1;
+        if (observedReceipt) {
             refreshMemberVersions(entry.resource.environmentId!);
-            for (const candidate of entries.values()) {
-                if (candidate.resource.kind !== 'collection') continue;
-                const page = candidate.projection.getSnapshot().value as DeploymentEnvironmentReadCollectionV1 | null;
-                const row = page?.items.find(item => item.environment.id === detail.deployment.environmentId);
-                if (row?.currentDeployment?.id === detail.deployment.id
-                    && row.currentDeployment.state !== detail.deployment.state) {
-                    candidate.dirty = true;
-                    void revalidate(candidate);
-                }
-            }
+            publishReceiptObservation(entry, observedReceipt);
         }
     }
     function refresh(entry: Entry, supersede = false): Promise<void> {
@@ -615,7 +657,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         },
         acquireReceipt(environmentId, deploymentId, demand) {
             return acquire<DeploymentReceiptReadDetailV1>({
-                key: JSON.stringify(['receipt', environmentId, deploymentId]), kind: 'receipt', environmentId, deploymentId,
+                key: receiptKey(environmentId, deploymentId), kind: 'receipt', environmentId, deploymentId,
                 read: signal => transport.readReceipt(scope, environmentId, deploymentId, { signal }),
                 admit(value) {
                     const detail = value as DeploymentReceiptPresentationV1;
@@ -627,6 +669,8 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         acquireReceiptChip(environmentId, deploymentId, demand) {
             return createDeploymentReadFactLeaseV1(controller.acquireReceipt(environmentId, deploymentId, demand), detail => detail.chip);
         },
+        hasActiveReceipt,
+        receiveReceiptObservation,
         invalidate(change) {
             if (retired) return;
             const hints = ('environmentId' in change ? [change] : change).filter(hint =>
@@ -634,14 +678,15 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                     || hint.projectSourceId === scope.projectSourceId);
             if (hints.length === 0) return;
             const isTrackedActiveReceipt = (
-                hint: { environmentId: string; deploymentId?: string },
+                hint: { projectSourceId?: string; environmentId: string; deploymentId?: string },
                 page: DeploymentEnvironmentReadCollectionV1 | null,
             ): boolean => {
                 if (hint.deploymentId === undefined || page === null) return false;
                 const row = page.items.find(item => item.environment.id === hint.environmentId);
-                if (!row || row.currentDeployment?.id !== hint.deploymentId) return false;
-                const receiptEntry = entries.get(JSON.stringify(['receipt', hint.environmentId, hint.deploymentId]));
-                return receiptEntry !== undefined && active(receiptEntry);
+                if (!row || !observedProgress(row, hint.deploymentId)) return false;
+                if (hasActiveReceipt(hint.environmentId, hint.deploymentId)) return true;
+                return scope.projectSourceId === undefined && hint.projectSourceId === row.environment.projectSourceId
+                    && relatedReceiptController?.(hint.projectSourceId)?.hasActiveReceipt(hint.environmentId, hint.deploymentId) === true;
             };
             for (const entry of entries.values()) {
                 const resource = entry.resource;
@@ -649,8 +694,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                     ? entry.projection.getSnapshot().value as DeploymentEnvironmentReadCollectionV1 | null : null;
                 // Receipt stages also feed the collection's latest-attempt row.
                 // Only pages containing that Environment need the header refresh,
-                // and an active receipt lease already observes intermediate
-                // progress and triggers collection refresh on state transitions.
+                // and an active receipt lease supplies progress for that exact row.
                 const affected = hints.some(hint => resource.kind === 'activity' ? hint.activityChanged === true
                     : hint.activityChanged === true ? false : resource.kind === 'domainPage' || resource.kind === 'dataServicePage'
                         ? hint.deploymentId === undefined && (resource.environmentId === undefined || resource.environmentId === hint.environmentId)

@@ -144,6 +144,10 @@ export type DeploymentEnvironmentReadCollectionV1 = Omit<DeploymentEnvironmentCo
         healthFeed?: Pick<DeploymentEnvironmentHealthFeedV1, 'leadingCause'>;
     }>)[];
 }>;
+export type DeploymentCollectionReceiptV1 = NonNullable<DeploymentEnvironmentCollectionV1['items'][number]['currentDeployment']>;
+export type DeploymentObservedReceiptV1 = DeploymentReceiptPresentationV1 & Readonly<{
+    collectionReceipt?: DeploymentCollectionReceiptV1;
+}>;
 export type DeploymentReceiptReadDetailV1 = (
     | (Extract<DeploymentReceiptPresentationV1, { content: null }> & Readonly<{ facts: null }>)
     | (Exclude<DeploymentReceiptPresentationV1, { content: null }> & Readonly<{ facts: DeploymentReceiptFactsV1 }>)
@@ -215,6 +219,9 @@ export type DeploymentReadControllerV1 = Readonly<{
     acquireRetainedHistory(environmentId: string, demand: DeploymentReadDemandV1): DeploymentRetainedHistoryLeaseV1;
     acquireReceipt(environmentId: string, deploymentId: string, demand: DeploymentReadDemandV1): DeploymentReadLeaseV1<DeploymentReceiptReadDetailV1>;
     acquireReceiptChip(environmentId: string, deploymentId: string, demand: DeploymentReadDemandV1): DeploymentReadLeaseV1<DeploymentChipV1>;
+    hasActiveReceipt(environmentId: string, deploymentId: string): boolean;
+    receiveReceiptObservation(projectSourceId: string | undefined, environmentId: string, deploymentId: string,
+        deployment: DeploymentReceiptHeaderV1 | null, presentation?: DeploymentCollectionReceiptV1): void;
     invalidate(hint: DeploymentReadInvalidationV1 | readonly DeploymentReadInvalidationV1[]): void;
     /** Existing saved-resource push, narrowed to bound Environments when resource ids are supplied. */
     invalidateSavedSecrets(resourceIds?: readonly string[]): void;

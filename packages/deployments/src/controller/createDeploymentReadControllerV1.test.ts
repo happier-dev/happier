@@ -882,6 +882,50 @@ describe('deployment demand read controller', () => {
             expect(lease.getSnapshot()).toMatchObject({ status: 'ready', value: admitted });
         } finally { lease.release(); controller.retire(); }
     });
+    it('refreshes the visible Account row when the Source view closes with an unread receipt wake', async () => {
+        const base = networkBoundary();
+        const initial = createDeploymentReceiptHeaderV1({ environmentId: base.environment.id,
+            state: 'running', settledAtMs: undefined });
+        let current = initial;
+        base.transport.listEnvironments.mockImplementation(async () => ({ ok: true,
+            value: createDeploymentEnvironmentCollectionV1({ items: [{ environment: base.environment,
+                title: 'Staging', currentDeployment: current }] }) }));
+        const detail = createDeploymentReceiptDetailV1({ deployment: initial });
+        base.transport.readReceipt.mockResolvedValue({ ok: true, value: detail });
+        const controllers = new Map<string | undefined, ReturnType<typeof createDeploymentReadControllerV1>>();
+        const relatedReceiptController = (sourceId: string | undefined) => controllers.get(sourceId);
+        const account = createDeploymentReadControllerV1({ scope: { serverId: scope.serverId, accountId: scope.accountId },
+            transport: base.transport, relatedReceiptController });
+        const source = createDeploymentReadControllerV1({ scope, transport: base.transport, relatedReceiptController });
+        controllers.set(undefined, account);
+        controllers.set(scope.projectSourceId, source);
+        const rail = account.acquireCollection({}, active);
+        const receipt = source.acquireReceipt(base.environment.id, initial.id, active);
+        let finishReads!: () => void;
+        const holdReads = new Promise<void>(resolve => { finishReads = resolve; });
+        try {
+            await Promise.all([rail.refresh(), receipt.refresh()]);
+            base.transport.readReceipt.mockImplementation(async () => {
+                const admitted = { ...createDeploymentReceiptDetailV1({ deployment: current }), collectionReceipt: current };
+                await holdReads;
+                return { ok: true, value: admitted };
+            });
+            for (const revision of [2, 3, 4]) {
+                current = { ...current, revision };
+                const hint = { projectSourceId: scope.projectSourceId, environmentId: base.environment.id, deploymentId: initial.id };
+                account.invalidate(hint);
+                source.invalidate(hint);
+            }
+            expect(base.transport.listEnvironments).toHaveBeenCalledTimes(1);
+            expect(base.transport.readReceipt).toHaveBeenCalledTimes(3);
+
+            receipt.setDemand(hidden);
+            finishReads();
+            await vi.waitFor(() => expect(rail.getSnapshot().value?.items[0]?.currentDeployment?.revision).toBe(4));
+            expect(base.transport.listEnvironments).toHaveBeenCalledTimes(2);
+            expect(base.transport.readReceipt).toHaveBeenCalledTimes(3);
+        } finally { finishReads(); receipt.release(); rail.release(); source.retire(); account.retire(); }
+    });
     it('returns to a held receipt with zero repeat reads until a change signal marks it stale', async () => {
         // QA #65: each detail return made 2 GETs of the receipt the page already held.
         const base = networkBoundary();
