@@ -9,6 +9,7 @@ import * as autocomplete from '@codemirror/autocomplete';
 import * as search from '@codemirror/search';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
+import { installOptionalNativeModuleForTests } from '@/dev/expoModulesCoreStub';
 import { createCodeMirrorDecorations } from '../bridge/codeMirrorDecorations';
 import { createCodeMirrorInlineSuggestions } from '../bridge/codeMirrorInlineSuggestions';
 import { codeMirrorDocumentOffset } from '../bridge/codeMirrorDocumentOffsets';
@@ -16,11 +17,13 @@ import { minimalCodeEditorEdit } from '../codeEditorDocumentEdit';
 import type { CodeEditorHandle } from '../codeEditorTypes';
 
 const boundary = vi.hoisted(() => ({ props: null as null | { source: { html: string }; onMessage: (event: { nativeEvent: { data: string } }) => void } }));
+const nativeFocus = vi.hoisted(() => ({ releaseFocusForward: vi.fn(), host: { nativeTag: 71 } }));
 vi.mock('../bridge/codemirrorWebViewBundle.generated', async (importOriginal) => ({
     ...await importOriginal<Record<string, unknown>>(), CODEMIRROR_WEBVIEW_BUNDLE_JS: '/* installed engine modules */' }));
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeWebMock({ Platform: { OS: 'ios', select: (options: Record<string, unknown>) => options.ios ?? options.default }, PixelRatio: { getFontScale: () => 1 } });
+    return createReactNativeWebMock({ Platform: { OS: 'android', select: (options: Record<string, unknown>) => options.android ?? options.default }, PixelRatio: { getFontScale: () => 1 },
+        findNodeHandle: (host: unknown) => host === nativeFocus.host ? nativeFocus.host.nativeTag : null });
 });
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -39,7 +42,10 @@ describe('native editor keyboard leaves the statement the way the web editor doe
     let editor: view.EditorView | null = null;
     let cleanupListeners = () => {};
     let restoreGeometry = () => {};
+    let restoreNativeModule = () => {};
     beforeEach(() => {
+        nativeFocus.releaseFocusForward.mockClear();
+        restoreNativeModule = installOptionalNativeModuleForTests('HappierHardwareKeyboardShortcuts', { releaseFocusForward: nativeFocus.releaseFocusForward });
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         document.body.innerHTML = '<div id="root"></div>';
@@ -64,10 +70,13 @@ describe('native editor keyboard leaves the statement the way the web editor doe
         editor?.destroy(); editor = null; cleanupListeners(); restoreGeometry();
         vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks();
         Reflect.deleteProperty(window, 'ReactNativeWebView'); boundary.props = null;
+        restoreNativeModule();
     });
 
     async function mountEditor(value: string, extra: Partial<React.ComponentProps<typeof CodeMirrorWebViewSurface>> = {}) {
-        const screen = await renderScreen(<CodeMirrorWebViewSurface resetKey="keyboard" value={value} language="text" onChange={() => {}} {...extra} />);
+        const screen = await renderScreen(<CodeMirrorWebViewSurface testID="keyboard-editor-host" resetKey="keyboard" value={value} language="text" onChange={() => {}} {...extra} />, {
+            createNodeMock: element => element.props.testID === 'keyboard-editor-host' ? nativeFocus.host : null,
+        });
         const script = boundary.props!.source.html.match(/<script type="module">([\s\S]*?)<\/script>/)?.[1];
         if (!script) throw new Error('WebView source missing');
         const documentListeners = vi.spyOn(document, 'addEventListener');
@@ -96,13 +105,15 @@ describe('native editor keyboard leaves the statement the way the web editor doe
         } finally { await screen.unmount(); }
     });
 
-    it('Escape releases the editor so the next Tab moves on to the next control', async () => {
-        const { screen, engine } = await mountEditor('select 1');
+    it.each([false, true])('Escape releases native focus from the editor (readOnly=%s)', async (readOnly) => {
+        const { screen, engine } = await mountEditor('select 1', { readOnly });
         try {
             engine.contentDOM.focus();
             expect(document.activeElement).toBe(engine.contentDOM);
             await act(async () => { expect(press(engine, { key: 'Escape' })).toBe(true); });
             expect(document.activeElement).not.toBe(engine.contentDOM);
+            // DOM blur alone strands Android focus on the WebView: request platform traversal from that host.
+            expect(nativeFocus.releaseFocusForward).toHaveBeenCalledWith(nativeFocus.host.nativeTag);
         } finally { await screen.unmount(); }
     });
 

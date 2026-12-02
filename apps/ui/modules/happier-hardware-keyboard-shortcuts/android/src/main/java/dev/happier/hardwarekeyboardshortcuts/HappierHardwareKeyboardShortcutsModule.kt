@@ -6,6 +6,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.InputDevice
+import android.view.View
+import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
@@ -70,6 +72,11 @@ class HappierHardwareKeyboardShortcutsModule : Module() {
     AsyncFunction("setHardwareKeyConsumableEventSignatures") { signatures: List<String> ->
       nativeConsumableEventSignatures = signatures.toSet()
     }
+
+    AsyncFunction("releaseFocusForward") { reactTag: Int ->
+      // Resolve through React so editors inside native Modal windows are included.
+      HappierHardwareKeyboardShortcutsBridge.releaseFocusForward(appContext.findView<View>(reactTag))
+    }.runOnQueue(Queues.MAIN)
   }
 
   private fun inputManager() =

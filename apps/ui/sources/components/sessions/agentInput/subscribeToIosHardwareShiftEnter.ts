@@ -25,6 +25,7 @@ type HappierHardwareKeyboardShortcutsModule = {
     setHardwareKeyEventsEnabled?: (enabled: boolean) => void;
     setHardwareKeyConsumableEventSignatures?: (signatures: readonly string[]) => void;
     setShiftEnterEnabled?: (enabled: boolean) => void;
+    releaseFocusForward?: (reactTag: number) => Promise<boolean>;
 };
 
 let activeHardwareKeySubscriptions = 0;
@@ -33,6 +34,11 @@ function readNativeModule(): HappierHardwareKeyboardShortcutsModule | null {
     return Platform.OS === 'ios' || Platform.OS === 'android'
         ? (requireOptionalNativeModule('HappierHardwareKeyboardShortcuts') as HappierHardwareKeyboardShortcutsModule | null)
         : null;
+}
+
+/** Leave an embedded editor using Android's existing physical focus order. Requires a native build. */
+export function releaseNativeFocusForward(reactTag: number): void {
+    if (Platform.OS === 'android') void readNativeModule()?.releaseFocusForward?.(reactTag);
 }
 
 export function readHardwareKeyboardShortcutDelivery(): boolean {

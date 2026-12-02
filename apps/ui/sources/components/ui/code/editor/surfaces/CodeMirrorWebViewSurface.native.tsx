@@ -1,6 +1,6 @@
 import { DEFAULT_CODE_EDITOR_CHANGE_DEBOUNCE_MS } from '../codeEditorTypes';
 import React from 'react';
-import { PixelRatio, View } from 'react-native';
+import { findNodeHandle, PixelRatio, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -13,6 +13,7 @@ import { resolveCodeEditorTheme } from '../editorTheme';
 import { readCodeMirrorFindStatus } from '../bridge/codeEditorFindBridge';
 import type { CodeEditorFindMessage, CodeEditorFindSet } from '../bridge/codeEditorFindBridge';
 import { useEmbeddedEditorKeyboard } from '@/keyboard/KeyboardShortcutProvider';
+import { releaseNativeFocusForward } from '@/components/sessions/agentInput/subscribeToIosHardwareShiftEnter';
 import { resolveCodeMonoFontFamily } from '../../codeTypography';
 import type { CodeEditorLanguageIntelligence } from '../codeEditorTypes';
 import { DaemonLspQueryRequestSchema, LanguageIntelligenceSignatureHelpSchema, type LanguageIntelligenceSignatureHelp } from '@happier-dev/protocol/machines/languageIntelligence';
@@ -522,6 +523,11 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
                     }
                     const decoded = decodeChunkedEnvelope({ message: parsed });
                     if (!decoded) return;
+                    if (decoded.type === 'release-focus') {
+                        const reactTag = findNodeHandle(containerRef.current);
+                        if (reactTag !== null) releaseNativeFocusForward(reactTag);
+                        return;
+                    }
                     if (decoded.type === 'intelligence.cancel') {
                         const payload = decoded.payload as { id?: unknown } | null;
                         if (typeof payload?.id === 'string') { intelligenceRequestsRef.current.get(payload.id)?.abort(); intelligenceRequestsRef.current.delete(payload.id); }

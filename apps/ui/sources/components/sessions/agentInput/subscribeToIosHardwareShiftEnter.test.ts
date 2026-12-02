@@ -7,6 +7,8 @@ const nativeModuleState = vi.hoisted(() => ({
     setHardwareKeyEventsEnabled: vi.fn(),
     setHardwareKeyConsumableEventSignatures: vi.fn(),
     setShiftEnterEnabled: vi.fn(),
+    releaseFocusForward: vi.fn(),
+    supportsFocusRelease: true,
 }));
 
 vi.mock('react-native', () => ({
@@ -23,6 +25,7 @@ vi.mock('expo-modules-core', () => ({
         setHardwareKeyEventsEnabled: nativeModuleState.setHardwareKeyEventsEnabled,
         setHardwareKeyConsumableEventSignatures: nativeModuleState.setHardwareKeyConsumableEventSignatures,
         setShiftEnterEnabled: nativeModuleState.setShiftEnterEnabled,
+        ...(nativeModuleState.supportsFocusRelease ? { releaseFocusForward: nativeModuleState.releaseFocusForward } : {}),
     }),
 }));
 
@@ -49,11 +52,27 @@ describe('native hardware keyboard subscriptions', () => {
         nativeModuleState.setHardwareKeyEventsEnabled.mockReset();
         nativeModuleState.setHardwareKeyConsumableEventSignatures.mockReset();
         nativeModuleState.setShiftEnterEnabled.mockReset();
+        nativeModuleState.releaseFocusForward.mockReset();
+        nativeModuleState.supportsFocusRelease = true;
         vi.resetModules();
     });
 
     afterEach(() => {
         vi.resetModules();
+    });
+
+    it.each(['android', 'ios', 'web'])('releases physical focus only on Android (%s)', async (os) => {
+        nativeModuleState.os = os;
+        const { releaseNativeFocusForward } = await import('./subscribeToIosHardwareShiftEnter');
+        releaseNativeFocusForward(71);
+        expect(nativeModuleState.releaseFocusForward.mock.calls).toEqual(os === 'android' ? [[71]] : []);
+    });
+
+    it('keeps older Android binaries without the focus-release method usable', async () => {
+        nativeModuleState.os = 'android';
+        nativeModuleState.supportsFocusRelease = false;
+        const { releaseNativeFocusForward } = await import('./subscribeToIosHardwareShiftEnter');
+        expect(() => releaseNativeFocusForward(71)).not.toThrow();
     });
 
     it('exposes a generic hardware key subscription for iOS and Android native registry integration without enabling consumption by default', async () => {
